@@ -91,6 +91,42 @@ function oldQuestions(home:string,expiry:number){
   db.prepare("INSERT INTO questions VALUES('awaiting_user',?)").run(expiry);return db;
 }
 
+test('公开 0.1.1 沿用旧版排空流程，并携带原协调器精确代次和启动预约',async t=>{
+  const home=temporary(t),db=oldQuestions(home,Date.now()-1000),steps:string[]=[];
+  db.prepare("UPDATE questions SET status='answered' WHERE status='awaiting_user'").run();db.close();
+  const serving={...old,runtime:{...old.runtime,buildId:'0.1.1-965cfcc58ae0'}};
+  const broker=(async(method,params,options)=>{
+    steps.push(method);
+    if(method==='shutdown'){
+      const request=params as Record<string,unknown>;
+      assert.equal(options?.start,false);assert.equal(options?.mutation,true);
+      assert.equal(request.releaseOwned,false);
+      assert.deepEqual(request.expectedBroker,{pid:serving.pid,generation:serving.runtime.generation});
+      assert.equal(typeof request.startupToken,'string');assert.ok(request.startupToken);
+      return{stopping:true};
+    }
+    assert.equal(method,'ping');
+    return options?.reserved?{pid:process.pid,runtime:{generation:'public-upgrade',buildId:candidate.buildId},handoff:{protocol:CUSTODY_PROTOCOL,used:false,transferred:0,held:0}}:serving;
+  }) as typeof brokerCall;
+  const result=await updateBroker(home,candidate,broker);
+  assert.equal(result.restarted,true);assert.equal(result.error,undefined);
+  assert.deepEqual(steps,['ping','shutdown','ping']);
+  assert.deepEqual(result.handoff,{supported:false,used:false,transferred:0,held:0});
+});
+
+for(const buildId of ['0.1.1-965cfcc58ae0','0.1.1-965cfcc58ae1'])test('公开旧版仍等待活动问题，近似但未核验的构建不能授权停止：'+buildId,async t=>{
+  const home=temporary(t),steps:string[]=[];
+  oldQuestions(home,Date.now()-1000).close();
+  const serving={...old,runtime:{...old.runtime,buildId}};
+  const broker=(async(method,_params,options)=>{
+    assert.equal(options?.start,false);steps.push(method);assert.equal(method,'ping');return serving;
+  }) as typeof brokerCall;
+  const result=await updateBroker(home,candidate,broker);
+  assert.equal(result.restarted,false);
+  assert.deepEqual(steps,['ping','ping']);
+  assert.equal((result.error as BridgeError).code,buildId==='0.1.1-965cfcc58ae0'?'handoff_legacy_wait':'handoff_unsupported');
+});
+
 test('已知旧版有旧问题时延后更新，未知版不会停止或尝试交接',async t=>{
   for(const known of [false,true]){
     const home=temporary(t),steps:string[]=[];

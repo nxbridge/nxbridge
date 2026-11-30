@@ -12,7 +12,8 @@ import {remainingTime} from '../shared/time-budget.js';
 import type {RuntimeManifest} from './runtime-install.js';
 
                          
-const knownPreHandoff=new Set(['0.1.1-20462655d259','0.1.1-b5073b5c0020','0.1.1-2441d4ab28d8']);
+                                       
+const knownPreHandoff=new Set(['0.1.1-20462655d259','0.1.1-b5073b5c0020','0.1.1-2441d4ab28d8','0.1.1-965cfcc58ae0']);
 type Ping={pid:number;runtime?:{generation?:string;buildId?:string;windowsIndependent?:boolean};handoff?:{protocol:number;pending?:boolean}&CustodyResult};
 type ServingGeneration={pid:number;generation?:string;buildId?:string};
 export type BrokerUpdate={restarted:boolean;servingGeneration:ServingGeneration|null;handoff:{supported:boolean|null}&CustodyResult;windowsIndependent?:boolean;error?:unknown;retryCommand?:string};
