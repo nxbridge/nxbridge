@@ -5,6 +5,7 @@ import { SILENCE_MS } from '../broker/health/turn-health.js';
 import { fixture } from './support/broker-fixture.js';
 import { registration } from './support/registration.js';
 import { MOD_REVISION } from '../mod-revision.js';
+import { VERSION } from '../version.js';
 
 test('单次或被成功 hook 清除的超时不冒充信任错误，连续三次才进状态栏（第 1 档，不排队给模型）',async t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
@@ -74,7 +75,7 @@ test('原生 hooks 证据按成员和上下文计数，恢复清除问题；旧 
                                                
   const ownNotice=monitored.notices.find((notice:any)=>/Claude Mod is outdated \(loaded 0\.1\.0[\s\S]*Call reload_plugins once now/.test(notice.message));assert.ok(ownNotice,'旧 Mod 已有的 monitor 入口实际返回自身异常');
   f.broker.deliveryHealth.outcome(pair.id,f.c.id,ownNotice.id,'submitted');
-  f.broker.pairAnomalies.integration(f.c,{mod:true,modVersion:'0.1.1',modRevision:MOD_REVISION});f.broker.pairAnomalies.observe(pair,f.c);assert.deepEqual(f.broker.pairAnomalies.issues(f.c.id),[]);
+  f.broker.pairAnomalies.integration(f.c,{mod:true,modVersion:VERSION,modRevision:MOD_REVISION});f.broker.pairAnomalies.observe(pair,f.c);assert.deepEqual(f.broker.pairAnomalies.issues(f.c.id),[]);
   assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false);assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.x.id),false);
   f.store.updatePeer(f.x.id,{sessionId:'new'});assert.equal(f.broker.pairAnomalies.evidence(f.store.peer(f.x.id)).turnsWithoutHook,0);
 });
