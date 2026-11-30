@@ -1682,7 +1682,7 @@ export class Broker {
       await withCodexRestartTiming({kind:'identity_migration',brokerGeneration:this.runtime?.generation},timing=>this.store.event('codex.restart.timing',timing),async()=>{
         traceCodexRestartTarget(peer,endpoint);timeCodexRestart('guard',()=>guard(false));
                                                               
-        const result=await this.adapters.codex.restart(peer,endpoint,()=>timeCodexRestart('guard',guard),{identityMigration:true,requesterSession:codexRequester(this.store,peer),verifyDelivery});
+        const result=await this.adapters.codex.restart(peer,endpoint,stage=>timeCodexRestart('guard',()=>guard(stage!=='prepare')),{identityMigration:true,requesterSession:codexRequester(this.store,peer),verifyDelivery});
         traceCodexRestartReplacement(undefined,result.pid);
         timeCodexRestart('broker_post_ack',()=>{
           this.store.deactivate(peer.id,endpoint.epoch);this.store.setSetting(key,null);

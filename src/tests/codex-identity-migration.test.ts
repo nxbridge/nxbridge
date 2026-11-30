@@ -107,7 +107,7 @@ for(const outcome of ['无关闭证据','重试成功','两次失败'] as const)
     t.mock.method(rpc,'request',(method:string,params?:unknown,options?:Parameters<typeof rpc.request>[2])=>request(method,params,method==='thread/resume'?{...options,timeout:20}:options));
     return{rpc,sent,late:()=>lateReply()};
   };
-  const acquire=(host:CodexAdapter,rpc:RpcClient)=>(host as any).acquireMigrationRoot(rpc,runtime,peer,endpoint,()=>{});
+  const acquire=(host:CodexAdapter,rpc:RpcClient)=>(host as any).acquireMigrationRoot(rpc,runtime,peer,endpoint,(stage?:'prepare')=>assert.equal(stage,'prepare'));
   const proof=(host:CodexAdapter)=>t.mock.method(host as any,'closeColdResumeTransport',async(rpc:RpcClient,onClosed:()=>void)=>{rpc.close();onClosed();return true;});
   if(outcome!=='无关闭证据')proof(adapter);
   const first=client('timeout');
@@ -141,14 +141,16 @@ for(const state of ['runtimeQueued','unknown','sending','held','partial'] as con
   saveManagedRuntime(home,{id:randomUUID(),peerId:f.x.id,owner:managedMarker(home),kind:'owned',state:'ready',endpoint:endpoint.address,pid:process.pid,procStart:(await processIdentity(process.pid)).startedAt,createdAt:Date.now()});
   writeFileSync(history,JSON.stringify({type:'session_meta',payload:{id:'x'}})+'\n'+(state==='partial'?'{':''),'utf8');
   const stranded=f.store.accept(pair,f.c,'旧任务已由另一请求处理，不能重发','stranded');f.store.claim(stranded.id);if(state!=='sending')f.store.transition(stranded.id,state==='partial'?'runtimeQueued':state);
-  const fresh=f.store.accept(pair,f.c,'新的未提交消息只投递一次','fresh');let migrated=false;
+  const fresh=f.store.accept(pair,f.c,'新的未提交消息只投递一次','fresh');let prepared=false,migrated=false;
   f.codex.attachFailure=new BridgeError('codex_identity_conflict','旧身份');f.codex.connect=async()=>{if(!migrated)throw new BridgeError('codex_identity_conflict','旧身份');return{request:async()=>({})};};
-  (f.codex as any).restart=async(peer:Peer,old:Endpoint,guard:()=>void,options:any)=>{
+  (f.codex as any).restart=async(peer:Peer,old:Endpoint,guard:(stage?:'prepare')=>void,options:any)=>{
+    guard('prepare');prepared=true;
+    assert.throws(()=>guard(),{code:'delivery_unsettled'},'完整历史核验前仍不能授权停止');
     await options.verifyDelivery({id:'x',path:history,turns:[]});guard();migrated=true;f.codex.attachFailure=undefined;
     f.store.adopt(peer.id,registration('codex','x',{state:'ready',endpoint:{...old,address:'unix://migrated',epoch:'migrated'}}));return{oldPid:1,pid:2,resumed:{}};
   };
   await f.broker.pump();await f.broker.pump();
-  const allowed=state==='unknown'||state==='runtimeQueued';assert.equal(migrated,allowed);assert.equal(f.store.message(stranded.id).state,allowed?'unknown':state==='partial'?'runtimeQueued':state);assert.equal(f.store.message(stranded.id).attempts,1);
+  const allowed=state==='unknown'||state==='runtimeQueued';assert.equal(prepared,true);assert.equal(migrated,allowed);assert.equal(f.store.message(stranded.id).state,allowed?'unknown':state==='partial'?'runtimeQueued':state);assert.equal(f.store.message(stranded.id).attempts,1);
   assert.equal(f.codex.delivered.some(m=>m.id===stranded.id),false);assert.equal(f.store.message(fresh.id).state,allowed?'contextObserved':'accepted');assert.equal(f.codex.created.length,0);
   if(allowed)assert.equal(f.codex.delivered.filter(m=>m.id===fresh.id).length,1);
 });

@@ -1124,10 +1124,11 @@ export class CodexAdapter extends EventEmitter {
     try{return await rpc.request(method,{threadId:id,limit:1},{timeout:1500,beforeSend});}
     finally{this.childControls.delete(beforeSend);}
   }
-  private async acquireMigrationRoot(rpc:RpcClient,runtime:ManagedRuntime,peer:Peer,endpoint:Endpoint,guard:()=>void):Promise<SessionProfile>{
+  private async acquireMigrationRoot(rpc:RpcClient,runtime:ManagedRuntime,peer:Peer,endpoint:Endpoint,guard:(stage?:'prepare')=>void):Promise<SessionProfile>{
     const id=peer.sessionId!,{pid,procStart}=runtime;
     const verify=()=>{
-      guard();this.requireMember(peer.id);
+                                                   
+      guard('prepare');this.requireMember(peer.id);
       const current=runtimeFor(this.home,{endpoint:endpoint.address});
       if(rpc.closed||!current||current.value.id!==runtime.id||current.value.owner!==runtime.owner||current.value.kind!==runtime.kind
         ||current.value.state!=='ready'||current.value.peerId!==peer.id||current.value.sessionId&&current.value.sessionId!==id
