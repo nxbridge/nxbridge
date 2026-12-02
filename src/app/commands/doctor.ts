@@ -30,6 +30,37 @@ import { brokerOutageState, brokerOutageDiagnostic } from '../../broker/broker-o
 import { windowsHelperStatus } from '../../process/windows/windows-hook-identity.js';
 import { containedCommandStatus } from '../../process/contained-command.js';
 
+export async function diagnoseCodexCapabilities(config:ReturnType<typeof loadConfig>,home:string,cwd:string):Promise<Record<string,unknown>>{
+                                                           
+                                                   
+  const inventory=await runCli('codex',['plugin','list','--json','--marketplace','nxbridge-local'],{config,home}).then(raw=>{
+      const value=JSON.parse(raw),plugins=Array.isArray(value)?value:value.plugins??value.installed??value.data;
+      if(!Array.isArray(plugins))throw Error('Codex 插件清单不是数组');
+      return plugins;
+  }).catch(error=>({error:describeError(error)}));
+  const client=await configClient(config,home);
+  try{
+    const methods:[string,unknown][]=[['config/read',{includeLayers:false,cwd}],['configRequirements/read',{}],['hooks/list',{cwds:[cwd]}],['mcpServerStatus/list',{}]];
+    const reads=await Promise.allSettled(methods.map(([method,params])=>client.request(method,params,{timeout:12000})));
+    const values=Object.fromEntries(reads.map((result,index)=>[methods[index]![0],result.status==='fulfilled'?result.value:{error:describeError(result.reason)}]));
+    values['plugin list']=inventory;
+    const features=values['config/read'].config?.features??{};
+    const hooks=(values['hooks/list'].data??[]).flatMap((row:any)=>row.hooks??[]).filter((hook:any)=>hook.pluginId?.includes('nxbridge')||hook.sourcePath?.includes('nxbridge'));
+    const plugins=(Array.isArray(values['plugin list'])?values['plugin list']:[]).filter((plugin:any)=>plugin.name==='nxbridge'||[plugin.id,plugin.pluginId,plugin.name].includes('nxbridge@nxbridge-local'));
+    const servers=(values['mcpServerStatus/list'].data??[]).filter((server:any)=>server.name?.includes('claude'));
+    return{
+      namespaces:{nonPrefixed:features.non_prefixed_mcp_tool_names??null,codeMode:features.code_mode??null,strictThirdParty:features.code_mode_only_strict_3p_tools??false},
+      managedFeatures:values['configRequirements/read'].requirements?.featureRequirements??null,
+      providerRetries:providerRetryInfo(values['config/read'].config),
+      hooks:hooks.map((hook:any)=>({event:hook.eventName,enabled:hook.enabled,trust:hook.trustStatus,currentHash:hook.currentHash})),
+      plugin:plugins.map((plugin:any)=>({name:plugin.name??'nxbridge',version:plugin.version,installPath:plugin.installPath,installed:plugin.installed,enabled:plugin.enabled,disabledReason:plugin.disabledReason})),
+      mcp:servers.map((server:any)=>({name:server.name,tools:Object.keys(server.tools??{}),authStatus:server.authStatus})),
+      errors:Object.fromEntries(Object.entries(values).filter(([,value])=>value.error).map(([key,value])=>[key,value.error])),
+      reception:hooks.some((hook:any)=>hook.enabled&&['trusted','managed'].includes(hook.trustStatus))?'已信任的 hooks 可参与兼容取件':'主路径用 App Server；embedded hooks 需在 /hooks 完成信任',
+    };
+  }finally{await client.close();}
+}
+
                                       
 export async function diagnoseCurrent(selector:TargetSelector,home=bridgeHome()):Promise<Record<string,unknown>>{
   const [context,ping]=await Promise.all([
@@ -93,28 +124,7 @@ export async function diagnose(home=bridgeHome()):Promise<Record<string,unknown>
       });
       return{runtime:identity.runtime??null,runtimeMatchesDisk:current?.buildId&&identity.runtime?.buildId?current.buildId===identity.runtime.buildId:null,pairs:s.pairs??(s.pair?[s.pair]:[]),peers:s.peers,endpoints:s.endpoints,capabilities:s.capabilities,degraded:s.degraded??identity.degraded??[],integrationIssues,communicationTips:s.communicationTips,pending:s.messages.filter((m:any)=>['accepted','unknown','held'].includes(m.state)).map((m:any)=>({id:m.id,state:m.state,error:m.error}))};
     }],
-    ['codexCapabilities',async()=>{
-      const client=await configClient(config,home);
-      try{
-        const methods:[string,unknown][]=[['config/read',{includeLayers:false,cwd}],['configRequirements/read',{}],['hooks/list',{cwds:[cwd]}],['plugin/list',{cwds:[cwd],marketplaceKinds:['local']}],['mcpServerStatus/list',{}]];
-        const reads=await Promise.allSettled(methods.map(([method,params])=>client.request(method,params,{timeout:12000})));
-        const values=Object.fromEntries(reads.map((r,i)=>[methods[i]![0],r.status==='fulfilled'?r.value:{error:describeError(r.reason)}]));
-        const features=values['config/read'].config?.features??{};
-        const hooks=(values['hooks/list'].data??[]).flatMap((e:any)=>e.hooks??[]).filter((h:any)=>h.pluginId?.includes('nxbridge')||h.sourcePath?.includes('nxbridge'));
-        const plugins=(values['plugin/list'].marketplaces??values['plugin/list'].data??[]).flatMap((m:any)=>m.plugins??[]).filter((p:any)=>p.name==='nxbridge');
-        const servers=(values['mcpServerStatus/list'].data??[]).filter((s:any)=>s.name?.includes('claude'));
-        return{
-          namespaces:{nonPrefixed:features.non_prefixed_mcp_tool_names??null,codeMode:features.code_mode??null,strictThirdParty:features.code_mode_only_strict_3p_tools??false},
-          managedFeatures:values['configRequirements/read'].requirements?.featureRequirements??null,
-          providerRetries:providerRetryInfo(values['config/read'].config),
-          hooks:hooks.map((h:any)=>({event:h.eventName,enabled:h.enabled,trust:h.trustStatus,currentHash:h.currentHash})),
-          plugin:plugins.map((p:any)=>({name:p.name,version:p.version,installPath:p.installPath,installed:p.installed,enabled:p.enabled,disabledReason:p.disabledReason})),
-          mcp:servers.map((s:any)=>({name:s.name,tools:Object.keys(s.tools??{}),authStatus:s.authStatus})),
-          errors:Object.fromEntries(Object.entries(values).filter(([,v])=>v.error).map(([k,v])=>[k,v.error])),
-          reception:hooks.some((h:any)=>h.enabled&&['trusted','managed'].includes(h.trustStatus))?'已信任的 hooks 可参与兼容取件':'主路径用 App Server；embedded hooks 需在 /hooks 完成信任',
-        };
-      }finally{client.close();}
-    }],
+    ['codexCapabilities',()=>diagnoseCodexCapabilities(config,home,cwd)],
   ];
   const checks=await Promise.allSettled(probes.map(([,run])=>run()));
   checks.forEach((r,i)=>{result[probes[i]![0]]=r.status==='fulfilled'?r.value:{error:describeError(r.reason)};});

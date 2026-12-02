@@ -19,7 +19,7 @@ export function retryWindowsFileOperation<T>(operation:()=>T,filename:string,opt
   }
 }
 
-export interface AtomicWriteOptions {exclusive?:boolean;durability?:'durable'|'buffered'}
+export interface AtomicWriteOptions {exclusive?:boolean;durability?:'durable'|'buffered';temporaryToken?:string}
 
                                             
 export function atomicWriteText(filename:string,text:string,options:AtomicWriteOptions={}):void{
@@ -28,7 +28,7 @@ export function atomicWriteText(filename:string,text:string,options:AtomicWriteO
 
 export function atomicWriteFile(filename:string,content:string|Buffer,options:AtomicWriteOptions={}):void{
   const exclusive=options.exclusive??false,durable=options.durability!=='buffered';
-  const temporary=filename+'.'+randomUUID()+'.tmp';
+  const temporary=filename+'.'+(options.temporaryToken??randomUUID())+'.tmp';
   let failure:unknown,temporaryPresent=true;
   try{
     writeFileSync(temporary,content,{encoding:'utf8',mode:0o600,flag:'wx',flush:durable});

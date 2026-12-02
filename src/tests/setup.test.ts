@@ -98,11 +98,15 @@ test('跨版本已登记宿主仍存活或代次未知时只同步现有路径�
   const update=updated.updates.find((value:any)=>value.host==='codex');
   assert.ok(existsSync(previous));assert.notDeepEqual(fileHashes(previous),before);assert.equal(update.mode,'file-sync-fallback');assert.deepEqual(update.paths,[previous]);assert.equal(readJson<any>(path.join(previous,'.codex-plugin','plugin.json')).version,VERSION);
   assert.equal(f.registry.codex.version,'0.1.0');assert.equal(update.cacheVersions[0].nativeVersion,'0.1.0');assert.equal(update.cacheVersions[0].cacheVersion,VERSION);assert.equal(update.cacheVersions[0].nativeInventoryLag,true);
+  const advertised=path.join(f.home,'marketplace','plugins','codex','.codex-plugin','plugin.json'),payload=path.join(f.home,'marketplace','.nxbridge-payload','codex');
+  assert.equal(readJson<any>(advertised).version,'0.1.0');assert.deepEqual(fileHashes(payload),fileHashes(previous));
   assert.ok(updated.notes.some((value:string)=>value.includes('原生清单版本可能仍显示旧版')));
   assert.deepEqual(updated.reloadRequired,{claude:false,codex:true});
   const synced=fileHashes(previous);f.services.nativeProcesses=async()=>{throw Error('隔离探测不可用');};
   const unchanged=await setup({home:f.home},f.services) as any;assert.deepEqual(fileHashes(previous),synced);assert.deepEqual(unchanged.reloadRequired,{claude:false,codex:false});assert.deepEqual(unchanged.next,autonomousNext);
-  f.services.nativeProcesses=async()=>[];await setup({home:f.home},f.services);assert.equal(f.registry.codex.version,VERSION);assert.ok(existsSync(f.cache('codex')));
+  f.services.nativeProcesses=async()=>[];
+  f.services.run=async(host,args)=>{if(host==='codex'&&args[1]==='add'){assert.ok(existsSync(path.join(f.home,'cache-retention-pending.json')));assert.equal(readJson<any>(advertised).version,VERSION);}return run(host,args);};
+  await setup({home:f.home},f.services);assert.equal(f.registry.codex.version,VERSION);assert.ok(existsSync(f.cache('codex')));assert.equal(readJson<any>(advertised).version,VERSION);
   await setup({home:f.home},f.services);assert.equal(existsSync(previous),false);
 });
 
@@ -168,6 +172,7 @@ for(const enabled of [true,false,undefined])test(`跨版本更新：Codex 启用
   const adds=f.calls.filter(call=>call.host==='codex'&&call.args[1]==='add');
   assert.equal(adds.length,enabled===true?1:0);assert.equal(f.registry.codex.enabled,enabled);
   assert.equal(f.registry.codex.version,enabled===true?VERSION:'0.1.0');
+  assert.equal(readJson<any>(path.join(f.home,'marketplace','plugins','codex','.codex-plugin','plugin.json')).version,enabled===true?VERSION:'0.1.0');
   assert.equal(result.updates.find((update:any)=>update.host==='codex').mode,enabled===true?'official-update':'file-sync-fallback');
   if(enabled!==true)assert.ok(result.notes.some((note:string)=>note.includes('原生清单版本可能仍显示旧版')));
   for(const cache of installedCacheDirectories(f.codex,'codex'))assert.equal(readJson<any>(path.join(cache,'.codex-plugin','plugin.json')).version,VERSION);

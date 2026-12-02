@@ -1,8 +1,9 @@
 import path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { cpSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { stringify } from 'smol-toml';
 import {PACKAGE_ROOT} from '../shared/package-location.js';
 import {bridgeHome} from '../shared/local-paths.js';
 import {loadConfig} from '../config/load.js';
@@ -11,6 +12,7 @@ import {resolveCli} from '../process/host-command.js';
 import { CONFIG_FIELDS, configValue } from '../config/config-schema.js';
 import { writeConfiguration } from '../config/configuration.js';
 import { ownsFile } from '../install/installation.js';
+import { fileHashes } from '../install/runtime-install.js';
 import { liveProcess, processIdentity } from '../process/process.js';
 
 const execute=promisify(execFile);
@@ -35,6 +37,18 @@ export function publishEnvironment(home:string,bin:string,input:NodeJS.ProcessEn
                                                
   const directories=(input.PATH??'').split(path.delimiter).filter(directory=>!['nxbridge','nxbridge.cmd','nxbridge.ps1','nxbridge.cjs','nxbridge.exe'].some(name=>{const file=path.join(directory,name);return existsSync(file)&&!ownsFile(file,home);}));
   return{...input,PATH:[bin,...directories].join(path.delimiter)};
+}
+                                      
+export function seedHistoricalHostConfig(home:string):void{
+  const config=loadConfig(home);
+  const codexEntry=config.codexCommand?{command:config.codexCommand}:{binary:config.codexBinary};
+  const hosts={codex:{...codexEntry,home:config.codexHome},claude:{binary:config.claudeBinary,home:config.claudeHome}};
+  writeFileSync(path.join(home,'config.managed.toml'),stringify({schema_version:1,hosts,partners:{codex:{profile_source:'host'},claude:{profile_source:'host'}}}),'utf8');
+}
+export function cacheSnapshot(directory:string){
+  const hashes=fileHashes(directory);
+  const mtimes=Object.fromEntries(Object.keys(hashes).map(file=>[file,statSync(path.join(directory,file),{bigint:true}).mtimeNs]));
+  return{hashes,mtimes};
 }
                                             
 export async function setupPublish(publish=path.join(PACKAGE_ROOT,'publish')):Promise<any>{

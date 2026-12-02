@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, renameSync,
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import path from 'node:path';
-import { commitActivation, commitCache, recoverSetup } from '../install/setup-journal.js';
+import { commitActivation, commitCache, recoverSetup, repairCodexCache } from '../install/setup-journal.js';
 import { managedMarker, planShim } from '../install/installation.js';
 import { fileHashes, type InstallReceipt } from '../install/runtime-install.js';
 import {atomicJson,readJson} from '../shared/files.js';
@@ -103,6 +103,36 @@ function cache(t:Parameters<typeof temporary>[0]){
   writeFileSync(path.join(source,'new.txt'),'新增完整内容','utf8');writeFileSync(path.join(target,'obsolete.txt'),'删除的旧内容','utf8');
   return{directory,home,hostHome,source,target,pending:path.join(home,'setup-pending.json')};
 }
+
+test('缓存写入进程在临时文件发布前中断，仅清理意图登记的临时名称后恢复',async t=>{
+  const f=cache(t),code=`import {createRequire,syncBuiltinESMExports} from 'node:module';const require=createRequire(import.meta.url),fs=require('node:fs'),write=fs.writeFileSync;fs.writeFileSync=(file,content,options)=>{if(String(file).startsWith(${JSON.stringify(f.target+path.sep)})&&String(file).endsWith('.tmp')){write(file,Buffer.from(content).subarray(0,1),options);process.exit(79);}return write(file,content,options);};syncBuiltinESMExports();const {commitCache}=await import(${JSON.stringify(new URL('../install/setup-journal.js',import.meta.url).href)});await commitCache(${JSON.stringify(f.home)},'codex',${JSON.stringify(f.hostHome)},${JSON.stringify(f.source)},${JSON.stringify(f.target)});`;
+  const result=spawnSync(process.execPath,['--input-type=module','-e',code],{windowsHide:true,encoding:'utf8',timeout:10000});
+  assert.equal(result.status,79,result.stderr);
+  const intent=readJson<any>(f.pending);assert.ok(intent.temporaryToken);
+  await recoverSetup(f.home);assert.deepEqual(fileHashes(f.target),fileHashes(f.source));assert.equal(existsSync(f.pending),false);
+});
+
+test('不完整缓存的日志提交可在中断后恢复，未登记的临时样式文件仍保留并报冲突',async t=>{
+  const f=cache(t);rmSync(path.join(f.target,'runtime.json'));rmSync(path.join(f.target,'obsolete.txt'));
+  writeFileSync(path.join(f.target,'.codex-plugin','plugin.json'),'{"name":','utf8');
+  await assert.rejects(repairCodexCache(f.home,f.hostHome,f.target,f.source,failAt('cache:codex:intent')),/隔离提交故障/);
+  const intent=readJson<any>(f.pending),owned=path.join(f.target,'runtime.json')+'.'+intent.temporaryToken+'.tmp',unknown=path.join(f.target,'runtime.json.other.tmp');
+  writeFileSync(owned,'中断的临时字节','utf8');writeFileSync(unknown,'不能删除的未知文件','utf8');
+  await assert.rejects(recoverSetup(f.home),{code:'setup_recovery_conflict'});
+  assert.equal(existsSync(owned),false);assert.equal(readFileSync(unknown,'utf8'),'不能删除的未知文件');assert.equal(existsSync(f.pending),true);
+  rmSync(unknown);await recoverSetup(f.home);assert.deepEqual(fileHashes(f.target),fileHashes(f.source));
+});
+
+test('损坏的缓存临时令牌在任何清理前拒绝，不删除用户的同名临时文件',async t=>{
+  const f=cache(t);await assert.rejects(commitCache(f.home,'codex',f.hostHome,f.source,f.target,failAt('cache:codex:intent')),/隔离提交故障/);
+  const intent=readJson<any>(f.pending),before=fileHashes(f.target);
+  for(const temporaryToken of ['not-a-uuid','../outside']){
+    atomicJson(f.pending,{...intent,temporaryToken});const record=readFileSync(f.pending,'utf8');
+    await assert.rejects(recoverSetup(f.home),error=>(error as any).code==='setup_recovery_conflict'&&(error as Error).message.includes('临时令牌'));
+    assert.deepEqual(fileHashes(f.target),before);assert.equal(readFileSync(f.pending,'utf8'),record);
+  }
+  atomicJson(f.pending,intent);await recoverSetup(f.home);assert.deepEqual(fileHashes(f.target),fileHashes(f.source));
+});
 
 test('提交前缓存归属冲突直接报告配置目录问题，不引用不存在的恢复记录',async t=>{
   for(const kind of ['foreign','unverifiable'] as const){

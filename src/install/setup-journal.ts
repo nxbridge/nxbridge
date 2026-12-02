@@ -2,19 +2,21 @@ import {embeddedSource} from "../shared/embedded-source.js";
 import { existsSync, readFileSync, mkdirSync, chmodSync, unlinkSync, lstatSync, readdirSync, rmdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { randomUUID } from 'node:crypto';
 import { atomicWriteFile, atomicWriteText, retryWindowsFileOperation } from '../storage/atomic-file.js';
 import {stateDirectory} from '../storage/state-directory.js';
 import { managedMarker, inside, ownsFile, cacheBelongsTo, type ManagedFile } from './installation.js';
 import { pluginFileHashes, type InstallReceipt } from './runtime-install.js';
 import { processIdentity, liveProcess } from '../process/process.js';
 import {BridgeError} from '../shared/errors.js';
+import {sameDirectory} from '../shared/files.js';
 import type { DatabaseSync } from 'node:sqlite';
 
 type Checkpoint=(step:string)=>void;
 interface Write {file:string;before:string|null;after:string}
 interface Base {version:1;owner:string;process:{pid:number;startedAt:string};label:string}
 interface FilesIntent extends Base {kind:'files';writes:Write[]}
-interface CacheIntent extends Base {kind:'cache';host:'codex'|'claude';hostHome:string;source:string;target:string;before:Record<string,string>;after:Record<string,string>}
+interface CacheIntent extends Base {kind:'cache';host:'codex'|'claude';hostHome:string;source:string;target:string;before:Record<string,string>;after:Record<string,string>;temporaryToken?:string}
 type Intent=FilesIntent|CacheIntent;
 interface CacheSnapshot {current:Record<string,string>;contents:Map<string,Buffer>}
 const pendingFile=(home:string)=>path.join(home,'setup-pending.json');
@@ -67,12 +69,18 @@ function apply(home:string,intent:Intent,checkpoint:Checkpoint=()=>{},cached?:Ca
       checkpoint(intent.label+':write:'+index);
     }
   }else{
+    if(intent.temporaryToken!==undefined&&(typeof intent.temporaryToken!=='string'||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(intent.temporaryToken)))conflict([pendingFile(home)],'缓存临时令牌格式无效，请恢复原记录后重试');
                                                
     if(intent.host==='claude'){delete intent.before['.orphaned_at'];delete intent.after['.orphaned_at'];}
     if(!cached){
       safeTree(home,intent.source);safeTree(intent.hostHome,intent.target);
       const contents=new Map<string,Buffer>();
       if(!existsSync(intent.source)||!isDeepStrictEqual(snapshot(intent.source,intent.host,contents),intent.after))conflict([intent.source],'插件恢复来源缺失或已改变，请恢复该目录后重试');
+                                                     
+      if(intent.temporaryToken)for(const file of Object.keys(intent.after)){
+        const temporary=path.join(intent.target,file)+'.'+intent.temporaryToken+'.tmp';
+        if(existsSync(temporary)){safeTree(intent.hostHome,temporary);retryWindowsFileOperation(()=>unlinkSync(temporary),temporary);}
+      }
       cached={current:existsSync(intent.target)?snapshot(intent.target,intent.host):{},contents};
     }
     const changed=cacheChanges(intent,cached.current);if(changed.length)conflict(changed.map(file=>path.join(intent.target,file)));
@@ -86,7 +94,7 @@ function apply(home:string,intent:Intent,checkpoint:Checkpoint=()=>{},cached?:Ca
     for(const [file,hash] of Object.entries(intent.after)){
       const content=cached.contents.get(file)!;
       const target=path.join(intent.target,file);
-      if(cached.current[file]!==hash){stateDirectory(path.dirname(target));atomicWriteFile(target,content);}
+      if(cached.current[file]!==hash){stateDirectory(path.dirname(target));atomicWriteFile(target,content,{temporaryToken:intent.temporaryToken});}
       checkpoint(intent.label+':write:'+file);
     }
     checkpoint(intent.label+':copied');
@@ -97,7 +105,7 @@ function apply(home:string,intent:Intent,checkpoint:Checkpoint=()=>{},cached?:Ca
 
 function commit(home:string,intent:Omit<FilesIntent,'process'|'version'|'owner'>|Omit<CacheIntent,'process'|'version'|'owner'>,process:Base['process'],checkpoint:Checkpoint=()=>{},cached?:CacheSnapshot):void{
   if(existsSync(pendingFile(home)))throw new BridgeError('setup_pending','已有未完成的安装提交；请再运行一次同样的命令自动恢复。');
-  const value={...intent,version:1 as const,owner:managedMarker(home),process} as Intent;
+  const value={...intent,...(intent.kind==='cache'?{temporaryToken:randomUUID()}:{}),version:1 as const,owner:managedMarker(home),process} as Intent;
                                           
   atomicWriteText(pendingFile(home),json(value),{exclusive:true});checkpoint(value.label+':intent');
   apply(home,value,checkpoint,cached);
@@ -147,4 +155,29 @@ export async function commitCache(home:string,host:'codex'|'claude',hostHome:str
                                               
   const contents=new Map<string,Buffer>(),before=snapshot(target,host),after=snapshot(source,host,contents);
   commit(home,{kind:'cache',label:'cache:'+host,host,hostHome,source,target,before,after},{pid:writer.pid,startedAt:writer.startedAt},checkpoint,{current:before,contents});
+}
+
+                                            
+export async function repairCodexCache(home:string,hostHome:string,target:string,source?:string,checkpoint?:Checkpoint):Promise<boolean>{
+  const writer=source?await owner():undefined;
+  const fail=(reason:string):never=>{throw new BridgeError('cache_conflict',`${target} 的插件缓存不完整，${reason}，未覆盖无法核验的内容。请先等使用该配置目录的 Codex 会话退出，保存并将这个目录移到插件缓存目录之外，再用原 Codex 命令和配置目录执行 plugin add nxbridge@nxbridge-local --json；该命令会启用插件，如果原先禁用，请随后再次禁用。最后运行 nxbridge update。`);};
+  try{safeTree(hostHome,target);}catch{fail('目录实际位置或链接无法核验');}
+  if(cacheBelongsTo(target,'codex',home))return false;
+  const currentContents=new Map<string,Buffer>();
+  let before:Record<string,string>;
+  try{before=existsSync(target)?pluginFileHashes(target,'codex',currentContents):{};}catch{fail('目录包含链接、特殊文件或无法读取的内容');}
+  const metadata=(name:string):Record<string,unknown>|undefined=>{
+    const content=currentContents.get(name);if(!content)return;
+    try{const value=JSON.parse(content.toString('utf8'));return value&&typeof value==='object'&&!Array.isArray(value)?value:undefined;}catch{return;}
+  };
+  const runtime=metadata('runtime.json'),manifest=metadata('.codex-plugin/plugin.json');
+  if(typeof runtime?.home==='string'&&!sameDirectory(runtime.home,home))fail('runtime.json 明确属于另一套安装');
+  if(typeof manifest?.name==='string'&&manifest.name!=='nxbridge')fail('清单明确属于另一个插件');
+  if(!source)return false;
+  try{safeTree(home,source);}catch{fail('私有载荷来源无法核验：'+source);}
+  const contents=new Map<string,Buffer>(),after=snapshot(source,'codex',contents);
+  const unknown=Object.keys(before!).filter(file=>after[file]===undefined);if(unknown.length)fail('存在未登记的文件 '+unknown.join('、'));
+                                            
+  commit(home,{kind:'cache',label:'cache:codex',host:'codex',hostHome,source,target,before:before!,after},{pid:writer!.pid,startedAt:writer!.startedAt},checkpoint,{current:before!,contents});
+  return true;
 }

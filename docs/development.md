@@ -134,7 +134,7 @@ nxbridge setup --prepare-only
 
 - 用 `--from` 指定新构建的 `publish/` 目录。
 - 不带 `--from` 时沿用上次的安装来源；来源已经不在的话，就用私有目录里已安装的版本做修复。
-- 推荐由新版本自己的安装程序执行：`node <新 publish 目录>/nxbridge.mjs update --from <新 publish 目录>`。
+- 推荐由新版本自己的安装程序执行：`node <新 publish 目录>/nxbridge.mjs update --from <新 publish 目录>`。`nxbridge update` 用的是当前已安装版本的安装程序，新版本对更新过程本身的修正要到下一次更新才生效。
 
 ### `nxbridge` 命令的位置
 

@@ -1,15 +1,47 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { codexInitializeResult, registration } from './support/registration.js';
 import { fixture } from './support/broker-fixture.js';
 import { temporary } from './support/temporary.js';
-import { diagnoseCurrent } from '../app/commands/doctor.js';
+import { diagnoseCodexCapabilities, diagnoseCurrent } from '../app/commands/doctor.js';
 import { listenBroker } from '../ipc/ipc.js';
 import {ensureHome} from '../ipc/home.js';
 import { agentCommand } from '../app/commands/agent-command.js';
 import { pairIssues, type PairObservation } from '../broker/pairing/pair-anomalies.js';
+import { loadConfig } from '../config/load.js';
+
+test('完整 Codex 能力诊断用只读 CLI 清单，保留禁用状态且不请求会刷缓存的 plugin/list',async t=>{
+  const home=temporary(t),configHome=temporary(t),script=path.join(home,'doctor-control.mjs'),calls=path.join(home,'calls.jsonl');await ensureHome(home);
+  writeFileSync(script,`
+import {appendFileSync} from 'node:fs';
+import {createInterface} from 'node:readline';
+const record=value=>appendFileSync(${JSON.stringify(calls)},JSON.stringify(value)+'\\n','utf8');
+const args=process.argv.slice(2);record({args});
+if(args[0]==='plugin'){
+  console.log(JSON.stringify([{id:'nxbridge@nxbridge-local',version:'0.1.0',installPath:'old-cache',installed:true,enabled:false},{id:'other',name:'SECRET'}]));
+}else{
+  createInterface({input:process.stdin}).on('line',line=>{
+    const message=JSON.parse(line);record({method:message.method});if(!message.id)return;
+    const result=message.method==='initialize'?${JSON.stringify(codexInitializeResult)}
+      :message.method==='config/read'?{config:{features:{code_mode:true}}}
+      :message.method==='configRequirements/read'?{requirements:{featureRequirements:{non_prefixed_mcp_tool_names:true}}}
+      :message.method==='hooks/list'?{data:[{hooks:[{pluginId:'nxbridge@nxbridge-local',eventName:'stop',enabled:true,trustStatus:'trusted'}]}]}
+      :message.method==='mcpServerStatus/list'?{data:[{name:'claude',tools:{send_message:{}},authStatus:'unsupported'}]}
+      :{};
+    console.log(JSON.stringify({id:message.id,result}));
+  });
+}
+`,'utf8');
+  const result:any=await diagnoseCodexCapabilities({...loadConfig(home),codexBinary:script,codexHome:configHome},home,configHome);
+  assert.deepEqual(result.plugin,[{name:'nxbridge',version:'0.1.0',installPath:'old-cache',installed:true,enabled:false,disabledReason:undefined}]);
+  assert.equal(result.namespaces.codeMode,true);assert.deepEqual(result.mcp,[{name:'claude',tools:['send_message'],authStatus:'unsupported'}]);
+  assert.deepEqual(result.errors,{});assert.match(result.reception,/已信任/);assert.doesNotMatch(JSON.stringify(result),/SECRET/);
+  const recorded=readFileSync(calls,'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  assert.ok(recorded.some(call=>JSON.stringify(call.args)===JSON.stringify(['plugin','list','--json','--marketplace','nxbridge-local'])));
+  assert.equal(recorded.some(call=>call.method==='plugin/list'),false);
+});
 
 test('当前诊断兼容原生窗口与托管 App Server，仅输出本配对事实而非消息或其他会话',async t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),otherC=f.store.register(registration('claude','OTHER_SECRET_C')),otherX=f.store.register(registration('codex','OTHER_SECRET_X',{endpoint:{...f.store.endpoint(f.x.id)!,address:'other',epoch:'other',pid:303}}));f.store.pair(otherC.id,otherX.id);

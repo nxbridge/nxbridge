@@ -56,7 +56,7 @@
 | `nxbridge doctor` | 检查安装和运行状态 |
 | `nxbridge open codex` | 打开后台的 Codex，看它在做什么 |
 | `nxbridge pause` / `resume` / `unpair` | 暂停、恢复或解除当前配对 |
-| `nxbridge update --from <新版本文件夹>` | 更新到新版本 |
+| `nxbridge update --from <新版本文件夹>` | 更新到新版本（推荐在新版本文件夹里运行 `node nxbridge.mjs update --from .`，见使用说明） |
 | `nxbridge uninstall` | 卸载（加 `--dry-run` 先看会做什么） |
 
 ## 文档

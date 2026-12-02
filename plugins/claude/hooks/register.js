@@ -294,6 +294,11 @@ async function finishStoppedRoot($,context,tracker,turn,state,turns,turnContexts
 }
                                                    
                                                                                                                                                                      
+                                                                                                                              
+                             
+                                                                      
+                                                         
+const silentReminderLanguage = language => language ? `Use user lang as their prompt ask; default ${language}.` : 'Use user lang as their prompt ask.';
 const PROGRESS_NOTE = "codex mid-task progress = sync, not done. user needn't decide/do anything (whatever you did) -> report in 1-3 short plain sentences: what moved + what's next (+1 clause for what you did); no lists/headings/internals (ids, paths, counts); no recheck/analysis. final result or user must act -> full report (per report rule)";
                                                                                                                                          
                                         
@@ -692,6 +697,18 @@ export function register(on) {
     if(isOff())return next(e);
     const result = await next(e);
     return { sections: [...result.sections, { id: 'nxbridge:task-routing', text: ROUTING_NOTE, scope: 'session' }, { id: 'nxbridge:questions', text: QUESTION_NOTE, scope: 'session' }, { id: 'nxbridge:partner-progress', text: PROGRESS_NOTE, scope: 'session' }] };
+  });
+
+                                                                
+                                         
+  on('prompt.attachment', { type: 'silent_turn_reminder' }, async ($, e, next) => {
+    if(isOff()||e.agentId)return next(e);
+    const result = await next(e);
+    if(typeof result?.text!=='string'||!result.text.trim())return result;
+    let language;
+    try{const value=await $.settings.read({key:'language'});if(typeof value==='string'&&value.trim())language=value.trim();}
+    catch{                   }
+    return { ...result, text: `${result.text} ${silentReminderLanguage(language)}` };
   });
 
   on('command.run', { command: 'nxbridge' }, async ($,e) => {
