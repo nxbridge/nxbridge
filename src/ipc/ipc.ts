@@ -156,7 +156,8 @@ async function ensureBrokerNow(home:string,options:BrokerStartOptions):Promise<R
     }catch(error){recordBackgroundState(home,describeError(error),backgroundRetryContext(origin));throw error;}
   }else{
   const fd=openSync(logfile,'a',0o600);
-  const child=spawn(runtime.node,['--no-warnings',runtime.entry,'service-launch'],{env:environment.env,detached:true,windowsHide:true,stdio:['ignore',fd,fd]});
+                                     
+  const child=spawn(runtime.node,['--no-warnings',runtime.entry,'service-launch'],{cwd:home,env:environment.env,detached:true,windowsHide:true,stdio:['ignore',fd,fd]});
   if(child.pid)atomicJson(path.join(home,'run','launch-broker.json'),{pid:child.pid,spawnedAt:Date.now(),environment:environment.report},{durability:'buffered'});
   child.unref();closeSync(fd);
   child.on('error',error=>{launchError=error;});
@@ -179,7 +180,7 @@ export async function detachService():Promise<void> {
   const startupToken=process.env.NXBRIDGE_BROKER_STARTUP_TOKEN;
   delete process.env[CUSTODY_ENV];delete process.env.NXBRIDGE_BROKER_STARTUP_TOKEN;
   const runtime=installedEntry(bridgeHome());
-  const child=spawn(runtime.node,['--no-warnings',raw?CLI_PATH:runtime.entry,'service'],{env:neutralEnvironment({NXBRIDGE_HOME:bridgeHome(),NXBRIDGE_SERVICE_ORIGIN:process.env.NXBRIDGE_SERVICE_ORIGIN,NXBRIDGE_BROKER_STARTUP_TOKEN:startupToken,[CUSTODY_ENV]:raw}).env,detached:true,windowsHide:true,stdio:['ignore',process.stdout,process.stderr]});
+  const child=spawn(runtime.node,['--no-warnings',raw?CLI_PATH:runtime.entry,'service'],{cwd:bridgeHome(),env:neutralEnvironment({NXBRIDGE_HOME:bridgeHome(),NXBRIDGE_SERVICE_ORIGIN:process.env.NXBRIDGE_SERVICE_ORIGIN,NXBRIDGE_BROKER_STARTUP_TOKEN:startupToken,[CUSTODY_ENV]:raw}).env,detached:true,windowsHide:true,stdio:['ignore',process.stdout,process.stderr]});
   child.on('error',error=>{process.stderr.write(describeError(error)+'\n');process.exitCode=1;});
   child.unref();await rememberOwnedChild(bridgeHome(),child,'broker');
 }

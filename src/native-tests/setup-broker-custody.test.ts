@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {existsSync,mkdirSync,readFileSync,readdirSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,readdirSync,readlinkSync,realpathSync} from 'node:fs';
 import path from 'node:path';
 import {managedMarker} from '../install/installation.js';
 import {pointerDetails,stageRuntime} from '../install/runtime-install.js';
@@ -22,12 +22,15 @@ test('发布协调器通过真实独立启动传送凭据，封存进程和私�
   mkdirSync(path.join(home,'bin'),{recursive:true});
   atomicJson(path.join(home,'bin','runtime.json'),{owner:managedMarker(home),home,node:process.execPath,entry:candidate.entry,...pointerDetails(home,candidate)});
   const before=await brokerCall('ping',{}, {home});
+  if(process.platform==='linux')assert.equal(readlinkSync('/proc/'+before.pid+'/cwd'),realpathSync(home));
   if(process.platform==='win32')assert.equal(before.runtime.windowsIndependent,true);
   assert.equal(before.runtime.buildId,candidate.buildId);
   const began=performance.now(),outcome=await updateBroker(home,candidate.manifest,brokerCall);
   assert.equal(outcome.restarted,true,JSON.stringify({...outcome,error:String(outcome.error)}));
   assert.deepEqual(outcome.handoff,{supported:true,used:true,transferred:0,held:0});
   assert.notEqual(outcome.servingGeneration?.pid,before.pid);
+                             
+  if(process.platform==='linux')assert.equal(readlinkSync('/proc/'+outcome.servingGeneration!.pid+'/cwd'),realpathSync(home));
   const elapsedMs=Math.round(performance.now()-began);
   assert.ok(elapsedMs<45000,'启动与认领必须落在一次固定交接窗口内。');
   t.diagnostic(JSON.stringify({platform:process.platform,elapsedMs,independent:outcome.windowsIndependent,oldPid:before.pid,newPid:outcome.servingGeneration?.pid}));

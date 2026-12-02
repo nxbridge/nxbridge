@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import { configClient } from './stdio-codex.js';
+import { selectHostLaunch } from '../host-launch.js';
 import type { BridgeConfig, Peer } from '../../types.js';
 import { partnerRestartAdvice } from '../../app/commands/agent-command.js';
 
@@ -29,7 +30,8 @@ export function hookTrustFromList(hooks:NativeHook[]):HookTrust{
 
                                                         
 export async function readCodexHookTrust(config:BridgeConfig,home:string,configHome:string,cwd:string):Promise<HookTrust>{
-  const client=await configClient({...config,codexHome:configHome},home);
+  const selected={...config,codexHome:configHome};
+  const client=await configClient(selected,home,selectHostLaunch('codex',selected,{home,cwd,configHome}));
   try{
     const result=await client.request('hooks/list',{cwds:[cwd]},{timeout:5000});
     return hookTrustFromList((result.data??[]).flatMap((row:{hooks?:NativeHook[]})=>row.hooks??[]));

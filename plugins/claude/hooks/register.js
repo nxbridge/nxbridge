@@ -686,7 +686,7 @@ export function register(on) {
           : hostingHoldText(status.partner?.hosting) ? hostingHoldText(status.partner.hosting)
           : strikes >= 8 ? 'Codex 离线超过 2 分钟（运行 nxbridge status 查看）'
                                                      
-          : permissionChangeText(status.partner)));
+          : permissionChangeText(status.partner) || status.partner?.partner_profile?.tier_notice?.message));
         }finally{checkingStatus=false;}
       });
     return next(e);

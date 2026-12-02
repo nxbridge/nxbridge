@@ -9,8 +9,7 @@ import { claudeProfileSettings } from '../broker/profiles/profile-arguments.js';
 import { persistentSocketDirectory } from '../process/posix/persistent-socket-directory.js';
 import { probeClaudeInboxCapability } from './claude/claude-inbox-capability.js';
 import type { HostLaunch } from './host-launch.js';
-import { nativeServiceTier, observedServiceTier } from './codex/codex-service-tier.js';
-import { readLiveServiceTier } from './codex/codex-session-profile.js';
+import { nativeServiceTier } from './codex/codex-service-tier.js';
 import { codexThreadLoaded } from './codex/codex-restart.js';
 
                                 
@@ -26,34 +25,24 @@ export async function startOwnedCodex(rpc:RpcClient,cwd:string,source:Permission
     if(typeof result.thread?.id==='string')onStarted?.(result.thread.id);
     return result;
   };
-  const verifyTier=async()=>{
-    if(profile.serviceTier===undefined)return;
-    const actual=await readLiveServiceTier(rpc,result.thread.id,result,undefined,beforeLaunch);
-    if(actual.serviceTier!==observedServiceTier(profile.serviceTier))throw new BridgeError('profile_service_tier_unavailable',`Codex 没有采用指定的服务档位 ${profile.serviceTier}，未提交任务。`);
-    result={...result,serviceTier:nativeServiceTier(actual.serviceTier!)};
-  };
   try{result=await start();}catch(error){
                                            
     if(!submitted||!automatic||String((error as {code?:unknown}).code)!=='-32602'||/service[_ ]?tier/i.test(String(error)))throw error;
     automatic=false;result=await start();
   }
   try{
-    await verifyTier();
     if(automatic&&!(result.approvalsReviewer==='auto_review'&&result.approvalPolicy==='on-request')){
                                                          
       await beforeLaunch?.();const abandoned=result.thread.id;result=undefined;
       await unloadFailedOwnedCodex(rpc,abandoned,'原生自动审核能力未采用');
-      automatic=false;result=await start();await verifyTier();
+      automatic=false;result=await start();
     }
     const evidence=codexRuntimeEvidence(result);
     if(profile.model!==undefined&&result.model!==profile.model||profile.effort!==undefined&&result.reasoningEffort!==profile.effort)throw new BridgeError('profile_verification_failed','宿主未采用新后台要求的模型或 effort，原任务未提交。');
     if(automatic?classifyCodexPermission(evidence)!=='prompting':classifyCodexPermission(evidence)!=='bypass')throw new BridgeError('autonomous_policy_unavailable','宿主没有采用新后台要求的无人审批策略，未提交任务；请检查原生管理策略。');
-                                               
-    await beforeLaunch?.();await rpc.request('thread/settings/update',{threadId:result.thread.id,approvalPolicy:result.approvalPolicy},{mutation:true});
     return result;
   }catch(error){
     await unloadFailedOwnedCodex(rpc,result?.thread?.id,error);
-    if(result?.thread?.id&&(error as BridgeError).code==='profile_service_tier_unavailable')throw new BridgeError('profile_service_tier_unavailable',`Codex 没有采用指定的服务档位 ${profile.serviceTier}，这个新会话已撤掉，消息留着没发。可以换一个档位，或把 partners.codex.profile_source 设为 host 改用你自己的配置。`);
     throw error;
   }
 }

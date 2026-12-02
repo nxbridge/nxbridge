@@ -151,7 +151,7 @@ export async function ensureClaudeChild(home:string,config:BridgeConfig,peer:Pee
     atomicJson(claudeChildFile(home,peer.id),record);const runtime=installedEntry(home),env=neutralEnvironment({NXBRIDGE_HOME:home}).env,log=path.join(home,'run','claude-child.log');rotateLog(log,1024*1024,2);const fd=openSync(log,'a',0o600);
                                                      
     let child:ReturnType<typeof spawn>;
-    try{await beforeCreate?.();child=spawn(runtime.node,['--no-warnings',runtime.entry,'claude-worker',peer.id],{env,detached:true,windowsHide:true,stdio:['ignore',fd,fd]});}
+    try{await beforeCreate?.();child=spawn(runtime.node,['--no-warnings',runtime.entry,'claude-worker',peer.id],{cwd:home,env,detached:true,windowsHide:true,stdio:['ignore',fd,fd]});}
     catch(error){failedChildSpawn(home,record,error);throw error;}
     finally{closeSync(fd);}
     child.on('error',error=>{if(!child.pid)failedChildSpawn(home,record,error);});child.unref();previous=record;

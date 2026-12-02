@@ -25,7 +25,7 @@ import { registration } from '../tests/support/registration.js';
 import { temporaryDirectory } from '../tests/support/temporary.js';
 
                                              
-test('真实自有 Codex：默认与显式选择、原会话双字段切换、持久重启及冻结默认值隔离原生配置漂移',{timeout:170000},async t=>{
+test('真实自有 Codex：显式选择、切换及重启保留服务档位，冻结默认值隔离原生配置漂移',{timeout:170000},async t=>{
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),codexHome=path.join(root,'codex');
   mkdirSync(codexHome);await ensureHome(home);
   const env={NXBRIDGE_HOME:home,CODEX_HOME:codexHome,CLAUDE_CONFIG_DIR:path.join(root,'claude'),OPENAI_API_KEY:'nxbridge-local-profile-test'};
@@ -50,7 +50,7 @@ test('真实自有 Codex：默认与显式选择、原会话双字段切换、�
   await new Promise<void>(resolve=>model.listen(0,'127.0.0.1',resolve));
   const provider='partner_profile_local',nativeFile=path.join(codexHome,'config.toml');
   const nativeConfig=(profile:ModelProfile)=>stringify({model:profile.model,model_reasoning_effort:profile.effort,service_tier:'flex',model_provider:provider,approval_policy:'never',sandbox_mode:'read-only',web_search:'disabled',check_for_update_on_startup:false,analytics:{enabled:false},features:{apps:false,remote_plugin:false,code_mode:false},model_providers:{[provider]:{name:'搭档配置原生隔离验收',base_url:`http://127.0.0.1:${(model.address() as AddressInfo).port}/v1`,wire_api:'responses',requires_openai_auth:false,request_max_retries:0,stream_max_retries:0}}});
-  const defaults={model:'gpt-6.1-sol',effort:'xhigh'},selected={model:'gpt-5.1-codex',effort:'medium',serviceTier:'standard'};
+  const defaults={model:'gpt-6.1-sol',effort:'xhigh'},selected={model:'gpt-5.1-codex',effort:'medium',serviceTier:'ultrafast'};
   const initialNative=nativeConfig({model:'gpt-5.1-codex',effort:'low'});writeFileSync(nativeFile,initialNative,'utf8');
   config={...DEFAULT_CONFIG,implicit:'on-demand',compatibilityWake:'strict',syncTipMinutes:0,contextTipTokens:[],idleNoticeMinutes:0,codexHome,...(process.env.NXBRIDGE_TEST_CODEX_BINARY?{codexBinary:process.env.NXBRIDGE_TEST_CODEX_BINARY}:{}),partnerProfiles:{codex:{source:'frozen',...defaults}}};
   const database=path.join(home,'profile-state.db');
@@ -75,7 +75,14 @@ test('真实自有 Codex：默认与显式选择、原会话双字段切换、�
     return{rpc,value:await rpc.request('thread/resume',{threadId:peer.sessionId,excludeTurns:true})};
   };
   const invariants=(value:any)=>({sessionId:value.thread.id,provider:value.modelProvider,cwd:value.cwd,approval:value.approvalPolicy,reviewer:value.approvalsReviewer,sandbox:value.sandbox,permission:value.activePermissionProfile});
-  const run=async(peerId:string,marker:string,expected:ModelProfile)=>{
+  const assertNativeTier=async(value:any,expected:string)=>{
+                                            
+    assert.ok(value.serviceTier===null||value.serviceTier===expected,JSON.stringify({expected,actual:value.serviceTier}));
+    const profile=await readSessionProfile(value.thread.path,value.thread.id);
+    assert.equal(profile.appliedServiceTier?.value,expected);
+    return profile;
+  };
+  const run=async(peerId:string,marker:string,expected:ModelProfile,expectedRequestTier?:string|null)=>{
     const peer=store!.peer(peerId),{rpc}=await native(peerId),completed=new Map<string,any>(),before=bodies.length;
     const onNotification=(message:any)=>{if(message.method==='turn/completed')completed.set(message.params.turn.id,message.params.turn);};
     rpc.on('notification',onNotification);
@@ -85,7 +92,7 @@ test('真实自有 Codex：默认与显式选择、原会话双字段切换、�
       assert.equal(completed.get(started.turn.id).status,'completed');
       const request=bodies.slice(before).find(body=>JSON.stringify(body.input).includes(marker));assert.ok(request,'原生轮次没有到达本地模型');
       assert.equal(request.model,expected.model);assert.equal(request.reasoning?.effort,expected.effort);
-      if(expected.serviceTier!==undefined)assert.equal(request.service_tier,expected.serviceTier==='standard'?undefined:expected.serviceTier);
+      if(expectedRequestTier!==undefined)assert.equal(request.service_tier,expectedRequestTier??undefined);
       return started.turn.id as string;
     }finally{rpc.off('notification',onNotification);}
   };
@@ -96,13 +103,14 @@ test('真实自有 Codex：默认与显式选择、原会话双字段切换、�
   const baseline=invariants(first.value),capture=frozenProfiles(home,config).codex!;
   assert.equal(capture.model,defaults.model);assert.equal(capture.effort,defaults.effort);
   assert.equal(readFileSync(nativeFile,'utf8'),initialNative);
-  const firstTurn=await run(primary.peerId,'PROFILE_DEFAULT_TURN',{...defaults,serviceTier:'flex'});
+  const firstTurn=await run(primary.peerId,'PROFILE_DEFAULT_TURN',defaults,'flex');
   const originalPermission=normalizedPermission((await readSessionProfile(first.value.thread.path,primary.sessionId)).settings.permissionProfile);
   assert.ok(originalPermission,'原生权限需要有持久基线');
   const changed=await broker!.dispatch('partner.profile',{actor:primary.actor,action:'set',...selected}) as any;
   assert.equal(changed.status,'applied',JSON.stringify(changed));assert.deepEqual(changed.requested,selected);
+  assert.deepEqual(changed.effective,selected);assert.equal(changed.delivery_held,false);
   const hot=await native(primary.peerId);assert.equal(hot.value.model,selected.model);assert.equal(hot.value.reasoningEffort,selected.effort);
-  assert.equal(hot.value.serviceTier,'default');
+  await assertNativeTier(hot.value,selected.serviceTier);
   assert.deepEqual(invariants(hot.value),baseline,'切换模型不得更换会话、提供方、目录或权限');
   const editedTurn=await run(primary.peerId,'PROFILE_CHANGED_TURN',selected);
   assert.deepEqual(frozenProfiles(home,config).codex,capture,'成员选择不能改写首次冻结的宿主默认值');
@@ -116,7 +124,7 @@ test('真实自有 Codex：默认与显式选择、原会话双字段切换、�
   await wait(()=>{const endpoint=store!.endpoint(primary.peerId);return !!endpoint&&adapter!.hasSubscription(store!.peer(primary.peerId),endpoint);},'协调器启动后未重建原后台订阅');
   assert.equal(store!.endpoint(primary.peerId)?.runtimeId,oldRuntime.id);
   const persisted=await broker!.dispatch('partner.profile',{host:'codex',peer_id:primary.peerId,action:'get'}) as any;
-  assert.deepEqual(persisted.requested,selected);assert.equal(persisted.status,'applied');
+  assert.deepEqual(persisted.requested,selected);assert.deepEqual(persisted.effective,selected);assert.equal(persisted.status,'applied');
   const beforeRestart=bodies.length,restarted=await broker!.dispatch('codex.restart',{peer_id:primary.peerId}) as any;
   assert.equal(restarted.restarted,true);assert.equal(restarted.session_id,primary.sessionId);assert.notEqual(restarted.pid,oldRuntime.pid);
   assert.equal(bodies.length,beforeRestart,'重启恢复不得调用模型');
@@ -124,20 +132,22 @@ test('真实自有 Codex：默认与显式选择、原会话双字段切换、�
   const history=await readCodexThread(recovered.rpc,primary.sessionId,{turnId:firstTurn});
   for(const id of [firstTurn,editedTurn])assert.equal(history.turns?.find(turn=>turn.id===id)?.status,'completed');
   assert.equal(recovered.value.model,selected.model);assert.equal(recovered.value.reasoningEffort,selected.effort);
-  assert.equal(recovered.value.serviceTier,'default');
-  const restored=await readSessionProfile(recovered.value.thread.path,primary.sessionId);
+  const restored=await assertNativeTier(recovered.value,selected.serviceTier);
   assert.equal(restored.settings.model,selected.model);assert.equal(restored.settings.reasoningEffort,selected.effort);
-  assert.equal(restored.settings.serviceTier,'default');
+  assert.equal(restored.settings.serviceTier,selected.serviceTier);
   assert.deepEqual(normalizedPermission(restored.settings.permissionProfile),originalPermission);
   assert.equal(store!.pairFor(primary.peerId)?.id,primary.pairId);
+  const recoveredView=await broker!.dispatch('partner.profile',{host:'codex',peer_id:primary.peerId,action:'get'}) as any;
+  assert.deepEqual(recoveredView.effective,selected);assert.equal(recoveredView.delivery_held,false);
   await run(primary.peerId,'PROFILE_RECOVERED_TURN',selected);
   const subsequent=await create('frozen'),frozenNative=await native(subsequent.peerId);
   assert.equal(frozenNative.value.model,defaults.model);assert.equal(frozenNative.value.reasoningEffort,defaults.effort);
   await run(subsequent.peerId,'PROFILE_FROZEN_TURN',defaults);
-  const picked={model:'gpt-6-sol',effort:'low'},explicit=await create('picked',picked),explicitNative=await native(explicit.peerId);
+  const picked={model:'gpt-6-sol',effort:'low',serviceTier:'opaque-tier-native-v2'},explicit=await create('picked',picked),explicitNative=await native(explicit.peerId);
   assert.equal(explicitNative.value.model,picked.model);assert.equal(explicitNative.value.reasoningEffort,picked.effort);
+  await assertNativeTier(explicitNative.value,picked.serviceTier);
   const explicitView=await broker!.dispatch('partner.profile',{host:'codex',peer_id:explicit.peerId,action:'get'}) as any;
-  assert.deepEqual(explicitView.requested,picked);assert.equal(explicitView.source,'explicit');
+  assert.deepEqual(explicitView.requested,picked);assert.deepEqual(explicitView.effective,picked);assert.equal(explicitView.source,'explicit');
   await run(explicit.peerId,'PROFILE_PICKED_TURN',picked);
   assert.deepEqual(frozenProfiles(home,config).codex,capture);assert.equal(readFileSync(nativeFile,'utf8'),driftedNative);assert.deepEqual(errors,[]);
   config.partnerProfiles!.codex={source:'recommended'};
@@ -145,6 +155,6 @@ test('真实自有 Codex：默认与显式选择、原会话双字段切换、�
   assert.equal((await native(recommended.peerId)).value.serviceTier,'default');
   const recommendedView=await broker!.dispatch('partner.profile',{host:'codex',peer_id:recommended.peerId,action:'get'}) as any;
   assert.deepEqual(recommendedView.effective,recommendation);assert.equal(recommendedView.sources.serviceTier,'recommended');
-  await run(recommended.peerId,'PROFILE_RECOMMENDED_OVERRIDES_NATIVE_FLEX',recommendation);
+  await run(recommended.peerId,'PROFILE_RECOMMENDED_OVERRIDES_NATIVE_FLEX',recommendation,null);
   t.diagnostic(JSON.stringify({session:primary.sessionId,default:defaults,selected,picked,provider,modelRequests:bodies.length,realModelCalls:0,brokerDatabaseReopened:true,nativeRuntimeRestarted:true}));
 });

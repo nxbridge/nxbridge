@@ -10,7 +10,7 @@ import {describeError} from '../../shared/errors.js';
 import { inspectInstallation } from '../../install/installation.js';
 import { providerRetryInfo } from '../../broker/health/turn-health.js';
 import { activeRuntime, inspectRuntime } from '../../install/runtime-install.js';
-import { launchStatus } from '../../hosts/host-launch.js';
+import { launchStatus, selectHostLaunch } from '../../hosts/host-launch.js';
 import { loopbackProxyNames, persistentEnvironment } from '../../process/environment.js';
 import { profileState } from '../../hosts/launch-profiles.js';
 import {readJson} from '../../shared/files.js';
@@ -71,7 +71,8 @@ export async function diagnoseCurrent(selector:TargetSelector,home=bridgeHome())
   if(context.codex?.configHome){
     let client;
     try{
-      client=await configClient({...loadConfig(home),codexHome:context.codex.configHome},home);
+      const config={...loadConfig(home),codexHome:context.codex.configHome};
+      client=await configClient(config,home,selectHostLaunch('codex',config,{home,cwd:context.codex.cwd,configHome:context.codex.configHome}));
       const hooks=await client.request('hooks/list',{cwds:[context.codex.cwd]},{timeout:5000});
       result.hooks=(hooks.data??[]).flatMap((row:any)=>row.hooks??[]).filter((hook:any)=>hook.pluginId==='nxbridge@nxbridge-local').map((hook:any)=>({event:hook.eventName,enabled:hook.enabled,trust:hook.trustStatus}));
     }catch(error){result.hooks={error:describeError(error)};}finally{await client?.close();}

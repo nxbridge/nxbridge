@@ -25,11 +25,13 @@ import { partnerProfileCommand } from '../app/commands/partner-profile-command.j
 
 const actor={host:'claude' as const,sessionId:'c',callId:'profile'};
 
-test('可选档位只保留 standard 与 fast，CLI 和配置请求不能选择 flex',async()=>{
-  assert.equal(codexProfileSchema.safeParse({serviceTier:'standard'}).success,true);
-  assert.equal(codexProfileSchema.safeParse({serviceTier:'fast'}).success,true);
-  assert.equal(codexProfileSchema.safeParse({serviceTier:'flex'}).success,false);
-  await assert.rejects(partnerProfileCommand(['codex','--service-tier','flex']),{code:'invalid_arguments',message:/standard 或 fast/});
+test('Codex 档位接受原始非空字符串；CLI 仍校验参数和值',async()=>{
+  for(const serviceTier of ['standard','default','fast','priority','flex','ultrafast',' Future-Tier/V2 ']){
+    assert.deepEqual(codexProfileSchema.parse({serviceTier}),{serviceTier});
+  }
+  for(const serviceTier of ['',null,1])assert.equal(codexProfileSchema.safeParse({serviceTier}).success,false);
+  await assert.rejects(partnerProfileCommand(['codex','--service-tier','']),{code:'invalid_arguments'});
+  await assert.rejects(partnerProfileCommand(['claude','--service-tier','ultrafast']),{code:'invalid_arguments',message:/仅用于 Codex/});
 });
 function owned(t:Parameters<typeof fixture>[0]){
   const f=fixture(t);f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'ready',model:'old',effort:'low'});
@@ -38,26 +40,71 @@ function owned(t:Parameters<typeof fixture>[0]){
   return{...f,calls};
 }
 
-test('旧持久选择中的 flex 单独撤销，保留其它选择和原生观测且诊断不重复',async t=>{
+test('原有 flex 持久选择保留请求及字段来源，并按原值提交',async t=>{
   const f=owned(t);f.store.updatePeer(f.x.id,{serviceTier:'flex'});const peer=f.store.peer(f.x.id);
-  f.store.setSetting('partnerProfile:'+peer.id,{requested:{model:'chosen',effort:'high',serviceTier:'flex'},resolved:{model:'chosen',effort:'high',serviceTier:'flex'},sources:{model:'explicit',effort:'explicit',serviceTier:'explicit'},explicitFields:['model','effort','serviceTier'],source:'explicit',status:'pending',at:1,sessionId:peer.sessionId});
-  assert.deepEqual(f.broker.profiles.requested(peer),{model:'chosen',effort:'high'});
-  assert.deepEqual(f.broker.profiles.intent(peer)?.resolved,{model:'chosen',effort:'high'});
-  assert.deepEqual(f.broker.profiles.intent(peer)?.explicitFields,['model','effort']);
-  assert.equal(f.broker.profiles.intent(peer)?.sources?.serviceTier,undefined);
-  assert.equal(f.broker.profiles.intent(peer)?.warnings?.length,1);assert.equal(f.broker.profiles.intent(peer)?.warnings?.length,1);
-  assert.match((f.broker.status() as any).capabilities.profile_warnings.join('\n'),/flex.*没有改动/);
+  const selected={model:'chosen',effort:'high',serviceTier:'flex'};
+  const saved={requested:selected,resolved:selected,sources:{model:'explicit',effort:'explicit',serviceTier:'explicit'},explicitFields:['model','effort','serviceTier'],source:'explicit',status:'pending',at:1,sessionId:peer.sessionId};
+  f.store.setSetting('partnerProfile:'+peer.id,saved);
+  assert.deepEqual(f.broker.profiles.intent(peer),saved);
   await (f.broker as any).profileCoordination.apply(peer);
-  assert.deepEqual(f.calls,[{model:'chosen',effort:'high'}]);assert.equal(f.store.peer(peer.id).serviceTier,'flex');
-  assert.equal(f.broker.profiles.blocks(f.store.peer(peer.id)),false);
+  assert.deepEqual(f.calls,[selected]);
+  const view=f.broker.profiles.view(f.store.peer(peer.id));
+  assert.ok('requested' in view);
+  assert.deepEqual(view.requested,selected);assert.deepEqual(view.effective,selected);
+  assert.equal(view.status,'applied');assert.equal(view.delivery_held,false);assert.equal(view.tier_notice,undefined);
 });
 
-test('只选了旧 flex 的待生效意图不会拦住消息，也不会修改宿主档位',async t=>{
+test('待提交的档位不会被旧档位或无档位的观察提前标为已提交',async t=>{
+  const f=owned(t),address=f.store.endpoint(f.x.id)!.address,session=f.store.peer(f.x.id).sessionId!;
+  f.store.updatePeer(f.x.id,{state:'busy',serviceTier:'standard'});
+  const selected={model:'old',effort:'low',serviceTier:'ultrafast'};
+  const pending=await f.broker.dispatch('partner.profile',{actor,action:'set',...selected}) as any;
+  assert.equal(pending.status,'pending');
+  for(const serviceTier of ['standard',null]){
+    f.codex.emit('profile',session,{model:'old',effort:'low',serviceTier},address);
+    const view=f.broker.profiles.view(f.store.peer(f.x.id));
+    assert.equal(view.status,'pending');assert.equal(view.delivery_held,true);assert.equal(view.tier_notice,undefined);
+    assert.equal(view.effective.serviceTier,serviceTier);
+    assert.deepEqual(view.requested,selected);assert.equal(f.calls.length,0);
+  }
+  await (f.broker as any).profileCoordination.apply(f.store.updatePeer(f.x.id,{state:'ready'}));
+  assert.deepEqual(f.calls,[selected]);assert.equal(f.broker.profiles.blocks(f.store.peer(f.x.id)),false);
+});
+
+test('Codex 已接收的档位差异只提示，模型和推理强度偏离仍暂停',async t=>{
+  const f=owned(t),session=f.store.peer(f.x.id).sessionId!,address=f.store.endpoint(f.x.id)!.address;
+  f.store.updatePeer(f.x.id,{serviceTier:'standard'});
+  const selected={model:'chosen',effort:'high',serviceTier:'ultrafast'};
+  const different='服务档位：要求 ultrafast，Codex 报告 flex',missing='服务档位：要求 ultrafast，Codex 未报告实际档位';
+  for(const [reported,message] of [['flex',different],[null,missing]] as const){
+    (f.codex as any).setProfile=async()=>({...selected,serviceTier:reported});
+    const result=await f.broker.dispatch('partner.profile',{actor,action:'set',...selected}) as any;
+    assert.equal(result.status,'applied');assert.equal(result.delivery_held,false);
+    assert.deepEqual(result.requested,selected);assert.deepEqual(result.effective,{...selected,serviceTier:reported});
+    assert.deepEqual(result.tier_notice,{requested:'ultrafast',reported,message});
+    assert.ok(formatPartnerProfile(result).includes(message));
+  }
+  f.codex.emit('profile',session,{serviceTier:'flex'},address);
+  const view=()=>f.broker.profiles.view(f.store.peer(f.x.id));
+  assert.equal(view().status,'applied');assert.equal(view().delivery_held,false);
+  assert.deepEqual(view().tier_notice,{requested:'ultrafast',reported:'flex',message:different});
+  assert.deepEqual(f.broker.profiles.requested(f.store.peer(f.x.id)),selected);
+  f.codex.emit('profile',session,{serviceTier:'ultrafast'},address);
+  assert.equal(view().tier_notice,undefined);
+  f.codex.emit('profile',session,{effort:'low'},address);
+  assert.equal(view().status,'failed');assert.equal(view().delivery_held,true);
+});
+
+test('Codex 档位别名在回读时等价，不产生差异提示',t=>{
   const f=owned(t),peer=f.store.peer(f.x.id);
-  f.store.setSetting('partnerProfile:'+peer.id,{requested:{serviceTier:'flex'},source:'explicit',status:'failed',blocked:true,error:{code:'profile_verification_failed',message:'旧档位不匹配'},at:1,sessionId:peer.sessionId});
-  assert.deepEqual(f.broker.profiles.requested(peer),{});assert.equal(f.broker.profiles.blocks(peer),false);
-  assert.equal(f.broker.profiles.view(peer).status,'applied');assert.equal(f.broker.profiles.intent(peer)?.error,undefined);
-  await (f.broker as any).profileCoordination.apply(peer);assert.equal(f.calls.length,0);
+  for(const [requested,reported] of [['fast','priority'],['priority','fast'],['standard','default'],['default','standard']] as const){
+    f.broker.profiles.set(peer,{serviceTier:requested});
+    const current=f.store.updatePeer(peer.id,{serviceTier:reported});
+    f.broker.profiles.observed(current,{serviceTier:reported});
+    const view=f.broker.profiles.view(current);
+    assert.equal(view.status,'applied');assert.equal(view.delivery_held,false);assert.equal(view.tier_notice,undefined);
+    assert.equal(view.requested?.serviceTier,requested);
+  }
 });
 
 test('搭档设置在空闲时核验生效，观察事件不覆盖持久选择；reset 保持当前会话设置',async t=>{
@@ -156,13 +203,15 @@ test('模型和 effort 输入不限定模型列表，拒绝空值；零值及逐
   for(const input of [{model:''},{model:' '},{effort:''},{effort:NaN},{effort:-1}])assert.equal(modelProfileSchema.safeParse(input).success,false);
 });
 
-test('创建时只指定一个字段仍逐字段继承默认值；明确拒绝不拦住原会话',async t=>{
+test('创建时只指定一个字段仍逐字段继承默认值；原生明确拒绝不拦住原会话',async t=>{
   const f=owned(t);f.broker.config.partnerProfiles={codex:{model:'default',effort:'high'}};
   const fresh=f.store.placeholder('codex',f.c.cwd);f.broker.profiles.set(fresh,{model:'picked'});
   assert.deepEqual(f.broker.profiles.requested(fresh),{model:'picked',effort:'high',serviceTier:'standard'});
-  (f.codex as any).setProfile=async()=>{throw Object.assign(Error('宿主拒绝参数'),{code:-32602});};
-  const result=await f.broker.dispatch('partner.profile',{actor,action:'set',model:'rejected'}) as any;
+  const rejection=Object.assign(Error('service_tier ultrafast rejected by host policy'),{code:-32602});
+  (f.codex as any).setProfile=async()=>{throw rejection;};
+  const result=await f.broker.dispatch('partner.profile',{actor,action:'set',serviceTier:'ultrafast'}) as any;
   assert.equal(result.status,'failed');assert.equal(result.delivery_held,false);assert.equal(result.effective.model,'old');
+  assert.deepEqual(result.error,{code:'-32602',message:rejection.message});
 });
 
 test('Claude 别名保留原请求并以已核验解析结果判断观察，偏离选择时拦住后续投递',t=>{
@@ -208,42 +257,27 @@ test('新 Codex 启动和安全权限降级都保留模型与 effort；不采用
   await assert.rejects(startOwnedCodex(rpc,'/project','bypass',undefined,undefined,{model:'chosen'}),{code:'profile_verification_failed'});
 });
 
-test('Codex 标准档明确覆盖宿主档位，未采用时清理空线程并报告失败',async()=>{
-  const calls:{method:string;params:any}[]=[];
-  const rpc={request:async(method:string,params:any)=>{calls.push({method,params});if(method==='thread/start')return{thread:{id:'new'},serviceTier:params.serviceTier==='default'?'default':null,approvalPolicy:'never',approvalsReviewer:'user',sandbox:{type:'dangerFullAccess'}};if(method==='thread/loaded/list')return{data:[]};return{};}} as RpcClient;
-  await startOwnedCodex(rpc,'/project','bypass',undefined,undefined,{serviceTier:'standard'});
-  assert.equal(calls[0]!.params.serviceTier,'default');
-  calls.length=0;
-  await assert.rejects(startOwnedCodex(rpc,'/project','bypass',undefined,undefined,{serviceTier:'fast'}),{code:'profile_service_tier_unavailable',message:/新会话已撤掉/});
-  assert.equal(calls[0]!.params.serviceTier,'priority');
-  assert.equal(calls.some(call=>call.method==='thread/delete'&&call.params.threadId==='new'),true);
-  assert.equal(calls.filter(call=>call.method==='thread/start').length,1);
-  const request=rpc.request.bind(rpc);
-  rpc.request=async(method,params,options)=>{if(method==='thread/delete')throw Error('无法删除空线程');return request(method,params,options);};
-  await assert.rejects(startOwnedCodex(rpc,'/project','bypass',undefined,undefined,{serviceTier:'fast'}),(error:Error)=>!error.message.includes('新会话已撤掉')&&/空线程尚未确认卸载/.test(error.message));
-});
-
-test('新 Codex 的 null 档位投影用新生效记录核验，不同档位仍清理空线程',async t=>{
-  for(const actualTier of ['opaque-tier-a','other-tier']){
-    const home=temporary(t),file=path.join(home,'new.jsonl'),calls:{method:string;params:any}[]=[];
-    writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:'new'}})+'\n','utf8');
+test('新 Codex 按别名或原始档位提交，保留原生回执和会话',async()=>{
+  for(const [requested,forwarded,reported] of [['standard','default','default'],['fast','priority',null],['ultrafast','ultrafast','flex'],[' Future-Tier/V2 ',' Future-Tier/V2 ',null]] as const){
+    const calls:{method:string;params:any}[]=[];
+    const started={thread:{id:'new'},serviceTier:reported,approvalPolicy:'never',approvalsReviewer:'user',sandbox:{type:'dangerFullAccess'}};
     const rpc={request:async(method:string,params:any)=>{
-      calls.push({method,params});
-      if(method==='thread/start')return{thread:{id:'new',path:file},serviceTier:null,approvalPolicy:'never',approvalsReviewer:'user',sandbox:{type:'dangerFullAccess'}};
-      if(method==='thread/settings/update'){
-        assert.equal(Object.hasOwn(params,'serviceTier'),false,'只能证明，不能把要求的档位重新写入');
-        appendFileSync(file,JSON.stringify({type:'event_msg',payload:{type:'thread_settings_applied',thread_id:'new',thread_settings:{service_tier:actualTier}}})+'\n','utf8');
-      }
-      return{data:[]};
-    }} as RpcClient;
-    if(actualTier==='opaque-tier-a')assert.equal((await startOwnedCodex(rpc,home,'bypass',undefined,undefined,{serviceTier:'opaque-tier-a'})).serviceTier,'opaque-tier-a');
-    else await assert.rejects(startOwnedCodex(rpc,home,'bypass',undefined,undefined,{serviceTier:'opaque-tier-a'}),{code:'profile_service_tier_unavailable'});
-    assert.equal(calls.some(call=>call.method==='thread/delete'),actualTier!=='opaque-tier-a');
-    assert.equal(calls.some(call=>call.method==='turn/start'),false);
+      calls.push({method,params});return method==='thread/start'?started:{};
+  }} as unknown as RpcClient;
+    assert.deepEqual(await startOwnedCodex(rpc,'/project','bypass',undefined,undefined,{serviceTier:requested}),started);
+    assert.deepEqual(calls.filter(call=>Object.hasOwn(call.params,'serviceTier')).map(({method,params})=>[method,params.serviceTier]),[['thread/start',forwarded]]);
+    assert.deepEqual(calls.map(call=>call.method),['thread/start']);
   }
 });
 
-test('Codex 搭档设置回读与初次核验共用新档位证据，缺字段不能继承旧值',async t=>{
+test('Codex 明确拒绝新会话档位时保留原生错误并停止本次创建',async()=>{
+  const calls:{method:string;params:any}[]=[],rejection=Object.assign(Error('service_tier ultrafast rejected by host policy'),{code:-32602});
+  const rpc={request:async(method:string,params:any)=>{calls.push({method,params});throw rejection;}} as unknown as RpcClient;
+  await assert.rejects(startOwnedCodex(rpc,'/project','prompting',undefined,undefined,{serviceTier:'ultrafast'}),error=>error===rejection);
+  assert.deepEqual(calls.map(({method,params})=>[method,params.serviceTier]),[['thread/start','ultrafast']]);
+});
+
+test('Codex 设置回读只使用对应原生证据；缺报时清除旧档位，修改只提交一次',async t=>{
   for(const actualTier of ['priority','flex',undefined]){
     const home=temporary(t),store=new Store(':memory:'),file=path.join(home,'profile.jsonl');t.after(()=>store.close());
     const peer=store.register(registration('codex','profile-tier'));store.updatePeer(peer.id,{owner:'nxbridge',serviceTier:'fast'});
@@ -251,34 +285,26 @@ test('Codex 搭档设置回读与初次核验共用新档位证据，缺字段�
     saveManagedRuntime(home,{id:endpoint.runtimeId,peerId:peer.id,owner:managedMarker(home),kind:'owned',state:'ready',endpoint:endpoint.address,pid:endpoint.pid!,procStart:endpoint.procStart!,createdAt:Date.now()});
     const line=(settings:object)=>JSON.stringify({type:'event_msg',payload:{type:'thread_settings_applied',thread_id:peer.sessionId,thread_settings:settings}})+'\n';
     const nativeSettings={model:'chosen',reasoning_effort:'high',permission_profile:{type:'disabled'},approval_policy:'never',approvals_reviewer:'user'};
-    writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:peer.sessionId}})+'\n'+line({...nativeSettings,...(actualTier===undefined?{}:{service_tier:actualTier})}),'utf8');
+    const latest=line({...nativeSettings,...(actualTier===undefined?{}:{service_tier:actualTier})});
+    writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:peer.sessionId}})+'\n'+line({...nativeSettings,service_tier:'previous-tier'})+latest,'utf8');
     const adapter=new CodexAdapter(DEFAULT_CONFIG,home);t.after(()=>adapter.close());
     const calls:{method:string;params:any}[]=[];
     const rpc={closed:false,close:()=>{},request:async(method:string,params:any,options?:{beforeSend?:()=>void})=>{
       options?.beforeSend?.();
       calls.push({method,params});
-      if(method==='thread/settings/update')appendFileSync(file,line({...nativeSettings,...(actualTier===undefined?{}:{service_tier:actualTier})}),'utf8');
+      if(method==='thread/settings/update')appendFileSync(file,latest,'utf8');
       return{thread:{id:peer.sessionId,path:file,status:{type:'idle'},model:'chosen',reasoningEffort:'high'},model:'chosen',reasoningEffort:'high',serviceTier:null,approvalPolicy:'never'};
     }};
-    const current=store.peer(peer.id),profiles=new PartnerProfiles(store,home,DEFAULT_CONFIG);profiles.set(current,{serviceTier:'fast'});
+    const current=store.peer(peer.id);
     (adapter as any).connect=async()=>rpc;
     (adapter as any).clients.set(endpoint.address,rpc);
     (adapter as any).ownedRoutes.subscribed({peer:current,endpoint},rpc);
-    if(actualTier===undefined){
-      await assert.rejects(adapter.readProfile(current,endpoint,()=>{}),{code:'profile_unverified'});
-      assert.deepEqual(calls.map(call=>call.method),['thread/read']);
-      continue;
-    }
     const actual=await adapter.readProfile(current,endpoint,()=>{});
-    assert.equal(actual.serviceTier,actualTier==='priority'?'fast':actualTier??null);
-    assert.equal(calls.some(call=>call.method==='thread/settings/update'),false);
+    assert.deepEqual(actual,{model:'chosen',effort:'high',serviceTier:actualTier==='priority'?'fast':actualTier??null});
     assert.deepEqual(calls.map(call=>call.method),['thread/read']);
-    if(actualTier==='priority'){profiles.applied(current,actual);assert.equal(profiles.blocks(current),false);}
-    else assert.throws(()=>profiles.applied(current,actual),{code:'profile_verification_failed'});
     calls.length=0;
-    const switched=await adapter.setProfile(current,endpoint,{serviceTier:'fast'},()=>{});
-    assert.equal(switched.serviceTier,actual.serviceTier);
-    assert.equal(calls.filter(call=>call.method==='thread/settings/update'&&Object.hasOwn(call.params,'serviceTier')).length,1,'设置请求只提交一次，证明不修正被拒绝的值');
+    assert.deepEqual(await adapter.setProfile(current,endpoint,{serviceTier:'ultrafast'},()=>{}),actual);
+    assert.deepEqual(calls.filter(call=>call.method==='thread/settings/update').map(call=>call.params),[{threadId:peer.sessionId,serviceTier:'ultrafast'}]);
   }
 });
 
@@ -287,6 +313,8 @@ test('只给原生明确拒绝的新搭档推荐模型附上换模型提示',t=>
   const peer=store.placeholder('codex',home);profiles.initialize(peer);
   const rejection=Object.assign(Error('model gpt-6.2-sol is not available'),{code:-32602});
   assert.match((profiles.launchError(peer,rejection) as Error).message,/nxbridge config set partners\.codex\.profile_source host/);
+  const tier=Object.assign(Error('model gpt-6.2-sol is not supported with service_tier ultrafast'),{code:-32602});
+  assert.equal(profiles.launchError(peer,tier),tier,'档位拒绝不得改写成推荐模型不可用');
   const network=Object.assign(Error('model gpt-6.2-sol is not available after network timeout'),{code:'timeout'});
   assert.equal(profiles.launchError(peer,network),network);
   assert.equal(profiles.launchError({...peer,sessionId:'existing'},rejection),rejection);

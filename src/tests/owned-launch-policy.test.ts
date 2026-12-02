@@ -16,11 +16,11 @@ test('原生审核能力未采用时只回收本次空线程，再核验新后�
   const calls:{method:string;params:any}[]=[];let starts=0;
   const rpc={request:async(method:string,params:any)=>{calls.push({method,params});return method==='thread/start'?++starts===1?result('user','on-request','workspaceWrite'):result():method==='thread/loaded/list'?{data:[]}:{};}} as RpcClient;
   await startOwnedCodex(rpc,'/project','prompting');
-  assert.deepEqual(calls.map(c=>c.method),['thread/start','thread/delete','thread/loaded/list','thread/start','thread/settings/update']);assert.equal(calls[3]!.params.approvalPolicy,'never');assert.equal(calls[4]!.params.threadId,'new-owned');
+  assert.deepEqual(calls.map(c=>c.method),['thread/start','thread/delete','thread/loaded/list','thread/start']);assert.equal(calls[3]!.params.approvalPolicy,'never');
 });
 test('自动审核成功无需降级；不确定启动结果不能重复创建，管理策略不允许的权限不能冒充成功',async()=>{
   const calls:string[]=[];const rpc={request:async(method:string)=>{calls.push(method);return result('auto_review','on-request','workspaceWrite');}} as RpcClient;
-  await startOwnedCodex(rpc,'/project','prompting');assert.deepEqual(calls,['thread/start','thread/settings/update']);
+  await startOwnedCodex(rpc,'/project','prompting');assert.deepEqual(calls,['thread/start']);
   calls.length=0;rpc.request=async(method:string)=>{calls.push(method);throw Object.assign(Error('timeout'),{code:'timeout'});};await assert.rejects(startOwnedCodex(rpc,'/project','prompting'),/timeout/);assert.deepEqual(calls,['thread/start']);
   calls.length=0;(rpc as any).request=async(method:string)=>{calls.push(method);return method==='thread/loaded/list'?{data:[]}:result('user','on-request','readOnly');};await assert.rejects(startOwnedCodex(rpc,'/project','bypass'),{code:'autonomous_policy_unavailable'});assert.deepEqual(calls,['thread/start','thread/delete','thread/loaded/list']);
 });
@@ -37,7 +37,7 @@ test('持久创建标记紧邻原生新建，参数拒绝与已回收空线程�
     await startOwnedCodex(rpc,'/project','prompting',()=>{calls.push('guard');},()=>{calls.push('create');});
     assert.equal(calls.filter(value=>value==='create').length,fallback==='无降级'?1:2);
     for(let index=0;index<calls.length;index++)if(calls[index]==='thread/start')assert.deepEqual(calls.slice(index-2,index),['guard','create']);
-    assert.deepEqual(calls.slice(-2),['guard','thread/settings/update'],'设置更新仅检查可重复守卫');
+    assert.equal(calls.filter(value=>value==='thread/settings/update').length,0,'创建策略不负责在名称落盘前写设置');
   }
 });
 

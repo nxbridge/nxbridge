@@ -1551,16 +1551,21 @@ export class CodexAdapter extends EventEmitter {
     }
   }
   async create(peer:Peer,requesterSession?:string,beforeLaunch?:()=>void|Promise<void>,sourcePermission:PermissionClass='unknown',beforeCreate?:()=>void|Promise<void>):Promise<RegisterInput>{
+    const guard=()=>{this.requireMember(peer.id);return beforeLaunch?.();};
     const endpoint=await this.ensureEndpoint(peer.cwd,peer.id,requesterSession,undefined,undefined,beforeLaunch),rpc=await this.connect(endpoint);
     const runtime=runtimeFor(this.home,{endpoint})?.value;
-    const result=await startOwnedCodex(rpc,peer.cwd,sourcePermission,()=>{this.requireMember(peer.id);return beforeLaunch?.();},beforeCreate,this.modelProfile(peer),id=>{
+    const result=await startOwnedCodex(rpc,peer.cwd,sourcePermission,guard,beforeCreate,this.modelProfile(peer),id=>{
       if(!this.invalidated.has(endpoint+'|'+id)){
         this.ownedRoutes.created({peer:{...peer,sessionId:id},endpoint:{address:endpoint,epoch:endpoint,peerId:peer.id,mode:'app-server',
           pid:runtime?.pid??null,procStart:runtime?.procStart??null,...(runtime?{runtimeId:runtime.id}:{}),active:true,seenAt:Date.now()}},rpc);
       }
     }),thread=result.thread;
     try{
+      await guard();
       await rpc.request('thread/name/set',{threadId:thread.id,name:peer.name},{mutation:true});
+                                                   
+      await guard();
+      await rpc.request('thread/settings/update',{threadId:thread.id,approvalPolicy:result.approvalPolicy},{mutation:true});
       if(runtime?.peerId===peer.id){
                                                       
         const saved=runtimeFor(this.home,{id:runtime.id,endpoint});
@@ -1733,12 +1738,16 @@ export class CodexAdapter extends EventEmitter {
     const profile={model:thread.model??undefined,effort:thread.reasoningEffort??undefined};
     if(!withTier)return profile;
     if(!codexThreadIdle(thread))throw new BridgeError('profile_unverified','无法在非空闲线程核对当前服务档位。');
-    const saved=await readAppliedSessionSettings(thread.path??endpoint.nativeSession?.transcriptPath,peer.sessionId!,offset);
+    let saved:SessionProfile;
+    try{saved=await readAppliedSessionSettings(thread.path??endpoint.nativeSession?.transcriptPath,peer.sessionId!,offset);}
+    catch(error){
+                                           
+      if((error as BridgeError).code!=='policy_verification_failed')throw error;
+      guard();this.ownedRoutes.require({peer,endpoint},rpc);return{...profile,serviceTier:null};
+    }
     guard();this.ownedRoutes.require({peer,endpoint},rpc);
     const serviceTier=persistedServiceTier(saved);
-    if(serviceTier===undefined||saved.settings.model!==thread.model||saved.settings.reasoningEffort!==thread.reasoningEffort)
-      throw new BridgeError('profile_unverified','持久档位缺失或不属于当前模型设置，投递继续等待核验。');
-    return{...profile,serviceTier};
+    return{...profile,serviceTier:saved.settings.model===thread.model&&saved.settings.reasoningEffort===thread.reasoningEffort?serviceTier??null:null};
   }
                                                  
   async loadedRuntime(sessionId:string,configHome:string):Promise<ManagedRuntime|undefined>{

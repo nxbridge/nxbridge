@@ -38,7 +38,7 @@ export function resolveCli(host: Host, configured?: string,pathValue=process.env
 export async function runCli(host: Host, args: string[], options: { cwd?: string; timeout?: number; env?: NodeJS.ProcessEnv; config?: BridgeConfig;sessionId?:string;home?:string;launch?:import('../hosts/host-launch.js').HostLaunch;beforeSpawn?:()=>void|Promise<void>;onSpawn?:()=>void } = {}): Promise<string> {
   const config = options.config ?? loadConfig();
   const source=options.launch??selectHostLaunch(host,config,{cwd:options.cwd,sessionId:options.sessionId,home:options.home});
-  const selection={...source,env:options.env??source.env,cwd:options.cwd??process.cwd()};
+  const selection={...source,env:options.env??source.env,cwd:options.cwd??source.cwd};
   const verified=await verifyLaunchImages(selection,image=>runSelectedCli(host,['--version'],{...selection,executable:{command:image,prefix:[]}},{...options,timeout:8000,beforeSpawn:undefined,onSpawn:undefined}));
   if(verified!==undefined&&args.length===1&&args[0]==='--version')return verified;
   return runSelectedCli(host,args,selection,options);
@@ -71,5 +71,5 @@ async function runSelectedCli(host:Host,args:string[],selection:HostLaunch,optio
 export function spawnCli(host: Host, args: string[], options: Parameters<typeof spawn>[2] = {}, config = loadConfig(),home?:string): ChildProcess {
   const selection=selectHostLaunch(host,config,{cwd:typeof options?.cwd==='string'?options.cwd:undefined,home}),exe=selection.executable;
   const argv=host==='claude'?claudeLaunchArgs(exe.prefix,args,typeof options?.cwd==='string'?options.cwd:selection.cwd):[...exe.prefix,...args];
-  return spawn(exe.command,argv,{ windowsHide: true, env:selection.env,...options, shell: false });
+  return spawn(exe.command,argv,{ windowsHide: true, cwd:selection.cwd,env:selection.env,...options, shell: false });
 }

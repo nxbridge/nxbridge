@@ -21,12 +21,13 @@ test('当前磁盘信任按原生校验区分缺失、内容变更和已信任�
 test('新控制进程只读取目标配置与 hooks 清单，不写入信任或创建工作线程',async t=>{
   const home=temporary(t),configHome=temporary(t),script=path.join(home,'hook-control.mjs'),calls=path.join(home,'calls.jsonl'),file=path.join(configHome,'config.toml'),before='[hooks.state]\n';
   writeFileSync(file,before,'utf8');
-  writeFileSync(script,`import{createInterface}from'node:readline';import{appendFileSync}from'node:fs';createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);appendFileSync(${JSON.stringify(calls)},JSON.stringify({method:m.method,params:m.params,configHome:process.env.CODEX_HOME})+'\\n');if(m.id)console.log(JSON.stringify({id:m.id,result:m.method==='initialize'?${JSON.stringify(codexInitializeResult)}:m.method==='hooks/list'?{data:[{hooks:[${JSON.stringify(nativeHook('trusted'))}]}]}:{}}));});`,'utf8');
+  writeFileSync(script,`import{createInterface}from'node:readline';import{appendFileSync}from'node:fs';createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);appendFileSync(${JSON.stringify(calls)},JSON.stringify({method:m.method,params:m.params,configHome:process.env.CODEX_HOME,cwd:process.cwd()})+'\\n');if(m.id)console.log(JSON.stringify({id:m.id,result:m.method==='initialize'?${JSON.stringify(codexInitializeResult)}:m.method==='hooks/list'?{data:[{hooks:[${JSON.stringify(nativeHook('trusted'))}]}]}:{}}));});`,'utf8');
   assert.equal(await readCodexHookTrust({...DEFAULT_CONFIG,codexBinary:script},home,configHome,home),'trusted');
   const methods=readFileSync(calls,'utf8').trim().split('\n').map(line=>JSON.parse(line));
   assert.deepEqual(methods.map(row=>row.method),['initialize','initialized','hooks/list']);
   assert.deepEqual(methods[0].params.clientInfo,{name:'codex-backend',title:null,version:''});
   assert.ok(methods.every(row=>path.resolve(row.configHome)===path.resolve(configHome)));
+  assert.ok(methods.every(row=>path.resolve(row.cwd)===path.resolve(home)));
   assert.deepEqual(methods.at(-1).params,{cwds:[home]});assert.equal(readFileSync(file,'utf8'),before);
 });
 

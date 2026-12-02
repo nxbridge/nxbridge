@@ -11,7 +11,18 @@ import { cleanInstanceEnvironment, neutralEnvironment } from '../process/environ
 import { captureUserLaunch, profileState, saveUserProfile, setPreferredProfiles, type LaunchProfile } from '../hosts/launch-profiles.js';
 import { launchMetadata, launchStatus, prepareOwnedLaunch, selectHostLaunch, spawnSelectedHost } from '../hosts/host-launch.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
-import {runCli} from '../process/host-command.js';
+import {runCli,spawnCli} from '../process/host-command.js';
+
+test('短命控制与代理子进程沿用选定项目目录，不继承协调器目录',async t=>{
+  const home=temporary(t),cwd=temporary(t),script=path.join(home,'cwd.mjs');
+  writeFileSync(script,'console.log(process.cwd());','utf8');
+  const config={...DEFAULT_CONFIG,codexCommand:[process.execPath,script],codexHome:home};
+  const launch=selectHostLaunch('codex',config,{home,cwd});
+  assert.equal((await runCli('codex',[],{home,config,launch})).trim(),cwd);
+  const current=t.mock.method(process,'cwd',()=>cwd);
+  const child=spawnCli('codex',[],{stdio:['ignore','pipe','pipe']},config,home);current.mock.restore();let output='';
+  child.stdout!.on('data',data=>output+=data);assert.equal((await once(child,'close'))[0],0);assert.equal(output.trim(),cwd);
+});
 
 function profile(directory:string,patch:Partial<LaunchProfile>={}):LaunchProfile{
   const configHome=path.join(directory,'native-home');mkdirSync(configHome,{recursive:true});

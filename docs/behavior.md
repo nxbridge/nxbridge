@@ -489,8 +489,8 @@ nxbridge setup --clear-claude-command
    - `host`（遵循配置）：用宿主自己的设置（Codex 的 `config.toml`、Claude 的 settings）。这份设置和你自己的 Codex / Claude 共用，默认模型一变，之后新建的后台搭档也跟着变。
    - `frozen`：记下下一个新建搭档实际用上的值，以后新建的都沿用。记下的值存在 nxbridge 私有状态里；改回别的值会清除它。
 
-- 服务档位可选 `standard`（标准）和 `fast`（优先处理，更快，费用更高）。Codex 收到的分别是 `default` 和 `priority`。
-- 新建的后台 Codex 在接手第一项任务前，先核对 Codex 实际采用的服务档位。Codex 没有采用时，撤掉这个还没开始工作的会话，消息留着不发，报 `profile_service_tier_unavailable`。
+- 服务档位填 Codex 的档位名，nxbridge 原样转给 Codex，不判断当前模型有没有这一档：`standard`（标准）和 `fast`（优先处理，更快，费用更高）换成 Codex 的 `default` 和 `priority`，其他档位名（例如 `ultrafast`）原样传过去。模型不支持时由 Codex 报错，nxbridge 照原文显示。
+- 新建或修改后，Codex 报告的档位和要求的不一样，或者没有报告档位时，搭档照常工作，状态里写明“要求的档位”和“Codex 报告的档位（或未报告）”。
 - nxbridge 推荐的模型在你的模型服务里用不了时，报告宿主给出的原因，不改用别的模型。可以新建时指定别的模型，或把 `profile_source` 改成 `host`。
 - `status`、`doctor` 和 `config get` / `config list` 按项显示实际值和来源：nxbridge 推荐、nxbridge 配置、此搭档单独指定、宿主配置、冻结。
 - 这些设置只管新建。已经在运行的后台搭档、接回的之前的会话，都按会话自己的设置接着跑；恢复和重启时沿用会话记录里的模型、推理强度和服务档位，并核对实际值。
@@ -498,7 +498,7 @@ nxbridge setup --clear-claude-command
 **修改已有的后台搭档：**
 
 ```sh
-nxbridge partner-profile codex --model <模型> --effort <推理强度> --service-tier <standard|fast>
+nxbridge partner-profile codex --model <模型> --effort <推理强度> --service-tier <档位>
 nxbridge partner-profile claude --effort high
 nxbridge partner-profile codex --reset
 ```
@@ -508,7 +508,7 @@ nxbridge partner-profile codex --reset
 - 换模型后，这个会话的提示缓存要重新建立，接下来几轮的花费会高一些。
 - 后台 Codex：模型、推理强度和服务档位都在同一会话里切换，从下一轮开始生效。
 - 后台 Claude：托管子进程（Linux / WSL）在同一会话里切换；推理强度 `max` 只能在新建时指定，不能中途切换。原生后台（Windows 默认）暂时不支持修改已经在运行的会话，因为 Claude 能做到这一点的命令会同时改掉你所有新会话的默认模型；会说明原因，可以改为新建一个指定了模型的后台搭档。
-- 宿主明确拒绝（例如模型名不对）时，搭档继续用原来的设置，结果里写明原因。切换结果不明（超时、断线），或者核对发现实际值和指定的不一致时，先暂停给它投递新消息，直到核对清楚或用 `--reset` 清除为止，避免它在既不是你指定、也不知道是什么的设置下继续工作。
+- 宿主明确拒绝（例如模型名不对）时，搭档继续用原来的设置，结果里写明原因。切换结果不明（超时、断线），或者核对发现实际值和指定的不一致时，先暂停给它投递新消息，直到核对清楚或用 `--reset` 清除为止，避免它在既不是你指定、也不知道是什么的设置下继续工作。服务档位除外：只在状态里如实写明，不暂停投递。
 - `--reset` 清除这个搭档单独记下的选择；正在运行的会话保持当前的设置，之后恢复和重启也沿用会话自己记录的设置。配置里的默认值只用于以后新建的搭档。
 - 指定的选择跟着成员保存：后台掉线自动恢复、重启时都会用它，并核对宿主实际采用的值；不一致时停下报告，不用别的模型继续。
 - 接手后交还：托管子进程交给你时，前台按当前固定的模型和推理强度启动。你在前台用 `/model` 或 `/effort` 改了，交还后台时沿用前台实际的值，并清除之前单独记下的选择。推理强度从 Claude 对 `/effort` 的原生回执里读取，不额外执行命令；读不出时只放弃推理强度这一项，由 Claude 自己决定，模型照常沿用，不暂停投递。
@@ -871,7 +871,7 @@ max_references = 1024
 | `hosts.{codex,claude}.command / binary / home` | 启动命令、程序路径、配置目录 | 敏感 |
 | `hosts.codex.endpoint / auth_token_env` | 现有 App Server 地址；认证 token 所在的环境变量名（只存名字，不存值） | 敏感 |
 | `partners.{codex,claude}.model / effort` | 新建后台搭档用的模型和推理强度，写明时优先于 `profile_source` 的默认值 | 敏感 |
-| `partners.codex.service_tier` | 新建后台 Codex 用的服务档位：`standard` 或 `fast`，写明时优先于 `profile_source` 的默认值 | 敏感 |
+| `partners.codex.service_tier` | 新建后台 Codex 用的服务档位：Codex 的档位名（`standard`、`fast`，或 Codex 提供的其他档位如 `ultrafast`，原样转给 Codex），写明时优先于 `profile_source` 的默认值 | 敏感 |
 | `partners.{codex,claude}.profile_source` | `recommended`（默认）用 nxbridge 推荐的值；`host` 遵循宿主自己的配置；`frozen` 记下下一个新建搭档实际用的值，以后新建都沿用 | 敏感 |
 | `hosts.claude.sdk_user_prompt` | 默认 `false`。设为 `true` 时，经 Claude SDK 提交、又不来自 Claude 桌面端或 VS Code 的主会话输入（例如 Paseo 这类自带界面的工具）也算本人输入，用于 nxbridge 的新工作阶段、解除中断，以及用户活动和空闲判断。Claude 本身照常处理这些输入，与这个设置无关。每次遇到这类输入时重新读取配置，改完从下一条输入起生效。配置确认、开关和配对仍只认原有的本人来源，被拒时提示改用系统终端的 `nxbridge` 命令。打开后，脚本或工具通过 SDK 运行的 Claude（如 `claude -p`）发出的输入也会算作本人输入 | 敏感 |
 
