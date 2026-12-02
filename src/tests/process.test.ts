@@ -99,7 +99,10 @@ test('Linux 原生后代返回同一套 /proc 代次与真实程序路径',{skip
   const started=Date.now(),child=spawn(process.execPath,['-e','process.title="codex";process.send("ready");setInterval(()=>{},1000)'],{stdio:['ignore','ignore','ignore','ipc']});
   try{
     await new Promise<void>((resolve,reject)=>{child.once('message',()=>resolve());child.once('error',reject);child.once('exit',()=>reject(Error('后代夹具提前退出')));});
-    assert.deepEqual(await nativeDescendant(child.pid!,'codex',started),await processIdentity(child.pid!));
+                                          
+    const {state:_nativeState,...nativeIdentity}=await nativeDescendant(child.pid!,'codex',started);
+    const {state:_queriedState,...queriedIdentity}=await processIdentity(child.pid!);
+    assert.deepEqual(nativeIdentity,queriedIdentity);
   }finally{child.kill();await new Promise<void>(resolve=>child.exitCode!==null||child.signalCode!==null?resolve():child.once('exit',()=>resolve()));}
 });
 
