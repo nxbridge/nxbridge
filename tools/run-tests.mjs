@@ -37,10 +37,11 @@ const {recordOwnedProcess,rememberOwnedChild,releaseOwnedProcess}=await import('
 const {assignGatedWindowsJob,windowsHookIdentityHelper}=await import('../dist/process/windows/windows-hook-identity.js');
 const {windowsPowerShell}=await import('../dist/shared/windows-tools.js');
 const {spawnPosixSupervisor,posixSupervisorExit}=await import('../dist/process/posix/posix-supervisor.js');
-const {cleanupTestProcesses,registerTestDirectory}=await import('../dist/process/test-processes.js');
+const {cleanupTestProcesses,registerTestDirectory,snapshotTestServices,testServiceLeaks}=await import('../dist/process/test-processes.js');
 const {ownedProcessState,stopOwnedProcess}=await import('../dist/process/process-stop.js');
 const {atomicJson}=await import('../dist/shared/files.js');
 registerTestDirectory(registry);
+const servicesBefore=snapshotTestServices();
 const gate=path.join(scopeHome,'start.json');
 const launch=process.platform==='win32'?spawn:spawnPosixSupervisor;
 const child=launch(process.execPath,['--import',new URL('./test-process-gate.mjs',import.meta.url).href,...args],{cwd:workspace,env:{...process.env,NXBRIDGE_TEST_START_GATE:gate},windowsHide:true,stdio:'inherit'});
@@ -74,7 +75,9 @@ try{
   if(rootRecord)try{await releaseOwnedProcess(rootRecord);}catch(error){trackingErrors.push(String(error));}
   else if(child.exitCode===null&&child.signalCode===null){if(root)try{await stopOwnedProcess(root,{force:true});}catch(error){trackingErrors.push(String(error));}else child.kill();}
   const cleanup=await cleanupTestProcesses();
-  console.log(JSON.stringify({testProcessCleanup:{scope,trackedPids:[...new Set(cleanup.pids)],processes:cleanup.processes,notes:cleanup.notes,diagnostics:cleanup.diagnostics,trackingErrors}}));
+  const untrackedServices=testServiceLeaks(servicesBefore);
+  for(const service of untrackedServices)cleanup.notes.push(`隔离服务 ${service.pid}/${service.startedAt} 未被回收，home=${service.home}；保留监督证据，未扩大停止权限。`);
+  console.log(JSON.stringify({testProcessCleanup:{scope,trackedPids:[...new Set(cleanup.pids)],processes:cleanup.processes,untrackedServices,notes:cleanup.notes,diagnostics:cleanup.diagnostics,trackingErrors}}));
   if(cleanup.notes.length||trackingErrors.length){process.exitCode=1;console.error('测试进程清理尚未完成，证据保留：'+registry);}
   else{
     if(realpathSync(registry)!==registry||path.dirname(registry)!==parent)throw Error('测试归属目录越界，未清理');

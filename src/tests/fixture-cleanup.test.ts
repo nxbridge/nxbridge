@@ -1,12 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
+import {spawn} from 'node:child_process';
 import path from 'node:path';
 import {chmodSync,existsSync,mkdirSync,readFileSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
 import { temporary, temporaryDirectory } from './support/temporary.js';
 import {startNativeTestHost} from './support/native-launch.js';
 import {processIdentity} from '../process/process.js';
 import {ownedProcessState} from '../process/process-stop.js';
+import {snapshotTestServices,testServiceLeaks} from '../process/test-processes.js';
+
+test('Linux 监督器发现丢失登记的隔离服务，不停止它或误报开始前的服务',{skip:process.platform!=='linux'},async t=>{
+  const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),before=snapshotTestServices();
+  const env:NodeJS.ProcessEnv={...process.env,NXBRIDGE_HOME:home};delete env.NXBRIDGE_TEST_SCOPE;delete env.NXBRIDGE_PROCESS_REGISTRY;
+  const child=spawn(process.execPath,['-e','process.send("ready");setInterval(()=>{},1000)','service'],{env,stdio:['ignore','ignore','inherit','ipc']});
+  const ended=once(child,'exit');t.after(async()=>{child.kill();await ended;await temp.cleanup();});
+  await once(child,'message');const identity=await processIdentity(child.pid!);
+  assert.deepEqual(testServiceLeaks(before).filter(value=>value.pid===child.pid),[{pid:identity.pid,startedAt:identity.startedAt,home}]);
+  assert.equal(testServiceLeaks(snapshotTestServices()).some(value=>value.pid===child.pid),false);
+  assert.equal(await ownedProcessState(identity),'alive');
+});
 
 test('Windows 夹具清理支持只读 Git 长路径，目录联接之外的文件保持原样',{skip:process.platform!=='win32'},async t=>{
   const outside=temporary(t),sentinel=path.join(outside,'sentinel');writeFileSync(sentinel,'外部文件','utf8');chmodSync(sentinel,0o444);

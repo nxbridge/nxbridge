@@ -60,6 +60,8 @@ test('重复准备保留稳定入口及未变文件，清理废弃文件而不�
   const f=fixture(t),root=await preparePlugins(f.home),target=path.join(root,'plugins','codex'),bridge=path.join(target,'bridge.cjs'),old=new Date('2000-01-01T00:00:00Z');
   utimesSync(bridge,old,old);const before=statSync(bridge).mtimeMs;writeFileSync(path.join(target,'obsolete.js'),'已废弃','utf8');
   await preparePlugins(f.home);assert.equal(statSync(bridge).mtimeMs,before);assert.equal(existsSync(path.join(target,'obsolete.js')),false);assert.ok(existsSync(path.join(target,'.mcp.json')));
+  const server=readJson<any>(path.join(target,'.mcp.json')).mcpServers.claude;
+  for(const name of ['NXBRIDGE_PROCESS_REGISTRY','NXBRIDGE_TEST_SCOPE']){assert.ok(server.env_vars.includes(name),'原生 MCP 必须转交测试归属变量');assert.equal(server.env?.[name],undefined,'插件只声明变量名，不固化本次测试路径或范围');}
 });
 
 test('嵌套来源清单在安装与卸载中使用同一归属判定',async t=>{

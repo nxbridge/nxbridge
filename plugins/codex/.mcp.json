@@ -3,7 +3,9 @@
     "claude": {
       "command": "node",
       "env_vars": [
-        "CODEX_HOME"
+        "CODEX_HOME",
+        "NXBRIDGE_PROCESS_REGISTRY",
+        "NXBRIDGE_TEST_SCOPE"
       ],
       "args": [
         "${CODEX_PLUGIN_ROOT}/bridge.cjs",
