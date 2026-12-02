@@ -18,6 +18,7 @@ import { mergeObservedFields, type FieldObservation } from '../../storage/observ
 import { modStaleNotice, MOD_STALE_NOTICE_MS } from '../../integration/mod/mod-reload.js';
 import {memberEnabled} from '../member-control.js';
 import type {CodexDeliveryHold} from '../delivery/codex-delivery-gate.js';
+import {codexRuntimeEndpoint,codexRuntimeRoute,type CodexRuntimeRoute} from '../../hosts/codex/codex-lineage.js';
 
 export interface IntegrationEvidence {
   nativeHookDurations?:{event:string;durationMs:number}[];
@@ -26,7 +27,7 @@ export interface IntegrationEvidence {
   nativeSessionAt?:number;firstNativeInteractionAt?:number;mcpInteractionAt?:number;
                                                      
   currentModAt?:number;
-  hookTimeouts?:{count:number;firstAt:number;lastAt:number;limitSeconds?:number};hookTrustIssue?:HookTrustIssue;
+  hookTimeouts?:{count:number;firstAt:number;lastAt:number;limitSeconds?:number};hookTrustIssue?:HookTrustIssue;hookRuntime?:CodexRuntimeRoute;
   wakeQueueError?:string;pickup?:{exhausted?:boolean;attempts:number;error?:string;anchor?:string;scope?:string};
   subagentHold?:{batchId:string;reason:string;
                                                                                 
@@ -189,14 +190,18 @@ export class PairAnomalies {
     });
   }
   private scope(peer:Peer):string{return JSON.stringify([peer.sessionId,this.store.bindings.current(peer.id)?.epoch]);}
+  private normalizeEvidence(peer:Peer,value:IntegrationEvidence|undefined,scope:string):IntegrationEvidence{
+    if(value?.scope!==scope)return{scope,since:Date.now(),turnsWithoutHook:0};
+    if(!value.hookRuntime||this.store.endpoints(peer.id).some(endpoint=>endpoint.active&&codexRuntimeEndpoint(endpoint,value.hookRuntime!,'route')))return value;
+                                       
+    const current={...value};delete current.hookError;delete current.hookTrustIssue;delete current.hookTimeouts;delete current.hookRuntime;return current;
+  }
   private currentEvidence(peer:Peer,scope=this.scope(peer)):IntegrationEvidence{
-    const value=this.store.setting<IntegrationEvidence>('integration:'+peer.id);
-    return value?.scope===scope?value:{scope,since:Date.now(),turnsWithoutHook:0};
+    return this.normalizeEvidence(peer,this.store.setting<IntegrationEvidence>('integration:'+peer.id),scope);
   }
   evidence(peer:Peer):IntegrationEvidence{
     const key='integration:'+peer.id,previous=this.store.setting<IntegrationEvidence>(key),scope=this.scope(peer);
-    if(previous?.scope===scope)return previous;
-    const value:IntegrationEvidence={scope,since:Date.now(),turnsWithoutHook:0};this.store.setSetting(key,value);return value;
+    const value=this.normalizeEvidence(peer,previous,scope);if(value!==previous)this.store.setSetting(key,value);return value;
   }
   restarted(peer:Peer):void{this.store.setSetting('integration:'+peer.id,{scope:this.scope(peer),since:Date.now(),turnsWithoutHook:0});}
   hookTimings(peer:Peer):{peerId:string;source:string;events:{event:string;count:number;lastMs:number;p50Ms:number;p95Ms:number;maxMs:number;samplesMs:number[]}[]}|undefined{
@@ -207,7 +212,7 @@ export class PairAnomalies {
     });
     return{peerId:peer.id,source:'codex hook/completed',events};
   }
-  integration(peer:Peer,input:{nativeHook?:{event:string;durationMs:number};turn?:true;turnFailed?:true;turnId?:string;hook?:true;hookSeen?:true;sessionStart?:true;nativeInput?:true;hookError?:string;hookTrustIssue?:HookTrustIssue|null;modVersion?:string;modRevision?:string;mod?:true;mcp?:true;wakeQueueError?:string|null;pickup?:IntegrationEvidence['pickup']|null;subagentHold?:IntegrationEvidence['subagentHold']|null}):void{
+  integration(peer:Peer,input:{nativeHook?:{event:string;durationMs:number};turn?:true;turnFailed?:true;turnId?:string;hook?:true;hookSeen?:true;sessionStart?:true;nativeInput?:true;hookError?:string;hookRuntime?:CodexRuntimeRoute|null;hookTrustIssue?:HookTrustIssue|null;modVersion?:string;modRevision?:string;mod?:true;mcp?:true;wakeQueueError?:string|null;pickup?:IntegrationEvidence['pickup']|null;subagentHold?:IntegrationEvidence['subagentHold']|null}):void{
     const value=this.currentEvidence(peer);
     if(input.sessionStart){value.nativeSessionAt=Date.now();delete value.firstNativeInteractionAt;}
     if((input.nativeInput||input.turn)&&value.firstNativeInteractionAt===undefined)value.firstNativeInteractionAt=Date.now();
@@ -221,15 +226,18 @@ export class PairAnomalies {
                                                              
     if(input.turnFailed&&input.turnId&&value.lastTurnId===input.turnId&&value.lastHookTurnId!==input.turnId&&value.failedTurnId!==input.turnId){value.turnsWithoutHook=Math.max(0,value.turnsWithoutHook-1);value.failedTurnId=input.turnId;}
                                                      
-    if(input.hook){delete value.hookError;delete value.hookTimeouts;delete value.hookTrustIssue;}
+    if(input.hook){delete value.hookError;delete value.hookTimeouts;delete value.hookTrustIssue;delete value.hookRuntime;}
     if(input.nativeHook)value.nativeHookDurations=[...(value.nativeHookDurations??[]),input.nativeHook].slice(-40);
     if(input.hookError){
-      if(value.hookError!==input.hookError)delete value.hookTrustIssue;
-      if(hookTimedOut(input.hookError)){
+      const active=this.store.endpoints(peer.id).filter(endpoint=>endpoint.active),route=input.hookRuntime===undefined?(active.length===1?active[0]:undefined):input.hookRuntime&&active.find(endpoint=>codexRuntimeEndpoint(endpoint,input.hookRuntime!,'route'));
+      if(route&&hookTimedOut(input.hookError)){
         void this.resources?.request('hook_timeout');
         const now=Date.now(),limit=/timed out after\s+(\d+(?:\.\d+)?)s\b/i.exec(input.hookError);value.hookTimeouts={count:(value.hookTimeouts?.count??0)+1,firstAt:value.hookTimeouts?.firstAt??now,lastAt:now,...(limit?{limitSeconds:Number(limit[1])}:{})};
-        if(value.hookError&&hookTimedOut(value.hookError))delete value.hookError;
-      }else value.hookError=input.hookError.slice(0,1000);
+        if(value.hookError&&hookTimedOut(value.hookError)){delete value.hookError;delete value.hookRuntime;}
+      }else if(route){
+        if(value.hookError!==input.hookError)delete value.hookTrustIssue;
+        value.hookError=input.hookError.slice(0,1000);value.hookRuntime=codexRuntimeRoute(route);
+      }
     }
     if(input.hookTrustIssue!==undefined){if(input.hookTrustIssue)value.hookTrustIssue=input.hookTrustIssue;else delete value.hookTrustIssue;}
     const prior=value.modObservation??(value.modVersion||value.modRevision?{value:{version:value.modVersion,revision:value.modRevision},source:'prior-mod',context:value.scope,observedAt:value.modSeenAt??value.since}:undefined);

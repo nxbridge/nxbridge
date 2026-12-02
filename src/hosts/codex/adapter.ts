@@ -69,7 +69,7 @@ interface RecycleAdmission {input:RegisterInput;rpc:RpcClient;runtime:ManagedRun
 const recycleCommandKey=(launch:HostLaunch)=>createHash('sha256').update(JSON.stringify(launch.executable)).digest('hex');
 export interface CodexRestartOptions {
   identityMigration?:boolean;verificationRecovery?:boolean;lostSocketRecovery?:boolean;requesterSession?:string;
-  verifyDelivery?:(thread:CodexThread)=>Promise<void>;beforeStop?:()=>void|Promise<void>;beforeLaunch?:()=>void|Promise<void>;
+  verifyDelivery?:(thread:CodexThread)=>Promise<void>;beforeStop?:()=>void|Promise<void>;beforeLaunch?:()=>void|Promise<void>;onStopSubmitted?:()=>void;
 }
 interface AppServerConnectionProof {runtimeId:string;image:string;socket:UnixSocketProof}
 
@@ -451,7 +451,7 @@ export class CodexAdapter extends EventEmitter {
       const observeNotification=(message:RpcMessage)=>{
         const id=message.params?.threadId;
         if(typeof id==='string'&&(['thread/unloaded','thread/closed','thread/archived'].includes(message.method??'')||message.method==='thread/status/changed'&&message.params.status?.type==='notLoaded'))forgetChild(id);
-        this.notify(endpoint,message);
+        this.notify(endpoint,message,runtime);
       };
       rpc.on('threadAbsent',(id:string)=>{
         if(this.clients.get(endpoint)!==rpc||!id)return;
@@ -473,7 +473,7 @@ export class CodexAdapter extends EventEmitter {
         if(typeof threadId==='string'&&typeof turnId==='string'&&/^item\/(?:agentMessage|reasoning|commandExecution)\/.*(?:Delta|delta)$/.test(message.method??'')){
                                                  
           const progress={method:message.method,params:{threadId,turnId}};
-          this.observeAfterHandoff(progress,()=>{if(this.clients.get(endpoint)===rpc)this.notify(endpoint,progress);},JSON.stringify([endpoint,threadId,turnId]));
+          this.observeAfterHandoff(progress,()=>{if(this.clients.get(endpoint)===rpc)this.notify(endpoint,progress,runtime);},JSON.stringify([endpoint,threadId,turnId]));
           return;
         }
         this.observeAfterHandoff(message,()=>{if(samePhysical())observeNotification(message);});
@@ -595,9 +595,9 @@ export class CodexAdapter extends EventEmitter {
     if(registration&&nativeState&&nativeState.revision>readRevision)registration.state=nativeState.state;
     if(registration){const home=this.configHomes.get(endpoint);if(home)registration.endpoint.configHome=home;const runtime=runtimeFor(this.home,{endpoint})?.value;if(runtime){recordManagedSessionLaunch(this.home,thread.id,thread.cwd,runtime);registration.endpoint.runtimeId=runtime.id;if(runtime.pid&&runtime.procStart){registration.endpoint.pid=runtime.pid;registration.endpoint.procStart=runtime.procStart;}}this.emit('register',registration,memberId);}
   }
-  private notify(endpoint:string,message:RpcMessage):void {
+  private notify(endpoint:string,message:RpcMessage,runtime?:ManagedRuntime):void {
     if(this.disabledThreads.has(endpoint+'|'+(message.params?.threadId??message.params?.thread?.id)))return;
-    this.emit('native',{address:endpoint,message});
+    this.emit('native',{address:endpoint,message,...(runtime?{runtime:{runtimeId:runtime.id,pid:runtime.pid??null,procStart:runtime.procStart??null}}:{})});
     const p=message.params??{};
     if(message.method==='thread/started'&&p.thread){
       const rpc=this.clients.get(endpoint);if(rpc)observeCodexThreadIdentity(rpc,p.thread);
@@ -1192,7 +1192,7 @@ export class CodexAdapter extends EventEmitter {
         if(!prepared.authenticatedLoopback)await socketDirectory(this.home);
         guard('prepare');
       }
-      return restartCodexRuntime({peer,endpoint,home:this.home,connect:address=>this.connect(address),...(interrupted?.sessionVerification?{profile:interrupted.sessionVerification.profile}:{}),verifyDelivery:options.verifyDelivery,onStopped:()=>this.emit('runtimeStopped',endpoint),...(options.identityMigration?{
+      return restartCodexRuntime({peer,endpoint,home:this.home,connect:address=>this.connect(address),...(interrupted?.sessionVerification?{profile:interrupted.sessionVerification.profile}:{}),verifyDelivery:options.verifyDelivery,onStopSubmitted:options.onStopSubmitted,onStopped:()=>this.emit('runtimeStopped',endpoint),...(options.identityMigration?{
         inspect:async(address:string)=>{
           const rpc=await connectAppServer(address,this.config,this.tokens.get(address),this.home,{readOnly:true});
           this.installThreadGuard(rpc,address,id=>{const lease=this.migrationLeases.get(rpc);return lease?.id===id&&lease.current()?lease:undefined;});

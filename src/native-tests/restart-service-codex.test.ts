@@ -12,7 +12,7 @@ import { readModelBody } from './model-http-fixture.js';
 import { CodexAdapter, connectAppServer } from '../hosts/codex/adapter.js';
 import { verifyDedicatedCodex } from '../hosts/codex/codex-isolation.js';
 import { planCodexResume, readSessionProfile, withPersistedCodexPermission } from '../hosts/codex/codex-session-profile.js';
-import { restartRequestText } from '../app/commands/restart-text.js';
+import {restartRequestText} from '../hosts/codex/codex-restart-text.js';
 import { brokerCall } from '../ipc/ipc.js';
 import {PACKAGE_ROOT} from '../shared/package-location.js';
 import {atomicJson,readJson} from '../shared/files.js';

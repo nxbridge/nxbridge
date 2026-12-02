@@ -261,14 +261,31 @@ await server.connect(new StdioServerTransport());
     live=store.accept(pair,partner,'只返回重启后隔离检查答案','queued-before-restart');assert.equal(live.attempts,0);
     return restart(...args);
   });
-  const request_id='native-restart-timing',result=await broker.dispatch('codex.restart',{request_id,...(named?{partner:true,actor:{host:'claude',sessionId:partner.sessionId,callId:'native-partner-restart'}}:{})}) as any;pids.add(result.pid);
+                                             
+  const hookTrust=t.mock.method((broker as any).hookTrust,'check',async()=> 'trusted');
+  if(!named)store.updatePeer(peer.id,{state:'paused',pauseReason:'interrupted'});
+  broker.pairAnomalies.integration(store.peer(peer.id),{hookError:'plugin contents changed; hook approval required'});
+  const staged=await broker.dispatch('open',{host:'codex',peer_id:peer.id}) as any;
+  assert.equal(staged.hookRestart.session_id,peer.sessionId);assert.equal(staged.hookRestart.runtime.pid,child.pid);
+  assert.equal(store.setting('takeover:'+peer.id),undefined);assert.equal(liveProcess(child.pid),true);
+  const target={peer_id:staged.hookRestart.peer_id,pair_id:staged.hookRestart.pair_id,session_id:staged.hookRestart.session_id};
+  const request_id='native-restart-timing',result=await broker.dispatch('codex.restart',{request_id,...target,expected_runtime:staged.hookRestart.runtime,preserve_pause:true,...(named?{partner:true,actor:{host:'claude',sessionId:partner.sessionId,callId:'native-partner-restart'}}:{})}) as any;pids.add(result.pid);
   duringRestart.mock.restore();
   assert.equal(result.restarted,true);assert.equal(result.session_id,peer.sessionId);assert.notEqual(result.pid,child.pid);assert.equal(liveProcess(child.pid),false);
   assert.deepEqual(await broker.dispatch('codex.restart.result',{request_id}),result);
+  const opened=await broker.dispatch('open',{host:'codex',...target}) as any;
+  assert.equal(opened.hookRestart,undefined);assert.equal(opened.peer.sessionId,peer.sessionId);assert.equal(opened.endpoint.pid,result.pid);assert.ok(opened.leaseId);
+  await broker.dispatch('open.return',{peer_id:peer.id,session_id:peer.sessionId,lease_id:opened.leaseId,foreground_outcome:'not_started'});
+  hookTrust.mock.restore();assert.equal(requests.length,beforeRequests,'刷新和接管本身不启动模型轮次');
   const timing=store.events(0,10000).filter(event=>event.type==='codex.restart.timing').map(event=>event.data as CodexRestartTiming).find(value=>value.requestId===request_id);
   assert.ok(timing);assert.equal(timing.target?.pid,child.pid);assert.equal(timing.replacement?.pid,result.pid);assert.equal(timing.outcome,'complete');
   for(const stage of ['terminal_proof_first','profile_snapshot','terminal_proof_final','delivery_proof','stop_process','cleanup_owners','launch_selection','reserve_runtime','spawn_process','native_handshake','native_resume','broker_post_ack']){
-    const measurement=timing.stages[stage];assert.ok(measurement,stage);assert.ok(!measurement.failed&&measurement.lastAtMs>=measurement.firstAtMs,stage);
+    const measurement:CodexRestartTiming['stages'][string]=timing.stages[stage]!;assert.ok(measurement,stage);assert.ok(measurement.lastAtMs>=measurement.firstAtMs,stage);
+    if(stage==='native_handshake'){
+                                                                        
+      assert.ok(measurement.count<=60);assert.equal(measurement.count-(measurement.failed??0),1);
+      assert.ok(timing.stages.start_replacement!.lastAtMs>=measurement.lastAtMs);assert.equal(timing.stages.start_replacement!.failed,undefined);
+    }else assert.equal(measurement.failed,undefined,JSON.stringify({stage,...measurement}));
   }
   assert.deepEqual(store.message(uncertain.id),unknownBefore,'完整历史核验只解除重启阻塞，未知消息的正文、状态及投递次数保持原样');
   assert.equal(store.currentPair()?.id,pair.id);assert.equal(store.peer(peer.id).owner,'nxbridge');assert.equal(requests.length,beforeRequests,'冷恢复本身不调用模型');
@@ -281,7 +298,15 @@ await server.connect(new StdioServerTransport());
   const refreshedMcp=await restored.request('mcpServerStatus/list',{threadId:peer.sessionId,limit:100});
   assert.ok(JSON.stringify(refreshedMcp).includes('RESTART_MCP_V2_TOOL'),'原生 MCP 初始化完成后应包含新版工具');
   restored.on('notification',message=>{if(message.method==='turn/completed')completed.add(message.params.turn.id);});
-  const priorTurns=new Set(completed);releaseDelivery();await broker.pump();await wait(()=>store.message(live.id).state==='contextObserved'&&[...completed].some(id=>!priorTurns.has(id)));
+  const priorTurns=new Set(completed);releaseDelivery();
+  if(!named){
+    await broker.pump();assert.equal(store.peer(peer.id).state,'paused');assert.equal(store.peer(peer.id).pauseReason,'interrupted');
+    assert.equal(store.message(live.id).state,'accepted');assert.equal(store.message(live.id).attempts,0);assert.equal(requests.length,beforeRequests);
+    await broker.dispatch('resume',{peer_id:peer.id});
+  }
+  await broker.pump();
+  try{await wait(()=>store.message(live.id).state==='contextObserved'&&[...completed].some(id=>!priorTurns.has(id)));}
+  catch(error){t.diagnostic(JSON.stringify({peer:store.peer(peer.id),message:store.message(live.id),hold:(broker as any).codexDelivery.hold(store.peer(peer.id)),direct:(broker as any).codexDirect.status(peer.id),requests:requests.length,faults:store.faults.status()}));throw error;}
   assert.match(store.message(live.id).evidence!,/item\/completed|原生持久历史/);assert.equal(store.message(live.id).attempts,1);
   assert.equal(requests.length,beforeRequests+1);const delivered=requests.at(-1);assert.equal(delivered.model,before.model);assert.equal(delivered.reasoning.effort,before.reasoningEffort);
   const replayedReasoning=delivered.input.find((item:any)=>item.type==='reasoning'&&item.id===reasoning.id);

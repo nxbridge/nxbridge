@@ -21,15 +21,16 @@ import type { CodexThread } from './adapter.js';
 import { completeRestartProfile, prepareRestartProfile } from './codex-restart-profile.js';
 import type { CodexServiceTierError } from './codex-service-tier.js';
 import { timeCodexRestart, traceCodexRestartReplacement } from './codex-restart-timing.js';
+import type {CodexRuntimeRoute} from './codex-lineage.js';
 
 export interface CodexRestartResult {endpoint:string;oldPid:number;pid:number;resumed:any;notes?:string[]}
-export interface RestartSelector extends TargetSelector {partner?:true}
+export interface RestartSelector extends TargetSelector {partner?:true;expected_runtime?:CodexRuntimeRoute;preserve_pause?:true}
 export type CodexChildWorkMethod='thread/queue/list'|'thread/backgroundTerminals/list';
 export interface CodexChildWorkPage {data:unknown[];nextCursor?:string|null}
 interface Runtime {endpoint:string;pid:number;procStart?:string}
 interface CodexStopOptions {
   peer:Peer;endpoint:Endpoint;home:string;connect:(address:string)=>Promise<RpcClient>;guard:()=>void;
-  profile?:SessionProfile;inspect?:(address:string)=>Promise<RpcClient>;verifyDelivery?:(thread:any)=>Promise<void>;observeThread?:(thread:any)=>void;onStopped?:()=>void;
+  profile?:SessionProfile;inspect?:(address:string)=>Promise<RpcClient>;verifyDelivery?:(thread:any)=>Promise<void>;observeThread?:(thread:any)=>void;onStopped?:()=>void;onStopSubmitted?:()=>void;
   acquire?: (rpc:RpcClient,runtime:ManagedRuntime)=>Promise<SessionProfile>;
   borrowLostSocket?:(saved:ManagedRuntime,native:ProcessIdentity)=>Promise<RpcClient>;
   beforeStop?:()=>void|Promise<void>;
@@ -309,6 +310,7 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
     if(rpc.closed)throw new BridgeError('disconnected','原生连接在停止前断开，未停止原会话。');
     preserve?.();
     stopSubmitted=true;
+    options.onStopSubmitted?.();
     await timeCodexRestart('stop_process',()=>stopOwnedProcess({pid:saved.pid!,startedAt:saved.procStart!},{timeout:15000}));
     timeCodexRestart('old_runtime_offline',()=>options.onStopped?.());
     rpc.close();

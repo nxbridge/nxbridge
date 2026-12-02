@@ -5,6 +5,7 @@ import { registration } from './support/registration.js';
 import { assertNoPendingCodexWork, manualCodexRestart, restartArguments } from '../hosts/codex/codex-restart.js';
 import { RpcClient } from '../ipc/rpc.js';
 import {BridgeError} from '../shared/errors.js';
+import {modelError} from '../integration/mcp/model-error.js';
 import {type Endpoint,type Peer,type DeliveryState} from '../types.js';
 
 test('重启参数只接受 Codex 和可选的原会话 ID，用户窗口仅给出原生步骤',async t=>{
@@ -27,6 +28,39 @@ test('默认只选择当前配对；显式指定也不能选择未知会话或�
   await assert.rejects(broker.dispatch('codex.restart',{session_id:'unknown'}),{code:'session_missing'});
   store.register(registration('codex','child',{kind:'subagent',parentId:'x'}));
   await assert.rejects(broker.dispatch('codex.restart',{session_id:'child'}),{code:'invalid_restart_target'});
+});
+
+test('显式会话不能绕过预检固定的成员或配对',async t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});
+  const other=f.store.register(registration('codex','other-session'));
+  for(const selector of [{session_id:'x',peer_id:other.id,pair_id:pair.id},{session_id:'x',peer_id:f.x.id,pair_id:'another-pair'}]){
+    await assert.rejects(f.broker.dispatch('codex.restart.target',selector),{code:'pair_selector_mismatch'});
+    await assert.rejects(f.broker.dispatch('codex.restart',selector),{code:'pair_selector_mismatch'});
+  }
+  assert.equal(f.codex.ensured,0);assert.equal(f.codex.created.length,0);
+});
+
+for(const submitted of [false,true])test('停止前拒绝凭证来自停止边界并保存到请求回执：'+submitted,async t=>{
+  const f=fixture(t);f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});
+  (f.codex as any).restart=async(_peer:Peer,_endpoint:Endpoint,guard:()=>void,options:{onStopSubmitted?:()=>void})=>{
+    guard();if(submitted)options.onStopSubmitted?.();
+                            
+    throw new BridgeError('session_busy','原生状态发生变化');
+  };
+  const requestId='stop-phase-'+submitted,expected=submitted?undefined:'before_stop';
+  const check=(error:any)=>{assert.equal(error.code,'session_busy');assert.equal(error.restartPhase,expected);assert.equal(Object.hasOwn(modelError(error),'restartPhase'),false);return true;};
+  await assert.rejects(f.broker.dispatch('codex.restart',{peer_id:f.x.id,request_id:requestId}),check);
+  assert.equal(f.store.restartRequest(requestId)?.error?.restartPhase,expected);
+  await assert.rejects(f.broker.dispatch('codex.restart.result',{request_id:requestId}),check);
+});
+
+test('协调器代次不符的拒绝同样证明尚未提交停止并保留请求回执',async t=>{
+  const f=fixture(t);f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});
+  const request_id='changed-broker';
+  const check=(error:any)=>{assert.equal(error.code,'broker_changed');assert.equal(error.restartPhase,'before_stop');return true;};
+  await assert.rejects(f.broker.dispatch('codex.restart',{peer_id:f.x.id,request_id,broker_pid:process.pid+1,broker_generation:'another'}),check);
+  await assert.rejects(f.broker.dispatch('codex.restart.result',{request_id}),check);
+  assert.equal(f.codex.ensured,0);assert.equal(f.codex.created.length,0);
 });
 
 test('忙碌、审批、挂起问题、共享宿主和未确认消息都阻止自动重启',async t=>{

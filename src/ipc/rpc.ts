@@ -32,8 +32,8 @@ export class RpcClient extends EventEmitter {
       }
       if(message.error){
         if(pending.key&&String(message.error.code)==='-32601')circuits.set(pending.key,{code:String(message.error.code),message:message.error.message,until:Date.now()+900000});
-        const data=message.error.data as {uncertain?:boolean;issues?:unknown[];phase?:string;operation?:string;sqliteCode?:number;enable_command?:string}|undefined;
-        pending.reject(Object.assign(new DeliveryError(String(message.error.code),message.error.message,data?.uncertain===true),Array.isArray(data?.issues)?{issues:data.issues}:{},{...(typeof data?.enable_command==='string'?{enable_command:data.enable_command}:{}),...(data?.phase==='prepare'||data?.phase==='enqueue'?{phase:data.phase}:{}),...(data?.operation?{operation:data.operation}:{}),...(data?.sqliteCode===undefined?{}:{sqliteCode:data.sqliteCode})}));
+        const data=message.error.data as {uncertain?:boolean;issues?:unknown[];phase?:string;operation?:string;sqliteCode?:number;enable_command?:string;restartPhase?:string}|undefined;
+        pending.reject(Object.assign(new DeliveryError(String(message.error.code),message.error.message,data?.uncertain===true),Array.isArray(data?.issues)?{issues:data.issues}:{},{...(typeof data?.enable_command==='string'?{enable_command:data.enable_command}:{}),...(data?.restartPhase==='before_stop'?{restartPhase:data.restartPhase}:{}),...(data?.phase==='prepare'||data?.phase==='enqueue'?{phase:data.phase}:{}),...(data?.operation?{operation:data.operation}:{}),...(data?.sqliteCode===undefined?{}:{sqliteCode:data.sqliteCode})}));
       }else try{pending.onResponse?.();pending.resolve(message.result);}catch(error){pending.reject(error);}
     }else if(message.method)this.emit(message.id===undefined?'notification':'request',message);
   }

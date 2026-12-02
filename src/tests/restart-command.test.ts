@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import { restartCommand, restartResultCommand } from '../app/commands/restart-command.js';
+import {restartCodexClient as restartCommand,readCodexRestartResult as restartResultCommand} from '../hosts/codex/codex-restart-client.js';
 import { listenBroker } from '../ipc/ipc.js';
 import {ensureHome} from '../ipc/home.js';
 import {ipcAddress} from '../shared/local-paths.js';
