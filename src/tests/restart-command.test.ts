@@ -69,6 +69,39 @@ test('用户窗口只返回原生恢复步骤，不进入后台引导或停止�
   assert.equal((await restartCommand({},home)).text,'请在对应原生窗口恢复');
 });
 
+test('预检后协调器连接失败属于写入前拒绝，不保留结果不明的停止请求',async t=>{
+  const home=temporary(t);await ensureHome(home);let restarts=0,requestId='',closing:Promise<void>|undefined;
+  const server=await listenBroker(home,async method=>{
+    if(method==='ping')return{pid:process.pid};
+    if(method==='codex.restart.target')return{owner:'nxbridge',session_id:'pre-wire',broker:{pid:process.pid,generation:'before-close',windowsIndependent:true}};
+    restarts++;throw Error('不得收到变更请求');
+  });t.after(()=>closing??server.close());
+  await assert.rejects(restartCommand({},home,id=>{requestId=id;closing=server.close();}),error=>(error as any).restartPhase==='before_stop');
+  await closing;assert.ok(requestId);assert.equal(restarts,0);
+});
+
+test('自动刷新从预检到变更请求保留 hooks 意图、原代次与暂停语义',async t=>{
+  const home=temporary(t);await ensureHome(home);
+  const runtime={mode:'app-server' as const,address:'unix://old',epoch:'old-epoch',pid:2147483647,procStart:'old-generation',runtimeId:'old-runtime'};
+  const server=await listenBroker(home,async(method,params:any)=>{
+    if(method==='ping')return{pid:process.pid};
+    assert.equal(params.hooks_refresh,true);assert.deepEqual(params.expected_runtime,runtime);assert.equal(params.preserve_pause,true);
+    if(method==='codex.restart.target')return{owner:'nxbridge',peer_id:'chosen',session_id:'same',broker:{pid:process.pid,generation:'same-broker',windowsIndependent:true}};
+    assert.equal(method,'codex.restart');return{restarted:true,text:'原会话刷新完成'};
+  });t.after(()=>server.close());
+  assert.equal((await restartCommand({peer_id:'chosen',hooks_refresh:true,preserve_pause:true,expected_runtime:runtime},home)).restarted,true);
+});
+
+test('原生工作进程的代次凭证随停止前拒绝返回，不靠解析提示正文',async t=>{
+  const home=temporary(t);await ensureHome(home);const blocker={pid:2147483647,procStart:'exact-child-generation'};
+  const server=await listenBroker(home,async method=>{
+    if(method==='ping')return{pid:process.pid};
+    if(method==='codex.restart.target')return{owner:'nxbridge',session_id:'same',broker:{pid:process.pid,generation:'same-broker',windowsIndependent:true}};
+    assert.equal(method,'codex.restart');throw Object.assign(new BridgeError('runtime_workload_active','需要等待实际工作进程'),{restartPhase:'before_stop',restartBlocker:blocker});
+  });t.after(()=>server.close());
+  await assert.rejects(restartCommand({},home),error=>{assert.equal((error as any).restartPhase,'before_stop');assert.deepEqual((error as any).restartBlocker,blocker);return true;});
+});
+
 test('搭档命令从预检到停止保留原生调用方及配对围栏，拒绝原因指明等待或停止',async t=>{
   const home=temporary(t);await ensureHome(home);const native={host:'claude' as const,pid:101,procStart:'caller'};let failure='';
   const server=await listenBroker(home,async(method,params:any)=>{

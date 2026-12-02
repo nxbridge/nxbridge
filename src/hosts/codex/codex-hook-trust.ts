@@ -1,21 +1,22 @@
-import { statSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync, statSync, type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import { configClient } from './stdio-codex.js';
 import { selectHostLaunch } from '../host-launch.js';
 import type { BridgeConfig, Peer } from '../../types.js';
-import { partnerRestartAdvice } from '../../app/commands/agent-command.js';
+import { trustRequiredAdvice } from './codex-hook-text.js';
+export { configHookTrustMessage, hookRefreshMessage, userWindowReloadText, type HookRefreshState } from './codex-hook-text.js';
 
 export type HookTrust='trusted'|'required'|'unknown';
 export type HookTrustIssue='hooks_trust_required'|'hooks_restart_required';
 export const hookApprovalRequired=(error:string)=>/plugin contents changed;\s*hook approval required/i.test(error);
 
-export function hookTrustMessage(peer:Pick<Peer,'id'|'owner'>,issue:HookTrustIssue,human=false,home?:string):string{
+export function hookTrustMessage(peer:Pick<Peer,'id'|'owner'>,issue:HookTrustIssue,human=false):string{
   if(issue==='hooks_trust_required')return human
     ?'Codex 的 nxbridge hooks 需要重新信任：在使用该配置目录的 Codex 窗口里打开 /hooks，信任 nxbridge。'
-    :'nxbridge hooks need re-trust: user opens /hooks in a Codex window using this config dir and trusts nxbridge; tell user';
+    :trustRequiredAdvice;
   if(peer.owner==='nxbridge')return human
-    ?`Codex 已信任新版 hooks，但这个后台会话仍使用旧定义或信任快照；搭档 Claude 会在它空闲时自动重启。要马上处理，可等它空闲后在 Codex 之外的终端运行 nxbridge restart codex --member ${peer.id}。`
-    :`hooks trusted on disk but this Codex session still runs old definitions/trust snapshot; ${partnerRestartAdvice(home)}`;
+    ?`Codex 已信任新版 hooks，但这个后台会话还在用旧的信任状态；nxbridge 会在它空闲时自动按原会话重启。要马上处理，可在它空闲后在 Codex 之外的终端运行 nxbridge restart codex --member ${peer.id}。`
+    :`hooks trusted on disk; this bg session still runs old snapshot; nxbridge auto-restarts it (same session) when idle; if hooks keep failing, tell user: when idle run nxbridge restart codex --member ${peer.id} outside codex`;
   return human
     ?'Codex 已信任新版 hooks，但该会话仍使用旧定义或信任快照；请等它空闲后退出并按原会话 ID 恢复，或重新打开该 Codex 会话。'
     :'hooks trusted on disk but this Codex session still runs old definitions/trust snapshot; when idle, user exits and resumes the same session id (or reopens it); tell user';
@@ -38,21 +39,103 @@ export async function readCodexHookTrust(config:BridgeConfig,home:string,configH
   }finally{await client.close();}
 }
 
-const stamp=(home:string)=>{
-  try{const value=statSync(path.join(home,'config.toml'));return value.mtimeMs+':'+value.size;}
-  catch(error){return(error as NodeJS.ErrnoException).code==='ENOENT'?'missing':undefined;}
-};
+const cacheLifetime=60000;
 
-                                              
+function trustPaths(home:string,cwd:string):[home:string,cwd:string]|undefined{
+                                        
+  try{return [realpathSync.native(path.resolve(home)),path.resolve(cwd)];}
+  catch{return undefined;}
+}
+
+type FileStamp=[file:string,metadata:string];
+
+function fileStamp(file:string,info:BigIntStats):FileStamp{
+  return [file,`${info.dev}:${info.ino}:${info.mode}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`];
+}
+
+function addConfigStamp(stamps:FileStamp[],file:string):void{
+  const info=statSync(file,{bigint:true,throwIfNoEntry:false});
+  if(info)stamps.push(fileStamp(file,info));
+}
+
+function addTreeStamps(stamps:FileStamp[],root:string):void{
+  const base=statSync(root,{bigint:true,throwIfNoEntry:false});
+  if(!base)return;
+  const pending=[{file:root,info:base}];
+  while(pending.length){
+    const {file,info}=pending.pop()!;
+    stamps.push(fileStamp(file,info));
+    if(!info.isDirectory())continue;
+    for(const name of readdirSync(file).sort()){
+      const child=path.join(file,name);
+      pending.push({file:child,info:lstatSync(child,{bigint:true})});
+    }
+  }
+}
+
+                                                
+function trustStamp(home:string,cwd:string):string|undefined{
+  try{
+                                   
+    const stamps:FileStamp[]=[home,cwd].map(directory=>{
+      const info=statSync(directory,{bigint:true});return[directory,`${info.dev}:${info.ino}`];
+    });
+    addConfigStamp(stamps,path.join(home,'config.toml'));
+    addTreeStamps(stamps,path.join(home,'.hook-trust'));
+    addTreeStamps(stamps,path.join(home,'plugins','cache','nxbridge-local','nxbridge'));
+    addConfigStamp(stamps,path.join(cwd,'config.toml'));
+    for(let directory=cwd;;){
+      addConfigStamp(stamps,path.join(directory,'.codex','config.toml'));
+      const parent=path.dirname(directory);
+      if(parent===directory)break;
+      directory=parent;
+    }
+    return JSON.stringify(stamps);
+  }catch{return undefined;}
+}
+
+interface TrustCheck {
+  stamp:string|undefined;
+  work:Promise<HookTrust>;
+  settled?:{at:number;result:HookTrust};
+}
+
+function stillCurrent(check:TrustCheck,stamp:string|undefined):boolean{
+  if(stamp!==undefined&&check.stamp===stamp)return true;
+                                    
+  check.stamp=undefined;
+  return false;
+}
+
+                                   
 export class CodexHookTrust {
-  private checks=new Map<string,{stamp:string|undefined;at:number;pending:boolean;work:Promise<HookTrust>}>();
+  private checks=new Map<string,TrustCheck>();
   constructor(private read:(configHome:string,cwd:string)=>Promise<HookTrust>){}
-  check(configHome:string,cwd:string):Promise<HookTrust>{
-    const key=JSON.stringify([path.resolve(configHome),path.resolve(cwd)]),current=stamp(configHome),previous=this.checks.get(key);
-    if(current===undefined)return Promise.resolve('unknown');
-    if(previous&&(previous.pending||current!==undefined&&previous.stamp===current&&Date.now()-previous.at<60000))return previous.work;
-    const entry={stamp:current,at:Date.now(),pending:true,work:undefined as unknown as Promise<HookTrust>};
-    entry.work=Promise.resolve().then(()=>this.read(configHome,cwd)).then(result=>stamp(configHome)===current?result:'unknown').catch(()=>'unknown' as const).finally(()=>{entry.pending=false;});
-    this.checks.set(key,entry);return entry.work;
+  current(configHome:string,cwd:string):HookTrust{
+    return this.snapshot(configHome,cwd).trust;
+  }
+  snapshot(configHome:string,cwd:string):{trust:HookTrust;revision?:string;checkedAt?:number}{
+    const paths=trustPaths(configHome,cwd);if(!paths)return{trust:'unknown'};
+    const entry=this.checks.get(JSON.stringify(paths));
+    if(!entry?.stamp||!stillCurrent(entry,trustStamp(...paths)))return{trust:'unknown'};
+    return{trust:entry.settled?.result??'unknown',revision:entry.stamp,checkedAt:entry.settled?.at};
+  }
+  check(configHome:string,cwd:string,options:{refreshExpired?:boolean}={}):Promise<HookTrust>{
+    const paths=trustPaths(configHome,cwd);if(!paths)return Promise.resolve('unknown');
+    const key=JSON.stringify(paths),stamp=trustStamp(...paths),previous=this.checks.get(key);
+    if(previous){
+      const valid=stillCurrent(previous,stamp);
+      if(!previous.settled||valid&&(options.refreshExpired===false||Date.now()-previous.settled.at<cacheLifetime))return previous.work;
+    }
+    if(stamp===undefined)return Promise.resolve('unknown');
+    const entry:TrustCheck={stamp,work:Promise.resolve().then(async()=>{
+      let result:HookTrust;
+      try{result=await this.read(...paths);}catch{result='unknown';}
+      if(!stillCurrent(entry,trustStamp(...paths)))result='unknown';
+      entry.settled={at:Date.now(),result};
+      return result;
+    })};
+    this.checks.set(key,entry);
+    return entry.work;
   }
 }

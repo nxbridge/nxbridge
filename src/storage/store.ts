@@ -86,7 +86,7 @@ export class Store {
                                     
     if(cooperationIds?.length)this.onCooperationChange?.([...new Set(cooperationIds)]);
   }
-  restartRequest(requestId:string):{type:string;response?:unknown;error?:{code:string;message:string;uncertain?:boolean;restartPhase?:'before_stop'}}|undefined{
+  restartRequest(requestId:string):{type:string;response?:unknown;error?:{code:string;message:string;uncertain?:boolean;restartPhase?:'before_stop';restartBlocker?:{pid:number;procStart:string;image?:string}}}|undefined{
     const row=statement(this.db,"SELECT type,data FROM events WHERE type IN ('codex.restart.requested','codex.restart.result') AND json_valid(data) AND json_extract(data,'$.requestId')=? ORDER BY seq DESC LIMIT 1").get(requestId);
     return row?{...JSON.parse(row.data as string),type:row.type}:undefined;
   }
@@ -97,7 +97,18 @@ export class Store {
     if(matches(this.message(messageId).evidence))return true;
     return statement(this.db,"SELECT json_extract(data,'$.evidence') AS evidence FROM events WHERE type='message.state' AND json_extract(data,'$.messageId')=? AND json_extract(data,'$.state')='contextObserved'").all(messageId).some(row=>matches(row.evidence));
   }
-  setting<T>(key: string): T | undefined { const r=statement(this.db,'SELECT value FROM settings WHERE key=?').get(key);if(!r)return;try{return JSON.parse(r.value as string) as T;}catch{throw new BridgeError('record_invalid','状态记录无法解析：'+key);} }
+  rawSetting(key:string):string|undefined{return statement(this.db,'SELECT value FROM settings WHERE key=?').get(key)?.value as string|undefined;}
+  preserveSetting(key:string,diagnosticKey:string):void{statement(this.db,'INSERT INTO settings(key,value,updated_at) SELECT ?,value,updated_at FROM settings WHERE key=?').run(diagnosticKey,key);}
+  unresolvedRestartRequests():{requestId:string;peerId?:string;sessionId?:string;expectedRuntime?:unknown}[]{
+    return statement(this.db,"SELECT seq,data FROM events WHERE type='codex.restart.requested' AND json_valid(data) AND json_extract(data,'$.hooksRefresh')=1").all().flatMap(row=>{
+      const value=JSON.parse(row.data as string);if(typeof value?.requestId!=='string')return[];
+      const result=this.restartRequest(value.requestId),restarted=(result?.response as {restarted?:boolean}|undefined)?.restarted;
+      if(statement(this.db,"SELECT 1 FROM events WHERE type='codex.hooks.verified' AND json_valid(data) AND json_extract(data,'$.requestId')=? LIMIT 1").get(value.requestId))return[];
+      if(statement(this.db,"SELECT 1 FROM events WHERE seq>? AND type='codex.restarted' AND json_valid(data) AND json_extract(data,'$.peerId')=? AND json_extract(data,'$.sessionId')=? LIMIT 1").get(row.seq as number,value.peerId??null,value.sessionId??null))return[];
+      return result?.type==='codex.restart.result'&&(typeof restarted==='boolean'||result.error?.restartPhase==='before_stop')?[]:[value];
+    });
+  }
+  setting<T>(key: string): T | undefined { const value=this.rawSetting(key);if(value===undefined)return;try{return JSON.parse(value) as T;}catch{throw new BridgeError('record_invalid','状态记录无法解析：'+key);} }
   setSetting(key: string, value: unknown): void { statement(this.db,'INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run(key,JSON.stringify(value),Date.now()); }
   ongoingCodexRecycles():string[]{
     return statement(this.db,`SELECT json_extract(value,'$.peerId') AS id FROM settings

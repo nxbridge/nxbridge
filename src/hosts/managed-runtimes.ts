@@ -15,12 +15,20 @@ export interface ManagedRuntime {
   endpoint:string;pid?:number;procStart?:string;wrapperPid?:number;wrapperProcStart?:string;
   configHome?:string;launchMethod?:string;createdAt:number;error?:string;failureCode?:string;launchSettled?:boolean;bootstrapRevision?:string;
   dedicated?:boolean;executable?:string;launchCommandKey?:string;version?:string;sessionId?:string;profileId?:string;authenticatedLoopback?:boolean;
+                                        
+  launchEnvironment?:{path?:string;pathExt?:string};
   sessionVerification?:{sessionId:string;profile:SessionProfile;restartSourceId?:string};
   coldResumeUnconfirmed?:{sessionId:string;pid:number;procStart:string;attempts?:1|2;transportClosed?:boolean;broker?:OwnedIdentity;connectionId?:string};
   childControlChecks?:{pid:number;procStart:string;pending:Record<string,string>};
   threadUnloadDelaySecs?:number;bootId?:string;
 }
 export interface RuntimeRecord {file:string;value:ManagedRuntime}
+                                               
+export function preparedLaunchEnvironment(env:NodeJS.ProcessEnv):NonNullable<ManagedRuntime['launchEnvironment']>{
+  const value=(name:string)=>Object.entries(env).find(([key])=>process.platform==='win32'?key.toUpperCase()===name:key===name)?.[1];
+  const path=value('PATH'),pathExt=value('PATHEXT');
+  return{...(path!==undefined?{path}:{}),...(pathExt!==undefined?{pathExt}:{})};
+}
                             
 export function writeExistingRuntime({file,value}:RuntimeRecord):void{
   if(value.kind==='owned'){atomicJson(file,value);return;}

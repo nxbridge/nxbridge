@@ -39,7 +39,8 @@ export async function restartCodexClient(params:RestartSelector,home=bridgeHome(
 
 async function requireRestartTarget(params:RestartSelector,home:string):Promise<{target:RestartTarget;manual?:RestartResult}>{
   try{
-    const target=await brokerCall<RestartTarget>('codex.restart.target',params,{home});
+    const target=await brokerCall<RestartTarget>('codex.restart.target',params,{home,...(params.hooks_refresh?{start:false}:{})});
+    if(params.session_id&&target.session_id&&params.session_id!==target.session_id)throw new BridgeError('session_changed','预检期间目标原会话已经变化，未停止任何后台。');
     if(target.owner==='user'&&target.text)return{target,manual:{text:target.text,restarted:false}};
     const runtime=target.runtime;
     const origin=await serviceOrigin();
@@ -51,11 +52,16 @@ async function requireRestartTarget(params:RestartSelector,home:string):Promise<
 
 async function performRestart(params:RestartSelector,home:string,onRequest?:(requestId:string)=>void):Promise<RestartResult>{
   const admission=await requireRestartTarget(params,home);if(admission.manual)return admission.manual;
-  const target=admission.target,controls={...(params.expected_runtime?{expected_runtime:params.expected_runtime}:{}),...(params.preserve_pause?{preserve_pause:true as const}:{})};
+  const target=admission.target,controls={...(params.expected_runtime?{expected_runtime:params.expected_runtime}:{}),...(params.preserve_pause?{preserve_pause:true as const}:{}),...(params.hooks_refresh?{hooks_refresh:true as const}:{})};
   const request_id=randomUUID(),deadline=performance.now()+180000;
   onRequest?.(request_id);
-  try{return withRequestText(await brokerCall<RestartResult>('codex.restart',{...(params.partner?{...params,peer_id:target.peer_id,pair_id:target.pair_id,session_id:target.session_id}:target.peer_id?{peer_id:target.peer_id,pair_id:target.pair_id,session_id:target.session_id}:{...params,session_id:target.session_id??params.session_id}),...controls,request_id,...(target.broker?.generation?{broker_pid:target.broker.pid,broker_generation:target.broker.generation}:{})},{home,start:false,mutation:true,timeout:60000,deadline}),request_id);}
+  let submitted=false;
+  try{return withRequestText(await brokerCall<RestartResult>('codex.restart',{...(params.partner?{...params,peer_id:target.peer_id,pair_id:target.pair_id,session_id:target.session_id}:target.peer_id?{peer_id:target.peer_id,pair_id:target.pair_id,session_id:target.session_id}:{...params,session_id:target.session_id??params.session_id}),...controls,request_id,...(target.broker?.generation?{broker_pid:target.broker.pid,broker_generation:target.broker.generation}:{})},{home,start:false,mutation:true,timeout:60000,deadline,writeAhead:()=>{submitted=true;}}),request_id);}
   catch(error){
+                                  
+    if(!submitted&&error instanceof Error)Object.assign(error,{restartPhase:'before_stop'});
+                                
+    if(error instanceof BridgeError&&['starting','stopping','handoff_retry'].includes(error.code))Object.assign(error,{restartPhase:'before_stop'});
     if(!(error instanceof DeliveryError&&error.uncertain))return withRequestError(error,request_id);
                                 
     let pending=false;

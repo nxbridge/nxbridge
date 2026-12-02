@@ -14,7 +14,7 @@ import { deliverClaudeInbox, type SessionRecord } from './claude-inbox.js';
 import { ClaudeReplySockets } from './claude-reply-sockets.js';
 export { canonicalPipe, peerKeyFile, peerAddress, encodePeerMessage, type SessionRecord } from './claude-inbox.js';
 import { claudeBackground, claudeBackgroundMode, requireClaudeBackground, CLAUDE_UNRESOLVED_LAUNCH_NOTICE } from './claude-capability.js';
-import { claudeChild, childCall, ensureClaudeChild, findClaudeChild, stopClaudeChild } from './claude-child.js';
+import { claudeChild, childCall, ensureClaudeChild, findClaudeChild, stopClaudeChild, type ClaudeChildLaunchCause } from './claude-child.js';
 import {probePeerRuntime} from '../../broker/health/probe.js';
 import {type RuntimeAvailability} from '../../broker/health/contracts.js';
 import { beginNativeLaunch, bindNativeLaunch, captureNativeProcess, failNativeLaunch, forgetNativeOwnership, nativeLaunchHandle, nativeOwnership, nativeOwnershipForSession, nativeSupervisorAvailable, saveNativeOwnership } from '../../process/owned-native.js';
@@ -146,7 +146,7 @@ export class ClaudeAdapter extends EventEmitter {
     const registration=claudeRegistration({record,pid:agent.pid},record.messagingSocketPath);registration.endpoint.configHome=directory;
     return{...registration,state:agent.status==='waiting'?'needsHuman':agent.status==='busy'?'busy':'ready'};
   }
-  async wake(peer:Peer,_endpoint?:Endpoint,_signal?:AbortSignal,beforeLaunch?:()=>void|Promise<void>,affinity?:{configHome?:string;executable?:string;profileId?:string;modelProfile?:ModelProfile}):Promise<void>{
+  async wake(peer:Peer,_endpoint?:Endpoint,_signal?:AbortSignal,beforeLaunch?:(cause?:ClaudeChildLaunchCause)=>void|Promise<void>,affinity?:{configHome?:string;executable?:string;profileId?:string;modelProfile?:ModelProfile}):Promise<void>{
     this.requireMember(peer);
     requireClaudeBackground(this.home,this.config);
     if(this.childMode()||peer.sessionId&&findClaudeChild(this.home,peer.sessionId)){

@@ -1369,14 +1369,28 @@ test('Mod 上报加载时的插件版本，状态栏按集成问题给出用户�
   h.response('status',{...status([]),partner:{state:'paused',owner:'user',pause_reason:'interrupted'}});await h.tick();assert.equal(h.statuses.at(-1),'Codex 窗口被你中断了，消息在等待（在该窗口继续后送达）');
   h.response('status',status([{code:'hooks_missing'},{code:'hooks_blocked'}]));await h.tick();assert.match(h.statuses.at(-1)!,/hook 执行失败.*doctor/);
   h.response('status',status([{code:'hooks_blocked'},{code:'hooks_trust_required'}]));await h.tick();assert.match(h.statuses.at(-1)!,/需要重新信任.*\/hooks/);
-  h.response('status',status([{code:'hooks_blocked'},{code:'hooks_restart_required'}]));await h.tick();assert.match(h.statuses.at(-1)!,/已信任新版 hooks.*Claude.*空闲.*自动重启.*自己开的.*重新打开/);
+  h.response('status',status([{code:'hooks_blocked'},{code:'hooks_restart_required'}]));await h.tick();assert.match(h.statuses.at(-1)!,/已信任新版 hooks.*nxbridge.*空闲.*自动按原会话重启.*自己开的.*退出后恢复原会话/);
                                    
   h.response('status',status([{code:'hooks_restart_required',peerId:'codex-peer',owner:'nxbridge'}]));await h.tick();
-  assert.match(h.statuses.at(-1)!,/后台 Codex 会话还在用旧版：Claude 会在它空闲时自动重启/);assert.doesNotMatch(h.statuses.at(-1)!,/你开的|自己开的/);
+  assert.match(h.statuses.at(-1)!,/后台 Codex 会话还在用旧版：nxbridge 会在它空闲时自动按原会话重启/);assert.doesNotMatch(h.statuses.at(-1)!,/你开的|自己开的/);
   h.response('status',status([{code:'hooks_restart_required',peerId:'codex-peer',owner:'user'}]));await h.tick();
   assert.match(h.statuses.at(-1)!,/你开的这个 Codex 窗口还在用旧版.*按原会话 ID 恢复/);assert.doesNotMatch(h.statuses.at(-1)!,/Claude 会/);
   h.response('status',status([{code:'hooks_restart_required',peerId:'a',owner:'user'},{code:'hooks_restart_required',peerId:'b',owner:'nxbridge'}]));await h.tick();
-  assert.match(h.statuses.at(-1)!,/nxbridge 后台的 Codex 会由 Claude.*自己开的/);
+  assert.match(h.statuses.at(-1)!,/nxbridge 后台的 Codex 会在空闲时自动按原会话重启.*自己开的/);
+                                                     
+  h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'waiting_idle'}]));await h.tick();assert.match(h.statuses.at(-1)!,/信任 hooks 后，nxbridge 会在后台 Codex 空闲时自动按原会话重启/);
+  h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'held',retry_command:'nxbridge restart codex --member codex-peer'}]));await h.tick();assert.match(h.statuses.at(-1)!,/自动重启没能确认完成.*nxbridge restart codex --member codex-peer/);
+  h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'blocked',blocker:{pid:4242,image:'node.exe'},retry_command:'nxbridge restart codex --member codex-peer'}]));await h.tick();assert.match(h.statuses.at(-1)!,/要等进程 4242 退出才能自动重启，退出后会自己重试；一直不退出、可以停掉的话.*--member codex-peer（这个进程可能会被一并结束）/);
+  h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'blocked',retry_command:'nxbridge restart codex --member codex-peer'}]));await h.tick();assert.match(h.statuses.at(-1)!,/没法确认后台 Codex 能安全重启.*--member codex-peer/);
+  h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'bootstrap_required',retry_command:'nxbridge bootstrap'}]));await h.tick();assert.match(h.statuses.at(-1)!,/独立后台还没启动：在普通 PowerShell 运行一次 nxbridge bootstrap/);
+  h.response('status',status([{scope:'config',code:'hooks_refresh_unavailable',reason:'attempts_invalid',file:'/d'}]));await h.tick();assert.match(h.statuses.at(-1)!,/自动重启记录损坏，已暂停给相关后台投递.*\/nxbridge/);
+  h.response('status',status([{scope:'config',code:'hooks_refresh_unavailable',reason:'records_invalid',file:'/d'}]));await h.tick();assert.match(h.statuses.at(-1)!,/刷新记录读不了.*投递不受影响/);
+  h.response('status',status([{code:'mcp_cleanup_incomplete',peerId:'codex-peer',processes:[{pid:11},{pid:12}]}]));await h.tick();assert.match(h.statuses.at(-1)!,/旧的 MCP 服务进程 11、12 退出尚未确认（可能还在运行；不影响投递/);
+  h.response('status',status([{code:'mcp_cleanup_incomplete',peerId:'codex-peer',processes:[{pid:11}]},{code:'hooks_blocked'}]));await h.tick();assert.match(h.statuses.at(-1)!,/hook 执行失败/);
+  h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'service_outdated',retry_command:'nxbridge bootstrap'}]));await h.tick();assert.match(h.statuses.at(-1)!,/后台服务还是旧版本.*普通终端运行一次 nxbridge bootstrap 让新版接手/);
+                                
+  h.response('status',status([{code:'hooks_restart_required',peerId:'codex-peer',owner:'user',session_id:'s-9',resume_command:"CODEX_HOME='/cfg' codex resume s-9"}]));await h.tick();assert.match(h.statuses.at(-1)!,/运行 CODEX_HOME='\/cfg' codex resume s-9 恢复/);
+  h.response('status',status([{scope:'config',code:'hooks_trust_required',config_home:'/cfg',user_windows:[{name:'甲',session_id:'s-1'}]}]));await h.tick();assert.match(h.statuses.at(-1)!,/配置目录 \/cfg.*信任后你开的 1 个 Codex 窗口要逐个退出再恢复原会话/);
   h.response('status',status([{code:'hooks_blocked'},{code:'mod_missing',peerId:'self',message:'后台说明'}]));await h.tick();assert.match(h.statuses.at(-1)!,/插件未登记或无响应/);
   h.response('status',status([{code:'hooks_blocked'},{code:'mod_stale'}]));await h.tick();assert.match(h.statuses.at(-1)!,/\/reload-plugins/);
   h.response('status',{...status(['mod_stale']),partner:{state:'needsHuman'}});await h.tick();assert.match(h.statuses.at(-1)!,/等待人工处理/);
@@ -1396,9 +1410,11 @@ test('Mod 上报加载时的插件版本，状态栏按集成问题给出用户�
   assert.match(h.statuses.at(-1)!,/还没加载新版规则.*后台 Codex 会由 Claude 择机自动重启/);assert.doesNotMatch(h.statuses.at(-1)!,/你开的/);
   h.response('status',{...status([{code:'contract_inactive',peerId:'codex-peer',owner:'user'}]),self:{id:'me',state:'ready'}});await h.tick();
   assert.match(h.statuses.at(-1)!,/还没加载新版规则.*你开的这个 Codex 窗口.*按原会话 ID 恢复/);assert.doesNotMatch(h.statuses.at(-1)!,/Claude/);
-                                                
-  h.response('status',{...status([{code:'hooks_restart_required',peerId:'codex-peer',owner:'user',session_id:'s-1',name:'甲'}]),self:{id:'me',state:'ready'}});await h.tick();
+                                                                   
+  h.response('status',{...status([{code:'hooks_restart_required',peerId:'codex-peer',owner:'user',session_id:'s-1',name:'甲',resume_command:'codex resume s-1'}]),self:{id:'me',state:'ready'}});await h.tick();
   assert.equal(h.statuses.at(-1),'Codex 已信任新版 hooks，但你开的这个 Codex 窗口「甲」还在用旧版：等它空闲后退出，再在项目目录的终端运行 codex resume s-1 恢复');
+  h.response('status',{...status([{code:'hooks_restart_required',peerId:'codex-peer',owner:'user',session_id:'s-1',name:'甲'}]),self:{id:'me',state:'ready'}});await h.tick();
+  assert.equal(h.statuses.at(-1),'Codex 已信任新版 hooks，但你开的这个 Codex 窗口「甲」还在用旧版：等它空闲后退出，再用这个窗口原来的 Codex 配置目录按会话 ID s-1 恢复');
   h.response('status',{...status([{code:'contract_inactive',peerId:'codex-peer',owner:'user',name:'乙'}]),partner:{state:'busy',delivery_mode:'daemon-direct'},self:{id:'me',state:'ready'}});await h.tick();
   assert.equal(h.statuses.at(-1),'Codex 还没加载新版规则，暂时检测不到“停下未回复”：在你开的那个 Codex 窗口「乙」里继续对话即可生效，不用重开或恢复');
   h.response('status',{...status([{code:'contract_inactive',peerId:'me'}]),self:{id:'me',state:'ready'}});await h.tick();assert.equal(h.statuses.at(-1),undefined);

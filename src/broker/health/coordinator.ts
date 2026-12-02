@@ -2,6 +2,8 @@ import {daemonDelivery,nativeDeliveryWait} from '../delivery/delivery-guidance.j
 import {permissionGuidance} from '../../integration/mcp/permission-guidance.js';
 import {observeCodexPermission,codexProfileEvidence} from '../../hosts/codex/codex-permission.js';
 import {daemonContextChanged} from '../../hosts/codex/daemon-wake.js';
+import {codexResumeCommand} from '../../hosts/codex/codex-hook-text.js';
+import {readMcpCleanup,refreshMcpCleanup} from './mcp-cleanup.js';
 import {Store} from '../../storage/store.js';
 import {brokerRecoveryNotice} from '../broker-outage.js';
 import {BridgeError,DeliveryError,describeError} from '../../shared/errors.js';
@@ -76,6 +78,7 @@ export class BrokerHealthCoordinator {
   private healthCheckedAt=0;
   private turnHealthProbes=new Map<string,{key:string;at:number}>();
   private pendingToolEvidence=new Map<string,{scope:string;tools:string[];complete:boolean}>();
+  private mcpCleanupChecks=new Map<string,Promise<void>>();
   constructor(private readonly environment:HealthEnvironment,private readonly services:HealthServices,private readonly hooks:HealthHooks){}
   private runtimeEndpoint(id:string):Endpoint|undefined{return this.environment.store.endpoint(id)??this.environment.store.endpoints(id).at(-1);}
   get pending():boolean{return this.healthRequests.size>0;}
@@ -181,6 +184,17 @@ export class BrokerHealthCoordinator {
 
   async trackHealth<T>(work:Promise<T>):Promise<T>{this.healthRequests.add(work);try{return await work;}finally{this.healthRequests.delete(work);}}
 
+  private checkMcpCleanup(peer:Peer):void{
+    const {store}=this.environment;
+    if(this.mcpCleanupChecks.has(peer.id)||!readMcpCleanup(store,peer))return;
+    const work=this.trackHealth(store.faults.run('mcp_cleanup:'+peer.id,async()=>{
+      if(await refreshMcpCleanup(store,peer,this.noticeAbort.signal)){
+        const pair=store.pairFor(peer.id);if(pair)this.refreshNoticeConditions(pair,'mcp_cleanup_changed');
+      }
+    })).then(()=>{}).finally(()=>{if(this.mcpCleanupChecks.get(peer.id)===work)this.mcpCleanupChecks.delete(peer.id);});
+    this.mcpCleanupChecks.set(peer.id,work);
+  }
+
   noticeScope(pair:Pair,sender:Peer):string{
       const partner=this.environment.store.peer(pair[otherHost(sender.host)]);
       return noticeScope(pair,sender,partner,this.environment.store.bindings.current(sender.id)?.epoch,this.environment.store.bindings.current(partner.id)?.epoch);
@@ -197,7 +211,7 @@ export class BrokerHealthCoordinator {
       for(const id of [pair.claude,pair.codex]){
         const peer=store.peer(id);
         if(degraded)this.services.deliveryHealth.enqueue(pair.id,id,{id:degraded.id,source:'broker_degraded',kind:'broker_degraded',wake:false,state:'pending',scope:this.noticeScope(pair,peer),message:'nxbridge coordinator is reachable but degraded in '+stages.join(', ')+'. Run nxbridge doctor once to inspect the failed stage and broker log; report the cause and next step. Do not replay messages or retry in a loop.'});
-        if(peer.host==='codex')this.hooks.refreshHookTrust(peer);
+        if(peer.host==='codex'){this.hooks.refreshHookTrust(peer);this.checkMcpCleanup(peer);}
         const health=this.peerHealth(peer);
         this.services.communicationTips.cooperation.observe(peer);
         const failure=this.hooks.ownedClaudeLaunchFailure(peer);
@@ -277,15 +291,15 @@ export class BrokerHealthCoordinator {
     }
 
   integrationIssues(peerId:string,includeMessage=false){
-      const peer=this.environment.store.peer(peerId),owner=peer.owner,issues=this.services.pairAnomalies.issues(peerId);let configHome:string|undefined;
-      if(issues.some(issue=>issue.kind==='hooks_trust_required')){
-        const homes=this.environment.store.endpoints(peerId).filter(endpoint=>endpoint.active).map(endpoint=>endpoint.configHome??this.environment.config.codexHome??codexHome());
-        if(!homes.length)configHome=this.environment.config.codexHome??codexHome();else if(homes.every(home=>sameDirectory(home,homes[0]!)))configHome=homes[0];
-      }
+      const peer=this.environment.store.peer(peerId),owner=peer.owner,issues=this.services.pairAnomalies.issues(peerId);
+                                                           
+      const homes=this.environment.store.endpoints(peerId).filter(endpoint=>endpoint.active).map(endpoint=>endpoint.configHome??this.environment.config.codexHome??codexHome());
+      const configHome=!homes.length?this.environment.config.codexHome??codexHome():homes.every(home=>sameDirectory(home,homes[0]!))?homes[0]:undefined;
       return issues.map(issue=>({peerId,code:issue.kind,...(includeMessage||issue.kind==='launch_failed'?{message:issue.message}:{}),
-        ...(['hooks_restart_required','contract_inactive','subagent_completion_held'].includes(issue.kind)?{owner,...(owner==='user'&&peer.sessionId?{session_id:peer.sessionId,name:peer.name}:{})}:{}),
+        ...(['hooks_restart_required','contract_inactive','subagent_completion_held'].includes(issue.kind)?{owner,...(owner==='user'&&peer.sessionId?{session_id:peer.sessionId,name:peer.name,...(peer.host==='codex'&&configHome?{resume_command:codexResumeCommand(peer.sessionId,configHome)}:{})}:{})}:{}),
         ...(issue.kind==='hooks_trust_required'&&configHome&&!sameDirectory(configHome,codexHome())?{config_home:configHome}:{}),
-        ...(issue.kind==='launch_failed'?{retry_command:'nxbridge open '+peer.host+' --member '+peer.id}:{})}));
+        ...(issue.kind==='launch_failed'?{retry_command:'nxbridge open '+peer.host+' --member '+peer.id}:{}),
+        ...(issue.kind==='mcp_cleanup_incomplete'?{processes:(readMcpCleanup(this.environment.store,peer)?.survivors??[]).map(({pid,image})=>({pid,...(image?{image}:{})}))}:{})}));
     }
 
   deliveryAdmission(peer:Peer,pair:Pair){

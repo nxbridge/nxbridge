@@ -16,6 +16,13 @@ for(const automatic of [false,true])test('原生重启未完成时，自动连�
   assert.equal(f.store.peer(f.x.id).state,automatic?'offline':'paused');assert.equal(f.store.peer(f.x.id).sessionId,'x');
 });
 
+test('保留暂停的重启失败不把原有中断改成重启故障暂停',async t=>{
+  const f=fixture(t);f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'paused',pauseReason:'interrupted'});
+  (f.codex as any).restart=async()=>{throw new BridgeError('restart_incomplete','替代线程尚未核验');};
+  await assert.rejects(f.broker.dispatch('codex.restart',{peer_id:f.x.id,preserve_pause:true}),{code:'restart_incomplete'});
+  assert.equal(f.store.peer(f.x.id).state,'paused');assert.equal(f.store.peer(f.x.id).pauseReason,'interrupted');
+});
+
 test('搭档重启只接受独立 Claude 的当前托管配对，预检目标不能换成其他成员',async t=>{
   assert.deepEqual(restartArguments(['codex','--partner']),{partner:true});
   for(const args of [['codex','--partner','--member','other'],['codex','--partner','other']])assert.throws(()=>restartArguments(args),{code:'invalid_arguments'});
@@ -175,7 +182,9 @@ test('停止前发现未确认提交则拒绝；成功后清除旧运行时告�
   let stopped=0,messageId='';
   (f.codex as any).restart=async(_peer:Peer,_endpoint:Endpoint,guard:()=>void)=>{messageId=f.store.accept(pair,f.c,'停止前新任务','late').id;f.store.claim(messageId);guard();stopped++;};
   await assert.rejects(f.broker.dispatch('codex.restart',input),{code:'delivery_unsettled'});assert.equal(stopped,0);assert.equal(f.store.message(messageId).state,'sending');f.store.transition(messageId,'contextObserved');
-  f.broker.pairAnomalies.integration(f.x,{hookError:'plugin contents changed; hook approval required',hookTrustIssue:'hooks_restart_required'});f.broker.pairAnomalies.observe(pair,f.store.peer(f.x.id));assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),true);
+  f.broker.pairAnomalies.integration(f.x,{hookError:'plugin contents changed; hook approval required',hookTrustIssue:'hooks_restart_required'});f.broker.pairAnomalies.observe(pair,f.store.peer(f.x.id));
+  assert.equal(f.broker.pairAnomalies.evidence(f.store.peer(f.x.id)).hookTrustIssue,'hooks_restart_required');
+  assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),!f.broker.codexHookAutoRefresh());
   (f.codex as any).restart=async(peer:Peer,endpoint:Endpoint,guard:()=>void)=>{guard();stopped++;f.store.adopt(peer.id,registration('codex','x',{state:'ready',endpoint:{...endpoint,address:'new',epoch:'new'}}));return{endpoint:'new',oldPid:1,pid:2,resumed:{model:'gpt-6.1-sol',reasoningEffort:'xhigh'}};};
   const result:any=await f.broker.dispatch('codex.restart',input);assert.equal(result.restarted,true);assert.equal(result.session_id,'x');assert.equal(stopped,1);
   assert.equal(f.broker.pairAnomalies.evidence(f.store.peer(f.x.id)).hookError,undefined);assert.equal(f.broker.pairAnomalies.evidence(f.store.peer(f.x.id)).lastHookAt,undefined);assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false);assert.equal(f.store.pairFor(f.c.id)?.id,pair.id);

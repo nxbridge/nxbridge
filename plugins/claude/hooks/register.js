@@ -26,15 +26,36 @@ const INTEGRATION_TEXT = {
   mod_missing: 'nxbridge 插件未登记或无响应（执行 /reload-plugins，或运行 nxbridge doctor 检查）',
                                                 
                                                       
-  hooks_trust_required: issue => issue?.config_home
+                                                       
+  hooks_trust_required: issue => (issue?.config_home
     ? `Codex 的 nxbridge hooks 需要重新信任（在使用配置目录 ${issue.config_home} 的 Codex 窗口里打开 /hooks，信任 nxbridge）`
-    : 'Codex 的 nxbridge hooks 需要重新信任（在 Codex 的 /hooks 里信任 nxbridge）',
-                                                                     
+    : 'Codex 的 nxbridge hooks 需要重新信任（在 Codex 的 /hooks 里信任 nxbridge）')
+    + (Array.isArray(issue?.user_windows) && issue.user_windows.length ? `；信任后你开的 ${issue.user_windows.length} 个 Codex 窗口要逐个退出再恢复原会话（命令见 /nxbridge）` : ''),
+                                                                               
   hooks_restart_required: {
-    nxbridge: 'Codex 已信任新版 hooks，但这个后台 Codex 会话还在用旧版：Claude 会在它空闲时自动重启，不用你操作',
+    nxbridge: 'Codex 已信任新版 hooks，但这个后台 Codex 会话还在用旧版：nxbridge 会在它空闲时自动按原会话重启，不用你操作',
     user: issue => `Codex 已信任新版 hooks，但你开的这个 Codex 窗口${issueName(issue)}还在用旧版：等它空闲后退出，再${resumeStep(issue)}`,
-    unknown: 'Codex 已信任新版 hooks，但该会话还在用旧版：nxbridge 后台的 Codex 会由 Claude 在它空闲时自动重启；你自己开的 Codex 窗口请重新打开会话',
+    unknown: 'Codex 已信任新版 hooks，但该会话还在用旧版：nxbridge 后台的 Codex 会在空闲时自动按原会话重启；你自己开的 Codex 窗口请退出后恢复原会话',
   },
+                                                       
+                                                                      
+  hooks_refresh_pending: issue => {
+    const command = typeof issue?.retry_command === 'string' && issue.retry_command ? issue.retry_command : undefined;
+    if (issue?.state === 'restarting') return '正在按原会话重启后台 Codex，加载更新后的插件';
+    if (issue?.state === 'held') return command
+      ? `后台 Codex 的自动重启没能确认完成，已暂停给它投递：等它空闲后在 Codex 之外的终端运行 ${command}`
+      : '后台 Codex 的自动重启没能确认完成，已暂停给它投递（运行 /nxbridge 查看）';
+    if (issue?.state === 'blocked') return Number.isSafeInteger(issue?.blocker?.pid)
+      ? `后台 Codex 要等进程 ${issue.blocker.pid} 退出才能自动重启，退出后会自己重试` + (command ? `；一直不退出、可以停掉的话，等它空闲后在 Codex 之外的终端运行 ${command}（这个进程可能会被一并结束）` : '（详情见 /nxbridge）')
+      : '没法确认后台 Codex 能安全重启，暂时没有自动重启，状态变化后会再试' + (command ? `；也可以等它空闲后在 Codex 之外的终端运行 ${command}` : '（详情见 /nxbridge）');
+    if (issue?.state === 'service_outdated') return 'nxbridge 后台服务还是旧版本，暂时没法自动重启后台 Codex' + (command ? `：在 Codex 之外的普通终端运行一次 ${command} 让新版接手` : '（运行 /nxbridge 查看要执行的命令）');
+    if (issue?.state === 'bootstrap_required') return `后台 Codex 要重启才能用上新插件，但 nxbridge 的独立后台还没启动：在普通 PowerShell 运行一次 ${command ?? 'nxbridge bootstrap'}`;
+    return 'Codex 插件已更新：信任 hooks 后，nxbridge 会在后台 Codex 空闲时自动按原会话重启，不用操作';
+  },
+                                                           
+  hooks_refresh_unavailable: issue => issue?.reason === 'attempts_invalid'
+    ? '后台 Codex 的自动重启记录损坏，已暂停给相关后台投递，消息保留（运行 /nxbridge 查看每个后台要执行的命令）'
+    : 'Codex 插件刷新记录读不了，后台 Codex 的自动重启已停用，投递不受影响（运行 /nxbridge 查看）',
   hooks_blocked: 'Codex 的 nxbridge hook 执行失败（Claude 会先自动诊断；也可在 Codex 的 /hooks 和 nxbridge doctor 里检查）',
   hooks_timeout: 'Codex 的 nxbridge hook 多次超时（可能机器负载高），消息可能延迟',
                                                   
@@ -56,10 +77,16 @@ const INTEGRATION_TEXT = {
     user: issue => `Codex 的子代理已做完，尚未确认你开的 Codex 窗口${issueName(issue)}接着处理：到那个窗口看一眼，没动就说一句继续，不用重跑子代理`,
     unknown: 'Codex 的子代理已做完，尚未确认主线程接着处理（运行 /nxbridge 查看原因；你开的窗口没动就到原窗口说一句继续）',
   },
+                                                      
+  mcp_cleanup_incomplete: issue => Array.isArray(issue?.processes) && issue.processes.length
+    ? `后台 Codex 重启后，旧的 MCP 服务进程 ${issue.processes.map(item => item?.pid).filter(Number.isSafeInteger).join('、')} 退出尚未确认（可能还在运行；不影响投递，不需要的话可以自己结束）`
+    : '后台 Codex 重启后，有旧的 MCP 服务进程退出尚未确认（可能还在运行；不影响投递；进程号见 /nxbridge）',
 };
                                                  
 const issueName = issue => typeof issue?.name === 'string' && issue.name ? `「${issue.name}」` : '';
-const resumeStep = issue => typeof issue?.session_id === 'string' && issue.session_id ? `在项目目录的终端运行 codex resume ${issue.session_id} 恢复` : '按原会话 ID 恢复';
+                                                                              
+const resumeStep = issue => typeof issue?.resume_command === 'string' && issue.resume_command ? `在项目目录的终端运行 ${issue.resume_command} 恢复`
+  : typeof issue?.session_id === 'string' && issue.session_id ? `用这个窗口原来的 Codex 配置目录按会话 ID ${issue.session_id} 恢复` : '按原会话 ID 恢复';
                                                                      
 const launchFailedText = issue => typeof issue?.message === 'string' && issue.message && issue.message.length <= 200 ? issue.message
   : typeof issue?.retry_command === 'string' && issue.retry_command ? `后台搭档启动失败，消息已保留：修复原因后运行 ${issue.retry_command} 重试（原因见 /nxbridge）`

@@ -1,5 +1,6 @@
 import type { Endpoint, Peer } from '../../types.js';
 import type { TurnHealth } from '../health/turn-health.js';
+import { codexResumeCommand } from '../../hosts/codex/codex-hook-text.js';
 
 export interface DeliveryWait {
   state:'waiting_native_input'|'waiting_native_interaction'|'paused'|'needs_human'|'context_changing'|'offline';
@@ -27,9 +28,9 @@ export function daemonDelivery(peer:Peer,endpoint:Endpoint|undefined,pending:num
   if(!pending&&peer.state!=='needsHuman')return{delivery_mode:'daemon-pull'};
   const state:DeliveryWait['state']=peer.state==='needsHuman'?'needs_human':transitioning||endpoint.pendingContext||contextChanged?'context_changing':!endpoint.active||peer.state==='offline'?'offline':peer.state==='paused'||pairPaused?'paused':peer.state==='busy'?'waiting_native_interaction':'waiting_native_input';
   const target='Codex 窗口「'+peer.name+'」（会话 '+peer.sessionId+'）';
-  const pickup='在'+target+'输入 nxbridge pickup 取件',resume=peer.sessionId?'如原窗口已关闭，请先在原项目终端运行 codex resume '+peer.sessionId+'，恢复同一会话后输入 nxbridge pickup。':'';
+  const pickup='在'+target+'输入 nxbridge pickup 取件',resumeCommand=peer.sessionId?codexResumeCommand(peer.sessionId,endpoint.configHome):undefined,resume=resumeCommand?'如原窗口已关闭，请先在原项目终端运行 '+resumeCommand+'，恢复同一会话后输入 nxbridge pickup。':'';
   const action=state==='waiting_native_input'?'请'+pickup:state==='waiting_native_interaction'?'等待'+target+'下一次原生交互取件；当前轮次可能在工具调用后取件，空闲后也可输入 nxbridge pickup':state==='paused'?(pairPaused?'配对已暂停，需要你先恢复配对，再'+pickup:'该窗口已暂停，需要先继续，再'+pickup):state==='needs_human'?'需要你先在'+target+'处理待办审批或问题，然后输入 nxbridge pickup；nxbridge 不会自动批准':state==='context_changing'?(contextChanged?'同一项目的 Codex 可能已切到新对话；请在要使用的对话中输入 nxbridge pair 重新配对，或回原会话输入 nxbridge pickup。原消息保留，不会自动转发':'等待'+target+'完成上下文核验后，输入 nxbridge pickup 取件'):'目标原生线程当前不可用，请确认原窗口是否仍打开';
-  return{delivery_mode:'daemon-pull',delivery_wait:{state,...(contextChanged&&state==='context_changing'?{reason:'native_context_changed' as const}:{}),host:'codex',member_id:peer.id,session_id:peer.sessionId,name:peer.name,pending,...(peer.sessionId?{resume_command:'codex resume '+peer.sessionId}:{}),message:(pending?pending+' 条消息已保存在 nxbridge 收件箱；尚未确认进入 Codex 上下文。':'该 Codex 会话正在等待人工处理。')+action+'。'+resume+(pending?'不要宣称已送达，也不要重发正文。':'')}};
+  return{delivery_mode:'daemon-pull',delivery_wait:{state,...(contextChanged&&state==='context_changing'?{reason:'native_context_changed' as const}:{}),host:'codex',member_id:peer.id,session_id:peer.sessionId,name:peer.name,pending,...(resumeCommand?{resume_command:resumeCommand}:{}),message:(pending?pending+' 条消息已保存在 nxbridge 收件箱；尚未确认进入 Codex 上下文。':'该 Codex 会话正在等待人工处理。')+action+'。'+resume+(pending?'不要宣称已送达，也不要重发正文。':'')}};
 }
 
 export function daemonCandidateNotice(state:Peer['state']):string{

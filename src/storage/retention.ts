@@ -87,6 +87,9 @@ export function pruneHistory(db:DatabaseSync,policy:RetentionConfig,now:number,p
     (SELECT seq FROM events WHERE type='health.alert' AND json_type(data,'$.health.fingerprint') IS NOT NULL ORDER BY seq LIMIT 8)`));
   db.prepare(                          embeddedSource("sql", `DELETE FROM settings WHERE key LIKE 'turnHealthDelivery:%' AND updated_at<? AND NOT EXISTS (SELECT 1 FROM pairs WHERE archived=0 AND settings.key LIKE 'turnHealthDelivery:'||pairs.id||':%')`)).run(cutoff);
   db.prepare(                          embeddedSource("sql", `DELETE FROM settings WHERE key LIKE 'codexFinalForward:%' OR key LIKE 'codexFinalForwardStreak:%'`)).run();
+                                           
+  db.prepare(                          embeddedSource("sql", `DELETE FROM settings WHERE key LIKE 'codexMcpCleanup:%' AND json_valid(value)
+    AND NOT EXISTS (SELECT 1 FROM peers WHERE settings.key='codexMcpCleanup:'||peers.id AND peers.session_id=json_extract(settings.value,'$.sessionId'))`)).run();
                                                
   db.prepare(                          embeddedSource("sql", `DELETE FROM settings WHERE key LIKE 'communicationTip:message:%' AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.id=substr(settings.key,length('communicationTip:message:')+1) AND settings.key='communicationTip:message:'||messages.id)`)).run();
   db.prepare(                          embeddedSource("sql", `DELETE FROM settings WHERE key LIKE 'syncTip:message:%' AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.id=substr(settings.key,length('syncTip:message:')+1) AND settings.key='syncTip:message:'||messages.id)`)).run();

@@ -1,15 +1,17 @@
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import {writeFileSync} from 'node:fs';
+import {chmodSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
-import {assertCodexRuntimeScope, forgetAbsentChildControls, probeCodexChildWork} from '../hosts/codex/codex-restart.js';
+import {assertCodexRuntimeScope, codexMcpCommandContext, finishStoppedCodexMcp, forgetAbsentChildControls, probeCodexChildWork} from '../hosts/codex/codex-restart.js';
 import {CodexAdapter, type CodexThread} from '../hosts/codex/adapter.js';
 import {observeCodexThreadIdentity} from '../hosts/codex/codex-evidence.js';
-import {removeManagedRuntime, runtimeFor, saveManagedRuntime, type ManagedRuntime} from '../hosts/managed-runtimes.js';
+import {preparedLaunchEnvironment, removeManagedRuntime, runtimeFor, saveManagedRuntime, type ManagedRuntime} from '../hosts/managed-runtimes.js';
+import type {LaunchProfile} from '../hosts/launch-profiles.js';
 import {managedMarker} from '../install/installation.js';
 import {RpcClient, type RpcMessage} from '../ipc/rpc.js';
 import {processIdentity} from '../process/process.js';
+import {matchesMcpCommand} from '../process/mcp-command.js';
 import {BridgeError} from '../shared/errors.js';
 import {atomicJson,readJson} from '../shared/files.js';
 import {DEFAULT_CONFIG,DEFAULT_RETENTION} from '../config/defaults.js';
@@ -48,6 +50,58 @@ function native(t:TestContext,values:CodexThread[],loaded=values.map(thread=>thr
   return{rpc,home,runtime,threads,queue,terminals,calls,scope,silence:(method?:string)=>{silent=method;},replyTerminals:(reply:typeof terminalReply)=>{terminalReply=reply;}};
 }
 const child=(id:string,parent='root',status='idle'):CodexThread=>({id,cwd:'/project',parentThreadId:parent,status:{type:status}});
+
+test('MCP 优先沿用本次准备启动的 PATH 与 PATHEXT，空值和缺项不借用旧档案或协调器环境',async t=>{
+  const home=temporary(t),cwd=path.join(home,'project'),preparedPath=path.join(home,'prepared-tools');
+  const native={pid:2147483647,parentPid:0,name:'codex',startedAt:'unknown'},runtime:ManagedRuntime={id:randomUUID(),owner:managedMarker(home),kind:'owned',state:'ready',endpoint:'private',createdAt:20,profileId:'original'};
+  const profile:LaunchProfile={id:'original',host:'codex',exe:process.execPath,version:'codex-cli 0.170.0',configHome:home,cwd,env:{PATH:path.dirname(process.execPath),PATHEXT:'.EXE'},sourceSession:'original',sourcePid:1,sourceGeneration:'1',capturedAt:10,dropped:[]};
+  const profiles=(value:LaunchProfile)=>atomicJson(path.join(home,'launch-profiles.json'),{version:1,profiles:[value],preferred:{}});
+  profiles(profile);
+  runtime.launchEnvironment=preparedLaunchEnvironment({PATH:preparedPath,PATHEXT:'.CMD;.EXE',API_TOKEN:'不应留存'});
+  saveManagedRuntime(home,runtime);
+  const saved=runtimeFor(home,{id:runtime.id})!.value;
+  assert.equal(JSON.stringify(saved).includes('不应留存'),false);
+  const context=await codexMcpCommandContext(home,saved,native,cwd);
+  assert.deepEqual(context,{cwd,path:preparedPath,pathExt:'.CMD;.EXE'});
+  assert.deepEqual(await codexMcpCommandContext(home,{...saved,profileId:undefined},native,cwd),{cwd,path:preparedPath,pathExt:'.CMD;.EXE'},'普通托管启动无需用户档案');
+  mkdirSync(preparedPath);
+  const wrapper=path.join(preparedPath,process.platform==='win32'?'mcp-wrapper.cmd':'mcp-wrapper');
+  writeFileSync(wrapper,process.platform==='win32'?'@echo off\r\n':'#!'+process.execPath+'\n','utf8');
+  if(process.platform!=='win32')chmodSync(wrapper,0o755);
+  const image=process.platform==='win32'?path.join(process.env.SystemRoot!,'System32','cmd.exe'):process.execPath;
+  const candidate={...native,image},argv=process.platform==='win32'?'"'+image+'" /e:ON /v:OFF /d /c ""'+wrapper+'" expected"':[image,wrapper,'expected'];
+  const command={command:'mcp-wrapper',args:['expected']};
+  assert.equal(matchesMcpCommand(candidate,argv,command,context),true,'裸命令包装器须由本次准备启动的 PATH/PATHEXT 解析');
+  assert.equal(matchesMcpCommand(candidate,argv,command,{cwd}),false,'缺少环境证据时不能借用当前协调器 PATH');
+  for(const environment of [{path:'',pathExt:''},{}]){
+    saveManagedRuntime(home,{...saved,launchEnvironment:environment});
+    const restored=runtimeFor(home,{id:runtime.id})!.value;
+    assert.deepEqual(await codexMcpCommandContext(home,restored,native,cwd),{cwd,path:environment.path,pathExt:environment.pathExt});
+  }
+  assert.deepEqual(await codexMcpCommandContext(home,{...runtime,launchEnvironment:undefined},native,cwd),{cwd,path:path.dirname(process.execPath),pathExt:'.EXE'});
+  for(const rejected of [{...profile,kind:'managed' as const},{...profile,capturedAt:21}]){
+    profiles(rejected);
+    assert.deepEqual(await codexMcpCommandContext(home,{...runtime,launchEnvironment:undefined},native,cwd),{cwd,path:undefined,pathExt:undefined});
+  }
+  assert.deepEqual(await codexMcpCommandContext(home,{...runtime,launchEnvironment:undefined,profileId:undefined},native,cwd),{cwd,path:undefined,pathExt:undefined});
+  if(process.platform==='win32')assert.deepEqual(preparedLaunchEnvironment({Path:'',PathExt:'.CMD',API_TOKEN:'不应留存'}),{path:'',pathExt:'.CMD'});
+});
+
+test('原生停止后的通知或连接关闭失败仍先关闭 stdio 再完成 MCP 回收',async()=>{
+  for(const failure of ['notice','close'] as const){
+    const order:string[]=[],error=Error(failure);
+    const rpc=new RpcClient(()=>{},()=>{order.push('close');if(failure==='close')throw error;});
+    await assert.rejects(finishStoppedCodexMcp(()=>{order.push('notice');if(failure==='notice')throw error;},()=>rpc.close(),async()=>{assert.equal(rpc.closed,true);order.push('cleanup');}),error);
+    assert.deepEqual(order,['notice','close','cleanup']);
+  }
+});
+
+test('Linux MCP 命令优先读取原生代次的实际 PATH，而非准备启动时的 PATH',{skip:process.platform!=='linux'},async t=>{
+  const home=temporary(t),native=await processIdentity(process.pid),runtime:ManagedRuntime={id:randomUUID(),owner:managedMarker(home),kind:'owned',state:'ready',endpoint:'private',createdAt:Date.now(),launchEnvironment:{path:'准备启动时的旧值'}};
+  const actual=readFileSync('/proc/self/environ','utf8').split('\0').find(entry=>entry.startsWith('PATH='))?.slice(5);
+  assert.notEqual(actual,undefined);
+  assert.equal((await codexMcpCommandContext(home,runtime,native,home)).path,actual);
+});
 
 test('重启范围及缺失父辈的补查都只读状态库，分页仍覆盖完整父链',async t=>{
   let catalogs=0;

@@ -2,7 +2,7 @@ import WebSocket from 'ws';
 import { backendCodexClient, codexServerVersion, officialCodexClient } from './codex-client-identity.js';
 import net from 'node:net';
 import { proxySocket } from '../../ipc/proxy-socket.js';
-import {openSync,closeSync,readSync} from 'node:fs';
+import {openSync,closeSync,readSync,statSync} from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { codexThreadIdle } from './codex-thread-state.js';
@@ -22,7 +22,7 @@ import {removeOwnedSocket,socketDirectory} from '../../ipc/home.js';
 import {codexSocketTargetMissing,currentCodexSocketAlias,proveUnixCodexSocket,type UnixSocketProof} from '../../ipc/unix-socket.js';
 import {spawnCli} from '../../process/host-command.js';
 import {processIdentity,type ProcessIdentity} from '../../process/process.js';
-import { assertCodexRuntimeScope, codexThreadLoaded, forgetAbsentChildControls, loadedCodexThreads, restartCodexRuntime, type CodexChildWorkMethod, type CodexChildWorkPage, type CodexRestartResult } from './codex-restart.js';
+import { assertCodexRuntimeScope, codexThreadLoaded, codexHookRestartReadiness, forgetAbsentChildControls, loadedCodexThreads, restartCodexRuntime, type CodexChildWorkMethod, type CodexChildWorkPage, type CodexRestartResult } from './codex-restart.js';
 import {prepareOwnedLaunch,recordHostLaunch,selectHostLaunch,spawnSelectedHost,type HostLaunch,type HostLaunchOptions} from '../host-launch.js';
 import { nativeDescendant } from '../../process/process.js';
 import { providerRetryInfo } from '../../broker/health/turn-health.js';
@@ -31,7 +31,7 @@ import {type RuntimeAvailability} from '../../broker/health/contracts.js';
 import {declareOwnedNative,retireDeadOwnedProcess,ownedProcesses,ownedRecordState,prepareProcessRegistry,releaseOwnedProcess,releaseRecordedProcesses,rememberOwnedChild,rememberOwnedHost,type OwnedProcessRecord} from '../../process/owned-processes.js';
 import {ownedProcessState,type OwnedIdentity} from '../../process/process-stop.js';
 import { managedMarker } from '../../install/installation.js';
-import { managedRuntimes, runtimeFor, saveManagedRuntime, writeExistingRuntime, removeManagedRuntime, managedRuntimeState, managedRuntimeNativeState, managedRuntimeToken,createRuntimeToken,localCodexEndpoint,assertManagedRuntimeEndpoint,type ManagedRuntime, type RuntimeRecord } from '../managed-runtimes.js';
+import { managedRuntimes, runtimeFor, saveManagedRuntime, writeExistingRuntime, removeManagedRuntime, managedRuntimeState, managedRuntimeNativeState, managedRuntimeToken,createRuntimeToken,localCodexEndpoint,assertManagedRuntimeEndpoint,preparedLaunchEnvironment,type ManagedRuntime, type RuntimeRecord } from '../managed-runtimes.js';
 import { launchIndependentWindows } from '../../process/windows/windows-background.js';
 import { requireDedicatedCodex, verifyCodexNativeGeneration, verifyDedicatedCodex, verifyDedicatedCodexArguments, requireRestoreBootstrap, restoreBootstrapKey, CODEX_RESTORE_BOOTSTRAP } from './codex-isolation.js';
 import {hookTrustFromList} from './codex-hook-trust.js';
@@ -254,6 +254,7 @@ export class CodexAdapter extends EventEmitter {
   private discovered=new Map<string,number>();
   private nativeStates=new Map<string,{state:PeerState;revision:number}>();
   private nativeStateRevision=0;
+  private hookWorkRevisions=new Map<string,number>();
   private verifiedLineage=new Map<string,CodexThread>();
   private brokerIdentity?:Promise<OwnedIdentity>;
   private coldResumeSealed=false;
@@ -597,6 +598,7 @@ export class CodexAdapter extends EventEmitter {
   }
   private notify(endpoint:string,message:RpcMessage,runtime?:ManagedRuntime):void {
     if(this.disabledThreads.has(endpoint+'|'+(message.params?.threadId??message.params?.thread?.id)))return;
+    this.hookWorkRevisions.set(endpoint,(this.hookWorkRevisions.get(endpoint)??0)+1);
     this.emit('native',{address:endpoint,message,...(runtime?{runtime:{runtimeId:runtime.id,pid:runtime.pid??null,procStart:runtime.procStart??null}}:{})});
     const p=message.params??{};
     if(message.method==='thread/started'&&p.thread){
@@ -728,9 +730,9 @@ export class CodexAdapter extends EventEmitter {
         if(current.thread?.status?.type!=='notLoaded'&&(peer.owner!=='nxbridge'||this.ownedRoutes.permits({peer,endpoint},rpc)))return rpc;
       }
       this.invalidated.delete(key);
-      let result:any,subscribed=true,revision=this.nativeStateRevision,verifying=false;
+      let result:any,subscribed=true,revision=this.nativeStateRevision,verifying=false,loadedTakeover=false;
       try{
-        let cold=false,loadedTakeover=false;
+        let cold=false;
         if(peer.owner==='nxbridge'&&runtime?.kind==='owned'&&runtime.peerId===peer.id){
           if(!this.ownedRoutes.permits({peer,endpoint},rpc)){
                                                    
@@ -839,6 +841,10 @@ export class CodexAdapter extends EventEmitter {
             }
           }
         }
+      }
+      if((verifying||loadedTakeover)&&peer.owner==='nxbridge'&&this.ownedRoutes.permits({peer,endpoint},rpc)){
+        const runtime=runtimeFor(this.home,{endpoint:endpoint.address})?.value;
+        if(runtime?.peerId===peer.id&&!runtime.sessionVerification)this.emit('sessionVerified',{memberId:peer.id,sessionId:peer.sessionId,runtimeId:runtime.id});
       }
       return rpc;
     })();
@@ -1162,6 +1168,13 @@ export class CodexAdapter extends EventEmitter {
     verify();
     return profile;
   }
+  hookRestartProgress(_peer:Peer,endpoint:Endpoint):unknown{
+    let history:string|undefined;
+    const file=endpoint.nativeSession?.transcriptPath;
+    if(file)try{const info=statSync(file,{bigint:true,throwIfNoEntry:false});if(info)history=`${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;}catch{history='unavailable';}
+    return[this.hookWorkRevisions.get(endpoint.address),history];
+  }
+  async hookRestartReadiness(peer:Peer,endpoint:Endpoint){return codexHookRestartReadiness(await this.connect(endpoint.address),peer.sessionId!);}
   async restart(peer:Peer,endpoint:Endpoint,guard:(stage?:'prepare')=>void,options:CodexRestartOptions={}):Promise<CodexRestartResult>{
     this.requireMember(peer.id);
     if(this.restarting.has(peer.id)||this.starting.has(peer.id))throw new BridgeError('restart_in_progress','目标托管运行时正在启动或重启，请稍后重试。');
@@ -1182,12 +1195,6 @@ export class CodexAdapter extends EventEmitter {
           await timeCodexRestart('borrow_old_connection',async()=>this.borrowLostConnection(peer,endpoint,original!,await verifyCodexNativeGeneration(original!)));
         }
         prepared=await this.prepareRuntimeLaunch(peer.cwd,peer.id,peer.sessionId!,original!.configHome,options.requesterSession,original);
-        const control=await timeCodexRestart('launch_hooks_connect',()=>configClient(this.config,this.home,prepared!.launch));
-        try{
-          const result=await timeCodexRestart('launch_hooks',()=>control.request('hooks/list',{cwds:[peer.cwd]},{timeout:5000}));
-          if(hookTrustFromList((result.data??[]).flatMap((row:{hooks?:[]})=>row.hooks??[]))==='required')
-            throw new BridgeError('trust_required','所选 Codex 的 nxbridge hooks 需要重新信任，未停止原会话。');
-        }finally{await control.close();}
         if(process.platform!=='win32')persistentSocketDirectory(this.home,'ps-XXXXXX/native.sock');
         if(!prepared.authenticatedLoopback)await socketDirectory(this.home);
         guard('prepare');
@@ -1202,13 +1209,24 @@ export class CodexAdapter extends EventEmitter {
       }:{}),
         ...(options.lostSocketRecovery?{borrowLostSocket:(runtime,native)=>this.borrowLostConnection(peer,endpoint,runtime,native)}:{}),
         ...(peer.owner==='nxbridge'&&original?.peerId===peer.id&&(original.kind==='owned'||original.kind==='legacy'&&options.identityMigration)?{childControl:(rpc:RpcClient,method:CodexChildWorkMethod,id:string,beforeSend:()=>void)=>this.readChildWork(rpc,original,peer,endpoint,method,id,beforeSend)}:{}),
-        beforeStop:options.beforeStop,start:()=>this.ensureEndpointInner(peer.cwd,peer.id,peer.sessionId??undefined,endpoint.configHome,options.requesterSession,options.beforeLaunch,original,prepared),
+        beforeStop:automatic?async()=>{
+                                                  
+          const control=await timeCodexRestart('launch_hooks_connect',()=>configClient(this.config,this.home,prepared!.launch));
+          try{
+            const result=await timeCodexRestart('launch_hooks',()=>control.request('hooks/list',{cwds:[peer.cwd]},{timeout:5000}));
+            if(hookTrustFromList((result.data??[]).flatMap((row:{hooks?:[]})=>row.hooks??[]))==='required')
+              throw new BridgeError('trust_required','所选 Codex 的 nxbridge hooks 需要重新信任，未停止原会话。');
+          }finally{await control.close();}
+          await options.beforeStop?.();
+        }:undefined,start:()=>this.ensureEndpointInner(peer.cwd,peer.id,peer.sessionId??undefined,endpoint.configHome,options.requesterSession,options.beforeLaunch,original,prepared),
         restore:(rpc,id,profile,runtime)=>this.restoreRestartTarget(rpc,id,profile,runtime,peer,()=>{revision=this.nativeStateRevision;}),
         guard,onVerifying:(runtimeId,address)=>this.emit('sessionVerifying',{memberId:peer.id,sessionId:peer.sessionId,runtimeId,endpoint:address}),onPolicy:(policy,runtimeId)=>this.emit('sessionPolicy',{memberId:peer.id,sessionId:peer.sessionId,runtimeId,policy})});
     })();
     this.restarting.set(peer.id,work);
+    let mcpCleanup:CodexRestartResult['mcpCleanup'];
     try{
       const result=await work;
+      mcpCleanup=result.mcpCleanup;
       try{timeCodexRestart('adapter_post_ack',()=>{
         const key=result.endpoint+'|'+peer.sessionId,rpc=this.clients.get(result.endpoint),runtime=runtimeFor(this.home,{endpoint:result.endpoint})?.value;
         if(!rpc||rpc.closed||this.invalidated.has(key))throw this.coldResumeWait();
@@ -1217,8 +1235,16 @@ export class CodexAdapter extends EventEmitter {
         if(rpc&&runtime)this.ownedRoutes.subscribed({peer,endpoint:{...endpoint,address:result.endpoint,epoch:result.endpoint,runtimeId:runtime.id,pid:runtime.pid??null,procStart:runtime.procStart??null,native:undefined}},rpc);
         const permission=codexPermission(result.resumed);if(permission!=='unknown')this.emit('permission',peer.sessionId,permission,result.endpoint);
       });}catch(error){throw new BridgeError('restart_incomplete','原 ID 已恢复，但宿主状态登记失败；已暂停目标自动投递。原因：'+describeError(error));}
+      const runtime=runtimeFor(this.home,{endpoint:result.endpoint})?.value;
+      if(runtime)this.emit('sessionVerified',{memberId:peer.id,sessionId:peer.sessionId,runtimeId:runtime.id});
       return result;
-    }catch(error){const runtime=runtimeFor(this.home,{peerId:peer.id})?.value;if(runtime?.sessionVerification)this.emit('sessionVerificationFailed',{memberId:peer.id,sessionId:peer.sessionId,runtimeId:runtime.id,error:{code:error instanceof BridgeError?error.code:'policy_verification_failed',message:describeError(error),pauseDetail:(error as Partial<CodexServiceTierError>|null)?.pauseDetail}});throw error;}finally{this.restarting.delete(peer.id);}
+    }catch(error){
+                                         
+      if(mcpCleanup&&error instanceof Error)Object.assign(error,{mcpCleanup});
+      const runtime=runtimeFor(this.home,{peerId:peer.id})?.value;
+      if(runtime?.sessionVerification)this.emit('sessionVerificationFailed',{memberId:peer.id,sessionId:peer.sessionId,runtimeId:runtime.id,error:{code:error instanceof BridgeError?error.code:'policy_verification_failed',message:describeError(error),pauseDetail:(error as Partial<CodexServiceTierError>|null)?.pauseDetail}});
+      throw error;
+    }finally{this.restarting.delete(peer.id);}
   }
   private async restoreRestartTarget(rpc:RpcClient,id:string,profile:SessionProfile,runtime:ManagedRuntime,peer:Peer,onResponse?:()=>void):ReturnType<typeof resumeSession>{
     const key=runtime.endpoint+'|'+id,revision=this.nativeStateRevision;
@@ -1484,7 +1510,7 @@ export class CodexAdapter extends EventEmitter {
     const runtimeId=launch.env.NXBRIDGE_OWNED_LAUNCH!.slice('codex:'.length),directory=await socketDirectory(this.home),endpoint=authenticatedLoopback?await new Promise<string>((resolve,reject)=>{const server=net.createServer();server.once('error',reject);server.listen(0,'127.0.0.1',()=>{const port=(server.address() as net.AddressInfo).port;server.close(error=>error?reject(error):resolve('ws://127.0.0.1:'+port));});}):'unix://'+path.join(directory,'cx-'+createHash('sha256').update(runtimeId).digest('hex').slice(0,16)+'.sock');
     const sessionVerification=peerId&&sessionId?await timeCodexRestart('pending_restart_verification',()=>pendingRestartVerification(this.home,peerId,sessionId,launch.configHome,this.acceptedTakeoverPermission(peerId))):undefined;
     await timeCodexRestart('before_launch',()=>beforeLaunch?.());
-    const saved:ManagedRuntime={id:runtimeId,...(peerId?{peerId}:{}),owner:managedMarker(this.home),kind:'owned',state:'starting',endpoint,configHome:launch.configHome,launchMethod:launch.method,createdAt:Date.now(),bootstrapRevision:backgroundState(this.home)?.revision,executable:launch.executable.command,launchCommandKey:recycleCommandKey(launch),version:launch.version??launch.profile?.version,profileId:launch.profile?.id,sessionId,threadUnloadDelaySecs:0,...(authenticatedLoopback?{authenticatedLoopback:true}:{}),...(sessionVerification?{sessionVerification}:{})};
+    const saved:ManagedRuntime={id:runtimeId,...(peerId?{peerId}:{}),owner:managedMarker(this.home),kind:'owned',state:'starting',endpoint,configHome:launch.configHome,launchMethod:launch.method,createdAt:Date.now(),bootstrapRevision:backgroundState(this.home)?.revision,executable:launch.executable.command,launchCommandKey:recycleCommandKey(launch),version:launch.version??launch.profile?.version,profileId:launch.profile?.id,launchEnvironment:preparedLaunchEnvironment(launch.env),sessionId,threadUnloadDelaySecs:0,...(authenticatedLoopback?{authenticatedLoopback:true}:{}),...(sessionVerification?{sessionVerification}:{})};
     timeCodexRestart('reserve_runtime',()=>saveManagedRuntime(this.home,saved));traceCodexRestartReplacement(runtimeId);
     const logfile=path.join(this.home,'run','codex-'+runtimeId+'.log'),retention={...DEFAULT_RETENTION,...this.config.retention};
     let failure:unknown,spawnAttempted=false,wrapper:OwnedProcessRecord|undefined,child:ReturnType<typeof spawnSelectedHost>|undefined;

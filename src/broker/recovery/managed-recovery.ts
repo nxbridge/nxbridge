@@ -19,6 +19,7 @@ export interface RecoveryProof {
   executable?:string;version?:string;profileId?:string;
 }
 interface Attempt {id:string;at:number;state:'claimed'|'ready'|'failed'|'unknown';extra:boolean;reason?:string;error?:string;user?:boolean}
+export interface RecoveryAuthorization {peerId:string;sessionId:string;configHome:string;incidentId?:string;requestId:string}
 export interface ManagedIncident {
   version:1;id:string;peerId:string;pairId:string;host:Host;sessionId:string;configHome:string;
   openedAt:number;updatedAt:number;state:'pending'|'recovering'|'ready'|'blocked'|'exhausted'|'unknown'|'closed';preconditionCode?:string;
@@ -42,6 +43,7 @@ export function recoveryPrecondition(error:unknown):boolean{
 }
                                                                         
 export function recoveryUserStep(peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIncident):string|undefined{
+  if(incident.state==='exhausted')return `如需手动恢复，在独立终端运行 nxbridge open ${peer.host} --member ${incident.peerId}`;
   if(incident.state!=='blocked'&&incident.state!=='unknown')return;
   const sid=incident.sessionId,home=incident.configHome?'配置目录 '+incident.configHome:'原来的配置目录',
     entry=incident.proof.executable?`原来的 ${peer.host} 入口（${incident.proof.executable}）`:`原来的 ${peer.host} 启动方式`;
@@ -129,7 +131,13 @@ export class ManagedRecovery {
   private clocks=new Map<string,{wall:number;mono:number}>();
   constructor(private storage:HealthStorage,private now=Date.now,private monotonic=()=>performance.now()){}
   get(peerId:string):ManagedIncident|undefined{return this.storage.setting(managedRecoveryKey(peerId));}
-  authorize(peerId:string,id:string):void{const value=this.get(peerId);if(!value||blocksOrdinary(value)||value.userAuthorization?.id===id)return;value.userAuthorization={id,unused:true};value.nextAt=0;if(value.state!=='unknown')value.state='pending';this.save(value);this.storage.event('recovery.user_authorized',{incidentId:value.id,peerId,requestId:id});}
+                                            
+  authorize(peerId:string,requestId:string):RecoveryAuthorization|undefined{
+    const value=this.get(peerId);
+    if(!value||blocksOrdinary(value)||value.userAuthorization?.id===requestId&&!value.userAuthorization.unused)return;
+                                       
+    return {peerId,sessionId:value.sessionId,configHome:value.configHome,...(value.state==='closed'?{}:{incidentId:value.id}),requestId};
+  }
   private save(value:ManagedIncident):void{value.updatedAt=this.now();this.storage.setSetting(managedRecoveryKey(value.peerId),value);}
                                           
   updateRecycle(value:ManagedIncident,expected:CodexRecycleOperation|undefined,next:CodexRecycleOperation|undefined,commit?:(incident:ManagedIncident)=>void):ManagedIncident{
@@ -198,23 +206,33 @@ export class ManagedRecovery {
                                            
   absent(value:ManagedIncident):void{const current=this.get(value.peerId);if(!current||current.id!==value.id||blocksOrdinary(current))return;if(current.attempts.at(-1)?.state==='unknown'){current.attempts.at(-1)!.state='failed';current.state='pending';this.save(current);Object.assign(value,current);}}
   private capKey(value:ManagedIncident):string{return'recoveryLaunches:'+JSON.stringify([process.platform,value.host,value.configHome,value.sessionId]);}
-  claim(value:ManagedIncident,extraReason?:string):Attempt{
-    return this.storage.transaction(()=>{
+  claim(value:ManagedIncident,extraReason?:string,authorization?:RecoveryAuthorization):Attempt{
+    const result=this.storage.transaction(()=>{
       const current=this.get(value.peerId);if(!current||current.id!==value.id)throw new BridgeError('incident_changed','恢复事件已经改变。');
       if(blocksOrdinary(current))throw new BridgeError('recovery_in_progress','当前事件已有专用 Codex 恢复记录，未另行启动。');
-      const extra=extraReason!==undefined,last=current.attempts.at(-1),user=current.userAuthorization?.unused===true;
+      const extra=extraReason!==undefined,last=current.attempts.at(-1);
+      const user=authorization?.peerId===current.peerId&&authorization.sessionId===current.sessionId&&authorization.configHome===current.configHome
+        &&(!authorization.incidentId||authorization.incidentId===current.id)
+        &&(current.userAuthorization?.id!==authorization.requestId||current.userAuthorization.unused);
       if(last?.state==='claimed'||last?.state==='unknown')throw new BridgeError('recovery_uncertain','上次启动结果尚未核验，未重复启动。');
       if(extra&&current.attempts.some(row=>row.extra))throw new BridgeError('recovery_exhausted','本次事件的额外恢复已使用，请查看已有结果。');
       if(extra&&current.attempts.filter(row=>!row.extra&&!row.user).length<3)throw new BridgeError('recovery_not_exhausted','自动恢复额度尚未用完，请先核对当前前置条件。');
-      if(!extra&&!user&&current.attempts.filter(row=>!row.extra&&!row.user).length>=3){current.state='exhausted';this.save(current);throw new BridgeError('recovery_exhausted','自动恢复已尝试三次，请查看状态或由搭档申请一次额外恢复。');}
+      const exhaust=(error:BridgeError,nextAt=current.nextAt)=>{current.state='exhausted';current.nextAt=nextAt;current.error=error.message;this.save(current);Object.assign(value,current);return error;};
+      if(!extra&&!user&&current.attempts.filter(row=>!row.extra&&!row.user).length>=3)return exhaust(new BridgeError('recovery_exhausted','自动恢复已尝试三次，请查看状态或由搭档申请一次额外恢复。'));
       if(!extra&&!user&&current.nextAt>this.now())throw new BridgeError('recovery_backoff','恢复正在退避，未启动新进程。');
       const key=this.capKey(current),history=(this.storage.setting<number[]>(key)??[]).filter(at=>at>this.now()-3600000);
-      if(!user&&history.length>=6){current.state='exhausted';current.nextAt=history[0]!+3600000;this.save(current);throw new BridgeError('recovery_rate_limited','同一会话一小时内已启动六次，已暂停自动恢复。');}
+      if(!user&&history.length>=6)return exhaust(new BridgeError('recovery_rate_limited','同一会话一小时内已启动六次，已暂停自动恢复。'),history[0]!+3600000);
       const attempt:Attempt={id:randomUUID(),at:this.now(),state:'claimed',extra,...(user?{user:true}:{}),...(extraReason?{reason:extraReason}:{})};
-      if(user)current.userAuthorization!.unused=false;
+      if(user){
+        current.userAuthorization={id:authorization.requestId,unused:false};current.nextAt=0;
+        this.storage.event('recovery.user_authorized',{incidentId:current.id,peerId:current.peerId,requestId:authorization.requestId});
+      }
       current.attempts.push(attempt);current.state='recovering';delete current.precondition;delete current.error;
       this.storage.setSetting(key,[...history,this.now()]);this.save(current);Object.assign(value,current);return attempt;
     });
+                              
+    if(result instanceof BridgeError)throw result;
+    return result;
   }
   settled(value:ManagedIncident,error?:unknown,uncertain=false):void{
     const current=this.get(value.peerId);if(!current||current.id!==value.id||blocksOrdinary(current))return;

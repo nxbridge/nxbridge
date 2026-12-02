@@ -4,6 +4,30 @@ import {describeError} from '../../shared/errors.js';
 import {type DeliveryState,type Message,type Peer} from '../../types.js';
 import type { PartnerQuestion } from './questions.js';
 import {completionGuardText} from '../../broker/turn-end-text.js';
+import {configHookTrustMessage,hookRefreshMessage,hookRefreshUnavailableMessage,mcpCleanupMessage,userWindowReloadText,type HookRefreshState} from '../../hosts/codex/codex-hook-text.js';
+
+                                                                                  
+function hookNotices(issues:any[]|undefined,name:(peerId:string)=>string|undefined):string[]{
+  const seen=new Set<string>(),lines:string[]=[];
+  for(const issue of issues??[]){
+    if(issue?.scope==='config'&&issue.code==='hooks_trust_required'&&issue.config_home){
+      if(seen.has('config:'+issue.config_home))continue;seen.add('config:'+issue.config_home);
+      lines.push([configHookTrustMessage(issue.config_home,true),userWindowReloadText(issue.user_windows??[])].filter(Boolean).join('\n'));
+    }else if(issue?.scope==='config'&&issue.code==='hooks_refresh_unavailable'&&issue.file){
+      if(seen.has('unavailable:'+issue.file))continue;seen.add('unavailable:'+issue.file);
+      lines.push(hookRefreshUnavailableMessage(issue.reason==='attempts_invalid'?'attempts_invalid':'records_invalid',issue.file,true,issue.archive_key));
+    }else if(issue?.code==='mcp_cleanup_incomplete'&&issue.peerId&&Array.isArray(issue.processes)&&issue.processes.length){
+      if(seen.has('mcp:'+issue.peerId))continue;seen.add('mcp:'+issue.peerId);
+      const label=name(issue.peerId);
+      lines.push((label?`后台 Codex「${label}」：`:'')+mcpCleanupMessage(issue.processes,true));
+    }else if(issue?.code==='hooks_refresh_pending'&&issue.peerId){
+      if(seen.has('refresh:'+issue.peerId))continue;seen.add('refresh:'+issue.peerId);
+      const label=name(issue.peerId);
+      lines.push((label?`后台 Codex「${label}」：`:'')+hookRefreshMessage((issue.state??'waiting_idle') as HookRefreshState,issue.retry_command??'nxbridge restart codex --member '+issue.peerId,true,issue.blocker));
+    }
+  }
+  return lines.map(terminalText);
+}
 
 export const DELIVERY_LABELS:Record<DeliveryState,string>={accepted:'已持久化',sending:'正在提交',runtimeQueued:'运行时已接受',held:'等待人工放行',contextObserved:'已观察到上下文记录',responded:'已有明确关联回复',refused:'已拒收',expired:'已过期',unknown:'接受情况待核对'};
                                         
@@ -80,7 +104,8 @@ function permissionChangeNotice(member:any):string[]{
 export function formatStatus(status:any):string{
   const labels:Record<string,string>={ready:'就绪',busy:'工作中',needsHuman:'等待用户',offline:'离线',unknown:'未知',paused:'已暂停',starting:'启动中'};
   const health=(p:any)=>providerStatusText(p.health)?` · ${providerStatusText(p.health)}`:p.health?.state==='networkRetrying'?` · 网络重连中${p.health.retry?.attempt!==undefined?`，第 ${p.health.retry.attempt}/${p.health.retry.max} 次`:''}，从 ${new Date(p.health.retry.since).toLocaleString('zh-CN',{hour12:false})} 开始`:p.health?.state==='silent'?(p.health.progressEvidence===false?' · 进度暂时无法观测（读不到最新一步，不代表卡住）':` · 已 ${Math.floor((Date.now()-p.health.lastProgressAt)/60000)} 分钟未见进展，原因未知`):p.health?.state==='waitingTool'?' · 正在等待工具或命令执行完成':p.health?.state==='failed'?` · 这一轮执行失败：${p.health.error??'原因未知'}`:'';
-  const line=(title:string,p:any)=>`${title}：${p.name} · ${labels[p.state]??p.state}${p.launchFailure?(UNRETRYABLE_LAUNCH.has(p.launchFailure.code)?' · 没法自动恢复：'+p.launchFailure.message+'；消息已保留':' · 启动失败：'+p.launchFailure.message+'；消息已保留。修复后重试：nxbridge open '+p.host+' --member '+p.id):''}${p.context?.transitioning?' · 正在切换对话，消息等新对话开始后送达':''}${p.model?' · '+p.model:''}${p.effort!==undefined?' / '+p.effort:''}${p.serviceTier!==undefined?' / 服务档位 '+(p.serviceTier??'未指定'):''}${profileSourceText(p)}${health(p)}${p.backgroundMode==='child'?' · 托管子进程；接管：'+p.takeoverCommand:''}`;
+  const recoveryExhausted=(p:any)=>p.recovery?.state==='exhausted';
+  const line=(title:string,p:any)=>`${title}：${p.name} · ${labels[p.state]??p.state}${p.launchFailure&&!recoveryExhausted(p)?(UNRETRYABLE_LAUNCH.has(p.launchFailure.code)?' · 没法自动恢复：'+p.launchFailure.message+'；消息已保留':' · 启动失败：'+p.launchFailure.message+'；消息已保留。修复后重试：nxbridge open '+p.host+' --member '+p.id):''}${p.context?.transitioning?' · 正在切换对话，消息等新对话开始后送达':''}${p.model?' · '+p.model:''}${p.effort!==undefined?' / '+p.effort:''}${p.serviceTier!==undefined?' / 服务档位 '+(p.serviceTier??'未指定'):''}${profileSourceText(p)}${health(p)}${p.backgroundMode==='child'?' · 托管子进程'+(recoveryExhausted(p)?'':'；接管：'+p.takeoverCommand):''}`;
   const summary=!status.paired?(status.pair_lost?'原配对 '+status.pair_lost.pair_id+' 被意外解除；原搭档「'+status.pair_lost.partner_name+'」。原因：'+lossReason(status.pair_lost.reason)+(status.pair_lost.actor?'（'+status.pair_lost.actor+'）':'')+'。\n'+lossRestore(status.pair_lost)+'\n不再需要时清除提示：nxbridge unpair --member '+status.self.id:'待配对。首次发信按需配对。'):[
     `${status.paused?'配对已暂停（nxbridge resume'+(status.self?.id?' --member '+status.self.id:'')+' 恢复）':'已配对'}`,
     line('本窗口',status.self),line('搭档',status.partner),
@@ -90,6 +115,7 @@ export function formatStatus(status:any):string{
     ...(status.self.enabled===false?['本窗口的 nxbridge 已关闭；窗口和配对保留。']:[]),
     ...(status.partner.enabled===false?['搭档的 nxbridge 已关闭；发信已停用，不会自动启动替代窗口。']:[]),
     ...(status.partner.retryBudget?.warning?[status.partner.retryBudget.warning]:[]),
+    ...[status.self,status.partner].flatMap(p=>recoveryExhausted(p)?[`后台 ${p.host==='codex'?'Codex':'Claude'} 已停止自动恢复。`,p.recovery.error,p.recovery.user_step].filter(Boolean):[]),
     ...[status.self,status.partner].flatMap(profileNotice),
     ...[status.self,status.partner].flatMap(permissionChangeNotice),
     ...[status.self,status.partner].flatMap(restartPauseNotice),
@@ -101,7 +127,7 @@ export function formatStatus(status:any):string{
     `待处理消息：${status.pending}；待处理问题：${status.questions?.length??0}`,
     ...(status.identityIssues??[]).map((issue:{message:string})=>'Codex 客户端身份：'+issue.message),
     ...(status.communicationTips?[`发送提示：长报告 ${status.communicationTips.firings.report} 次，引用复用 ${status.communicationTips.firings.reuse} 次；最近 ${status.communicationTips.window.samples} 条字符中位数 ${status.communicationTips.window.median}，P90 ${status.communicationTips.window.p90}；详细统计见 nxbridge status/doctor`]:[]),
-  ].join('\n');return terminalText(summary+(status.profile_warnings??[]).map((warning:string)=>'\n搭档默认设置：'+warning).join('')+(status.resources?.summary?'\n'+status.resources.summary:'')+(status.claudeBackground?.available===false?'\n'+status.claudeBackground.notice:''));
+  ].join('\n');return terminalText(summary+hookNotices(status.integrationIssues,id=>[status.self,status.partner].find((p:any)=>p?.id===id)?.name).map(line=>'\n'+line).join('')+(status.profile_warnings??[]).map((warning:string)=>'\n搭档默认设置：'+warning).join('')+(status.resources?.summary?'\n'+status.resources.summary:'')+(status.claudeBackground?.available===false?'\n'+status.claudeBackground.notice:''));
 }
 
 export function formatGlobalStatus(status:any):string{
@@ -117,6 +143,7 @@ export function formatGlobalStatus(status:any):string{
   sections.push(...lost.map(loss=>terminalText('原配对 '+loss.pair_id+' 被意外解除：「'+loss.member_name+'」与「'+loss.partner_name+'」，原因：'+lossReason(loss.reason)+(loss.actor?'（'+loss.actor+'）':'')+'。\n'+lossRestore(loss))));
   sections.push(...Object.entries(status.capabilities?.frozen_profiles??{}).flatMap(([host,profile]:[string,any])=>profileText(profile)?[`新建的后台 ${host==='codex'?'Codex':'Claude'} 固定用：${profileText(profile)}（${new Date(profile.at).toLocaleString('zh-CN',{hour12:false})} 记下）`]:[]));
   sections.push(...(status.capabilities?.profile_warnings??[]).map((warning:string)=>terminalText('搭档默认设置：'+warning)));
+  sections.push(...hookNotices(status.capabilities?.integrationIssues,id=>status.peers.find((peer:Peer)=>peer.id===id)?.name));
   const members=new Set(pairs.flatMap((pair:any)=>[pair.claude,pair.codex])),unpaired=status.peers.filter((p:Peer)=>!members.has(p.id)&&p.sessionId&&['root','fork'].includes(p.kind));
   return sections.join('\n\n')+(sections.length?'\n':'暂无配对。\n')+`未配对主窗口：${unpaired.length}；选择窗口：nxbridge pair；完整记录：nxbridge status --json\n`+(status.capabilities?.resources?.summary?status.capabilities.resources.summary+'\n':'')+(status.codexRegistration?.issues??[]).map((issue:{message:string})=>terminalText(issue.message)+'\n').join('');
 }

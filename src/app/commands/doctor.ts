@@ -24,7 +24,8 @@ import { auditOwnedProcesses } from '../../process/process-audit.js';
 import { managedRuntimes, managedRuntimeState } from '../../hosts/managed-runtimes.js';
 import { backgroundState } from '../../hosts/background-state.js';
 import { inspectCodexRegistration } from '../../hosts/codex/codex-registration.js';
-import { hookTrustMessage } from '../../hosts/codex/codex-hook-trust.js';
+import { hookTrustMessage, configHookTrustMessage, hookRefreshMessage, userWindowReloadText } from '../../hosts/codex/codex-hook-trust.js';
+import { hookRefreshUnavailableMessage, mcpCleanupMessage } from '../../hosts/codex/codex-hook-text.js';
 import type { TargetSelector } from '../../broker/pairing/admin-target.js';
 import { brokerOutageState, brokerOutageDiagnostic } from '../../broker/broker-outage.js';
 import { windowsHelperStatus } from '../../process/windows/windows-hook-identity.js';
@@ -101,7 +102,10 @@ export async function diagnose(home=bridgeHome()):Promise<Record<string,unknown>
   result.processes=await auditOwnedProcesses(home);
   result.holderScope='持有者核验只覆盖本安装已登记的窗口和后台；未加载 nxbridge 插件或使用其他配置目录的进程不在观察范围内。';
   const native=managedRuntimes(home).map(record=>record.value),persistent=persistentEnvironment();
-  result.managedRuntimes=await Promise.all(native.map(async value=>({...value,ownership:'本安装的启动记录',dedicatedProof:value.dedicated===true?'启动时已核验，停止前仍需重新核验':'尚未核验独占性',processState:await managedRuntimeState(home,value)})));
+  result.managedRuntimes=await Promise.all(native.map(async value=>{
+    const {launchEnvironment,...summary}=value;
+    return{...summary,ownership:'本安装的启动记录',dedicatedProof:value.dedicated===true?'启动时已核验，停止前仍需重新核验':'尚未核验独占性',processState:await managedRuntimeState(home,value)};
+  }));
   result.background=backgroundState(home)??null;
   const receipts=['broker','codex-app-server','claude-background','claude-child'].flatMap(role=>{
     const file=path.join(home,'run','launch-'+role+'.json');
@@ -120,6 +124,11 @@ export async function diagnose(home=bridgeHome()):Promise<Record<string,unknown>
     ['bridge',async()=>{
       const [s,identity]=await Promise.all([brokerCall('status',{}, {home,start:false}),brokerCall('ping',{}, {home,start:false})]),current=activeRuntime(home);
       result.retirements=s.capabilities?.retirements??[];const integrationIssues=(s.capabilities?.integrationIssues??s.integrationIssues??[]).map((issue:any)=>{
+        if(issue.scope==='config'&&issue.code==='hooks_trust_required'&&issue.config_home)
+          return{...issue,message:[configHookTrustMessage(issue.config_home,true),userWindowReloadText(issue.user_windows??[])].filter(Boolean).join('\n')};
+        if(issue.code==='mcp_cleanup_incomplete'&&Array.isArray(issue.processes)&&issue.processes.length)return{...issue,message:mcpCleanupMessage(issue.processes,true)};
+        if(issue.code==='hooks_refresh_unavailable'&&issue.file)return{...issue,message:hookRefreshUnavailableMessage(issue.reason==='attempts_invalid'?'attempts_invalid':'records_invalid',issue.file,true,issue.archive_key)};
+        if(issue.code==='hooks_refresh_pending')return{...issue,message:hookRefreshMessage(issue.state??'waiting_idle',issue.retry_command??'nxbridge restart codex --member '+issue.peerId,true,issue.blocker)};
         const peer=s.peers.find((peer:any)=>peer.id===issue.peerId);
         return peer&&(issue.code==='hooks_trust_required'||issue.code==='hooks_restart_required')?{...issue,message:hookTrustMessage(peer,issue.code,true)}:issue;
       });

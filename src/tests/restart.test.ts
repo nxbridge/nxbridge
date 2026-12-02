@@ -7,6 +7,9 @@ import { RpcClient } from '../ipc/rpc.js';
 import {BridgeError} from '../shared/errors.js';
 import {modelError} from '../integration/mcp/model-error.js';
 import {type Endpoint,type Peer,type DeliveryState} from '../types.js';
+import {readMcpCleanup} from '../broker/health/mcp-cleanup.js';
+import {processIdentity} from '../process/process.js';
+import type {McpCleanupReceipt} from '../process/posix/mcp-groups.js';
 
 test('重启参数只接受 Codex 和可选的原会话 ID，用户窗口仅给出原生步骤',async t=>{
   assert.deepEqual(restartArguments(['codex']),{});
@@ -128,6 +131,35 @@ test('停止前重新核验状态，晚到的任务和所有权变化阻止停�
   await assert.rejects(broker.dispatch('codex.restart',{}),{code:'restart_incomplete'});await broker.pump();
   codex.emit('state','x','ready');codex.emit('register',registration('codex','x',{state:'ready'}));
   assert.equal(store.peer(x.id).state,'paused');assert.equal(store.message(waiting.id).state,'accepted');assert.equal(codex.delivered.length,0);assert.equal(codex.created.length,0);
+});
+
+for(const failed of [false,true])test('成功或后置失败的 MCP 遗留回执同时保存在请求和被动健康记录中：'+failed,async t=>{
+  const f=fixture(t),identity=await processIdentity(process.pid);f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});
+  const receipt:McpCleanupReceipt={root:{pid:identity.pid,procStart:identity.startedAt},group:identity.pid,session:identity.pid,signals:[],outcome:'survivors',survivors:[{pid:identity.pid,procStart:identity.startedAt}]};
+  (f.codex as any).restart=async(_peer:Peer,_endpoint:Endpoint,_guard:()=>void,options:{onStopSubmitted?:()=>void})=>{
+    options.onStopSubmitted?.();
+    if(failed)throw Object.assign(new BridgeError('restart_incomplete','替代线程已经恢复，后置登记失败'),{mcpCleanup:[receipt]});
+    return{endpoint:'new',oldPid:1,pid:2,resumed:{model:'gpt-6.1-sol'},mcpCleanup:[receipt]};
+  };
+  const requestId='cleanup-'+failed,operation=f.broker.dispatch('codex.restart',{peer_id:f.x.id,request_id:requestId});
+  if(failed){
+    await assert.rejects(operation,{code:'restart_incomplete'});
+    assert.deepEqual((f.store.restartRequest(requestId)?.error as {mcp_cleanup?:McpCleanupReceipt[]}).mcp_cleanup,[receipt]);
+  }else assert.deepEqual((await operation as {mcp_cleanup:McpCleanupReceipt[]}).mcp_cleanup,[receipt]);
+  assert.deepEqual(readMcpCleanup(f.store,f.store.peer(f.x.id))?.survivors,receipt.survivors);
+});
+
+test('原生核验通知读取坏记录只记阶段故障，不把已完成的重启改成失败',async t=>{
+  const f=fixture(t),key='hosting:'+f.x.id,db=(f.store as unknown as {db:import('node:sqlite').DatabaseSync}).db;
+  f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});
+  (f.codex as any).restart=async(_peer:Peer,_endpoint:Endpoint,guard:()=>void,options:{onStopSubmitted?:()=>void})=>{
+    guard();options.onStopSubmitted?.();f.store.setSetting(key,null);db.prepare('UPDATE settings SET value=? WHERE key=?').run('{损坏的设置',key);
+    try{f.codex.emit('sessionVerified',{memberId:f.x.id,sessionId:f.x.sessionId,runtimeId:'已核验的新代次'});}finally{f.store.setSetting(key,null);}
+    return{endpoint:'new',oldPid:1,pid:2,resumed:{model:'gpt-6.1-sol'}};
+  };
+  const result=await f.broker.dispatch('codex.restart',{peer_id:f.x.id,request_id:'verified-notice-fault'}) as {restarted:boolean};
+  assert.equal(result.restarted,true);assert.equal(f.store.restartRequest('verified-notice-fault')?.type,'codex.restart.result');
+  assert.ok(f.store.faults.status().some(fault=>fault.stage==='codex_hooks_verified:'+f.x.id));
 });
 
 test('原生队列和后台终端单独阻止停止；核验只读，不清队列或终止任务',async()=>{

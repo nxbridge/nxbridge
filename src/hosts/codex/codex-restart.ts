@@ -1,4 +1,4 @@
-import {createReadStream,existsSync} from 'node:fs';
+import {createReadStream,existsSync,statSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { planCodexResume, readSessionProfile, resumeSession, snapshotLiveSession, verifyRestartProfileCurrent, type SessionPolicy, type SessionProfile } from './codex-session-profile.js';
@@ -12,7 +12,13 @@ import { catalogCodexThreads, readCodexThread } from './codex-evidence.js';
 import { stopOwnedProcess } from '../../process/process-stop.js';
 import { retireDeadOwnedProcess, ownedProcesses, ownedRecordState, releaseOwnedProcess, type OwnedProcessRecord } from '../../process/owned-processes.js';
 import { runtimeFor, removeManagedRuntime, saveManagedRuntime, writeExistingRuntime, type ManagedRuntime, type RuntimeRecord } from '../managed-runtimes.js';
-import { assertRuntimeWorkloadIdle, configuredMcpInfrastructure, mcpCommands, nxbridgeMcpCommands, nxbridgeRuntimeInfrastructure } from '../../process/runtime-workload.js';
+import { assertRuntimeWorkloadIdle, createMcpWorkload, mcpCommands, nativeMcpPath, nxbridgeMcpCommands, nxbridgeRuntimeInfrastructure, ownedWindowsConsoleInfrastructure, pluginMcpCommands } from '../../process/runtime-workload.js';
+import type {McpCommandContext} from '../../process/mcp-command.js';
+import type {McpCleanupReceipt} from '../../process/posix/mcp-groups.js';
+import {runCli} from '../../process/host-command.js';
+import {loadConfig} from '../../config/load.js';
+import {profileState} from '../launch-profiles.js';
+import {cleanInstanceEnvironment,environmentPath} from '../../process/environment.js';
 import type { TargetSelector } from '../../broker/pairing/admin-target.js';
 import { verifyCodexNativeGeneration, verifyDedicatedCodex } from './codex-isolation.js';
 import { codexThreadIdle } from './codex-thread-state.js';
@@ -20,11 +26,11 @@ import { codexParent, codexSubagent } from './codex-lineage.js';
 import type { CodexThread } from './adapter.js';
 import { completeRestartProfile, prepareRestartProfile } from './codex-restart-profile.js';
 import type { CodexServiceTierError } from './codex-service-tier.js';
-import { timeCodexRestart, traceCodexRestartReplacement } from './codex-restart-timing.js';
+import { timeCodexRestart, traceCodexRestartMcpCleanup,traceCodexRestartReplacement } from './codex-restart-timing.js';
 import type {CodexRuntimeRoute} from './codex-lineage.js';
 
-export interface CodexRestartResult {endpoint:string;oldPid:number;pid:number;resumed:any;notes?:string[]}
-export interface RestartSelector extends TargetSelector {partner?:true;expected_runtime?:CodexRuntimeRoute;preserve_pause?:true}
+export interface CodexRestartResult {endpoint:string;oldPid:number;pid:number;resumed:any;notes?:string[];mcpCleanup?:McpCleanupReceipt[]}
+export interface RestartSelector extends TargetSelector {partner?:true;expected_runtime?:CodexRuntimeRoute;preserve_pause?:true;hooks_refresh?:true}
 export type CodexChildWorkMethod='thread/queue/list'|'thread/backgroundTerminals/list';
 export interface CodexChildWorkPage {data:unknown[];nextCursor?:string|null}
 interface Runtime {endpoint:string;pid:number;procStart?:string}
@@ -41,6 +47,23 @@ interface CodexStopOptions {
 function runtimeOwners(home:string,saved:ManagedRuntime):OwnedProcessRecord[]{
   return ownedProcesses(home).records.filter(value=>value.proof.launchId===saved.id||saved.kind==='legacy'&&value.proof.launchId===saved.endpoint
     ||value.role==='codex-runtime'&&value.identity.pid===saved.pid&&value.identity.startedAt===saved.procStart);
+}
+
+export async function codexMcpCommandContext(home:string,saved:ManagedRuntime,native:ProcessIdentity,cwd:string):Promise<McpCommandContext>{
+  let environment=saved.launchEnvironment;
+                                          
+  if(!environment){
+    const launchProfile=saved.profileId?profileState(home).profiles.find(value=>value.id===saved.profileId&&!value.kind&&value.capturedAt<=saved.createdAt):undefined;
+    const captured=launchProfile?cleanInstanceEnvironment(launchProfile.env).env:undefined;
+    if(captured)environment={path:environmentPath(captured),pathExt:Object.entries(captured).find(([key])=>key.toUpperCase()==='PATHEXT')?.[1]};
+  }
+  return{cwd,path:await nativeMcpPath(native)??environment?.path,pathExt:environment?.pathExt};
+}
+
+                                                         
+export async function finishStoppedCodexMcp(onStopped:()=>void,close:()=>void,cleanup:()=>Promise<void>):Promise<void>{
+  try{onStopped();}
+  finally{try{close();}finally{await cleanup();}}
 }
 
 export function restartArguments(args:string[]):RestartSelector{
@@ -207,6 +230,16 @@ export async function assertNoPendingCodexWork(rpc:RpcClient,id:string,options:{
   }
 }
 
+                                        
+export async function codexHookRestartReadiness(rpc:RpcClient,id:string):Promise<{ready:boolean;progress?:unknown}>{
+  const thread=await readCodexThread(rpc,id,{timeout:5000});
+  try{idle(thread,true);await assertNoPendingCodexWork(rpc,id,{allowUnloaded:thread.status?.type==='notLoaded'});}
+  catch(error){if(error instanceof BridgeError&&['session_busy','delivery_unsettled','native_work_unverified'].includes(error.code))return{ready:false};throw error;}
+  let history:string|undefined;
+  if(thread.path){const info=statSync(thread.path,{bigint:true,throwIfNoEntry:false});if(info)history=`${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;}
+  const last=thread.turns?.at(-1);return{ready:true,progress:[thread.status?.type,thread.status?.activeFlags,last?.id,last?.status,history]};
+}
+
 async function durable(thread:any):Promise<void>{
   const last=thread.turns?.at(-1);
   if(!last||!['completed','failed','interrupted'].includes(last.status)||!thread.path||!existsSync(thread.path))throw new BridgeError('history_not_persisted','目标没有可核验的完整持久历史，未执行重启。');
@@ -238,12 +271,12 @@ export async function restartCodexRuntime(options:CodexStopOptions&{
       options.onPolicy?.(restored.policy,runtime.value.id,address);
       completeRestartProfile(options.home,runtime.value);delete runtime.value.sessionVerification;saveManagedRuntime(options.home,runtime.value);
     });
-    return{endpoint:address,oldPid:stopped.oldPid,pid:runtime.value.pid,resumed:restored.resumed,notes:stopped.notes};
-  }catch(error){throw Object.assign(new BridgeError('restart_incomplete',`旧托管进程已停止，但原会话 ${id} 未完整恢复；已暂停自动投递。原因：`+describeError(error)),{pauseDetail:(error as Partial<CodexServiceTierError>|null)?.pauseDetail});}
+    return{endpoint:address,oldPid:stopped.oldPid,pid:runtime.value.pid,resumed:restored.resumed,notes:stopped.notes,...(stopped.mcpCleanup.length?{mcpCleanup:stopped.mcpCleanup}:{})};
+  }catch(error){throw Object.assign(new BridgeError('restart_incomplete',`旧托管进程已停止，但原会话 ${id} 未完整恢复；已暂停自动投递。原因：`+describeError(error)),{pauseDetail:(error as Partial<CodexServiceTierError>|null)?.pauseDetail,...(stopped.mcpCleanup.length?{mcpCleanup:stopped.mcpCleanup}:{})});}
 }
 
                                               
-export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid:number;notes:string[];profile:SessionProfile}>{
+export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid:number;notes:string[];profile:SessionProfile;mcpCleanup:McpCleanupReceipt[]}>{
   const {peer,endpoint,home,connect,guard}=options,id=peer.sessionId!,record=runtimeFor(home,{endpoint:endpoint.address});
   if(!record)throw new BridgeError('unowned_runtime','没有 nxbridge 托管运行时记录，未执行重启；用户 daemon 或远程宿主需要原生重载。');
   const filename=record.file,saved=record.value;
@@ -284,39 +317,56 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
     await timeCodexRestart('terminal_proof_final',()=>durable(verified));
     await timeCodexRestart('delivery_proof',()=>options.verifyDelivery!(verified));
   }guard();
-  let stopSubmitted=false;
+  let stopSubmitted=false,mcpCleanup:McpCleanupReceipt[]=[];
   try{
-    await timeCodexRestart('runtime_scope',()=>assertCodexRuntimeScope(rpc,id,{observed:loaded=>forgetAbsentChildControls(home,saved,threadId=>loaded.has(threadId)),
+    const inspectRuntimeScope=async()=>{
+      await timeCodexRestart('runtime_scope',()=>assertCodexRuntimeScope(rpc,id,{observed:loaded=>forgetAbsentChildControls(home,saved,threadId=>loaded.has(threadId)),
       ...(options.childControl?{probe:(threadId:string)=>probeCodexChildWork(home,saved,threadId,()=>codexThreadLoaded(rpc,threadId),
         (method,beforeSend)=>options.childControl!(rpc,method,threadId,beforeSend),guard)}:{})}));
-    inspectThread(await readThread(),true);
-    let owners:OwnedProcessRecord[]|undefined;
+      inspectThread(await readThread(),true);
+    };
+    let owners:OwnedProcessRecord[]|undefined,mcpWorkload:ReturnType<typeof createMcpWorkload>|undefined,inspectWorkload:(()=>Promise<void>)|undefined;
     if(options.beforeStop||options.borrowLostSocket){
       const config=(await timeCodexRestart('native_config',()=>rpc.request('config/read',{cwd:peer.cwd},{timeout:3000}))).config;
-      const commands=[...mcpCommands(config?.mcp_servers),...(saved.configHome?nxbridgeMcpCommands(home,'codex',saved.configHome):[])];
+                                                          
+      const inventory=saved.configHome&&config?.features?.plugins!==false?await runCli('codex',['plugin','list','--json'],{home,cwd:peer.cwd,
+        config:{...loadConfig(home),codexHome:saved.configHome},timeout:10000}).then(raw=>JSON.parse(raw)).catch(()=>undefined):undefined;
+      const commands=[...mcpCommands(config?.mcp_servers),...(saved.configHome?[...nxbridgeMcpCommands(home,'codex',saved.configHome),...pluginMcpCommands(inventory,saved.configHome)]:[])];
       const native=await verify();
+      const commandContext=await codexMcpCommandContext(home,saved,native,peer.cwd);
       owners=timeCodexRestart('owners_read',()=>runtimeOwners(home,saved));
-      await timeCodexRestart('runtime_workload',()=>assertRuntimeWorkloadIdle({native,owners:owners!,infrastructure:async candidate=>await nxbridgeRuntimeInfrastructure(home,candidate)||configuredMcpInfrastructure(native,commands,candidate)}));
-      await assertNoPendingCodexWork(rpc,id,{allowUnloaded:unloaded});
+      mcpWorkload=createMcpWorkload(native,commands,commandContext,root=>nxbridgeRuntimeInfrastructure(home,root));
+      inspectWorkload=()=>timeCodexRestart('runtime_workload',()=>assertRuntimeWorkloadIdle({native,owners:owners!,infrastructure:async(candidate,scope)=>ownedWindowsConsoleInfrastructure(candidate,scope)||await mcpWorkload!.infrastructure(candidate,scope)}));
+      await inspectRuntimeScope();
+      await inspectWorkload();
       if(options.borrowLostSocket&&await options.borrowLostSocket(saved,native)!==rpc)
         throw new BridgeError('codex_socket_idle_unverified','原连接在空闲核验后发生变化，未停止原会话。');
       if(!options.borrowLostSocket)await timeCodexRestart('dedicated_endpoint',()=>verifyDedicatedCodex(saved.endpoint,native));
-    }
+    }else await inspectRuntimeScope();
     guard();
     const preserve=options.beforeStop||options.borrowLostSocket?prepareRestartProfile(home,saved,profile):undefined;
     if(options.beforeStop)await timeCodexRestart('before_stop',()=>options.beforeStop!());
     if(options.restoring)await timeCodexRestart('profile_recheck',()=>verifyRestartProfileCurrent(profile));
+    if(options.beforeStop||options.borrowLostSocket){
+                                                         
+      await inspectWorkload?.();
+      await mcpWorkload?.recheck();
+      await inspectRuntimeScope();await assertNoPendingCodexWork(rpc,id,{allowUnloaded:unloaded});
+    }
     if(options.restoring||options.beforeStop)guard();
     if(rpc.closed)throw new BridgeError('disconnected','原生连接在停止前断开，未停止原会话。');
     preserve?.();
     stopSubmitted=true;
     options.onStopSubmitted?.();
     await timeCodexRestart('stop_process',()=>stopOwnedProcess({pid:saved.pid!,startedAt:saved.procStart!},{timeout:15000}));
-    timeCodexRestart('old_runtime_offline',()=>options.onStopped?.());
-    rpc.close();
+    await finishStoppedCodexMcp(()=>timeCodexRestart('old_runtime_offline',()=>options.onStopped?.()),()=>rpc.close(),async()=>{
+      mcpCleanup=await timeCodexRestart('cleanup_mcp_groups',()=>mcpWorkload?.cleanup()??Promise.resolve([]));
+      traceCodexRestartMcpCleanup(mcpCleanup);
+    });
     const current=readJson<Runtime>(filename);
     if(current.pid!==saved.pid||current.procStart!==saved.procStart||current.endpoint!==saved.endpoint)throw new BridgeError('runtime_changed','运行时记录已被其他操作更新，停止自动恢复；原会话 ID 保留。');
     const notes:string[]=[];
+    for(const receipt of mcpCleanup)if(receipt.note)notes.push(receipt.note);
     try{await timeCodexRestart('cleanup_socket',()=>removeOwnedSocket(home,saved.endpoint));}catch(error){notes.push('旧 socket 清理未完成：'+describeError(error));}
     await timeCodexRestart('cleanup_owners',async()=>{
       const records=owners??timeCodexRestart('owners_read',()=>runtimeOwners(home,saved));
@@ -324,7 +374,7 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
         if(await ownedRecordState(proof)==='dead')await retireDeadOwnedProcess(proof);else await releaseOwnedProcess(proof);
     });
     timeCodexRestart('cleanup_runtime_record',()=>removeManagedRuntime(record));
-    return{oldPid:saved.pid!,notes,profile};
-  }catch(error){if(!stopSubmitted)throw error;throw new BridgeError('restart_incomplete',`旧托管进程已收到停止请求，但原会话 ${id} 未完整恢复；已暂停目标自动投递，请检查原宿主后再恢复。原因：`+describeError(error));}
-  }finally{if(options.inspect)await rpc.close();}
+    return{oldPid:saved.pid!,notes,profile,mcpCleanup};
+  }catch(error){if(!stopSubmitted)throw error;throw Object.assign(new BridgeError('restart_incomplete',`旧托管进程已收到停止请求，但原会话 ${id} 未完整恢复；已暂停目标自动投递，请检查原宿主后再恢复。原因：`+describeError(error)),mcpCleanup.length?{mcpCleanup}:{});}
+  }finally{if(options.inspect&&!rpc.closed)rpc.close();}
 }

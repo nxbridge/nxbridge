@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { CodexHookTrust, hookTrustFromList, hookTrustMessage, readCodexHookTrust } from '../hosts/codex/codex-hook-trust.js';
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { CodexHookTrust, configHookTrustMessage, hookTrustFromList, hookTrustMessage, readCodexHookTrust } from '../hosts/codex/codex-hook-trust.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import { codexInitializeResult } from './support/registration.js';
 import { fixture } from './support/broker-fixture.js';
-import { temporary } from './support/temporary.js';
+import { temporary, temporaryAlias } from './support/temporary.js';
 import { MOD_REVISION } from '../mod-revision.js';
 import { sameDirectory } from '../shared/files.js';
 
@@ -38,10 +38,77 @@ test('并发故障共用一次磁盘检查，人工信任或一分钟到期后�
   let reads=0,release!:(value:'trusted'|'required')=>void;
   const checks=new CodexHookTrust(async()=>{reads++;return new Promise(resolve=>{release=resolve;});});
   const first=Array.from({length:20},()=>checks.check(home,home));await Promise.resolve();assert.equal(reads,1);
-  writeFileSync(file,'user trusted the new hashes','utf8');release('required');assert.deepEqual(await Promise.all(first),Array(20).fill('unknown'));
+  assert.equal(checks.current(home,home),'unknown');
+  writeFileSync(file,'user trusted the new hashes','utf8');assert.equal(checks.check(home,home),first[0]);release('required');
+  assert.deepEqual(await Promise.all(first),Array(20).fill('unknown'));
   const trusted=checks.check(home,home);await Promise.resolve();assert.equal(reads,2);release('trusted');assert.equal(await trusted,'trusted');
-  assert.equal(await checks.check(home,home),'trusted');assert.equal(reads,2);
-  t.mock.timers.tick(60000);const expired=checks.check(home,home);await Promise.resolve();assert.equal(reads,3);release('required');assert.equal(await expired,'required');
+  assert.equal(checks.current(home,home),'trusted');assert.equal(await checks.check(home,home),'trusted');assert.equal(reads,2);
+  t.mock.timers.tick(60000);assert.equal(checks.current(home,home),'trusted');
+  const expired=checks.check(home,home);await Promise.resolve();assert.equal(reads,3);release('required');assert.equal(await expired,'required');
+});
+
+test('没有待刷新后台或 hook 故障时，元数据不变不会按时间反复启动原生检查',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  const home=temporary(t),file=path.join(home,'config.toml');writeFileSync(file,'原配置','utf8');let reads=0;
+  const trust=new CodexHookTrust(async()=>{reads++;return'trusted';});
+  await trust.check(home,home,{refreshExpired:false});
+  for(let index=0;index<4;index++){t.mock.timers.tick(60000);assert.equal(await trust.check(home,home,{refreshExpired:false}),'trusted');}
+  assert.equal(reads,1);writeFileSync(file,'新配置','utf8');await trust.check(home,home,{refreshExpired:false});assert.equal(reads,2);
+});
+
+test('插件完整安装目录及原生信任记录变更会立即撤销同配置目录的缓存',async t=>{
+  const home=temporary(t),otherHome=temporary(t),project=temporary(t),otherProject=temporary(t);
+  const versions=path.join(home,'plugins','cache','nxbridge-local','nxbridge');
+  const guide=path.join(versions,'local','skills','partner','references','collaboration.md');
+  mkdirSync(path.dirname(guide),{recursive:true});writeFileSync(guide,'当前指南','utf8');
+  const approvals=path.join(home,'.hook-trust'),approvalFile=path.join(approvals,'plugin-baseline');
+  mkdirSync(approvals);writeFileSync(approvalFile,'sha256:old','utf8');
+  let reads=0,trust:'trusted'|'required'='trusted';
+  const checks=new CodexHookTrust(async()=>{reads++;return trust;});
+  for(const [config,cwd] of [[home,project],[home,otherProject],[otherHome,project]] as const)assert.equal(await checks.check(config,cwd),'trusted');
+
+  const unrelated=path.join(home,'sessions');mkdirSync(unrelated);writeFileSync(path.join(unrelated,'session.jsonl'),'{}','utf8');
+  assert.equal(await checks.check(home,project),'trusted');assert.equal(reads,3);
+
+  writeFileSync(guide,'更新后的指南','utf8');trust='required';
+  assert.equal(checks.current(home,project),'unknown');assert.equal(checks.current(home,otherProject),'unknown');
+  assert.equal(checks.current(otherHome,project),'trusted');assert.equal(await checks.check(home,project),'required');
+
+  writeFileSync(approvalFile,'sha256:updated','utf8');trust='trusted';
+  assert.equal(checks.current(home,project),'unknown');assert.equal(await checks.check(home,project),'trusted');
+
+  const next=path.join(versions,'1.2.3');mkdirSync(next);
+  assert.equal(checks.current(home,project),'unknown');assert.equal(await checks.check(home,project),'trusted');
+  rmSync(next,{recursive:true});assert.equal(checks.current(home,project),'unknown');
+  assert.equal(await checks.check(home,project),'trusted');assert.equal(reads,7);
+});
+
+test('项目配置变更只撤销其原生结果，读取输入失败后仍能恢复',async t=>{
+  const home=temporary(t),project=temporary(t),otherProject=temporary(t),dotCodex=path.join(project,'.codex');
+  const cwd=path.join(project,'subdir');mkdirSync(cwd);mkdirSync(dotCodex);
+  let reads=0;
+  const checks=new CodexHookTrust(async()=>{reads++;return 'trusted';});
+  assert.equal(await checks.check(home,cwd),'trusted');assert.equal(await checks.check(home,otherProject),'trusted');
+  writeFileSync(path.join(dotCodex,'config.toml'),'[features]\n','utf8');
+  assert.equal(checks.current(home,cwd),'unknown');assert.equal(checks.current(home,otherProject),'trusted');
+  assert.equal(await checks.check(home,cwd),'trusted');
+
+                           
+  rmSync(cwd,{recursive:true});
+  assert.equal(checks.current(home,cwd),'unknown');assert.equal(await checks.check(home,cwd),'unknown');assert.equal(reads,3);
+  mkdirSync(cwd);assert.equal(await checks.check(home,cwd),'trusted');assert.equal(reads,4);
+});
+
+test('配置目录别名共享检查，项目链接保留原生上级配置作用域',async t=>{
+  const homeAlias=temporaryAlias(t),home=realpathSync.native(homeAlias),cwd=temporary(t),logicalParent=temporary(t),cwdAlias=path.join(logicalParent,'project');
+  symlinkSync(cwd,cwdAlias,process.platform==='win32'?'junction':'dir');
+  writeFileSync(path.join(home,'config.toml'),'[hooks.state]\n','utf8');
+  const reads:string[][]=[];
+  const checks=new CodexHookTrust(async(...paths)=>{reads.push(paths);return paths[1]===cwdAlias?'unknown':'trusted';});
+  const checking=checks.check(homeAlias,cwd);assert.equal(checks.check(home,cwd),checking);assert.equal(await checking,'trusted');
+  if(process.platform==='win32')assert.equal(await checks.check(homeAlias.toUpperCase(),cwd),'trusted');
+  assert.equal(await checks.check(homeAlias,cwdAlias),'unknown');assert.equal(checks.current(home,cwd),'trusted');assert.equal(checks.current(home,cwdAlias),'unknown');
+  assert.equal(await checks.check(path.join(home,'missing'),cwd),'unknown');assert.deepEqual(reads,[[home,cwd],[home,cwdAlias]]);
 });
 
 test('控制面不可读时保留未知诊断，后续检查仍可恢复',async t=>{
@@ -64,11 +131,15 @@ test('原生失败区分重新信任与旧会话重启，状态和通知包含�
   assert.match(status.integrationIssues.find((issue:any)=>issue.code==='hooks_trust_required').message,/\/hooks.*nxbridge/);
   trust='trusted';(f.broker as any).runtimeHealth.refreshNoticeConditions(pair);await settle();
   status=f.broker.status({host:'codex',sessionId:'x',callId:'check2'});
-  const restart=status.integrationIssues.find((issue:any)=>issue.code==='hooks_restart_required');assert.ok(restart);assert.equal(restart.owner,'nxbridge');assert.match(restart.message,/'restart' 'codex' '--partner'/);assert.match(restart.message,/paired Claude.*safe idle moment/);
-  assert.match(hookTrustMessage({...f.x,owner:'nxbridge'},'hooks_restart_required',true),new RegExp('空闲.*Codex 之外.*--member '+f.x.id));
+  const restart=status.integrationIssues.find((issue:any)=>issue.code==='hooks_refresh_pending');assert.ok(restart);assert.equal(restart.owner,'nxbridge');
+  assert.equal(f.broker.pairAnomalies.evidence(f.x).hookTrustIssue,'hooks_restart_required');
+  assert.ok(['blocked','bootstrap_required'].includes(restart.state));assert.match(restart.retry_command,/^nxbridge (bootstrap|open codex --member)/);
+  assert.match(hookTrustMessage({...f.x,owner:'nxbridge'},'hooks_restart_required',true),new RegExp('自动按原会话重启.*空闲.*Codex 之外.*--member '+f.x.id));
   assert.match(hookTrustMessage(f.x,'hooks_trust_required',true),/\/hooks.*nxbridge/);
+  assert.ok(configHookTrustMessage(home,true).includes(`Codex 配置目录 ${home}`));
+  assert.equal(configHookTrustMessage(home),hookTrustMessage(f.x,'hooks_trust_required'));
   assert.equal(status.integrationIssues.some((issue:any)=>issue.code==='hooks_trust_required'||issue.code==='hooks_blocked'),false);
-  const notice=f.broker.deliveryHealth.peek(pair.id,f.c.id)[0]!;assert.match(notice.message,/'restart' 'codex' '--partner'/);assert.match(notice.message,/no polling\/restart loop/);
+  const notice=f.broker.deliveryHealth.peek(pair.id,f.c.id)[0]!;assert.match(notice.message,/bootstrap|outside codex/);
   emit('completed');await settle();assert.equal(f.broker.pairAnomalies.evidence(f.x).hookTrustIssue,undefined);assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false);
   emit('failed','other hook failure');await settle();assert.equal(f.broker.pairAnomalies.evidence(f.x).hookTrustIssue,undefined);
   f.broker.pairAnomalies.observe(pair,f.x);assert.equal(f.broker.pairAnomalies.issues(f.x.id)[0]!.kind,'hooks_blocked');assert.equal(checks,2);

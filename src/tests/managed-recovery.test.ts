@@ -8,6 +8,8 @@ import { writeHosting } from '../broker/recovery/session-hosting.js';
 import {deliveryHealthKey,type RuntimeNotice} from '../broker/health/contracts.js';
 import { RECYCLE_CLEANUP_USER_STEP, RECYCLE_OLD_UNKNOWN_USER_STEP } from '../broker/stuck-session-text.js';
 import { beginNativeLaunch, saveNativeOwnership, nativeOwnership } from '../process/owned-native.js';
+import type {ClaudeChildLaunchCause} from '../hosts/claude/claude-child.js';
+import type {Endpoint,Peer} from '../types.js';
 
 for(const state of ['offline','ready'] as const)test(`无 handle 的原生启动意图超时后只保留人工诊断，不再循环恢复：${state}`,async t=>{
   let now=Date.now();t.mock.method(Date,'now',()=>now);
@@ -189,7 +191,8 @@ test('未知启动结果覆盖陈旧前置失败，非阻塞状态清除用户�
   assert.equal(recoveryUserStep(f.c,incident),'在 Claude/Codex 之外的普通 PowerShell 里运行 nxbridge bootstrap');
   incident.state='unknown';
   const unknown=recoveryUserStep(f.x,incident)!;assert.match(unknown,/nxbridge status 核对上次启动结果.*不要再次启动或恢复会话/);assert.doesNotMatch(unknown,/bootstrap/);
-  for(const state of ['pending','recovering','ready','exhausted','closed'] as const){incident.state=state;assert.equal(recoveryUserStep(f.x,incident),undefined);}
+  for(const state of ['pending','recovering','ready','closed'] as const){incident.state=state;assert.equal(recoveryUserStep(f.x,incident),undefined);}
+  incident.state='exhausted';assert.match(recoveryUserStep(f.x,incident)!,/独立终端运行 nxbridge open codex --member/);
   incident.state='blocked';incident.preconditionCode='launch_profile_missing';incident.configHome='';delete incident.proof.executable;
   const missing=recoveryUserStep(f.x,incident)!;assert.match(missing,/原来的 codex 启动方式/);assert.doesNotMatch(missing,/undefined|~\//);
 });
@@ -237,7 +240,71 @@ test('六次每小时上限跨稳定关闭保留，向后跳时不会返还已�
     const incident=recovery.observe(f.x,pair,f.store.endpoint(f.x.id));recovery.claim(incident);recovery.settled(incident);recovery.ready(f.x.id,true);for(let tick=0;tick<12;tick++){now+=5000;mono+=5000;recovery.ready(f.x.id,true);}
     assert.equal(recovery.get(f.x.id)!.state,'closed');
   }
+  const authorization=recovery.authorize(f.x.id,'稳定关闭后的独立终端打开'),closed=recovery.get(f.x.id)!;assert.ok(authorization);
+  assert.equal(closed.state,'closed');
   now-=300000;const incident=recovery.observe(f.x,pair,f.store.endpoint(f.x.id));assert.throws(()=>recovery.claim(incident),{code:'recovery_rate_limited'});
+  const exhausted=new ManagedRecovery(f.store,()=>now).get(f.x.id)!;
+  assert.equal(exhausted.state,'exhausted');assert.match(exhausted.error!,/一小时内已启动六次/);assert.ok(exhausted.nextAt>now);
+  assert.notEqual(incident.id,closed.id);
+  assert.equal(recovery.claim(incident,undefined,authorization).user,true);
+});
+
+for(const limit of ['recovery_exhausted','recovery_backoff','recovery_rate_limited'] as const)
+test(`外部打开触发已核验的 Claude 交回，随后真正崩溃仍受限制：${limit}`,async t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),peer=f.store.updatePeer(f.c.id,{owner:'nxbridge',state:'offline'});
+  const recovery=f.broker.managedRecovery,members=lifecycle(f.broker),incident=recovery.observe(peer,pair,f.store.endpoint(peer.id));
+  if(limit==='recovery_rate_limited'){
+    for(let launch=0;launch<6;launch++){
+      recovery.claim(incident,undefined,recovery.authorize(peer.id,`manual-${launch}`));recovery.settled(incident);
+    }
+                                          
+    f.store.setSetting(managedRecoveryKey(peer.id),{...incident,userAuthorization:{id:'legacy-open',unused:true}});
+  }else{
+    for(let launch=0;launch<(limit==='recovery_exhausted'?3:1);launch++){
+      recovery.claim(incident);recovery.settled(incident,limit==='recovery_backoff'?new Error('原生崩溃'):undefined);
+    }
+    if(limit==='recovery_exhausted')assert.throws(()=>recovery.claim(incident),{code:limit});
+  }
+  const before=recovery.get(peer.id)!,authorization=recovery.authorize(peer.id,'foreground-open');assert.ok(authorization);
+  let cause:ClaudeChildLaunchCause|undefined='foreground-handback';
+  t.mock.method(f.claude,'wake',async(current:Peer,_endpoint?:Endpoint,_signal?:AbortSignal,beforeLaunch?:(cause?:ClaudeChildLaunchCause)=>Promise<void>)=>{
+    await beforeLaunch?.(cause);f.claude.woken.push(current);
+  });
+  const discover=f.claude.discover.bind(f.claude);
+  t.mock.method(f.claude,'discover',async(sessionId:string)=>{
+    const input=(await discover(sessionId))!;return {...input,endpoint:{...input.endpoint,configHome:f.broker.home}};
+  });
+  assert.equal(await members.prepare(peer,{authorization}),'foreground-handback');
+  assert.deepEqual(recovery.get(peer.id),before,'交回不改变恢复额度、退避或授权状态');
+  assert.equal(f.claude.woken.length,1);
+
+  cause=undefined;
+  const crashed=f.store.updatePeer(peer.id,{state:'offline'});
+  await assert.rejects(members.prepare(crashed),{code:limit});
+  assert.equal(f.claude.woken.length,1);
+  assert.deepEqual(recovery.get(peer.id)?.attempts,before.attempts);
+
+  const explicit=recovery.authorize(peer.id,'crash-open');assert.ok(explicit);
+  await members.prepare(crashed,{authorization:explicit});
+  assert.equal(f.claude.woken.length,2);
+  assert.equal(recovery.get(peer.id)?.attempts.at(-1)?.user,true);
+  assert.deepEqual(recovery.get(peer.id)?.userAuthorization,{id:'crash-open',unused:false});
+  if(limit!=='recovery_backoff')await assert.rejects(members.prepare(crashed,{authorization:explicit}),{code:limit});
+});
+
+test('三次冷恢复后再次掉线，拒绝第四次并持久显示恢复用尽',async t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),recovery=new ManagedRecovery(f.store),incident=recovery.observe(f.c,pair,f.store.endpoint(f.c.id));
+  for(let index=0;index<3;index++){recovery.claim(incident);recovery.settled(incident);}
+  assert.throws(()=>recovery.claim(incident),{code:'recovery_exhausted'});
+  const exhausted=new ManagedRecovery(f.store).get(f.c.id)!;
+  assert.equal(exhausted.state,'exhausted');assert.equal(exhausted.attempts.length,3);assert.equal(recovery.due(exhausted),false);
+  f.store.updatePeer(f.c.id,{owner:'nxbridge',state:'offline',launchFailure:{at:Date.now(),code:'recovery_exhausted',message:exhausted.error!}});
+  const status=await f.broker.dispatch('status',{}) as {peers:{id:string;recovery?:{state:string;error:string;user_step:string}}[]};
+  const view=status.peers.find(peer=>peer.id===f.c.id)?.recovery;
+  assert.ok(view);assert.equal(view.state,'exhausted');assert.match(view.error,/自动恢复已尝试三次/);assert.match(view.user_step,/独立终端运行 nxbridge open claude --member/);
+  const {formatGlobalStatus}=await import('../integration/mcp/presentation.js'),text=formatGlobalStatus(status);
+  assert.match(text,/后台 Claude 已停止自动恢复/);assert.match(text,/自动恢复已尝试三次/);assert.ok(text.includes(view.user_step));
+  assert.equal(text.split('nxbridge open claude --member').length,2);assert.doesNotMatch(text,/启动失败/);
 });
 
 test('接管归还不改托管归属，活窗口不因期限归还，后台死亡可解除远程接管',async t=>{

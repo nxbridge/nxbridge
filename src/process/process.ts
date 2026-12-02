@@ -285,7 +285,10 @@ export async function codexArguments(found:ProcessIdentity,timeout=10000):Promis
   let args:string[];
   if(process.platform==='win32'){
     args=windowsArguments(await readWindowsProcessArguments(found,remainingTime(deadline,timeout)));
-  }else if(process.platform==='linux')args=readFileSync('/proc/'+found.pid+'/cmdline','utf8').split('\0').filter(Boolean);
+  }else if(process.platform==='linux'){
+    args=readFileSync('/proc/'+found.pid+'/cmdline','utf8').split('\0');
+    if(args.at(-1)==='')args.pop();
+  }
   else return readPsArguments(found,remainingTime(deadline,2000));
   if(!args.length||process.platform!=='win32'&&(await processAncestors(found.pid,1,remainingTime(deadline,2000)))[0]?.startedAt!==found.startedAt)throw new BridgeError('process_identity_unknown','原生 Codex 身份在读取期间改变。');
   return args;

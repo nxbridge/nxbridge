@@ -11,11 +11,12 @@ import { processIdentity, liveProcess } from '../process/process.js';
 import {BridgeError} from '../shared/errors.js';
 import {sameDirectory} from '../shared/files.js';
 import type { DatabaseSync } from 'node:sqlite';
+import {captureCodexHookRefresh,publishCodexHookRefresh,type CodexHookRefresh} from '../hosts/codex/codex-hook-refresh.js';
 
 type Checkpoint=(step:string)=>void;
 interface Write {file:string;before:string|null;after:string}
-interface Base {version:1;owner:string;process:{pid:number;startedAt:string};label:string}
-interface FilesIntent extends Base {kind:'files';writes:Write[]}
+interface Base {version:1;owner:string;process:{pid:number;startedAt:string};label:string;hookRefresh?:CodexHookRefresh[]}
+interface FilesIntent extends Base {kind:'files';writes:Write[];hookRefreshHomes?:string[]}
 interface CacheIntent extends Base {kind:'cache';host:'codex'|'claude';hostHome:string;source:string;target:string;before:Record<string,string>;after:Record<string,string>;temporaryToken?:string}
 type Intent=FilesIntent|CacheIntent;
 interface CacheSnapshot {current:Record<string,string>;contents:Map<string,Buffer>}
@@ -99,6 +100,13 @@ function apply(home:string,intent:Intent,checkpoint:Checkpoint=()=>{},cached?:Ca
     }
     checkpoint(intent.label+':copied');
   }
+  const refreshHomes=intent.kind==='files'?intent.hookRefreshHomes??[]:intent.host==='codex'&&!isDeepStrictEqual(intent.before,intent.after)?[intent.hostHome]:[];
+  if(refreshHomes.length){
+                                          
+    if(!intent.hookRefresh){intent.hookRefresh=refreshHomes.map(configHome=>captureCodexHookRefresh(home,configHome,randomUUID()));atomicWriteText(pendingFile(home),json(intent));}
+    for(const refresh of intent.hookRefresh)publishCodexHookRefresh(home,refresh);
+    checkpoint(intent.label+':hook-refresh');
+  }
   retryWindowsFileOperation(()=>unlinkSync(pendingFile(home)),pendingFile(home));
   checkpoint(intent.label+':complete');
 }
@@ -137,7 +145,7 @@ export async function recoverSetup(home:string,dryRun=false):Promise<string[]>{
   }finally{lock?.close();}
 }
 
-export async function commitActivation(home:string,state:{managedFiles?:ManagedFile[];[key:string]:any},files:ManagedFile[],receipt:InstallReceipt,checkpoint?:Checkpoint):Promise<void>{
+export async function commitActivation(home:string,state:{managedFiles?:ManagedFile[];[key:string]:any},files:ManagedFile[],receipt:InstallReceipt,checkpoint?:Checkpoint,hookRefreshHomes:string[]=[]):Promise<void>{
   const writer=await owner();
   for(const old of state.managedFiles??[]){const current=text(old.file);if(current!==null&&current!==old.content)conflict([old.file],'已登记的命令文件在提交前被修改');}
   for(const file of files)if(text(file.file)!==null&&!ownsFile(file.file,home))conflict([file.file],'新命令位置出现了不属于本次安装的文件');
@@ -145,7 +153,7 @@ export async function commitActivation(home:string,state:{managedFiles?:ManagedF
   const next={...state,managedFiles:[...files,...obsolete]};
   const outputs=[...files,{file:path.join(home,'setup-state.json'),content:json(next)},{file:path.join(home,'install-manifest.json'),content:json(receipt)}];
   const writes=outputs.map(f=>({file:f.file,before:text(f.file),after:f.content}));
-  commit(home,{kind:'files',label:'activation',writes},{pid:writer.pid,startedAt:writer.startedAt},checkpoint);state.managedFiles=next.managedFiles;
+  commit(home,{kind:'files',label:'activation',writes,...(hookRefreshHomes.length?{hookRefreshHomes}:{})},{pid:writer.pid,startedAt:writer.startedAt},checkpoint);state.managedFiles=next.managedFiles;
 }
 
 export async function commitCache(home:string,host:'codex'|'claude',hostHome:string,source:string,target:string,checkpoint?:Checkpoint):Promise<void>{

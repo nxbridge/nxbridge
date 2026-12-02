@@ -40,6 +40,7 @@ export class FakeAdapter extends EventEmitter{
   }
   async observe(peer:Peer,endpoint:Endpoint){await this.attach(peer,endpoint);}
   async observeActive(peer:Peer,endpoint:Endpoint){await this.attach(peer,endpoint);}
+  async hookRestartReadiness(peer:Peer,_endpoint:Endpoint){return{ready:peer.state==='ready'||peer.state==='paused'&&peer.pauseReason==='interrupted'};}
                                      
   hasSubscription(peer:Peer,endpoint:Endpoint):boolean{return peer.host==='codex'&&peer.owner==='nxbridge'&&!this.attachFailure&&!!peer.sessionId&&endpoint.active;}
   userSubscriptions():{peer:Peer;endpoint:Endpoint}[]{return[];}
