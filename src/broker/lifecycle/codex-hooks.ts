@@ -30,6 +30,8 @@ interface Hooks {
 interface Target {peer:Peer;endpoint:Endpoint;configHome:string}
 interface Attempt {peerId:string;sessionId:string;source:CodexRuntimeRoute;configHome:string;progress:string;held:boolean;requestId?:string;submitted?:boolean;readiness?:string;retryUsed?:boolean;blocked?:boolean;error?:string;code?:string;pausedBefore?:boolean;pausedByFailure?:boolean;quarantined?:boolean;blocker?:{pid:number;procStart:string;image?:string}}
 const attemptsKey='codexHookRestarts';
+                                        
+const manualRetryCodes=new Set(['runtime_workload_active','runtime_workload_unverified','hooks_readiness_unavailable']);
 const automaticRoute=(endpoint:Endpoint|undefined):endpoint is Endpoint&{runtimeId:string;pid:number;procStart:string}=>!!endpoint?.active&&endpoint.mode==='app-server'&&!endpoint.daemon&&!!endpoint.runtimeId&&!!endpoint.pid&&!!endpoint.procStart&&endpoint.processKind!=='foreground'&&!endpoint.nativeSession?.interactive;
 const validAttempt=(value:unknown):value is Attempt=>{
   const attempt=value as Attempt|undefined;
@@ -181,9 +183,9 @@ export class CodexHooks {
     return this.store.peers().filter(peer=>peer.host==='codex'&&peer.owner==='nxbridge'&&(!ids||ids.includes(peer.id))).flatMap(peer=>{
       const endpoint=this.hooks.endpoint(peer),attempt=[...this.attempts.values()].find(value=>value.peerId===peer.id&&value.sessionId===peer.sessionId&&value.held)??(endpoint?this.attempts.get(JSON.stringify(codexRuntimeRoute(endpoint))):undefined),configHome=attempt?.configHome??endpoint?.configHome??this.config.codexHome;
       if(!configHome||!attempt?.held&&(!endpoint||!this.stale(peer,endpoint,configHome)))return[];
-      const automatic=this.hooks.autoRefresh(),route=automaticRoute(endpoint),state:HookRefreshState=attempt?.held?(this.activeRuntime===attempt.source.runtimeId?'restarting':'held'):!automatic?'bootstrap_required':outdated?'service_outdated':attempt?.blocked||!route?'blocked':'waiting_idle';
-      const command=!automatic?'nxbridge bootstrap':outdated?'nxbridge update':route?'nxbridge restart codex --member '+peer.id:'nxbridge open codex --member '+peer.id;
-      return[{scope:'runtime' as const,code:'hooks_refresh_pending',peerId:peer.id,owner:'nxbridge' as const,config_home:configHome,state,retry_command:command,message:hookRefreshMessage(state,command,human,attempt?.blocker),...(attempt?.held&&attempt.requestId?{request_id:attempt.requestId}:{}),...(attempt?.quarantined?{quarantined:true as const}:{}),...(attempt?.blocker?{blocker:{pid:attempt.blocker.pid,...(attempt.blocker.image?{image:attempt.blocker.image}:{})}}:{}),...(attempt?.error?{error:attempt.error}:{})}];
+      const automatic=this.hooks.autoRefresh(),route=automaticRoute(endpoint),state:HookRefreshState=attempt?.held?(this.activeRuntime===attempt.source.runtimeId?'restarting':'held'):!automatic?'bootstrap_required':outdated?'service_outdated':route&&attempt?.blocked?'blocked':'waiting_idle';
+      const command=state==='bootstrap_required'?'nxbridge bootstrap':state==='service_outdated'?'nxbridge update':state==='held'?(route?'nxbridge restart codex --member ':'nxbridge open codex --member ')+peer.id:state==='blocked'&&manualRetryCodes.has(attempt?.code??'')?'nxbridge restart codex --member '+peer.id:undefined;
+      return[{scope:'runtime' as const,code:'hooks_refresh_pending',peerId:peer.id,owner:'nxbridge' as const,config_home:configHome,state,...(command?{retry_command:command}:{}),message:hookRefreshMessage(state,command??'',human,attempt?.blocker,attempt?.error),...(attempt?.held&&attempt.requestId?{request_id:attempt.requestId}:{}),...(attempt?.quarantined?{quarantined:true as const}:{}),...(attempt?.blocker?{blocker:{pid:attempt.blocker.pid,...(attempt.blocker.image?{image:attempt.blocker.image}:{})}}:{}),...(attempt?.error?{error:attempt.error}:{}),...(attempt?.code?{error_code:attempt.code}:{})}];
     });
   }
   deliveryHold(id:string):'restart_in_progress'|'restart_incomplete'|undefined{
@@ -238,7 +240,7 @@ export class CodexHooks {
         let readiness:{ready:boolean;progress?:unknown};
         let blockerEnded=false;
         try{
-          if(previous?.blocker){if(await ownedProcessState({pid:previous.blocker.pid,startedAt:previous.blocker.procStart})!=='dead')continue;blockerEnded=true;}
+          if(previous?.blocker&&sameReadiness){if(await ownedProcessState({pid:previous.blocker.pid,startedAt:previous.blocker.procStart})!=='dead')continue;blockerEnded=true;}
           if(sameReadiness&&!blockerEnded&&!reevaluate)continue;
           readiness=await this.hooks.readiness(peer,endpoint);
         }

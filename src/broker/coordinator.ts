@@ -1231,7 +1231,7 @@ export class Broker {
   private async refreshDeletedHistory(peer:Peer):Promise<void>{
     const loss=pairLoss(this.store,peer);if(loss?.reason!=='session_deleted')return;
     const partner=this.store.getPeer(loss.partner_id);if(!partner||partner.sessionId!==loss.partner_session_id)return;
-    const endpoint=this.store.endpoint(partner.id)??this.store.endpoints(partner.id).sort((a,b)=>b.seenAt-a.seenAt)[0];
+    const endpoint=this.runtimeEndpoint(partner.id);
     if(endpoint)await verifySessionHistory(this.store,partner,endpoint,{fresh:true});
   }
   private async restoreLostPair(id:string):Promise<unknown>{
@@ -1410,7 +1410,7 @@ export class Broker {
     }
     return{message_id:m.id};
   }
-  private runtimeEndpoint(peerId:string):Endpoint|undefined{return this.store.endpoint(peerId)??this.store.endpoints(peerId).at(-1);}
+  private runtimeEndpoint(peerId:string):Endpoint|undefined{return this.store.endpoint(peerId)??this.store.endpoints(peerId).sort((a,b)=>b.seenAt-a.seenAt)[0];}
   private async sendWithHealth(input:SendIntent,automaticSelection?:string,excluded=new Map<string,number>()):Promise<unknown>{
     const authorize=()=>{if(automaticSelection&&!this.store.selections.automaticDraft(input.actor,automaticSelection,this.config))throw new BridgeError('selection_expired','原发送草稿已结束，未自动启动或重发。');};authorize();
     const invoking=this.partnerActor(input.actor);

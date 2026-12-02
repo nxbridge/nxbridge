@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { BridgeError } from '../shared/errors.js';
@@ -237,6 +237,17 @@ export async function configuredMcpInfrastructure(native: ProcessIdentity, comma
   const observed = process.platform==='win32'?await readWindowsProcessArguments(candidate):await codexArguments(candidate);
   if (!observed.length) return false;
   return commands.some(command=>matchesMcpCommand(candidate,observed,command,context));
+}
+
+                                               
+export async function codexNativeHelperInfrastructure(native:ProcessIdentity,candidate:ProcessIdentity,readArguments=codexArguments):Promise<boolean>{
+  const name=process.platform==='win32'?'codex-code-mode-host.exe':'codex-code-mode-host';
+  if(candidate.parentPid!==native.pid||!native.image||!candidate.image||!generationOrdered(native,candidate))return false;
+  let image:string,nativeImage:string;
+  try{image=realpathSync.native(candidate.image);nativeImage=realpathSync.native(native.image);}catch{return false;}
+  if((process.platform==='win32'?path.basename(image).toLowerCase():path.basename(image))!==name||!sameDirectory(path.dirname(image),path.dirname(nativeImage)))return false;
+  const args=await readArguments(candidate);
+  return args.length===3&&args[1]==='--listen'&&args[2]==='grpc+stdio://';
 }
 
                                                       

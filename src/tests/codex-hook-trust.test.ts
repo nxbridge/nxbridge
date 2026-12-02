@@ -53,7 +53,8 @@ test('没有待刷新后台或 hook 故障时，元数据不变不会按时间�
   const trust=new CodexHookTrust(async()=>{reads++;return'trusted';});
   await trust.check(home,home,{refreshExpired:false});
   for(let index=0;index<4;index++){t.mock.timers.tick(60000);assert.equal(await trust.check(home,home,{refreshExpired:false}),'trusted');}
-  assert.equal(reads,1);writeFileSync(file,'新配置','utf8');await trust.check(home,home,{refreshExpired:false});assert.equal(reads,2);
+                           
+  assert.equal(reads,1);writeFileSync(file,'更新后的配置','utf8');await trust.check(home,home,{refreshExpired:false});assert.equal(reads,2);
 });
 
 test('插件完整安装目录及原生信任记录变更会立即撤销同配置目录的缓存',async t=>{
@@ -121,6 +122,8 @@ test('控制面不可读时保留未知诊断，后续检查仍可恢复',async 
 
 test('原生失败区分重新信任与旧会话重启，状态和通知包含精确操作，成功 hook 撤销故障',async t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),home=temporary(t);
+                                  
+  t.mock.method(f.broker,'codexHookAutoRefresh',()=>false);
   f.store.saveEndpoint({...f.store.endpoint(f.x.id)!,configHome:home});f.store.savePeer({...f.x,owner:'nxbridge'});
   let trust:'required'|'trusted'='required',checks=0;
   t.mock.method((f.broker as any).hookTrust,'check',async()=>{checks++;return trust;});

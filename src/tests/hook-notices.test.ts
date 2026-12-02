@@ -42,6 +42,18 @@ test('被进程挡住时写出进程号和程序名，一直不退出才需要�
                                              
   assert.match(hookRefreshMessage('blocked','cmd',true),/没法确认这个后台 Codex 能安全重启.*投递不受影响.*运行 cmd/);assert.doesNotMatch(hookRefreshMessage('blocked','cmd',true),/等.*进程.*退出/);
   assert.match(hookRefreshMessage('blocked','cmd'),/not attempted: could not verify it is idle\/safe/);
+                                              
+  const reasoned=hookRefreshMessage('blocked','',true,undefined,'消息 m1 仍为 unknown');
+  assert.match(reasoned,/没法确认这个后台 Codex 能安全重启（消息 m1 仍为 unknown）/);assert.doesNotMatch(reasoned,/运行|restart/);
+  assert.doesNotMatch(hookRefreshMessage('blocked','',false,undefined,'x'),/tell user|run /);
+                                                           
+  assert.doesNotMatch(hookRefreshMessage('blocked','',true,{pid:5}),/运行/);
+  assert.match(hookRefreshMessage('held','',true),/运行 nxbridge status 查看要执行的命令/);assert.match(hookRefreshMessage('held',''),/check nxbridge status for the command/);
+  assert.match(hookRefreshMessage('service_outdated','',true),/运行一次 nxbridge update/);assert.match(hookRefreshMessage('bootstrap_required','',true),/运行一次 nxbridge bootstrap/);
+  const waiting=formatStatus({...base,integrationIssues:[{scope:'runtime',code:'hooks_refresh_pending',peerId:'bg',state:'waiting_idle',message:'ai'}]});
+  assert.doesNotMatch(waiting,/--member/);
+  const shown=formatStatus({...base,integrationIssues:[{scope:'runtime',code:'hooks_refresh_pending',peerId:'bg',state:'blocked',error:'消息 m1 仍为 unknown',message:'ai'}]});
+  assert.match(shown,/（消息 m1 仍为 unknown）/);assert.doesNotMatch(shown,/nxbridge restart codex --member bg/);
   const bootstrap=formatStatus({...base,integrationIssues:[{...refresh('bootstrap_required'),retry_command:'nxbridge bootstrap'}]});
   assert.match(bootstrap,/独立后台还没启动，没法自动重启：在普通 PowerShell 运行一次 nxbridge bootstrap/);
 });

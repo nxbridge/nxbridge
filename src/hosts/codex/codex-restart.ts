@@ -12,7 +12,7 @@ import { catalogCodexThreads, readCodexThread } from './codex-evidence.js';
 import { stopOwnedProcess } from '../../process/process-stop.js';
 import { retireDeadOwnedProcess, ownedProcesses, ownedRecordState, releaseOwnedProcess, type OwnedProcessRecord } from '../../process/owned-processes.js';
 import { runtimeFor, removeManagedRuntime, saveManagedRuntime, writeExistingRuntime, type ManagedRuntime, type RuntimeRecord } from '../managed-runtimes.js';
-import { assertRuntimeWorkloadIdle, createMcpWorkload, mcpCommands, nativeMcpPath, nxbridgeMcpCommands, nxbridgeRuntimeInfrastructure, ownedWindowsConsoleInfrastructure, pluginMcpCommands } from '../../process/runtime-workload.js';
+import { assertRuntimeWorkloadIdle, codexNativeHelperInfrastructure, createMcpWorkload, mcpCommands, nativeMcpPath, nxbridgeMcpCommands, nxbridgeRuntimeInfrastructure, ownedWindowsConsoleInfrastructure, pluginMcpCommands } from '../../process/runtime-workload.js';
 import type {McpCommandContext} from '../../process/mcp-command.js';
 import type {McpCleanupReceipt} from '../../process/posix/mcp-groups.js';
 import {runCli} from '../../process/host-command.js';
@@ -335,7 +335,7 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
       const native=await verify();
       const commandContext=await codexMcpCommandContext(home,saved,native,peer.cwd);
       owners=timeCodexRestart('owners_read',()=>runtimeOwners(home,saved));
-      mcpWorkload=createMcpWorkload(native,commands,commandContext,root=>nxbridgeRuntimeInfrastructure(home,root));
+      mcpWorkload=createMcpWorkload(native,commands,commandContext,async root=>await codexNativeHelperInfrastructure(native,root)||await nxbridgeRuntimeInfrastructure(home,root));
       inspectWorkload=()=>timeCodexRestart('runtime_workload',()=>assertRuntimeWorkloadIdle({native,owners:owners!,infrastructure:async(candidate,scope)=>ownedWindowsConsoleInfrastructure(candidate,scope)||await mcpWorkload!.infrastructure(candidate,scope)}));
       await inspectRuntimeScope();
       await inspectWorkload();

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync,writeFileSync,symlinkSync } from 'node:fs';
 import path from 'node:path';
-import { assertRuntimeWorkloadIdle, configuredMcpInfrastructure, createMcpWorkload,nativeMcpPath,ownedWindowsConsoleInfrastructure,pluginMcpCommands,verifyMcpRoot,type RuntimeWorkloadScope } from '../process/runtime-workload.js';
+import { assertRuntimeWorkloadIdle, codexNativeHelperInfrastructure, configuredMcpInfrastructure, createMcpWorkload,nativeMcpPath,ownedWindowsConsoleInfrastructure,pluginMcpCommands,verifyMcpRoot,type RuntimeWorkloadScope } from '../process/runtime-workload.js';
 import {matchesMcpCommand,mcpArgumentsProvable,mcpInterpreter} from '../process/mcp-command.js';
 import { declareOwnedNative, releaseOwnedProcess, rememberOwnedChild } from '../process/owned-processes.js';
 import { spawnPosixSupervisor } from '../process/posix/posix-supervisor.js';
@@ -20,6 +20,26 @@ const batchLiteral=(value:string)=>{
   const encoded=value.replace(/(\\*)"/g,(_match,slashes:string)=>slashes+slashes+'""').replace(/%/g,'%%cd:~,%');
   return quote?'"'+encoded.replace(/\\+$/,slashes=>slashes+slashes)+'"':encoded;
 };
+
+test('原生常驻助手只接受包内实映像、直接父代次和固定服务参数',async t=>{
+  const temp=temporaryDirectory();t.after(()=>temp.cleanup());
+  const packageDirectory=path.join(temp.directory,'原生 package'),otherDirectory=path.join(temp.directory,'外部 package');
+  mkdirSync(packageDirectory);mkdirSync(otherDirectory);
+  const name=process.platform==='win32'?'codex-code-mode-host.exe':'codex-code-mode-host',nativeImage=path.join(packageDirectory,'codex'),image=path.join(packageDirectory,name),outside=path.join(otherDirectory,name);
+  for(const file of [nativeImage,image,outside])writeFileSync(file,'隔离映像','utf8');
+  const native={pid:100,parentPid:1,name:'codex',image:nativeImage,startedAt:'100'},helper={pid:101,parentPid:100,name,image,startedAt:'101'};
+  const args=[image,'--listen','grpc+stdio://'];
+  assert.equal(await codexNativeHelperInfrastructure(native,helper,async()=>args),true);
+  for(const candidate of [{...helper,image:outside},{...helper,parentPid:99},{...helper,startedAt:'99'},{...helper,image:undefined}]){
+    assert.equal(await codexNativeHelperInfrastructure(native,candidate,async()=>{assert.fail('归属未通过时不能采用服务参数');}),false);
+  }
+  for(const observed of [[image], [...args,'extra'],[image,'--listen','tcp://127.0.0.1:1'],[image,'--listen','grpc+stdio://','']]){
+    assert.equal(await codexNativeHelperInfrastructure(native,helper,async()=>observed),false);
+  }
+  const alias=path.join(packageDirectory,'外部别名');symlinkSync(otherDirectory,alias,process.platform==='win32'?'junction':'dir');
+  assert.equal(await codexNativeHelperInfrastructure(native,{...helper,image:path.join(alias,name)},async()=>args),false);
+  await assert.rejects(codexNativeHelperInfrastructure(native,helper,async()=>{throw Error('精确代次已改变');}),/精确代次已改变/);
+});
 
 test('Windows 系统控制台只接受同一 Job 内已核验的原生监督父链',{skip:process.platform!=='win32'},async()=>{
   const parent=await processIdentity(process.pid),candidate={pid:2147483000,parentPid:parent.pid,name:'conhost.exe',image:path.join(process.env.SystemRoot!,'System32','conhost.exe'),startedAt:String(BigInt(parent.startedAt)+1n)};

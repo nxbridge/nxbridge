@@ -128,7 +128,7 @@ export async function diagnose(home=bridgeHome()):Promise<Record<string,unknown>
           return{...issue,message:[configHookTrustMessage(issue.config_home,true),userWindowReloadText(issue.user_windows??[])].filter(Boolean).join('\n')};
         if(issue.code==='mcp_cleanup_incomplete'&&Array.isArray(issue.processes)&&issue.processes.length)return{...issue,message:mcpCleanupMessage(issue.processes,true)};
         if(issue.code==='hooks_refresh_unavailable'&&issue.file)return{...issue,message:hookRefreshUnavailableMessage(issue.reason==='attempts_invalid'?'attempts_invalid':'records_invalid',issue.file,true,issue.archive_key)};
-        if(issue.code==='hooks_refresh_pending')return{...issue,message:hookRefreshMessage(issue.state??'waiting_idle',issue.retry_command??'nxbridge restart codex --member '+issue.peerId,true,issue.blocker)};
+        if(issue.code==='hooks_refresh_pending')return{...issue,message:hookRefreshMessage(issue.state??'waiting_idle',issue.retry_command??'',true,issue.blocker,issue.error)};
         const peer=s.peers.find((peer:any)=>peer.id===issue.peerId);
         return peer&&(issue.code==='hooks_trust_required'||issue.code==='hooks_restart_required')?{...issue,message:hookTrustMessage(peer,issue.code,true)}:issue;
       });

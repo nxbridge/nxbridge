@@ -25,28 +25,29 @@ const blockerName=(blocker:HookRefreshBlocker,human:boolean)=>human
   ?`进程 ${blocker.pid}${blocker.image?`（${imageName(blocker.image)}）`:''}`
   :`PID ${blocker.pid}${blocker.image?` (${imageName(blocker.image)})`:''}`;
                                                       
-export function hookRefreshMessage(state:HookRefreshState,command:string,human=false,blocker?:HookRefreshBlocker):string{
+                                                                              
+export function hookRefreshMessage(state:HookRefreshState,command:string,human=false,blocker?:HookRefreshBlocker,reason?:string):string{
   if(state==='restarting')return human
     ?'正在按原会话重启这个后台 Codex，加载更新后的插件（会话和历史保留，期间的消息排队等它重启好再送）。'
     :'nxbridge restarting this bg codex (same session) to load updated plugin; msgs queued meanwhile; wait';
                                                                 
   if(state==='blocked')return blocker
     ?(human
-      ?`这个后台 Codex 要等${blockerName(blocker,true)}退出才能自动重启，退出后 nxbridge 会自己重试，投递不受影响。如果它是一直在跑、可以停掉的进程（比如 MCP 服务），等 Codex 空闲后在 Codex 之外的终端运行 ${command}（这个进程可能会被一并结束）。`
-      :`auto-restart of this bg codex waits for ${blockerName(blocker,false)} to exit, then retries itself; delivery unaffected; tell user: if that process is long-lived and can be stopped (eg MCP server), run ${command} outside codex when idle (that process may be stopped too); don't run it yourself`)
+      ?`这个后台 Codex 要等${blockerName(blocker,true)}退出才能自动重启，退出后 nxbridge 会自己重试，投递不受影响。`+(command?`如果它是一直在跑、可以停掉的进程（比如 MCP 服务），等 Codex 空闲后在 Codex 之外的终端运行 ${command}（这个进程可能会被一并结束）。`:'')
+      :`auto-restart of this bg codex waits for ${blockerName(blocker,false)} to exit, then retries itself; delivery unaffected`+(command?`; tell user: if that process is long-lived and can be stopped (eg MCP server), run ${command} outside codex when idle (that process may be stopped too); don't run it yourself`:''))
     :(human
-      ?`没法确认这个后台 Codex 能安全重启（空闲状态或运行条件核验不了），所以没有自动重启；状态变化后 nxbridge 会再试，投递不受影响。也可以等它空闲后在 Codex 之外的终端运行 ${command}。`
-      :`auto-restart of this bg codex not attempted: could not verify it is idle/safe to restart; retries when state changes; delivery unaffected; tell user: to refresh now, run ${command} outside codex when idle; don't run it yourself`);
+      ?`没法确认这个后台 Codex 能安全重启（${reason||'空闲状态或运行条件核验不了'}），所以没有自动重启；状态变化后 nxbridge 会再试，投递不受影响。`+(command?`也可以等它空闲后在 Codex 之外的终端运行 ${command}。`:'')
+      :`auto-restart of this bg codex not attempted: could not verify it is idle/safe to restart${reason?` (${reason})`:''}; retries when state changes; delivery unaffected`+(command?`; tell user: to refresh now, run ${command} outside codex when idle; don't run it yourself`:''));
   if(state==='held')return human
-    ?`这个后台 Codex 的自动重启没能确认完成，已暂停给它投递，消息都保留着，确认结果后自动恢复。等它空闲后在 Codex 之外的终端运行 ${command}，或查看 nxbridge status。`
-    :`auto-restart of this bg codex not confirmed; delivery held (msgs kept) until restart result verified; tell user: when idle run ${command} outside codex, or check nxbridge status; don't retry yourself`;
+    ?'这个后台 Codex 的自动重启没能确认完成，已暂停给它投递，消息都保留着，确认结果后自动恢复。'+(command?`等它空闲后在 Codex 之外的终端运行 ${command}，或查看 nxbridge status。`:'运行 nxbridge status 查看要执行的命令。')
+    :'auto-restart of this bg codex not confirmed; delivery held (msgs kept) until restart result verified; tell user: '+(command?`when idle run ${command} outside codex, or check nxbridge status`:'check nxbridge status for the command')+"; don't retry yourself";
                                       
-  if(state==='service_outdated')return human
+  if(state==='service_outdated'){command||='nxbridge update';return human
     ?`nxbridge 后台服务还是旧版本，暂时没法自动重启这个后台 Codex：在 Codex 之外的普通终端运行一次 ${command} 让新版接手，之后会在它空闲时自动按原会话重启；如果更新本身报错，按它给出的提示处理，或运行 nxbridge doctor 查看。`
-    :`nxbridge service still runs old build; bg codex auto-restart waits for new service; tell user: run ${command} once from a normal terminal outside codex, then auto-restart at idle; if update itself errors, follow its message or nxbridge doctor`;
-  if(state==='bootstrap_required')return human
+    :`nxbridge service still runs old build; bg codex auto-restart waits for new service; tell user: run ${command} once from a normal terminal outside codex, then auto-restart at idle; if update itself errors, follow its message or nxbridge doctor`;}
+  if(state==='bootstrap_required'){command||='nxbridge bootstrap';return human
     ?`这个后台 Codex 要重启才能用上更新后的插件，但 nxbridge 的独立后台还没启动，没法自动重启：在普通 PowerShell 运行一次 ${command}，之后 nxbridge 会在它空闲时自动按原会话重启。`
-    :`bg codex needs restart to load updated plugin; auto-restart unavailable until bootstrap; tell user: run ${command} once in a normal PowerShell, then nxbridge auto-restarts it when idle`;
+    :`bg codex needs restart to load updated plugin; auto-restart unavailable until bootstrap; tell user: run ${command} once in a normal PowerShell, then nxbridge auto-restarts it when idle`;}
   return human
     ?'Codex 插件更新前这个后台会话就已经在运行；等 hooks 已信任、它空闲时，nxbridge 会按原会话自动重启它（会话和历史保留），不用操作。'
     :'codex plugin changed after this bg session started; nxbridge auto-restarts it (same session) once hooks trusted + idle; no action';

@@ -20,6 +20,7 @@ import {fixture as brokerFixture} from './support/broker-fixture.js';
 import {registration} from './support/registration.js';
 import {temporary} from './support/temporary.js';
 import {rememberOwnedChild,releaseOwnedProcess} from '../process/owned-processes.js';
+import {ownedProcessState} from '../process/process-stop.js';
 
 function fixture(t:TestContext){const value=brokerFixture(t);return{...value,home:value.broker.home};}
 
@@ -27,7 +28,7 @@ function cache(home:string){mkdirSync(path.join(home,'plugins','cache','nxbridge
 function native(f:ReturnType<typeof fixture>,peer:Peer,configHome=f.home){
   f.store.updatePeer(peer.id,{owner:'nxbridge',cwd:configHome,state:'ready'});
   const old=f.store.endpoint(peer.id);if(old)f.store.deactivate(peer.id,old.epoch);
-  const id=randomUUID(),endpoint={...old!,active:true,peerId:peer.id,mode:'app-server' as const,address:'unix://'+id,epoch:id,runtimeId:id,pid:2147482000,procStart:id,configHome};
+  const id=randomUUID(),endpoint={...old!,seenAt:(old?.seenAt??0)+1,active:true,peerId:peer.id,mode:'app-server' as const,address:'unix://'+id,epoch:id,runtimeId:id,pid:2147482000,procStart:id,configHome};
   f.store.saveEndpoint(endpoint);
   saveManagedRuntime(f.home,{id,kind:'owned',owner:managedMarker(f.home),state:'ready',peerId:peer.id,sessionId:peer.sessionId!,endpoint:endpoint.address,pid:endpoint.pid,procStart:endpoint.procStart,configHome,createdAt:1,dedicated:true});
   return endpoint;
@@ -185,15 +186,19 @@ test('单个后台的只读核验失败不阻塞其他后台，读取恢复后�
   unavailable=false;f.progress();await f.sweep();assert.deepEqual(f.calls.map(call=>call.peerId),[second.id,f.x.id]);
 });
 
-test('原生工作进程拒绝只在被记录的实际代次退出后重试，不依赖新的对话轮次',async t=>{
-  const f=harness(t);f.mark();
-  const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:'ignore'}),closed=once(child,'close');
-  const owner=await rememberOwnedChild(f.home,child,'host-control');assert.ok(owner);
-  t.after(async()=>{await releaseOwnedProcess(owner);await closed;});
-  const succeed=f.hooks.restart;
-  f.hooks.restart=async(peer,endpoint,onRequest)=>{f.calls.push({peerId:peer.id,endpoint});onRequest(randomUUID());throw Object.assign(new BridgeError('runtime_workload_active','后台 Git 还没有结束'),{restartPhase:'before_stop',restartBlocker:{pid:owner.identity.pid,procStart:owner.identity.startedAt}});};
-  await f.sweep();await f.sweep();assert.equal(f.calls.length,1);
-  await releaseOwnedProcess(owner);await closed;f.hooks.restart=succeed;await f.sweep();assert.equal(f.calls.length,2);
+test('活进程阻塞结论只在同一份就绪证据内复用，新进展或精确代次退出后重新核验',async t=>{
+  for(const change of ['progress','exit']){
+    const f=harness(t);f.mark();
+    const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:'ignore'}),closed=once(child,'close');
+    const owner=await rememberOwnedChild(f.home,child,'host-control');assert.ok(owner);
+    t.after(async()=>{await releaseOwnedProcess(owner);await closed;});
+    const succeed=f.hooks.restart;
+    f.hooks.restart=async(peer,endpoint,onRequest)=>{f.calls.push({peerId:peer.id,endpoint});onRequest(randomUUID());throw Object.assign(new BridgeError('runtime_workload_active','后台 Git 还没有结束'),{restartPhase:'before_stop',restartBlocker:{pid:owner.identity.pid,procStart:owner.identity.startedAt}});};
+    await f.sweep();f.advance(60000);f.reload();await f.sweep();assert.equal(f.calls.length,1);
+    if(change==='exit'){await releaseOwnedProcess(owner);await closed;}else f.progress();
+    f.hooks.restart=succeed;await f.sweep();assert.equal(f.calls.length,2);
+    if(change==='progress')assert.equal(await ownedProcessState(owner.identity),'alive');
+  }
 });
 
 test('自动停止前遇到协调器交接，仍在原会话存活时拒绝，不把交接留到停止后处理',async t=>{
@@ -255,6 +260,52 @@ test('停止前拒绝会按有界退避重新核验，巡检之间不重复原�
   }
   readFailure=true;f.advance(60000);await f.sweep();readFailure=false;f.advance(60000);await f.sweep();assert.equal(restarts,2);
   f.reload();await f.sweep();assert.equal(restarts,2);f.progress();await f.sweep();assert.equal(restarts,3);
+});
+
+test('停止前拒绝保留真实原因，只给人工路径能够绕过的自动核验提供重试命令',async t=>{
+  for(const code of ['delivery_unsettled','question_pending','subagent_active','session_busy','native_work_unverified','runtime_workload_active','runtime_workload_unverified','hooks_readiness_unavailable']){
+    const f=harness(t);f.mark();
+    f.hooks.restart=async(_peer,_endpoint,onRequest)=>{onRequest(randomUUID());throw Object.assign(new BridgeError(code,'拒绝原因：'+code),{restartPhase:'before_stop'});};
+    await f.sweep();
+    const issue=f.controller.runtimeIssues([f.x.id],true)[0]!;
+    assert.equal(issue.state,'blocked');assert.equal(issue.error_code,code);assert.match(issue.error!,new RegExp(code));assert.match(issue.message,new RegExp(code));
+    const manual=['runtime_workload_active','runtime_workload_unverified','hooks_readiness_unavailable'].includes(code);
+    assert.equal(issue.retry_command,manual?'nxbridge restart codex --member '+f.x.id:undefined);
+    if(!manual)assert.doesNotMatch(issue.message,/nxbridge restart codex/);
+    assert.equal(f.controller.deliveryHold(f.x.id),undefined);
+  }
+});
+
+test('仍有安装标记的离线路由只等待重连，不要求接管且不提前消费活后台标记',async t=>{
+  const f=harness(t);f.mark();
+  const original=f.store.endpoint(f.x.id)!;
+  f.hooks.endpoint=peer=>(f.broker as any).runtimeEndpoint(peer.id);
+  f.store.deactivate(f.x.id,original.epoch);f.store.updatePeer(f.x.id,{state:'offline'});
+  await f.sweep();
+  const issue=f.controller.runtimeIssues([f.x.id],true)[0]!;
+  assert.equal(issue.state,'waiting_idle');assert.equal(issue.retry_command,undefined);assert.doesNotMatch(issue.message,/nxbridge open|nxbridge restart/);
+  assert.equal(f.calls.length,0);assert.equal(codexHookRefreshRecords(f.home).length,1);
+  f.store.saveEndpoint({...original,active:true});f.store.updatePeer(f.x.id,{state:'ready'});
+  await f.sweep();assert.equal(f.calls.length,1);assert.equal(codexHookRefreshRecords(f.home).length,0);
+});
+
+test('重启未完成且没有活动路由时保留接管恢复命令，不给必然缺少端点的重启命令',async t=>{
+  const f=harness(t);f.mark();
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{onRequest(randomUUID());throw new BridgeError('restart_incomplete','原会话仍待核验');};
+  await f.sweep();f.hooks.endpoint=()=>undefined;
+  const issue=f.controller.runtimeIssues([f.x.id])[0]!;
+  assert.equal(issue.state,'held');assert.equal(issue.retry_command,'nxbridge open codex --member '+f.x.id);
+  assert.equal(f.controller.deliveryHold(f.x.id),'restart_incomplete');
+});
+
+test('离线回退按最近登记时间选端点，旧代次的字典序不覆盖新路由，活动端点仍优先',t=>{
+  const f=fixture(t),original=f.store.endpoint(f.x.id)!;
+  for(const endpoint of f.store.endpoints(f.x.id))f.store.saveEndpoint({...endpoint,active:false,seenAt:0});
+  const older={...original,active:false,epoch:'zzz-older',seenAt:1},newer={...original,active:false,epoch:'aaa-newer',seenAt:2};
+  f.store.saveEndpoint(older);f.store.saveEndpoint(newer);
+  assert.equal((f.broker as any).runtimeEndpoint(f.x.id).epoch,newer.epoch);
+  f.store.saveEndpoint({...older,active:true});
+  assert.equal((f.broker as any).runtimeEndpoint(f.x.id).epoch,older.epoch);
 });
 
 test('损坏的预约在数据库中原样保留，只隔离确有未结算请求的会话，完整原生证明可持久解除',async t=>{
@@ -319,7 +370,7 @@ test('同会话核验解除本次刷新占用并保留原有暂停，设置未�
     };
     await f.sweep();const peer=f.store.peer(f.x.id),runtimeId=f.store.endpoint(peer.id)!.runtimeId!;
     f.controller.verified(peer,runtimeId,false);assert.equal(f.controller.deliveryHold(peer.id),'restart_incomplete');
-    assert.match(f.controller.runtimeIssues([peer.id])[0]!.retry_command,/nxbridge restart codex --member/);
+    const held=f.controller.runtimeIssues([peer.id])[0]!;assert.ok(held.retry_command);assert.match(held.retry_command,/nxbridge restart codex --member/);
     f.controller.verified(peer,runtimeId,true);
     assert.equal(f.controller.deliveryHold(peer.id),undefined);
     assert.equal(f.store.peer(peer.id).state,pausedBefore?'paused':'ready');

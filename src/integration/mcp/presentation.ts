@@ -23,7 +23,7 @@ function hookNotices(issues:any[]|undefined,name:(peerId:string)=>string|undefin
     }else if(issue?.code==='hooks_refresh_pending'&&issue.peerId){
       if(seen.has('refresh:'+issue.peerId))continue;seen.add('refresh:'+issue.peerId);
       const label=name(issue.peerId);
-      lines.push((label?`后台 Codex「${label}」：`:'')+hookRefreshMessage((issue.state??'waiting_idle') as HookRefreshState,issue.retry_command??'nxbridge restart codex --member '+issue.peerId,true,issue.blocker));
+      lines.push((label?`后台 Codex「${label}」：`:'')+hookRefreshMessage((issue.state??'waiting_idle') as HookRefreshState,issue.retry_command??'',true,issue.blocker,issue.error));
     }
   }
   return lines.map(terminalText);
