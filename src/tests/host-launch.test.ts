@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
-import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { once } from 'node:events';
 import { temporary } from './support/temporary.js';
 import { registration } from './support/registration.js';
@@ -12,16 +12,18 @@ import { captureUserLaunch, profileState, saveUserProfile, setPreferredProfiles,
 import { launchMetadata, launchStatus, prepareOwnedLaunch, selectHostLaunch, spawnSelectedHost } from '../hosts/host-launch.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {runCli,spawnCli} from '../process/host-command.js';
+import {sameDirectory} from '../shared/files.js';
 
 test('短命控制与代理子进程沿用选定项目目录，不继承协调器目录',async t=>{
-  const home=temporary(t),cwd=temporary(t),script=path.join(home,'cwd.mjs');
+  const home=temporary(t),project=temporary(t),cwd=path.join(home,'project-link'),script=path.join(home,'cwd.mjs');
+  symlinkSync(project,cwd,process.platform==='win32'?'junction':'dir');
   writeFileSync(script,'console.log(process.cwd());','utf8');
   const config={...DEFAULT_CONFIG,codexCommand:[process.execPath,script],codexHome:home};
   const launch=selectHostLaunch('codex',config,{home,cwd});
-  assert.equal((await runCli('codex',[],{home,config,launch})).trim(),cwd);
+  assert.equal(sameDirectory((await runCli('codex',[],{home,config,launch})).trim(),cwd),true);
   const current=t.mock.method(process,'cwd',()=>cwd);
   const child=spawnCli('codex',[],{stdio:['ignore','pipe','pipe']},config,home);current.mock.restore();let output='';
-  child.stdout!.on('data',data=>output+=data);assert.equal((await once(child,'close'))[0],0);assert.equal(output.trim(),cwd);
+  child.stdout!.on('data',data=>output+=data);assert.equal((await once(child,'close'))[0],0);assert.equal(sameDirectory(output.trim(),cwd),true);
 });
 
 function profile(directory:string,patch:Partial<LaunchProfile>={}):LaunchProfile{

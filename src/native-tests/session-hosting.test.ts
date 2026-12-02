@@ -52,22 +52,29 @@ test('原生托管新建清理、首轮、释放和再托管保持同一会话�
   const wait=async(predicate:()=>boolean|Promise<boolean>)=>{const end=Date.now()+12000;while(!await predicate()){assert.ok(Date.now()<end,'隔离托管检查等待超时');await delay(50);}};
   const x=store.placeholder('codex',temp.directory),c=store.register(registration('claude','transfer-claude',{cwd:temp.directory})),pair=store.pair(c.id,x.id);
   const address=await codex.ensureEndpoint(temp.directory,x.id),creating=await codex.connect(address),request=creating.request.bind(creating);
-  const failure=new BridgeError('fixture_name_failed','隔离夹具在命名提交前拒绝登记');
-  let abandoned:string|undefined;const methods:{name:string;threadId?:string}[]=[];
-  const failName=t.mock.method(creating,'request',async(method:string,params?:{threadId?:string},options?:Parameters<typeof creating.request>[2])=>{
-    methods.push({name:method,threadId:params?.threadId});
-    if(method==='thread/name/set')throw failure;
-    const response=await request(method,params,options);
-    if(method==='thread/start')abandoned=response.thread.id;
-    return response;
-  });
-  try{await assert.rejects(codex.create(x,undefined,undefined,'bypass'),error=>error===failure);}finally{failName.mock.restore();}
-  assert.ok(abandoned);assert.equal(store.peer(x.id).sessionId,null);assert.equal(requests,0);
-  for(const name of ['thread/settings/update','thread/name/set','thread/delete'])assert.ok(methods.some(call=>call.name===name&&call.threadId===abandoned),JSON.stringify(methods));
-  assert.deepEqual([...await loadedCodexThreads(creating)],[]);
+  const abandonedIds=new Set<string>();
+  for(const stage of ['thread/name/set','thread/settings/update']){
+    const failure=new BridgeError('fixture_metadata_failed','隔离夹具在初始化提交前拒绝登记');
+    let abandoned:string|undefined;const methods:{name:string;threadId?:string}[]=[];
+    const failMetadata=t.mock.method(creating,'request',async(method:string,params?:{threadId?:string},options?:Parameters<typeof creating.request>[2])=>{
+      methods.push({name:method,threadId:params?.threadId});
+      if(method===stage)throw failure;
+      const response=await request(method,params,options);
+      if(method==='thread/start')abandoned=response.thread.id;
+      return response;
+    });
+    try{await assert.rejects(codex.create(x,undefined,undefined,'bypass'),error=>error===failure);}finally{failMetadata.mock.restore();}
+    assert.ok(abandoned);abandonedIds.add(abandoned);assert.equal(store.peer(x.id).sessionId,null);assert.equal(requests,0);
+    const mutations=methods.filter(call=>['thread/start','thread/name/set','thread/settings/update','thread/delete'].includes(call.name));
+    const expected=['thread/start','thread/name/set',...(stage==='thread/settings/update'?['thread/settings/update']:[]),'thread/delete'];
+    assert.deepEqual(mutations.map(call=>call.name),expected,'失败后不得提交后续初始化，仍须回收本次空线程');
+    assert.equal(methods.some(call=>call.name==='turn/start'||call.name==='thread/queue/add'),false,'失败的新线程不能排入业务输入');
+    for(const call of mutations.filter(call=>call.name!=='thread/start'))assert.equal(call.threadId,abandoned);
+    assert.deepEqual([...await loadedCodexThreads(creating)],[]);
+  }
   const modelProfile=codex.modelProfile;
   codex.modelProfile=member=>member.id===x.id&&!member.sessionId?{...modelProfile(member),serviceTier:'default'}:modelProfile(member);
-  const created=await codex.create(x,undefined,undefined,'bypass');assert.notEqual(created.sessionId,abandoned);assert.equal(requests,0);
+  const created=await codex.create(x,undefined,undefined,'bypass');assert.equal(abandonedIds.has(created.sessionId!),false);assert.equal(requests,0);
   assert.equal(created.permission,'bypass');assert.equal(created.endpoint.codexPermission?.sandbox,'danger-full-access');
   store.adopt(x.id,created);const peer=store.peer(x.id),id=peer.sessionId!,endpoint=store.endpoint(x.id)!,rpc=await codex.attach(peer,endpoint),completed=new Set<string>();
   assert.equal(rpc,creating);assert.equal(codex.hasSubscription(peer,endpoint),true);

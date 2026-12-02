@@ -8,6 +8,7 @@ import { codexInitializeResult } from './support/registration.js';
 import { fixture } from './support/broker-fixture.js';
 import { temporary } from './support/temporary.js';
 import { MOD_REVISION } from '../mod-revision.js';
+import { sameDirectory } from '../shared/files.js';
 
 const approval='plugin contents changed; hook approval required';
 const nativeHook=(trustStatus:string)=>({pluginId:'nxbridge@nxbridge-local',enabled:true,trustStatus,currentHash:'sha256:current/sha256:script'});
@@ -27,7 +28,7 @@ test('新控制进程只读取目标配置与 hooks 清单，不写入信任或�
   assert.deepEqual(methods.map(row=>row.method),['initialize','initialized','hooks/list']);
   assert.deepEqual(methods[0].params.clientInfo,{name:'codex-backend',title:null,version:''});
   assert.ok(methods.every(row=>path.resolve(row.configHome)===path.resolve(configHome)));
-  assert.ok(methods.every(row=>path.resolve(row.cwd)===path.resolve(home)));
+  assert.ok(methods.every(row=>sameDirectory(row.cwd,home)));
   assert.deepEqual(methods.at(-1).params,{cwds:[home]});assert.equal(readFileSync(file,'utf8'),before);
 });
 
