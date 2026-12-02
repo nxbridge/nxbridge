@@ -10,6 +10,7 @@ import { readModelBody } from './model-http-fixture.js';
 import WebSocket from 'ws';
 import { stringify } from 'smol-toml';
 import { CodexAdapter, codexPermission, connectAppServer } from '../hosts/codex/adapter.js';
+import { codexThreadLoaded } from '../hosts/codex/codex-restart.js';
 import { Broker, type Adapters } from '../broker/coordinator.js';
 import { Store } from '../storage/store.js';
 import { RpcClient } from '../ipc/rpc.js';
@@ -157,7 +158,9 @@ test('旧 nxbridge 身份的真实后台：无订阅不触碰已加载线程，�
   store.updatePeer(peer.id,{state:'paused'});
   await wait(async()=>{const current=(await fresh.request('thread/read',{threadId:thread.id,includeTurns:true})).thread;return current.status.type==='idle'&&current.turns?.at(-1)?.status==='completed';});
   await fresh.request('thread/unsubscribe',{threadId:thread.id});
-  await wait(async()=>{const current=(await fresh.request('thread/read',{threadId:thread.id,includeTurns:false})).thread;return current.status.type==='notLoaded';});
+                                          
+  await wait(async()=>!await codexThreadLoaded(fresh,thread.id));
+  await assert.rejects(fresh.request('thread/read',{threadId:thread.id,includeTurns:false}),{code:'owned_subscription_waiting'});
   store.updatePeer(peer.id,{state:'offline'});
   const afterUnload=store.accept(pair,partner,'原线程卸载后的新消息仍只投递一次','after-unload');
   await wait(async()=>{await broker.pump();return store.message(afterUnload.id).state==='contextObserved';});

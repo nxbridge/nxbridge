@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { readModelBody } from './model-http-fixture.js';
@@ -13,7 +12,7 @@ import {delay} from '../shared/time.js';
 import {ensureHome,socketDirectory} from '../ipc/home.js';
 import {PACKAGE_ROOT} from '../shared/package-location.js';
 import {resolveCli} from '../process/host-command.js';
-import { ownedProcesses, rememberOwnedDescendants, rememberOwnedHost } from '../process/owned-processes.js';
+import { startNativeTestHost } from '../tests/support/native-launch.js';
 import { FakeAdapter } from '../tests/support/fake-adapter.js';
 import { registration } from '../tests/support/registration.js';
 import { temporaryDirectory } from '../tests/support/temporary.js';
@@ -46,14 +45,11 @@ test('安装版 Codex 本地压缩：真实窗口的最后五条通信直接恢�
   let client:Awaited<ReturnType<typeof connectAppServer>>|undefined;
   t.after(async()=>{
     client?.close();await ipc.close();await broker.stop();store.close();model.closeAllConnections();await new Promise<void>(r=>model.close(()=>r()));
-                                            
-    const launcher=ownedProcesses(home).records.find(record=>record.proof.launchId===launchId&&record.parent?.pid===process.pid);
-    if(launcher)await rememberOwnedDescendants(home,launcher.identity,launchId);
     await temp.cleanup();
   });
   const exe=resolveCli('codex'),endpoint='unix://'+path.join(await socketDirectory(home),'retention.sock');
-  const child=spawn(exe.command,[...exe.prefix,'--dangerously-bypass-hook-trust','app-server','--listen',endpoint],{cwd:root,env:{...process.env,CODEX_HOME:codexhome,NXBRIDGE_HOME:home,OPENAI_API_KEY:'local-only',OPENAI_BASE_URL:baseUrl},stdio:'ignore',windowsHide:true});
-  await rememberOwnedHost(home,child,'codex','codex-runtime',launchId,codexhome);
+  const launch={executable:exe,configHome:codexhome,cwd:root,env:{...process.env,CODEX_HOME:codexhome,NXBRIDGE_HOME:home,OPENAI_API_KEY:'local-only',OPENAI_BASE_URL:baseUrl}};
+  const {child,record}=await startNativeTestHost(launch,['--dangerously-bypass-hook-trust','app-server','--listen',endpoint],{home,launchId});
   for(let i=0;i<80&&!client;i++){try{client=await connectAppServer(endpoint,{...DEFAULT_CONFIG,codexHome:codexhome},undefined,home);}catch{await delay(50);}}
   assert.ok(client);const completed=new Set<string>();let serial=0;
   client.on('notification',message=>{if(message.method==='turn/completed'){completed.add(message.params.turn.id);serial++;}});
@@ -63,7 +59,7 @@ test('安装版 Codex 本地压缩：真实窗口的最后五条通信直接恢�
   const hooks=(await client.request('hooks/list',{cwds:[root]})).data.flatMap((v:any)=>v.hooks??[]);assert.equal(hooks.length,1);
   await client.request('config/batchWrite',{edits:[{keyPath:'hooks.state',value:Object.fromEntries(hooks.map((h:any)=>[h.key,{trusted_hash:h.currentHash}])),mergeStrategy:'upsert'}],filePath:path.join(codexhome,'config.toml'),reloadUserConfig:true},{mutation:true});
   const {thread}=await client.request('thread/start',{cwd:root,approvalPolicy:'never',sandbox:'read-only',developerInstructions:'CONTINUITY_DEVELOPER_INSTRUCTION'});
-  const native=await nativeDescendant(child.pid!,'codex',0);
+  const native=await nativeDescendant(child.pid!,'codex',0,undefined,record);
   const peer=store.register(registration('codex',thread.id,{cwd:root,endpoint:{mode:'app-server',address:endpoint,epoch:launchId,pid:native.pid,procStart:native.startedAt}})),pair=store.pair(partner.id,peer.id),messages=[];
   const turn=async(input:any)=>{const value=await client!.request('turn/start',{threadId:thread.id,...input});await wait(()=>completed.has(value.turn.id));};
   await turn({input:[{type:'text',text:'OLD_WINDOW_USER_PROMPT'}]});

@@ -5,17 +5,18 @@ import http from 'node:http';
 import net from 'node:net';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readModelBody } from './model-http-fixture.js';
 import { parse } from 'smol-toml';
 import { temporaryDirectory } from '../tests/support/temporary.js';
+import { startNativeTestHost, releaseNativeTestLaunches } from '../tests/support/native-launch.js';
 import { setupPublish as setup, uninstallPublish as uninstall } from './publish-fixture.js';
 import {CODEX_PARTNER_INSTRUCTIONS} from '../integration/instructions.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {WAKE_NOTICE} from '../types.js';
 import {delay} from '../shared/time.js';
 import {privateDirectory,isElevated} from '../process/permissions.js';
-import {spawnCli} from '../process/host-command.js';
+import {selectHostLaunch} from '../hosts/host-launch.js';
 import {PACKAGE_ROOT} from '../shared/package-location.js';
 import { connectAppServer, CodexAdapter } from '../hosts/codex/adapter.js';
 import { Store } from '../storage/store.js';
@@ -33,6 +34,9 @@ async function stop(pid:number|undefined):Promise<void>{if(!pid)return;const ide
 
 test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双向消息与卸载',async t=>{
   const temporary=temporaryDirectory(),directory=temporary.directory,nxhome=path.join(directory,'bridge'),codexhome=path.join(directory,'codex'),claudehome=path.join(directory,'claude');
+                                             
+  const serverControl=path.join(directory,'native-control');
+  const serverLaunchId=randomUUID();
   let brokerPid:number|undefined,serverPid:number|undefined,managedPid:number|undefined;
   let client:Awaited<ReturnType<typeof connectAppServer>>|undefined,receiver:net.Server|undefined,model:http.Server|undefined;
   mkdirSync(codexhome,{recursive:true});mkdirSync(claudehome,{recursive:true});
@@ -41,7 +45,7 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
   const keys=['NXBRIDGE_HOME','CODEX_HOME','CLAUDE_CONFIG_DIR','OPENAI_API_KEY'];const previous=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
   Object.assign(process.env,{NXBRIDGE_HOME:nxhome,CODEX_HOME:codexhome,CLAUDE_CONFIG_DIR:claudehome,OPENAI_API_KEY:'nxbridge-not-a-real-key'});
   t.after(async()=>{
-    client?.close();await stop(brokerPid);await stop(serverPid);await stop(managedPid);
+    client?.close();await stop(brokerPid);assert.deepEqual(await releaseNativeTestLaunches(serverControl,record=>record.proof.launchId===serverLaunchId),[]);await stop(managedPid);
     if(model){model.closeAllConnections();await new Promise<void>(resolve=>model!.close(()=>resolve()));}
     if(receiver)await new Promise<void>(resolve=>receiver!.close(()=>resolve()));
     for(const k of keys){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}
@@ -80,7 +84,8 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
     ...option('model_providers.nxbridge_test.name','隔离协议测试'),...option('model_providers.nxbridge_test.base_url',`http://127.0.0.1:${port}/v1`),
     ...option('model_providers.nxbridge_test.wire_api','responses'),...option('model_providers.nxbridge_test.requires_openai_auth',false),
     ...option('features.apps',false),...option('features.remote_plugin',false),...option('analytics.enabled',false),...option('web_search','disabled')];
-  const child=spawnCli('codex',args,{stdio:['ignore','pipe','pipe']},config);let logs='';child.stderr?.on('data',b=>{logs=(logs+b.toString()).slice(-4000);});
+  const {child}=await startNativeTestHost(selectHostLaunch('codex',config),args,{home:serverControl,launchId:serverLaunchId,stdio:['ignore','pipe','pipe']});
+  let logs='';child.stderr?.on('data',b=>{logs=(logs+b.toString()).slice(-4000);});
   serverPid=await remember(child.pid);
   for(let i=0;i<40;i++){try{client=await connectAppServer(endpoint,config,undefined,nxhome);break;}catch{await delay(100);}}
   assert.ok(client,'无法连接官方 App Server：'+logs);

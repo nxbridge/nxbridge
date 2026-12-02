@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {once} from 'node:events';
 import path from 'node:path';
 import {chmodSync,existsSync,mkdirSync,readFileSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
 import { temporary, temporaryDirectory } from './support/temporary.js';
+import {startNativeTestHost} from './support/native-launch.js';
+import {processIdentity} from '../process/process.js';
+import {ownedProcessState} from '../process/process-stop.js';
 
 test('Windows 夹具清理支持只读 Git 长路径，目录联接之外的文件保持原样',{skip:process.platform!=='win32'},async t=>{
   const outside=temporary(t),sentinel=path.join(outside,'sentinel');writeFileSync(sentinel,'外部文件','utf8');chmodSync(sentinel,0o444);
@@ -12,4 +16,21 @@ test('Windows 夹具清理支持只读 Git 长路径，目录联接之外的文�
   symlinkSync(outside,path.join(temp.directory,'outside-link'),'junction');
   await temp.cleanup();assert.equal(existsSync(temp.directory),false);
   assert.equal(readFileSync(sentinel,'utf8'),'外部文件');assert.equal(statSync(sentinel).mode&0o200,0);
+});
+
+test('Windows 删除夹具前结束仍占用工作目录的原生孙进程',{skip:process.platform!=='win32'},async t=>{
+  const temp=temporaryDirectory(),home=path.join(temp.directory,'codex');t.after(temp.cleanup);mkdirSync(home);
+                                                
+  const script=`const {spawn}=require('node:child_process');
+const holder=spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{cwd:process.argv[1],stdio:'ignore',windowsHide:true,detached:true});
+holder.once('spawn',()=>console.log(holder.pid));`;
+  const launch={executable:{command:process.execPath,prefix:[]},cwd:temp.directory,configHome:home,env:process.env};
+  const {child}=await startNativeTestHost(launch,['-e',script,home],{home,stdio:['ignore','pipe','inherit']});
+  const output=once(child.stdout!,'data');
+  const [pid]=await Promise.race([output,once(child,'close').then(([code,signal])=>assert.fail(`占用目录的原生孙进程没有启动（${code??signal}）`))]);
+  const holder=await processIdentity(Number(pid.toString()));
+  assert.equal(await ownedProcessState(holder),'alive');
+  await temp.cleanup();
+  assert.equal(await ownedProcessState(holder),'dead');
+  assert.equal(existsSync(temp.directory),false);
 });

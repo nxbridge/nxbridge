@@ -12,12 +12,13 @@ import { brokerCall } from '../ipc/ipc.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {WAKE_NOTICE} from '../types.js';
 import { readCodexHistory } from '../hosts/codex/codex-history.js';
-import {spawnCli} from '../process/host-command.js';
+import {selectHostLaunch} from '../hosts/host-launch.js';
 import {delay} from '../shared/time.js';
 import {privateDirectory} from '../process/permissions.js';
 import { processIdentity } from '../process/process.js';
 import { connectAppServer } from '../hosts/codex/adapter.js';
-import { rememberOwnedHost,releaseRecordedProcesses } from '../process/owned-processes.js';
+import { releaseRecordedProcesses } from '../process/owned-processes.js';
+import { startNativeTestHost } from '../tests/support/native-launch.js';
 
 test('官方专用 Codex HTTP：空闲成对注入、忙碌真实取件、中断与重启去重、续跑失败保留历史证据',{timeout:120000},async t=>{
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),codexHome=path.join(root,'codex'),claudeHome=path.join(root,'claude');
@@ -51,11 +52,14 @@ test('官方专用 Codex HTTP：空闲成对注入、忙碌真实取件、中断
   await setupPublish();
   const run=path.join(root,'run');await privateDirectory(run);
   const endpoint='unix://'+path.join(run,'app.sock'),option=(key:string,value:unknown)=>['-c',key+'='+JSON.stringify(value)];
-  const child=spawnCli('codex',['app-server','--listen',endpoint,...option('model','gpt-5.1-codex'),...option('model_provider','pull_http'),...option('model_providers.pull_http.name','本地 HTTP 取件验收'),...option('model_providers.pull_http.base_url',`http://127.0.0.1:${(model.address() as any).port}/v1`),...option('model_providers.pull_http.wire_api','responses'),...option('model_providers.pull_http.requires_openai_auth',false),...option('model_providers.pull_http.request_max_retries',0),...option('model_providers.pull_http.stream_max_retries',0),...option('features.apps',false),...option('features.remote_plugin',false),...option('web_search','disabled')],{stdio:['ignore','ignore','pipe']},config,home);
-  child.stderr!.on('data',data=>stderr=(stderr+data).slice(-3000));await rememberOwnedHost(home,child,'codex','codex-runtime',launchId);
+  const launch=selectHostLaunch('codex',config,{home});
+  const {child}=await startNativeTestHost(launch,['app-server','--listen',endpoint,...option('model','gpt-5.1-codex'),...option('model_provider','pull_http'),...option('model_providers.pull_http.name','本地 HTTP 取件验收'),...option('model_providers.pull_http.base_url',`http://127.0.0.1:${(model.address() as any).port}/v1`),...option('model_providers.pull_http.wire_api','responses'),...option('model_providers.pull_http.requires_openai_auth',false),...option('model_providers.pull_http.request_max_retries',0),...option('model_providers.pull_http.stream_max_retries',0),...option('features.apps',false),...option('features.remote_plugin',false),...option('web_search','disabled')],{home,launchId,stdio:['ignore','ignore','pipe']});
+  child.stderr!.on('data',data=>stderr=(stderr+data).slice(-3000));
   const wait=async(check:()=>boolean|Promise<boolean>,timeout=20000)=>{const end=Date.now()+timeout;while(!await check()){if(Date.now()>=end){t.diagnostic(JSON.stringify({completed:[...completed.values()],requests:requests.map(body=>({tools:body.tools?.map((tool:any)=>({name:tool.name,tools:tool.tools?.map((value:any)=>value.name)})),inputTypes:body.input?.slice(-5).map((item:any)=>({type:item.type,call_id:item.call_id,name:item.name,namespace:item.namespace}))})),status:await diagnostics?.(),events:(await brokerCall<any[]>('events',{}, {home})).filter(event=>/blocked|failed|unknown/.test(event.type)).map(event=>({type:event.type,data:event.data}))}));assert.fail('等待原生取件超时 '+stderr);}await delay(50);}};
   await wait(async()=>{try{client=await connectAppServer(endpoint,config,undefined,home);return true;}catch{return false;}});
   client!.on('notification',message=>{if(message.method==='turn/completed')completed.set(message.params.turn.id,message.params.turn);if(message.method==='item/completed')nativeItems.push(message.params.item);});
+  const waitForBrokerReady=()=>wait(async()=>!(await brokerCall<any>('ping',{}, {home})).handoff?.pending);
+  await waitForBrokerReady();
   await brokerCall('codex.connect',{endpoint},{home});const {thread}=await client!.request('thread/start',{cwd:root,approvalPolicy:'never',sandbox:'read-only'});
   const status=()=>brokerCall<any>('status',{}, {home});let target:any;await wait(async()=>{target=(await status()).peers.find((peer:any)=>peer.sessionId===thread.id);return!!target;});
   diagnostics=async()=>{const value=await status(),native=(await client!.request('thread/read',{threadId:thread.id,includeTurns:false})).thread;return{peers:value.peers,messages:value.messages.map((message:any)=>({id:message.id,state:message.state})),history:await readCodexHistory(native.path,thread.id),nativeItems};};
@@ -66,6 +70,8 @@ test('官方专用 Codex HTTP：空闲成对注入、忙碌真实取件、中断
   const bootstrap=await send('HTTP_PRIVATE_BODY_FIRST_UNMATERIALIZED');await wait(()=>observed(bootstrap.message_id));await wait(()=>[...completed.values()].some(turn=>turn.status==='completed'));
   await wait(async()=>(await client!.request('thread/read',{threadId:thread.id,includeTurns:false})).thread.status.type==='idle');
   let release!:()=>void;gate=new Promise<void>(resolve=>{release=resolve;});const first=await send('HTTP_PRIVATE_BODY_A'),second=await send('HTTP_PRIVATE_BODY_B');release();gate=undefined;await wait(()=>observed(first.message_id));await wait(()=>observed(second.message_id));await wait(()=>[...completed.values()].some(turn=>turn.status==='completed'));
+                                             
+  await wait(()=>requests.some(body=>(body.input??[]).some((item:any)=>item.type==='function_call_output'&&JSON.stringify(item.output).includes('HTTP_PRIVATE_BODY_A'))));
   const outputs=requests.flatMap(body=>body.input??[]).filter(item=>item.type==='function_call_output'&&JSON.stringify(item.output).includes('HTTP_PRIVATE_BODY_A'));
   assert.ok(outputs.length);assert.ok(outputs.every(item=>typeof item.call_id==='string'));
   for(const body of requests)for(const item of body.input??[])if(item.type==='message'&&item.role==='user')assert.doesNotMatch(JSON.stringify(item),/HTTP_PRIVATE_BODY_[AB]/);
@@ -78,13 +84,14 @@ test('官方专用 Codex HTTP：空闲成对注入、忙碌真实取件、中断
   const pending=await send('HTTP_PRIVATE_BODY_AFTER_INTERRUPT');assert.equal((await status()).messages.find((message:any)=>message.id===pending.message_id).state,'accepted');
   await client!.request('turn/interrupt',{threadId:thread.id,turnId:busy.turn.id});await wait(()=>completed.size>baseline);hold=false;finishHeld=undefined;
                                           
-  const resumeBaseline=new Set(completed.keys());await brokerCall('shutdown',{releaseOwned:false},{home,start:false});await delay(300);assert.equal((await status()).messages.find((message:any)=>message.id===pending.message_id).state,'accepted');
+                                             
+  const resumeBaseline=new Set(completed.keys());await brokerCall('shutdown',{releaseOwned:false},{home,start:false});await waitForBrokerReady();assert.equal((await status()).messages.find((message:any)=>message.id===pending.message_id).state,'accepted');
   await brokerCall('resume',{}, {home});await wait(()=>observed(pending.message_id));await wait(()=>[...completed.values()].some(turn=>!resumeBaseline.has(turn.id)&&turn.status==='completed'));await wait(idle);
   const failureBaseline=new Set(completed.keys());fail=true;const failed=await send('HTTP_PRIVATE_BODY_AFTER_FAILURE');await wait(()=>[...completed.values()].some(turn=>!failureBaseline.has(turn.id)&&turn.status==='failed'));
   await wait(()=>observed(failed.message_id));await wait(async()=>(await status()).peers.find((peer:any)=>peer.id===target.id).health?.state==='failed');
   assert.equal((await client!.request('thread/read',{threadId:thread.id,includeTurns:false})).thread.status.type,'systemError','真实 429 失败必须保留原生 systemError 状态');
   const afterFailure=await send('HTTP_PRIVATE_BODY_NEW_AFTER_429');await wait(()=>observed(afterFailure.message_id));await wait(idle);
-  await brokerCall('shutdown',{releaseOwned:false},{home,start:false});await delay(300);await status();
+  await brokerCall('shutdown',{releaseOwned:false},{home,start:false});await waitForBrokerReady();await status();
   const history=(await client!.request('thread/read',{threadId:thread.id,includeTurns:true})).thread,evidence=await readCodexHistory(history.path,thread.id);
   assert.equal(evidence.status,'supported');
   for(const id of [bootstrap.message_id,first.message_id,second.message_id,during.message_id,pending.message_id,failed.message_id,afterFailure.message_id])assert.equal(evidence.receipts.filter(receipt=>receipt.messageId===id).length,1,'每条消息只进入一次工具结果');

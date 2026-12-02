@@ -3,7 +3,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { readModelBody } from './model-http-fixture.js';
@@ -20,7 +19,7 @@ import {delay} from '../shared/time.js';
 import {resolveCli} from '../process/host-command.js';
 import { listenBroker } from '../ipc/ipc.js';
 import { connectAppServer } from '../hosts/codex/adapter.js';
-import { rememberOwnedHost } from '../process/owned-processes.js';
+import { startNativeTestHost } from '../tests/support/native-launch.js';
 import { CODEX_DEVELOPER_ANCHOR } from '../broker/recovery/recovery.js';
 import {deliveryHealthKey} from '../broker/health/contracts.js';
 import { nativeDescendant } from '../process/process.js';
@@ -72,8 +71,8 @@ test('实际 Codex 自动压缩恢复；超时 hook 的取件保留未知且不�
                                                     
   const mcpEnv={...env,...Object.fromEntries(['NXBRIDGE_TEST_SCOPE','NXBRIDGE_PROCESS_REGISTRY'].flatMap(k=>process.env[k]?[[k,process.env[k]!]]:[]))};
   writeFileSync(path.join(codexhome,'config.toml'),stringify({model:'gpt-5.1-codex',model_provider:'native_recovery',model_auto_compact_token_limit:2000,model_reasoning_effort:'low',approval_policy:'never',sandbox_mode:'read-only',web_search:'disabled',check_for_update_on_startup:false,suppress_unstable_features_warning:true,projects:{[root]:{trust_level:'trusted'}},features:{hooks:true,apps:false,remote_plugin:false,code_mode:false},mcp_servers:{claude:{command:process.execPath,args:['--no-warnings',entry,'mcp','--host','codex'],env:mcpEnv}},model_providers:{native_recovery:{name:'本地恢复验收',base_url:`http://127.0.0.1:${(model.address() as any).port}/v1`,wire_api:'responses',requires_openai_auth:false}}}),'utf8');
-  const cli=resolveCli('codex'),endpoint='unix://'+path.join(await socketDirectory(home),'recovery.sock'),child=spawn(cli.command,[...cli.prefix,'--dangerously-bypass-hook-trust','app-server','--listen',endpoint],{cwd:root,env:process.env,windowsHide:true,stdio:'ignore'});
-  await rememberOwnedHost(home,child,'codex','codex-runtime',randomUUID(),codexhome);
+  const launch={executable:resolveCli('codex'),configHome:codexhome,cwd:root,env:process.env},endpoint='unix://'+path.join(await socketDirectory(home),'recovery.sock');
+  const {child,record}=await startNativeTestHost(launch,['--dangerously-bypass-hook-trust','app-server','--listen',endpoint],{home});
   const wait=async(check:()=>boolean|Promise<boolean>,reason:string,ms=30000)=>{const end=Date.now()+ms;while(!await check()){assert.ok(Date.now()<end,reason+'；'+errors.join(';'));await delay(40);}};
   await wait(async()=>{try{client=await connectAppServer(endpoint,{...DEFAULT_CONFIG,codexHome:codexhome},undefined,home);return true;}catch{return false;}},'原生 App Server 未就绪');
   const hooks=(await client!.request('hooks/list',{cwds:[root]})).data.flatMap((v:any)=>v.hooks??[]);assert.equal(hooks.length,4);
@@ -82,7 +81,7 @@ test('实际 Codex 自动压缩恢复；超时 hook 的取件保留未知且不�
   client!.on('notification',event=>{notifications.push(event);if(event.method==='turn/completed')done=true;});
   const {thread}=await client!.request('thread/start',{cwd:root,approvalPolicy:'never',sandbox:'read-only'});
                                                          
-  const native=await nativeDescendant(child.pid!,'codex',0);
+  const native=await nativeDescendant(child.pid!,'codex',0,undefined,record);
   nativePeer=store.register(registration('codex',thread.id,{cwd:root,endpoint:{mode:'app-server',address:endpoint,epoch:'native-recovery',pid:native.pid,procStart:native.startedAt,configHome:codexhome,processKind:'app-server'}}));
   pair=store.pair(partner.id,nativePeer.id);
   broker.recovery.checkpoint({host:'codex',memberId:nativePeer.id,sessionId:thread.id,callId:'checkpoint'},{action:'set',path:checkpoint});

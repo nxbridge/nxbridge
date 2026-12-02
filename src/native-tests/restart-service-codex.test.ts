@@ -10,14 +10,16 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readModelBody } from './model-http-fixture.js';
 import { CodexAdapter } from '../hosts/codex/adapter.js';
+import { verifyDedicatedCodex } from '../hosts/codex/codex-isolation.js';
 import { brokerCall } from '../ipc/ipc.js';
 import {PACKAGE_ROOT} from '../shared/package-location.js';
 import {atomicJson,readJson} from '../shared/files.js';
 import {delay} from '../shared/time.js';
 import {ensureHome,removeOwnedSocket,socketDirectory} from '../ipc/home.js';
-import { selectHostLaunch, spawnSelectedHost } from '../hosts/host-launch.js';
-import { liveProcess, processIdentity } from '../process/process.js';
-import { rememberOwnedChild } from '../process/owned-processes.js';
+import { selectHostLaunch } from '../hosts/host-launch.js';
+import { liveProcess, nativeDescendant } from '../process/process.js';
+import { declareOwnedNative } from '../process/owned-processes.js';
+import { launchIndependentWindows } from '../process/windows/windows-background.js';
 import { stopOwnedProcess } from '../process/process-stop.js';
 import { Store } from '../storage/store.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
@@ -73,12 +75,14 @@ test('显式独立引导后重启托管会话，旧 MCP 竞争不改变协调器
   atomicJson(path.join(home,'bin','runtime.json'),{owner:managedMarker(home),entry,node:process.execPath,home});
   const address='unix://'+path.join(await socketDirectory(home),'service-initial.sock');
   addresses.add(address);
-  const launch=selectHostLaunch('codex',config,{home,cwd:temp.directory}),child=spawnSelectedHost(launch,['--no-daemon','app-server','--listen',address],{stdio:'ignore'});assert.ok(child.pid);pids.add(child.pid);
-  await rememberOwnedChild(home,child,'codex-runtime',{configHome:codexhome},runtimeId);
+  const launch=selectHostLaunch('codex',config,{home,cwd:temp.directory}),at=Date.now();
+  const wrapper=await launchIndependentWindows({home,executable:launch.executable.command,args:[...launch.executable.prefix,'--no-daemon','app-server','--listen',address],cwd:launch.cwd,env:launch.env,logfile:path.join(home,'run','service-initial.log'),role:'codex-runtime',launchId:runtimeId,configHome:codexhome});
+  pids.add(wrapper.identity.pid);
   await wait(async()=>{try{await adapter.connect(address);return true;}catch{return false;}});
+  const native=await nativeDescendant(wrapper.identity.pid,'codex',at,undefined,wrapper);await verifyDedicatedCodex(address,native);await declareOwnedNative(wrapper,native);pids.add(native.pid);
   const store=new Store(path.join(home,'nxbridge.db'));
   let peer;
-  try{const placeholder=store.placeholder('codex',temp.directory);saveManagedRuntime(home,{id:runtimeId,peerId:placeholder.id,owner:managedMarker(home),kind:'owned',state:'ready',createdAt:Date.now(),endpoint:address,pid:child.pid,procStart:(await processIdentity(child.pid)).startedAt,configHome:codexhome,executable:launch.executable.command});peer=store.adopt(placeholder.id,await adapter.create(placeholder));const partner=store.register(registration('claude','service-fixture'));store.pair(partner.id,peer.id);}finally{store.close();}
+  try{const placeholder=store.placeholder('codex',temp.directory);saveManagedRuntime(home,{id:runtimeId,peerId:placeholder.id,owner:managedMarker(home),kind:'owned',state:'ready',createdAt:at,endpoint:address,pid:native.pid,procStart:native.startedAt,configHome:codexhome,executable:launch.executable.command});peer=store.adopt(placeholder.id,await adapter.create(placeholder));const partner=store.register(registration('claude','service-fixture'));store.pair(partner.id,peer.id);}finally{store.close();}
   const rpc=await adapter.connect(address);let complete=false;
   rpc.on('notification',message=>{if(message.method==='turn/completed')complete=true;});
   await rpc.request('turn/start',{threadId:peer.sessionId,input:[{type:'text',text:'启动隔离 broker 后结束。'}]},{mutation:true});
@@ -115,8 +119,8 @@ test('显式独立引导后重启托管会话，旧 MCP 竞争不改变协调器
     throw error;
   }
   assert.match(result.stdout,/Codex 已用新运行时恢复原会话/);assert.equal(result.stderr,'');
-  const after=runtimeFor(home,{peerId:peer.id})!.value;assert.ok(after.pid);pids.add(after.pid);assert.notEqual(after.pid,child.pid);
-  const service=await brokerCall('ping',{}, {home,start:false});assert.equal(service.pid,independent.pid);assert.equal(service.origin.some((value:any)=>value.pid===child.pid),false);
+  const after=runtimeFor(home,{peerId:peer.id})!.value;assert.ok(after.pid);pids.add(after.pid);assert.notEqual(after.pid,native.pid);
+  const service=await brokerCall('ping',{}, {home,start:false});assert.equal(service.pid,independent.pid);assert.equal(service.origin.some((value:any)=>value.pid===native.pid),false);
   assert.ok(existsSync(attempts)&&readFileSync(attempts,'utf8').includes('attempt'),'旧客户端必须实际经历断连并尝试抢启服务');
   assert.equal(readdirSync(path.dirname(address.slice(7))).includes(path.basename(address.slice(7))),false,'确认旧进程退出后应清理自有 socket');
   const verified=new Store(path.join(home,'nxbridge.db'));
