@@ -49,7 +49,7 @@ export function hookRefreshMessage(state:HookRefreshState,command:string,human=f
     ?`这个后台 Codex 要重启才能用上更新后的插件，但 nxbridge 的独立后台还没启动，没法自动重启：在普通 PowerShell 运行一次 ${command}，之后 nxbridge 会在它空闲时自动按原会话重启。`
     :`bg codex needs restart to load updated plugin; auto-restart unavailable until bootstrap; tell user: run ${command} once in a normal PowerShell, then nxbridge auto-restarts it when idle`;}
   return human
-    ?'Codex 插件更新前这个后台会话就已经在运行；等 hooks 已信任、它空闲时，nxbridge 会按原会话自动重启它（会话和历史保留），不用操作。'
+    ?'Codex 插件更新前这个后台会话就已经在运行；它空闲后，nxbridge 会按原会话自动重启它（会话和历史保留），这一步不用你操作。'
     :'codex plugin changed after this bg session started; nxbridge auto-restarts it (same session) once hooks trusted + idle; no action';
 }
 

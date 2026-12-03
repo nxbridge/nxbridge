@@ -16,7 +16,7 @@ test('全局状态显示配置目录待信任（附用户窗口逐个恢复）�
   assert.equal(text.match(/Codex 配置目录 \/cfg 里 nxbridge 的 hooks 还没信任/g)?.length,1);
   assert.match(text,/先信任 hooks，再把每个窗口退出后恢复原会话/);
   assert.match(text,/「甲」：退出后运行 codex resume s-1；「乙」：退出后运行 codex resume s-2；「丙」：退出后用原会话 ID 恢复。/);
-  assert.equal(text.match(/后台 Codex「后台搭档」：/g)?.length,1);assert.match(text,/等 hooks 已信任、它空闲时，nxbridge 会按原会话自动重启它/);
+  assert.equal(text.match(/后台 Codex「后台搭档」：/g)?.length,1);assert.match(text,/它空闲后，nxbridge 会按原会话自动重启它/);
                                       
   assert.doesNotMatch(formatGlobalStatus({pairs:[],peers:[],messages:[],questions:[],capabilities:{integrationIssues:[{code:'hooks_blocked',peerId:'x'}]}}),/hook/);
 });
