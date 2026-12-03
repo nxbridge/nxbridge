@@ -49,15 +49,20 @@ function sqlTemplate(row:CodeRecord,text:string):string{
   return text;
 }
 test('SQL 压缩保留每条语句的 SQLite 字节码和数据库结构',async()=>{
-  const {compactCode}=await tooling(),rows=(await records()).filter(row=>row.language==='sql'&&row.original!==row.compact);
-  assert.ok(rows.length>0);
-  for(const row of rows){
+  const {compactCode}=await tooling(),rows=(await records()).filter(row=>row.language==='sql');
+  const schemas=rows.map(row=>({row,statements:statements(sqlTemplate(row,row.original)).filter(sql=>/^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\b/i.test(sql))})).filter(schema=>schema.statements.length);
+  const changed=rows.filter(row=>row.original!==row.compact);assert.ok(changed.length>0);
+  for(const row of changed){
     const left=new DatabaseSync(':memory:'),right=new DatabaseSync(':memory:');
     try{
       const before=statements(sqlTemplate(row,row.original)),after=statements(sqlTemplate(row,row.compact));assert.equal(after.length,before.length);
                                               
       const addingLease=before.some(sql=>/^ALTER\s+TABLE\s+reservation\s+ADD\s+COLUMN\s+expires_at\b/i.test(sql));
-      for(const db of [left,right]){initializeSchema(db);db.exec('CREATE TEMP TABLE protected_messages(id TEXT PRIMARY KEY);CREATE TEMP TABLE retained_messages(id TEXT PRIMARY KEY);CREATE TABLE reservation(slot INTEGER PRIMARY KEY,pid,generation,token'+(addingLease?'':',expires_at INTEGER NOT NULL DEFAULT 0')+')');}
+      for(const db of [left,right]){
+        initializeSchema(db);db.exec('CREATE TEMP TABLE protected_messages(id TEXT PRIMARY KEY);CREATE TEMP TABLE retained_messages(id TEXT PRIMARY KEY);CREATE TABLE reservation(slot INTEGER PRIMARY KEY,pid,generation,token'+(addingLease?'':',expires_at INTEGER NOT NULL DEFAULT 0')+')');
+                                           
+        for(const schema of schemas)if(schema.row.file===row.file&&schema.row!==row)db.exec(schema.statements.join(';'));
+      }
       const normalize=(ops:Record<string,unknown>[])=>ops.map(op=>({...op,p4:typeof op.p4==='string'&&/^CREATE\b/i.test(op.p4)?compactCode('sql',op.p4):op.p4}));
       for(let i=0;i<before.length;i++){
                                          
