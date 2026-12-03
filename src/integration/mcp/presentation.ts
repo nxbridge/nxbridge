@@ -4,18 +4,23 @@ import {describeError} from '../../shared/errors.js';
 import {type DeliveryState,type Message,type Peer} from '../../types.js';
 import type { PartnerQuestion } from './questions.js';
 import {completionGuardText} from '../../broker/turn-end-text.js';
-import {configHookTrustMessage,hookRefreshMessage,hookRefreshUnavailableMessage,mcpCleanupMessage,userWindowReloadText,type HookRefreshState} from '../../hosts/codex/codex-hook-text.js';
+import {configHomeKey,configHookTrustMessage,hookRefreshMessage,hookRefreshUnavailableMessage,hookRefreshUnavailableReason,mcpCleanupMessage,isStaleUserWindows,staleUserWindowsMessage,userWindowReloadText,type HookRefreshState} from '../../hosts/codex/codex-hook-text.js';
 
                                                                                   
 function hookNotices(issues:any[]|undefined,name:(peerId:string)=>string|undefined):string[]{
   const seen=new Set<string>(),lines:string[]=[];
   for(const issue of issues??[]){
     if(issue?.scope==='config'&&issue.code==='hooks_trust_required'&&issue.config_home){
-      if(seen.has('config:'+issue.config_home))continue;seen.add('config:'+issue.config_home);
-      lines.push([configHookTrustMessage(issue.config_home,true),userWindowReloadText(issue.user_windows??[])].filter(Boolean).join('\n'));
+      if(seen.has('config:'+configHomeKey(issue.config_home)))continue;seen.add('config:'+configHomeKey(issue.config_home));
+                                  
+      const grouped=(issues??[]).some(other=>isStaleUserWindows(other)&&configHomeKey(other.config_home)===configHomeKey(issue.config_home));
+      lines.push([configHookTrustMessage(issue.config_home,true),grouped?undefined:userWindowReloadText(issue.user_windows??[])].filter(Boolean).join('\n'));
+    }else if(isStaleUserWindows(issue)){
+      if(seen.has('windows:'+configHomeKey(issue.config_home)))continue;seen.add('windows:'+configHomeKey(issue.config_home));
+      lines.push(staleUserWindowsMessage(issue.config_home,issue.trust??'unknown',issue.user_windows,true));
     }else if(issue?.scope==='config'&&issue.code==='hooks_refresh_unavailable'&&issue.file){
       if(seen.has('unavailable:'+issue.file))continue;seen.add('unavailable:'+issue.file);
-      lines.push(hookRefreshUnavailableMessage(issue.reason==='attempts_invalid'?'attempts_invalid':'records_invalid',issue.file,true,issue.archive_key));
+      lines.push(hookRefreshUnavailableMessage(hookRefreshUnavailableReason(issue.reason),issue.file,true,issue.archive_key));
     }else if(issue?.code==='mcp_cleanup_incomplete'&&issue.peerId&&Array.isArray(issue.processes)&&issue.processes.length){
       if(seen.has('mcp:'+issue.peerId))continue;seen.add('mcp:'+issue.peerId);
       const label=name(issue.peerId);

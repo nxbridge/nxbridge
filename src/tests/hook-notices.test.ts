@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { formatGlobalStatus, formatStatus } from '../integration/mcp/presentation.js';
-import { codexResumeCommand, hookRefreshMessage, hookRefreshUnavailableMessage, mcpCleanupMessage, userWindowReloadText } from '../hosts/codex/codex-hook-text.js';
+import { codexResumeCommand, hookRefreshMessage, hookRefreshUnavailableMessage, hookRefreshUnavailableReason, configHomeKey, isStaleUserWindows, mcpCleanupMessage, staleUserWindowsMessage, userWindowReloadText } from '../hosts/codex/codex-hook-text.js';
 import { hookPairIssues } from '../broker/pairing/pair-anomalies.js';
 import { recordMcpCleanup } from '../broker/health/mcp-cleanup.js';
 import { fixture } from './support/broker-fixture.js';
@@ -107,4 +107,49 @@ test('重启后旧 MCP 进程记录只进状态：配对问题第 1 档、不排
   assert.equal(f.broker.deliveryHealth.peek(pair.id,f.c.id).some((notice:any)=>String(notice.kind??'').includes('mcp_cleanup')),false);
   const row=(f.broker.status() as any).capabilities.integrationIssues.find((issue:any)=>issue.code==='mcp_cleanup_incomplete');
   assert.deepEqual(row.processes,[{pid:4242,image:'/usr/bin/node'}]);
+});
+
+test('插件更新前就开着的用户窗口：按恢复方式给出办法，推断的说“可能”，和待信任提示不重复列窗口',()=>{
+  const windows=[
+    {name:'甲',cwd:'/w/a',session_id:'s-1',certainty:'confirmed' as const,recovery:'resume_window' as const,resume_command:'codex resume s-1'},
+    {name:'乙',certainty:'possible' as const,recovery:'unload_then_resume' as const,resume_command:'codex resume s-2'},
+    {name:'丙',session_id:'s-3',pid:77,certainty:'possible' as const,recovery:'reload_backend_then_resume' as const},
+  ];
+  const human=staleUserWindowsMessage('/cfg','trusted',windows,true);
+  assert.match(human,/配置目录 \/cfg 下，你自己开的 3 个 Codex 窗口在插件更新或信任之前就已打开.*在窗口里再信任一次也没用.*nxbridge 不会动这些窗口/);
+  assert.match(human,/- 「甲」（\/w\/a）还在用旧版 hooks：等它空闲后退出，再运行 codex resume s-1。/);
+  assert.match(human,/- 「乙」可能还在用旧版 hooks（没报这个错就不用管）：退出这个窗口，等 Codex 共用后台卸载这个会话（.*）后再运行 codex resume s-2，一般就不再报错；恢复后还报错说明还没卸载.*这条提示要等这个后台进程结束才会消失/);
+  assert.match(human,/由你重启这个后台，再按会话 ID s-3 恢复（后台进程结束后这条提示自动消失）/);
+  assert.match(human,/- 「丙」可能还在用旧版 hooks（没报这个错就不用管）：它在 Codex 的共用后台（后台进程 77）里运行，后台本身重新加载或重启后才会用上新插件，nxbridge 不会替你操作：.*由你重启这个后台，再按会话 ID s-3 恢复/);
+  assert.match(human,/要它空闲、且没有别的窗口或程序还连着/);
+  assert.doesNotMatch(human,/先在 \/hooks 里信任/);assert.match(staleUserWindowsMessage('/cfg','required',windows,true),/先在 \/hooks 里信任 nxbridge，再按下面处理/);
+  const ai=staleUserWindowsMessage('/cfg','required',windows);
+                    
+  assert.doesNotMatch(ai.replace(/[甲乙丙]/g,''),/\p{Script=Han}/u);
+  assert.match(ai,/re-trust hooks in \/hooks first.*possible = inferred.*don't run yourself: 甲 \(\/w\/a\): when idle exit, then run codex resume s-1; 乙 \[possible\]: exit it; codex shared backend unloads the session only when idle with no other client attached.*丙 \[possible\]: runs in codex shared backend \(backend pid 77\).*nxbridge won't do it/);
+  const group={scope:'config',code:'hooks_restart_required',owner:'user',tier:1,config_home:'/cfg',trust:'required',user_windows:windows,message:'ai'};
+  const text=formatGlobalStatus({pairs:[],peers:[],messages:[],questions:[],capabilities:{integrationIssues:[configIssue,group,{...group}]}});
+  assert.equal(text.match(/你自己开的 3 个 Codex 窗口/g)?.length,1);assert.doesNotMatch(text,/「丙」：退出后用原会话 ID 恢复/);
+  assert.match(text,/Codex 配置目录 \/cfg 里 nxbridge 的 hooks 还没信任/);
+  assert.equal(isStaleUserWindows({scope:'runtime',code:'hooks_restart_required',user_windows:windows}),false);
+                                              
+  const variant=formatGlobalStatus({pairs:[],peers:[],messages:[],questions:[],capabilities:{integrationIssues:[configIssue,{...group,config_home:'/cfg/'}]}});
+  assert.equal(variant.match(/你自己开的 3 个 Codex 窗口/g)?.length,1);assert.doesNotMatch(variant,/「丙」：退出后用原会话 ID 恢复/);
+  assert.equal(configHomeKey('C:'+String.fromCharCode(92)+'Users','win32'),configHomeKey('c:'+String.fromCharCode(92)+'users','win32'));
+});
+
+test('用户旧窗口记录读不了：只说列不出窗口，不说后台自动重启坏了',()=>{
+  const human=hookRefreshUnavailableMessage('user_records_invalid','/u.json',true),ai=hookRefreshUnavailableMessage('user_records_invalid','/u.json');
+  assert.match(human,/你自己的 Codex 窗口.*读不了（\/u\.json）.*后台 Codex 的自动重启和消息投递不受影响/);assert.doesNotMatch(human,/已停用|暂停/);
+  assert.match(ai,/bg auto-restart \+ delivery unaffected/);assert.doesNotMatch(ai,/\p{Script=Han}/u);
+  const text=formatGlobalStatus({pairs:[],peers:[],messages:[],questions:[],capabilities:{integrationIssues:[{scope:'config',code:'hooks_refresh_unavailable',owner:'user',tier:1,reason:'user_records_invalid',file:'/u.json',message:'ai'}]}});
+  assert.match(text,/旧窗口清单可能不全/);assert.doesNotMatch(text,/列不出/);
+                                        
+  const quarantined=hookRefreshUnavailableMessage('user_records_quarantined','/q.json',true);
+  assert.match(quarantined,/另存到了 \/q\.json，旧窗口清单可能漏掉个别窗口.*确认不需要这个文件后把它删掉，这条提示就会消失/);
+  assert.match(hookRefreshUnavailableMessage('user_records_quarantined','/q.json'),/set aside at \/q\.json.*don't delete it yourself/);
+  const busy=hookRefreshUnavailableMessage('user_records_busy','/u.json',true);
+  assert.match(busy,/被占用了较长时间.*占用解除后会自动恢复/);assert.doesNotMatch(busy,/读不了|损坏/);
+  for(const reason of ['user_records_quarantined','user_records_busy'] as const){assert.equal(hookRefreshUnavailableReason(reason),reason);assert.doesNotMatch(hookRefreshUnavailableMessage(reason,'/f'),/\p{Script=Han}/u);}
+  assert.equal(hookRefreshUnavailableReason('other'),'records_invalid');
 });

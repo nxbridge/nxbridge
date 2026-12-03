@@ -19,7 +19,6 @@ import { chooseUserProfile } from '../hosts/launch-profiles.js';
 import { managedRuntimes, managedRuntimeState } from '../hosts/managed-runtimes.js';
 import { ensureConfiguration, writeConfiguration } from '../config/configuration.js';
 import { configClient } from '../hosts/codex/stdio-codex.js';
-import { codexResumeCommand } from '../hosts/codex/codex-hook-text.js';
 import { pruneProcessOwnership, releaseOwnedOfflineStatus } from '../process/process-cleanup.js';
 import { brokerCall } from '../ipc/ipc.js';
 import { removeInstalledWrappers, updateInstalledWrappers } from '../hosts/shell.js';
@@ -199,36 +198,40 @@ export async function preparePlugins(home=bridgeHome(),options:{packageRoot?:str
                                                              
                                                                                                                   
 export interface CodexUpdateTargets {owned:{id:string;name:string}[];user:{name:string;sessionId?:string;configHome?:string}[];autoRestartAvailable?:boolean}
-                                                        
-                                                                                               
-function codexReloadSteps(targets?:CodexUpdateTargets,trustPending=true):string[]{
-  const first=trustPending?'先信任 hooks，再':'';
-  const userLead=`你自己开的 Codex 窗口：${first}把每个窗口退出后恢复原会话，否则 hook 会一直报“plugin contents changed; hook approval required”`;
-  const autoOwned=`nxbridge 后台的 Codex：${trustPending?'信任 hooks 后，':''}nxbridge 会在它们空闲时自动按原会话重启，不用操作（忙着的等这一轮做完）。`;
+                                                   
+                                                                                                   
+                                                                                                  
+function codexReloadSteps(targets?:CodexUpdateTargets,trustPending=true,pluginChanged=true):string[]{
+  const first=trustPending&&pluginChanged?'先信任 hooks，再':'';
+                                                                        
+  const userLine=pluginChanged
+    ?`你自己开的 Codex 窗口：${first}逐个退出再恢复原会话，在那之前可能一直报“plugin contents changed; hook approval required”；哪些窗口受影响、各自怎么恢复，以 nxbridge status 里的清单为准（在 Codex 共用后台里运行的窗口可能还要重启后台）。`
+    :`你自己开的 Codex 窗口：这次更新没有改 Codex 插件的 hooks${trustPending?'':'，不需要重新信任'}；窗口里 nxbridge 的工具要等这个窗口退出再恢复原会话后才用上新版，不急的话下次重开时自然生效。已有窗口如果还在报“plugin contents changed”，按 nxbridge status 里的清单处理。`;
+  const autoOwned=`nxbridge 后台的 Codex：${first?'信任 hooks 后，':''}nxbridge 会在它们空闲时自动按原会话重启，不用操作（忙着的等这一轮做完）。`;
   if(!targets)return[
     `nxbridge 后台的 Codex：${first}等它空闲后，在 Codex 之外的终端执行 nxbridge restart codex（有多组配对时加 --member <成员ID>，成员 ID 见 nxbridge status）。`,
-    userLead+'（新开会话也可以）。',
+    userLine,
   ];
   const owned=targets.owned.map(peer=>`「${peer.name}」：nxbridge restart codex --member ${peer.id}`);
-  const user=targets.user.map(peer=>peer.sessionId?`「${peer.name}」：退出后运行 ${codexResumeCommand(peer.sessionId,peer.configHome)}`:`「${peer.name}」：退出后用原会话 ID 恢复`);
   const bootstrapOwned='nxbridge 后台的 Codex：要重启才能用上新插件，但独立后台还没启动，没法自动重启：先在普通 PowerShell 运行一次 nxbridge bootstrap，之后 nxbridge 会在它们空闲时自动按原会话重启。';
   return[
     ...(owned.length?[targets.autoRestartAvailable?autoOwned:targets.autoRestartAvailable===false?bootstrapOwned:`nxbridge 后台的 Codex：${first}等它空闲后，在 Codex 之外的终端执行（完成前不要关闭终端）：`+owned.join('；')+'。']:[]),
-    ...(user.length?[userLead+'：'+user.join('；')+'。']:[]),
+    ...(targets.user.length?[userLine]:[]),
   ];
 }
-function updateGuidance(reloadRequired:Record<Host,boolean>,hookTrustRequired?:boolean,codexTargets?:CodexUpdateTargets):{next:string[];notice:string}{
+export function updateGuidance(reloadRequired:Record<Host,boolean>,hookTrustRequired?:boolean,codexTargets?:CodexUpdateTargets,codexPluginChanged=true):{next:string[];notice:string}{
   const trust=hookTrustRequired===true?'先做这一步：Codex 里 nxbridge 的 hook 需要重新信任才会生效。在使用同一配置目录的任意一个 Codex 窗口里打开 /hooks 确认一次即可；用了别的配置目录的 Codex 要分别确认。'
-    :hookTrustRequired===undefined&&reloadRequired.codex?'先做这一步：如果 Codex 的 /hooks 里 nxbridge 的 hook 显示内容已变更，需要重新信任才会生效。在使用同一配置目录的任意一个 Codex 窗口里确认一次即可；用了别的配置目录的 Codex 要分别确认。':undefined;
+    :hookTrustRequired===undefined&&reloadRequired.codex&&codexPluginChanged?'先做这一步：如果 Codex 的 /hooks 里 nxbridge 的 hook 显示内容已变更，需要重新信任才会生效。在使用同一配置目录的任意一个 Codex 窗口里确认一次即可；用了别的配置目录的 Codex 要分别确认。':undefined;
   const next=[
     ...(reloadRequired.claude?['已打开的 Claude 窗口：空闲时会自动重新加载插件，也可以自己执行 /reload-plugins 立即生效；没能自动加载（如远程连接）时状态栏会提示。如在用 codex MCP 备用入口，再到 /mcp 重新连接。']:[]),
     ...(trust?[trust]:[]),
-    ...(reloadRequired.codex?codexReloadSteps(codexTargets,hookTrustRequired!==false):[]),
+    ...(reloadRequired.codex?codexReloadSteps(codexTargets,hookTrustRequired!==false,codexPluginChanged):[]),
   ];
   const base='更新完成，运行文件已复制到 nxbridge 私有目录，原工程目录可以移走或删除。';
   const notice=reloadRequired.claude||reloadRequired.codex?base+'插件内容有变化，已打开的窗口按下面的步骤操作后才会用上新版本。'
     :trust?base+'插件内容没有变化，但 Codex 里 nxbridge 的 hook 还没有重新信任，请按下面的步骤确认。'
-    :base+'插件内容没有变化，已打开的 Claude 和 Codex 窗口不需要任何操作。';
+                                                  
+    :base+'插件内容没有变化，这次更新不需要已打开的 Claude 和 Codex 窗口额外操作；以前就有的 Codex hook 报错（如“plugin contents changed”）仍按 nxbridge status 里的清单处理。';
   return{next,notice};
 }
 
@@ -375,6 +378,8 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
   }});state.disabled=false;state.marketplace=root;atomicJson(statePath,state);
   services.checkpoint?.('prepared');
   const notes:string[]=[...recoveryNotes,...runtimeNotes,...(source.repair?['原来的安装来源已经不在了，这次用私有目录里已安装的版本做修复；要升级，请用 --from 指定新的 publish 目录。']:[])],updates:unknown[]=[],reloadRequired={claude:false,codex:false};
+                                                                     
+  let codexPluginChanged=false;
   if(repairedToken)notes.push('已重新生成损坏的本地 IPC 令牌。');
   if(background){saveClaudeBackground(home,config,background);if(background.notice)notes.push(background.notice);}
   for(const inventory of inventories){
@@ -385,7 +390,9 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
     const beforeDirectories=[...new Set(beforeHomes.flatMap(directory=>installedCacheDirectories(directory,host)))].filter(directory=>inventory.plugins.some(value=>value.installed!==false&&(typeof value.installPath==='string'?sameDirectory(value.installPath,directory):path.basename(directory)===value.version)));
     const payload=host==='codex'?codexPayload(root):path.join(root,'plugins',host),preparedFiles=pluginFileHashes(payload,host);
                                            
-    reloadRequired[host]=entryChanged(host==='codex'?['mcp-entry.mjs']:['mod-entry.mjs','mcp-entry.mjs'])||!beforeDirectories.length||beforeDirectories.some(directory=>!isDeepStrictEqual(pluginFileHashes(directory,host),preparedFiles));
+    const filesChanged=!beforeDirectories.length||beforeDirectories.some(directory=>!isDeepStrictEqual(pluginFileHashes(directory,host),preparedFiles));
+    if(host==='codex')codexPluginChanged=filesChanged;
+    reloadRequired[host]=entryChanged(host==='codex'?['mcp-entry.mjs']:['mod-entry.mjs','mcp-entry.mjs'])||filesChanged;
     const targetVersion=readJson<{version:string}>(path.join(payload,host==='codex'?'.codex-plugin':'.claude-plugin','plugin.json')).version;
     const retainedCaches=[...recoveredCaches],installCodex=async()=>{
       const homes=[services.codexDirectory,...inventory.plugins.filter(value=>typeof value.installPath==='string').map(value=>path.resolve(value.installPath,'../../../../..'))];
@@ -435,7 +442,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
     const installed=items(await services.run(host,pluginInventoryArgs(host))).filter(ownedPlugin);
     if(!pluginPresent(installed))throw new BridgeError('plugin_registration_missing',`${host} 未报告 nxbridge 安装成功，保留安装记录以便修复。`);
                                                 
-    if(host==='codex'){publishCodexVersion(root,(await codexPublicationVersion(home,services.codexDirectory,installed,{directory:payload,repaired:repairedCodexCaches,checkpoint:services.checkpoint}))!);reloadRequired.codex||=repairedCodexCaches.size>0;}
+    if(host==='codex'){publishCodexVersion(root,(await codexPublicationVersion(home,services.codexDirectory,installed,{directory:payload,repaired:repairedCodexCaches,checkpoint:services.checkpoint}))!);reloadRequired.codex||=repairedCodexCaches.size>0;codexPluginChanged||=repairedCodexCaches.size>0;}
     const homes=[host==='claude'?services.claudeDirectory:services.codexDirectory,...installed.filter(value=>typeof value.installPath==='string').map(value=>path.resolve(value.installPath,'../../../../..'))];
     let directories=[...new Set(homes.flatMap(directory=>installedCacheDirectories(directory,host)))];
     if(!directories.length)throw new BridgeError('installed_cache_missing',`${host} 没有可核验的 nxbridge 插件缓存；安装记录保留，可重新执行 setup 修复。`);
@@ -490,7 +497,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
     const auto=status.capabilities?.codexHookAutoRefresh,configOf=(id:string)=>{const homes=status.endpoints.filter(endpoint=>endpoint.peerId===id&&endpoint.active).map(endpoint=>endpoint.configHome);return homes[0]&&homes.every(home=>home&&sameDirectory(home,homes[0]!))?homes[0]:undefined;};
     codexTargets={...(typeof auto==='boolean'?{autoRestartAvailable:auto}:{}),owned:affected.filter(peer=>peer.owner==='nxbridge').map(({id,name})=>({id,name})),user:affected.filter(peer=>peer.owner==='user').map(({id,name,sessionId})=>({name,...(sessionId?{sessionId}:{}),...(configOf(id)?{configHome:configOf(id)}:{})}))};
   }catch{                                    }
-  const guidance=updateGuidance(reloadRequired,hookTrustRequired,codexTargets);
+  const guidance=updateGuidance(reloadRequired,hookTrustRequired,codexTargets,codexPluginChanged);
   if(claudeAutonomy?.message){guidance.next.push(claudeAutonomy.message);guidance.notice+=' 新建后台 Claude 还有以下原生前置条件。';}
   return{installed:true,marketplace:root,command:shim.command,bin:binPlan,runtime:activeRuntime(home),retainedRuntimes:runtimes,launches,runtimeLaunches,versions,preflight,compatibility:preflight.compatibility,updates,reloadRequired,hookTrustRequired:hookTrustRequired??null,brokerRestarted:brokerUpdate.restarted,servingGeneration:brokerUpdate.servingGeneration,handoff:brokerUpdate.handoff,...(brokerUpdate.retryCommand?{retryCommand:brokerUpdate.retryCommand}:{}),toolMode:direct?'direct-namespace':'policy-controlled-mcp',notes,...guidance};
 }

@@ -77,6 +77,19 @@ const INTEGRATION_TEXT = {
     user: issue => `Codex 的子代理已做完，尚未确认你开的 Codex 窗口${issueName(issue)}接着处理：到那个窗口看一眼，没动就说一句继续，不用重跑子代理`,
     unknown: 'Codex 的子代理已做完，尚未确认主线程接着处理（运行 /nxbridge 查看原因；你开的窗口没动就到原窗口说一句继续）',
   },
+                                                                                            
+  stale_user_windows: issue => {
+    const windows = Array.isArray(issue?.user_windows) ? issue.user_windows : [];
+    const possible = windows.filter(window => window?.certainty === 'possible').length;
+    const state = windows.length && possible === windows.length ? '可能还在用旧版 hooks（没报 plugin contents changed 就不用管）'
+      : `还在用旧版 hooks，会一直报 plugin contents changed${possible ? `（其中 ${possible} 个只是可能）` : ''}`;
+    if (windows.length === 1 && windows[0]?.recovery === 'resume_window') return `你开的 Codex 窗口${issueName(windows[0])}${state}：等它空闲后退出，再${resumeStep(windows[0])}`;
+    return `你开的 ${windows.length || '部分'}${windows.length ? ' 个' : ''} Codex 窗口${state}：要逐个退出再恢复（各自的办法见 /nxbridge）`;
+  },
+                                                             
+  stale_user_records_invalid: '记录你自己旧 Codex 窗口的文件有部分读不了，旧窗口清单可能不全（不影响后台和投递；一直报 plugin contents changed 的窗口要空闲后退出再恢复原会话，在共用后台里运行的可能还要重启后台，见 /nxbridge）',
+  stale_user_records_quarantined: '有一条读不了的旧窗口记录已另存，旧窗口清单可能漏掉个别窗口（不影响后台和投递；文件位置见 /nxbridge，确认不需要后删掉即可）',
+  stale_user_records_busy: '记录你自己旧 Codex 窗口的文件被占用较久，旧窗口清单暂时没法更新（不影响后台和投递；占用解除后自动恢复，见 /nxbridge）',
                                                       
   mcp_cleanup_incomplete: issue => Array.isArray(issue?.processes) && issue.processes.length
     ? `后台 Codex 重启后，旧的 MCP 服务进程 ${issue.processes.map(item => item?.pid).filter(Number.isSafeInteger).join('、')} 退出尚未确认（可能还在运行；不影响投递，不需要的话可以自己结束）`
@@ -95,7 +108,9 @@ const integrationText = status => {
                                                               
   const self = status?.self?.id;
   const issues = (status?.integrationIssues ?? []).filter(issue => !(issue?.code === 'contract_inactive' && self && issue.peerId === self));
-  const codeOf = issue => issue?.code ?? issue;
+                                                 
+  const codeOf = issue => issue?.scope === 'config' && issue?.code === 'hooks_restart_required' && Array.isArray(issue?.user_windows) ? 'stale_user_windows'
+    : issue?.code === 'hooks_refresh_unavailable' && /^user_records_(invalid|quarantined|busy)$/.test(issue?.reason ?? '') ? `stale_${issue.reason}` : issue?.code ?? issue;
   const code = Object.keys(INTEGRATION_TEXT).find(key => issues.some(issue => codeOf(issue) === key));
                                                          
   const unapplied = code === 'mod_stale' && reloadUnapplied();

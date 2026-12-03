@@ -24,7 +24,13 @@ export function inside(directory:string,filename:string):boolean{
   const relative=path.relative(key(directory),key(filename));return relative!==''&&!relative.startsWith('..'+path.sep)&&relative!=='..'&&!path.isAbsolute(relative);
 }
 
-export function managedMarker(home:string):string{return `${MARKER} ${path.resolve(home)}`;}
+const ownerPrefix=MARKER+' ';
+export function managedMarker(home:string):string{return ownerPrefix+path.resolve(home);}
+export function matchesManagedMarker(owner:unknown,home:string):boolean{
+  if(typeof owner!=='string'||!owner.startsWith(ownerPrefix))return false;
+  const recorded=owner.slice(ownerPrefix.length);
+  return path.isAbsolute(recorded)&&sameDirectory(recorded,home);
+}
 export function ownsFile(filename:string,home:string):boolean{
   try{const content=readFileSync(filename,'utf8');return path.extname(filename)==='.json'?JSON.parse(content).owner===managedMarker(home):content.split(/\r?\n/).slice(0,3).some(line=>line.includes(managedMarker(home)));}catch{return false;}
 }

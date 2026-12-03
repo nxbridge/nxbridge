@@ -1,23 +1,24 @@
 import {embeddedSource} from "../shared/embedded-source.js";
-import { existsSync, readFileSync, mkdirSync, chmodSync, unlinkSync, lstatSync, readdirSync, rmdirSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, chmodSync, unlinkSync, lstatSync, readdirSync, renameSync, rmdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { atomicWriteFile, atomicWriteText, retryWindowsFileOperation } from '../storage/atomic-file.js';
-import {stateDirectory} from '../storage/state-directory.js';
-import { managedMarker, inside, ownsFile, cacheBelongsTo, type ManagedFile } from './installation.js';
+import {stateDirectory,syncDirectory} from '../storage/state-directory.js';
+import { managedMarker, matchesManagedMarker, inside, ownsFile, cacheBelongsTo, type ManagedFile } from './installation.js';
 import { pluginFileHashes, type InstallReceipt } from './runtime-install.js';
 import { processIdentity, liveProcess } from '../process/process.js';
-import {BridgeError} from '../shared/errors.js';
+import {BridgeError,describeError} from '../shared/errors.js';
 import {sameDirectory} from '../shared/files.js';
 import type { DatabaseSync } from 'node:sqlite';
 import {captureCodexHookRefresh,publishCodexHookRefresh,type CodexHookRefresh} from '../hosts/codex/codex-hook-refresh.js';
+import {deferredCodexUserHookJournal,planCodexUserHookContentChange,publishCodexUserHookContentChange,type CodexUserHookContentChange} from '../hosts/codex/codex-user-hook-generations.js';
 
 type Checkpoint=(step:string)=>void;
 interface Write {file:string;before:string|null;after:string}
-interface Base {version:1;owner:string;process:{pid:number;startedAt:string};label:string;hookRefresh?:CodexHookRefresh[]}
+interface Base {version:1|2;owner:string;process:{pid:number;startedAt:string};label:string;hookRefresh?:CodexHookRefresh[]}
 interface FilesIntent extends Base {kind:'files';writes:Write[];hookRefreshHomes?:string[]}
-interface CacheIntent extends Base {kind:'cache';host:'codex'|'claude';hostHome:string;source:string;target:string;before:Record<string,string>;after:Record<string,string>;temporaryToken?:string}
+interface CacheIntent extends Base {kind:'cache';host:'codex'|'claude';hostHome:string;source:string;target:string;before:Record<string,string>;after:Record<string,string>;temporaryToken?:string;userHookContent?:CodexUserHookContentChange}
 type Intent=FilesIntent|CacheIntent;
 interface CacheSnapshot {current:Record<string,string>;contents:Map<string,Buffer>}
 const pendingFile=(home:string)=>path.join(home,'setup-pending.json');
@@ -51,12 +52,49 @@ function cacheChanges(intent:CacheIntent,current:Record<string,string>):string[]
   return [...new Set([...Object.keys(current),...Object.keys(intent.before),...Object.keys(intent.after)])].filter(file=>current[file]!==intent.before[file]&&current[file]!==intent.after[file]);
 }
 
+function cacheCommittedAt(intent:CacheIntent,at:number):number{
+  for(const file of new Set([...Object.keys(intent.before),...Object.keys(intent.after)])){
+    if(intent.before[file]===intent.after[file])continue;
+    let target=path.join(intent.target,file);
+    if(intent.after[file]===undefined){
+                                           
+      while(target!==intent.target&&!existsSync(target))target=path.dirname(target);
+    }
+    const info=lstatSync(target,{throwIfNoEntry:false});
+    if(info&&!info.isSymbolicLink())at=Math.max(at,info.mtimeMs);
+  }
+  return at;
+}
+
 function removeEmptyDirectories(directory:string):void{
   if(!existsSync(directory))return;
   for(const item of readdirSync(directory,{withFileTypes:true}))if(item.isDirectory()){
     const child=path.join(directory,item.name);removeEmptyDirectories(child);
     if(!readdirSync(child).length)retryWindowsFileOperation(()=>rmdirSync(child),child);
   }
+}
+
+function finish(home:string,intent:Intent,checkpoint:Checkpoint):void{
+  const file=pendingFile(home);
+  if(intent.kind==='cache'&&intent.version===2&&intent.userHookContent){
+    const deferred=deferredCodexUserHookJournal(home,intent.temporaryToken!),earlier=text(deferred);
+    if(earlier!==null){
+                                            
+      if(earlier!==text(file))conflict([file,deferred],'钩子待补录日志身份冲突');
+    }else{
+      try{publishCodexUserHookContentChange(home,intent.userHookContent);}
+      catch{
+                                                   
+        retryWindowsFileOperation(()=>renameSync(file,deferred),file);
+        try{syncDirectory(home);}
+        catch(error){process.stderr.write(`nxbridge：钩子待补录日志已移交（${deferred}）。无法确认目录已同步到磁盘（${describeError(error)}）。\n`);}
+        checkpoint(intent.label+':user-hook-generations');
+        return;
+      }
+    }
+    checkpoint(intent.label+':user-hook-generations');
+  }
+  retryWindowsFileOperation(()=>unlinkSync(file),file);
 }
 
 function apply(home:string,intent:Intent,checkpoint:Checkpoint=()=>{},cached?:CacheSnapshot):void{
@@ -103,17 +141,26 @@ function apply(home:string,intent:Intent,checkpoint:Checkpoint=()=>{},cached?:Ca
   const refreshHomes=intent.kind==='files'?intent.hookRefreshHomes??[]:intent.host==='codex'&&!isDeepStrictEqual(intent.before,intent.after)?[intent.hostHome]:[];
   if(refreshHomes.length){
                                           
-    if(!intent.hookRefresh){intent.hookRefresh=refreshHomes.map(configHome=>captureCodexHookRefresh(home,configHome,randomUUID()));atomicWriteText(pendingFile(home),json(intent));}
+    if(!intent.hookRefresh){
+      intent.hookRefresh=refreshHomes.map(configHome=>captureCodexHookRefresh(home,configHome,randomUUID()));
+      if(intent.kind==='cache'&&intent.version===2&&intent.userHookContent){
+                                                    
+        intent.userHookContent.at=cacheCommittedAt(intent,intent.userHookContent.at);
+      }
+      atomicWriteText(pendingFile(home),json(intent));
+    }
     for(const refresh of intent.hookRefresh)publishCodexHookRefresh(home,refresh);
     checkpoint(intent.label+':hook-refresh');
   }
-  retryWindowsFileOperation(()=>unlinkSync(pendingFile(home)),pendingFile(home));
+  finish(home,intent,checkpoint);
   checkpoint(intent.label+':complete');
 }
 
 function commit(home:string,intent:Omit<FilesIntent,'process'|'version'|'owner'>|Omit<CacheIntent,'process'|'version'|'owner'>,process:Base['process'],checkpoint:Checkpoint=()=>{},cached?:CacheSnapshot):void{
   if(existsSync(pendingFile(home)))throw new BridgeError('setup_pending','已有未完成的安装提交；请再运行一次同样的命令自动恢复。');
-  const value={...intent,...(intent.kind==='cache'?{temporaryToken:randomUUID()}:{}),version:1 as const,owner:managedMarker(home),process} as Intent;
+  const userHookContent=intent.kind==='cache'&&intent.host==='codex'&&!isDeepStrictEqual(intent.before,intent.after)?
+    planCodexUserHookContentChange(home,intent.hostHome,intent.before,intent.after):undefined;
+  const value={...intent,...(intent.kind==='cache'?{temporaryToken:randomUUID()}:{}),...(userHookContent?{userHookContent}:{}),version:userHookContent?2:1,owner:managedMarker(home),process} as Intent;
                                           
   atomicWriteText(pendingFile(home),json(value),{exclusive:true});checkpoint(value.label+':intent');
   apply(home,value,checkpoint,cached);
@@ -134,7 +181,10 @@ export async function recoverSetup(home:string,dryRun=false):Promise<string[]>{
   if(!existsSync(pendingFile(home)))return[];
   let intent:Intent;try{intent=JSON.parse(readFileSync(pendingFile(home),'utf8'));}catch{conflict([pendingFile(home)],'恢复记录无法读取，请从备份恢复该记录后重试');}
                                         
-  if(intent?.version!==1||intent.owner!==managedMarker(home))conflict([pendingFile(home)],'恢复记录版本或归属无效，请使用对应版本恢复后重试');
+  const knownVersion=intent?.version===1||intent?.version===2&&intent.kind==='cache'&&intent.host==='codex'&&
+    typeof intent.temporaryToken==='string'&&!!intent.userHookContent&&sameDirectory(intent.userHookContent.configHome,intent.hostHome)&&
+    Array.isArray(intent.userHookContent.windows)&&Number.isFinite(intent.userHookContent.at);
+  if(!knownVersion||!matchesManagedMarker(intent.owner,home))conflict([pendingFile(home)],'恢复记录版本或归属无效，请使用对应版本恢复后重试');
   if(intent.process.pid!==process.pid&&liveProcess(intent.process.pid)){
     let live=false;try{live=(await processIdentity(intent.process.pid)).startedAt===intent.process.startedAt;}catch(error){if((error as BridgeError).code!=='process_missing')throw error;}
     if(live)throw new BridgeError('setup_in_progress',`进程 ${intent.process.pid} 正在安装，请等待它结束后重试；没有停止该进程。`);

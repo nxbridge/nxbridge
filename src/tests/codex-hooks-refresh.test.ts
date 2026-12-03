@@ -8,6 +8,7 @@ import {mkdirSync,writeFileSync,readFileSync,existsSync,symlinkSync} from 'node:
 import {CodexHooks} from '../broker/lifecycle/codex-hooks.js';
 import {CodexHookTrust,type HookTrust} from '../hosts/codex/codex-hook-trust.js';
 import {captureCodexHookRefresh,publishCodexHookRefresh,codexHookRefreshRecords} from '../hosts/codex/codex-hook-refresh.js';
+import {CodexUserHookGenerations} from '../hosts/codex/codex-user-hook-generations.js';
 import {managedMarker} from '../install/installation.js';
 import {commitCache,recoverSetup} from '../install/setup-journal.js';
 import {saveManagedRuntime,removeManagedRuntime,runtimeFor} from '../hosts/managed-runtimes.js';
@@ -84,6 +85,16 @@ test('缓存内容真正改变才标记原代次，安装恢复重放不追加�
   const recorded=codexHookRefreshRecords(f.home);assert.equal(recorded.length,1);assert.deepEqual(recorded[0]!.value.runtimes.map(runtime=>runtime.id),[original]);
   f.add();await recoverSetup(f.home);assert.deepEqual(codexHookRefreshRecords(f.home),recorded);assert.equal(existsSync(path.join(f.home,'setup-pending.json')),false);
   await commitCache(f.home,'codex',f.home,source,target);assert.deepEqual(codexHookRefreshRecords(f.home),recorded);
+});
+
+test('用户窗口记录损坏仅报告诊断，不阻止已有后台的安全自动刷新',async t=>{
+  const f=harness(t),file=new CodexUserHookGenerations(f.home).ledgerPath;
+  writeFileSync(file,'损坏的用户窗口测试账本','utf8');
+  f.mark();await f.sweep();
+  assert.equal(f.calls.length,1);
+  const issue=f.controller.configIssues().find(value=>'reason'in value&&value.reason==='user_records_invalid');
+  assert.ok(issue);assert.equal(issue.tier,1);assert.equal(issue.file,file);
+  assert.equal(readFileSync(file,'utf8'),'损坏的用户窗口测试账本');
 });
 
 test('信任前不重启，忙碌与原生后台任务结束后才按原会话刷新，标记不会循环',async t=>{

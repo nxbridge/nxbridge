@@ -46,9 +46,11 @@ const FACT_KINDS=new Set(['turn_failed','continuation_failed','pickup_exhausted'
                                                                                      
                                             
 const HOOK_BLOCKED_SETTLE_MS=3*60_000;
-export function hookPairIssues(issues:readonly {code:string;message:string;state?:string;request_id?:string;quarantined?:boolean}[]):PairIssue[]{
-  return issues.map(issue=>{
-    if(issue.code!=='hooks_refresh_pending')return{kind:issue.code,message:issue.message};
+export function hookPairIssues(issues:readonly {code:string;message:string;state?:string;request_id?:string;quarantined?:boolean;tier?:PairIssue['tier'];scope?:string;owner?:string}[]):PairIssue[]{
+  return issues.flatMap(issue=>{
+                                         
+    if(issue.scope==='config'&&issue.owner==='user')return[];
+    if(issue.code!=='hooks_refresh_pending')return{kind:issue.code,message:issue.message,...(issue.tier!==undefined?{tier:issue.tier}:{})};
     const state=issue.state??'waiting_idle';
                                                   
     if(state==='held'&&issue.quarantined)return{kind:issue.code,message:issue.message,factKey:'quarantine:'+(issue.request_id??''),tier:3};

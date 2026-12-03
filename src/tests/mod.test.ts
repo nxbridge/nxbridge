@@ -1391,6 +1391,16 @@ test('Mod 上报加载时的插件版本，状态栏按集成问题给出用户�
                                 
   h.response('status',status([{code:'hooks_restart_required',peerId:'codex-peer',owner:'user',session_id:'s-9',resume_command:"CODEX_HOME='/cfg' codex resume s-9"}]));await h.tick();assert.match(h.statuses.at(-1)!,/运行 CODEX_HOME='\/cfg' codex resume s-9 恢复/);
   h.response('status',status([{scope:'config',code:'hooks_trust_required',config_home:'/cfg',user_windows:[{name:'甲',session_id:'s-1'}]}]));await h.tick();assert.match(h.statuses.at(-1)!,/配置目录 \/cfg.*信任后你开的 1 个 Codex 窗口要逐个退出再恢复原会话/);
+                                                       
+  const stale=(windows:any[])=>({scope:'config',code:'hooks_restart_required',owner:'user',config_home:'/cfg',trust:'trusted',user_windows:windows});
+  h.response('status',status([stale([{name:'甲',certainty:'confirmed',recovery:'resume_window',resume_command:'codex resume s-1'}])]));await h.tick();assert.match(h.statuses.at(-1)!,/你开的 Codex 窗口「甲」还在用旧版 hooks，会一直报 plugin contents changed：等它空闲后退出，再在项目目录的终端运行 codex resume s-1 恢复/);
+  h.response('status',status([stale([{name:'甲',certainty:'possible',recovery:'resume_window'}])]));await h.tick();assert.match(h.statuses.at(-1)!,/「甲」可能还在用旧版 hooks（没报 plugin contents changed 就不用管）/);
+  h.response('status',status([stale([{name:'甲',certainty:'confirmed',recovery:'resume_window'},{name:'乙',certainty:'possible',recovery:'reload_backend_then_resume'}])]));await h.tick();assert.match(h.statuses.at(-1)!,/你开的 2 个 Codex 窗口还在用旧版 hooks，会一直报 plugin contents changed（其中 1 个只是可能）：要逐个退出再恢复（各自的办法见 \/nxbridge）/);
+  h.response('status',status([stale([{name:'甲',certainty:'confirmed',recovery:'resume_window'}]),{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'held'}]));await h.tick();assert.match(h.statuses.at(-1)!,/自动重启没能确认完成/);
+  h.response('status',status([{scope:'config',code:'hooks_refresh_unavailable',owner:'user',reason:'user_records_invalid',file:'/u'},{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'waiting_idle'}]));await h.tick();assert.match(h.statuses.at(-1)!,/后台 Codex 空闲后/);
+  h.response('status',status([{scope:'config',code:'hooks_refresh_unavailable',owner:'user',reason:'user_records_invalid',file:'/u'}]));await h.tick();assert.match(h.statuses.at(-1)!,/记录你自己旧 Codex 窗口的文件有部分读不了，旧窗口清单可能不全（不影响后台和投递/);
+  h.response('status',status([{scope:'config',code:'hooks_refresh_unavailable',owner:'user',reason:'user_records_quarantined',file:'/q'}]));await h.tick();assert.match(h.statuses.at(-1)!,/读不了的旧窗口记录已另存.*确认不需要后删掉即可/);
+  h.response('status',status([{scope:'config',code:'hooks_refresh_unavailable',owner:'user',reason:'user_records_busy',file:'/u'}]));await h.tick();assert.match(h.statuses.at(-1)!,/文件被占用较久，旧窗口清单暂时没法更新/);
   h.response('status',status([{code:'hooks_blocked'},{code:'mod_missing',peerId:'self',message:'后台说明'}]));await h.tick();assert.match(h.statuses.at(-1)!,/插件未登记或无响应/);
   h.response('status',status([{code:'hooks_blocked'},{code:'mod_stale'}]));await h.tick();assert.match(h.statuses.at(-1)!,/\/reload-plugins/);
   h.response('status',{...status(['mod_stale']),partner:{state:'needsHuman'}});await h.tick();assert.match(h.statuses.at(-1)!,/等待人工处理/);

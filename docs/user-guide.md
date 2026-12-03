@@ -689,12 +689,12 @@ node nxbridge.mjs update --from .
 
 ### 更新后要做的事
 
-更新结束时会列出这次真正需要做的事，插件内容没变的一侧不需要任何操作。通常包括：
+更新结束时会列出这次真正需要做的事，插件内容没变的一侧这次不需要额外操作（以前就有的 hook 报错仍按 `nxbridge status` 里的清单处理）。通常包括：
 
 - **Claude 插件有变化：** 已打开的 Claude 窗口执行 `/reload-plugins`。远程连接时这条命令可能用不了，nxbridge 自动重新加载也不会生效；状态栏会写明，回到电脑上执行，或者关掉窗口重新打开（`/resume` 可以回到原会话）。
 - **Codex 插件有变化：**
   1. 如果 `/hooks` 里显示 nxbridge 的 hook 内容已变更，需要重新信任才会生效。在同一配置目录下的任意一个 Codex 窗口里确认就行；用了别的配置目录的 Codex 要分别确认。确认之后，关掉这个窗口，新开一个 Codex 窗口，再打开 `/hooks` 检查。如果还有一项显示已变更，就在这个新窗口里再确认一次，直到全部显示为已信任。插件更新后，第一次列出来的那一项，指纹可能还是按旧内容算的；在同一个窗口里重复确认不会刷新。还没信任时，状态栏会提示你去 `/hooks` 里信任。
-  2. 信任之后，nxbridge 在后台开的 Codex 会在空闲时自动按原会话重启，不用操作（忙着的会等它手头的活和它开的子代理都做完，连续接活时可能要等一阵，这期间状态栏提示“空闲后自动重启”是正常的，不用再信任一次；也可以等它空闲后在 Codex 之外的终端执行 `nxbridge restart codex --member <成员ID>`）。你自己开的 Codex 窗口要逐个退出，再按原会话恢复（`codex resume <会话ID>`），在那之前这些窗口里的 hook 会一直报“plugin contents changed; hook approval required”。安装结束时会列出这些窗口和各自的命令（用了别的 Codex 配置目录的窗口，命令里会带上这个目录），`nxbridge status` 里也能看到。Windows 上如果还没运行过 `nxbridge bootstrap`，要先在普通 PowerShell 运行一次，后台的 Codex 才会自动重启。自动重启被某个进程挡住、或者没能完成时，Claude 状态栏和 `nxbridge status` 会写明原因和要执行的命令。
+  2. 信任之后，nxbridge 在后台开的 Codex 会在空闲时自动按原会话重启，不用操作（忙着的会等它手头的活和它开的子代理都做完，连续接活时可能要等一阵，这期间状态栏提示“空闲后自动重启”是正常的，不用再信任一次；也可以等它空闲后在 Codex 之外的终端执行 `nxbridge restart codex --member <成员ID>`）。你自己开的 Codex 窗口要逐个退出，再按原会话恢复（`codex resume <会话ID>`），在那之前这些窗口里的 hook 会一直报“plugin contents changed; hook approval required”。哪些窗口受影响、各自怎么恢复，以 `nxbridge status` 里的清单为准（用了别的 Codex 配置目录的窗口，命令里会带上这个目录），安装结束时也会提示你去看；在你把它们退出之前，`nxbridge status` 和 Claude 状态栏会一直列着，没有确切证据的会写“可能”。在 Codex 共用后台里运行的窗口，有时要等后台本身重启才行，提示里会写明；这类窗口的提示会一直保留到那个后台进程结束。Windows 上如果还没运行过 `nxbridge bootstrap`，要先在普通 PowerShell 运行一次，后台的 Codex 才会自动重启。自动重启被某个进程挡住、或者没能完成时，Claude 状态栏和 `nxbridge status` 会写明原因和要执行的命令。
   3. 信任前就已经在运行的 Codex 会话，信任后仍可能继续用旧版 hooks。这时 Claude 状态栏会按这个会话是谁开的，只给出对应的一种提示：nxbridge 在后台开的 Codex，会写明 nxbridge 会在它空闲时自动按原会话重启，你不用操作（也可以自己执行 `nxbridge restart codex --member <成员ID>`）；你自己开的 Codex 窗口，会请你等它空闲后退出，再按原会话 ID 恢复。只有判断不出是谁开的时，才把两种做法都写上。
 
 更新前就开着的窗口，在按上面的方法重新加载之前，会一直用旧版本，新版本修好的问题在这些窗口里仍可能出现。所以更新后最好尽快让所有开着的窗口都重新加载一次。nxbridge 不会替你关闭或重启这些窗口。
