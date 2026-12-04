@@ -34,6 +34,7 @@ export class FakeAdapter extends EventEmitter{
   async probe(_peer:Peer):Promise<RuntimeAvailability>{return{state:'reachable',reasons:[],checked_at:Date.now()};}
   async connect(address:string){this.connected.push(address);return{request:async()=>({})};}
   async routeExited(_peer:Peer,_endpoint:Endpoint,_launch?:OwnedCodexLaunchProof):Promise<boolean>{return false;}
+  async interruptedHistory(){return undefined;}
   async attach(peer:Peer,endpoint:Endpoint){
     this.attached.push({peer,endpoint});if(this.attachFailure)throw this.attachFailure;
     this.emit('register',registration(peer.host,peer.sessionId!,{state:'ready',endpoint}),peer.id);return{request:async()=>({})};

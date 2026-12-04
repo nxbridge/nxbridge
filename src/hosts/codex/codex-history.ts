@@ -1,5 +1,7 @@
 import { createReadStream, fstatSync, statSync, openSync, read as readAt, readSync, closeSync, type BigIntStats } from 'node:fs';
+import { isUtf8 } from 'node:buffer';
 import {setImmediate as yieldToIo} from 'node:timers/promises';
+import {BridgeError} from '../../shared/errors.js';
 
 export interface HistoryReceipt {messageId:string;turnId:string;itemId:string;callId:string}
 export interface HistoryCursor {dev:number;ino:number;offset:number;exactDev?:string;exactIno?:string}
@@ -9,7 +11,7 @@ interface Output {count:number;ids:string[];itemId:string;afterCall:boolean}
 export interface HistoryCheckpoint {cursor:HistoryCursor;turnId:string;calls:[string,Call][];outputs:[string,Output][]}
 interface ReadOptions {cursor?:HistoryCursor;tail?:boolean;since?:number;receiptSuffix?:true;checkpoint?:boolean;resume?:HistoryCheckpoint}
 interface HistorySeek {before:number;headerEnd:number;suffix:Buffer}
-interface Cache {stat:BigIntStats;offset:number;readOffset:number;tail:Buffer;skipping:boolean;skippedRelevant?:boolean;verified:boolean;invalid:boolean;turnId:string;calls:Map<string,Call>;outputs:Map<string,Output>;seek?:HistorySeek;seam?:{offset:number;bytes:Buffer};result?:HistoryEvidence}
+interface Cache {stat:BigIntStats;offset:number;readOffset:number;tail:Buffer;skipping:boolean;skippedLine?:'unverified'|'malformed';verified:boolean;invalid:boolean;damaged?:true;turnId:string;calls:Map<string,Call>;outputs:Map<string,Output>;seek?:HistorySeek;seam?:{offset:number;bytes:Buffer};result?:HistoryEvidence}
 const READ_BYTES=8*1024*1024,LINE_BYTES=2*1024*1024,READ_MS=75;
 const SEEK_CHUNK=256*1024,SEEK_SUFFIX=16*1024,SEAM_BYTES=128;
 const CATCH_UP_BATCHES=4,CATCH_UP_MS=1500;
@@ -99,12 +101,26 @@ function outputMessages(output:unknown,skipPlainText=false):any[]{
   if(Array.isArray(value.messages)||Array.isArray(value.notices))return[...(value.messages??[]),...(value.notices??[]).map((notice:any)=>({message_id:notice?.notice_id}))];
   return Array.isArray(value.content)?value.content.filter((item:any)=>item?.type==='text').flatMap((item:any)=>outputMessages(item.text,skipPlainText)):[];
 }
-const receiveCall=(item:any)=>item.type==='function_call'&&messageReadNames.has(item.name)&&(item.name.startsWith('mcp__claude__')||item.namespace==='claude');
-function accept(cache:Cache,line:string,sessionId:string):void{
-  if(!line.trim())return;
 
-  if(cache.verified&&!/function_call|task_started|turn_started|session_meta/.test(line)){if(!line.trimEnd().endsWith('}'))cache.invalid=true;return;}
-  let row:any;try{row=JSON.parse(line);}catch{cache.invalid=true;return;}
+export function parseCodexRolloutRecord(bytes:Buffer):Record<string,any>|null|undefined{
+  if(!isUtf8(bytes))throw new BridgeError('history_invalid_utf8','原生会话记录包含无法读取的 UTF-8。');
+  const line=bytes.toString('utf8');if(!line.trim())return;
+  try{
+    const row=JSON.parse(line);
+    return row&&typeof row==='object'&&!Array.isArray(row)?row:null;
+  }catch{return null;}
+}
+
+const receiveCall=(item:any)=>item.type==='function_call'&&messageReadNames.has(item.name)&&(item.name.startsWith('mcp__claude__')||item.namespace==='claude');
+function damagedLine(cache:Cache):void{
+  if(!cache.verified){cache.invalid=true;return;}
+  cache.damaged=true;cache.turnId='persisted-history';
+
+  for(const [id,call] of cache.calls)if(call.receive&&!cache.outputs.has(id))cache.calls.set(id,{...call,receive:false});
+}
+function accept(cache:Cache,line:Buffer,sessionId:string):void{
+  const row=parseCodexRolloutRecord(line);if(row===undefined)return;
+  if(row===null){damagedLine(cache);return;}
   if(!cache.verified){if(row.type!=='session_meta'||row.payload?.id!==sessionId){cache.invalid=true;return;}cache.verified=true;return;}
 
   if(row.type==='session_meta')return;
@@ -166,7 +182,7 @@ async function read(filename:string,sessionId:string,key:string,options:ReadOpti
       if(cursor||options.tail||options.since!==undefined||options.receiptSuffix){
           const head=Buffer.alloc(Math.min(size,65536)),length=readSync(fd,head,0,head.length,0),newline=head.subarray(0,length).indexOf(10);
           if(newline<0)return{status:'unavailable',receipts:[],calls:[],complete:false,reason:'持久历史首条身份记录尚不完整'};
-          accept(cache,head.subarray(0,newline).toString('utf8'),sessionId);
+          accept(cache,head.subarray(0,newline),sessionId);
           if(!cache.verified||cache.invalid)return{status:'unsupported',receipts:[],calls:[],complete:false,reason:'持久历史首条身份与目标不符'};
           if(cursor){cache.offset=cursor.offset;if(options.resume){cache.turnId=options.resume.turnId;cache.calls=new Map(options.resume.calls);cache.outputs=new Map(options.resume.outputs);}}
           else if(options.since!==undefined){
@@ -200,16 +216,26 @@ async function read(filename:string,sessionId:string,key:string,options:ReadOpti
         if(options.since!==undefined||options.receiptSuffix){const seam=Buffer.from(bytes.subarray(-SEAM_BYTES));cache.seam={offset:cache.readOffset-seam.length,bytes:seam};}
         if(cache.skipping){
           const end=tail.indexOf(10);
+          if(tail.subarray(0,end<0?tail.length:end).includes(0))cache.skippedLine='malformed';
           if(end<0){if(performance.now()-started>=READ_MS)break;continue;}
-          if(cache.skippedRelevant)cache.invalid=true;
-          cache.skipping=false;delete cache.skippedRelevant;tail=tail.subarray(end+1);cache.offset=cache.readOffset-tail.length;
+          if(cache.skippedLine==='malformed')damagedLine(cache);
+          else if(cache.skippedLine==='unverified')cache.invalid=true;
+          cache.skipping=false;delete cache.skippedLine;tail=tail.subarray(end+1);cache.offset=cache.readOffset-tail.length;
         }
         while((newline=tail.indexOf(10))>=0){
           const line=tail.subarray(0,newline);tail=tail.subarray(newline+1);
-          if(line.length>LINE_BYTES){if(!irrelevantLargeLine(line.subarray(0,65536).toString('utf8'),cache))cache.invalid=true;}else accept(cache,line.toString('utf8'),sessionId);
+          if(line.length>LINE_BYTES){
+            if(line.includes(0))damagedLine(cache);
+            else if(!irrelevantLargeLine(line.subarray(0,65536).toString('utf8'),cache))cache.invalid=true;
+          }else accept(cache,line,sessionId);
           cache.offset=cache.readOffset-tail.length;
         }
-        if(tail.length>LINE_BYTES){cache.skipping=true;cache.skippedRelevant=!irrelevantLargeLine(tail.subarray(0,65536).toString('utf8'),cache);tail=Buffer.alloc(0);}
+        if(tail.length>LINE_BYTES){
+          cache.skipping=true;
+          if(tail.includes(0))cache.skippedLine='malformed';
+          else if(!irrelevantLargeLine(tail.subarray(0,65536).toString('utf8'),cache))cache.skippedLine='unverified';
+          tail=Buffer.alloc(0);
+        }
         cache.tail=Buffer.from(tail);if(performance.now()-started>=READ_MS)break;
       }
     }
@@ -219,12 +245,14 @@ async function read(filename:string,sessionId:string,key:string,options:ReadOpti
     }
     cache.stat=stat;
     if(cache.seek)return cache.result={status:'supported',receipts:[],calls:[],complete:false,bytesRead:seekBytes};
-    const extra={complete:!options.receiptSuffix&&cache.readOffset>=size&&current.size===stat.size&&!cache.tail.length&&!cache.skipping,
+    const extra={complete:!cache.damaged&&!options.receiptSuffix&&cache.readOffset>=size&&current.size===stat.size&&!cache.tail.length&&!cache.skipping,
       cursor:options.receiptSuffix?undefined:{dev:Number(stat.dev),ino:Number(stat.ino),exactDev:stat.dev.toString(),exactIno:stat.ino.toString(),offset:cache.offset},bytesRead:seekBytes+cache.readOffset-before};
     if(!cache.verified||cache.invalid)return cache.result={status:'unsupported',receipts:[],calls:[],...extra,complete:false,reason:'原生持久历史格式、行大小或目标线程无法完整核验'};
     const receipts:HistoryReceipt[]=[];
     for(const [callId,value] of cache.outputs){const call=cache.calls.get(callId);if(!call?.receive||call.count!==1||value.count!==1||!value.afterCall)continue;for(const messageId of value.ids)receipts.push({messageId,callId,turnId:call.turnId,itemId:value.itemId});}
-    return cache.result={status:'supported',receipts,calls:[...new Set([...cache.calls.keys(),...cache.outputs.keys()])],...extra,...(options.checkpoint&&extra.cursor&&!extra.complete?{checkpoint:{cursor:extra.cursor,turnId:cache.turnId,calls:[...cache.calls],outputs:[...cache.outputs]}}:{})};
+
+    return cache.result={status:'supported',receipts,calls:[...new Set([...cache.calls.keys(),...cache.outputs.keys()])],...extra,
+      ...(cache.damaged?{reason:'原生持久历史有损坏行，无法据此证明消息未提交'}:options.checkpoint&&extra.cursor&&!extra.complete?{checkpoint:{cursor:extra.cursor,turnId:cache.turnId,calls:[...cache.calls],outputs:[...cache.outputs]}}:{})};
   }catch(error){caches.delete(key);return unreadable(error);}
   finally{if(stream)stream.destroy();else closeSync(fd);}
 }

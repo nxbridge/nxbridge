@@ -52,6 +52,12 @@ const blockerName=(blocker:HookRefreshBlocker,human:boolean)=>human
   ?`进程 ${blocker.pid}${blocker.image?`（${imageName(blocker.image)}）`:''}`
   :`PID ${blocker.pid}${blocker.image?` (${imageName(blocker.image)})`:''}`;
 
+export const unpairCommand=(memberId:string)=>`nxbridge unpair --member ${memberId}`;
+export function exitWaitingStep(command:string,human=true):string{
+  return human?`运行 ${command} 解除这个配对、不再等它：原会话和历史都保留；还没发出的消息会作废（记录保留），发送结果不明的标成待核对；旧后台空闲时会被结束，确认不了的进程会保留。之后可以再选新的搭档。`
+    :`to stop waiting, user runs ${command} (unpairs; original session/history kept; unsent msgs expire, uncertain stay unknown; idle old bg may be retired; a new partner can be chosen afterwards)`;
+}
+
 
 export function hookRefreshMessage(state:HookRefreshState,command:string,human=false,blocker?:HookRefreshBlocker,reason?:string,work?:HookRefreshWorkBlocker,now=Date.now()):string{
   if(work&&terminalWork(work)&&(state==='blocked'||state==='waiting_idle'))return workBlockerMessage(work,human,now);
@@ -66,8 +72,12 @@ export function hookRefreshMessage(state:HookRefreshState,command:string,human=f
     :(human
       ?`没法确认这个后台 Codex 能安全重启（${reason||'空闲状态或运行条件核验不了'}），所以没有自动重启；状态变化后 nxbridge 会再试，投递不受影响。`+(command?`也可以等它空闲后在 Codex 之外的终端运行 ${command}。`:'')
       :`auto-restart of this bg codex not attempted: could not verify it is idle/safe to restart${reason?` (${reason})`:''}; retries when state changes; delivery unaffected`+(command?`; tell user: to refresh now, run ${command} outside codex when idle; don't run it yourself`:''));
+
+  if(state==='held'&&command.startsWith('nxbridge unpair'))return human
+    ?'这个后台 Codex 暂时还不能按原来的设置恢复，已暂停给它投递，消息保留着；nxbridge 不会换别的设置硬接，会继续自动重试，原因修好（比如把配置改回来）后会自动恢复。不想等的话，'+exitWaitingStep(command)
+    :'bg codex cannot resume with its original settings yet; delivery held (msgs kept); never relaxed; keeps retrying, auto-resumes once cause fixed (eg config restored); '+exitWaitingStep(command,false)+"; don't run it yourself";
   if(state==='held')return human
-    ?'这个后台 Codex 的自动重启没能确认完成，已暂停给它投递，消息都保留着，确认结果后自动恢复。'+(command?`等它空闲后在 Codex 之外的终端运行 ${command}，或查看 nxbridge status。`:'运行 nxbridge status 查看要执行的命令。')
+    ?'这个后台 Codex 的自动重启没能确认完成，已暂停给它投递，消息都保留着，核实结果或原因修好后会自动恢复。'+(command?`等它空闲后在 Codex 之外的终端运行 ${command}，或查看 nxbridge status。`:'运行 nxbridge status 查看要执行的命令。')
     :'auto-restart of this bg codex not confirmed; delivery held (msgs kept) until restart result verified; tell user: '+(command?`when idle run ${command} outside codex, or check nxbridge status`:'check nxbridge status for the command')+"; don't retry yourself";
 
   if(state==='service_outdated'){command||='nxbridge update';return human

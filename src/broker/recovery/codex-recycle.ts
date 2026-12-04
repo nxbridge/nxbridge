@@ -94,13 +94,17 @@ export function sameCodexRecycleGeneration(a:CodexRecycleGeneration,b:CodexRecyc
   return a.runtimeId===b.runtimeId&&a.endpoint===b.endpoint&&a.pid===b.pid&&a.procStart===b.procStart&&a.bootId===b.bootId;
 }
 
+export function codexRecycleCompleted(incident:ManagedIncident|undefined):boolean {
+  return incident?.recycle?.phase==='ready'&&incident.recycle.finalized;
+}
+
 
 export function codexRecycleFenced(incident:ManagedIncident|undefined):boolean {
   if(incident?.state==='closed')return false;
   const operation=incident?.recycle;
   if(!operation)return false;
   if(operation.phase==='handback')return false;
-  if(operation.phase==='ready')return !operation.finalized;
+  if(operation.phase==='ready')return !codexRecycleCompleted(incident);
   if(operation.phase==='held')return !!operation.paused;
   return !['observing','awaiting_partner'].includes(operation.phase);
 }

@@ -37,6 +37,22 @@ test('全局状态说明自动回收已放弃的旧成员：还在运行的写�
   assert.doesNotMatch(formatGlobalStatus({...base,capabilities:{retirements:[{peerId:'old',attempts:1,exhausted:false,processes:[{pid:4242}]}]}}),/回收|已不在配对里/);
 });
 
+test('意外中断留下没写完的会话记录时，配对状态说明已跳过、按最后完整记录接着跑，不承诺找回',()=>{
+  const base={paired:true,self:{id:'me',name:'Claude',host:'claude',state:'ready'},pending:0,questions:[]};
+  const one=formatStatus({...base,partner:{id:'bg',name:'后台搭档',host:'codex',state:'ready',hosting:{history_recovery:{fragments:1,bytes:2032}}}});
+  assert.match(one,/后台 Codex 的会话记录里有一段是以前意外中断（比如机器重启或进程被结束）时没写完的内容，恢复时和 Codex 自己一样跳过了；会话按最后一份完整的记录接着跑，当时还没保存好的进度可能已经丢了。/);
+  assert.match(formatStatus({...base,partner:{id:'bg',name:'后台搭档',host:'codex',state:'ready',hosting:{history_recovery:{fragments:3,bytes:9}}}}),/有 3 段是以前意外中断/);
+  assert.doesNotMatch(formatStatus({...base,partner:{id:'bg',name:'后台搭档',host:'codex',state:'ready',hosting:{history_recovery:{fragments:0,bytes:0}}}}),/意外中断/);
+});
+
+test('原来的设置恢复不了时给出换搭档的退路，写明会作废还没发出的消息',()=>{
+  const human=hookRefreshMessage('held','nxbridge unpair --member bg',true);
+  assert.match(human,/暂时还不能按原来的设置恢复，已暂停给它投递，消息保留着；nxbridge 不会换别的设置硬接，会继续自动重试，原因修好（比如把配置改回来）后会自动恢复。不想等的话，运行 nxbridge unpair --member bg 解除这个配对、不再等它：原会话和历史都保留；还没发出的消息会作废（记录保留），发送结果不明的标成待核对；旧后台空闲时会被结束，确认不了的进程会保留。之后可以再选新的搭档。/);
+  assert.doesNotMatch(human,/等它空闲后/);
+  const ai=hookRefreshMessage('held','nxbridge unpair --member bg');assert.match(ai,/never relaxed; keeps retrying, auto-resumes once cause fixed.*nxbridge unpair --member bg.*don't run it yourself/);assert.doesNotMatch(ai,/\p{Script=Han}/u);
+  assert.match(hookRefreshMessage('held','nxbridge restart codex --member x',true),/核实结果或原因修好后会自动恢复。等它空闲后在 Codex 之外的终端运行 nxbridge restart codex --member x/);
+});
+
 test('提示文字：没有用户窗口时不附恢复说明；AI 文字不含中文',()=>{
   assert.equal(userWindowReloadText([]),undefined);
   for(const state of ['waiting_idle','restarting','blocked','held','bootstrap_required','service_outdated'] as const)assert.doesNotMatch(hookRefreshMessage(state,'cmd',false,{pid:7,image:'C:\\x\\git.exe'}),/\p{Script=Han}/u);

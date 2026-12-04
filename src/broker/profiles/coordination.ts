@@ -50,7 +50,7 @@ export class PartnerProfileCoordination {
     };
     try{
       guard();
-      const actual=await adapters[peer.host].setProfile(peer,endpoint,intent.requested,guard);guard();
+      const actual=await adapters[peer.host].setProfile(peer,endpoint,this.profiles.pendingUpdate(peer,intent),guard);guard();
       this.profiles.applied(peer,actual);store.event('partner.profile.applied',{peerId:peer.id,sessionId:peer.sessionId,...actual});
     }catch(error){if((error as BridgeError).code!=='session_busy'){
 
@@ -98,7 +98,7 @@ export class PartnerProfileCoordination {
     const {store,adapters,home}=this.environment,intent=this.profiles.intent(peer),endpoint=store.endpoint(peer.id),pair=store.pairFor(peer.id);
     if(!intent||!hasProfile(intent.requested)||peer.owner!=='nxbridge'||!endpoint||peer.state!=='ready'||!pair||pair.paused)return;
     const state=this.hooks.lifecycle(peer.id);
-    if(!state.enabled||state.restarting||state.retiring||state.takingOver||hostingGate(store,peer)||intent.status==='pending'||!this.profiles.blocks(peer)||(this.profileChecks.get(peer.id)??0)>Date.now())return;
+    if(!state.enabled||state.restarting||state.retiring||state.takingOver||hostingGate(store,peer)||!this.profiles.needsReconciliation(peer,intent)||(this.profileChecks.get(peer.id)??0)>Date.now())return;
     this.profileChecks.set(peer.id,Date.now()+5000);
     const context=this.profiles.context(peer);
     const guard=()=>{const current=store.peer(peer.id),state=this.hooks.lifecycle(peer.id);if(state.stopped||!state.enabled||current.owner!=='nxbridge'||this.profiles.context(current)!==context||store.pairFor(peer.id)?.id!==pair.id||store.pairFor(peer.id)?.paused||state.restarting||state.retiring||state.takingOver||this.profiles.intent(peer)?.at!==intent.at)throw new BridgeError('session_changed','设置核对期间会话已改变。');};

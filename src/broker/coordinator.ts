@@ -84,7 +84,8 @@ import { hookContextMatches, registrationWindow, windowKey } from '../integratio
 import { preSubmitError } from '../storage/storage-errors.js';
 import { contextNotice } from './health/context-notices.js';
 import type { TargetSelector } from './pairing/admin-target.js';
-import {runtimeFor,localCodexEndpoint} from '../hosts/managed-runtimes.js';
+import {runtimeFor,localCodexEndpoint,saveManagedRuntime} from '../hosts/managed-runtimes.js';
+import {completeRestartProfile} from '../hosts/codex/codex-restart-profile.js';
 import { Recovery } from './recovery/recovery.js';
 import { installedCacheStatus } from '../install/installation.js';
 import { registerPendingCodex } from './pending-windows.js';
@@ -426,6 +427,10 @@ export class Broker {
       const matchingEndpoints=owner?this.store.endpoints(owner.id).filter(endpoint=>endpoint.active&&endpoint.address===address&&(!runtime||codexRuntimeEndpoint(endpoint,{address,...runtime}))):[];
       const observedEndpoint=matchingEndpoints.length===1?matchingEndpoints[0]:undefined;
       if(owner&&observedEndpoint){
+        if(message.method==='turn/completed'&&message.params?.turn?.status==='completed'){
+          const hosted=hostingRecord(this.store,owner);
+          if(hosted?.verified&&!hosted.verifying&&hosted.historyRecovery)writeHosting(this.store,owner,{historyRecovery:undefined});
+        }
         this.turnEndEvidence.observe(owner,observedEndpoint,message);
         if(message.method==='turn/started'&&typeof message.params?.turn?.id==='string')this.turnEnds.begin(owner,message.params.turn.id);
         if(message.method==='turn/completed'&&message.params?.turn?.status!=='completed')this.turnEnds.native(owner,{turnId:message.params.turn.id,state:'failed'});
@@ -497,12 +502,21 @@ export class Broker {
       const peer=await this.windowRecovery.register(r),ep=this.runtimeEndpoint(peer.id);if(ep)this.deletedSessions.observe(peer,ep);this.background('codex_observe:'+peer.id,()=>this.observeActiveCodex(peer));this.wakeScheduledDelivery(peer.id);
     });
 
-    on(adapters.codex,'sessionPolicy',({memberId,sessionId,policy,runtimeId})=>{const peer=this.store.getPeer(memberId);if(peer&&peer.sessionId===sessionId&&this.store.pairFor(peer.id)&&(!hostingRecord(this.store,peer)?.verificationRuntimeId||hostingRecord(this.store,peer)?.verificationRuntimeId===runtimeId))writeHosting(this.store,peer,{policy,verifying:false,verified:true,verificationError:undefined});},true);
+    on(adapters.codex,'sessionPolicy',({memberId,sessionId,policy,runtimeId,recoveredHistory})=>{const peer=this.store.getPeer(memberId);if(peer&&peer.sessionId===sessionId&&this.store.pairFor(peer.id)&&(!hostingRecord(this.store,peer)?.verificationRuntimeId||hostingRecord(this.store,peer)?.verificationRuntimeId===runtimeId))writeHosting(this.store,peer,{policy,verifying:false,verified:true,verificationError:undefined,...(recoveredHistory?{historyRecovery:recoveredHistory}:{})});},true);
     on(adapters.codex,'sessionVerifying',({memberId,sessionId,runtimeId,endpoint})=>{const peer=this.store.getPeer(memberId);if(peer&&peer.owner==='nxbridge'&&peer.sessionId===sessionId&&this.store.pairFor(peer.id))writeHosting(this.store,peer,{verifying:true,verified:false,verificationRuntimeId:runtimeId,verificationEndpoint:endpoint,verificationTakeoverId:undefined,verificationError:undefined});},true);
     on(adapters.codex,'sessionVerified',({memberId,sessionId,runtimeId})=>{
       this.store.faults.sync('codex_hooks_verified:'+memberId,()=>{
-        const peer=this.store.getPeer(memberId);
-        if(peer&&peer.owner==='nxbridge'&&peer.sessionId===sessionId)this.codexHooks.verified(peer,runtimeId,!hostingRecord(this.store,peer)?.verificationError?.pauseDetail);
+        const peer=this.store.getPeer(memberId),hosting=peer&&hostingRecord(this.store,peer),endpoint=peer&&this.store.endpoint(peer.id);
+        if(!peer||peer.owner!=='nxbridge'||peer.sessionId!==sessionId||!endpoint||endpoint.runtimeId!==runtimeId
+          ||hosting?.verificationRuntimeId&&hosting.verificationRuntimeId!==runtimeId||!adapters.codex.hasSubscription(peer,endpoint))return;
+        this.store.transaction(()=>{
+          if(this.store.pairFor(peer.id))writeHosting(this.store,peer,{verified:true,verifying:false,verificationError:undefined});
+          if(peer.state==='paused'&&peer.pauseReason==='restart_incomplete')this.store.updatePeer(peer.id,{state:'ready',pauseReason:undefined});
+          this.codexHooks.verified(this.store.peer(peer.id),runtimeId);
+        });
+
+        const runtime=runtimeFor(this.home,{id:runtimeId,peerId:peer.id,endpoint:endpoint.address})?.value;
+        if(runtime&&runtime.sessionVerification?.sessionId===sessionId){completeRestartProfile(this.home,runtime);delete runtime.sessionVerification;saveManagedRuntime(this.home,runtime);}
       });
     },true);
     on(adapters.codex,'sessionVerificationFailed',({memberId,sessionId,runtimeId,endpoint,error,takeover})=>{

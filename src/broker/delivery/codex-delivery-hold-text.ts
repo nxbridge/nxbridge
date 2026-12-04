@@ -24,7 +24,7 @@ const texts:Record<CodexDeliveryHoldCode,{status:string;model:string}>={
 
   peer_retiring:{status:'这个后台会话正在停用，暂不投递',model:'held: partner session retiring; delivery paused; re-pair if still needed'},
 
-  profile_unverified:{status:'还没确认这个后台用的模型、推理强度和服务档位，确认后再送',model:'held: partner model/effort/service tier not verified yet; delivers once verified'},
+  profile_unverified:{status:'还没确认这个后台用的模型和推理强度，确认后再送',model:'held: partner model/effort not verified yet; delivers once verified'},
 
   owned_subscription_waiting:{status:'和这个后台会话的连接还没接上，nxbridge 会自动重新接上，接上后再送',model:'held: own subscription not attached; auto-reattach pending; its hook pickup may still deliver; no resend'},
 

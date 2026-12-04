@@ -23,6 +23,7 @@ export interface HostingRecord {
   verified?:boolean;verifying?:boolean;reason?:string;userStep?:string;policy?:SessionPolicy;at:number;
   verificationRuntimeId?:string;verificationEndpoint?:string;verificationTakeoverId?:string;verificationError?:{code:string;message:string;pauseDetail?:CodexServiceTierPauseDetail};
   attempts?:number;nextAt?:number;bootstrapProbeKey?:string;launchPark?:LaunchPark;
+  historyRecovery?:{fragments:number;bytes:number};
 }
 export const hostingKey=(id:string)=>'hosting:'+id;
 export const codexForegroundEndKey=(address:string,sessionId:string)=>'codexForegroundEnd:'+address+'|'+sessionId;
@@ -70,7 +71,7 @@ export function hostingStatus(store:Store,peer:Peer,deliveryHold?:CodexDeliveryH
   const phase=conflict||verificationError||peer.owner==='nxbridge'&&value?.reason==='bootstrap_policy_unsupported'||value?.reason&&['adopting','releasing'].includes(value.phase??'')?'blocked':value?.phase??(verifying?'verifying':steadyPhase);
   const pair=store.pairFor(peer.id)!,counts=store.deliveryCounts(pair.id,pair.claude===peer.id?pair.codex:pair.claude);
   const held=!!hold;
-  return{preference,phase,verifying:verifying&&!verificationError,name:peer.name,pair_id:store.pairFor(peer.id)!.id,member_id:peer.id,session_id:peer.sessionId,config_home:value?.configHome??endpoint?.configHome??store.endpoints(peer.id).find(ep=>ep.configHome)?.configHome,cwd:peer.cwd,wake_capable:!!endpoint&&(endpoint.mode==='app-server'&&!endpoint.daemon||endpoint.mode==='embedded'&&!!endpoint.bridge),...(holder?{holder:{mode:endpoint?.daemon?'daemon':endpoint?.mode??'foreground',pid:holder.pid,generation:holder.procStart}}:{}),held_unsent:held?counts.accepted:0,uncertain:counts.unknown+counts.sending+counts.runtimeQueued,...(deliveryHold?{delivery_hold:{...deliveryHold}}:{}),...(value?.policy?{policy:value.policy}:{}),...(conflict?{reason:'session_conflict'}:verificationError?{reason:verificationError.code,user_step:verificationError.message}:value?.reason?{reason:value.reason}:{}),...(!verificationError&&value?.userStep?{user_step:value.userStep}:{})};
+  return{preference,phase,verifying:verifying&&!verificationError,name:peer.name,pair_id:store.pairFor(peer.id)!.id,member_id:peer.id,session_id:peer.sessionId,config_home:value?.configHome??endpoint?.configHome??store.endpoints(peer.id).find(ep=>ep.configHome)?.configHome,cwd:peer.cwd,wake_capable:!!endpoint&&(endpoint.mode==='app-server'&&!endpoint.daemon||endpoint.mode==='embedded'&&!!endpoint.bridge),...(holder?{holder:{mode:endpoint?.daemon?'daemon':endpoint?.mode??'foreground',pid:holder.pid,generation:holder.procStart}}:{}),held_unsent:held?counts.accepted:0,uncertain:counts.unknown+counts.sending+counts.runtimeQueued,...(deliveryHold?{delivery_hold:{...deliveryHold}}:{}),...(value?.policy?{policy:value.policy}:{}),...(value?.historyRecovery?{history_recovery:value.historyRecovery}:{}),...(conflict?{reason:'session_conflict'}:verificationError?{reason:verificationError.code,user_step:verificationError.message}:value?.reason?{reason:value.reason}:{}),...(!verificationError&&value?.userStep?{user_step:value.userStep}:{})};
 }
 export function closeHostedWindow(store:Store,peer:Peer,epoch?:string):void{
   const record=hostingRecord(store,peer);store.deactivate(peer.id,epoch);

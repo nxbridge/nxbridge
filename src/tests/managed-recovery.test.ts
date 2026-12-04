@@ -64,6 +64,15 @@ test('普通托管接续取得新订阅后按原回收尝试结算未知消息�
   const results=state?.notices.filter(notice=>notice.kind?.startsWith('codex_recycle_result:'))??[];
   assert.equal(results.length,1);assert.deepEqual(results[0]?.affectedMessageIds,[message.id]);
   assert.equal(f.store.message(message.id).state,'unknown');
+  const completed=recovery.get(peer.id)!;
+  assert.equal(completed.recycle?.phase==='ready'&&completed.recycle.finalized,true);
+  assert.equal(recovery.due(completed),true,'已完成回收不能挡住后来出现的普通故障');
+  const next=recovery.observe(f.store.peer(peer.id),pair,f.store.endpoint(peer.id));
+  assert.notEqual(next.id,completed.id);assert.equal(next.recycle,undefined);assert.equal(next.state,'pending');
+  recovery.blocked(next,new BridgeError('restart_provider_unavailable','后一次故障缺少原供应商'));
+  assert.equal(recovery.get(peer.id)?.preconditionCode,'restart_provider_unavailable');
+  assert.equal(recovery.get(peer.id)?.attempts.length,0);
+  assert.equal(f.store.events(0,1000).filter(event=>event.type==='codex.recycle.ready').length,1);
 });
 
 test('后台订阅等待保留托管身份，原生卸载后自动投递原消息',async t=>{
@@ -162,7 +171,8 @@ test('恢复步骤直接对用户说当前这一步，只写用到的目录、�
     [['original_home_changed','cwd_mismatch'],/改回原来的.*有意迁移.*重新打开会话/],
     [['session_not_found','session_ambiguous','session_invalid','resume_not_found','rollout_not_found'],/找回会话.*历史记录.*另选搭档/],
     [['invalid_config'],/修复.*配置文件/],
-    [['owned_profile_unverified','restart_profile_unverified'],/告诉 Claude.*查原来的设置并决定怎么处理/],
+    [['owned_profile_unverified','restart_profile_unverified','restart_profile_changed'],/原来的设置核对不了.*告诉 Claude，由它帮你查原因.*运行 nxbridge unpair --member [0-9a-f-]+ 解除这个配对/],
+    [['restart_provider_unavailable','restart_provider_conflict','restart_config_unavailable','restart_config_probe_unavailable'],/改好配置或 Codex 入口后.*自动按原会话恢复.*不打算改的话，运行 nxbridge unpair --member [0-9a-f-]+ 解除这个配对/],
     [['foreground_active','claude_foreground_active'],/回到正在接手这个会话的窗口/],
     [['claude_background_unavailable','claude_bypass_consent_required','claude_bypass_disabled','claude_inbound_restricted','claude_policy_unverified'],/确认后台运行、审批和收信设置/],
     [['session_changed','future_precondition'],/^运行 nxbridge status 查看原因$/]
@@ -182,6 +192,15 @@ test('恢复步骤直接对用户说当前这一步，只写用到的目录、�
       if(/^(?:session_|resume_|rollout_)/.test(code))assert.doesNotMatch(step,/--resume|\bresume\s+\S|--last/);
     }
   }
+});
+
+test('后一次失败清除已经过时的前置原因及文件等待，不沿用旧退出分类',t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),recovery=new ManagedRecovery(f.store),incident=recovery.observe(f.x,pair);
+  recovery.blocked(incident,new BridgeError('restart_profile_changed','旧设置不符'),{code:'restart_profile_changed',fingerprint:'old'});
+  recovery.settled(incident,new BridgeError('connection_failed','后一次连接失败'));
+  const current=recovery.get(f.x.id)!;
+  assert.equal(current.state,'pending');assert.equal(current.preconditionCode,undefined);assert.equal(current.precondition,undefined);
+  assert.equal(current.launchPark,undefined);assert.match(current.error!,/后一次连接失败/);
 });
 
 test('未知启动结果覆盖陈旧前置失败，非阻塞状态清除用户步骤且不虚构路径',t=>{

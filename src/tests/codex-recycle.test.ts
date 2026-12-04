@@ -200,7 +200,7 @@ for(const phase of ['首次观察','停止前预检'] as const)test(`普通重�
   assert.ok(held.phase==='held');
   assert.equal(held.code,blocked.code);
   assert.equal(held.reason,blocked.reason);
-  assert.equal(recoveryUserStep({host:'codex',cwd:process.cwd()},f.current()),'告诉 Claude，由它帮你查原来的设置并决定怎么处理');
+  assert.match(recoveryUserStep({host:'codex',cwd:process.cwd()},f.current())!,/原来的设置核对不了，nxbridge 不会换别的设置硬接。告诉 Claude.*运行 nxbridge unpair --member [^ ]+ 解除这个配对、不再等它：原会话和历史都保留；还没发出的消息会作废/);
   assert.deepEqual(f.seen.effects,[]);
   assert.equal(f.lastRecycle(),undefined);
   assert.equal(f.seen.notices.length,preflight?1:0);

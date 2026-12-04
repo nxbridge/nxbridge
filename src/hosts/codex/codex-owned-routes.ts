@@ -5,6 +5,7 @@ import { managedRuntimeNativeState, runtimeFor } from '../managed-runtimes.js';
 import { profileState } from '../launch-profiles.js';
 import { sameDirectory } from '../../shared/files.js';
 import { probeProcesses } from '../../process/process.js';
+import {stoppedCodexRestartSource} from './codex-restart-profile.js';
 
 export interface OwnedCodexRoute {
   peer: Peer;
@@ -18,6 +19,7 @@ export interface OwnedCodexLaunchProof {
 export async function exitedOwnedCodexRoute(home:string,{peer,endpoint}:OwnedCodexRoute,launch?:OwnedCodexLaunchProof):Promise<boolean>{
   const native=endpoint.native??endpoint;
   if(peer.host!=='codex'||peer.owner!=='nxbridge'||endpoint.peerId!==peer.id||endpoint.mode!=='app-server'||endpoint.daemon||!endpoint.runtimeId||!native.pid||!native.procStart)return false;
+  if(peer.sessionId&&await stoppedCodexRestartSource(home,peer.id,peer.sessionId,{runtimeId:endpoint.runtimeId,pid:native.pid,procStart:native.procStart,configHome:endpoint.configHome}))return true;
   const runtime=runtimeFor(home,{id:endpoint.runtimeId})?.value;
   if(runtime)return runtime.kind==='owned'&&runtime.endpoint===endpoint.address&&runtime.peerId===peer.id
     &&(!runtime.sessionId||runtime.sessionId===peer.sessionId)&&runtime.pid===native.pid&&runtime.procStart===native.procStart

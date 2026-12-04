@@ -63,3 +63,13 @@ test('长自定义指令的会话头按块核验，超过 hook 共用的两 MiB 
   writeFileSync(f.file,JSON.stringify({type:'session_meta',payload:{id:session,base_instructions:'x'.repeat(2*1024*1024)}})+'\n','utf8');
   f.append(start(),call('over-limit'));assert.equal(await f.read(),undefined);
 });
+
+test('坏行隔开工具生命周期；完整的新轮次才能重建在途清单',async t=>{
+  const f=fixture(t);f.append(start(),call('before'));
+  appendFileSync(f.file,Buffer.alloc(20));
+  f.append(output('before'),call('after'));
+  assert.deepEqual(await f.read(),{calls:[{id:'after',at:base}],complete:false});
+  f.append(start(),call('known'));
+  assert.deepEqual(await f.read(),{calls:[{id:'known',at:base}],complete:true});
+  appendFileSync(f.file,Buffer.from([0xc3,10]));assert.equal(await f.read(),undefined);
+});

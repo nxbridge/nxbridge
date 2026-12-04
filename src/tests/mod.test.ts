@@ -1379,6 +1379,7 @@ test('Mod 上报加载时的插件版本，状态栏按集成问题给出用户�
   assert.match(h.statuses.at(-1)!,/nxbridge 后台的 Codex 会在空闲时自动按原会话重启.*自己开的/);
 
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'waiting_idle'}]));await h.tick();assert.match(h.statuses.at(-1)!,/后台 Codex 空闲后，nxbridge 会自动按原会话重启它/);assert.doesNotMatch(h.statuses.at(-1)!,/信任/);
+  h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'held',exit_command:'nxbridge unpair --member codex-peer'}]));await h.tick();assert.match(h.statuses.at(-1)!,/暂时还不能按原来的设置恢复，已暂停投递；原因修好后会自动恢复，不想等可运行 nxbridge unpair --member codex-peer 解除配对（会作废还没发出的消息/);
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'held',retry_command:'nxbridge restart codex --member codex-peer'}]));await h.tick();assert.match(h.statuses.at(-1)!,/自动重启没能确认完成.*nxbridge restart codex --member codex-peer/);
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'blocked',blocker:{pid:4242,image:'node.exe'},retry_command:'nxbridge restart codex --member codex-peer'}]));await h.tick();assert.match(h.statuses.at(-1)!,/要等进程 4242 退出才能自动重启，退出后会自己重试；一直不退出、可以停掉的话.*--member codex-peer（这个进程可能会被一并结束）/);
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'blocked',retry_command:'nxbridge restart codex --member codex-peer'}]));await h.tick();assert.match(h.statuses.at(-1)!,/没法确认后台 Codex 能安全重启.*--member codex-peer/);

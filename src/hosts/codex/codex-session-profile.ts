@@ -9,6 +9,7 @@ import {setImmediate as yieldToIo} from 'node:timers/promises';
 import {CodexServiceTierError,nativeServiceTier,observedServiceTier} from './codex-service-tier.js';
 import type {TakeoverModelSettings,TakeoverPermission} from '../takeover-permission.js';
 import { timeCodexRestart } from './codex-restart-timing.js';
+import { parseCodexRolloutRecord } from './codex-history.js';
 
 export interface SessionPolicy {
   source:'persisted'|'conservative';sandbox:unknown;approval:unknown;reviewer:unknown;
@@ -17,6 +18,7 @@ export interface SessionPolicy {
 export interface SessionProfile {
   sessionId:string;file?:string;offset:number;settingsOffset?:number;complete:boolean;verified:boolean;meta:Record<string,any>;settings:Record<string,any>;
   pendingTail?:true;
+  recoveredHistory?:{fragments:number;bytes:number};
   live?:Record<string,any>;livePermissionConfig?:Record<string,unknown>;
   activePermission?:{id:string;extends?:string}|null;
   appliedServiceTier?:{offset:number;present:boolean;value?:string|null};
@@ -28,10 +30,12 @@ export interface SessionProfile {
   compaction?:{id:string;at:number};
 }
 interface Cache {profile:SessionProfile;stat:BigIntStats;invalid:boolean}
+
+interface ReadProfileOptions {trackWork?:boolean;abandonedTail?:true}
 const caches=new Map<string,Cache>();
 const pendingProfiles=new Map<string,{stat:BigIntStats;work:Promise<SessionProfile>}>();
-const sameFile=(a:BigIntStats,b:BigIntStats)=>a.dev===b.dev&&a.ino===b.ino;
-const sameVersion=(a:BigIntStats,b:BigIntStats)=>sameFile(a,b)&&a.size===b.size&&a.mtimeNs===b.mtimeNs;
+const sameFile=(a:BigIntStats,b:BigIntStats)=>a.dev===b.dev&&a.ino===b.ino&&a.birthtimeNs===b.birthtimeNs;
+const sameVersion=(a:BigIntStats,b:BigIntStats)=>sameFile(a,b)&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs;
 const fields={model:'model',model_provider:'modelProvider',model_provider_id:'modelProvider',approval_policy:'approvalPolicy',approvals_reviewer:'approvalsReviewer',permission_profile:'permissionProfile',sandbox_policy:'sandbox',cwd:'cwd',runtime_workspace_roots:'runtimeWorkspaceRoots',effort:'reasoningEffort',reasoning_effort:'reasoningEffort',collaboration_mode:'collaborationMode',service_tier:'serviceTier',disabled_plugin_ids:'disabledPluginIds'} as const;
 function knownTier(profile:SessionProfile):string|undefined{
   const live=profile.live&&Object.hasOwn(profile.live,'serviceTier'),applied=profile.appliedServiceTier;
@@ -57,12 +61,12 @@ async function verifyResumedTier(rpc:RpcClient,id:string,profile:SessionProfile,
 }
 
 
-export function readSessionProfile(file:unknown,sessionId:string,options:{trackWork?:boolean}={}):Promise<SessionProfile>{
+export function readSessionProfile(file:unknown,sessionId:string,options:ReadProfileOptions={}):Promise<SessionProfile>{
   return timeCodexRestart('profile_read',()=>readSessionProfileInner(file,sessionId,options));
 }
-async function readSessionProfileInner(file:unknown,sessionId:string,options:{trackWork?:boolean}):Promise<SessionProfile>{
+async function readSessionProfileInner(file:unknown,sessionId:string,options:ReadProfileOptions):Promise<SessionProfile>{
   if(typeof file!=='string'||!file)return emptyProfile(sessionId);
-  const key=JSON.stringify([file,sessionId,!!options.trackWork]);
+  const key=JSON.stringify([file,sessionId,!!options.trackWork,!!options.abandonedTail]);
   let fd:number|undefined,stat:BigIntStats;
   try{fd=openSync(file,'r');stat=fstatSync(fd,{bigint:true});}
   catch{if(fd!==undefined)closeSync(fd);return{...emptyProfile(sessionId),file};}
@@ -74,105 +78,115 @@ async function readSessionProfileInner(file:unknown,sessionId:string,options:{tr
     await pending.work;
     return readSessionProfileInner(file,sessionId,options);
   }
-  const work=readProfile(file,sessionId,key,fd,stat,options.trackWork).finally(()=>pendingProfiles.delete(key));
+  const work=readProfile(file,sessionId,key,fd,stat,options).finally(()=>pendingProfiles.delete(key));
   pendingProfiles.set(key,{stat,work});
   return structuredClone(await work);
 }
 const emptyProfile=(sessionId:string):SessionProfile=>({sessionId,offset:0,complete:true,verified:false,meta:{},settings:{}});
-async function readProfile(file:string,sessionId:string,key:string,fd:number,stat:BigIntStats,trackWork?:boolean):Promise<SessionProfile>{
+async function readProfile(file:string,sessionId:string,key:string,fd:number,stat:BigIntStats,{trackWork,abandonedTail}:ReadProfileOptions):Promise<SessionProfile>{
   const empty=()=>emptyProfile(sessionId);let stream:ReturnType<typeof createReadStream>|undefined;
   try{
     const size=Number(stat.size),previous=caches.get(key);
     if(!Number.isSafeInteger(size))return{...empty(),file};
     if(previous&&sameVersion(previous.stat,stat))return previous.invalid?{...empty(),file,complete:previous.profile.complete}:previous.profile;
-    const append=previous&&sameFile(previous.stat,stat)&&stat.size>previous.stat.size;
+
+    const append=!abandonedTail&&previous&&sameFile(previous.stat,stat)&&stat.size>previous.stat.size;
     const cache=append?structuredClone(previous.profile):{...empty(),file};
     let invalid=append?previous.invalid:false;
-    let tail=Buffer.alloc(0),fairnessBytes=0;
+    const accept=(line:Buffer)=>{
+      const row=parseCodexRolloutRecord(line);if(row===undefined)return;
+      if(row===null){
+        if(!cache.verified)invalid=true;
+        else{
+          const recovered=cache.recoveredHistory??={fragments:0,bytes:0};recovered.fragments++;recovered.bytes+=line.length;
+
+          if(trackWork)(cache.rolloutWork??={turnOffset:0,lastWorkOffset:0}).lastWorkOffset=cache.offset;
+        }
+        return;
+      }
+
+      if(!cache.verified){
+        if(row.type!=='session_meta'||row.payload?.id!==sessionId){invalid=true;return;}
+        const m=row.payload;cache.meta={id:m.id,cwd:m.cwd,model_provider:m.model_provider,cli_version:m.cli_version,history_mode:m.history_mode,
+          ...(trackWork?{session_id:m.session_id,parent_thread_id:m.parent_thread_id,attached_thread:m.attached_thread,thread_source:m.thread_source,source:m.source}:{})};cache.verified=true;
+      }else if(row.type==='session_meta')return;
+      else{
+        const at=Date.parse(row.timestamp);
+        if(row.type==='compacted'&&Number.isFinite(at)){cache.compaction={id:[stat.dev,stat.ino,cache.offset].join(':'),at};delete cache.usage;}
+        if(row.type==='event_msg'&&row.payload?.type==='token_count'&&Number.isFinite(at)){
+          const inputTokens=row.payload.info?.last_token_usage?.input_tokens;
+          if(Number.isSafeInteger(inputTokens)&&inputTokens>=0&&at>=(cache.compaction?.at??0))cache.usage={inputTokens,at};
+        }
+        if(row.type==='event_msg'&&['task_started','task_complete','turn_complete','turn_aborted'].includes(row.payload?.type)&&typeof row.payload.turn_id==='string'){
+          if(Number.isFinite(at)){
+            cache.turn={id:row.payload.turn_id,state:row.payload.type==='task_started'?'running':row.payload.type==='turn_aborted'?'paused':'ready',at};
+            if(trackWork)(cache.rolloutWork??={turnOffset:0,lastWorkOffset:0}).turnOffset=cache.offset;
+          }
+        }
+        if(trackWork&&(row.type==='event_msg'&&/^(?:exec_command|mcp_tool_call|patch_apply)_(?:begin|end)$/.test(row.payload?.type)
+          ||row.type==='response_item'&&/^(?:function_call|custom_tool_call)(?:_output)?$/.test(row.payload?.type))){
+          const work=cache.rolloutWork??={turnOffset:0,lastWorkOffset:0};
+          work.lastWorkOffset=cache.offset;
+          if(Number.isFinite(at))work.lastWorkAt=at;
+        }
+        if(trackWork&&Number.isFinite(at)&&(row.type==='event_msg'&&['agent_message','agent_reasoning'].includes(row.payload?.type)
+          ||row.type==='response_item'&&(row.payload?.type==='reasoning'||row.payload?.type==='message'&&row.payload?.role==='assistant'))){
+
+          const work=cache.rolloutWork??={turnOffset:0,lastWorkOffset:0};
+          work.lastWorkAt=Math.max(work.lastWorkAt??0,at);
+        }
+        const value=row.type==='turn_context'?row.payload:row.type==='event_msg'&&row.payload?.type==='thread_settings_applied'&&row.payload.thread_id===sessionId?row.payload.thread_settings:undefined;
+        if(!value||typeof value!=='object')return;
+        if(row.type==='turn_context'&&cache.appliedTakeoverPermission&&takeoverContextChanged(cache.appliedTakeoverPermission,value)){
+          delete cache.appliedTakeoverPermission;
+          cache.takeoverPermissionConflict=true;
+        }
+        cache.settingsOffset=cache.offset;
+        if(row.type==='event_msg'){
+          const tier=observedServiceTier(value.service_tier);
+          cache.appliedServiceTier={offset:cache.offset,present:Object.hasOwn(value,'service_tier'),...(tier===undefined?{}:{value:tier})};
+
+          if(!cache.appliedServiceTier.present)delete cache.settings.serviceTier;
+        }
+
+        if(Object.hasOwn(value,'active_permission_profile')){
+          const active=value.active_permission_profile;
+          cache.activePermission=active===null||active===undefined?null:
+            typeof active.id==='string'&&active.id?{id:active.id,...(typeof active.extends==='string'?{extends:active.extends}:{})}:undefined;
+        }else if(row.type==='event_msg'||Object.hasOwn(value,'permission_profile')||Object.hasOwn(value,'sandbox_policy'))cache.activePermission=null;
+        for(const [source,target] of Object.entries(fields))if(Object.hasOwn(value,source))cache.settings[target]=value[source];
+
+        if(Object.hasOwn(value,'permission_profile')&&!Object.hasOwn(value,'sandbox_policy'))delete cache.settings.sandbox;
+        if(row.type==='event_msg'){
+          const active=cache.activePermission;
+          if(value.permission_profile&&value.approval_policy!=null&&value.approvals_reviewer!=null&&active!==undefined
+            &&typeof value.cwd==='string'&&Array.isArray(value.runtime_workspace_roots)){
+            delete cache.takeoverPermissionConflict;
+            const provider=value.model_provider_id??value.model_provider,effort=value.reasoning_effort??value.effort??null;
+            const tier=cache.appliedServiceTier?.present?cache.appliedServiceTier.value:null;
+            const modelSettings=typeof value.model==='string'&&typeof provider==='string'&&(typeof effort==='string'||effort===null)&&tier!==undefined
+              ?{model:value.model,modelProvider:provider,reasoningEffort:effort,serviceTier:tier}:undefined;
+            cache.appliedTakeoverPermission={offset:cache.offset,policy:{approval:value.approval_policy,reviewer:value.approvals_reviewer,sandbox:value.permission_profile,active},
+              cwd:value.cwd,roots:value.runtime_workspace_roots,...(value.sandbox_policy?{sandbox:value.sandbox_policy}:{}),...(modelSettings?{modelSettings}:{})};
+          }else delete cache.appliedTakeoverPermission;
+        }
+      }
+    };
+    let tail:Buffer=Buffer.alloc(0),fairnessBytes=0;
     if(size>cache.offset){
       stream=createReadStream(file,{fd,start:cache.offset,end:size-1});
       for await(const chunk of stream){
         fairnessBytes+=chunk.length;if(fairnessBytes>=1024*1024){await yieldToIo();fairnessBytes=0;}
         tail=tail.length?Buffer.concat([tail,chunk]):chunk;let newline:number;
         while((newline=tail.indexOf(10))>=0){
-          const line=tail.subarray(0,newline).toString('utf8');tail=tail.subarray(newline+1);cache.offset+=newline+1;
-          if(!line.trim())continue;
-          if(cache.verified&&!/"(?:session_meta|turn_context|thread_settings_applied|task_started|task_complete|turn_complete|turn_aborted|token_count|compacted)"/.test(line)
-            &&!(trackWork&&/"(?:exec_command_(?:begin|end)|mcp_tool_call_(?:begin|end)|function_call(?:_output)?|custom_tool_call(?:_output)?|patch_apply_(?:begin|end)|agent_message|agent_reasoning|reasoning|assistant)"/.test(line))){
-            if(!line.trimEnd().endsWith('}'))invalid=true;
-            continue;
-          }
-          let row:any;try{row=JSON.parse(line);}catch{invalid=true;continue;}
-
-          if(!cache.verified){
-            if(row.type!=='session_meta'||row.payload?.id!==sessionId){invalid=true;continue;}
-            const m=row.payload;cache.meta={id:m.id,cwd:m.cwd,model_provider:m.model_provider,cli_version:m.cli_version,history_mode:m.history_mode,
-              ...(trackWork?{session_id:m.session_id,parent_thread_id:m.parent_thread_id,attached_thread:m.attached_thread,thread_source:m.thread_source,source:m.source}:{})};cache.verified=true;
-          }else if(row.type==='session_meta')continue;
-          else{
-            const at=Date.parse(row.timestamp);
-            if(row.type==='compacted'&&Number.isFinite(at)){cache.compaction={id:[stat.dev,stat.ino,cache.offset].join(':'),at};delete cache.usage;}
-            if(row.type==='event_msg'&&row.payload?.type==='token_count'&&Number.isFinite(at)){
-              const inputTokens=row.payload.info?.last_token_usage?.input_tokens;
-              if(Number.isSafeInteger(inputTokens)&&inputTokens>=0&&at>=(cache.compaction?.at??0))cache.usage={inputTokens,at};
-            }
-            if(row.type==='event_msg'&&['task_started','task_complete','turn_complete','turn_aborted'].includes(row.payload?.type)&&typeof row.payload.turn_id==='string'){
-              if(Number.isFinite(at)){
-                cache.turn={id:row.payload.turn_id,state:row.payload.type==='task_started'?'running':row.payload.type==='turn_aborted'?'paused':'ready',at};
-                if(trackWork)(cache.rolloutWork??={turnOffset:0,lastWorkOffset:0}).turnOffset=cache.offset;
-              }
-            }
-            if(trackWork&&(row.type==='event_msg'&&/^(?:exec_command|mcp_tool_call|patch_apply)_(?:begin|end)$/.test(row.payload?.type)
-              ||row.type==='response_item'&&/^(?:function_call|custom_tool_call)(?:_output)?$/.test(row.payload?.type))){
-              const work=cache.rolloutWork??={turnOffset:0,lastWorkOffset:0};
-              work.lastWorkOffset=cache.offset;
-              if(Number.isFinite(at))work.lastWorkAt=at;
-            }
-            if(trackWork&&Number.isFinite(at)&&(row.type==='event_msg'&&['agent_message','agent_reasoning'].includes(row.payload?.type)
-              ||row.type==='response_item'&&(row.payload?.type==='reasoning'||row.payload?.type==='message'&&row.payload?.role==='assistant'))){
-
-              const work=cache.rolloutWork??={turnOffset:0,lastWorkOffset:0};
-              work.lastWorkAt=Math.max(work.lastWorkAt??0,at);
-            }
-            const value=row.type==='turn_context'?row.payload:row.type==='event_msg'&&row.payload?.type==='thread_settings_applied'&&row.payload.thread_id===sessionId?row.payload.thread_settings:undefined;
-            if(!value||typeof value!=='object')continue;
-            if(row.type==='turn_context'&&cache.appliedTakeoverPermission&&takeoverContextChanged(cache.appliedTakeoverPermission,value)){
-              delete cache.appliedTakeoverPermission;
-              cache.takeoverPermissionConflict=true;
-            }
-            cache.settingsOffset=cache.offset;
-            if(row.type==='event_msg'){
-              const tier=observedServiceTier(value.service_tier);
-              cache.appliedServiceTier={offset:cache.offset,present:Object.hasOwn(value,'service_tier'),...(tier===undefined?{}:{value:tier})};
-
-              if(!cache.appliedServiceTier.present)delete cache.settings.serviceTier;
-            }
-
-            if(Object.hasOwn(value,'active_permission_profile')){
-              const active=value.active_permission_profile;
-              cache.activePermission=active===null||active===undefined?null:
-                typeof active.id==='string'&&active.id?{id:active.id,...(typeof active.extends==='string'?{extends:active.extends}:{})}:undefined;
-            }else if(row.type==='event_msg'||Object.hasOwn(value,'permission_profile')||Object.hasOwn(value,'sandbox_policy'))cache.activePermission=null;
-            for(const [source,target] of Object.entries(fields))if(Object.hasOwn(value,source))cache.settings[target]=value[source];
-
-            if(Object.hasOwn(value,'permission_profile')&&!Object.hasOwn(value,'sandbox_policy'))delete cache.settings.sandbox;
-            if(row.type==='event_msg'){
-              const active=cache.activePermission;
-              if(value.permission_profile&&value.approval_policy!=null&&value.approvals_reviewer!=null&&active!==undefined
-                &&typeof value.cwd==='string'&&Array.isArray(value.runtime_workspace_roots)){
-                delete cache.takeoverPermissionConflict;
-                const provider=value.model_provider_id??value.model_provider,effort=value.reasoning_effort??value.effort??null;
-                const tier=cache.appliedServiceTier?.present?cache.appliedServiceTier.value:null;
-                const modelSettings=typeof value.model==='string'&&typeof provider==='string'&&(typeof effort==='string'||effort===null)&&tier!==undefined
-                  ?{model:value.model,modelProvider:provider,reasoningEffort:effort,serviceTier:tier}:undefined;
-                cache.appliedTakeoverPermission={offset:cache.offset,policy:{approval:value.approval_policy,reviewer:value.approvals_reviewer,sandbox:value.permission_profile,active},
-                  cwd:value.cwd,roots:value.runtime_workspace_roots,...(value.sandbox_policy?{sandbox:value.sandbox_policy}:{}),...(modelSettings?{modelSettings}:{})};
-              }else delete cache.appliedTakeoverPermission;
-            }
-          }
+          const line=tail.subarray(0,newline);tail=tail.subarray(newline+1);cache.offset+=newline+1;
+          accept(line);
         }
       }
-      if(!sameFile(stat,statSync(file,{bigint:true})))return{...empty(),file};
+      const current=statSync(file,{bigint:true});
+      if(!sameFile(stat,current)||current.size<stat.size||current.size===stat.size&&!sameVersion(stat,current)
+        ||abandonedTail&&!sameVersion(stat,current))return{...empty(),file};
+      if(abandonedTail&&tail.length){cache.offset+=tail.length;accept(tail);}
     }
     cache.complete=cache.offset===size;
     if(cache.complete)delete cache.pendingTail;else cache.pendingTail=true;
@@ -339,6 +353,12 @@ export function requireExactRestartProfile(profile:SessionProfile):void{
 
 export async function verifyRestartProfileCurrent(profile:SessionProfile,options:{exact?:boolean;current?:SessionProfile}={}):Promise<void>{
   const current=options.current??await readSessionProfile(profile.file,profile.sessionId);
+  assertRestartProfileCurrent(profile,current,options);
+}
+
+export function assertRestartProfileCurrent(profile:SessionProfile,current:SessionProfile,options:{exact?:boolean}={}):void{
+  if(current.sessionId!==profile.sessionId||profile.file&&(!current.file||!sameDirectory(profile.file,current.file)))
+    throw new BridgeError('restart_profile_unverified','当前历史与原重启档案的会话或文件不符，已保留消息。');
   if(!current.verified&&current.pendingTail)throw new BridgeError('restart_profile_pending_tail','原会话历史正在写入首条记录，等待下一次核验。');
   const regressed=(current.settingsOffset??0)<(profile.settingsOffset??0);
   if(!current.verified||!current.complete||regressed){

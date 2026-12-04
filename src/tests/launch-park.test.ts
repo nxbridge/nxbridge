@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import {writeFileSync} from 'node:fs';
+import {mkdirSync,writeFileSync} from 'node:fs';
 import {launchInputFingerprint,parkLaunchFailure} from '../hosts/launch-park.js';
 import {saveUserProfile,type LaunchProfile} from '../hosts/launch-profiles.js';
 import {BridgeError} from '../shared/errors.js';
@@ -20,6 +20,15 @@ test('暂停只随原会话来源、配置和入口改变；其他窗口新记�
   assert.equal(parkLaunchFailure(new BridgeError('holder_unknown','共享持有者尚不明确'),home,DEFAULT_CONFIG,peer,home),undefined);
 });
 
+test('原生提供方定义在项目父目录时，修改后也能解除恢复等待',t=>{
+  const home=temporary(t),project=path.join(home,'project'),cwd=path.join(project,'child');mkdirSync(cwd,{recursive:true});
+  const peer={host:'codex' as const,sessionId:'saved-provider',cwd},before=launchInputFingerprint(home,DEFAULT_CONFIG,peer,home);
+  mkdirSync(path.join(project,'.codex'));writeFileSync(path.join(project,'.codex','config.toml'),'[model_providers.fixture]\nname="原会话"\n','utf8');
+  assert.notEqual(launchInputFingerprint(home,DEFAULT_CONFIG,peer,home),before);
+  const repaired=launchInputFingerprint(home,DEFAULT_CONFIG,peer,home);
+  writeFileSync(path.join(cwd,'unrelated.txt'),'无关内容','utf8');assert.equal(launchInputFingerprint(home,DEFAULT_CONFIG,peer,home),repaired);
+});
+
 test('broker 保持确定失败暂停，相关配置改变后重查而不丢失配对或消息',async t=>{
   const f=fixture(t),home=f.broker.home,pair=f.store.pair(f.c.id,f.x.id),peer=f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'offline'}),message=f.store.accept(pair,f.c,'保留原消息','original-message');
   const broker=f.broker as any;
@@ -30,6 +39,49 @@ test('broker 保持确定失败暂停，相关配置改变后重查而不丢失�
   const exe=path.join(home,'codex');writeFileSync(exe,'更新后的入口','utf8');f.broker.config.codexBinary=exe;lifecycle(broker).launchInputsChanged();
   assert.equal(await lifecycle(broker).recover(peer),true);assert.equal(adopted,1);assert.equal(hostingRecord(f.store,peer)?.launchPark,undefined);
   assert.equal(f.store.pairFor(peer.id)?.id,pair.id);assert.equal(f.store.message(message.id).state,'accepted');
+});
+
+test('启动配置超时和受管供应商冲突在本地配置不变时仍按原恢复退避重查',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:100000});
+  const f=fixture(t),home=f.broker.home,member=lifecycle(f.broker),recovery=(f.broker as any).managedRecovery;
+  const pair=f.store.pair(f.c.id,f.x.id),peer=f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'offline'});
+  const message=f.store.accept(pair,f.c,'等待原会话恢复','config-retry-message');
+  const before=launchInputFingerprint(home,f.broker.config,peer,home);
+  let attempts=0;
+  const failures=['restart_config_probe_unavailable','restart_provider_conflict'];
+  t.mock.method(member,'prepare',async()=>{
+    const code=failures[attempts++];
+    if(code)throw new BridgeError(code,'本次无法核验启动配置');
+    f.store.updatePeer(peer.id,{state:'ready'});
+  });
+  for(const code of failures){
+    assert.equal(await member.recover(peer),false);
+    const incident=recovery.get(peer.id);
+    assert.equal(incident.preconditionCode,code);assert.equal(incident.launchPark,undefined);
+    assert.deepEqual(incident.attempts,[],'只读预检不消耗原生启动额度');
+    assert.equal(incident.nextAt,Date.now()+30000);
+    t.mock.timers.tick(29999);const beforeRetry=attempts;
+    assert.equal(await member.recover(peer),false);assert.equal(attempts,beforeRetry);
+    t.mock.timers.tick(1);
+  }
+  assert.equal(await member.recover(peer),true);assert.equal(attempts,3);
+  assert.equal(launchInputFingerprint(home,f.broker.config,peer,home),before);
+  assert.equal(f.store.pairFor(peer.id)?.id,pair.id);assert.equal(f.store.message(message.id).state,'accepted');
+});
+
+test('已有配置暂停记录按当前分类重新核验，明确缺少入口开关仍跟踪入口变化',async t=>{
+  const f=fixture(t),home=f.broker.home,broker=f.broker as any,member=lifecycle(f.broker);
+  const pair=f.store.pair(f.c.id,f.x.id),peer=f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'offline'});
+  const error=new BridgeError('restart_config_unavailable','原生配置来源尚不可用');
+  const previousPark={code:error.code,fingerprint:launchInputFingerprint(home,f.broker.config,peer,home),configHome:home};
+  assert.equal(parkLaunchFailure(error,home,f.broker.config,peer,home),undefined);
+  assert.ok(parkLaunchFailure(new BridgeError('restart_config_probe_unsupported','入口不支持原生开关'),home,f.broker.config,peer,home));
+  const incident=broker.managedRecovery.observe(peer,pair,f.store.endpoint(peer.id));
+  broker.managedRecovery.blocked(incident,error,previousPark);
+  writeHosting(f.store,peer,{phase:'adopting',verified:false,nextAt:Number.MAX_SAFE_INTEGER,launchPark:previousPark},home);
+  let adopted=0;broker.transfers.adopt=async()=>{adopted++;return{};};
+  assert.equal(await member.recover(peer),true);assert.equal(adopted,1);
+  assert.equal(hostingRecord(f.store,peer)?.launchPark,undefined);assert.equal(broker.managedRecovery.get(peer.id)?.launchPark,undefined);
 });
 
 test('暂停重查保留创建时的 home 与启动证明，不受后续不同写法影响',async t=>{

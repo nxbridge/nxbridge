@@ -73,6 +73,11 @@ export function configurePosixCompletion(file:string,child?:ChildProcess):void{
   const stream=child.stdio[3] as NodeJS.WritableStream|undefined;
   if(stream?.writable)stream.write(JSON.stringify({completionFile:file})+'\n');
 }
+export async function startPosixNative(child:ChildProcess):Promise<void>{
+  const stream=child.stdio[3] as NodeJS.WritableStream|undefined;
+  if(!stream?.writable)throw new BridgeError('launch_owner_unverified','启动监督通道已关闭，未授权原生进程启动。');
+  await new Promise<void>((resolve,reject)=>stream.write('{"start":true}\n',error=>error?reject(error):resolve()));
+}
 export async function declarePosixNative(address:string,root:{pid:number;startedAt:string},native:{pid:number;startedAt:string}):Promise<void>{
   await new Promise<void>((resolve,reject)=>{
     const socket=net.createConnection(address);let buffer='';
@@ -90,17 +95,35 @@ export async function watchPosixNative(child:ChildProcess,identity:{pid:number;s
 }
 
 
-export function spawnPosixSupervisor(command:string,args:string[],options:SpawnOptions&({waitForNative?:false;home?:never}|{waitForNative:boolean;home:string})={}):ChildProcess{
+export function spawnPosixSupervisor(command:string,args:string[],options:SpawnOptions&({waitForNative?:false;home?:never;startGated?:never}|{waitForNative:boolean;home:string;startGated?:boolean})={}):ChildProcess{
   const source=                                 embeddedSource("javascript", `
 import {spawn,execFile} from 'node:child_process';
 import {Socket,createServer} from 'node:net';
 import {promisify} from 'node:util';
-import {readFileSync} from 'node:fs';
+import {readFileSync,rmdirSync} from 'node:fs';
+import {dirname} from 'node:path';
 const request=JSON.parse(Buffer.from(process.argv[1],'base64').toString('utf8')),{supervise}=await import(request.supervisorModule),supervisor=supervise(undefined,request.completionFile);
-let configured=false;
-const owner=new Socket({fd:3,readable:true,writable:true});owner.on('error',()=>{});owner.on('end',()=>owner.destroy());owner.on('close',()=>{if(!configured)supervisor.stop();});owner.unref();
+let configured=false,openGate;
+const gate=request.startGated?new Promise(resolve=>{openGate=resolve;}):undefined;
+const owner=new Socket({fd:3,readable:true,writable:true});owner.on('error',()=>{});owner.on('end',()=>owner.destroy());
+owner.on('close',()=>{
+ if(openGate&&!configured&&request.posixControl)try{rmdirSync(dirname(request.posixControl));}catch(error){if(error.code!=='ENOENT')process.stderr.write(String(error)+'\\n');}
+ if(!configured||openGate)supervisor.stop();
+});
 const report=result=>{if(!owner.destroyed)owner.write(JSON.stringify(result)+'\\n');};
-let ownerBuffer='';owner.on('data',chunk=>{ownerBuffer+=chunk.toString('utf8');let end;while((end=ownerBuffer.indexOf('\\n'))>=0){try{const value=JSON.parse(ownerBuffer.slice(0,end));if(value.completionFile){supervisor.completion(value.completionFile);configured=true;}}catch(error){process.stderr.write(String(error)+'\\n');}ownerBuffer=ownerBuffer.slice(end+1);}});
+let ownerBuffer='';owner.on('data',chunk=>{
+ ownerBuffer+=chunk.toString('utf8');let end;
+ while((end=ownerBuffer.indexOf('\\n'))>=0){
+  try{
+   const value=JSON.parse(ownerBuffer.slice(0,end));
+   if(value.completionFile){supervisor.completion(value.completionFile);configured=true;}
+   if(value.start===true&&configured&&openGate){openGate();openGate=undefined;}
+  }catch(error){process.stderr.write(String(error)+'\\n');}
+  ownerBuffer=ownerBuffer.slice(end+1);
+ }
+});
+if(gate)await gate;
+owner.unref();
 let native,child;
 if(request.waitForNative){
  const identity=async pid=>{
@@ -157,10 +180,10 @@ child.once('exit',async(code,signal)=>{
 });
 }
 `);
-  const {waitForNative,home,...settings}=options,mode=settings.stdio??'pipe',stdio=typeof mode==='string'?[mode,mode,mode]:mode;
+  const {waitForNative,home,startGated,...settings}=options,mode=settings.stdio??'pipe',stdio=typeof mode==='string'?[mode,mode,mode]:mode;
   const directory=waitForNative?mkdtempSync(path.join(persistentSocketDirectory(home,'ps-XXXXXX/native.sock'),'ps-')):undefined;
   const posixControl=directory?path.join(directory,'native.sock'):undefined;
-  const child=spawn(process.execPath,['--input-type=module','-e',source,Buffer.from(JSON.stringify({command,args,waitForNative,posixControl,supervisorModule:'data:text/javascript;base64,'+Buffer.from(posixSupervisorSource).toString('base64')})).toString('base64')],{...settings,detached:true,stdio:[...stdio.slice(0,3),'pipe'],shell:false});
+  const child=spawn(process.execPath,['--input-type=module','-e',source,Buffer.from(JSON.stringify({command,args,waitForNative,startGated,posixControl,supervisorModule:'data:text/javascript;base64,'+Buffer.from(posixSupervisorSource).toString('base64')})).toString('base64')],{...settings,detached:true,stdio:[...stdio.slice(0,3),'pipe'],shell:false});
   if(posixControl){const value={posixControl,registered:false};metadata.set(child,value);child.once('close',()=>{if(value.registered)return;try{unlinkSync(posixControl);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')process.stderr.write(String(error)+'\n');}try{rmdirSync(directory!);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')process.stderr.write(String(error)+'\n');}});}
   let buffer='';const status=child.stdio[3];
   if(status&&'on' in status){

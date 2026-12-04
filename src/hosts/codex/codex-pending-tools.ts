@@ -1,4 +1,5 @@
 import {open} from 'node:fs/promises';
+import {parseCodexRolloutRecord} from './codex-history.js';
 
 interface PendingTool {id:string;at:number}
 export interface CodexPendingTools {calls:PendingTool[];complete:boolean}
@@ -18,17 +19,19 @@ export async function readCodexPendingTools(file:unknown,sessionId:string,turnId
       if(end>=0)headerEnd=offset+end;offset+=bytesRead;
     }
     if(headerEnd<0)return;
-    const meta=JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    if(meta.type!=='session_meta'||meta.payload?.id!==sessionId)return;
+    const meta=parseCodexRolloutRecord(Buffer.concat(chunks));
+    if(meta?.type!=='session_meta'||meta.payload?.id!==sessionId)return;
     const start=Math.max(headerEnd+1,stat.size-TAIL_BYTES),tail=Buffer.alloc(stat.size-start);
-    const {bytesRead}=await fd.read(tail,0,tail.length,start),text=tail.subarray(0,bytesRead).toString('utf8'),lines=text.split('\n');
+    const {bytesRead}=await fd.read(tail,0,tail.length,start),bytes=tail.subarray(0,bytesRead);
     let complete=true,context:string|undefined,closed=false,matched=false;
-    if(start>headerEnd+1)lines.shift();
-    const partial=lines.pop()!==''||bytesRead!==tail.length;
+    let lineStart=0,newline:number;
+    if(start>headerEnd+1){const first=bytes.indexOf(10);if(first<0)return{calls:[],complete:false};lineStart=first+1;}
     const pending=new Map<string,PendingTool>();
-    for(const line of lines){
-      if(!line.trim())continue;
-      let row:any;try{row=JSON.parse(line);}catch{complete=false;continue;}
+    while((newline=bytes.indexOf(10,lineStart))>=0){
+      const row=parseCodexRolloutRecord(bytes.subarray(lineStart,newline));lineStart=newline+1;
+      if(row===undefined)continue;
+
+      if(row===null){pending.clear();complete=false;matched=false;context=undefined;continue;}
       const p=row.payload;if(!p||row.metadata?.compaction_output)continue;
       if(row.type==='event_msg'){
         if(p.type==='thread_rolled_back'){pending.clear();complete=false;context=undefined;closed=true;}
@@ -57,6 +60,6 @@ export async function readCodexPendingTools(file:unknown,sessionId:string,turnId
       }else if((p.type==='function_call_output'||p.type==='custom_tool_call_output')&&(explicitScope===undefined||explicitScope===turnId))pending.delete(p.call_id);
       else if(typeof p.type==='string'&&p.type.endsWith('_call'))complete=false;
     }
-    return{calls:[...pending.values()],complete:complete&&matched&&!closed&&!partial&&(await fd.stat()).size===stat.size};
+    return{calls:[...pending.values()],complete:complete&&matched&&!closed&&lineStart===bytesRead&&bytesRead===tail.length&&(await fd.stat()).size===stat.size};
   }catch{return;}finally{await fd.close();}
 }

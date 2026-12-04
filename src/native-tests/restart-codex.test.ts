@@ -5,7 +5,7 @@ import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import {existsSync,mkdirSync,readdirSync,readFileSync,rmdirSync,unlinkSync,writeFileSync} from 'node:fs';
+import {appendFileSync,existsSync,mkdirSync,readdirSync,readFileSync,rmdirSync,unlinkSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readModelBody } from './model-http-fixture.js';
@@ -79,7 +79,7 @@ for(const sample of [false,true,'idle'] as const)test(sample==='idle'?'真实空
       res.end();
     }catch(error){res.writeHead(500);res.end(String(error));}
   });
-  const wait=async(predicate:()=>boolean|Promise<boolean>)=>{const end=Date.now()+15000;while(!await predicate()){if(Date.now()>end)throw Error('重启隔离验收超时');await delay(50);}};
+  const wait=async(predicate:()=>boolean|Promise<boolean>,timeout=15000)=>{const end=Date.now()+timeout;while(!await predicate()){if(Date.now()>end)throw Error('重启隔离验收超时');await delay(50);}};
   let metadata:string;
   t.after(async()=>{
     release();releaseDelivery();releaseActive();await broker.stop();
@@ -407,14 +407,85 @@ await server.connect(new StdioServerTransport());
     const fresh=await codex.connect(repair.endpoint);
     assert.ok(JSON.stringify((await fresh.request('mcpServerStatus/list',{threadId:peer.sessionId,limit:100})).data).includes('RESTART_MCP_V2_TOOL'));
   }
-  const afterRecycleRequests=requests.length;
-  const blocked=store.accept(pair,partner,'恢复失败后仍要保留的新消息','restart-failure');
-  const invalidConfig=changedConfig+'\n[故意损坏的隔离配置',originalRestart=codex.restart.bind(codex);
+  const afterRecycleRequests=requests.length,configFile=path.join(codexhome,'config.toml');
+  const source=runtimeFor(home,{id:store.endpoint(peer.id)!.runtimeId})!.value;
+  const sourceIdentity={pid:source.pid!,startedAt:source.procStart!},heldHistory=readFileSync(durablePath);
+  const hasRestartArchive=()=>readdirSync(path.join(home,'run')).some(name=>/^codex-restart-.*\.json$/.test(name));
+  const withoutProvider=changedConfig.replace('model_provider = "restart_test"','model_provider = "alternate_test"')
+    .replace('[model_providers.restart_test]','[model_providers.alternate_test]');
+  writeFileSync(configFile,named?withoutProvider:changedConfig+'\n[故意损坏的隔离配置','utf8');
+  try{
 
-  codex.restart=(target,address,guard,options)=>originalRestart(target,address,()=>{guard();writeFileSync(path.join(codexhome,'config.toml'),invalidConfig,'utf8');},options);
-  await assert.rejects(broker.dispatch('codex.restart',{}),{code:'restart_incomplete'});await broker.pump();
-  assert.equal(store.peer(peer.id).state,'paused');assert.equal(store.peer(peer.id).sessionId,peer.sessionId);
-  assert.equal(store.message(blocked.id).state,'accepted');assert.equal(store.message(blocked.id).attempts,0);assert.equal(requests.length,afterRecycleRequests);
-  assert.match(readFileSync(durablePath,'utf8'),/重启前的持久答案/);assert.match(readFileSync(durablePath,'utf8'),/重启后的答案/);
-  assert.equal(readFileSync(path.join(codexhome,'config.toml'),'utf8'),invalidConfig);
+    await assert.rejects(broker.dispatch('codex.restart',{}),{
+      code:named?'restart_provider_unavailable':/^restart_(config|provider)_unavailable$/,
+    });
+    assert.equal(await ownedProcessState(sourceIdentity),'alive');
+    assert.equal(store.peer(peer.id).sessionId,peer.sessionId);
+    assert.equal(store.endpoint(peer.id)?.runtimeId,source.id);
+    assert.equal(requests.length,afterRecycleRequests);
+    assert.equal(hasRestartArchive(),false);
+  }finally{writeFileSync(configFile,changedConfig,'utf8');}
+  if(!named)return;
+
+
+  codex.once('sessionVerifying',()=>writeFileSync(configFile,withoutProvider,'utf8'));
+  await assert.rejects(broker.dispatch('codex.restart',{}),{code:'restart_incomplete'});
+  assert.equal(await ownedProcessState(sourceIdentity),'dead');
+  const blocked=store.accept(pair,partner,'恢复失败后仍要保留的新消息','restart-failure');
+  assert.equal(hasRestartArchive(),true);
+  assert.equal(store.message(blocked.id).state,'accepted');
+  assert.equal(store.message(blocked.id).attempts,0);assert.equal(requests.length,afterRecycleRequests);
+  const failedReplacement=managedRuntimes(home).find(({value})=>value.sessionVerification?.restartSourceId===source.id)!.value;
+  const coldAttempts=failedReplacement.coldResumeUnconfirmed?.attempts;
+  await broker.pump();
+  assert.equal(runtimeFor(home,{id:failedReplacement.id})?.value.coldResumeUnconfirmed?.attempts,coldAttempts,'配置仍缺少原供应商时不消耗冷恢复次数');
+
+  const endpoints=store.endpoints.bind(store);
+  const missingSource=t.mock.method(store,'endpoints',(...args:Parameters<Store['endpoints']>)=>endpoints(...args).filter(endpoint=>endpoint.runtimeId!==source.id));
+  appendFileSync(durablePath,Buffer.alloc(2032));
+  const damagedHistory=readFileSync(durablePath);
+
+
+  const stage='codex_hooks_verified:'+peer.id,sync=store.faults.sync.bind(store.faults),transaction=store.transaction.bind(store);
+  let settling=false,busyRuntime:ReturnType<typeof runtimeFor>,busyAttempts:number|undefined;
+  const trace=t.mock.method(store.faults,'sync',(current:string,work:()=>unknown)=>sync(current,()=>{
+    if(current!==stage)return work();
+    settling=true;try{return work();}finally{settling=false;}
+  }));
+  const busy=t.mock.method(store,'transaction',<T>(work:()=>T):T=>{
+    const current=settling&&!busyRuntime?store.endpoint(peer.id):undefined;
+    if(current&&codex.hasSubscription(store.peer(peer.id),current)){
+      busyRuntime=runtimeFor(home,{id:current.runtimeId});
+      busyAttempts=store.message(blocked.id).attempts;
+      throw Object.assign(new Error('database is locked'),{code:'ERR_SQLITE_ERROR',errcode:5});
+    }
+    return transaction(work);
+  });
+  writeFileSync(configFile,changedConfig,'utf8');
+  const beforeRestoreSeq=store.events(0,10000).at(-1)?.seq as number??0;
+  try{
+    await wait(async()=>{
+      await broker.pump();
+      return store.message(blocked.id).state==='contextObserved'&&requests.length===afterRecycleRequests+1
+        &&store.events(beforeRestoreSeq,100).some(event=>event.type==='turn.end.completed'&&(event.data as {peerId:string}).peerId===peer.id)&&store.peer(peer.id).state==='ready';
+    },45000);
+  }catch(error){
+    const incident=(broker as any).memberLifecycle.recoveryStatus(store.peer(peer.id));
+    t.diagnostic(JSON.stringify({recoveryFailure:{peer:store.peer(peer.id).state,message:store.message(blocked.id).state,requests:requests.length,
+      incident,generations:managedRuntimes(home).map(({value})=>({id:value.id,state:value.state,cold:value.coldResumeUnconfirmed,verification:value.sessionVerification?.restartSourceId})),
+      busyInjected:!!busyRuntime,eventTypes:store.events(0,10000).slice(-12).map(event=>event.type)}}));
+    throw error;
+  }finally{busy.mock.restore();trace.mock.restore();missingSource.mock.restore();}
+  assert.ok(busyRuntime,'必须在新代次持有原生订阅时实际触发结算故障');
+  assert.equal(busyRuntime.value.sessionVerification?.restartSourceId,source.id);
+  assert.deepEqual(busyRuntime.value.sessionVerification?.profile.live?.activePermissionProfile,before.activePermissionProfile);
+  assert.equal(busyAttempts,0);
+  assert.equal(store.endpoint(peer.id)?.runtimeId,busyRuntime.value.id);
+  assert.equal(store.peer(peer.id).sessionId,peer.sessionId);assert.equal(store.peer(peer.id).pauseReason,undefined);
+  assert.equal(store.message(blocked.id).attempts,1);assert.equal(requests.length,afterRecycleRequests+1);
+  assert.deepEqual(store.message(uncertain.id),unknownBefore);
+  assert.ok(readFileSync(durablePath).subarray(0,heldHistory.length).equals(heldHistory));
+  assert.ok(readFileSync(durablePath).subarray(0,damagedHistory.length).equals(damagedHistory),'无端点恢复保留原历史和损坏尾部的全部字节');
+  assert.equal((await readSessionProfile(durablePath,peer.sessionId!)).settings.modelProvider,'restart_test');
+  assert.equal(hasRestartArchive(),false);
 });

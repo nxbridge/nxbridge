@@ -20,9 +20,11 @@ type ProfileObservation={model?:string|null;effort?:string|number|null;serviceTi
 export const profileMatches=(wanted:ModelProfile,actual:ProfileObservation)=>profileFields.every(field=>wanted[field]===undefined||(field==='serviceTier'?sameServiceTier(wanted.serviceTier,actual.serviceTier):wanted[field]===actual[field]));
 
 const verificationProfile=(peer:Peer,wanted:ModelProfile)=>peer.host==='codex'?{model:wanted.model,effort:wanted.effort}:wanted;
+
+const retainsVerification=(peer:Peer,intent:PartnerProfileIntent)=>peer.host==='codex'&&intent.requested.serviceTier!==undefined&&intent.context!==undefined;
 export const hasProfile=(profile:ModelProfile)=>profileFields.some(field=>profile[field]!==undefined);
 const rejected=(code:string)=>['-32600','-32601','-32602','profile_change_unsupported','claude_control_rejected'].includes(code);
-const verificationMessage=(peer:Peer)=>`后台搭档实际用的模型、推理强度或服务档位和所选的不一致，新消息先不发。运行 nxbridge status 核对，或用 nxbridge partner-profile ${peer.host} --reset 清除这个搭档的单独选择。`;
+const verificationMessage=(peer:Peer)=>`后台搭档实际用的模型或推理强度和所选的不一致，新消息先不发。运行 nxbridge status 核对，或用 nxbridge partner-profile ${peer.host} --reset 清除这个搭档的单独选择。`;
 export function profileChangeFailure(error:unknown,submitted:boolean,accepted=false):DeliveryError{
   const failure=error as {code?:unknown;phase?:string;uncertain?:boolean},code=String(failure.code??'profile_change_failed');
 
@@ -63,7 +65,9 @@ export class PartnerProfiles {
     const defaults=!peer.sessionId&&(reset||!old)?resolveProfileDefaults(this.home,this.config,peer.host,reset?{}:profile):{profile:reset?{}:old?.requested??{},sources:reset?{}:old?.sources??{}};
     const requested={...defaults.profile,...(reset?{}:profile)},explicitFields=reset?[]:[...new Set([...(old?.explicitFields??[]),...changed])];
     const sources:ProfileSources={...defaults.sources,...Object.fromEntries(explicitFields.map(field=>[field,'explicit']))};
-    this.store.setSetting(key(peer),{requested,sources,explicitFields,source:reset?'defaults':'explicit',status:hasProfile(requested)?'pending':'applied',at:Math.max(Date.now(),(old?.at??0)+1),...(peer.sessionId?{sessionId:peer.sessionId}:{}),...(!peer.sessionId&&freezesProfile(this.config,peer.host)&&!explicitFields.includes('model')?{capture:true,...(explicitFields.includes('effort')?{captureEffort:false as const}:{})}:{})} satisfies PartnerProfileIntent);
+    const retained=peer.sessionId&&peer.host==='codex'&&!reset&&changed.length===1&&changed[0]==='serviceTier'&&old?.context!==undefined&&!this.blocksIntent(peer,old)
+      ? {context:old.context,...(old.resolved?{resolved:{...old.resolved,...profile}}:{})}:{};
+    this.store.setSetting(key(peer),{requested,sources,explicitFields,source:reset?'defaults':'explicit',status:hasProfile(requested)?'pending':'applied',at:Math.max(Date.now(),(old?.at??0)+1),...(peer.sessionId?{sessionId:peer.sessionId}:{}),...(!peer.sessionId&&freezesProfile(this.config,peer.host)&&!explicitFields.includes('model')?{capture:true,...(explicitFields.includes('effort')?{captureEffort:false as const}:{})}:{}),...retained} satisfies PartnerProfileIntent);
   }
   syncConfiguration():void{
     for(const peer of this.store.peers()){const intent=this.intent(peer);if(intent?.capture&&!freezesProfile(this.config,peer.host))this.store.setSetting(key(peer),{...intent,capture:false});}
@@ -78,7 +82,7 @@ export class PartnerProfiles {
     const expected=intent.resolved??intent.requested;
     if((intent.status==='pending'||intent.status==='failed'&&intent.blocked)&&observation&&profileMatches(expected,observation)){intent.status='applied';intent.resolved={...expected};intent.sessionId=peer.sessionId??undefined;intent.error=undefined;intent.blocked=false;changed=true;}
     const required=verificationProfile(peer,expected);
-    if(intent.status==='applied'&&hasProfile(expected)&&observation&&profileMatches(required,observation)){const context=this.context(peer);if(intent.context!==context){intent.context=context;changed=true;}}
+    if((intent.status==='applied'||retainsVerification(peer,intent))&&hasProfile(expected)&&observation&&profileMatches(required,observation)){const context=this.context(peer);if(intent.context!==context){intent.context=context;changed=true;}}
     if(intent.status==='applied'&&observation&&profileFields.some(field=>observation[field]!==undefined&&(observation[field]!==null||field==='serviceTier')&&required[field]!==undefined&&!profileMatches({[field]:required[field]},observation))){
       intent.status='failed';intent.blocked=true;intent.failedAt=Date.now();intent.error={code:'profile_verification_failed',message:verificationMessage(peer)};changed=true;
     }
@@ -96,7 +100,25 @@ export class PartnerProfiles {
     const intent=this.intent(peer),code=String((error as BridgeError).code??'profile_change_failed');
     if(intent)this.store.setSetting(key(peer),{...intent,status:'failed',failedAt:Date.now(),blocked:code==='profile_verification_failed'||((error as {uncertain?:boolean}).uncertain??!rejected(code)),error:{code,message:code==='profile_verification_failed'?verificationMessage(peer):describeError(error)}});
   }
-  blocks(peer:Peer):boolean{if(peer.owner!=='nxbridge')return false;const intent=this.intent(peer);return !!intent&&hasProfile(intent.requested)&&(intent.status==='failed'?intent.blocked!==false:intent.status==='pending'||intent.context!==this.context(peer));}
+  pendingUpdate(peer:Peer,intent:PartnerProfileIntent):ModelProfile{
+    return retainsVerification(peer,intent)?{serviceTier:intent.requested.serviceTier}:intent.requested;
+  }
+  needsReconciliation(peer:Peer,intent:PartnerProfileIntent):boolean{
+    if(intent.status==='applied')return intent.context!==this.context(peer);
+    return intent.status==='failed'&&(intent.blocked!==false||this.blocksIntent(peer,intent));
+  }
+  private blocksIntent(peer:Peer,intent:PartnerProfileIntent):boolean{
+    const required=verificationProfile(peer,intent.resolved??intent.requested);
+    if(!hasProfile(required))return false;
+    if(intent.status==='applied')return intent.context!==this.context(peer);
+    const retained=retainsVerification(peer,intent);
+    if(intent.status==='failed'&&intent.blocked===false&&!retained)return false;
+    return !retained||intent.error?.code==='profile_verification_failed'||intent.context!==this.context(peer)||!profileMatches(required,peer);
+  }
+  blocks(peer:Peer):boolean{
+    if(peer.owner!=='nxbridge')return false;
+    const intent=this.intent(peer);return !!intent&&this.blocksIntent(peer,intent);
+  }
   view(peer:Peer){
     const intent=this.intent(peer),fields=profileFields.filter(field=>peer[field]!==undefined);
     const sources=Object.fromEntries(fields.filter(field=>intent?.requested[field]===undefined).map(field=>[field,'host']));

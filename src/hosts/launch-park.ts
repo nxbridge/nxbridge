@@ -12,6 +12,15 @@ export { deterministicLaunchFailure } from './launch-failure.js';
 
 export interface LaunchPark {code:string;fingerprint:string;configHome?:string;proof?:{executable?:string;profileId?:string}}
 const fileStamp=(file:string|undefined)=>{if(!file)return null;try{const s=statSync(file);return[file,s.size,s.mtimeMs];}catch{return[file,'missing'];}};
+const codexConfigInputs=(home:string,cwd:string)=>{
+  const files=[fileStamp(path.join(home,'config.toml'))];
+
+  for(let directory=path.resolve(cwd);;directory=path.dirname(directory)){
+    files.push(fileStamp(path.join(directory,'.codex','config.toml')));
+    if(path.dirname(directory)===directory)break;
+  }
+  return files;
+};
 const claudePrerequisites=(home:string,cwd:string)=>{
   try{const value=JSON.parse(readFileSync(path.join(home,'.claude.json'),'utf8')),project=value.projects?.[cwd.replaceAll('\\','/')]??value.projects?.[cwd];return[value.hasCompletedOnboarding,project?.hasTrustDialogAccepted,value.bypassPermissionsModeAccepted];}
   catch(error){return[(error as NodeJS.ErrnoException).code??'invalid'];}
@@ -25,7 +34,7 @@ export function launchInputFingerprint(home:string,config:BridgeConfig,peer:Pick
   let history:unknown;try{history=fileStamp(peer.sessionId?sessionEvidenceFile(peer.host,configHome,peer.sessionId):undefined);}catch(error){history=[(error as {code?:string}).code??'history_unavailable'];}
   const successors=executables.map(value=>desktopHostImages(value,peer.host)).map(value=>value?[value.version,value.images.map(executableStamp)]:null);
   const present=(directory:string)=>{try{return statSync(directory).isDirectory();}catch{return false;}};
-  const input=[peer.host,peer.sessionId,peer.cwd,configHome,pinHome,binary,command,[proof.executable,proof.profileId],present(peer.cwd),present(configHome),records.map(value=>[value.id,value.exe,value.version,value.capturedAt]),executables.flatMap(value=>[executableStamp(value),executableStamp(relaunchHostImage(value,peer.host))]),successors,history,peer.host==='codex'?fileStamp(path.join(configHome,'config.toml')):claudePrerequisites(configHome,peer.cwd),fileStamp(path.join(configHome,'settings.json')),fileStamp(path.join(home,'run','background-state.json'))];
+  const input=[peer.host,peer.sessionId,peer.cwd,configHome,pinHome,binary,command,[proof.executable,proof.profileId],present(peer.cwd),present(configHome),records.map(value=>[value.id,value.exe,value.version,value.capturedAt]),executables.flatMap(value=>[executableStamp(value),executableStamp(relaunchHostImage(value,peer.host))]),successors,history,peer.host==='codex'?codexConfigInputs(configHome,peer.cwd):claudePrerequisites(configHome,peer.cwd),fileStamp(path.join(configHome,'settings.json')),fileStamp(path.join(home,'run','background-state.json'))];
   return createHash('sha256').update(JSON.stringify(input)).digest('hex');
 }
 export function parkLaunchFailure(error:unknown,home:string,config:BridgeConfig,peer:Pick<Peer,'host'|'sessionId'|'cwd'>,configHome:string,proof:{executable?:string;profileId?:string}={}):LaunchPark|undefined{

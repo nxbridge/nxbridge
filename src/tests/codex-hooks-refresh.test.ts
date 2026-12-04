@@ -489,6 +489,27 @@ test('重启未完成且没有活动路由时保留接管恢复命令，不给�
   assert.equal(f.controller.deliveryHold(f.x.id),'restart_incomplete');
 });
 
+test('原设置恢复不了或启动结果未知时只提供退出命令，过期故障不影响当前重试',async t=>{
+  const f=harness(t);f.mark();
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{onRequest(randomUUID());throw new BridgeError('restart_incomplete','原会话仍待核验');};
+  await f.sweep();
+  for(const [state,preconditionCode] of [['unknown','restart_incomplete'],['blocked','restart_profile_changed'],['blocked','restart_profile_unverified'],['blocked','profile_verification_failed'],['blocked','original_home_changed'],['blocked','restart_provider_unavailable'],['blocked','restart_config_probe_unavailable'],['blocked','profile_version_unsupported'],['blocked','launch_profile_missing']] as const){
+    f.store.setSetting('managedRecovery:'+f.x.id,{state,preconditionCode,sessionId:f.x.sessionId,pairId:f.store.pairFor(f.x.id)!.id});
+    const issue=f.controller.runtimeIssues([f.x.id],true)[0]!;
+    assert.equal(issue.retry_command,undefined);assert.equal(issue.exit_command,'nxbridge unpair --member '+f.x.id);
+    assert.match(issue.message,/还没发出的消息会作废/);assert.equal(f.controller.deliveryHold(f.x.id),'restart_incomplete');
+  }
+  f.store.setSetting('managedRecovery:'+f.x.id,{state:'unknown',sessionId:'old-session',pairId:f.store.pairFor(f.x.id)!.id});
+  const current=f.controller.runtimeIssues([f.x.id])[0]!;
+  assert.equal(current.exit_command,undefined);assert.equal(current.retry_command,'nxbridge restart codex --member '+f.x.id);
+  f.store.setSetting('managedRecovery:'+f.x.id,{state:'pending',preconditionCode:'runtime_launch_unconfirmed',sessionId:f.x.sessionId,pairId:f.store.pairFor(f.x.id)!.id});
+  assert.equal(f.controller.runtimeIssues([f.x.id])[0]!.exit_command,undefined);
+  const runtime=runtimeFor(f.home,{peerId:f.x.id})!.value;
+  saveManagedRuntime(f.home,{...runtime,coldResumeUnconfirmed:{sessionId:f.x.sessionId!,pid:runtime.pid!,procStart:runtime.procStart!,attempts:2,transportClosed:true}});
+  f.hooks.endpoint=()=>undefined;
+  assert.equal(f.controller.runtimeIssues([f.x.id])[0]!.exit_command,'nxbridge unpair --member '+f.x.id);
+});
+
 test('离线回退按最近登记时间选端点，旧代次的字典序不覆盖新路由，活动端点仍优先',t=>{
   const f=fixture(t),original=f.store.endpoint(f.x.id)!;
   for(const endpoint of f.store.endpoints(f.x.id))f.store.saveEndpoint({...endpoint,active:false,seenAt:0});

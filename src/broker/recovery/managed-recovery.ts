@@ -5,8 +5,10 @@ import type { Endpoint, Host, Pair, Peer } from '../../types.js';
 import {BridgeError,DeliveryError,describeError} from '../../shared/errors.js';
 import { normalizedHome } from '../../integration/hooks/session-bindings.js';
 import { deterministicLaunchFailure, type LaunchPark } from '../../hosts/launch-park.js';
-import { codexRecycleFenced, type CodexRecycleOperation, type CodexRecycleDecision } from './codex-recycle.js';
+import { retryableRestartConfigFailure } from '../../hosts/launch-failure.js';
+import { codexRecycleCompleted, codexRecycleFenced, type CodexRecycleOperation, type CodexRecycleDecision } from './codex-recycle.js';
 import { RECOVER_PARTNER_DESCRIPTION, RECYCLE_CLEANUP_USER_STEP, RECYCLE_OLD_UNKNOWN_USER_STEP } from '../stuck-session-text.js';
+import { exitWaitingStep, unpairCommand } from '../../hosts/codex/codex-hook-text.js';
 
 
 export interface RecoveryNotice {
@@ -32,12 +34,13 @@ export interface ManagedIncident {
   recyclePublication?:CodexRecycleDecision;
 }
 export const managedRecoveryKey=(peerId:string)=>'managedRecovery:'+peerId;
-const blocksOrdinary=(value:ManagedIncident|undefined)=>!!value?.recycle&&value.recycle.phase!=='handback';
+const blocksOrdinary=(value:ManagedIncident|undefined)=>!!value?.recycle&&value.recycle.phase!=='handback'&&!codexRecycleCompleted(value);
 const delays=[0,30000,120000];
 const preconditions=new Set(['launch_proxy_unavailable','launch_probe_unavailable','bootstrap_required','claude_background_unavailable','claude_bypass_consent_required','claude_bypass_disabled','claude_inbound_restricted','claude_policy_unverified','claude_native_recovery_waiting','foreground_active','session_changed']);
 export function recoveryPrecondition(error:unknown):boolean{
   if(deterministicLaunchFailure(error))return true;
-  if(preconditions.has((error as {code?:string})?.code??''))return true;
+  const code=(error as {code?:string})?.code;
+  if(retryableRestartConfigFailure(code)||preconditions.has(code??''))return true;
 
   return /(?:workspace|directory|project).{0,60}(?:not trusted|untrusted)|no rollout found|session.{0,30}not found|failed to (?:load|parse).{0,30}config/i.test(describeError(error));
 }
@@ -48,7 +51,7 @@ export function recoveryUserStep(peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIn
   const sid=incident.sessionId,home=incident.configHome?'配置目录 '+incident.configHome:'原来的配置目录',
     entry=incident.proof.executable?`原来的 ${peer.host} 入口（${incident.proof.executable}）`:`原来的 ${peer.host} 启动方式`;
 
-  if(incident.state==='unknown')return `运行 nxbridge status 核对上次启动结果；确认之前不要再次启动或恢复会话 ${sid}`;
+  if(incident.state==='unknown')return `运行 nxbridge status 核对上次启动结果；确认之前不要再次启动或恢复会话 ${sid}。不想等的话，${exitWaitingStep(unpairCommand(incident.peerId))}`;
   switch(incident.preconditionCode){
     case 'codex_recycle_old_holder':
       return RECYCLE_CLEANUP_USER_STEP;
@@ -66,8 +69,11 @@ export function recoveryUserStep(peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIn
       const stage=incident.recycle,revision=stage?.phase==='held'?stage.basis?.decision.revision:undefined;
       return revision?`在独立终端运行 nxbridge recover codex --member ${incident.peerId} --recycle --incident ${incident.id} --revision ${revision} --reason "填写原因"`:'运行 nxbridge recover codex --dry-run 核对当前回收证据';
     }
-    case 'owned_profile_unverified':case 'restart_profile_unverified':
-      return '告诉 Claude，由它帮你查原来的设置并决定怎么处理';
+    case 'owned_profile_unverified':case 'restart_profile_unverified':case 'restart_profile_changed':
+      return `原来的设置核对不了，nxbridge 不会换别的设置硬接。告诉 Claude，由它帮你查原因；确定恢复不了的话，${exitWaitingStep(unpairCommand(incident.peerId))}`;
+
+    case 'restart_provider_unavailable':case 'restart_provider_conflict':case 'restart_config_unavailable':case 'restart_config_probe_unavailable':case 'restart_config_probe_unsupported':
+      return `按上面的原因改好配置或 Codex 入口后，nxbridge 会自动按原会话恢复，不用再运行命令；不打算改的话，${exitWaitingStep(unpairCommand(incident.peerId))}`;
 
     case 'bootstrap_required':
       return(peer.host==='codex'?'Claude 会先试着运行一次；不行的话，':'')+'在 Claude/Codex 之外的普通 PowerShell 里运行 nxbridge bootstrap';
@@ -182,7 +188,7 @@ export class ManagedRecovery {
       const previous=this.get(peer.id),home=normalizedHome(proof.configHome??endpoint?.configHome??previous?.configHome??'');
 
       if(previous&&codexRecycleFenced(previous))return previous;
-      if(previous&&previous.sessionId===peer.sessionId&&previous.configHome===home&&previous.state!=='closed'
+      if(previous&&previous.sessionId===peer.sessionId&&previous.configHome===home&&previous.state!=='closed'&&!codexRecycleCompleted(previous)
         &&(!previous.recycle||previous.pairId===pair.id)){
 
         if(!previous.recycle)previous.pairId=pair.id;
@@ -239,6 +245,7 @@ export class ManagedRecovery {
     const last=current.attempts.at(-1);
     if(error){
       if(last?.state==='claimed'){last.state=uncertain?'unknown':'failed';last.error=describeError(error).slice(0,1200);}
+      delete current.precondition;delete current.preconditionCode;delete current.launchPark;
       current.error=describeError(error).slice(0,1200);current.state=uncertain?'unknown':current.attempts.filter(row=>!row.extra&&!row.user).length>=3?'exhausted':'pending';
       current.nextAt=this.now()+(current.attempts.length?(delays[current.attempts.filter(row=>!row.extra).length]??120000):30000);this.stable.delete(value.peerId);
     }else{if(last?.state==='claimed'||last?.state==='unknown')last.state='ready';current.state='ready';current.nextAt=0;delete current.error;delete current.precondition;delete current.preconditionCode;delete current.launchPark;}

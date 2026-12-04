@@ -18,7 +18,7 @@ import { codexServerVersion } from './codex-client-identity.js';
 import { verifyCodexNativeGeneration, verifyDedicatedCodex } from './codex-isolation.js';
 import { codexParent, codexSubagent } from './codex-lineage.js';
 import { loadedCodexThreads } from './codex-restart.js';
-import { prepareRestartProfile } from './codex-restart-profile.js';
+import { codexRestartSourceId, prepareRestartProfile } from './codex-restart-profile.js';
 import { timeCodexRestart } from './codex-restart-timing.js';
 import { builtinCodexPermission, normalizedPermission, planCodexResume, readSessionProfile, verifyRestartProfileCurrent, withPersistedCodexPermission, type SessionProfile } from './codex-session-profile.js';
 
@@ -251,7 +251,7 @@ export async function collectCodexRecycleEvidence(options:CollectOptions):Promis
     if(refreshed.size!==registry.size||[...refreshed].some(threadId=>!registry.has(threadId)))throw lineageError();
     work.lastProgressAt=lastProgressAt;
     if(work.activeTurnIds.length||work.roles.length||work.unresolved.length)work.progress='unknown';
-    return {runtime,profile,evidence:{kind:'available',old,profile:{sourceId:runtime.id,sessionId:id,file,settingsKey:settingsKey(args,profile,runtime),lineage:originalRootOmitted?'saved_rollout':'native_catalog',
+    return {runtime,profile,evidence:{kind:'available',old,profile:{sourceId:codexRestartSourceId(home,peer.id,id)??runtime.id,sessionId:id,file,settingsKey:settingsKey(args,profile,runtime),lineage:originalRootOmitted?'saved_rollout':'native_catalog',
       launch:{executable:runtime.executable,version,configHome:runtime.configHome,method:runtime.launchMethod,profileId:runtime.profileId,commandKey:runtime.launchCommandKey}},work}};
   }catch(error){
     if(!eligible&&!(error instanceof BridgeError&&isCodexRecycleTransientObservation(error.code)))return {evidence:{kind:'natural'}};

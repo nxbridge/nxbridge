@@ -28,7 +28,7 @@ function hookNotices(issues:any[]|undefined,name:(peerId:string)=>string|undefin
     }else if(issue?.code==='hooks_refresh_pending'&&issue.peerId){
       if(seen.has('refresh:'+issue.peerId))continue;seen.add('refresh:'+issue.peerId);
       const label=name(issue.peerId);
-      lines.push((label?`后台 Codex「${label}」：`:'')+hookRefreshMessage((issue.state??'waiting_idle') as HookRefreshState,issue.retry_command??'',true,issue.blocker,issue.error,hookRefreshWorkBlocker(issue.work_blocker)));
+      lines.push((label?`后台 Codex「${label}」：`:'')+hookRefreshMessage((issue.state??'waiting_idle') as HookRefreshState,issue.retry_command??issue.exit_command??'',true,issue.blocker,issue.error,hookRefreshWorkBlocker(issue.work_blocker)));
     }
   }
   return lines.map(terminalText);
@@ -110,6 +110,9 @@ export function formatStatus(status:any):string{
   const labels:Record<string,string>={ready:'就绪',busy:'工作中',needsHuman:'等待用户',offline:'离线',unknown:'未知',paused:'已暂停',starting:'启动中'};
   const health=(p:any)=>providerStatusText(p.health)?` · ${providerStatusText(p.health)}`:p.health?.state==='networkRetrying'?` · 网络重连中${p.health.retry?.attempt!==undefined?`，第 ${p.health.retry.attempt}/${p.health.retry.max} 次`:''}，从 ${new Date(p.health.retry.since).toLocaleString('zh-CN',{hour12:false})} 开始`:p.health?.state==='silent'?(p.health.progressEvidence===false?' · 进度暂时无法观测（读不到最新一步，不代表卡住）':` · 已 ${Math.floor((Date.now()-p.health.lastProgressAt)/60000)} 分钟未见进展，原因未知`):p.health?.state==='waitingTool'?' · 正在等待工具或命令执行完成':p.health?.state==='failed'?` · 这一轮执行失败：${p.health.error??'原因未知'}`:'';
   const recoveryExhausted=(p:any)=>p.recovery?.state==='exhausted';
+
+  const historyRecovery=(p:any)=>{const r=p?.hosting?.history_recovery;return Number.isSafeInteger(r?.fragments)&&r.fragments>0
+    ?[`后台 ${p.host==='claude'?'Claude':'Codex'} 的会话记录里${r.fragments>1?`有 ${r.fragments} 段`:'有一段'}是以前意外中断（比如机器重启或进程被结束）时没写完的内容，恢复时和 Codex 自己一样跳过了；会话按最后一份完整的记录接着跑，当时还没保存好的进度可能已经丢了。`]:[];};
   const line=(title:string,p:any)=>`${title}：${p.name} · ${labels[p.state]??p.state}${p.launchFailure&&!recoveryExhausted(p)?(UNRETRYABLE_LAUNCH.has(p.launchFailure.code)?' · 没法自动恢复：'+p.launchFailure.message+'；消息已保留':' · 启动失败：'+p.launchFailure.message+'；消息已保留。修复后重试：nxbridge open '+p.host+' --member '+p.id):''}${p.context?.transitioning?' · 正在切换对话，消息等新对话开始后送达':''}${p.model?' · '+p.model:''}${p.effort!==undefined?' / '+p.effort:''}${p.serviceTier!==undefined?' / 服务档位 '+(p.serviceTier??'未指定'):''}${profileSourceText(p)}${health(p)}${p.backgroundMode==='child'?' · 托管子进程'+(recoveryExhausted(p)?'':'；接管：'+p.takeoverCommand):''}`;
   const summary=!status.paired?(status.pair_lost?'原配对 '+status.pair_lost.pair_id+' 被意外解除；原搭档「'+status.pair_lost.partner_name+'」。原因：'+lossReason(status.pair_lost.reason)+(status.pair_lost.actor?'（'+status.pair_lost.actor+'）':'')+'。\n'+lossRestore(status.pair_lost)+'\n不再需要时清除提示：nxbridge unpair --member '+status.self.id:'待配对。首次发信按需配对。'):[
     `${status.paused?'配对已暂停（nxbridge resume'+(status.self?.id?' --member '+status.self.id:'')+' 恢复）':'已配对'}`,
@@ -117,6 +120,7 @@ export function formatStatus(status:any):string{
     ...[status.self,status.partner].flatMap(p=>p.delivery_wait?[p.delivery_wait.message]:[]),
 
     ...[status.self,status.partner].flatMap(p=>p?.hosting?.held_unsent&&p.hosting.delivery_hold?.status?[`消息暂缓：${p.hosting.delivery_hold.status}`]:[]),
+    ...[status.self,status.partner].flatMap(historyRecovery),
     ...(status.self.enabled===false?['本窗口的 nxbridge 已关闭；窗口和配对保留。']:[]),
     ...(status.partner.enabled===false?['搭档的 nxbridge 已关闭；发信已停用，不会自动启动替代窗口。']:[]),
     ...(status.partner.retryBudget?.warning?[status.partner.retryBudget.warning]:[]),

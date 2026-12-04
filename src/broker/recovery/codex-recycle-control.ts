@@ -10,7 +10,7 @@ import { sameDirectory } from '../../shared/files.js';
 import type { DeliveryHealth } from '../health/delivery.js';
 import { memberEnabled } from '../member-control.js';
 import { hostingRecord, writeHosting } from './session-hosting.js';
-import { CodexRecycle, codexRecycleFenced, codexRecycleNoticeKey, codexRecycleWorkKind, type CodexRecycleAcceptance, type CodexRecycleOperation, type CodexRecycleTrigger, type CodexRecycleWork } from './codex-recycle.js';
+import { CodexRecycle, codexRecycleCompleted, codexRecycleFenced, codexRecycleNoticeKey, codexRecycleWorkKind, type CodexRecycleAcceptance, type CodexRecycleOperation, type CodexRecycleTrigger, type CodexRecycleWork } from './codex-recycle.js';
 import { recoveryUserStep, type ManagedIncident, type ManagedRecovery } from './managed-recovery.js';
 import { RECYCLE_AMBIGUOUS_USER_STEP, RECYCLE_CLEANUP_USER_STEP, RECYCLE_OLD_UNKNOWN_USER_STEP, recycleAcceptanceLapsedNotice, recycleAcceptanceQueuedResult, recycleAuthorityLostNotice, recycleCleanupBlockedNotice, recycleDoneNotice, recycleHeldNotice, recycleLaunchUnknownNotice, recycleOldUnknownNotice, recycleStopFailedNotice, recycleStopFailedPendingNotice, recycleRefusedResult, staleRevisionResult, stuckNotice, stuckStatusText, stuckUserLine, type AuthorityLoss, type OldOutcome, type RecycleStage, type StaleChange, type StuckProgress, type StuckTrigger, type SuspendReason } from '../stuck-session-text.js';
 
@@ -153,6 +153,12 @@ export class CodexRecycleControl {
     if(!pair||peer.host!=='codex'||!peer.sessionId||!codex.recycleHost)return false;
     let incident=recovery.get(peer.id);
     const candidate=store.setting<Candidate>(marker(peer.id));
+    if(codexRecycleCompleted(incident)){
+      this.finalizeProfile(incident!);
+
+      if(!candidate)return false;
+      incident=this.services.incident(peer);
+    }
     const operation=incident?.state==='closed'?undefined:incident?.recycle;
     if(!operation&&(!candidate||candidate.pairId!==pair.id||candidate.sessionId!==peer.sessionId))return false;
     const cancelDecisions=(keep?:string)=>delivery.cancelKind(pair.id,pair.claude,'codex_recycle_decision:'+peer.id,keep);

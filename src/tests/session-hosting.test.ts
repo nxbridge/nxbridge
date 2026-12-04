@@ -545,6 +545,29 @@ test('普通冷恢复的核验门禁成功后解除，显式接管仍保留自�
   assert.equal(hostingGate(f.store,f.store.peer(f.x.id)),true);assert.equal(hostingStatus(f.store,f.store.peer(f.x.id))?.phase,'adopting');
 });
 
+for(const kind of ['current','stale','user-paused','unsubscribed'] as const)test('当前原生订阅回执结清旧错误，仅解除本次重启暂停：'+kind,t=>{
+  const f=fixture(t);f.store.pair(f.c.id,f.x.id);
+  const peer=f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'paused',pauseReason:kind==='user-paused'?undefined:'restart_incomplete'});
+  const endpoint={...f.store.endpoint(peer.id)!,runtimeId:'current-generation'};f.store.saveEndpoint(endpoint);
+  writeHosting(f.store,peer,{verified:false,verifying:true,verificationRuntimeId:endpoint.runtimeId,verificationError:{code:'restart_incomplete',message:'旧错误',pauseDetail:{code:'service_tier_mismatch',saved:'standard',live:'fast'}}});
+  if(kind==='unsubscribed')t.mock.method(f.codex,'hasSubscription',()=>false);
+  f.codex.emit('sessionVerified',{memberId:peer.id,sessionId:peer.sessionId,runtimeId:kind==='stale'?'old-generation':endpoint.runtimeId});
+  const settled=kind==='current'||kind==='user-paused',hosting=hostingRecord(f.store,f.store.peer(peer.id))!;
+  assert.equal(hosting.verificationError===undefined,settled);assert.equal(hosting.verified,settled);
+  assert.equal(f.store.peer(peer.id).state,kind==='current'?'ready':'paused');
+  assert.equal(f.store.peer(peer.id).pauseReason,kind==='current'?undefined:peer.pauseReason);
+});
+
+test('恢复提示在当前运行时完成下一轮后消失，旧地址回执不清除',async t=>{
+  const f=fixture(t);f.store.pair(f.c.id,f.x.id);const peer=f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'ready'}),endpoint=f.store.endpoint(peer.id)!;
+  writeHosting(f.store,peer,{verified:true,historyRecovery:{fragments:1,bytes:2032}});
+  const message={method:'turn/completed',params:{threadId:peer.sessionId,turn:{id:'after-recovery',status:'completed'}}};
+  f.codex.emit('native',{address:'unix://old-generation',message});await f.broker.pump();
+  assert.deepEqual(hostingStatus(f.store,f.store.peer(peer.id))?.history_recovery,{fragments:1,bytes:2032});
+  f.codex.emit('native',{address:endpoint.address,message});await f.broker.pump();
+  assert.equal(hostingStatus(f.store,f.store.peer(peer.id))?.history_recovery,undefined);
+});
+
 test('失败核验显示阻塞，用户重新打开或释放后不继承后台门禁，旧代次成功不能解除新门禁',t=>{
   const f=fixture(t);f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});
   const event={memberId:f.x.id,sessionId:f.x.sessionId,runtimeId:'new-runtime',endpoint:'unix://new'};

@@ -192,7 +192,27 @@ for(const name of ['receive_messages','mcp__claude__receive_messages','read_mess
   for(const rows of [[meta,call],[meta,output],[meta,output,call],[meta,call,call,output],[meta,call,output,output],[meta,{...call,payload:{...call.payload,name:'send_message'}},output],[meta,call,{...output,payload:{...output.payload,call_id:'other'}}]])assert.equal((await read(rows)).receipts.length,0);
   assert.equal((await read([meta,call,output],'other')).status,'unsupported');
   writeFileSync(file,[meta,call,output].map(row=>JSON.stringify(row)).join('\n')+'\n{"type":','utf8');const partial=await readCodexHistory(file,'thread');assert.equal(partial.status,'supported');assert.equal(partial.complete,false);assert.equal(partial.receipts.length,1);
-  writeFileSync(file,JSON.stringify(meta)+'\n{"type":\n'+JSON.stringify(call)+'\n','utf8');assert.equal((await readCodexHistory(file,'thread')).status,'unsupported');
+  writeFileSync(file,JSON.stringify(meta)+'\n{"type":\n'+JSON.stringify(call)+'\n','utf8');
+  const damaged=await readCodexHistory(file,'thread');assert.equal(damaged.status,'supported');assert.equal(damaged.complete,false);
+});
+
+test('原生坏行整条跳过，保留独立回执，缺口不能证明消息未提交或跨进程跳过',async t=>{
+  const file=path.join(temporary(t),'damaged-receipts.jsonl'),id='damaged-receipts';
+  const line=(type:string,payload:object)=>JSON.stringify({type,payload})+'\n';
+  const call=(call_id:string)=>line('response_item',{type:'function_call',call_id,name:'receive_messages',namespace:'claude'});
+  const result=(call_id:string)=>line('response_item',{type:'function_call_output',call_id,output:JSON.stringify({messages:[{message_id:call_id}]})});
+  writeFileSync(file,line('session_meta',{id})+call('before')+result('before')+call('cross'));
+  await readCodexHistory(file,id,{checkpoint:true});
+  appendFileSync(file,Buffer.concat([Buffer.alloc(2032),Buffer.from(call('glued')+result('glued')+result('cross')+call('after')+result('after'))]));
+  const repaired=await readCodexHistory(file,id,{checkpoint:true});
+  assert.equal(repaired.status,'supported');assert.equal(repaired.complete,false);assert.equal(repaired.checkpoint,undefined);
+  assert.deepEqual(repaired.receipts.map(receipt=>receipt.messageId),['before','after']);
+  assert.equal(repaired.cursor?.offset,fs.statSync(file).size);
+  const fresh=await readCodexHistory(file,id,{tail:true});appendFileSync(file,call('new')+result('new'));
+  const later=await readCodexHistory(file,id,{cursor:fresh.cursor});
+  assert.equal(later.complete,true);assert.deepEqual(later.receipts.map(receipt=>receipt.messageId),['new']);
+  appendFileSync(file,Buffer.from([0xc3,10]));
+  assert.equal((await readCodexHistory(file,id)).status,'unavailable');
 });
 
 test('大历史只读取新增完整行；部分尾行不抹掉已验证回执，也不能证明调用缺席',async t=>{

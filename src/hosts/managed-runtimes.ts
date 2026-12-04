@@ -14,6 +14,8 @@ export interface ManagedRuntime {
   id:string;peerId?:string;owner:string;kind:'owned'|'legacy';state:'starting'|'ready'|'failed';
   endpoint:string;pid?:number;procStart?:string;wrapperPid?:number;wrapperProcStart?:string;
   configHome?:string;launchMethod?:string;createdAt:number;error?:string;failureCode?:string;launchSettled?:boolean;bootstrapRevision?:string;
+
+  posixLaunchOwner?:OwnedIdentity;
   dedicated?:boolean;executable?:string;launchCommandKey?:string;version?:string;sessionId?:string;profileId?:string;authenticatedLoopback?:boolean;
 
   launchEnvironment?:{path?:string;pathExt?:string};
@@ -114,6 +116,13 @@ function runtimePredatesBoot(runtime:ManagedRuntime,records:OwnedProcessRecord[]
   const current=currentLinuxBootId();
   return!!runtime.bootId&&!!current&&runtime.bootId!==current||records.some(record=>matchesRuntime(record,runtime)&&ownedRecordPredatesBoot(record));
 }
+async function abandonedPosixLaunch(home:string,runtime:ManagedRuntime):Promise<boolean>{
+  const owner=runtime.posixLaunchOwner;
+  if(!owner||await ownedProcessState(owner)!=='dead')return false;
+
+  const current=runtimeFor(home,{id:runtime.id})?.value;
+  return current?.posixLaunchOwner?.pid===owner.pid&&current.posixLaunchOwner.startedAt===owner.startedAt;
+}
 export async function managedRuntimeState(home:string,runtime:ManagedRuntime,records?:OwnedProcessRecord[]):Promise<ProcessState>{
   const proof=records??ownedProcesses(home).records,identities=new Map<string,{identity:{pid:number;startedAt:string};record?:OwnedProcessRecord}>();
   if(runtimePredatesBoot(runtime,proof))return'dead';
@@ -127,6 +136,7 @@ export async function managedRuntimeState(home:string,runtime:ManagedRuntime,rec
   const states=await Promise.all([...identities.values()].map(value=>value.record?ownedRecordState(value.record):ownedProcessState(value.identity)));
   if(states.includes('alive'))return'alive';
   if(states.includes('unknown'))return'unknown';
+  if(await abandonedPosixLaunch(home,runtime))return'dead';
   if(!runtime.pid&&!runtime.launchSettled&&!containerProof)return'unknown';
   return identities.size||runtime.launchSettled?'dead':'unknown';
 }

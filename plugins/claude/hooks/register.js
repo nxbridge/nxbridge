@@ -44,6 +44,7 @@ const INTEGRATION_TEXT = {
     if (issue?.state === 'restarting') return '正在按原会话重启后台 Codex，加载更新后的插件';
 
     if ((issue?.state === 'blocked' || issue?.state === 'waiting_idle') && /^(root|child)_terminal$/.test(issue?.work_blocker?.kind ?? '')) return `后台 Codex 要等${issue.work_blocker.kind === 'child_terminal' ? '子代理的' : '它的'}后台终端任务结束才能自动重启（Codex 记录它还没结束），nxbridge 不会去结束它（详情见 /nxbridge）`;
+    if (issue?.state === 'held' && typeof issue?.exit_command === 'string' && issue.exit_command.startsWith('nxbridge unpair')) return `后台 Codex 暂时还不能按原来的设置恢复，已暂停投递；原因修好后会自动恢复，不想等可运行 ${issue.exit_command} 解除配对（会作废还没发出的消息，详情见 /nxbridge）`;
     if (issue?.state === 'held') return command
       ? `后台 Codex 的自动重启没能确认完成，已暂停给它投递：等它空闲后在 Codex 之外的终端运行 ${command}`
       : '后台 Codex 的自动重启没能确认完成，已暂停给它投递（运行 /nxbridge 查看）';

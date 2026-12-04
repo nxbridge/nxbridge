@@ -27,6 +27,14 @@ import { requireIndependentWindows } from './support/windows-job.js';
 
 function record(home:string,peerId:string,patch:Partial<ManagedRuntime>={}):ManagedRuntime{return{id:randomUUID(),peerId,owner:managedMarker(home),kind:'owned',state:'starting',endpoint:'unix://'+path.join(home,peerId+'.sock'),createdAt:Date.now(),...patch};}
 
+test('失败状态的存活代次仍阻止与另一个预约重复启动',async t=>{
+  const home=temporary(t);await ensureHome(home);const identity=await processIdentity(process.pid),adapter=new CodexAdapter(DEFAULT_CONFIG,home);t.after(()=>adapter.close());
+  saveManagedRuntime(home,record(home,'same',{state:'failed',configHome:home,pid:identity.pid,procStart:identity.startedAt}));
+  saveManagedRuntime(home,record(home,'same',{state:'starting',endpoint:'unix://second',configHome:home}));
+  const connecting=t.mock.method(adapter,'connect',async()=>assert.fail('多个未退出代次不能先选一个再核对'));
+  await assert.rejects(adapter.ensureEndpoint(home,'same'),{code:'runtime_ambiguous'});assert.equal(connecting.mock.callCount(),0);
+});
+
 test('原生恢复只借用同配置目录中实际加载的明确会话，死代次与未加载线程不接管',async t=>{
   const home=temporary(t);await ensureHome(home);const identity=await processIdentity(process.pid),adapter=new CodexAdapter(DEFAULT_CONFIG,home);t.after(()=>adapter.close());
   const a=record(home,'loaded',{state:'ready',configHome:home,pid:identity.pid,procStart:identity.startedAt});saveManagedRuntime(home,a);
@@ -185,6 +193,65 @@ test('没有启动证明的失败预约保持未知；只有已确认没有进�
   assert.equal(await managedRuntimeState(home,a),'unknown');assert.equal(await managedRuntimeState(home,{...a,launchSettled:true}),'dead');
   saveManagedRuntime(home,a);const adapter=new CodexAdapter(DEFAULT_CONFIG,home);t.after(()=>adapter.close());t.mock.method(adapter,'connect',async()=>{throw Error('无端点');});
   await assert.rejects(adapter.ensureEndpoint(home,'a'),{code:'runtime_launch_unconfirmed'});
+});
+
+for(const cut of ['预约后','监督进程创建后','归属登记后'] as const)test(`POSIX 创建者在${cut}被杀，下一实例核验未启动并重新创建`,{skip:process.platform==='win32',timeout:30000},async t=>{
+  const home=temporary(t);await ensureHome(home);
+  const script=path.join(home,'fake-codex.cjs'),started=path.join(home,'native-started'),supervisor=path.join(home,'supervisor');
+  writeFileSync(script,`const fs=require('node:fs');if(process.argv.includes('--help'))process.stdout.write('fixture app-server');else{fs.writeFileSync(${JSON.stringify(started)},process.env.NXBRIDGE_OWNED_LAUNCH);setInterval(()=>{},1000);}`,'utf8');
+  const config={...DEFAULT_CONFIG,codexCommand:[process.execPath,script],codexHome:home};
+  const ownerSource=`
+import {ChildProcess} from 'node:child_process';
+import {writeFileSync} from 'node:fs';
+import {CodexAdapter} from ${JSON.stringify(new URL('../hosts/codex/adapter.js',import.meta.url).href)};
+const home=${JSON.stringify(home)},adapter=new CodexAdapter(${JSON.stringify(config)},home),kill=()=>process.kill(process.pid,'SIGKILL');
+const afterSpawn=${cut==='监督进程创建后'},stopAtCheck=${cut==='归属登记后'?2:1};let checks=0;
+if(afterSpawn){
+ const spawn=ChildProcess.prototype.spawn;
+ ChildProcess.prototype.spawn=function(options){
+  const result=spawn.call(this,options);
+  let request;try{request=JSON.parse(Buffer.from(options.args.at(-1),'base64').toString('utf8'));}catch{}
+  if(request?.waitForNative===true){
+   writeFileSync(${JSON.stringify(supervisor)},JSON.stringify(this.pid));
+   kill();
+  }
+  return result;
+ };
+}
+await adapter.ensureEndpointInner(home,'interrupted',undefined,home,undefined,undefined,undefined,undefined,afterSpawn?undefined:()=>{if(++checks===stopAtCheck)kill();});`;
+  const owner=spawn(process.execPath,['--input-type=module','-e',ownerSource],{stdio:['ignore','ignore','inherit']}),closed=once(owner,'close');
+  t.after(async()=>{if(owner.exitCode===null&&owner.signalCode===null)owner.kill();await closed;assert.deepEqual(await releaseRecordedProcesses(home,()=>true),[]);});
+  assert.deepEqual(await closed,[null,'SIGKILL']);
+  const abandoned=runtimeFor(home,{peerId:'interrupted'})!.value;
+  const proof=ownedProcesses(home).records.find(value=>value.proof.launchId===abandoned.id);
+  if(cut==='归属登记后'){
+    assert.ok(proof);assert.equal(proof.native,undefined);assert.equal(abandoned.posixLaunchOwner,undefined);
+    assert.equal(abandoned.wrapperPid,proof.identity.pid);assert.equal(abandoned.wrapperProcStart,proof.identity.startedAt);
+  }else{
+    assert.equal(abandoned.posixLaunchOwner?.pid,owner.pid);assert.equal(abandoned.wrapperPid,undefined);assert.equal(proof,undefined);
+  }
+  assert.equal(existsSync(supervisor),cut==='监督进程创建后');
+  if(proof||existsSync(supervisor)){
+    const identity=proof?.identity??await processIdentity(JSON.parse(readFileSync(supervisor,'utf8'))).catch(error=>{if((error as BridgeError).code!=='process_missing')throw error;});
+    const deadline=Date.now()+5000;
+    while(identity&&await ownedProcessState(identity)!=='dead'){assert.ok(Date.now()<deadline,'监督进程未退出');await delay(20);}
+  }
+  assert.equal(existsSync(started),false,'没有归属凭据时不能启动原生入口');
+  assert.equal(await managedRuntimeNativeState(home,abandoned),'dead');
+
+  const resumed=new CodexAdapter(config,home);t.after(()=>resumed.close());
+  const handshake=async()=>{
+    const deadline=Date.now()+5000;
+    while(!existsSync(started)){assert.ok(Date.now()<deadline,'替代原生入口未启动');await delay(20);}
+    const replacement=runtimeFor(home,{peerId:'interrupted'})!.value;
+    assert.notEqual(replacement.id,abandoned.id);
+    assert.equal(replacement.posixLaunchOwner,undefined);assert.equal(readFileSync(started,'utf8'),'codex:'+replacement.id);
+    assert.ok(ownedProcesses(home).records.some(value=>value.proof.launchId===replacement.id&&value.identity.pid===replacement.wrapperPid));
+    throw new BridgeError('process_launch_unverified','夹具阻止原生握手');
+  };
+  t.mock.method(resumed as any,process.platform==='darwin'?'declareRuntimeNative':'connect',handshake);
+  await assert.rejects(resumed.ensureEndpoint(home,'interrupted'),{code:'process_launch_unverified'});
+  assert.equal(runtimeFor(home,{id:abandoned.id}),undefined);
 });
 
 test('协调器在声明前退出，下一实例回收仅剩辅助进程的原容器再解除启动预约',{skip:process.platform==='win32',timeout:30000},async t=>{

@@ -71,6 +71,68 @@ test('待提交的档位不会被旧档位或无档位的观察提前标为已�
   assert.deepEqual(f.calls,[selected]);assert.equal(f.broker.profiles.blocks(f.store.peer(f.x.id)),false);
 });
 
+test('档位单独排队时仍可取件，已核验的模型和强度随会话保留',async t=>{
+  const f=owned(t),peer=()=>f.store.peer(f.x.id),profile={model:'old',effort:'low',serviceTier:'fast'};
+  await f.broker.dispatch('partner.profile',{actor,action:'set',...profile});
+  f.store.updatePeer(f.x.id,{state:'busy'});
+  const pending=await f.broker.dispatch('partner.profile',{actor,action:'set',serviceTier:'standard'}) as any;
+  assert.equal(pending.status,'pending');assert.equal(pending.delivery_held,false);
+  assert.deepEqual(pending.requested,{...profile,serviceTier:'standard'});assert.equal(f.calls.length,1);
+  const message=f.store.accept(f.store.pairFor(f.x.id)!,f.c,'忙碌时仍可取件','tier-pending-pickup');
+  const received=f.broker.receive({host:'codex',sessionId:peer().sessionId!,callId:'tier-pending-receive'}) as any;
+  assert.equal(received.status,'received');assert.equal(received.messages[0].message_id,message.id);
+
+  const reloaded=new PartnerProfiles(f.store,f.c.cwd,f.broker.config);
+  assert.equal(reloaded.blocks(peer()),false);
+  const endpoint=f.store.endpoint(f.x.id)!;
+  f.store.deactivate(f.x.id);f.store.saveEndpoint({...endpoint,epoch:'new-native'});
+  assert.equal(reloaded.blocks(peer()),true,'新宿主先核验原来的模型和强度');
+  reloaded.observed(peer(),{serviceTier:'fast'});assert.equal(reloaded.blocks(peer()),true);
+  reloaded.observed(peer(),profile);
+  assert.equal(reloaded.blocks(peer()),false);assert.equal(reloaded.intent(peer())?.status,'pending');
+  f.store.updatePeer(f.x.id,{effort:'high'});
+  assert.equal(reloaded.blocks(peer()),true,'已有强度偏离仍拦住投递');
+  f.store.updatePeer(f.x.id,{effort:'low',state:'ready'});
+  await (f.broker as any).profileCoordination.apply(peer());
+  assert.deepEqual(f.calls,[profile,{serviceTier:'standard'}]);
+  assert.equal(reloaded.view(peer()).status,'applied');assert.equal(reloaded.blocks(peer()),false);
+});
+
+test('档位单独切换回执不明时继续投递，后续只读核对保留实际档位',async t=>{
+  const f=owned(t),peer=()=>f.store.peer(f.x.id);
+  const selected={model:'old',effort:'low',serviceTier:'fast'};
+  await f.broker.dispatch('partner.profile',{actor,action:'set',...selected});
+  let reads=0;
+  (f.codex as any).setProfile=async(_peer:Peer,_endpoint:Endpoint,profile:ModelProfile)=>{
+    assert.deepEqual(profile,{serviceTier:'standard'});
+    throw profileChangeFailure(new DeliveryError('timeout','档位回执不明'),true);
+  };
+  (f.codex as any).readProfile=async()=>{reads++;return selected;};
+  const failed=await f.broker.dispatch('partner.profile',{actor,action:'set',serviceTier:'standard'}) as any;
+  assert.equal(failed.status,'failed');assert.equal(failed.delivery_held,false);assert.equal(failed.error.code,'timeout');
+  await (f.broker as any).profileCoordination.reconcile(peer());
+  const actual=f.broker.profiles.view(peer());
+  assert.equal(reads,1);assert.equal(actual.delivery_held,false);assert.equal(actual.tier_notice?.reported,'fast');
+});
+
+test('仅档位的持久选择在创建、失败和更换宿主时均不等待设置核验',t=>{
+  const f=owned(t),pending=f.store.placeholder('codex',f.c.cwd);
+  f.broker.config.partnerProfiles={codex:{source:'host'}};
+  f.broker.profiles.set(pending,{serviceTier:'standard'});
+  assert.deepEqual(f.broker.profiles.requested(pending),{serviceTier:'standard'});
+  assert.equal(f.broker.profiles.blocks(pending),false);
+  const peer=f.store.peer(f.x.id);
+  f.broker.profiles.set(peer,{serviceTier:'standard'});
+  assert.equal(f.broker.profiles.blocks(peer),false);
+  f.broker.profiles.failed(peer,profileChangeFailure(new DeliveryError('timeout','档位回执不明'),true));
+  assert.equal(f.broker.profiles.blocks(peer),false);
+  f.broker.profiles.observed(peer,{serviceTier:'default'});
+  assert.equal(f.broker.profiles.view(peer).status,'applied');
+  const endpoint=f.store.endpoint(peer.id)!;
+  f.store.deactivate(peer.id);f.store.saveEndpoint({...endpoint,epoch:'new-native'});
+  assert.equal(f.broker.profiles.blocks(peer),false);
+});
+
 test('Codex 已接收的档位差异只提示，模型和推理强度偏离仍暂停',async t=>{
   const f=owned(t),session=f.store.peer(f.x.id).sessionId!,address=f.store.endpoint(f.x.id)!.address;
   f.store.updatePeer(f.x.id,{serviceTier:'standard'});

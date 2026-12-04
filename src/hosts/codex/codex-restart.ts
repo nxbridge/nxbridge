@@ -21,7 +21,7 @@ import type { TargetSelector } from '../../broker/pairing/admin-target.js';
 import { verifyCodexNativeGeneration, verifyDedicatedCodex } from './codex-isolation.js';
 import { codexThreadIdle } from './codex-thread-state.js';
 import {assertCodexFamilyWork,assertCodexRuntimeScope,assertCodexWorkIdle as idle,assertNoPendingCodexWork,codexThreadLoaded,durable,forgetAbsentChildControls,probeCodexChildWork,type CodexChildWorkControl} from './codex-runtime-work.js';
-import { completeRestartProfile, prepareRestartProfile } from './codex-restart-profile.js';
+import { prepareRestartProfile } from './codex-restart-profile.js';
 import type { CodexServiceTierError } from './codex-service-tier.js';
 import { timeCodexRestart, traceCodexRestartMcpCleanup,traceCodexRestartReplacement } from './codex-restart-timing.js';
 import type {CodexRuntimeRoute} from './codex-lineage.js';
@@ -37,6 +37,7 @@ interface CodexStopOptions {
   acquire?: (rpc:RpcClient,runtime:ManagedRuntime)=>Promise<SessionProfile>;
   borrowLostSocket?:(saved:ManagedRuntime,native:ProcessIdentity)=>Promise<RpcClient>;
   beforeStop?:()=>void|Promise<void>;
+  verifyResume?:(profile:SessionProfile)=>Promise<void>;
   beforeCommit?:()=>Promise<void>;
   restoring?:boolean;
   childControl?:CodexChildWorkControl;
@@ -93,7 +94,8 @@ export async function restartCodexRuntime(options:CodexStopOptions&{
     const runtime=runtimeFor(options.home,{endpoint:address});if(!runtime?.value.pid)throw new BridgeError('runtime_missing','新运行时缺少已核验的进程记录。');
     timeCodexRestart('host_post_ack',()=>{
       options.onPolicy?.(restored.policy,runtime.value.id,address);
-      completeRestartProfile(options.home,runtime.value);delete runtime.value.sessionVerification;saveManagedRuntime(options.home,runtime.value);
+
+      if(!runtime.value.sessionVerification?.restartSourceId){delete runtime.value.sessionVerification;saveManagedRuntime(options.home,runtime.value);}
     });
     return{endpoint:address,oldPid:stopped.oldPid,pid:runtime.value.pid,resumed:restored.resumed,notes:stopped.notes,...(stopped.mcpCleanup.length?{mcpCleanup:stopped.mcpCleanup}:{})};
   }catch(error){throw Object.assign(new BridgeError('restart_incomplete',`旧托管进程已停止，但原会话 ${id} 未完整恢复；已暂停自动投递。原因：`+describeError(error)),{pauseDetail:(error as Partial<CodexServiceTierError>|null)?.pauseDetail,...(stopped.mcpCleanup.length?{mcpCleanup:stopped.mcpCleanup}:{})});}
@@ -160,6 +162,7 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
       throw new RuntimeRecoveryHold(error.code,'无法确认后台 Codex 原来的模型、推理强度、服务档位和安全设置，为免换成别的设置，这次没有重启，原来的进程照常运行。');
     throw error;
   }
+  await timeCodexRestart('resume_prerequisites',()=>options.verifyResume?.(profile));
   const unloaded=live.thread.status?.type==='notLoaded';
   await verify();await assertNoPendingCodexWork(rpc,id,{allowUnloaded:unloaded});
   const verified=await readThread();inspectThread(verified,true);
@@ -179,7 +182,7 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
       if(!options.borrowLostSocket)await timeCodexRestart('dedicated_endpoint',()=>verifyDedicatedCodex(saved.endpoint,native));
     }else await inspectRuntimeScope();
     guard();
-    const preserve=options.beforeStop||options.borrowLostSocket?prepareRestartProfile(home,saved,profile):undefined;
+    const preserve=options.restoring||options.beforeStop||options.borrowLostSocket?prepareRestartProfile(home,saved,profile,{...(profile.live?{}:{recycle:true as const}),...(saved.kind==='legacy'&&options.acquire?{legacy:true as const}:{})}):undefined;
     if(options.beforeStop)await timeCodexRestart('before_stop',()=>options.beforeStop!());
     if(options.restoring)await timeCodexRestart('profile_recheck',()=>verifyRestartProfileCurrent(profile));
     if(options.beforeStop||options.borrowLostSocket){
