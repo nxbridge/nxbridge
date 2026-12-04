@@ -1197,7 +1197,7 @@ export class CodexAdapter extends EventEmitter {
     rpc.on('threadAbsent',(absent:string)=>{if(absent===id&&acknowledged)rpc.close();});
     if(await codexThreadLoaded(rpc,id))throw hold();
     const lease=()=>{try{verify();return acknowledged&&!rpc.closed;}catch{return false;}};
-    await this.resumeOwnedCold(rpc,id,{profile,file:profile.file,home:runtime.configHome??endpoint.configHome,cwd:peer.cwd,plan,
+    const restored=await this.resumeOwnedCold(rpc,id,{profile,file:profile.file,home:runtime.configHome??endpoint.configHome,cwd:peer.cwd,plan,
       beforeResume:()=>{
         const record=verify();if(reloaded||this.hasSubscription(peer,endpoint))throw hold();
         record.value.sessionVerification??={sessionId:id,profile};return record;
@@ -1208,7 +1208,8 @@ export class CodexAdapter extends EventEmitter {
       },guard:()=>{if(!lease())throw hold();},
     });
     verify();
-    return profile;
+
+    return withPersistedCodexPermission(restored.profile);
   }
   hookRestartProgress(_peer:Peer,endpoint:Endpoint):unknown{
     let history:string|undefined;

@@ -79,13 +79,17 @@ test('冷恢复只从已退出的协调器代次或正常启动兼容的旧记�
   await assert.rejects(plan(started),{code:'owned_subscription_waiting'});
 });
 
-for(const outcome of ['无关闭证据','重试成功','两次失败'] as const)test('托管迁移冷恢复按代次保留关闭证据与尝试次数：'+outcome,async t=>{
+for(const outcome of ['无关闭证据','重试成功','命名权限重试成功','两次失败'] as const)test('托管迁移冷恢复按代次保留关闭证据与尝试次数：'+outcome,async t=>{
   const home=temporary(t),store=new Store(':memory:'),adapter=new CodexAdapter(DEFAULT_CONFIG,home);
   t.after(()=>{adapter.close();store.close();});
   const original=store.register(registration('codex','migration-root'));store.updatePeer(original.id,{owner:'nxbridge'});
   const peer=store.peer(original.id),endpoint=store.endpoint(peer.id)!,id=peer.sessionId!,file=path.join(home,'migration.jsonl');
   endpoint.nativeSession={transcriptPath:file};
-  const settings={model:'fixture',reasoning_effort:'high',service_tier:'default',approval_policy:'never',approvals_reviewer:'user',permission_profile:{type:'disabled'}};
+  const named=outcome==='命名权限重试成功',active=named?{id:'migration_profile'}:undefined;
+  const settings={model:'fixture',reasoning_effort:'high',service_tier:'default',approval_policy:'never',approvals_reviewer:'user',
+    permission_profile:named?{type:'managed',file_system:{type:'restricted',entries:[{path:{type:'special',value:{kind:'root'}},access:'read'}]},network:'restricted'}:{type:'disabled'},
+    ...(active?{active_permission_profile:active}:{}),collaboration_mode:{mode:'default',settings:{model:'fixture',reasoning_effort:'high',developer_instructions:null}}};
+  const materialized={...settings,collaboration_mode:{...settings.collaboration_mode,settings:{...settings.collaboration_mode.settings,developer_instructions:'原生 Default 模式的默认指令'}}};
   writeFileSync(file,[{type:'session_meta',payload:{id}},{type:'turn_context',payload:settings}].map(row=>JSON.stringify(row)+'\n').join(''),'utf8');
   const runtime={id:randomUUID(),peerId:peer.id,sessionId:id,owner:managedMarker(home),kind:'owned' as const,state:'ready' as const,endpoint:endpoint.address,pid:1,procStart:'native-1',createdAt:1};
   saveManagedRuntime(home,runtime);
@@ -95,10 +99,10 @@ for(const outcome of ['无关闭证据','重试成功','两次失败'] as const)
       if(message.method==='thread/loaded/list')rpc.receive({id:message.id,result:{data:state==='loaded'?[id]:[]}});
       else if(message.method==='thread/resume'){
         assert.equal(message.params.threadId,id);assert.equal(message.params.model,settings.model);assert.equal(message.params.serviceTier,'default');
-        const reply=()=>{const subscribed=wireOpen;rpc.receive({id:message.id,result:{thread:{id,path:file,status:{type:'idle'}},model:settings.model,reasoningEffort:'high',serviceTier:'default',approvalPolicy:'never',approvalsReviewer:'user'}});return subscribed;};
+        const reply=()=>{const subscribed=wireOpen;rpc.receive({id:message.id,result:{thread:{id,path:file,status:{type:'idle'}},model:settings.model,reasoningEffort:'high',serviceTier:'default',approvalPolicy:'never',approvalsReviewer:'user',...(active?{activePermissionProfile:active}:{})}});return subscribed;};
         if(state==='success')reply();else lateReply=reply;
       }else if(message.method==='thread/settings/update'){
-        appendFileSync(file,JSON.stringify({type:'event_msg',payload:{type:'thread_settings_applied',thread_id:id,thread_settings:settings}})+'\n','utf8');
+        appendFileSync(file,JSON.stringify({type:'event_msg',payload:{type:'thread_settings_applied',thread_id:id,thread_settings:materialized}})+'\n','utf8');
         rpc.receive({id:message.id,result:{}});
       }else assert.fail('恢复核验不应发送输入：'+message.method);
     });},()=>{wireOpen=false;});
@@ -124,10 +128,13 @@ for(const outcome of ['无关闭证据','重试成功','两次失败'] as const)
   proof(restarted);
   const loaded=client('loaded');await assert.rejects(acquire(restarted,loaded.rpc),{code:'owned_subscription_waiting'});
   assert.deepEqual(loaded.sent,['thread/loaded/list']);assert.equal(pending()?.attempts,1);
-  const second=client(outcome==='重试成功'?'success':'timeout');
-  if(outcome==='重试成功'){
-    await acquire(restarted,second.rpc);
+  const success=outcome.endsWith('重试成功'),second=client(success?'success':'timeout');
+  if(success){
+    const restored=await acquire(restarted,second.rpc);
     assert.deepEqual(second.sent,['thread/loaded/list','thread/resume','thread/settings/update']);assert.equal(pending(),undefined);
+    assert.deepEqual(restored.settings.collaborationMode,materialized.collaboration_mode);
+    assert.deepEqual(restored.settings.permissionProfile,settings.permission_profile);
+    if(named){assert.equal(restored.live.activePermissionProfile.id,active!.id);assert.ok(restored.livePermissionConfig['permissions.'+active!.id]);}
   }else{
     await assert.rejects(acquire(restarted,second.rpc),{code:'owned_subscription_waiting'});
     assert.deepEqual(second.sent,['thread/loaded/list','thread/resume']);assert.equal(pending()?.attempts,2);assert.equal(second.late(),false);
