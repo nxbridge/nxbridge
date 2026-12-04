@@ -4,7 +4,7 @@ import {describeError} from '../../shared/errors.js';
 import {type DeliveryState,type Message,type Peer} from '../../types.js';
 import type { PartnerQuestion } from './questions.js';
 import {completionGuardText} from '../../broker/turn-end-text.js';
-import {configHomeKey,configHookTrustMessage,hookRefreshMessage,hookRefreshUnavailableMessage,hookRefreshUnavailableReason,mcpCleanupMessage,isStaleUserWindows,staleUserWindowsMessage,userWindowReloadText,type HookRefreshState} from '../../hosts/codex/codex-hook-text.js';
+import {configHomeKey,configHookTrustMessage,hookRefreshMessage,hookRefreshUnavailableMessage,hookRefreshUnavailableReason,hookRefreshWorkBlocker,mcpCleanupMessage,isStaleUserWindows,staleUserWindowsMessage,userWindowReloadText,type HookRefreshState} from '../../hosts/codex/codex-hook-text.js';
 
 
 function hookNotices(issues:any[]|undefined,name:(peerId:string)=>string|undefined):string[]{
@@ -28,7 +28,7 @@ function hookNotices(issues:any[]|undefined,name:(peerId:string)=>string|undefin
     }else if(issue?.code==='hooks_refresh_pending'&&issue.peerId){
       if(seen.has('refresh:'+issue.peerId))continue;seen.add('refresh:'+issue.peerId);
       const label=name(issue.peerId);
-      lines.push((label?`后台 Codex「${label}」：`:'')+hookRefreshMessage((issue.state??'waiting_idle') as HookRefreshState,issue.retry_command??'',true,issue.blocker,issue.error));
+      lines.push((label?`后台 Codex「${label}」：`:'')+hookRefreshMessage((issue.state??'waiting_idle') as HookRefreshState,issue.retry_command??'',true,issue.blocker,issue.error,hookRefreshWorkBlocker(issue.work_blocker)));
     }
   }
   return lines.map(terminalText);
@@ -135,6 +135,19 @@ export function formatStatus(status:any):string{
   ].join('\n');return terminalText(summary+hookNotices(status.integrationIssues,id=>[status.self,status.partner].find((p:any)=>p?.id===id)?.name).map(line=>'\n'+line).join('')+(status.profile_warnings??[]).map((warning:string)=>'\n搭档默认设置：'+warning).join('')+(status.resources?.summary?'\n'+status.resources.summary:'')+(status.claudeBackground?.available===false?'\n'+status.claudeBackground.notice:''));
 }
 
+
+function retirementNotices(status:any):string[]{
+  return (status.capabilities?.retirements??[]).filter((value:any)=>value?.exhausted&&value.peerId).map((value:any)=>{
+    const peer=status.peers.find((p:Peer)=>p.id===value.peerId);
+    const who=`已不在配对里的后台 ${peer?.host==='claude'?'Claude':'Codex'}「${peer?.name??value.peerId}」`;
+    const pids=(value.processes??[]).map((process:any)=>process?.pid).filter(Number.isSafeInteger);
+    const retry=value.action?`运行 ${value.action} 可以让 nxbridge 重新核验后回收，核验不通过仍会保留，不会强行结束`:'';
+    return terminalText(pids.length
+      ?`${who}还在运行（进程 ${pids.join('、')}），nxbridge 没能确认可以安全结束它，所以保留着没动。${retry?`不再需要它的话，${retry}。`:''}详情见 nxbridge doctor。`
+      :`${who}的回收还没核实完，nxbridge 保留着记录、没有结束任何进程。${retry?`${retry}。`:''}详情见 nxbridge doctor。`);
+  });
+}
+
 export function formatGlobalStatus(status:any):string{
   const pairs=status.pairs??(status.pair?[status.pair]:[]);
   const sections=pairs.map((pair:any,index:number)=>{
@@ -149,6 +162,7 @@ export function formatGlobalStatus(status:any):string{
   sections.push(...Object.entries(status.capabilities?.frozen_profiles??{}).flatMap(([host,profile]:[string,any])=>profileText(profile)?[`新建的后台 ${host==='codex'?'Codex':'Claude'} 固定用：${profileText(profile)}（${new Date(profile.at).toLocaleString('zh-CN',{hour12:false})} 记下）`]:[]));
   sections.push(...(status.capabilities?.profile_warnings??[]).map((warning:string)=>terminalText('搭档默认设置：'+warning)));
   sections.push(...hookNotices(status.capabilities?.integrationIssues,id=>status.peers.find((peer:Peer)=>peer.id===id)?.name));
+  sections.push(...retirementNotices(status));
   const members=new Set(pairs.flatMap((pair:any)=>[pair.claude,pair.codex])),unpaired=status.peers.filter((p:Peer)=>!members.has(p.id)&&p.sessionId&&['root','fork'].includes(p.kind));
   return sections.join('\n\n')+(sections.length?'\n':'暂无配对。\n')+`未配对主窗口：${unpaired.length}；选择窗口：nxbridge pair；完整记录：nxbridge status --json\n`+(status.capabilities?.resources?.summary?status.capabilities.resources.summary+'\n':'')+(status.codexRegistration?.issues??[]).map((issue:{message:string})=>terminalText(issue.message)+'\n').join('');
 }

@@ -28,9 +28,37 @@ test('配对状态显示本配对后台的刷新进度；没完成时给出确�
   assert.doesNotMatch(formatStatus(base),/hooks|自动重启/);
 });
 
+test('全局状态说明自动回收已放弃的旧成员：还在运行的写进程号和重新核验命令，只有记录的不说进程已结束',()=>{
+  const base={pairs:[],messages:[],questions:[],peers:[{id:'old',name:'旧搭档',host:'codex'}]};
+  const alive=formatGlobalStatus({...base,capabilities:{retirements:[{peerId:'old',attempts:3,exhausted:true,state:'alive',processes:[{pid:4242},{pid:4243}],action:'nxbridge retire --member old'}]}});
+  assert.match(alive,/已不在配对里的后台 Codex「旧搭档」还在运行（进程 4242、4243），nxbridge 没能确认可以安全结束它，所以保留着没动。不再需要它的话，运行 nxbridge retire --member old 可以让 nxbridge 重新核验后回收，核验不通过仍会保留，不会强行结束。/);
+  const unknown=formatGlobalStatus({...base,capabilities:{retirements:[{peerId:'gone',attempts:3,exhausted:true,state:'unknown',processes:[],action:'nxbridge retire --member gone'}]}});
+  assert.match(unknown,/已不在配对里的后台 Codex「gone」的回收还没核实完，nxbridge 保留着记录、没有结束任何进程。运行 nxbridge retire --member gone/);
+  assert.doesNotMatch(formatGlobalStatus({...base,capabilities:{retirements:[{peerId:'old',attempts:1,exhausted:false,processes:[{pid:4242}]}]}}),/回收|已不在配对里/);
+});
+
 test('提示文字：没有用户窗口时不附恢复说明；AI 文字不含中文',()=>{
   assert.equal(userWindowReloadText([]),undefined);
   for(const state of ['waiting_idle','restarting','blocked','held','bootstrap_required','service_outdated'] as const)assert.doesNotMatch(hookRefreshMessage(state,'cmd',false,{pid:7,image:'C:\\x\\git.exe'}),/\p{Script=Han}/u);
+});
+
+test('Codex 记录还没结束的后台终端任务挡住重启：只说记录、写出等了多久，不给命令、不说等进程退出',()=>{
+  const now=Date.UTC(2026,11,4,2,30);
+  const work={kind:'child_terminal',thread_id:'t1',child_peer:'c1',child_name:'实验子代理',process_id:'opaque-proc-1',command_name:'unshare',first_observed_at:now-6*3600_000-5*60_000,verdict:'unverified' as const};
+  const human=hookRefreshMessage('blocked','',true,undefined,undefined,work,now);
+  assert.match(human,/要等子代理「实验子代理」的后台终端任务 unshare 结束才能自动重启：Codex 记录它还没结束（nxbridge 已经等了 6 小时）.*核实不了.*不会去结束它.*投递不受影响/);
+  assert.doesNotMatch(human,/opaque-proc-1|运行 |进程/);
+  const ai=hookRefreshMessage('blocked','',false,undefined,undefined,work,now);
+  assert.match(ai,/waits for child 实验子代理 bg terminal unshare to end: codex says not exited, OS liveness unverified, blocking 6h; nxbridge never ends it/);
+  assert.doesNotMatch(ai.replace('实验子代理',''),/\p{Script=Han}/u);
+  const many=hookRefreshMessage('waiting_idle','',true,undefined,undefined,{...work,kind:'root_terminal',child_peer:undefined,child_name:undefined,count:{observed:3,complete:false,scope:'thread'},first_observed_at:now-30_000},now);
+  assert.match(many,/要等自己的至少 3 个后台终端任务（其中一个是 unshare）结束.*记录它们还没结束（nxbridge 已经等了一会儿）.*不会去结束它们/);
+  assert.match(hookRefreshMessage('blocked','',false,undefined,undefined,{...work,count:{observed:2,complete:true,scope:'thread'},first_observed_at:now-3*86400_000},now),/bg terminals \(2\) unshare.*blocking 3d/);
+  assert.match(hookRefreshMessage('restarting','',true,undefined,undefined,work,now),/正在按原会话重启/);
+  assert.match(hookRefreshMessage('blocked','',true,undefined,'排队输入',{...work,kind:'queue'},now),/没法确认这个后台 Codex 能安全重启（排队输入）/);
+  const shown=formatStatus({paired:true,self:{id:'me',name:'Claude',host:'claude',state:'ready'},partner:{id:'bg',name:'后台搭档',host:'codex',state:'ready'},pending:0,questions:[],integrationIssues:[{...refresh('blocked'),retry_command:undefined,work_blocker:work}]});
+  assert.match(shown,/后台终端任务 unshare 结束才能自动重启/);
+  assert.match(formatStatus({paired:true,self:{id:'me',name:'Claude',host:'claude',state:'ready'},partner:{id:'bg',name:'后台搭档',host:'codex',state:'ready'},pending:0,questions:[],integrationIssues:[{...refresh('blocked'),work_blocker:{thread_id:'t1'}}]}),/没法确认这个后台 Codex 能安全重启/);
 });
 
 test('被进程挡住时写出进程号和程序名，一直不退出才需要手动命令；独立后台没启动时先 bootstrap',()=>{

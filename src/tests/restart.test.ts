@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture } from './support/broker-fixture.js';
+import { fixture,lifecycle } from './support/broker-fixture.js';
 import { registration } from './support/registration.js';
 import { assertNoPendingCodexWork, manualCodexRestart, restartArguments } from '../hosts/codex/codex-restart.js';
 import { RpcClient } from '../ipc/rpc.js';
 import {BridgeError} from '../shared/errors.js';
+import {CodexNativeWorkError} from '../shared/codex-native-work.js';
+import type {CodexRestartOptions} from '../hosts/codex/adapter.js';
+import {codexRuntimeRoute} from '../hosts/codex/codex-lineage.js';
 import {modelError} from '../integration/mcp/model-error.js';
 import {type Endpoint,type Peer,type DeliveryState} from '../types.js';
 import {readMcpCleanup} from '../broker/health/mcp-cleanup.js';
@@ -115,6 +118,33 @@ test('重启隔离目标投递，其他方向照常，新来信仅在恢复后�
   assert.equal(codex.delivered.length,1);assert.equal(codex.delivered[0]?.id,incoming.id);assert.equal(store.message(incoming.id).attempts,1);
   assert.equal(store.peer(x.id).sessionId,'x');assert.equal(store.peer(x.id).model,'gpt-6.1-sol');assert.equal(store.peer(x.id).effort,'xhigh');
   assert.equal(store.currentPair()?.id,pair.id);assert.equal(store.peer(x.id).owner,'nxbridge');assert.equal(codex.created.length,0);
+});
+
+test('自动刷新预检只排斥重复重启，提交围栏后保留新消息，停止前中止会解除围栏',async t=>{
+  const {store,broker,c,x,codex}=fixture(t),pair=store.pair(c.id,x.id),coordinator=lifecycle(broker);
+  store.updatePeer(x.id,{owner:'nxbridge'});
+  broker.pairAnomalies.integration(store.peer(x.id),{hookError:'hooks definition changed',hookTrustIssue:'hooks_restart_required',hookRuntime:codexRuntimeRoute(store.endpoint(x.id)!)});
+  let entered!:()=>void,commit!:()=>void,committed!:()=>void,finish!:()=>void;
+  const started=new Promise<void>(resolve=>entered=resolve),preflight=new Promise<void>(resolve=>commit=resolve),held=new Promise<void>(resolve=>committed=resolve),waiting=new Promise<void>(resolve=>finish=resolve);
+  const blocker={kind:'child_terminal' as const,threadId:'child',processId:'native-session',commandName:'unshare',verdict:'unverified' as const};
+  (codex as any).restart=async(_peer:Peer,_endpoint:Endpoint,_guard:()=>void,options:CodexRestartOptions)=>{
+    entered();await preflight;await options.beforeCommit!();committed();await waiting;
+    throw new CodexNativeWorkError('session_busy','停止前发现子代理后台终端仍未结束',blocker);
+  };
+  const request_id='hooks-preflight-fence',operation=broker.dispatch('codex.restart',{peer_id:x.id,request_id,hooks_refresh:true,preserve_pause:true,expected_runtime:codexRuntimeRoute(store.endpoint(x.id)!)});
+  const outcome=assert.rejects(operation,{code:'session_busy',restartPhase:'before_stop',nativeWorkBlocker:blocker});
+  await started;
+  try{
+    assert.equal(coordinator.isRestartChecking(x.id),true);assert.equal(coordinator.deliveryActivationHold(x.id),undefined);
+    await assert.rejects(broker.dispatch('codex.restart',{peer_id:x.id}),{code:'restart_in_progress'});
+    commit();await held;assert.equal(coordinator.deliveryActivationHold(x.id),'restart_in_progress');
+    const incoming=store.accept(pair,c,'停止提交前保留的来信','hooks-preflight-incoming');await broker.pump();
+    assert.equal(store.message(incoming.id).state,'accepted');assert.equal(codex.delivered.length,0);
+    finish();await outcome;assert.equal(coordinator.isRestartChecking(x.id),false);assert.equal(coordinator.deliveryActivationHold(x.id),undefined);
+    await broker.pump();assert.equal(codex.delivered.length,1);assert.equal(codex.delivered[0]?.id,incoming.id);assert.equal(store.message(incoming.id).attempts,1);
+    await assert.rejects(broker.dispatch('codex.restart.result',{request_id}),{code:'session_busy',nativeWorkBlocker:blocker});
+    assert.equal(store.peer(x.id).sessionId,'x');assert.equal(store.peer(x.id).state,'ready');assert.equal(store.pairFor(x.id)?.paused,false);
+  }finally{commit();finish();await outcome;}
 });
 
 test('停止前重新核验状态，晚到的任务和所有权变化阻止停止进程',async t=>{

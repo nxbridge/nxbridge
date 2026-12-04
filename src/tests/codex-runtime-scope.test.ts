@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import {chmodSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
-import {assertCodexRuntimeScope, codexMcpCommandContext, finishStoppedCodexMcp, forgetAbsentChildControls, probeCodexChildWork} from '../hosts/codex/codex-restart.js';
+import {assertCodexRuntimeScope, codexHookRestartReadiness, codexMcpCommandContext, finishStoppedCodexMcp, forgetAbsentChildControls, probeCodexChildWork} from '../hosts/codex/codex-restart.js';
 import {CodexAdapter, type CodexThread} from '../hosts/codex/adapter.js';
 import {observeCodexThreadIdentity} from '../hosts/codex/codex-evidence.js';
 import {preparedLaunchEnvironment, removeManagedRuntime, runtimeFor, saveManagedRuntime, type ManagedRuntime} from '../hosts/managed-runtimes.js';
@@ -13,6 +13,8 @@ import {RpcClient, type RpcMessage} from '../ipc/rpc.js';
 import {processIdentity} from '../process/process.js';
 import {matchesMcpCommand} from '../process/mcp-command.js';
 import {BridgeError} from '../shared/errors.js';
+import {parseCodexNativeWorkBlocker} from '../shared/codex-native-work.js';
+import {durable} from '../hosts/codex/codex-runtime-work.js';
 import {atomicJson,readJson} from '../shared/files.js';
 import {DEFAULT_CONFIG,DEFAULT_RETENTION} from '../config/defaults.js';
 import {type Endpoint,type Peer} from '../types.js';
@@ -45,11 +47,123 @@ function native(t:TestContext,values:CodexThread[],loaded=values.map(thread=>thr
   saveManagedRuntime(home,runtime);
   const scope=(generation=runtime)=>assertCodexRuntimeScope(rpc,'root',{
     observed:ids=>forgetAbsentChildControls(home,generation,id=>ids.has(id)),
-    probe:id=>probeCodexChildWork(home,generation,id,async()=>loaded.includes(id),(method,beforeSend)=>rpc.request(method,{threadId:id,limit:1},{timeout:20,beforeSend}),()=>{}),
+    probe:(id,thread)=>probeCodexChildWork(home,generation,id,async()=>loaded.includes(id),(method,beforeSend)=>rpc.request(method,{threadId:id,limit:1},{timeout:20,beforeSend}),()=>{},thread),
   });
-  return{rpc,home,runtime,threads,queue,terminals,calls,scope,silence:(method?:string)=>{silent=method;},replyTerminals:(reply:typeof terminalReply)=>{terminalReply=reply;}};
+  const controlTimeouts:number[]=[];
+  const readiness=(timeout?:number)=>codexHookRestartReadiness(rpc,'root',{
+    home,runtime,timeout,guard:()=>{},
+    childControl:(connection,method,id,beforeSend,remaining)=>{
+      assert.equal(connection,rpc);assert.ok(remaining);controlTimeouts.push(remaining);
+      return rpc.request(method,{threadId:id,limit:1},{timeout:remaining,beforeSend});
+    },
+  });
+  return{rpc,home,runtime,threads,queue,terminals,calls,scope,readiness,controlTimeouts,silence:(method?:string)=>{silent=method;},replyTerminals:(reply:typeof terminalReply)=>{terminalReply=reply;}};
 }
 const child=(id:string,parent='root',status='idle'):CodexThread=>({id,cwd:'/project',parentThreadId:parent,status:{type:status}});
+const root:CodexThread={id:'root',cwd:'/project',status:{type:'idle'}};
+
+test('自动刷新核验整个宿主，失败轮次的后代终端仍阻止刷新，并且只显示可安全传输的信息',async t=>{
+  const parent=child('parent'),grandchild={...child('grandchild','parent','systemError'),name:'子任务',turns:[{id:'last-child-turn',status:'failed'}]};
+  const f=native(t,[root,parent,grandchild]),terminal={
+    itemId:'native-item',processId:'fixture-terminal',command:'"/path with spaces/unshare" bash --secret-value',osPid:null,cpuPercent:null,rssKb:null,
+  };
+  f.terminals.set(grandchild.id,[terminal]);
+  const blocked={kind:'child_terminal',threadId:grandchild.id,childName:'子任务',verdict:'unverified',itemId:'native-item',processId:'fixture-terminal',
+    commandName:'unshare',count:{observed:1,complete:true}};
+  assert.deepEqual(await f.readiness(),{ready:false,blocker:blocked});
+  assert.equal(runtimeFor(f.home,{id:f.runtime.id})?.value.childControlChecks,undefined);
+
+  grandchild.path=path.join(f.home,'child.jsonl');writeFileSync(grandchild.path,JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'last-child-turn'}})+'\n','utf8');
+  f.terminals.clear();assert.equal((await f.readiness()).ready,true);
+  f.terminals.set(grandchild.id,[terminal]);
+  await assert.rejects(f.scope(),{code:'session_busy',nativeWorkBlocker:blocked});
+});
+
+test('刷新核验能区分根终端、后代排队、活动轮次与未知轮次',async t=>{
+  const nested=child('nested'),f=native(t,[root,nested]);
+  f.terminals.set(root.id,[{itemId:'root-item',processId:'root-process',command:'C:\\work\\service.exe credentials'}]);
+  assert.deepEqual(await f.readiness(),{ready:false,blocker:{kind:'root_terminal',threadId:root.id,verdict:'unverified',itemId:'root-item',
+    processId:'root-process',commandName:'service.exe',count:{observed:1,complete:true}}});
+  f.terminals.clear();f.queue.set(nested.id,[{text:'排队输入不传出'}]);
+  assert.deepEqual(await f.readiness(),{ready:false,blocker:{kind:'queue',threadId:nested.id,count:{observed:1,complete:true}}});
+  f.queue.clear();nested.turns=[{id:'active-turn',status:'inProgress'}];
+  assert.deepEqual(await f.readiness(),{ready:false,blocker:{kind:'active',threadId:nested.id}});
+  nested.turns=[{id:'unknown-turn',status:'futureUnknown'}];
+  const unknown=await f.readiness();assert.ok(!unknown.ready);assert.deepEqual(unknown.blocker,{kind:'unverified',threadId:nested.id});
+});
+
+test('工作页仍有后续条目时报告已见下限，任务完成后允许在原代次重新核验',async t=>{
+  const nested=child('nested'),f=native(t,[root,nested]);
+  const one={itemId:'first',processId:'running',command:'node --private'};
+
+  const request=f.rpc.request.bind(f.rpc);
+  t.mock.method(f.rpc,'request',(method:string,params:any,options?:Parameters<typeof request>[2])=>{
+    if(method==='thread/backgroundTerminals/list'&&params.threadId===nested.id)f.replyTerminals({result:{data:[one],nextCursor:'more'}});
+    return request(method,params,options).finally(()=>f.replyTerminals(undefined));
+  });
+  assert.deepEqual(await f.readiness(),{ready:false,blocker:{kind:'child_terminal',threadId:nested.id,verdict:'unverified',itemId:'first',
+    processId:'running',commandName:'node',count:{observed:1,complete:false}}});
+  assert.equal(runtimeFor(f.home,{id:f.runtime.id})?.value.childControlChecks,undefined);
+  t.mock.restoreAll();assert.equal((await f.readiness()).ready,true);
+});
+
+test('子代理末轮尚未落盘时在只读就绪检查就阻止快照，补齐后同一检查通过',async t=>{
+  const nested={...child('nested'),turns:[{id:'child-last-turn',status:'completed'}]},f=native(t,[root,nested]);
+  let readiness=await f.readiness();assert.ok(!readiness.ready);assert.equal(readiness.code,'history_not_persisted');assert.deepEqual(readiness.blocker,{kind:'unverified',threadId:nested.id});
+  const file=path.join(f.home,'child-history.jsonl');Object.assign(nested,{path:file});writeFileSync(file,'{}\n','utf8');
+  readiness=await f.readiness();assert.ok(!readiness.ready);assert.equal(readiness.code,'history_not_persisted');
+  writeFileSync(file,JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'child-last-turn'}})+'\n','utf8');
+  assert.equal((await f.readiness()).ready,true);assert.ok(f.calls.every(method=>['thread/read','thread/loaded/list','thread/list','thread/turns/list','thread/queue/list','thread/backgroundTerminals/list'].includes(method)));
+});
+
+test('检查持久历史的读取也受阶段期限限制',async t=>{
+  const f=native(t,[root]),file=path.join(f.home,'large-history.jsonl');writeFileSync(file,'{}\n'.repeat(1_000_000),'utf8');
+  await assert.rejects(durable({...root,path:file,turns:[{id:'last',status:'completed'}]},performance.now()+30),{code:'timeout'});
+});
+
+test('原有完整历史核验没有新增默认十秒上限，手动重启和释放仍能等待读取完成',async t=>{
+  const f=native(t,[root]),file=path.join(f.home,'history.jsonl');
+  writeFileSync(file,JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'last'}})+'\n','utf8');
+  t.mock.timers.enable({apis:['setTimeout']});
+  const reading=durable({...root,path:file,turns:[{id:'last',status:'completed'}]});
+  t.mock.timers.tick(20000);await reading;
+});
+
+test('阶段预算不够一次完整子任务探针时不发送、不遗留未确认预约，下次可以重新核验',async t=>{
+  const f=native(t,[root,child('nested')]),unverified=await f.readiness(600);
+  assert.ok(!unverified.ready);assert.equal(unverified.code,'timeout');assert.deepEqual(unverified.blocker,{kind:'unverified',threadId:'nested'});
+  assert.equal(f.controlTimeouts.length,0);assert.equal(f.rpc.metrics.timeouts,0);assert.equal(runtimeFor(f.home,{id:f.runtime.id})?.value.childControlChecks,undefined);
+  assert.equal((await f.readiness()).ready,true);
+});
+
+test('真正发出的子任务探针超时后仍保留未确认预约，只有卸载证明才能解除',async t=>{
+  const nested=child('nested'),loaded=['root','nested'],f=native(t,[root,nested],loaded);
+  const request=f.rpc.request.bind(f.rpc);let sawTimeout=false;
+  t.mock.method(f.rpc,'request',(method:string,params?:any,options?:Parameters<typeof request>[2])=>{
+    if(method==='thread/backgroundTerminals/list'&&params.threadId===nested.id){
+      assert.equal(options?.timeout,1500);sawTimeout=true;
+      f.silence(method);return request(method,params,options).finally(()=>f.silence());
+    }
+    return request(method,params,options);
+  });
+  const timedOut=await f.readiness();assert.ok(!timedOut.ready);
+  assert.deepEqual(timedOut.blocker,{kind:'unverified',threadId:nested.id});
+  assert.equal(timedOut.code,'subagent_control_unverified');assert.match(timedOut.error??'',/原生工作核验未确认/);
+  assert.ok(sawTimeout);assert.equal(f.rpc.metrics.timeouts,1);
+  assert.ok(runtimeFor(f.home,{id:f.runtime.id})?.value.childControlChecks?.pending.nested);
+  t.mock.restoreAll();
+  const calls=f.calls.length;
+  const unconfirmed=await f.readiness();assert.ok(!unconfirmed.ready);assert.deepEqual(unconfirmed.blocker,{kind:'unverified',threadId:nested.id});
+  assert.equal(f.calls.slice(calls).filter(method=>method==='thread/backgroundTerminals/list').length,1,'只有根会话发出终端列表查询');
+  loaded.pop();assert.equal((await f.readiness()).ready,true);
+  assert.equal(runtimeFor(f.home,{id:f.runtime.id})?.value.childControlChecks,undefined);
+});
+
+test('原生终端 ID 不当作操作系统进程，缺少进程代次时不认定已确认运行',()=>{
+  const result=parseCodexNativeWorkBlocker({kind:'child_terminal',threadId:'nested',processId:'fixture-terminal',itemId:'item',
+    verdict:'verified_live',commandName:'bash --private',osIdentity:{pid:4242},count:{observed:1,complete:false},other:'私有参数'});
+  assert.deepEqual(result,{kind:'child_terminal',threadId:'nested',processId:'fixture-terminal',itemId:'item',verdict:'unverified',count:{observed:1,complete:false}});
+});
 
 test('MCP 优先沿用本次准备启动的 PATH 与 PATHEXT，空值和缺项不借用旧档案或协调器环境',async t=>{
   const home=temporary(t),cwd=path.join(home,'project'),preparedPath=path.join(home,'prepared-tools');

@@ -22,13 +22,39 @@ export function codexResumeCommand(sessionId:string,configHome?:string,platform:
 
 export type HookRefreshState='waiting_idle'|'restarting'|'blocked'|'held'|'bootstrap_required'|'service_outdated';
 export interface HookRefreshBlocker {pid:number;image?:string}
+
+export interface HookRefreshWorkBlocker {kind:string;thread_id:string;child_peer?:string;child_name?:string;process_id?:string;item_id?:string;command_name?:string;first_observed_at:number;count?:{observed:number;complete:boolean;scope:'thread'};verdict:'unverified'}
+
+const terminalWork=(work:HookRefreshWorkBlocker)=>work.kind==='root_terminal'||work.kind==='child_terminal';
+
+export const hookRefreshWorkBlocker=(raw:any):HookRefreshWorkBlocker|undefined=>
+  raw&&typeof raw.thread_id==='string'&&Number.isFinite(raw.first_observed_at)?raw:undefined;
+const blockedFor=(since:number,now:number,human:boolean)=>{
+  const minutes=Math.max(0,Math.floor((now-since)/60_000));
+  if(human)return minutes<1?'刚开始':minutes<60?`${minutes} 分钟`:minutes<2880?`${Math.floor(minutes/60)} 小时`:`${Math.floor(minutes/1440)} 天`;
+  return minutes<60?`${minutes}m`:minutes<2880?`${Math.floor(minutes/60)}h`:`${Math.floor(minutes/1440)}d`;
+};
+
+function workBlockerMessage(work:HookRefreshWorkBlocker,human:boolean,now:number):string{
+  const n=work.count&&work.count.observed>1?work.count.observed:1,atLeast=n>1&&work.count?.complete===false;
+  const command=work.command_name?` ${work.command_name}`:'';
+  const age=blockedFor(work.first_observed_at,now,human);
+  if(human){
+    const owner=work.kind==='child_terminal'?`子代理${work.child_name?`「${work.child_name}」`:''}的`:'自己的';
+    const tasks=n>1?`${atLeast?'至少 ':''}${n} 个后台终端任务${command?`（其中一个是${command}）`:''}`:`后台终端任务${command?`${command} `:''}`;
+    return `这个后台 Codex 要等${owner}${tasks}结束才能自动重启：Codex 记录它${n>1?'们':''}还没结束（nxbridge 已经等了${age==='刚开始'?'一会儿':` ${age}`}），但它${n>1?'们':''}是不是真的还在运行核实不了。nxbridge 不会去结束${n>1?'它们':'它'}，结束后会自己重试，投递不受影响。`;
+  }
+  const owner=work.kind==='child_terminal'?`child${work.child_name?` ${work.child_name}`:''}`:'own';
+  return `auto-restart of this bg codex waits for ${owner} bg terminal${n>1?`s (${atLeast?'>=':''}${n})`:''}${command} to end: codex says not exited, OS liveness unverified, blocking ${age}; nxbridge never ends it; retries itself; delivery unaffected`;
+}
 const imageName=(image:string)=>image.split(/[\\/]/).pop()||image;
 const blockerName=(blocker:HookRefreshBlocker,human:boolean)=>human
   ?`进程 ${blocker.pid}${blocker.image?`（${imageName(blocker.image)}）`:''}`
   :`PID ${blocker.pid}${blocker.image?` (${imageName(blocker.image)})`:''}`;
 
 
-export function hookRefreshMessage(state:HookRefreshState,command:string,human=false,blocker?:HookRefreshBlocker,reason?:string):string{
+export function hookRefreshMessage(state:HookRefreshState,command:string,human=false,blocker?:HookRefreshBlocker,reason?:string,work?:HookRefreshWorkBlocker,now=Date.now()):string{
+  if(work&&terminalWork(work)&&(state==='blocked'||state==='waiting_idle'))return workBlockerMessage(work,human,now);
   if(state==='restarting')return human
     ?'正在按原会话重启这个后台 Codex，加载更新后的插件（会话和历史保留，期间的消息排队等它重启好再送）。'
     :'nxbridge restarting this bg codex (same session) to load updated plugin; msgs queued meanwhile; wait';

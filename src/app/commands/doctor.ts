@@ -25,7 +25,7 @@ import { managedRuntimes, managedRuntimeState } from '../../hosts/managed-runtim
 import { backgroundState } from '../../hosts/background-state.js';
 import { inspectCodexRegistration } from '../../hosts/codex/codex-registration.js';
 import { hookTrustMessage, configHookTrustMessage, hookRefreshMessage, userWindowReloadText } from '../../hosts/codex/codex-hook-trust.js';
-import { configHomeKey, hookRefreshUnavailableMessage, hookRefreshUnavailableReason, isStaleUserWindows, mcpCleanupMessage, staleUserWindowsMessage } from '../../hosts/codex/codex-hook-text.js';
+import { configHomeKey, hookRefreshUnavailableMessage, hookRefreshUnavailableReason, hookRefreshWorkBlocker, isStaleUserWindows, mcpCleanupMessage, staleUserWindowsMessage } from '../../hosts/codex/codex-hook-text.js';
 import type { TargetSelector } from '../../broker/pairing/admin-target.js';
 import { brokerOutageState, brokerOutageDiagnostic } from '../../broker/broker-outage.js';
 import { windowsHelperStatus } from '../../process/windows/windows-hook-identity.js';
@@ -130,7 +130,7 @@ export async function diagnose(home=bridgeHome()):Promise<Record<string,unknown>
         if(isStaleUserWindows(issue))return{...issue,message:staleUserWindowsMessage(issue.config_home,issue.trust??'unknown',issue.user_windows,true)};
         if(issue.code==='mcp_cleanup_incomplete'&&Array.isArray(issue.processes)&&issue.processes.length)return{...issue,message:mcpCleanupMessage(issue.processes,true)};
         if(issue.code==='hooks_refresh_unavailable'&&issue.file)return{...issue,message:hookRefreshUnavailableMessage(hookRefreshUnavailableReason(issue.reason),issue.file,true,issue.archive_key)};
-        if(issue.code==='hooks_refresh_pending')return{...issue,message:hookRefreshMessage(issue.state??'waiting_idle',issue.retry_command??'',true,issue.blocker,issue.error)};
+        if(issue.code==='hooks_refresh_pending')return{...issue,message:hookRefreshMessage(issue.state??'waiting_idle',issue.retry_command??'',true,issue.blocker,issue.error,hookRefreshWorkBlocker(issue.work_blocker))};
         const peer=s.peers.find((peer:any)=>peer.id===issue.peerId);
         return peer&&(issue.code==='hooks_trust_required'||issue.code==='hooks_restart_required')?{...issue,message:hookTrustMessage(peer,issue.code,true)}:issue;
       });

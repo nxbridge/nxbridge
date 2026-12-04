@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { pairLossKey, recordPairLoss, type PairLossCause } from '../broker/pairing/pair-loss.js';
 import {BridgeError} from '../shared/errors.js';
+import type {CodexNativeWorkBlocker} from '../shared/codex-native-work.js';
 import {DEFAULT_RETENTION} from '../config/defaults.js';
 import {type Actor,type ContextChangeReason,type ContextRotation,type RetentionConfig,type DeliveryState,type Endpoint,type Host,type Message,type Pair,type Peer,type RegisterInput} from '../types.js';
 import { pruneHistory } from './retention.js';
@@ -86,7 +87,7 @@ export class Store {
 
     if(cooperationIds?.length)this.onCooperationChange?.([...new Set(cooperationIds)]);
   }
-  restartRequest(requestId:string):{type:string;response?:unknown;error?:{code:string;message:string;uncertain?:boolean;restartPhase?:'before_stop';restartBlocker?:{pid:number;procStart:string;image?:string}}}|undefined{
+  restartRequest(requestId:string):{type:string;brokerPid?:number;brokerGeneration?:string;peerId?:string;sessionId?:string;hooksRefresh?:boolean;expectedRuntime?:unknown;response?:unknown;error?:{code:string;message:string;uncertain?:boolean;restartPhase?:'before_stop';restartBlocker?:{pid:number;procStart:string;image?:string};nativeWorkBlocker?:CodexNativeWorkBlocker}}|undefined{
     const row=statement(this.db,"SELECT type,data FROM events WHERE type IN ('codex.restart.requested','codex.restart.result') AND json_valid(data) AND json_extract(data,'$.requestId')=? ORDER BY seq DESC LIMIT 1").get(requestId);
     return row?{...JSON.parse(row.data as string),type:row.type}:undefined;
   }

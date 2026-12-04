@@ -45,11 +45,12 @@ export class CodexNativeRpc extends RpcClient {
       :new RuntimeRecoveryHold('native_thread_unconfirmed','发给后台 Codex 的请求还没得到确认；消息已保留，正在重新确认。');
   }
 
-  private async independentEvidence(id:string,state:Waiting):Promise<void>{
+  private async independentEvidence(id:string,state:Waiting,timeout=5000):Promise<void>{
     try{
+      const budget=Math.max(1,timeout),deadline=performance.now()+budget;
       const [loaded,turns]=await Promise.allSettled([
-        loadedCodexThreads(this),
-        super.request('thread/turns/list',{threadId:id,limit:1,itemsView:'summary'},{timeout:1500}),
+        loadedCodexThreads(this,deadline),
+        super.request('thread/turns/list',{threadId:id,limit:1,itemsView:'summary'},{timeout:Math.min(1500,budget)}),
       ]);
       if(this.waiting.get(id)!==state||loaded.status!=='fulfilled')return;
       if(!loaded.value.has(id)){this.confirmThreadAbsent(id);return;}
@@ -66,7 +67,7 @@ export class CodexNativeRpc extends RpcClient {
       if(!state.checking&&this.now()>=state.nextAt){
         state.checking=true;
 
-        try{await this.independentEvidence(id,state);}
+        try{await this.independentEvidence(id,state,options.timeout);}
         finally{state.checking=false;state.nextAt=this.now()+30000;}
       }
       throw this.hold(state);

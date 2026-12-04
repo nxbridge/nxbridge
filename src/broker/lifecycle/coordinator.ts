@@ -84,6 +84,7 @@ export class BrokerLifecycleCoordinator {
   private parkChecks=new Map<string,number>();
   private fastObserving?:Promise<void>;
   private restarting=new Set<string>();
+  private restartChecks=new Map<string,object>();
   readonly transportMigrations:TransportMigrations;
   readonly codexRecycle:CodexRecycleControl;
   constructor(private readonly environment:LifecycleEnvironment,private readonly services:LifecycleServices,private readonly hooks:LifecycleHooks){
@@ -100,9 +101,10 @@ export class BrokerLifecycleCoordinator {
     if(this.hooks.producersPaused())return;
     void this.services.runtimeHealth.trackHealth(this.pumpStage(stage,work));
   }
-  get pending():boolean{return !!(this.memberRecoveries.size||this.fastObserving||this.preparing.size||this.restarting.size||this.releases.size||this.codexRecycle.pending());}
+  get pending():boolean{return !!(this.memberRecoveries.size||this.fastObserving||this.preparing.size||this.restarting.size||this.restartChecks.size||this.releases.size||this.codexRecycle.pending());}
   isPreparing(id:string):boolean{return this.preparing.has(id);}
   isRestarting(id:string):boolean{return this.restarting.has(id)||this.codexRecycle.fenced(id);}
+  isRestartChecking(id:string):boolean{return this.restartChecks.has(id);}
   isRetiring(id:string):boolean{return this.retiring.has(id);}
   deliveryActivationHold(id:string):'startup_route_pending'|'restart_in_progress'|'restart_incomplete'|'peer_retiring'|'session_conflict'|'permission_restore_unverified'|undefined{
     if(this.hooks.startupBlocked?.(id))return'startup_route_pending';
@@ -123,7 +125,24 @@ export class BrokerLifecycleCoordinator {
   recoveryWork(id:string):Promise<boolean>|undefined{return this.memberRecoveries.get(id);}
   async waitForRelease(id:string):Promise<void>{await this.releases.get(id);}
   async waitForReleases():Promise<void>{await Promise.allSettled(this.releases.values());}
-  beginRestart(id:string):()=>void{this.codexRecycle.requireUnfenced(id);this.restarting.add(id);return()=>{this.restarting.delete(id);};}
+  beginRestart(id:string):()=>void{
+    this.codexRecycle.requireUnfenced(id);
+    if(this.restartChecks.has(id))throw new BridgeError('restart_in_progress','这个会话正在检查能不能重启，请稍后再试。');
+    this.restarting.add(id);return()=>{this.restarting.delete(id);};
+  }
+
+  prepareRestart(id:string):{hold:()=>void;release:()=>void}{
+    this.codexRecycle.requireUnfenced(id);
+    if(this.isRestarting(id)||this.restartChecks.has(id))throw new BridgeError('restart_in_progress','这个会话正在检查能不能重启，请稍后再试。');
+    const token={};this.restartChecks.set(id,token);let held=false;
+    return{
+      hold:()=>{
+        if(this.restartChecks.get(id)!==token)throw new BridgeError('session_changed','重启前的检查已经取消，原会话没有被停止。');
+        this.codexRecycle.requireUnfenced(id);this.restarting.add(id);held=true;
+      },
+      release:()=>{if(this.restartChecks.get(id)!==token)return;this.restartChecks.delete(id);if(held)this.restarting.delete(id);},
+    };
+  }
   async requireOpenAllowed(peer:Peer):Promise<void>{
     if(peer.host==='codex')this.codexRecycle.reconcileAuthority(peer);
     this.assertOpenAllowed(peer);

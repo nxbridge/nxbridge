@@ -7,7 +7,8 @@ import { ownedProcessState } from '../../process/process-stop.js';
 import { BridgeError } from '../../shared/errors.js';
 import { atomicJson, readJson, sameDirectory } from '../../shared/files.js';
 import { stateDirectory } from '../../storage/state-directory.js';
-import type { ManagedRuntime } from '../managed-runtimes.js';
+import {runtimeFor,type ManagedRuntime} from '../managed-runtimes.js';
+import type {CodexRuntimeRoute} from './codex-lineage.js';
 import { planCodexResume, requireExactRestartProfile, verifyRestartProfileCurrent, type SessionProfile } from './codex-session-profile.js';
 import {acceptedTakeoverProfile,restartTakeoverEvidence} from './codex-takeover-permission.js';
 import type {AcceptedTakeoverPermission,TakeoverPermissionEvidence} from '../takeover-permission.js';
@@ -28,6 +29,18 @@ function readRestartProfile(home:string,peerId:string):RestartProfile|undefined{
     if((error as NodeJS.ErrnoException).code==='ENOENT')return;
     throw error;
   }
+}
+
+
+export async function intactCodexRestartSource(home:string,peerId:string,sessionId:string,source:CodexRuntimeRoute):Promise<boolean>{
+  if(!source.runtimeId||!source.pid||!source.procStart)return false;
+  const intact=()=>{
+    const runtime=runtimeFor(home,{id:source.runtimeId,endpoint:source.address})?.value;
+    return!!runtime&&runtime.owner===managedMarker(home)&&runtime.kind==='owned'&&runtime.state==='ready'&&runtime.peerId===peerId&&runtime.sessionId===sessionId
+      &&runtime.pid===source.pid&&runtime.procStart===source.procStart&&!runtime.sessionVerification&&!readRestartProfile(home,peerId);
+  };
+  if(!intact()||await ownedProcessState({pid:source.pid,startedAt:source.procStart})!=='alive')return false;
+  return intact();
 }
 
 export function pendingRestartTakeoverEvidence(home:string,peerId:string,sessionId:string):TakeoverPermissionEvidence|undefined{

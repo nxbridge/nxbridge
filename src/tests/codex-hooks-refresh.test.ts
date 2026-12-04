@@ -14,6 +14,10 @@ import {commitCache,recoverSetup} from '../install/setup-journal.js';
 import {saveManagedRuntime,removeManagedRuntime,runtimeFor} from '../hosts/managed-runtimes.js';
 import {codexRuntimeRoute} from '../hosts/codex/codex-lineage.js';
 import {BridgeError,DeliveryError} from '../shared/errors.js';
+import {CodexNativeWorkError,type CodexNativeWorkBlocker} from '../shared/codex-native-work.js';
+import {hookPairIssues} from '../broker/pairing/pair-anomalies.js';
+import {processIdentity} from '../process/process.js';
+import {createHash} from 'node:crypto';
 import {atomicJson,readJson,sameDirectory} from '../shared/files.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import type {Endpoint,Peer} from '../types.js';
@@ -35,14 +39,14 @@ function native(f:ReturnType<typeof fixture>,peer:Peer,configHome=f.home){
   return endpoint;
 }
 function harness(t:TestContext){
-  const f=fixture(t);cache(f.home);native(f,f.x);
+  const f=fixture(t);cache(f.home);native(f,f.x);f.store.pair(f.c.id,f.x.id);
   let trustValue:HookTrust='trusted',nativeReady=true,nativeProgress=0,now=0,pump:Promise<void>|undefined;
   let controller:CodexHooks;
   const jobs=new Set<Promise<void>>(),requests=new Set<string>(),calls:{peerId:string;endpoint:Endpoint}[]=[];
   const trust=new CodexHookTrust(async()=>trustValue);
   const hooks={
     paused:()=>false,enabled:()=>true,autoRefresh:()=>true,servingBuildId:():string|undefined=>undefined,afterPump:()=>pump,inFlight:(requestId:string)=>requests.has(requestId),endpoint:(peer:Peer)=>f.store.endpoint(peer.id),evidence:(peer:Peer)=>f.broker.pairAnomalies.evidence(peer),
-    progress:(peer:Peer)=>[peer.state,peer.pauseReason,nativeReady,nativeProgress],readiness:async(_peer:Peer,_endpoint:Endpoint)=>({ready:nativeReady,progress:nativeProgress}),changed:()=>{},
+    progress:(peer:Peer)=>[peer.state,peer.pauseReason,nativeReady,nativeProgress],workProgress:()=>[nativeReady,nativeProgress],readiness:async(_peer:Peer,_endpoint:Endpoint):Promise<{ready:boolean;progress?:unknown;blocker?:CodexNativeWorkBlocker;error?:string;code?:string}>=>({ready:nativeReady,progress:nativeProgress}),changed:()=>{},
     track:(work:Promise<void>)=>{jobs.add(work);void work.then(()=>jobs.delete(work),()=>jobs.delete(work));},
     restart:async(peer:Peer,endpoint:Endpoint,onRequest:(id:string)=>void):Promise<{restarted?:boolean;text?:string}>=>{
       calls.push({peerId:peer.id,endpoint});onRequest(randomUUID());replace(peer,endpoint);controller.completed(peer);return{restarted:true};
@@ -54,10 +58,186 @@ function harness(t:TestContext){
   const settle=async()=>{while(jobs.size)await Promise.all([...jobs]);};
   const sweep=async()=>{await controller.refresh();await settle();};
   const mark=()=>publishCodexHookRefresh(f.home,captureCodexHookRefresh(f.home,f.home,randomUUID()));
-  const add=()=>{const peer=f.store.register(registration('codex',randomUUID(),{cwd:f.home}));native(f,peer);return f.store.peer(peer.id);};
+  const add=()=>{const peer=f.store.register(registration('codex',randomUUID(),{cwd:f.home}));native(f,peer);const partner=f.store.register(registration('claude',randomUUID(),{cwd:f.home}));f.store.pair(partner.id,peer.id);return f.store.peer(peer.id);};
   t.after(settle);
   return{...f,trust,hooks,calls,requests,mark,add,replace,settle,sweep,get controller(){return controller;},reload(){controller=create();return controller;},advance(milliseconds:number){now+=milliseconds;},setPump(value:Promise<void>){pump=value;},ready(value:boolean){nativeReady=value;},progress(){nativeProgress++;},setTrust(value:HookTrust){trustValue=value;writeFileSync(path.join(f.home,'config.toml'),value+' '+randomUUID(),'utf8');}};
 }
+
+test('离开配对的后台不安排刷新或显示刷新故障，保留旧进程交由回收状态说明',async t=>{
+  const f=harness(t);let reads=0;const read=f.hooks.readiness;f.hooks.readiness=async(...args)=>{reads++;return read(...args);};
+  const endpoint=f.store.endpoint(f.x.id)!;f.mark();f.store.unpair(f.store.pairFor(f.x.id)!.id);await f.sweep();
+  assert.equal(reads,0);assert.equal(f.calls.length,0);assert.deepEqual(f.controller.runtimeIssues([f.x.id]),[]);assert.equal(f.controller.deliveryHold(f.x.id),undefined);
+  assert.equal(runtimeFor(f.home,{id:endpoint.runtimeId})?.value.pid,endpoint.pid);assert.equal(codexHookRefreshRecords(f.home).length,1);
+});
+
+test('已经提交停止但结果未知的旧后台即使离开配对仍保留安全提示和投递保护',async t=>{
+  const f=harness(t);f.hooks.restart=async(_peer,_endpoint,onRequest)=>{
+    const requestId=randomUUID();onRequest(requestId);f.controller.committing(requestId);f.controller.stopping(requestId);
+    f.store.unpair(f.store.pairFor(f.x.id)!.id);throw new DeliveryError('timeout','停止结果未确认',true);
+  };
+  f.mark();await f.sweep();assert.equal(f.controller.runtimeIssues([f.x.id])[0]!.state,'held');assert.equal(f.controller.deliveryHold(f.x.id),'restart_incomplete');
+});
+
+test('子代理终端等待不占用投递，普通进度与元数据变化不会重置同一阻塞项退避',async t=>{
+  const f=harness(t),blocker:CodexNativeWorkBlocker={kind:'child_terminal',threadId:'child',childName:'检查任务',processId:'opaque-session',itemId:'exec-item',commandName:'unshare',verdict:'unverified'};
+  let reads=0,workEpoch=0;Object.assign(f.hooks,{workProgress:()=>workEpoch});
+  f.hooks.readiness=async()=>{reads++;return{ready:false,blocker};};f.mark();await f.sweep();
+  const issue=f.controller.runtimeIssues([f.x.id],true)[0]!;
+  assert.equal(issue.state,'blocked');assert.equal(issue.work_blocker?.process_id,'opaque-session');assert.equal(issue.work_blocker?.verdict,'unverified');
+  assert.equal(issue.retry_command,undefined);assert.equal(f.controller.deliveryHold(f.x.id),undefined);assert.equal(f.calls.length,0);
+  for(let index=0;index<15;index++){f.progress();f.advance(100);await f.sweep();}
+  assert.equal(reads,1);assert.equal(f.controller.runtimeIssues([f.x.id])[0]!.work_blocker?.first_observed_at,issue.work_blocker?.first_observed_at);
+  f.advance(5000);await f.sweep();assert.equal(reads,2);
+  workEpoch++;await f.sweep();assert.equal(reads,3);
+  f.hooks.readiness=async()=>({ready:true});workEpoch++;await f.sweep();assert.equal(f.calls.length,1);
+});
+
+test('原生快照之后因新任务中止，不借自身历史变化重新触发停止预检',async t=>{
+  const f=harness(t),blocker:CodexNativeWorkBlocker={kind:'child_terminal',threadId:'child',processId:'pending',verdict:'unverified'};
+  Object.assign(f.hooks,{workProgress:()=>0});
+  let reads=0,writes=0;f.hooks.readiness=async()=>{reads++;return{ready:true};};
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{
+    const requestId=randomUUID();onRequest(requestId);f.controller.committing(requestId);writes++;f.progress();
+    throw Object.assign(new CodexNativeWorkError('session_busy','子代理后台终端尚未结束',blocker),{restartPhase:'before_stop'});
+  };
+  f.mark();await f.sweep();assert.equal(writes,1);assert.equal(f.controller.deliveryHold(f.x.id),undefined);
+  for(let index=0;index<10;index++){f.progress();f.advance(100);await f.sweep();}
+  assert.equal(reads,1);assert.equal(writes,1);assert.equal(f.controller.runtimeIssues([f.x.id])[0]!.state,'blocked');
+});
+
+for(const kind of ['active','queue'] as const)test('正常轮次和队列只等待空闲，持续多久都不生成故障通知：'+kind,async t=>{
+  const f=harness(t);f.hooks.readiness=async()=>({ready:false,blocker:{kind,threadId:'child'}});f.mark();await f.sweep();
+  f.advance(10*60_000);await f.sweep();
+  const issue=f.controller.runtimeIssues([f.x.id],true)[0]!;
+  assert.equal(issue.state,'waiting_idle');assert.equal(issue.retry_command,undefined);assert.doesNotMatch(issue.message,/没法确认|核验不了/);
+  assert.equal(hookPairIssues([issue])[0]!.tier,1);assert.equal(hookPairIssues([issue])[0]!.settleMs,undefined);
+  assert.equal(f.controller.deliveryHold(f.x.id),undefined);assert.equal(f.calls.length,0);
+});
+
+for(const code of ['profile_unavailable','restart_profile_unverified','history_not_persisted'])test('配置或历史核验失败不借快照自身变化重启循环，同一进展仅重试一次：'+code,async t=>{
+  const f=harness(t),normalRestart=f.hooks.restart;let writes=0,workEpoch=0,fail=true;
+  Object.assign(f.hooks,{workProgress:()=>workEpoch});
+  f.hooks.restart=async(peer,endpoint,onRequest)=>{
+    if(!fail)return normalRestart(peer,endpoint,onRequest);
+    const requestId=randomUUID();onRequest(requestId);f.controller.committing(requestId);writes++;f.progress();
+    const error=code==='history_not_persisted'?new CodexNativeWorkError(code,'快照之后无法核验完整配置',{kind:'unverified',threadId:'child'}):new BridgeError(code,'快照之后无法核验完整配置');
+    throw Object.assign(error,{restartPhase:'before_stop'});
+  };
+  f.mark();await f.sweep();assert.equal(writes,1);
+  for(let index=0;index<10;index++){f.progress();f.advance(100);await f.sweep();}
+  assert.equal(writes,1);assert.equal(f.controller.deliveryHold(f.x.id),undefined);
+  f.advance(5000);await f.sweep();assert.equal(writes,2);
+  for(let index=0;index<4;index++){f.progress();f.advance(60000);await f.sweep();}
+  assert.equal(writes,2,'只读重查不能把自身落盘变化当作又一次快照的许可');
+  const issue=f.controller.runtimeIssues([f.x.id],true)[0]!;assert.equal(issue.state,'blocked');assert.equal(issue.error_code,code);assert.match(issue.message,/快照之后无法核验完整配置/);
+  fail=false;workEpoch++;await f.sweep();assert.equal(f.calls.length,1);assert.equal(f.controller.runtimeIssues([f.x.id]).length,0);
+});
+
+test('单次阶段预算不足不会留下永久预约，下一次正常只读重查在故障通知稳定期前完成刷新',async t=>{
+  const f=harness(t);let reads=0;f.hooks.readiness=async()=>++reads===1?{ready:false,blocker:{kind:'unverified',threadId:'child'},code:'timeout',error:'阶段预算不足'}:{ready:true};
+  f.mark();await f.sweep();assert.equal(f.calls.length,0);assert.equal(f.controller.deliveryHold(f.x.id),undefined);
+  f.advance(5000);await f.sweep();assert.equal(f.calls.length,1);assert.equal(f.controller.runtimeIssues([f.x.id]).length,0);
+});
+
+for(const condition of ['message','question'] as const)test('快照之后被消息或问题挡住，条件解除无需新轮次就重新检查：'+condition,async t=>{
+  const f=harness(t),pair=f.store.pair(f.c.id,f.x.id),normalRestart=f.hooks.restart;
+  const production=(f.broker as any).codexHooks.hooks;Object.assign(f.hooks,{workProgress:production.workProgress});
+  let attempts=0,cleared=false,messageId:string|undefined;
+  f.hooks.restart=async(peer,endpoint,onRequest)=>{
+    if(cleared)return normalRestart(peer,endpoint,onRequest);
+    const requestId=randomUUID();onRequest(requestId);f.controller.committing(requestId);attempts++;f.progress();
+    if(attempts===1){
+      if(condition==='message'){
+        messageId=f.store.accept(pair,f.c,'等待结算的输入','semantic-progress').id;f.store.claim(messageId);f.store.transition(messageId,'runtimeQueued');
+      }
+      else f.broker.questions.create(pair,f.x,{host:'codex',sessionId:'x',callId:'semantic-question'},
+        {questions:[{header:'选择',id:'q',question:'请选择',options:[{label:'甲',description:'甲'},{label:'乙',description:'乙'}]}]});
+    }
+    throw Object.assign(new BridgeError(condition==='message'?'delivery_unsettled':'question_pending','等待输入结算'),{restartPhase:'before_stop'});
+  };
+  f.mark();await f.sweep();f.advance(5000);await f.sweep();assert.equal(attempts,2);
+  cleared=true;if(messageId)f.store.transition(messageId,'contextObserved');else f.broker.questions.cancelPeer(f.x.id);
+  await f.sweep();assert.equal(f.calls.length,1);assert.equal(f.controller.runtimeIssues([f.x.id]).length,0);
+});
+
+test('快照之前的根历史等待仍能由落盘进度解除，不等待无关的新轮次',async t=>{
+  const f=harness(t),normalRestart=f.hooks.restart;let attempts=0,complete=false;
+  f.hooks.restart=async(peer,endpoint,onRequest)=>{
+    if(complete)return normalRestart(peer,endpoint,onRequest);
+    onRequest(randomUUID());attempts++;throw Object.assign(new BridgeError('history_not_persisted','末轮还没写完'),{restartPhase:'before_stop'});
+  };
+  f.mark();await f.sweep();f.advance(5000);await f.sweep();assert.equal(attempts,2);
+  complete=true;f.progress();await f.sweep();assert.equal(f.calls.length,1);
+});
+
+test('没有状态事件的配置或尾部记录修复由长期重查发现，期间不恢复快照循环',async t=>{
+  const f=harness(t),normalRestart=f.hooks.restart;let attempts=0,complete=false;
+  Object.assign(f.hooks,{workProgress:()=>0});
+  f.hooks.restart=async(peer,endpoint,onRequest)=>{
+    if(complete)return normalRestart(peer,endpoint,onRequest);
+    const requestId=randomUUID();onRequest(requestId);f.controller.committing(requestId);attempts++;f.progress();
+    throw Object.assign(new BridgeError('restart_profile_pending_tail','尾部记录还没写完'),{restartPhase:'before_stop'});
+  };
+  f.mark();await f.sweep();f.advance(5000);await f.sweep();assert.equal(attempts,2);
+  complete=true;f.advance(60000);await f.sweep();assert.equal(f.calls.length,0);assert.equal(attempts,2);
+  f.advance(10*60_000);await f.sweep();assert.equal(f.calls.length,1);
+});
+
+test('一次短暂的只读核验失败不会清掉快照重试上限',async t=>{
+  const f=harness(t);let attempts=0;Object.assign(f.hooks,{workProgress:()=>0});
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{
+    const requestId=randomUUID();onRequest(requestId);f.controller.committing(requestId);attempts++;f.progress();
+    throw Object.assign(new BridgeError('profile_unavailable','配置尚未完整'),{restartPhase:'before_stop'});
+  };
+  f.mark();await f.sweep();f.advance(5000);await f.sweep();assert.equal(attempts,2);
+  f.hooks.readiness=async()=>({ready:false,blocker:{kind:'unverified',threadId:'child'},code:'timeout',error:'短暂预算不足'});
+  f.advance(10000);await f.sweep();f.hooks.readiness=async()=>({ready:true});
+  f.advance(20000);await f.sweep();f.advance(40000);await f.sweep();assert.equal(attempts,2);assert.equal(f.controller.deliveryHold(f.x.id),undefined);
+});
+
+test('快照自身短暂进程不断换号并退出不会重置失败退避或再次开始快照循环',async t=>{
+  const f=harness(t);let attempts=0;Object.assign(f.hooks,{workProgress:()=>0});
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{
+    const requestId=randomUUID();onRequest(requestId);f.controller.committing(requestId);attempts++;f.progress();
+    throw Object.assign(new BridgeError('runtime_workload_active','短暂进程仍未退出'),{restartPhase:'before_stop',restartBlocker:{pid:2147483000+attempts,procStart:'synthetic-process'}});
+  };
+  f.mark();await f.sweep();for(let index=0;index<5;index++){f.advance(100);await f.sweep();}assert.equal(attempts,1);
+  f.advance(5000);await f.sweep();assert.equal(attempts,2);
+  for(const delay of [10000,20000,40000,60000]){f.advance(delay);await f.sweep();}assert.equal(attempts,2);
+});
+
+test('停止前等待不显示正在重启，提交停止后才显示且结果不明继续保护消息',async t=>{
+  const f=harness(t);let entered!:()=>void,finish!:()=>void,requestId='';
+  const started=new Promise<void>(resolve=>entered=resolve),waiting=new Promise<void>(resolve=>finish=resolve);
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{requestId=randomUUID();onRequest(requestId);entered();await waiting;throw new DeliveryError('timeout','停止结果未确认',true);};
+  f.mark();await f.controller.refresh();await started;
+  assert.equal(f.controller.runtimeIssues([f.x.id])[0]!.state,'waiting_idle');assert.equal(f.controller.deliveryHold(f.x.id),undefined);
+  f.controller.committing(requestId);assert.equal(f.controller.runtimeIssues([f.x.id])[0]!.state,'waiting_idle');assert.equal(f.controller.deliveryHold(f.x.id),'restart_in_progress');
+  f.controller.stopping(requestId);assert.equal(f.controller.runtimeIssues([f.x.id])[0]!.state,'restarting');
+  finish();await f.settle();assert.equal(f.controller.runtimeIssues([f.x.id])[0]!.state,'held');assert.equal(f.controller.deliveryHold(f.x.id),'restart_incomplete');
+});
+
+for(const condition of ['intact','old_broker_alive','generation_changed','profile_unreadable','stop_submitted','pruned_request'] as const)test('停止前预约接班只在原代次完整且未提交停止时解除占用：'+condition,async t=>{
+  const f=harness(t),identity=await processIdentity(process.pid),endpoint={...f.store.endpoint(f.x.id)!,pid:identity.pid,procStart:identity.startedAt},requestId=randomUUID();
+  f.store.saveEndpoint(endpoint);const runtime=runtimeFor(f.home,{id:endpoint.runtimeId})!.value;saveManagedRuntime(f.home,{...runtime,state:condition==='pruned_request'?'starting':'ready',pid:identity.pid,procStart:condition==='generation_changed'?'different':identity.startedAt});
+  f.mark();
+  f.store.setSetting('codexHookRestarts',{version:1,entries:[[JSON.stringify(codexRuntimeRoute(endpoint)),{peerId:f.x.id,sessionId:f.x.sessionId,source:codexRuntimeRoute(endpoint),configHome:f.home,progress:'old-format',held:true,submitted:true,requestId,...(condition==='stop_submitted'?{phase:'stopping'}:{})}]]});
+  f.store.event('codex.restart.requested',{requestId,hooksRefresh:true,peerId:f.x.id,sessionId:f.x.sessionId,expectedRuntime:codexRuntimeRoute(endpoint),brokerPid:condition==='old_broker_alive'?identity.pid:2147483001,brokerGeneration:condition==='old_broker_alive'?identity.startedAt:'old-broker'});
+  if(condition==='profile_unreadable')writeFileSync(path.join(f.home,'run','codex-restart-'+createHash('sha256').update(f.x.id).digest('hex')+'.json'),'{损坏的停止凭据','utf8');
+  f.hooks.readiness=async()=>({ready:false,blocker:{kind:'child_terminal',threadId:'child',processId:'fixture-terminal',verdict:'unverified'}});
+  f.reload();await f.sweep();assert.equal(f.calls.length,0);
+  if(condition==='pruned_request'){
+    assert.equal(f.controller.deliveryHold(f.x.id),'restart_incomplete');
+    const db=(f.store as unknown as {db:import('node:sqlite').DatabaseSync}).db;
+    db.prepare("DELETE FROM events WHERE type='codex.restart.requested' AND json_extract(data,'$.requestId')=?").run(requestId);
+    saveManagedRuntime(f.home,{...runtimeFor(f.home,{id:runtime.id})!.value,state:'ready'});f.reload();await f.sweep();
+  }
+  if(condition==='intact'||condition==='pruned_request'){
+    assert.equal(f.controller.deliveryHold(f.x.id),undefined);assert.equal(f.controller.runtimeIssues([f.x.id])[0]!.state,'blocked');
+    assert.equal(f.store.restartRequest(requestId)?.error?.restartPhase,'before_stop');
+  }else assert.equal(f.controller.deliveryHold(f.x.id),'restart_incomplete');
+  assert.equal(f.store.endpoint(f.x.id)?.pid,identity.pid);assert.equal(f.store.peer(f.x.id).sessionId,'x');
+});
 
 test('配置目录巡检不等 hook 失败，按目录合并告警并列出用户原会话命令',async t=>{
   const f=fixture(t),controller=(f.broker as any).codexHooks;cache(f.home);
