@@ -14,7 +14,7 @@ export interface OwnedCodexLaunchProof {
   sessionId:string;runtimeId?:string;endpoint?:string;pid?:number|null;procStart?:string|null;
 }
 
-                                        
+
 export async function exitedOwnedCodexRoute(home:string,{peer,endpoint}:OwnedCodexRoute,launch?:OwnedCodexLaunchProof):Promise<boolean>{
   const native=endpoint.native??endpoint;
   if(peer.host!=='codex'||peer.owner!=='nxbridge'||endpoint.peerId!==peer.id||endpoint.mode!=='app-server'||endpoint.daemon||!endpoint.runtimeId||!native.pid||!native.procStart)return false;
@@ -26,7 +26,7 @@ export async function exitedOwnedCodexRoute(home:string,{peer,endpoint}:OwnedCod
     if(launch.sessionId!==peer.sessionId||launch.runtimeId!==endpoint.runtimeId||launch.endpoint&&launch.endpoint!==endpoint.address
       ||launch.pid&&launch.pid!==native.pid||launch.procStart&&launch.procStart!==native.procStart)return false;
   }else{
-                                                       
+
     const configHome=endpoint.configHome;
     if(endpoint.active||!configHome||!profileState(home).observations?.some(value=>value.host==='codex'&&value.kind==='managed'&&value.owned===true
       &&value.sourceSession===peer.sessionId&&value.sourcePid===native.pid&&value.sourceGeneration===native.procStart&&sameDirectory(value.configHome,configHome)))return false;
@@ -54,7 +54,7 @@ const routeKey = ({peer,endpoint}:OwnedCodexRoute) => {
 interface Subscription {memberId:string;sessionId:string;address:string;lease?:OwnedCodexLease;rpc:RpcClient;state:'creating'|'created'|'subscribed'}
 interface Pending {key:string;work:Promise<unknown>}
 
-                                                 
+
 export class CodexOwnedRoutes {
   private subscriptions=new Map<string,Subscription>();
   private pending=new Map<string,Pending>();
@@ -78,7 +78,7 @@ export class CodexOwnedRoutes {
     this.remember(route,rpc,'subscribed');
   }
 
-                                       
+
   created(route:OwnedCodexRoute,rpc:RpcClient):void{
     this.remember(route,rpc,'creating');
   }
@@ -124,7 +124,7 @@ export class CodexOwnedRoutes {
     return !!this.leaseIdentity(route,rpc);
   }
 
-                                          
+
   leaseIdentity(route:OwnedCodexRoute,rpc?:RpcClient):object|undefined{
     const lease=this.subscriptions.get(routeKey(route));
     return lease&&lease.state!=='creating'&&!lease.rpc.closed&&(!rpc||lease.rpc===rpc)&&this.current(route)?lease:undefined;

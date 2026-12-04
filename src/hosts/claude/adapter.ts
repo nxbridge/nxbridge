@@ -43,7 +43,7 @@ export class ClaudeAdapter extends EventEmitter {
   constructor(private config:BridgeConfig,private home=bridgeHome()){super();}
   probe(peer:Peer,endpoint?:Endpoint):Promise<RuntimeAvailability>{return probePeerRuntime(peer,endpoint,this.home);}
   private childMode():boolean{return claudeBackgroundMode(claudeBackground(this.home,this.config))==='child';}
-                                                 
+
   private async submitLaunch(peer:Peer,intent:NativeOwnership,launch:HostLaunch,args:string[],beforeLaunch?:()=>void|Promise<void>,beforeCreate?:()=>void|Promise<void>):Promise<NativeOwnership>{
     let submitted=false;
     try{
@@ -120,9 +120,9 @@ export class ClaudeAdapter extends EventEmitter {
       const captured=await(proof.phase==='intent'?bindNativeLaunch:captureNativeProcess)(proof,matches[0]);
       return captured.native?.startedAt===input.endpoint.procStart?captured:undefined;
     })();
-                                        
+
     const work=Promise.race([probe,new Promise<undefined>((_resolve,reject)=>{timer=setTimeout(()=>reject(new BridgeError('managed_proof_unverified','后台归属核验超时，保留原启动记录。')),1500);})]).finally(()=>clearTimeout(timer));
-                                                 
+
     const forget=()=>{if(this.registrationProbes.get(key)?.work===work)this.registrationProbes.delete(key);};
     void work.then(result=>{if(!result)forget();},forget);
     this.registrationProbes.set(key,{until:Date.now()+30000,work});if(this.registrationProbes.size>128)this.registrationProbes.delete(this.registrationProbes.keys().next().value!);return work;
@@ -178,7 +178,7 @@ export class ClaudeAdapter extends EventEmitter {
     }
     if(binding?.native&&await ownedProcessState(binding.native)!=='dead')throw new BridgeError('claude_start_pending','原后台进程尚未核验退出，未重复恢复。');
     if(binding){
-                                                                    
+
       const managed=agents.some(agent=>agent.kind==='background'&&agent.id===binding!.handle&&agent.sessionId===peer.sessionId&&['working','blocked'].includes(agent.state));
       const controllers=ownedProcesses(this.home).records.filter(value=>value.role==='claude-native'&&!value.releasedToUser&&
         value.peerId===peer.id&&value.sessionId===peer.sessionId&&value.proof.launchId===binding!.id&&
@@ -214,7 +214,7 @@ export class ClaudeAdapter extends EventEmitter {
     const launch=await prepareOwnedLaunch(await selectSessionLaunch('claude',this.config,{home:this.home,cwd:peer.cwd,sessionId:peer.sessionId!,configHome:source.configHome,executable:source.executable,profileId:source.profileId}));
     await beforeLaunch();
     let intent:NativeOwnership={...await beginNativeLaunch(this.home,{...peer,sessionId:null},launch.configHome),executable:launch.executable.command,profileId:launch.profile?.id,hostVersion:launch.profile?.version};saveNativeOwnership(intent);
-                                                         
+
     intent=await this.submitLaunch(peer,intent,launch,['--resume',peer.sessionId!,'--bg','--permission-mode','default'],beforeLaunch);
     const registration=await this.manualCopyRegistration(peer);
     if(!registration)throw new BridgeError('claude_start_pending','手动审批后台尚未发布可核验身份；保留启动记录，不重复创建。');
@@ -237,7 +237,7 @@ export class ClaudeAdapter extends EventEmitter {
     if(restoreState(peer,launch.configHome)==='gone')throw new BridgeError('session_not_found','原配置目录中没有该 Claude 会话，未停止原进程。');
     if(child?.launchSourcePermission!==undefined||endpoint.nativePermission?.mode==='bypassPermissions')requireClaudeBypassConsent(launch.configHome,peer.cwd);
     const inboxArgs=await claudeInboxLaunchArgs(this.home,launch,true);
-                                                 
+
     const actual=child?await childCall<ModelProfile>(this.home,child,'profile.get'):undefined,profile=actual?{model:actual.model,...(actual.effort!==undefined?{effort:actual.effort}:{})}:undefined;this.requireMember(peer);
     this.restartLaunches.set(peer.id,{sessionId:peer.sessionId!,launch,inboxArgs,profile});
     return profile;
@@ -290,7 +290,7 @@ export class ClaudeAdapter extends EventEmitter {
         !sameDirectory(current.home,binding.home)||!sameDirectory(current.configHome,binding.configHome))throw changed();
     };
     const directory=binding?.configHome??records[0]?.configHome??selectHostLaunch('claude',this.config,{sessionId:sessionId??undefined}).configHome;
-                                  
+
     const available=!previousBoot&&await nativeSupervisorAvailable(directory);
     const agents=available?await this.list(sessionId??undefined,directory):[],matches=agents.filter(value=>sessionId?value.sessionId===sessionId:value.id===binding?.handle);
     if(matches.length>1)throw new BridgeError('ambiguous_background','同一会话存在多个后台实例，未停止。');
@@ -320,7 +320,7 @@ export class ClaudeAdapter extends EventEmitter {
     const selected=new Set(releaseRecords.map(record=>record.id));
     for(let pending=releaseRecords;;pending=[]){
       assertOriginalBinding();
-                                     
+
       if(binding)for(const record of readOwned())if(record.proof.launchId===binding.id&&!selected.has(record.id)){
         selected.add(record.id);pending.push(record);
       }

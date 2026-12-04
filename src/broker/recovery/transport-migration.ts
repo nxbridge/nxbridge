@@ -23,7 +23,7 @@ export const transportMigrationKey=(id:string)=>'transportMigration:'+id;
 const source=(endpoint:Endpoint):TransportSource=>({epoch:endpoint.epoch,address:endpoint.address,pid:endpoint.pid,procStart:endpoint.procStart,...(endpoint.runtimeId?{runtimeId:endpoint.runtimeId}:{})});
 const same=(a:TransportSource,b:TransportSource)=>a.epoch===b.epoch&&a.address===b.address&&a.pid===b.pid&&a.procStart===b.procStart;
 
-                                                  
+
 export function persistentTransportPath(home:string,file:string,userHome=homedir()):boolean{
   const root=path.resolve(home),short=path.resolve(userHome,'.nxb-'+createHash('sha256').update(root).digest('hex').slice(0,12));
   return [path.join(root,'run'),short].some(directory=>{const relative=path.relative(directory,path.resolve(file));return relative!==''&&!relative.startsWith('..'+path.sep)&&relative!=='..'&&!path.isAbsolute(relative);});
@@ -34,7 +34,7 @@ interface TransportOwnership {
   runtime?:ManagedRuntime;
 }
 export function ownedTransportPaths(home:string,peer:Peer,endpoint:Endpoint,readOwnership:()=>TransportOwnership,platform=process.platform):string[]{
-                                     
+
   if(platform==='win32'||peer.owner!=='nxbridge')return[];
   const {owners,child,runtime}=readOwnership();
   const paths:string[]=[];
@@ -49,7 +49,7 @@ export function ownedTransportPaths(home:string,peer:Peer,endpoint:Endpoint,read
   return [...new Set(paths)].sort();
 }
 
-                                                
+
 export class TransportMigrations {
   private checked=new Set<string>();
   constructor(private storage:HealthStorage,private now=Date.now){}

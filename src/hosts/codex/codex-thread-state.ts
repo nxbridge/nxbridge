@@ -3,12 +3,12 @@ import type { PeerState } from '../../types.js';
 
 type ThreadState=Pick<CodexThread,'status'|'turns'>;
 
-                                               
+
 export function codexThreadUnmaterialized(error:{code?:unknown;message?:string},threadId:string):boolean{
   return !!threadId&&String(error.code)==='-32600'&&typeof error.message==='string'&&error.message.includes('thread '+threadId+' is not materialized');
 }
 
-                                                     
+
 export function codexThreadIdle(thread:ThreadState):boolean{
   return ['idle','systemError'].includes(thread.status?.type??'')&&!thread.status?.activeFlags?.length&&!thread.turns?.some(turn=>turn.status==='inProgress');
 }

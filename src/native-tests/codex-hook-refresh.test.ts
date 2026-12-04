@@ -74,10 +74,10 @@ test('原生 Codex 插件更新先提示信任，再自动恢复同一后台会�
   const configFile=path.join(codexHome,'config.toml'),codex=new CodexAdapter(config,home);
   const wrapper=path.join(cwd,'mcp-wrapper.mjs'),server=path.join(cwd,'mcp-server.mjs'),mcpLog=path.join(cwd,'mcp-processes.jsonl');
   const shimDirectory=path.join(cwd,'MCP shim with spaces'),shim=path.join(shimDirectory,'launch.cmd');
-                                                      
+
   writeFileSync(wrapper,`import{spawn}from'node:child_process';import{appendFileSync}from'node:fs';appendFileSync(process.argv[3],JSON.stringify({role:'wrapper',pid:process.pid,parentPid:process.ppid})+'\\n');const child=spawn(process.execPath,[process.argv[2],process.argv[3]],{stdio:'inherit',windowsHide:true});child.once('exit',code=>{process.exitCode=code??0;});`,'utf8');
   writeFileSync(server,`import{createInterface}from'node:readline';import{appendFileSync}from'node:fs';appendFileSync(process.argv[2],JSON.stringify({role:'server',pid:process.pid,parentPid:process.ppid})+'\\n');createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.id!==undefined)console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result:m.method==='initialize'?{protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'isolated-wrapper',version:'1'}}:m.method==='tools/list'?{tools:[]}:m.method==='resources/list'?{resources:[]}:m.method==='resources/templates/list'?{resourceTemplates:[]}:{}}));});`,'utf8');
-                                                                             
+
   if(process.platform==='win32'){mkdirSync(shimDirectory);writeFileSync(shim,'@echo off\r\n"'+process.execPath+'" "'+wrapper+'" %*\r\n','utf8');}
   const wrapperCommand=process.platform==='win32'?{command:shim,args:[server,mcpLog]}:{command:process.execPath,args:[wrapper,server,mcpLog]};
   writeFileSync(configFile,stringify({model:'gpt-5.1-codex',model_provider:'local_hooks_refresh',model_reasoning_effort:'low',sandbox_mode:'read-only',approval_policy:'never',
@@ -99,7 +99,7 @@ test('原生 Codex 插件更新先提示信任，再自动恢复同一后台会�
       const result=await client.request<{data:{hooks:NativeHook[]}[]}>('hooks/list',{cwds:[cwd]});
       const hooks=result.data.flatMap(row=>row.hooks).filter(hook=>hook.pluginId==='nxbridge@nxbridge-local');
       assert.ok(hooks.length>0);
-                                        
+
       if(approve)await client.request('config/batchWrite',{edits:[{keyPath:'hooks.state',value:Object.fromEntries(hooks.map(hook=>[hook.key,{enabled:true,trusted_hash:hook.currentHash}])),mergeStrategy:'replace'}],filePath:configFile},{mutation:true});
       return hooks;
     }finally{await client.close();}
@@ -107,7 +107,7 @@ test('原生 Codex 插件更新先提示信任，再自动恢复同一后台会�
   const oldHooks=await nativeHooks(true);
   assert.ok((await nativeHooks()).every(hook=>hook.trustStatus==='trusted'||hook.trustStatus==='managed'));
   const owner=await processIdentity(process.pid),db=store=new Store(path.join(home,'nxbridge.db'));
-                                               
+
   const service=broker=new Broker(db,config,{codex,claude:new FakeAdapter()} as unknown as Adapters,home,[],{entry,generation:owner.startedAt,windowsIndependent:true});
   listener=await listenBroker(home,(method,params)=>service.dispatch(method,params));
   const call=<T=any>(method:string,params:unknown={})=>brokerCall<T>(method,params,{home,start:false});
@@ -137,7 +137,7 @@ test('原生 Codex 插件更新先提示信任，再自动恢复同一后台会�
         const events=db.events(0,10000).filter(event=>typeof event.type==='string'&&event.type!=='codex.restart.timing'&&/restart|hooks|failed/.test(event.type)).slice(-12);
         const last=events.findLast(event=>event.type==='codex.restart.result')?.data as {error?:{restartBlocker?:{pid:number;procStart:string}}}|undefined;
         const blocker=last?.error?.restartBlocker;
-                                                 
+
         const observed=blocker?await processAncestors(blocker.pid,6,3000).catch(()=>[]):[];
         const chain=observed[0]?.startedAt===blocker?.procStart?observed:[];
         const nativeIndex=chain.findIndex(process=>process.pid===previous.pid&&process.startedAt===previous.procStart),parent=chain[1];
@@ -154,7 +154,7 @@ test('原生 Codex 插件更新先提示信任，再自动恢复同一后台会�
   await wait('原生答案落盘',()=>readFileSync(transcript,'utf8').includes('刷新前持久保存的隔离答案'));
   const profile=planCodexResume(sessionId,await readSessionProfile(transcript,sessionId),cwd,{exact:true}),history=readFileSync(transcript);
   await call('pause',{pair_id:pair.id});
-                                        
+
   db.updatePeer(peer.id,{state:'paused',pauseReason:'interrupted'});
   const message=await call<{message_id:string}>('send',{actor:{host:'claude',sessionId:partner.sessionId,callId:'queued-before-hooks-refresh'},message:'刷新期间继续保留这条来信'});
   const queued=db.message(message.message_id);assert.equal(queued.state,'accepted');assert.equal(queued.attempts,0);
@@ -184,7 +184,7 @@ test('原生 Codex 插件更新先提示信任，再自动恢复同一后台会�
   assert.equal(hookFailures.length,failedHooksBeforeUpdate,'主动信任提示不应依赖失败的原生 hook');
   assert.equal(calls,1);
   if(process.platform==='win32'){
-                                                
+
     const container=ownedProcesses(home).records.find(record=>record.windowsJob&&record.proof.launchId===previous.id);
     if(container){
       const native=await processIdentity(previous.pid),members=await processDescendants(container.identity,container);
@@ -228,7 +228,7 @@ test('原生 Codex 插件更新先提示信任，再自动恢复同一后台会�
   assert.deepEqual(restartRequests(),requests,'刷新完成后下一次巡检不能再次请求重启');
   const results=requests.map(id=>db.restartRequest(id));
   assert.equal(results.filter(result=>(result?.response as {restarted?:boolean}|undefined)?.restarted===true).length,1);
-                                         
+
   assert.ok(results.every(result=>(result?.response as {restarted?:boolean}|undefined)?.restarted===true||result?.error?.restartPhase==='before_stop'));
   assert.equal(events.filter(event=>event.type==='codex.restarted').length,1);
   assert.ok(!(await issues()).some(issue=>issue.code==='hooks_trust_required'||issue.code==='hooks_refresh_pending'));

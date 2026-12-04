@@ -56,16 +56,16 @@ test('SQL 压缩保留每条语句的 SQLite 字节码和数据库结构',async(
     const left=new DatabaseSync(':memory:'),right=new DatabaseSync(':memory:');
     try{
       const before=statements(sqlTemplate(row,row.original)),after=statements(sqlTemplate(row,row.compact));assert.equal(after.length,before.length);
-                                              
+
       const addingLease=before.some(sql=>/^ALTER\s+TABLE\s+reservation\s+ADD\s+COLUMN\s+expires_at\b/i.test(sql));
       for(const db of [left,right]){
         initializeSchema(db);db.exec('CREATE TEMP TABLE protected_messages(id TEXT PRIMARY KEY);CREATE TEMP TABLE retained_messages(id TEXT PRIMARY KEY);CREATE TABLE reservation(slot INTEGER PRIMARY KEY,pid,generation,token'+(addingLease?'':',expires_at INTEGER NOT NULL DEFAULT 0')+')');
-                                           
+
         for(const schema of schemas)if(schema.row.file===row.file&&schema.row!==row)db.exec(schema.statements.join(';'));
       }
       const normalize=(ops:Record<string,unknown>[])=>ops.map(op=>({...op,p4:typeof op.p4==='string'&&/^CREATE\b/i.test(op.p4)?compactCode('sql',op.p4):op.p4}));
       for(let i=0;i<before.length;i++){
-                                         
+
         const explain=(sql:string)=>{try{return normalize(left.prepare('EXPLAIN '+sql).all());}catch(error){throw new Error(row.file+':'+row.line+' SQL 编译失败：'+sql,{cause:error});}};
         assert.deepEqual(explain(before[i]!),explain(after[i]!),row.file+':'+row.line);
         if(/^(?:CREATE|DROP|ALTER)\b/i.test(before[i]!)){left.exec(before[i]!);right.exec(after[i]!);}
@@ -112,7 +112,7 @@ test('原生源码共享模块保留助手内容与开发版修订号',async()=>
 });
 test('C# 和 PowerShell 压缩通过真实编译器与语法树验证',{skip:process.platform!=='win32',timeout:30000},async t=>{
   const {compactCode}=await tooling(),rows=await records(),directory=temporary(t);
-                                            
+
   const identity=rows.find(row=>row.file==='process/windows/native-sources.ts'&&row.language==='csharp'&&row.original.includes('public static class NxHookIdentity')),holder=rows.find(row=>row.file==='process/windows/native-sources.ts'&&row.language==='csharp'&&row.original.includes('public static class NxJobHolder'));
   assert.ok(identity&&holder);
   identity.original+=holder.original;identity.compact+=holder.compact;rows.splice(rows.indexOf(holder),1);

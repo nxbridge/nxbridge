@@ -60,7 +60,7 @@ test('status 文本：子代理已做完但没法确认主线程接着处理时�
   const text=formatStatus({paired:true,self:{id:'c',host:'claude',name:'Claude',state:'ready'},partner:partner({unconfirmed:1,needsWake:1,awaitingContext:1,batchId:'b',hold:{batchId:'b',reason:'唤醒次数已用完，自动尝试已停止'}}),pending:0,questions:0});
   assert.match(text,/子代理已做完，尚未确认主线程接着处理：唤醒次数已用完，自动尝试已停止/);assert.doesNotMatch(text,/未读|没人/);
   assert.doesNotMatch(formatStatus({paired:true,self:{id:'c',host:'claude',name:'Claude',state:'ready'},partner:partner({unconfirmed:1,needsWake:0,awaitingContext:1,hold:null}),pending:0,questions:0}),/子代理/);
-                                       
+
   const observing=formatStatus({paired:true,self:{id:'c',host:'claude',name:'Claude',state:'ready'},partner:partner({unconfirmed:2,needsWake:1,awaitingContext:1,batchId:'b',hold:{batchId:'b',reason:'当前原生会话不可达或尚未核验',observing:true}}),pending:0,questions:0});
   assert.match(observing,/子代理已做完，正在核对主线程有没有接着处理（当前原生会话不可达或尚未核验），不用操作/);assert.doesNotMatch(observing,/说一句继续|尚未确认主线程/);
 });

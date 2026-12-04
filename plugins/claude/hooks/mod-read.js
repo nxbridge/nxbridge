@@ -1,5 +1,5 @@
 import { loopbackAllowed, proxyEnvironment } from './mod-proxy.js';
-                                
+
 const states=new WeakMap();
 const maxResponseBytes=32*1024;
 const STALLED_MS=5000;
@@ -7,7 +7,7 @@ const secret=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 export async function prepareRead($,context,open){
   let state=states.get(context);
   if(!state){state={slots:{}};states.set(context,state);}
-                                                     
+
   if(!state.opening){
     state.opening=(async()=>{try{state.proxy=await proxyEnvironment($);const value=await open();if(secret(value?.credential?.id)&&secret(value.credential.secret))state.credential=value.credential;}catch{                       }})();
   }
@@ -27,7 +27,7 @@ export async function smallRead($,context,operation,current){
   if(!state?.transport)return{handled:false};
   const now=await $.clock.now();
   const transport=state.transport;if(!transport)return{handled:false};
-                                      
+
   if(state?.slots[operation]){
     if(now-state.slotAt[operation]<STALLED_MS)return{handled:true};
     state.transport=undefined;delete state.slots[operation];return{handled:false};
@@ -47,7 +47,7 @@ export async function smallRead($,context,operation,current){
   }).finally(()=>{if(state.slots[operation]===work)delete state.slots[operation];});
   state.slots[operation]=work;
   const stop=new AbortController();
-                                              
+
   try{return await Promise.race([work,$.clock.sleep(STALLED_MS,{signal:stop.signal}).then(()=>{if(state.transport===transport)state.transport=undefined;if(state.slots[operation]===work)delete state.slots[operation];return{handled:false};},()=>({handled:false}))]);}
   catch{return{handled:false};}
   finally{stop.abort();}

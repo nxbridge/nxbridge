@@ -103,7 +103,7 @@ test('归属先于进程退出被删除时，监督器仍按原代次回收独�
   const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',detached:true,windowsHide:true}),closed=once(child,'close');
   await once(child,'spawn');child.unref();const proof=await rememberOwnedChild(home,child,'broker');assert.ok(proof);
   t.after(async()=>{try{await stopOwnedProcess(proof.identity);await closed;}finally{await temp.cleanup();}});
-                                         
+
   forgetOwnedProcess(proof);rmdirSync(home);
   const result=await cleanupTestProcesses(temp.directory);
   assert.equal(await ownedProcessState(proof.identity),'dead');
@@ -158,7 +158,7 @@ test('单夹具不读取并行夹具的损坏归属，全局收尾仍报告并�
   const first=await cleanupTestProcesses(home);
   assert.deepEqual(first.notes,[]);assert.deepEqual(first.pids,[]);assert.equal(shutdowns,1,'没有进程代次的当前 home 仍应发现原生启动记录');
   assert.ok(unrelated.every(file=>!read.has(file)),'范围筛选必须发生在读取无关记录之前');
-                                                       
+
   const control=await beginTestControl(nested,configHome);assert.ok(control);
   const localMarkers=[marker(nested),marker(configHome)],local=path.join(processRegistryDirectory(home),'native-'+randomUUID()+'.json');writeFileSync(local,'{','utf8');
   const scoped=await cleanupTestProcesses(home);

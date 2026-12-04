@@ -65,10 +65,10 @@ test('实际 Codex 自动压缩恢复；超时 hook 的取件保留未知且不�
     client?.close();await server.close();await broker.stop();store.close();model.closeAllConnections();await new Promise<void>(resolve=>model.close(()=>resolve()));await temp.cleanup();
   }finally{restoreEnvironment();}});
   const wrapper=path.join(root,'hook.cjs'),entry=path.join(PACKAGE_ROOT,'publish/nxbridge.mjs');
-                                               
+
   writeFileSync(wrapper,`const fs=require('node:fs'),{spawn}=require('node:child_process');let input='';process.stdin.on('data',c=>input+=c);process.stdin.on('end',()=>{const e=JSON.parse(input),began=Date.now(),child=spawn(${JSON.stringify(process.execPath)},['--no-warnings',${JSON.stringify(entry)},'hook','--host','codex'],{env:process.env,stdio:['pipe','pipe','pipe'],windowsHide:true});let out='',err='';child.stdout.on('data',c=>out+=c);child.stderr.on('data',c=>err+=c);child.on('close',code=>{fs.appendFileSync(${JSON.stringify(eventfile)},JSON.stringify({event:e.hook_event_name,source:e.source,code,out,err,elapsedMs:Date.now()-began})+'\\n');const send=()=>{process.stdout.write(out);process.stderr.write(err);};if(e.hook_event_name==='PostToolUse'&&!fs.existsSync(${JSON.stringify(held)})){fs.writeFileSync(${JSON.stringify(held)},'held');setTimeout(send,12000);}else send();});child.stdin.end(input);});`,'utf8');
   writeFileSync(path.join(codexhome,'hooks.json'),JSON.stringify({hooks:Object.fromEntries(['SessionStart','UserPromptSubmit','PostToolUse','Stop'].map(event=>[event,[{hooks:[{type:'command',command:'node "'+wrapper.replaceAll('\\','/')+'"',timeout:10}]}]]))}),'utf8');
-                                                    
+
   const mcpEnv={...env,...Object.fromEntries(['NXBRIDGE_TEST_SCOPE','NXBRIDGE_PROCESS_REGISTRY'].flatMap(k=>process.env[k]?[[k,process.env[k]!]]:[]))};
   writeFileSync(path.join(codexhome,'config.toml'),stringify({model:'gpt-5.1-codex',model_provider:'native_recovery',model_auto_compact_token_limit:2000,model_reasoning_effort:'low',approval_policy:'never',sandbox_mode:'read-only',web_search:'disabled',check_for_update_on_startup:false,suppress_unstable_features_warning:true,projects:{[root]:{trust_level:'trusted'}},features:{hooks:true,apps:false,remote_plugin:false,code_mode:false},mcp_servers:{claude:{command:process.execPath,args:['--no-warnings',entry,'mcp','--host','codex'],env:mcpEnv}},model_providers:{native_recovery:{name:'本地恢复验收',base_url:`http://127.0.0.1:${(model.address() as any).port}/v1`,wire_api:'responses',requires_openai_auth:false}}}),'utf8');
   const launch={executable:resolveCli('codex'),configHome:codexhome,cwd:root,env:process.env},endpoint='unix://'+path.join(await socketDirectory(home),'recovery.sock');
@@ -76,11 +76,11 @@ test('实际 Codex 自动压缩恢复；超时 hook 的取件保留未知且不�
   const wait=async(check:()=>boolean|Promise<boolean>,reason:string,ms=30000)=>{const end=Date.now()+ms;while(!await check()){assert.ok(Date.now()<end,reason+'；'+errors.join(';'));await delay(40);}};
   await wait(async()=>{try{client=await connectAppServer(endpoint,{...DEFAULT_CONFIG,codexHome:codexhome},undefined,home);return true;}catch{return false;}},'原生 App Server 未就绪');
   const hooks=(await client!.request('hooks/list',{cwds:[root]})).data.flatMap((v:any)=>v.hooks??[]);assert.equal(hooks.length,4);
-                                                           
+
   await client!.request('config/batchWrite',{edits:[{keyPath:'hooks.state',value:Object.fromEntries(hooks.map((h:any)=>[h.key,{trusted_hash:h.currentHash}])),mergeStrategy:'upsert'}],filePath:path.join(codexhome,'config.toml'),reloadUserConfig:true},{mutation:true});
   client!.on('notification',event=>{notifications.push(event);if(event.method==='turn/completed')done=true;});
   const {thread}=await client!.request('thread/start',{cwd:root,approvalPolicy:'never',sandbox:'read-only'});
-                                                         
+
   const native=await nativeDescendant(child.pid!,'codex',0,undefined,record);
   nativePeer=store.register(registration('codex',thread.id,{cwd:root,endpoint:{mode:'app-server',address:endpoint,epoch:'native-recovery',pid:native.pid,procStart:native.startedAt,configHome:codexhome,processKind:'app-server'}}));
   pair=store.pair(partner.id,nativePeer.id);

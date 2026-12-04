@@ -9,7 +9,7 @@ export interface ModelRequestStatus {
 }
 interface LogRow {ts:number;ts_nanos:number;target:string;process_uuid:string;feedback_log_body:string}
 
-                                                   
+
 export function modelRequestLog(row:LogRow,turnId:string,pid:number):ModelRequestStatus|undefined{
   if(row.target!=='codex_http_client::client'&&row.target!=='codex_core::session::turn')return;
   if(!row.process_uuid.startsWith('pid:'+pid+':'))return;
@@ -17,7 +17,7 @@ export function modelRequestLog(row:LogRow,turnId:string,pid:number):ModelReques
   if(!turns.length||turns.some(id=>id!==turnId))return;
   const at=row.ts*1000+Math.floor(row.ts_nanos/1e6);
   if(!Number.isFinite(at))return;
-                                               
+
   if(row.target==='codex_core::session::turn'){
     const error=/(?:^|:\s*)Turn error:\s*(\{.*\})\s*$/s.exec(text);if(!error)return;
     try{
@@ -40,7 +40,7 @@ export function modelRequestLog(row:LogRow,turnId:string,pid:number):ModelReques
   }
 }
 
-                                           
+
 export class CodexModelRequests {
   private cache=new Map<string,{at:number;value?:ModelRequestStatus}>();
   read(home:string,sessionId:string,turnId:string,pid:number):ModelRequestStatus|undefined{

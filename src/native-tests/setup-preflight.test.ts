@@ -21,7 +21,7 @@ test('真实宿主连续三轮 dry-run：相同必需预检、版本与目录理
     const env={...process.env,NXBRIDGE_HOME:home,CODEX_HOME:codex,CLAUDE_CONFIG_DIR:claude,PATH:[bin,...directories].join(path.delimiter)};
     const args=['setup','--dry-run','--bin-dir',bin,'--codex-home',codex,'--claude-home',claude,...(['codex','claude'] as const).flatMap(host=>['--'+host+'-command',hosts[host].command,...hosts[host].prefix.flatMap(arg=>['--'+host+'-command-arg',arg])])];
     for(let attempt=0;attempt<3;attempt++){
-                                                  
+
       const probeEnv:NodeJS.ProcessEnv={...env};if(attempt===2){delete probeEnv.NXBRIDGE_TEST_SCOPE;probeEnv.NXBRIDGE_PROCESS_REGISTRY=path.join(temp.directory,'normal-processes');}
       const {stdout}=await promisify(execFile)(process.execPath,[path.join(PACKAGE_ROOT,'publish','nxbridge.mjs'),...args],{cwd:temp.directory,env:probeEnv,windowsHide:true,timeout:45000,maxBuffer:2*1024*1024});
       const preview=JSON.parse(stdout);

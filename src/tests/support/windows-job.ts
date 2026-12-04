@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import type { TestContext } from 'node:test';
 import { windowsPowerShell } from '../../shared/windows-tools.js';
 
-                                              
+
 const source=                             embeddedSource("csharp", `
 using System;
 using System.ComponentModel;

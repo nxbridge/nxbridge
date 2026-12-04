@@ -7,7 +7,7 @@ const print=(value:unknown)=>process.stdout.write(JSON.stringify(value,null,2)+'
 const pick=(args:string[],name:string):string|undefined=>{const i=args.indexOf(name);return i<0?undefined:args[i+1];};
 async function getHost(value:unknown):Promise<Host>{const {z}=await import('zod');return z.enum(['claude','codex']).parse(value);}
 
-                                  
+
 export async function dispatchCommand(command:string|undefined,args:string[]):Promise<void>{
   switch(command){
     case 'service':{

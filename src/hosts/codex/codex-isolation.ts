@@ -18,7 +18,7 @@ export function bootstrapPolicyRejected(error:unknown):boolean{
   const diagnostic=String(native?.stderr??'');
   return typeof native?.code==='number'&&native.code!==0&&!native.signal&&!/TOML parse|parse error|invalid TOML|unterminated/i.test(diagnostic)&&/\bnxbridge_bootstrap\b/i.test(diagnostic)&&/unknown|unexpected (?:argument|field|option)|unrecognized|unsupported|not found|does not exist|not supported|invalid (?:value|type|argument|permission profile)/i.test(diagnostic);
 }
-                                                 
+
 export async function requireRestoreBootstrap(launch:HostLaunch):Promise<void>{
   const key=restoreBootstrapKey(launch);
   let work=restoreCapabilities.get(key);
@@ -31,7 +31,7 @@ export async function requireRestoreBootstrap(launch:HostLaunch):Promise<void>{
   }
   return work;
 }
-                                       
+
 export async function requireDedicatedCodex(launch:HostLaunch,home?:string):Promise<{authenticatedWebsocket:boolean}>{
   const key=JSON.stringify([launch.executable,(()=>{try{return lstatSync(launch.executable.command).mtimeMs;}catch{return 0;}})()]);
   let work=capabilities.get(key);
@@ -42,7 +42,7 @@ export async function verifyDedicatedCodexArguments(endpoint:string,native:Proce
   const args=await codexArguments(native),subcommand=args.indexOf('app-server');
   if(subcommand<0||!args.slice(0,subcommand).includes('--no-daemon')||!codexDedicatedEndpointArguments(args,endpoint))throw new BridgeError('shared_backend','原生 App Server 没有可核验的专用模式，未授权停止共享后台。');
 }
-                                   
+
 export async function verifyCodexNativeGeneration({pid,procStart}:{pid?:number;procStart?:string}):Promise<ProcessIdentity>{
   if(!pid||!procStart)throw new BridgeError('unowned_runtime','没法确认后台 Codex 是不是原来那个进程。');
   const native=await processIdentity(pid);
@@ -55,7 +55,7 @@ export async function verifyDedicatedCodex(endpoint:string,native:ProcessIdentit
     const filename=path.resolve(endpoint.slice(7));let stat;
     try{stat=lstatSync(filename);}catch(error){
       if(process.platform!=='win32'||!['EACCES','EPERM'].includes((error as NodeJS.ErrnoException).code??''))throw error;
-                                                                                       
+
       const {stdout}=await execute('fsutil.exe',['reparsepoint','query',filename],{windowsHide:true,timeout:5000,encoding:'utf8'});
       if(!/0x80000023\b/i.test(stdout))throw new BridgeError('shared_backend','Windows socket 的原生类型无法核验，未授权停止。');return;
     }

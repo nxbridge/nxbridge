@@ -4,7 +4,7 @@ import type { Host } from '../types.js';
 
 export interface MemberContext {host:Host;sessionId?:string;memberId?:string;pid?:number;procStart?:string;configHome?:string}
 export interface DisabledRecord {peerId:string;host:Host;sessionId:string|null;windows:{pid:number;procStart:string;configHome?:string;threadScoped:boolean}[]}
-                               
+
 export function disabledMember(home:string,context:MemberContext):DisabledRecord|undefined{
   const file=path.join(home,'member-control.json');if(!existsSync(file))return;
   const {members,active=[]}=JSON.parse(readFileSync(file,'utf8').replace(/^\uFEFF/,'')) as {members:DisabledRecord[];active?:DisabledRecord[]};

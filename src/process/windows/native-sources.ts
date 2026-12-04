@@ -1,6 +1,6 @@
 import {embeddedSource} from "../../shared/embedded-source.js";
-                                      
-                                             
+
+
 export const windowsJobHolderSource=                             embeddedSource("csharp", `
 public static class NxJobHolder {
  [StructLayout(LayoutKind.Sequential)] struct Association {public IntPtr key,port;}
@@ -123,7 +123,7 @@ public static class NxJobHolder {
 }
 `);
 
-                                                         
+
 export const windowsHookIdentitySource=                             embeddedSource("csharp", `
 using System;using System.IO;using System.Text;using System.Collections.Generic;using System.Runtime.InteropServices;
 public static class NxHookIdentity {

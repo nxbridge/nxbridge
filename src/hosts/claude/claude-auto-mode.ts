@@ -30,7 +30,7 @@ export function claudeAutoHolds(store:Store,peer:Peer):boolean{
 export function observeClaudeAuto(store:Store,peer:Peer,endpoint:Endpoint):void{
   const observation=endpoint.nativeAutoMode,pair=store.pairFor(peer.id),previous=store.setting<ClaudeAutoFallback>(claudeAutoKey(peer.id));
   if(peer.host!=='claude'||peer.owner!=='nxbridge'||!peer.sessionId||!pair||endpoint.nativePermission?.mode!=='auto'||!observation?.unavailable)return;
-                               
+
   if(previous&&(previous.old_session_id===peer.sessionId||previous.session_id===peer.sessionId))return;
   store.setSetting(claudeAutoKey(peer.id),{phase:'pending',old_session_id:peer.sessionId,source_epoch:endpoint.epoch,pair_id:pair.id,at:Date.now(),reason:'classifier_unavailable',tool:observation.unavailable.tool,denied_at:observation.unavailable.at} satisfies ClaudeAutoFallback);
   store.event('claude.auto.unavailable',{peerId:peer.id,sessionId:peer.sessionId,tool:observation.unavailable.tool});

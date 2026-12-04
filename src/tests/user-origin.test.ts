@@ -24,7 +24,7 @@ test('独立终端矩阵按实际父链和结束原因判定，不依赖 shell �
     {name:'SSH 分配的交互终端',evidence:ancestry(['tcsh','sshd','systemd'],'root'),allowed:true},
     {name:'macOS Terminal.app',evidence:ancestry(['zsh','Terminal','launchd'],'root'),allowed:true},
     {name:'iTerm2 自定义 shell',evidence:ancestry(['xonsh','iTerm2','launchd'],'root'),allowed:true},
-                                            
+
     {name:'start 另开终端且启动器已退出',evidence:ancestry(['cmd.exe'],'parent_missing'),allowed:true},
     {name:'Claude 直接工具调用',evidence:ancestry(['bash','claude','Terminal'],'root'),allowed:false},
     {name:'Codex 经自定义 shell 调用',evidence:ancestry(['xonsh','codex.exe','Code.exe'],'root'),allowed:false},
@@ -77,7 +77,7 @@ test('当前平台原生定点父链核验调用方代次，并按同一规则�
   const current=await processIdentity(process.pid),evidence=await processAncestry(process.pid,32);
   assert.equal(evidence.ancestors[0]?.pid,current.pid);assert.equal(evidence.ancestors[0]?.startedAt,current.startedAt);
   const request={pid:current.pid,procStart:current.startedAt,tty:true as const},allowed=evidence.complete&&!evidence.ancestors.some(row=>/^(?:claude|codex)(?:\.exe)?$/i.test(row.name));
-                                 
+
   if(allowed)await requireExternalTerminal(request,async()=>evidence);
   else await assert.rejects(requireExternalTerminal(request,async()=>evidence),{code:'user_terminal_required'});
   t.diagnostic(JSON.stringify({terminalAncestry:{platform:process.platform,source:evidence.source,reason:evidence.reason,complete:evidence.complete,count:evidence.ancestors.length,allowed}}));

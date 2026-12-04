@@ -21,14 +21,14 @@ export interface RuntimePointer extends RuntimeReference {owner:string;node:stri
 interface RuntimeProcess {owner:string;pid:number;generation:string;entry:string;buildId?:string}
 export interface InstallReceipt {owner:string;buildId:string;roots:{directory:string;files:Record<string,string>}[]}
 
-                                        
+
 export function runtimeEntriesChanged(previous:RuntimeManifest|undefined,candidate:RuntimeCandidate,entries:string[]):boolean{
   const pending=[...entries],seen=new Set<string>();
   while(pending.length){
     const name=pending.pop()!;if(seen.has(name))continue;seen.add(name);
     if(previous?.files[name]!==candidate.manifest.files[name])return true;
     const source=readFileSync(path.join(candidate.directory,name),'utf8');
-                                                  
+
     for(const match of source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?)["'](\.{1,2}\/[^"']+)["']/g)){
       const dependency=path.posix.normalize(path.posix.join(path.posix.dirname(name),match[1]!));
       if(Object.hasOwn(candidate.manifest.files,dependency))pending.push(dependency);
@@ -48,7 +48,7 @@ export function fileHashes(root:string,ignore:string[]=[],contents?:Map<string,B
   };
   walk(root,'');return files;
 }
-                                                    
+
 export function pluginFileHashes(root:string,host:'codex'|'claude',contents?:Map<string,Buffer>):Record<string,string>{
   return fileHashes(root,host==='claude'?['.orphaned_at']:[],contents);
 }
@@ -100,7 +100,7 @@ export async function stageRuntime(home:string,source:string):Promise<RuntimeCan
       mkdirSync(path.dirname(destination),{recursive:true});copyFileSync(path.join(source,relative),destination);
     }
     atomicJson(path.join(work,'publish.json'),manifest);
-                                                 
+
     verifyPublish(work);
     if(process.platform==='win32')await execute(process.execPath,['--no-warnings',path.join(work,'nxbridge.mjs'),'prepare-native'],{cwd:work,env:{...process.env,NXBRIDGE_HOME:home},windowsHide:true,timeout:35000,maxBuffer:1024*1024});
     else await execute(process.execPath,['--no-warnings',path.join(work,'nxbridge.mjs'),'--version'],{cwd:work,env:{...process.env,NXBRIDGE_HOME:home},windowsHide:true,timeout:15000,maxBuffer:1024*1024});
@@ -128,8 +128,8 @@ export async function pruneRuntimes(home:string,removeAll=false):Promise<{remove
     let alive=liveProcess(record.pid);
     if(alive)try{alive=(await processIdentity(record.pid)).startedAt===record.generation;}catch{notes.push(`无法核验进程 ${record.pid} 的运行时引用，暂时保留。`);}
     if(!alive){unlinkSync(file);continue;}
-                                                   
-                                     
+
+
     let realEntry=record.entry;
     try{realEntry=path.join(realpathSync.native(path.dirname(record.entry)),path.basename(record.entry));}catch{                         }
     for(const directory of directories){
@@ -152,7 +152,7 @@ export function inspectRuntime(home:string):Record<string,unknown>{
   if(existsSync(receiptFile))try{
     const receipt=readJson<InstallReceipt>(receiptFile);
     if(receipt.owner===managedMarker(home))for(const root of receipt.roots){
-                                                      
+
       const claudeCache=cacheBelongsTo(root.directory,'claude',home);
       const actual=existsSync(root.directory)?claudeCache?pluginFileHashes(root.directory,'claude'):fileHashes(root.directory):{};
       for(const file of new Set([...Object.keys(root.files),...Object.keys(actual)])){

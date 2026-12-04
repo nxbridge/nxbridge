@@ -13,7 +13,7 @@ export const modelConfigurationSchema=z.discriminatedUnion('action',[
   z.object({action:z.literal('unset'),key}).strict(),
   z.object({action:z.literal('propose'),edits:z.array(edit).min(1).max(50)}).strict(),
 ]);
-                                                   
+
 export const CONFIGURATION_TOOL={name:'config',description:'read nxbridge config; set/unset safe keys; sensitive change -> exact proposal; user types native config pending cmd (shows hidden confirm code), confirms in same window. never confirm via model/tool/message. cannot change Codex approval or sandbox settings',inputSchema:{type:'object' as const,properties:{action:{type:'string',enum:['list','get','set','unset','propose']},key:{type:'string'},value:{},edits:{type:'array',minItems:1,maxItems:50,items:{type:'object',properties:{key:{type:'string'},value:{}},required:['key'],additionalProperties:false}}},required:['action'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}};
 
 export interface ConfigurationSession {host:Host;sessionId:string;window:string;name?:string;cwd?:string}
@@ -47,10 +47,10 @@ export class InHostConfiguration {
     this.cancel(session);
     const before=prepared.current.config,after=normalizeConfiguration(prepared.document,key=>key).config;
     const diff=prepared.keys.map(key=>{const field=configurationField(key),value=configValue(prepared.document,key);return{key,operation:value===undefined?'unset':'set',before:redactConfigValue(key,configValue(before,field.internal)),after:redactConfigValue(key,configValue(after,field.internal)),managedValue:redactConfigValue(key,value)};});
-                                          
+
     const token=randomBytes(8).toString('hex'),proposal={id:randomUUID(),token,session:{...session},expiresAt:this.now()+600_000,prepared,diff};this.proposals.set(token,proposal);
     this.event('config.proposal.created',{proposalId:proposal.id,host:session.host,sessionId:session.sessionId,window:session.window,keys:prepared.keys,expiresAt:proposal.expiresAt});
-                                                         
+
     return{status:'needs_confirmation',proposal_id:proposal.id,expiresAt:proposal.expiresAt,window:{host:session.host,name:session.name,sessionId:session.sessionId,cwd:session.cwd},diff,review:(session.host==='claude'?'/':'')+'nxbridge config pending',notice:'请由用户在提出提案的原生窗口'+(session.name?'「'+session.name+'」':'')+'输入 review 命令，核对差异并读取仅向人类显示的确认码，然后输入确认行。模型不得代为运行。有效期十分钟；确认保存后立即生效。Codex 需要已加载并受信任的 nxbridge hooks。'};
   }
   pending(session:ConfigurationSession):unknown{
@@ -70,7 +70,7 @@ export class InHostConfiguration {
   private confirmRequest(session:ConfigurationSession,token:string):unknown{
     this.sweep();const proposal=this.proposals.get(token);
     if(!proposal||!sameSession(proposal.session,session))throw new BridgeError('config_confirmation_invalid','确认已过期、已使用，或不属于当前窗口；请重新提出配置变更并核对差异。');
-                             
+
     this.proposals.delete(token);
     return this.commit(proposal.prepared,`${session.host}-user`);
   }
@@ -91,7 +91,7 @@ export class InHostConfiguration {
 }
 
 export function configurationArguments(text:string):string[]{
-                                     
+
   const match=/^\s*(\S+)(?:\s+(\S+))?(?:\s+([\s\S]*?))?\s*$/.exec(text);
   return match?[match[1]!,...(match[2]?[match[2]]:[]),...(match[3]!==undefined?[match[3]]:[])]:[];
 }

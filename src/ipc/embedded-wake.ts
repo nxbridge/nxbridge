@@ -11,7 +11,7 @@ export type WakeQueue = {items:NativeWake[];error?:never}|{items?:never;error:st
 interface OutstandingWake {scope:string;at:number;checkedAt?:number;nativeId?:string;clientId?:string}
 const QUEUE_RECHECK_MS=5000,WAKE_SPACING_MS=30000;
 
-                                                     
+
 export function readWakeQueue(home:string,sessionId:string):WakeQueue{
   const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
   const file=path.join(home,'queue_1.sqlite');if(!existsSync(file))return{items:[]};
@@ -21,7 +21,7 @@ export function readWakeQueue(home:string,sessionId:string):WakeQueue{
     const rows=db.prepare('SELECT id,payload_json FROM queued_items WHERE thread_id=?').all(sessionId),items:NativeWake[]=[];
     for(const row of rows){
       const payload=JSON.parse(String(row.payload_json));
-                                 
+
       if(!payload.UserInput)continue;
       const input=payload.UserInput;if(!Array.isArray(input.content)||typeof input.client_id!=='string')throw Error('原生 UserInput 队列协议尚未验收');
       if(input.content.length===1&&input.content[0]?.type==='text'&&isEmbeddedWake(input.content[0].text))items.push({id:String(row.id),clientId:input.client_id});
@@ -31,7 +31,7 @@ export function readWakeQueue(home:string,sessionId:string):WakeQueue{
   finally{db?.close();}
 }
 
-                                     
+
 export class EmbeddedWakeSignals {
   private active=new Set<string>();
   constructor(private store:Store,private read=readWakeQueue){}
@@ -49,7 +49,7 @@ export class EmbeddedWakeSignals {
       if(!this.canCheck(previous,scope))return null;
       const at=Date.now(),queue=this.read(home,sessionId),native=queue.items?.[0];
       if(native){this.store.setSetting(key,{scope,at:previous?.scope===scope?previous.at:at,checkedAt:at,nativeId:native.id,clientId:native.clientId});return null;}
-                                                  
+
       if(queue.error&&previous?.scope===scope&&at-previous.at<600000){
         this.store.setSetting(key,{...previous,checkedAt:at});return queue.error;
       }

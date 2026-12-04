@@ -103,7 +103,7 @@ test('Stop 在 HTTP 提交签名期间已经超时，摘要晚到也不能发送
     if(++digests===6){entered();await gate;}
     return result;
   });
-                                             
+
   const pending=native.call(sdk,'turn-stop-check',{context,turn_id:'turn',stop_hook_active:false,deadline_at:Date.now()+60000});
   await signing;expire();await assert.rejects(pending,/deadline/);release();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(requests,1);assert.equal(writes,0);assert.equal(processes,0);

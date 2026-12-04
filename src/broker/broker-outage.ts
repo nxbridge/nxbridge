@@ -24,7 +24,7 @@ const scope=(value:OutageClaimant)=>JSON.stringify([value.host,value.peerId,valu
 const failures=new Map<string,string>();
 export function brokerOutageDiagnostic(home:string):string|undefined{return failures.get(home);}
 
-                                         
+
 function transaction<T>(home:string,work:(value:Outage|undefined)=>{value?:Outage;result:T}):T|undefined{
   if(!existsSync(path.join(home,'run')))return;
   let db:DatabaseSync|undefined;
@@ -71,7 +71,7 @@ function reachable(value:Outage,now:number,healthy=true):void{
   value.healthyAt=now;
   if(now-(value.healthySince??now)>=BROKER_OUTAGE_STABLE_MS)value.closedAt??=now;
 }
-                                    
+
 export function observeBrokerReachable(home:string,now=Date.now(),healthy=true):void{
   if(!existsSync(file(home)))return;
   transaction(home,value=>{if(value)reachable(value,now,healthy);return{value,result:undefined};});
@@ -91,7 +91,7 @@ export async function brokerOutageNotice(home:string,actor:OutageClaimant,option
     try{dead=(await probe([observed.claim]))[0]==='dead';}catch{                }
   }
   return transaction(home,current=>{
-                                            
+
     const now=options.now??Date.now();
     if(current)normalizeClock(current,now);
     const value:Outage=!current||current.closedAt!==undefined?{epoch:randomUUID(),since:now,lastAt:now,...(current?.lastWakeAt===undefined?{}:{lastWakeAt:current.lastWakeAt})}:current;
@@ -116,7 +116,7 @@ export async function brokerOutageNotice(home:string,actor:OutageClaimant,option
     return{value,result:notice};
   });
 }
-                                        
+
 export function brokerRecoveryNotice(home:string,actor:OutageClaimant,options:{admit?:boolean;noticeId?:string;now?:number;healthy?:boolean}={}):RuntimeNotice|undefined{
   if(!existsSync(file(home)))return;
   const now=options.now??Date.now();
@@ -129,7 +129,7 @@ export function brokerRecoveryNotice(home:string,actor:OutageClaimant,options:{a
     return{value:current,result:notice};
   });
 }
-                                              
+
 export function claimBrokerOutageEnqueue(home:string,actor:OutageClaimant,id:string,now=Date.now()):boolean{
   return transaction(home,value=>{
     if(!value||value.closedAt!==undefined||id!=='broker-outage:'+value.epoch||!same(value.claim,actor)||value.claim?.state!=='reserved')return{result:false};

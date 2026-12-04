@@ -16,7 +16,7 @@ interface Choice {
   id:string;original:TakeoverPermissionEvidence;final:TakeoverPermissionEvidence;state:TakeoverPermissionState;
   unavailable?:TakeoverRestoreUnavailable;offers?:NoticeRef[];requestPair?:string;attempt?:number;
   error?:string;errorPhase?:TakeoverPermissionView['error_phase'];actual?:TakeoverPermissionEvidence;correction?:true;
-                          
+
   restore?:LegacyRestore;submitAt?:number;submitOffset?:number;requestedPairId?:string;noticed?:true;
 }
 interface InFlight {
@@ -97,7 +97,7 @@ function submissionError(error:unknown,hasIntent:boolean):{kind:'retry'|'failed'
   return{kind:'failed',code};
 }
 
-                                     
+
 export class TakeoverPermissions {
   private readonly running=new Map<string,Promise<void>>();
   constructor(private store:Store,private delivery:DeliveryHealth,private hosts:Partial<Record<Peer['host'],PermissionHost>>,private lifecycle:PermissionLifecycle){}
@@ -173,7 +173,7 @@ export class TakeoverPermissions {
   }
   private cancelOffers(peer:Peer,choice:Choice):void{
     for(const ref of choice.offers??[])this.delivery.cancel(ref.pairId,ref.id,ref.noticeId);
-                         
+
     const recipient=this.recipient(peer);
     if(choice.noticed&&recipient)this.delivery.cancel(recipient.pairId,recipient.id,'takeover-permission:'+choice.id);
   }
@@ -287,14 +287,14 @@ export class TakeoverPermissions {
     if(recipient){
       const id=resultNoticeId(choice,flight);
       const exhausted=exhaustedProbe(choice,flight);
-                                      
+
       if(reports.some(ref=>ref.pairId===recipient.pairId&&ref.id===recipient.id
         &&(!exhausted||ref.noticeId===id||ref.noticeId.startsWith(id+':'))))return;
     }
     this.store.transaction(()=>{
       const ref=this.notify(recipient,peer,choice,true,flight);
       if(ref){
-                                          
+
         if(previous)this.delivery.cancel(previous.pairId,previous.id,previous.noticeId);
         flight.reported=[...reports,ref];
       }
@@ -323,7 +323,7 @@ export class TakeoverPermissions {
       }
       this.notifyResult(peer,choice,!!flight);
       if(flight&&code==='restore_not_applied'&&state.choice===choice&&this.store.pairFor(peer.id)?.id!==choice.requestPair){
-                                         
+
         choice.state='pending';choice.attempt=(choice.attempt??1)+1;
         delete choice.requestPair;delete choice.error;delete choice.errorPhase;delete choice.actual;
         this.offer(peer,state,choice);

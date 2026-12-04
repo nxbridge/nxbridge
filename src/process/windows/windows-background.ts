@@ -16,7 +16,7 @@ import { processRegistryDirectory } from '../owned-processes.js';
 export const WINDOWS_BACKGROUND_TIMEOUT_MS=20000;
 export const WINDOWS_BACKGROUND_EXIT_TIMEOUT_MS=3000;
 
-                                                
+
 export const windowsBackgroundSource=                             embeddedSource("csharp", `
 using System;
 using System.ComponentModel;
@@ -181,7 +181,7 @@ export function windowsArgument(value:string):string{
   return result+'\\'.repeat(slashes*2)+'"';
 }
 
-                                              
+
 export async function probeIndependentWindows(executable:string,env:NodeJS.ProcessEnv):Promise<void>{
   if(process.platform!=='win32')return;
   const tempDirectory=mkdtempSync(path.join(tmpdir(),'nxbridge-context-probe-')),logfile=path.join(tempDirectory,'probe.log');
@@ -203,7 +203,7 @@ export async function probeIndependentWindows(executable:string,env:NodeJS.Proce
 
 export async function launchIndependentWindows(options:{home:string;executable:string;args:string[];cwd:string;env:NodeJS.ProcessEnv;logfile:string;role:OwnedProcessRole;launchId:string;peerId?:string;configHome?:string;deadline?:number}):Promise<OwnedProcessRecord>{
   if(process.platform!=='win32')throw new BridgeError('background_platform','此启动器仅用于 Windows。');
-                                                           
+
   const holder=options.role==='broker'?undefined:await windowsHookIdentityHelper(options.home);
   const recordId=randomUUID(),completionFile=holder?path.join(processRegistryDirectory(options.home),recordId+'.json.done'):undefined;
   const tempDirectory=mkdtempSync(path.join(options.home,'run','launcher-'));
@@ -239,7 +239,7 @@ export async function launchIndependentWindows(options:{home:string;executable:s
     return record;
   }catch(error){
     finishInput('cancel');const helperExit=await boundedExit();
-                                              
+
     const state=record?await (resumeSent?ownedRecordState(record):ownedProcessState(record.identity)):undefined;
     if(record&&state==='dead'){if(!resumeSent)completeOwnedContainer(record);await retireDeadOwnedProcess(record);}
     if(resumeSent||helperExit===undefined||record&&state!=='dead'||stderr.includes('child cleanup unconfirmed:'))throw new BridgeError('background_launch_unconfirmed','入口执行或回收结果未确认，保留启动证据：'+describeError(error));

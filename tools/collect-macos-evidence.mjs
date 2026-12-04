@@ -1,4 +1,4 @@
-                                 
+
 import {execFileSync,spawn} from 'node:child_process';
 import {lstatSync,realpathSync,existsSync} from 'node:fs';
 import path from 'node:path';
@@ -35,7 +35,7 @@ const pid=options['--pid'],read=(binary,values)=>{
 };
 const identity=()=>read('/bin/ps',['-p',pid,'-o','pid=,uid=,lstart=,stat=,tty=,comm=']);
 const before=identity(),files=read('/usr/sbin/lsof',['-a','-p',pid,'-d','0,1,cwd,txt','-F','fnt']);
-                                                      
+
 const observedEnvironment=read('/bin/ps',['-Eww','-p',pid,'-o','command=']);
 const homeHints=observedEnvironment.ok?[...observedEnvironment.text.matchAll(/(?:^|\s)CODEX_HOME=(\/[^\s]+)/g)].map(match=>match[1]):[];
 const environmentHint={readable:observedEnvironment.ok,verified:false,...(homeHints.length===1?{homeHint:homeHints[0]}:{})};

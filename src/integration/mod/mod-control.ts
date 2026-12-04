@@ -16,10 +16,10 @@ import { claudeObservedPermission } from '../../hosts/claude/claude-inbound.js';
 import { disabledMember, memberOffResult } from '../../broker/member-control.js';
 import { preSubmitError } from '../../storage/storage-errors.js';
 
-                                          
+
 const OFF_ALLOWED=['switch','status','status-human'];
 const offValue=(operation:string)=>['monitor','monitor-prepare'].includes(operation)?{...memberOffResult,notices:[]}:memberOffResult;
-                                   
+
 function switchParams(input:any){
   const enabled=z.boolean().parse(input.enabled),target=z.enum(['self','partner']).parse(input.target),human=input.origin==='composer'&&!input.agentId;
   if(enabled&&!human)throw new BridgeError('member_enable_human_required','开启 nxbridge 需要用户在原生输入框输入 /nxbridge on，或在独立终端运行 nxbridge on。');
@@ -71,10 +71,10 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   const native={pid:identity.pid,procStart:registration.endpoint.procStart!};
   const binding=modContextSchema.shape.binding.parse(input.binding);
   if(input.operation==='monitor-enqueue')return queueRuntimeNotice(bridgeHome(),identity.record.sessionId,native,z.object({key:z.string(),epoch:z.string()}).parse(binding),z.string().min(1).parse(input.inbox),z.string().min(1).max(128).parse(input.notice_id),z.string().regex(/^[a-f0-9]{16}$/).parse(input.mod_revision),observation||decision?permission:undefined);
-                                                     
+
   const passive=['register','prompt','state','observe','tip-agent','tip-sync','ref-capture','context-end','turn-stop-check','turn-completed'].includes(input.operation);
   const request=<T=any>(method:string,params:any,options:Parameters<typeof brokerCall>[2]={})=>rawRequest<T>(method,params,{...options,...(passive?{start:false,timeout:options?.timeout??2000}:{})});
-                                  
+
   if(input.operation==='monitor'||input.operation==='monitor-prepare'){
     let deferred=false;
     const notices=await collectRuntimeNotices(bridgeHome(),'claude',identity.record.sessionId,native,undefined,typeof input.mod_version==='string'?input.mod_version:undefined,registration.endpoint.modRevision,{admit:modMonitorAdmission(input),...(binding?{binding}:{}),...(input.operation==='monitor-prepare'?{noticeId:z.string().parse(input.notice_id),readyBoundary:input.ready_boundary===true,onDeferred:()=>{deferred=true;}}:{})});
@@ -87,7 +87,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   if(binding)registration.expectedBinding=binding;
   if(['reset','switch','fork','unknown'].includes(input.contextReason))registration.contextReason=input.contextReason;
   const registered=await request<{binding?:Actor['binding'];owner?:'user'|'nxbridge'}>('register',{...registration,mod_operation:input.operation,...(input.mod_diagnostics?{mod_diagnostics:input.mod_diagnostics}:{}),...(input.question_diagnostics?{question_diagnostics:input.question_diagnostics}:{})});
-                                          
+
   if(!execution&&(registration.contextStart||input.operation==='register'&&!Object.hasOwn(input,'contextStart')))try{await request('launch.capture',await currentLaunchCapture('claude',identity.record.sessionId,{pid:identity.pid,procStart:identity.native.startedAt}));}catch(error){process.stderr.write('nxbridge 启动环境登记：'+describeError(error)+'\n');}
   const actor:Actor={host:'claude',sessionId:identity.record.sessionId,callId:typeof input.callId==='string'?input.callId:randomUUID(),...(registered.binding?{binding:registered.binding}:{}),...(typeof input.turnId==='string'?{turnId:input.turnId}:{})};
   if(['send','tip-agent'].includes(input.operation)&&input.via){
@@ -132,7 +132,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
       const args=configurationArguments(z.string().parse(input.args));
       return request('config.human',{actor,origin:'composer',args},{mutation:true});
     }
-                                              
+
     case'human-refused':return request('config.human.refused',{actor,command:z.enum(['config','pair','switch']).parse(input.command),origin:z.string().max(64).parse(input.origin),surfaces:z.array(z.string().max(32)).max(8).parse(input.surfaces)},{mutation:true});
     case'config-model':{
       if(input.agentId)throw new BridgeError('subagent_denied','配置入口只接受独立根会话。');

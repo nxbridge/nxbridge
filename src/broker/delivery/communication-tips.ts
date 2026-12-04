@@ -11,7 +11,7 @@ interface TipState {
   total:Totals;partnerSends:number;agentPrompts:number;firings:Record<TipKind,number>;
   following:Record<TipKind,Totals>;recent:Sample[];
   lastFired:Partial<Record<TipKind,number>>;lastTip?:{kind:TipKind;sequence:number};turns:string[];
-                                                                     
+
   firedContext?:Partial<Record<TipKind,string>>;
   calls:{id:string;tip?:string}[];
 }
@@ -19,7 +19,7 @@ const totals=():Totals=>({samples:0,chars:0,nxref:0});
 const initial=():TipState=>({total:totals(),partnerSends:0,agentPrompts:0,firings:{report:0,reuse:0},following:{report:totals(),reuse:totals()},recent:[],lastFired:{},turns:[],calls:[]});
 const add=(total:Totals,sample:Sample)=>{total.samples++;total.chars+=sample.chars;if(sample.nxref)total.nxref++;};
 
-                                      
+
 function deliberateVerbatim(text:string):boolean{
   const value=text.trim();
   if(/^(?:```[^\n]*\n[\s\S]*\n```|~~~[^\n]*\n[\s\S]*\n~~~|"[\s\S]*"|“[\s\S]*”)$/u.test(value))return true;
@@ -28,8 +28,8 @@ function deliberateVerbatim(text:string):boolean{
   return false;
 }
 
-                                             
-                                
+
+
 function anchors(body:string[]):{index:Map<number,number[]>;power:number}{
   const index=new Map<number,number[]>();let power=1;for(let i=1;i<150;i++)power=Math.imul(power,31);
   for(let start=0;start+150<=body.length;start+=150){

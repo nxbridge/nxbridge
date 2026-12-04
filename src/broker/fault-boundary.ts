@@ -3,7 +3,7 @@ import {describeError} from '../shared/errors.js';
 interface Failure {error:string;count:number;retryAt:number;lastAt:number;observedAt:number}
 export const SKIPPED=Symbol('skipped');
 
-                                    
+
 export class FaultBoundary {
   private failures=new Map<string,Failure>();
   constructor(private event:(type:string,data:unknown)=>void,private now=Date.now){}
@@ -40,7 +40,7 @@ export class FaultBoundary {
     return result;
   }
   status(){
-                                   
+
     for(const [stage,value] of this.failures)if(this.now()-value.observedAt>300000)this.failures.delete(stage);
     return [...this.failures].map(([stage,{observedAt,...value}])=>({stage,...value,degraded:value.count>=3}));
   }

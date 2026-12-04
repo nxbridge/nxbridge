@@ -35,7 +35,7 @@ interface Selection {
 }
 export interface SelectionChoice {selection_id:string;key?:string;action?:'choose'|'create'|'cancel'|'unpair'|'adopt'|'wait';model?:string;effort?:string|number}
 
-                                          
+
 export class PairSelections {
   constructor(private db:DatabaseSync,private store:Store){}
   private hostingView=(peer:Peer)=>hostingStatus(this.store,peer);
@@ -80,7 +80,7 @@ export class PairSelections {
       for(const row of statement(this.db,"SELECT data FROM pair_selections WHERE peer_id=? AND status IN ('pending','expired') ORDER BY rowid").all(peerId)){
         const selection=JSON.parse(row.data as string) as Selection;
         if(!selection.draft||!selection.reason?.startsWith('lineage_'))continue;
-                                                       
+
         const peer=this.store.resolve(selection.draft.actor);
         if(!peer||peer.id!==selection.peerId||peer.sessionId!==selection.sessionId||this.store.bindings.current(peer.id)?.epoch!==selection.epoch)continue;
         if(!selection.lineagePairId||this.store.pairFor(peer.id)?.id!==selection.lineagePairId)continue;
@@ -107,7 +107,7 @@ export class PairSelections {
     return this.store.transaction(()=>{
       const selection=this.get(id),draft=this.automaticDraft(actor,id,config);
       if(!draft)throw new BridgeError('selection_expired','原发送草稿已结束，未自动提交。');
-                                                   
+
       const receipt=send(draft);selection.status='committed';selection.receipt={...receipt,status:'paired',persisted:true};this.save(selection);return receipt;
     });
   }
@@ -126,7 +126,7 @@ export class PairSelections {
     const loss=includeHistory?pairLossView(this.store,peer):undefined,former=loss?this.store.peer(loss.partner_id):undefined;
     const availableFormer=former&&(former.owner==='user'||former.sessionId===loss!.partner_session_id&&restorableOwnedPartner(this.store,former));
     const peers=this.store.candidates(otherHost(peer.host),peer.cwd).filter(candidate=>(provisional?.sessionId!==peer.sessionId||candidate.id!==provisional.peerId)&&!(loss&&candidate.id===loss.partner_id&&(!availableFormer||loss.reason==='session_deleted'&&loss.restore_state==='gone')));
-                                           
+
     const conflicts=this.store.faults.map('managed_conflict_scan',this.store.peers(),old=>old.id,old=>{
       const conflict=this.store.setting<{memberId:string;pairId:string}>('managedSessionConflict:'+old.id),pair=this.store.pairFor(old.id);
       return conflict&&pair?.id===conflict.pairId?{old,conflict,pair}:undefined;
@@ -251,7 +251,7 @@ export class PairSelections {
       if(action==='create'){
         if(config.implicit==='never')throw new BridgeError('partner_missing','隐式创建已关闭。');
         const provisional=this.provisional(s);
-                                                      
+
         target=provisional&&choice.model===undefined&&choice.effort===undefined?provisional:this.store.placeholder(otherHost(peer.host),peer.cwd);
       }else{
         const candidate=s.candidates.find(c=>c.key===choice.key);

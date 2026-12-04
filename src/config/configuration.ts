@@ -84,7 +84,7 @@ export function prepareConfiguration(home:string,edits:ConfigurationEdit[]):Prep
 }
 export function commitConfiguration(prepared:PreparedConfiguration,origin:ConfigurationOrigin):{changed:boolean;filename:string;keys:string[];migrated:boolean}{
   const {current,document,keys,changed}=prepared;
-                                       
+
   if(!changed){unchanged(current);syncFrozenProfiles(path.dirname(current.filename),current.config);return{changed:false,filename:current.filename,keys:[],migrated:false};}
   return persist(current,document,keys,origin);
 }

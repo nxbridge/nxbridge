@@ -20,7 +20,7 @@ export async function ownedProcessState(identity:OwnedIdentity):Promise<ProcessS
 export function verifyStopAncestry(identity:OwnedIdentity,chain:ProcessAncestry):void{
   if(chain.ancestors.some(value=>value.pid===identity.pid&&value.startedAt===identity.startedAt))throw new BridgeError('process_is_caller','要停止的是当前命令自身或它的上级进程，未停止。请在外部终端重新执行。');
   if(chain.complete)return;
-                                              
+
   const oldest=chain.ancestors.at(-1)?.startedAt;
   const newer=oldest&&(/^\d+$/.test(oldest)&&/^\d+$/.test(identity.startedAt)?BigInt(identity.startedAt)>BigInt(oldest):Date.parse(identity.startedAt+' UTC')>Date.parse(oldest+' UTC'));
   if(!newer)throw new BridgeError('process_identity_unknown','调用者的祖先链尚不可完整核验，保留进程及归属记录。');
@@ -29,11 +29,11 @@ export async function stopOwnedProcess(identity:OwnedIdentity,options:{timeout?:
   if(!Number.isSafeInteger(identity.pid)||identity.pid<=0||!identity.startedAt)throw new BridgeError('process_identity_unknown','无法核验自有进程代次，保留进程及归属记录。');
   verifyStopAncestry(identity,await processAncestry(process.pid,64));
   if(process.platform==='win32'){
-                                                   
+
     if(!/^\d+$/.test(identity.startedAt))return;
     await stopWindowsProcess(identity,options.timeout??5000,options);return;
   }else{
-                                      
+
     const current=await ownedProcessState(identity);if(current==='dead')return;
     if(current==='unknown')throw new BridgeError('process_identity_unknown','发出信号前无法核验自有进程代次，保留归属记录。');
     options.beforeSignal?.();
@@ -64,12 +64,12 @@ export async function ownedGroupState(identity:OwnedIdentity):Promise<ProcessSta
       if(leader.startedAt!==identity.startedAt)return'dead';
       if(!['Z','X'].includes(leader.state??''))return'alive';
     }catch(error){if((error as BridgeError).code!=='process_missing')throw error;}
-                                            
+
     return await groupRunning(identity.pid)?'unknown':'dead';
   }catch{return'unknown';}
 }
 
-                                        
+
 export async function stopOwnedGroup(identity:OwnedIdentity,timeout=5000,beforeSignal?:()=>void):Promise<void>{
   await stopOwnedProcess(identity,{timeout,beforeSignal});
   if(await ownedGroupState(identity)!=='dead')throw new BridgeError('process_identity_unknown','监督进程已退出，但组内仍可能有未确认的后代；数字组号不能授权停止，保留记录。');

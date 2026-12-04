@@ -114,12 +114,12 @@ await server.connect(new StdioServerTransport());
   };
   writeFileSync(path.join(codexhome,'config.toml'),permissions(configText('gpt-6.1-sol','xhigh')),'utf8');
   await ensureHome(home);
-                                   
+
   const placeholder=store.placeholder('codex',temp.directory),initial=await codex.ensureEndpoint(temp.directory,placeholder.id);
   addresses.add(initial);
   const runtimeRecord=managedRuntimes(home).find(record=>record.value.peerId===placeholder.id)!,child={pid:runtimeRecord.value.pid!};metadata=runtimeRecord.file;
   assert.equal(runtimeRecord.value.dedicated,true);pids.add(child.pid);
-                                                
+
   const initialRpc=await codex.connect(initial),started=await initialRpc.request('thread/start',{cwd:temp.directory,serviceTier:named?'opaque-tier-a':'default'});
   const input=threadRegistration(started.thread,initial,started)!;input.endpoint={...input.endpoint,configHome:codexhome,runtimeId:runtimeRecord.value.id,pid:child.pid,procStart:runtimeRecord.value.procStart??null};
   const peer=store.adopt(placeholder.id,input);
@@ -130,7 +130,7 @@ await server.connect(new StdioServerTransport());
   const completed=new Set<string>();
   rpc.on('notification',message=>{if(message.method==='turn/completed')completed.add(message.params.turn.id);});
   const missed=store.accept(pair,partner,'只返回隔离检查答案','missed-context-event');store.claim(missed.id);
-                                  
+
   const observers=codex.listeners('contextObserved') as ((...args:any[])=>void)[];codex.removeAllListeners('contextObserved');
   await codex.inject(peer,endpoint,'nxbridge-'+missed.id,JSON.stringify({messages:[{message_id:missed.id,message:missed.body}]}));
   const first={turn:{id:await codex.continueInjected(peer,endpoint)}};
@@ -145,7 +145,7 @@ await server.connect(new StdioServerTransport());
   if(!clean)assert.ok(JSON.stringify(requests[0].input).includes('RESTART_MCP_V1_INSTRUCTIONS'),'首轮应加载 MCP instructions');
   assert.ok(JSON.stringify(requests[0].input).includes(missed.id),'历史补证的消息 ID 应实际进入模型上下文');
   if(!clean)assert.ok(JSON.stringify(requests[0]).includes('RESTART_MCP_V1_TOOL'),'首轮应加载 MCP 工具');assert.ok(JSON.stringify(requests[0]).includes('RESTART_SKILL_V1'),'首轮应加载技能');
-                                                     
+
   const originalRuntime=runtimeFor(home,{peerId:peer.id})!.value;
   saveManagedRuntime(home,{...originalRuntime,sessionId:peer.sessionId!,version:originalRuntime.version??codexServerVersion(rpc)});
   try{
@@ -202,7 +202,7 @@ await server.connect(new StdioServerTransport());
     assert.equal((await readCodexHistory(failedThread.path,peer.sessionId!)).receipts.filter(receipt=>receipt.messageId===recovery.notice_id).length,1);
     assert.deepEqual(ledger(),beforeRecovery,'用户恢复不得伪造搭档消息或重复投递旧任务');
     assert.equal((await broker.dispatch('codex.recover.result',{request_id:'native-failed-recovery'}) as any).state,'submitted');
-                                           
+
     const restartFailure=await rpc.request('turn/start',{threadId:peer.sessionId,input:[{type:'text',text:'隔离的重启前失败轮次'}]});await wait(()=>completed.has(restartFailure.turn.id));
     assert.equal((await rpc.request('thread/read',{threadId:peer.sessionId,includeTurns:false})).thread.status.type,'systemError');assert.equal(store.peer(peer.id).state,'ready');
     t.diagnostic('真实 429 后的用户恢复在原会话完成新轮次；恢复回执恰好一次，旧消息正文、路由和尝试次数保持原样。');
@@ -237,7 +237,7 @@ await server.connect(new StdioServerTransport());
   writeFileSync(marker,'RESTART_MCP_V2','utf8');writeFileSync(skill,skillText('V2'),'utf8');
   const changedConfig=permissions(configText('gpt-5.1-codex','low','flex'));writeFileSync(path.join(codexhome,'config.toml'),changedConfig,'utf8');
   if(!named){
-                                                 
+
     await rpc.request('thread/settings/update',{threadId:peer.sessionId,serviceTier:'default'},{mutation:true});
     await wait(async()=>(await readSessionProfile(durablePath,peer.sessionId!)).settings.serviceTier==='default');
     await rpc.request('thread/unsubscribe',{threadId:peer.sessionId});
@@ -257,11 +257,11 @@ await server.connect(new StdioServerTransport());
   }
   let live!:typeof missed;
   const restart=codex.restart.bind(codex),duringRestart=t.mock.method(codex,'restart',(...args:Parameters<CodexAdapter['restart']>)=>{
-                                  
+
     live=store.accept(pair,partner,'只返回重启后隔离检查答案','queued-before-restart');assert.equal(live.attempts,0);
     return restart(...args);
   });
-                                             
+
   const hookTrust=t.mock.method((broker as any).hookTrust,'check',async()=> 'trusted');
   if(!named)store.updatePeer(peer.id,{state:'paused',pauseReason:'interrupted'});
   broker.pairAnomalies.integration(store.peer(peer.id),{hookError:'plugin contents changed; hook approval required'});
@@ -282,7 +282,7 @@ await server.connect(new StdioServerTransport());
   for(const stage of ['terminal_proof_first','profile_snapshot','terminal_proof_final','delivery_proof','stop_process','cleanup_owners','launch_selection','reserve_runtime','spawn_process','native_handshake','native_resume','broker_post_ack']){
     const measurement:CodexRestartTiming['stages'][string]=timing.stages[stage]!;assert.ok(measurement,stage);assert.ok(measurement.lastAtMs>=measurement.firstAtMs,stage);
     if(stage==='native_handshake'){
-                                                                        
+
       assert.ok(measurement.count<=60);assert.equal(measurement.count-(measurement.failed??0),1);
       assert.ok(timing.stages.start_replacement!.lastAtMs>=measurement.lastAtMs);assert.equal(timing.stages.start_replacement!.failed,undefined);
     }else assert.equal(measurement.failed,undefined,JSON.stringify({stage,...measurement}));
@@ -315,12 +315,12 @@ await server.connect(new StdioServerTransport());
   assert.ok(JSON.stringify(delivered.input).includes(live.id),'重启前积压的消息必须自动进入原会话模型上下文');
   assert.ok(JSON.stringify(delivered.input).includes('RESTART_MCP_V2_INSTRUCTIONS'),'重启后应加载新 MCP instructions');
   assert.ok(JSON.stringify(delivered).includes('RESTART_MCP_V2_TOOL'),'重启后应加载新 MCP 工具');assert.ok(JSON.stringify(delivered).includes('RESTART_SKILL_V2'),'重启后应加载新技能');
-                                          
+
   assert.deepEqual((await restored.request('thread/loaded/list',{limit:100})).data,[peer.sessionId]);
   const sessions=path.join(codexhome,'sessions'),rolloutIds=new Set(readdirSync(sessions,{recursive:true}).filter((file):file is string=>typeof file==='string'&&file.endsWith('.jsonl')).map(file=>JSON.parse(readFileSync(path.join(sessions,file),'utf8').split('\n')[0]!).payload.id));
   assert.deepEqual([...rolloutIds],[peer.sessionId]);
   await wait(()=>store.peer(peer.id).state==='ready');
-                                                    
+
   const recycleSource=store.endpoint(peer.id)!,lifecycle=(broker as any).memberLifecycle;
   if(process.platform==='linux'&&named){
     const beforeActive=requests.length;
@@ -372,7 +372,7 @@ await server.connect(new StdioServerTransport());
   t.diagnostic(JSON.stringify({automatic:acceptedRevision===undefined,loadedOriginal:true,sameSession:true,
     scope:recycleStatus?.recycle?.work?.unattested??[],originalSource:recycleStatus?.recycle?.original_source?.lineage}));
   if(process.platform==='darwin'&&named){
-                                      
+
     const source=recycled,survivingRpc=await codex.connect(source.address),target=codexSocketAlias(source.address.slice(7));
     assert.notEqual(survivingRpc,restored);
     unlinkSync(target);
@@ -392,7 +392,7 @@ await server.connect(new StdioServerTransport());
         const candidate=await processIdentity(pid).catch(error=>{if(error instanceof BridgeError&&error.code==='process_missing')return;throw error;});
         if(!candidate){t.diagnostic(JSON.stringify({stopAttempt:attempt,pid,parentPid,gitAlreadyExited:true}));continue;}
         if(candidate.parentPid!==parentPid||path.basename(candidate.image??candidate.name)!=='git')throw error;
-                                    
+
         const argv=await codexArguments(candidate).catch(()=>[]);
         const category=argv[1]&&['status','rev-parse','config','fetch','ls-remote','show','diff','log'].includes(argv[1])?argv[1]:'unknown';
         const ancestry=await processAncestors(pid,4).catch(()=>[]);
@@ -410,7 +410,7 @@ await server.connect(new StdioServerTransport());
   const afterRecycleRequests=requests.length;
   const blocked=store.accept(pair,partner,'恢复失败后仍要保留的新消息','restart-failure');
   const invalidConfig=changedConfig+'\n[故意损坏的隔离配置',originalRestart=codex.restart.bind(codex);
-                                        
+
   codex.restart=(target,address,guard,options)=>originalRestart(target,address,()=>{guard();writeFileSync(path.join(codexhome,'config.toml'),invalidConfig,'utf8');},options);
   await assert.rejects(broker.dispatch('codex.restart',{}),{code:'restart_incomplete'});await broker.pump();
   assert.equal(store.peer(peer.id).state,'paused');assert.equal(store.peer(peer.id).sessionId,peer.sessionId);

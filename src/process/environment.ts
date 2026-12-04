@@ -16,18 +16,18 @@ let pendingWindows:Promise<NodeJS.ProcessEnv>|undefined;
 const executeEnvironment=promisify(execFile);
 const environmentQuery=()=>{
   const executable=path.win32.join(process.env.SystemRoot??process.env.SYSTEMROOT??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-                                             
+
   const script="[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); function Read-Env($root,$sub){$r=@{};$k=$root.OpenSubKey($sub);if($k){try{foreach($n in $k.GetValueNames()){$v=$k.GetValue($n,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames);if($v -is [string]){$r[$n]=$v}}}finally{$k.Dispose()}};return $r}; @{machine=(Read-Env ([Microsoft.Win32.Registry]::LocalMachine) 'SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment');user=(Read-Env ([Microsoft.Win32.Registry]::CurrentUser) 'Environment');volatile=(Read-Env ([Microsoft.Win32.Registry]::CurrentUser) 'Volatile Environment')} | ConvertTo-Json -Compress";
   return {executable,args:['-NoLogo','-NoProfile','-NonInteractive','-Command',script]};
 };
 const sessionVariable=/^(?:CLAUDECODE(?:_|$)|CLAUDE_CODE_(?:SESSION|PARENT_SESSION|AGENT_ID|MESSAGING|PLUGIN_ROOT|HOOK|IPC|SSE|TASK_ID)|CODEX_(?:THREAD|SESSION|PARENT|PLUGIN_ROOT|HOOK|SANDBOX|INTERNAL_|MANAGED_BY_|MANAGED_PACKAGE_ROOT$|ORIGINATOR)|NXBRIDGE_(?!HOME$))/i;
 
-                                            
+
 export function environmentPath(env:NodeJS.ProcessEnv):string{
   return env.PATH??(process.platform==='win32'?Object.entries(env).find(([key])=>key.toUpperCase()==='PATH')?.[1]:undefined)??'';
 }
 
-                                                
+
 export function foregroundEnvironment(input:NodeJS.ProcessEnv):EnvironmentResult{
   const env:NodeJS.ProcessEnv={},dropped:string[]=[];
   for(const [key,value]of Object.entries(input)){if(value===undefined)continue;if(sessionVariable.test(key))dropped.push(key);else env[process.platform==='win32'&&key.toUpperCase()==='PATH'?'PATH':key]=value;}
@@ -52,7 +52,7 @@ export function persistentEnvironment(refresh=false):NodeJS.ProcessEnv{
   cachedWindows=mergeWindowsEnvironment(raw,process.env);return{...cachedWindows};
 }
 
-                                                 
+
 export async function persistentEnvironmentAsync():Promise<NodeJS.ProcessEnv>{
   if(process.platform!=='win32')return persistentEnvironment();
   if(cachedWindows)return{...cachedWindows};
@@ -96,7 +96,7 @@ export async function neutralEnvironmentAsync(overrides:NodeJS.ProcessEnv={}):Pr
 }
 function neutralFrom(persistent:NodeJS.ProcessEnv,overrides:NodeJS.ProcessEnv):EnvironmentResult{
   const input=process.env,ownership=Object.fromEntries(['NXBRIDGE_PROCESS_REGISTRY','NXBRIDGE_TEST_SCOPE'].filter(key=>input[key]!==undefined).map(key=>[key,input[key]])),env=Object.fromEntries(Object.entries({...persistent,...ownership,...overrides}).filter(([,value])=>value!==undefined));
-                                              
+
   if(input.NXBRIDGE_TEST_SCOPE&&input.DISABLE_AUTOUPDATER==='1')env.DISABLE_AUTOUPDATER='1';
   const before=process.platform==='win32'?upper(input):input,after=process.platform==='win32'?upper(env):env;
   return{env,report:{source:process.platform==='win32'?'windows-persistent':'unix-inherited-filtered',dropped:Object.keys(before).filter(key=>after[key]===undefined),replaced:Object.keys(before).filter(key=>after[key]!==undefined&&after[key]!==before[key]),inheritedLoopbackProxy:loopbackProxyNames(input).filter(key=>{const name=process.platform==='win32'?key.toUpperCase():key;return after[name]!==before[name];})}};

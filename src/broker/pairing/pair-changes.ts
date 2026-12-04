@@ -9,7 +9,7 @@ export interface PairChange extends RuntimeNotice {
 }
 export const pairChangeKey=(id:string)=>'pairChange:'+id;
 
-                                       
+
 export function settleChangedPair(store:Store,pair:Pair,initiator?:string):{cancelled_message_ids:string[];uncertain_message_ids:string[]}{
   const cancelled=new Map<string,string[]>(),uncertain=new Map<string,string[]>();
   for(const message of store.messagesFor(pair.id)){

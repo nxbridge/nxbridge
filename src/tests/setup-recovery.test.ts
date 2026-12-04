@@ -51,7 +51,7 @@ test('旧版缓存恢复意图不再覆盖或删除 Claude 在中断后更新的
   assert.equal(readFileSync(marker,'utf8'),'中断后原生 GC 更新的标记');assert.deepEqual(inspectRuntime(f.home).drift,[]);
 });
 
-                                         
+
 for(const [entry,required] of [['mcp-entry.mjs',{claude:true,codex:true}],['mod-entry.mjs',{claude:true,codex:false}],['vendor-core.mjs',{claude:true,codex:true}],['runtime-native-source.mjs',{claude:true,codex:true}]] as const){
   test(`仅长驻入口代码变化也提示对应窗口重载，同一版本重复更新无需再次操作（${entry}）`,async t=>{
     const f=fixture(t);await setup({home:f.home},f.services);
@@ -71,7 +71,7 @@ test('显式正式来源可替换手工未知构建，保留配对、未知投�
     const file=path.join(directory,name);atomicJson(file,{...readJson<any>(file),buildId});
   }
   atomicJson(path.join(f.home,'bin','runtime.json'),{...old,buildId,directory,entry:path.join(directory,'nxbridge.mjs')});
-                                           
+
   const stateFile=path.join(f.home,'setup-state.json'),state=readJson<any>(stateFile);
   for(const file of state.managedFiles)file.content=readFileSync(file.file,'utf8');atomicJson(stateFile,state);
   const receipt=path.join(f.home,'install-manifest.json');atomicJson(receipt,{...readJson<any>(receipt),buildId});
@@ -99,7 +99,7 @@ for(const step of ['plan','prepared','market:claude','cache-state:claude','marke
       renameSync(release.source,release.source+'.已移走');
       const before=fileHashes(f.home);await assert.rejects(setup({home:f.home,dryRun:true},f.services),{code:'setup_recovery_pending'});assert.deepEqual(fileHashes(f.home),before);
     }
-                                                   
+
     const result:any=await setup({home:f.home,...(step==='obsolete-state'?{from:release.source}:{})},f.services);
     assert.equal(result.installed,true);assert.equal(result.runtime.buildId,release.buildId);assert.equal(result.bin.directory,f.bin);
     assert.equal(readJson<any>(path.join(f.home,'setup-state.json')).pendingSetup,undefined);assert.equal(existsSync(path.join(f.home,'setup-pending.json')),false);

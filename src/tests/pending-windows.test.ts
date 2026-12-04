@@ -16,7 +16,7 @@ test('启动参数只接受明确 resume UUID，选项值、fork、last 和提�
 
 test('第一轮前的新窗口是候选，发信只保存；实际对话接续同一成员和配对',async t=>{
   const f=fixture(t),native=await processIdentity(process.pid);
-                                 
+
   f.store.updatePeer(f.x.id,{state:'offline'});
   const input={window:{host:'codex' as const,pid:process.pid,procStart:native.startedAt,configHome:path.join(tmpdir(),'pending-codex')},cwd:f.c.cwd,bridge:{pid:process.pid,procStart:native.startedAt}};
   const pending=registerPendingCodex(f.store,input);assert.equal(pending.sessionId,null);assert.equal(registerPendingCodex(f.store,input).id,pending.id);

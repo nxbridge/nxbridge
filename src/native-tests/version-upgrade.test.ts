@@ -24,7 +24,7 @@ import { NativeTerminal } from './terminal-fixture.js';
 
 const execute=promisify(execFile),previousPublish=process.env.NXBRIDGE_TEST_PREVIOUS_PUBLISH,legacyUpdate=process.env.NXBRIDGE_TEST_LEGACY_UPDATE==='1';
 
-                                         
+
 test('实际旧构建安装升级：两端缓存、原生重载、运行时保留和故障期间普通输入',{skip:process.platform!=='win32'||!previousPublish,timeout:170000},async t=>{
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),claudehome=path.join(root,'claude'),codexhome=path.join(root,'codex'),bin=path.join(root,'bin'),oldSource=path.join(root,'old-publish');
   for(const directory of [home,claudehome,codexhome,bin,oldSource])mkdirSync(directory,{recursive:true});
@@ -68,7 +68,7 @@ test('实际旧构建安装升级：两端缓存、原生重载、运行时保�
   const baseline=await Promise.all(['claude','codex'].map(async host=>({host,plugins:await inventory(host as 'claude'|'codex')})));
   for(const host of ['claude','codex'] as const){const caches=installedCacheDirectories(host==='claude'?claudehome:codexhome,host);assert.ok(caches.some(directory=>path.basename(directory)===oldManifest.version));}
   const cli=resolveCli('claude');terminal=await NativeTerminal.start(root,home,cli.command,[...cli.prefix,'--model','claude-sonnet-4-6','--debug-file',nativeLog],root,{...env,TERM:'xterm-256color',COLORTERM:'truecolor'});
-                                                  
+
   const oldStartupAt=Date.now();await terminal.wait(()=>existsSync(nativeLog)&&/nxbridge@nxbridge-local session\.start settled/.test(readFileSync(nativeLog,'utf8')),'旧构建的原生 Mod 初始化未完成',35000);const oldNativeStartupMs=Date.now()-oldStartupAt;
   const turn=async(text:string,timeout=20000)=>{const offset=terminal!.output.length;await terminal!.prompt(text);await terminal!.wait(()=>terminal!.output.slice(offset).includes('VERSION_UPGRADE_DONE_'+phase),'原生升级验收轮次未完成',timeout);};
   await turn('初始化旧版安装的原生插件');assert.ok(requests.some(body=>body.tools?.some((tool:any)=>tool.name==='mcp__nxbridge__answer_question')));
@@ -80,13 +80,13 @@ test('实际旧构建安装升级：两端缓存、原生重载、运行时保�
   const reload=async()=>{const offset=terminal!.output.length;await terminal!.prompt('/reload-plugins');await terminal!.wait(()=>/Reloaded:/.test(stripVTControlCharacters(terminal!.output.slice(offset))),'原生重载未返回');};
   const newModTurn=async(text:string)=>{
     await reload();phase++;const first=requests.length;discover=true;try{await turn(text);}finally{discover=false;}
-                                                      
+
     return requests.slice(first).some(body=>(body.messages??[]).flatMap((message:any)=>Array.isArray(message.content)?message.content:[]).some((value:any)=>value.type==='tool_result'&&value.tool_use_id==='upgrade-search-'+phase&&!value.is_error&&Array.isArray(value.content)&&value.content.some((entry:any)=>entry.type==='tool_reference'&&entry.tool_name==='mcp__nxbridge__select_partner')));
   };
   let legacyModLoaded:boolean|undefined;
   if(legacyUpdate){
     const legacy=await run(launcher,['update','--from',path.join(PACKAGE_ROOT,'publish'),'--bin-dir',bin]);assert.equal(legacy.installed,true,JSON.stringify(legacy));
-                                          
+
     assert.equal(readJson<any>(path.join(home,'marketplace','.claude-plugin','marketplace.json')).plugins[0].version,'0.1.0');
     legacyModLoaded=await newModTurn('旧命令更新后检查实际插件加载');
   }

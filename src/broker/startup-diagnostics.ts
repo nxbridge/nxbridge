@@ -3,7 +3,7 @@ import {appendFile,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {monitorEventLoopDelay} from 'node:perf_hooks';
 
-                                     
+
 export function brokerStartupDiagnostics(home:string,buildId:string,previous:{pid:number;startedAt:string}) {
   const began=performance.now(),baseline=processProbeStatus();
   const eventLoop=monitorEventLoopDelay({resolution:10});eventLoop.enable();
@@ -12,7 +12,7 @@ export function brokerStartupDiagnostics(home:string,buildId:string,previous:{pi
   let writing=Promise.resolve();
   const mark=(stage:string,edge:'begin'|'end'|'failed',memberId?:string,generation?:string)=>{
     if(finished)return;
-                                
+
     if(memberId&&routeEntries++>=128)return;
     const probes=processProbeStatus();
     const line=JSON.stringify({type:'broker.startup',at:new Date().toISOString(),pid:process.pid,buildId,previous,

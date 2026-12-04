@@ -25,7 +25,7 @@ import { stopOwnedProcess } from '../process/process-stop.js';
 
 function differentGeneration(startedAt:string,offset=1):string{
   if(/^\d+$/.test(startedAt))return(BigInt(startedAt)+BigInt(offset)).toString();
-                                                 
+
   const generation=new Date(Date.parse(startedAt+' UTC')+offset*1000);
   const [weekday,,month,year,time]=generation.toUTCString().split(' ');
   return `${weekday!.slice(0,-1)} ${month} ${String(generation.getUTCDate()).padStart(2,' ')} ${time} ${year}`;
@@ -130,7 +130,7 @@ test('Windows 旧推断完成凭据仍须核验 Job，存活成员及查询错�
   const temp=temporaryDirectory(),home=temp.directory,peerId=randomUUID(),identity=await processIdentity(process.pid);
   mkdirSync(path.join(home,'run'),{recursive:true});
   const record=await launchIndependentWindows({home,executable:process.execPath,args:['-e','setInterval(()=>{},1000)'],cwd:home,env:process.env,logfile:path.join(home,'run','live.log'),role:'codex-runtime',launchId:randomUUID(),peerId});
-                                         
+
   t.after(async()=>{await stopOwnedProcess(record.identity);completeOwnedContainer(record);await releaseOwnedProcess(record);await temp.cleanup();});
   saveManagedRuntime(home,{id:randomUUID(),peerId,owner:managedMarker(home),kind:'owned',state:'ready',endpoint:'newer-runtime',createdAt:Date.now(),pid:identity.pid,procStart:identity.startedAt});
   completeOwnedContainer(record);
@@ -237,7 +237,7 @@ test('旧版和迟到的退休凭据按本 home 迁移，不让孤立 done 文�
   const unknown=path.join(processRegistryDirectory(home),'unknown.done');writeFileSync(unknown,'未知证据','utf8');
   const first=await pruneProcessOwnership(home);assert.equal(first.removed,false);assert.match(first.notes.join(' '),/无法核验/);assert.equal(existsSync(unknown),true);
   assert.equal(existsSync(record.completionFile!),false);assert.equal(ownedContainerComplete(record),true);
-                               
+
   const {unlinkSync}=await import('node:fs');unlinkSync(unknown);
   const result=await pruneProcessOwnership(home);assert.deepEqual(result.notes,[]);assert.equal(result.removed,true);
 });

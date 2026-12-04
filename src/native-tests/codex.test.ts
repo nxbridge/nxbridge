@@ -34,7 +34,7 @@ async function stop(pid:number|undefined):Promise<void>{if(!pid)return;const ide
 
 test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双向消息与卸载',async t=>{
   const temporary=temporaryDirectory(),directory=temporary.directory,nxhome=path.join(directory,'bridge'),codexhome=path.join(directory,'codex'),claudehome=path.join(directory,'claude');
-                                             
+
   const serverControl=path.join(directory,'native-control');
   const serverLaunchId=randomUUID();
   let brokerPid:number|undefined,serverPid:number|undefined,managedPid:number|undefined;
@@ -128,7 +128,7 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
   assert.equal(after.messages.find((m:any)=>m.from===codexPeer.id).body,outgoing);assert.equal(after.communicationTips.find((s:any)=>s.peerId===codexPeer.id).firings.report,1);
   const monitoredEndpoint=after.endpoints.find((e:any)=>e.peerId===codexPeer.id&&e.active&&e.mode==='app-server');
   assert.ok(monitoredEndpoint,'已连接的线程没有原生端点记录');
-                                                         
+
   const ancestry=await processAncestors(monitoredEndpoint.native.pid,10),native=ancestry[0],launched=identities.get(serverPid!);
   assert.ok(native);assert.ok(launched);assert.match(native.name,/^codex(?:\.exe)?$/i);assert.equal(native.startedAt,monitoredEndpoint.native.procStart);
   assert.ok(ancestry.some(value=>value.pid===launched.pid&&value.startedAt===launched.startedAt),'原生宿主不属于本次启动的进程代次');
@@ -141,7 +141,7 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
   assert.equal(capabilities.hooks.length,9);assert.ok(capabilities.hooks.every((h:any)=>h.trust==='untrusted'));
   assert.ok(capabilities.mcp.some((m:any)=>m.name==='claude'&&m.tools.includes('send_message')));assert.deepEqual(capabilities.errors,{});
 
-                                                 
+
   await stop(brokerPid);brokerPid=undefined;
   const restarted=await ensureBroker(nxhome);brokerPid=await remember((await restarted.request('ping')).pid);restarted.close();
   const recovered=await brokerCall<any>('status');assert.equal(recovered.pair.id,after.pair.id);
@@ -149,7 +149,7 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
   await waitFor(()=>modelRequests.some(r=>JSON.stringify(r.input).includes(resumed.message_id)),10000);assert.equal(taskFrames().length,1);
   const waitIdle=async()=>{const idleDeadline=Date.now()+10000;while((await client!.request('thread/read',{threadId:thread.id,includeTurns:false})).thread.status.type!=='idle'){assert.ok(Date.now()<idleDeadline,'原生线程未空闲');await delay(50);}};
   await waitIdle();
-                                            
+
   assert.match(JSON.stringify(recovered.capabilities.notes),/bridge restarted/);
   const pickupBaseline=modelRequests.length;pickupNext=true;
   await client.request('turn/start',{threadId:thread.id,input:[{type:'text',text:'正常继续并取件，核对桥接恢复后的现有事实'}]});
@@ -158,13 +158,13 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
   await waitIdle();assert.equal(taskFrames().length,1);
   assert.equal((await client.request('thread/read',{threadId:thread.id,includeTurns:false})).thread.id,thread.id);
 
-                                           
+
   const ledger=new Store(':memory:'),implicitAdapter=new CodexAdapter({...config,codexEndpoint:endpoint},nxhome),count=modelRequests.length;
   try{
     const placeholder=ledger.placeholder('codex',directory),implicit=await implicitAdapter.create(placeholder);
     assert.equal(implicit.kind,'root');assert.equal(implicit.parentId,undefined);assert.equal(modelRequests.length,count);
     const external=ledger.adopt(placeholder.id,implicit);
-                                                
+
     assert.equal(external.owner,'nxbridge');
     const observer=new CodexAdapter({...config,codexEndpoint:endpoint},nxhome);
     try{
@@ -198,7 +198,7 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
     const managed=new CodexAdapter(config,nxhome);
     try{
       const managedEndpoint=await managed.ensureEndpoint(),record=runtimeFor(nxhome,{endpoint:managedEndpoint})!,runtime=record.value;assert.ok(runtime.pid);managedPid=await remember(runtime.pid);
-                                      
+
       const rpc=await managed.connect(managedEndpoint),created=await rpc.request('thread/start',{cwd:directory,config:{thread_unload_delay_secs:0}});
       assert.match(await managed.releaseRuntime()??'',/还有会话没卸载/);assert.equal(liveProcess(managedPid!),true);
       await rpc.request('thread/unsubscribe',{threadId:created.thread.id});
@@ -223,7 +223,7 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
   assert.equal(restored.features.code_mode,false);assert.equal(restored.model_verbosity,'low');
   assert.equal(restored.features.non_prefixed_mcp_tool_names,undefined);
   await setup();
-                                     
+
   const edited=parse(readFileSync(path.join(codexhome,'config.toml'),'utf8')) as any;
   edited.features.code_mode.enabled=true;
   const {stringify}=await import('smol-toml');writeFileSync(path.join(codexhome,'config.toml'),stringify(edited));

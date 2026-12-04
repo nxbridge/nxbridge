@@ -4,12 +4,12 @@ import {BridgeError} from '../shared/errors.js';
 
 const VERSION = 5;
 
-                                
+
 export function initializeSchema(db: DatabaseSync): void {
   db.exec(                          embeddedSource("sql", `PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000`));
   const version = Number(db.prepare(                          embeddedSource("sql", `PRAGMA user_version`)).get()?.user_version ?? 0);
   if (version > VERSION) throw new BridgeError('schema_newer', '数据库来自较新版本，请使用相应版本，不能直接降级。');
-                                          
+
   db.exec(                          embeddedSource("sql", `PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE`));
   try {
     db.exec(                          embeddedSource("sql", `
@@ -35,7 +35,7 @@ export function initializeSchema(db: DatabaseSync): void {
       if (!db.prepare('PRAGMA table_info(' + table + ')').all().some(r => r.name === name)) db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + name + ' ' + definition);
     };
     column('settings', 'updated_at', 'INTEGER NOT NULL DEFAULT 0');
-                                                 
+
     db.exec(                          embeddedSource("sql", `DELETE FROM settings WHERE key GLOB 'ownedNative:*'`));
     db.exec(                          embeddedSource("sql", `DROP TABLE IF EXISTS owned_processes`));
     column('pairs', 'archived_at', 'INTEGER');

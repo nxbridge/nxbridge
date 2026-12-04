@@ -35,10 +35,10 @@ const sameVersion=(a:BigIntStats,b:BigIntStats)=>sameFile(a,b)&&a.size===b.size&
 const fields={model:'model',model_provider:'modelProvider',model_provider_id:'modelProvider',approval_policy:'approvalPolicy',approvals_reviewer:'approvalsReviewer',permission_profile:'permissionProfile',sandbox_policy:'sandbox',cwd:'cwd',runtime_workspace_roots:'runtimeWorkspaceRoots',effort:'reasoningEffort',reasoning_effort:'reasoningEffort',collaboration_mode:'collaborationMode',service_tier:'serviceTier',disabled_plugin_ids:'disabledPluginIds'} as const;
 function knownTier(profile:SessionProfile):string|undefined{
   const live=profile.live&&Object.hasOwn(profile.live,'serviceTier'),applied=profile.appliedServiceTier;
-                                             
+
   const value=live&&profile.live!.serviceTier===null&&applied?(applied.present?applied.value:null):live?profile.live!.serviceTier:profile.settings.serviceTier;
   const observed=observedServiceTier(value);
-                                            
+
   return observed===undefined?undefined:nativeServiceTier(observed??'standard');
 }
 async function verifyResumedTier(rpc:RpcClient,id:string,profile:SessionProfile,resumed:any,current:SessionProfile,file?:string,guard?:()=>void):Promise<SessionProfile>{
@@ -56,7 +56,7 @@ async function verifyResumedTier(rpc:RpcClient,id:string,profile:SessionProfile,
   return actual.profile!;
 }
 
-                                            
+
 export function readSessionProfile(file:unknown,sessionId:string,options:{trackWork?:boolean}={}):Promise<SessionProfile>{
   return timeCodexRestart('profile_read',()=>readSessionProfileInner(file,sessionId,options));
 }
@@ -70,7 +70,7 @@ async function readSessionProfileInner(file:unknown,sessionId:string,options:{tr
   if(pending){
     closeSync(fd);
     if(sameVersion(pending.stat,stat))return structuredClone(await pending.work);
-                                           
+
     await pending.work;
     return readSessionProfileInner(file,sessionId,options);
   }
@@ -103,7 +103,7 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
             continue;
           }
           let row:any;try{row=JSON.parse(line);}catch{invalid=true;continue;}
-                                            
+
           if(!cache.verified){
             if(row.type!=='session_meta'||row.payload?.id!==sessionId){invalid=true;continue;}
             const m=row.payload;cache.meta={id:m.id,cwd:m.cwd,model_provider:m.model_provider,cli_version:m.cli_version,history_mode:m.history_mode,
@@ -130,7 +130,7 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
             }
             if(trackWork&&Number.isFinite(at)&&(row.type==='event_msg'&&['agent_message','agent_reasoning'].includes(row.payload?.type)
               ||row.type==='response_item'&&(row.payload?.type==='reasoning'||row.payload?.type==='message'&&row.payload?.role==='assistant'))){
-                                                
+
               const work=cache.rolloutWork??={turnOffset:0,lastWorkOffset:0};
               work.lastWorkAt=Math.max(work.lastWorkAt??0,at);
             }
@@ -144,17 +144,17 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
             if(row.type==='event_msg'){
               const tier=observedServiceTier(value.service_tier);
               cache.appliedServiceTier={offset:cache.offset,present:Object.hasOwn(value,'service_tier'),...(tier===undefined?{}:{value:tier})};
-                                               
+
               if(!cache.appliedServiceTier.present)delete cache.settings.serviceTier;
             }
-                                                       
+
             if(Object.hasOwn(value,'active_permission_profile')){
               const active=value.active_permission_profile;
               cache.activePermission=active===null||active===undefined?null:
                 typeof active.id==='string'&&active.id?{id:active.id,...(typeof active.extends==='string'?{extends:active.extends}:{})}:undefined;
             }else if(row.type==='event_msg'||Object.hasOwn(value,'permission_profile')||Object.hasOwn(value,'sandbox_policy'))cache.activePermission=null;
             for(const [source,target] of Object.entries(fields))if(Object.hasOwn(value,source))cache.settings[target]=value[source];
-                                                         
+
             if(Object.hasOwn(value,'permission_profile')&&!Object.hasOwn(value,'sandbox_policy'))delete cache.settings.sandbox;
             if(row.type==='event_msg'){
               const active=cache.activePermission;
@@ -206,7 +206,7 @@ function canonical(value:any):any{
   if(!value||typeof value!=='object')return value;
   const output:Record<string,unknown>={};for(const key of Object.keys(value).sort())output[key]=canonical(value[key]);return output;
 }
-                              
+
 export function normalizedPermission(value:any):any{
   if(!value||typeof value!=='object')return value;
   const result=structuredClone(value);
@@ -237,7 +237,7 @@ function permissionPlan(profile:SessionProfile){
     filesystem[':root']='write';network=permission.network==='enabled';if(!['enabled','restricted'].includes(permission.network))unknown.push('network');
   }else unknown.push('filesystem','network');
   if(unknown.includes('filesystem')){for(const key of Object.keys(filesystem))delete filesystem[key];filesystem[':root']='none';}
-                                          
+
   if(!permission&&saved.sandbox){const sandbox=saved.sandbox;if(sandbox.type==='danger-full-access'||sandbox.type==='dangerFullAccess')return{options:{sandbox:'danger-full-access'},permission:{type:'disabled'},policy:{source:'persisted',sandbox,approval:saved.approvalPolicy??'on-request',reviewer:saved.approvalsReviewer??'user',unknown:[],narrowed} as SessionPolicy};}
   if(saved.approvalPolicy===undefined)unknown.push('approval');if(saved.approvalsReviewer===undefined)unknown.push('reviewer');
   const entries=Object.entries(filesystem).map(([key,access])=>({path:key.startsWith(':')?{type:'special',value:{kind:key.slice(1)}}:{type:'path',path:key},access}));
@@ -254,7 +254,7 @@ export function sandboxCandidate(profile:SessionProfile):any{
   if(p?.type==='disabled')return{type:'dangerFullAccess'};
   if(p?.type!=='managed'||!Array.isArray(entries)||!['enabled','restricted'].includes(p.network))return;
   if(entries.length===1&&entries[0]?.path?.value?.kind==='root'&&entries[0].access==='read')return{type:'readOnly',networkAccess:p.network==='enabled'};
-                                                            
+
   if(entries.some((e:any)=>e.access==='none'||e.path?.type==='special'&&!['root','slash_tmp','tmpdir'].includes(e.path.value?.kind)))return;
   if(!entries.some((e:any)=>e.path?.value?.kind==='root'&&e.access==='read')||!entries.some((e:any)=>e.path?.type==='path'&&e.path.path===profile.settings.cwd&&e.access==='write'))return;
   const cwd=profile.settings.cwd,protectedNames=new Set(['.git','.agents','.codex','.aws']);
@@ -263,7 +263,7 @@ export function sandboxCandidate(profile:SessionProfile):any{
 }
 
 export const builtinCodexPermission=(id:string)=>[':read-only',':workspace',':danger-full-access'].includes(id);
-                                         
+
 export function withPersistedCodexPermission(profile:SessionProfile):SessionProfile {
   const active=profile.activePermission;
   if(!active||active.extends)return profile;
@@ -291,7 +291,7 @@ export async function readAppliedSessionSettings(file:unknown,id:string,offset?:
 
 export function persistedServiceTier(profile:SessionProfile):string|undefined{return observedServiceTier(knownTier(profile))??undefined;}
 
-                                              
+
 export async function readLiveServiceTier(rpc:RpcClient,id:string,loaded:any,current?:SessionProfile,guard?:()=>void|Promise<void>):Promise<{serviceTier:string|null|undefined;profile?:SessionProfile}>{
   if(loaded.serviceTier!==null)return{serviceTier:observedServiceTier(loaded.serviceTier),profile:current};
   if(loaded.approvalPolicy===undefined)throw new BridgeError('profile_unverified','原生未回报当前审批策略，无法在保持原设置的前提下核验服务档位。');
@@ -299,14 +299,14 @@ export async function readLiveServiceTier(rpc:RpcClient,id:string,loaded:any,cur
   if(typeof file!=='string'||!file)return{serviceTier:null,profile:current};
   const previous=current??await readSessionProfile(file,id);
   await guard?.();
-                                             
+
   const profile=await persistedAfter(rpc,id,file,previous.offset,{approvalPolicy:loaded.approvalPolicy});
   const tier=profile.appliedServiceTier;
   if(!tier||tier.offset<=previous.offset)throw new BridgeError('profile_unverified','原生未提供新的服务档位生效记录，消息继续保留。');
   return{serviceTier:tier.present?tier.value:null,profile};
 }
 
-                                                            
+
 export async function snapshotLiveSession(rpc:RpcClient,id:string,file:string):Promise<SessionProfile>{
   const previous=await readSessionProfile(file,id);
   const {args}=planCodexResume(id,previous,previous.settings.cwd??'',{exact:true});
@@ -327,7 +327,7 @@ export async function snapshotLiveSession(rpc:RpcClient,id:string,file:string):P
   return profile;
 }
 
-                                      
+
 export function requireExactRestartProfile(profile:SessionProfile):void{
   const live=profile.live;
   if(!profile.verified||!profile.complete||!live||!profile.settings.permissionProfile
@@ -336,7 +336,7 @@ export function requireExactRestartProfile(profile:SessionProfile):void{
     throw new BridgeError('restart_profile_unverified','原线程缺少可精确保留的实时权限、模型、推理强度或服务档位，未自动停止。');
 }
 
-                                      
+
 export async function verifyRestartProfileCurrent(profile:SessionProfile,options:{exact?:boolean;current?:SessionProfile}={}):Promise<void>{
   const current=options.current??await readSessionProfile(profile.file,profile.sessionId);
   if(!current.verified&&current.pendingTail)throw new BridgeError('restart_profile_pending_tail','原会话历史正在写入首条记录，等待下一次核验。');
@@ -355,7 +355,7 @@ export async function verifyRestartProfileCurrent(profile:SessionProfile,options
   if(current.pendingTail)throw new BridgeError('restart_profile_pending_tail','原会话历史正在写入下一条记录，等待下一次核验。');
 }
 
-                                       
+
 export async function verifyResumedSession(rpc:RpcClient,id:string,original:SessionProfile,guard?:()=>void,cwd=original.settings.cwd??original.meta.cwd??''):Promise<{resumed:any;policy:SessionPolicy;profile:SessionProfile}>{
   const {args,plan}=planCodexResume(id,original,cwd,{exact:true});
   const resumed=await timeCodexRestart('native_resume',()=>rpc.request('thread/resume',args,{mutation:true,beforeSend:guard}));
@@ -372,7 +372,7 @@ export async function verifyResumedSession(rpc:RpcClient,id:string,original:Sess
   return{resumed,profile:current,policy:exact?{...plan.policy,source:'persisted',sandbox:current.settings.permissionProfile,unknown:[],narrowed:[],reason:undefined}:plan.policy};
 }
 
-                                    
+
 export function planCodexResume(id:string,original:SessionProfile,cwd:string,options:{exact?:boolean}={}){
   if(original.verified&&!original.complete)throw new BridgeError('policy_verification_failed','原会话权限记录尚未写完，未恢复或投递。');
   const plan=permissionPlan(original),saved=original.settings,config={...('config' in plan.options?plan.options.config:{}),...(saved.reasoningEffort!==undefined&&saved.reasoningEffort!==null?{model_reasoning_effort:saved.reasoningEffort}:{})};
@@ -399,7 +399,7 @@ export function planCodexResume(id:string,original:SessionProfile,cwd:string,opt
   return{args,plan};
 }
 
-                                        
+
 export function observedResumedTier(resumed:any,current:SessionProfile,original:SessionProfile):string|null|undefined{
   const expected=observedServiceTier(knownTier(original)),wire=observedServiceTier(resumed.serviceTier);
   const actual=wire===null&&current.verified&&current.complete?observedServiceTier(knownTier(current)):wire;
@@ -428,12 +428,12 @@ function firstResumeAck(original:SessionProfile,ack:any,cwd:string){
     throw new BridgeError('policy_verification_failed','恢复回执未核验原生命名权限，消息继续保留。');
   return {plan};
 }
-                                             
+
 export function recordedTakeoverModelSettings(original:SessionProfile,current:SessionProfile):SessionProfile{
   const values=Object.fromEntries(['model','reasoningEffort','serviceTier'].filter(key=>current.settings[key]!==undefined).map(key=>[key,current.settings[key]]));
   const settings={...original.settings,...values};
   const collaboration=original.settings.collaborationMode,mirrored=collaboration?.settings;
-                                                   
+
   const collaborationMode=mirrored?{...collaboration,settings:{...mirrored,
     ...(Object.hasOwn(mirrored,'model')?{model:settings.model}:{}),
     ...(Object.hasOwn(mirrored,'reasoning_effort')?{reasoning_effort:settings.reasoningEffort}:{})}}:collaboration;
@@ -441,12 +441,12 @@ export function recordedTakeoverModelSettings(original:SessionProfile,current:Se
     ...(Object.hasOwn(values,'serviceTier')?{appliedServiceTier:current.appliedServiceTier}:{}),
     ...(original.live?{live:{...original.live,...values}}:{})};
 }
-                                              
+
 export function planTakenOverCodexResume(id:string,original:SessionProfile,current:SessionProfile,cwd:string){
   const profile=recordedTakeoverModelSettings(original,current);
   return {...planCodexResume(id,profile,cwd,{exact:true}),profile};
 }
-                                          
+
 function takenOverModelSettings(original:SessionProfile,ack:any,current:SessionProfile):SessionProfile{
   const tier=ack.serviceTier===null?knownTier(current):ack.serviceTier;
   if(!['model','reasoningEffort'].every(key=>isDeepStrictEqual(ack[key],current.settings[key]))
@@ -455,13 +455,13 @@ function takenOverModelSettings(original:SessionProfile,ack:any,current:SessionP
   return recordedTakeoverModelSettings(original,current);
 }
 
-                                                   
+
 export async function materializeCodexResumeSettings(rpc:RpcClient,original:SessionProfile,ack:any,cwd:string,guard:()=>void):Promise<void>{
   const id=original.sessionId,file=resumeAckFile(original,ack),{plan}=firstResumeAck(original,ack,cwd);
   await persistedAfter(rpc,id,file,original.offset,{approvalPolicy:plan.policy.approval},guard);
 }
 
-                                        
+
 export async function verifyCodexResumeAck(original:SessionProfile,ack:any,options:{
   cwd:string;guard?:()=>void;requireFreshSettings?:boolean;adoptLiveModelSettings?:true;
 }):Promise<{profile:SessionProfile;policy:SessionPolicy}>{
@@ -476,7 +476,7 @@ export async function verifyCodexResumeAck(original:SessionProfile,ack:any,optio
   return {profile:current,policy:{...plan.policy,source:'persisted',sandbox:current.settings.permissionProfile,unknown:[],narrowed:[],reason:undefined}};
 }
 
-                              
+
 export async function resumeSession(rpc:RpcClient,id:string,options:{file?:string;home?:string;cwd:string;profile?:SessionProfile;verify?:boolean;beforeResume?:()=>void;onResponse?:()=>void;onResumed?:(thread:any)=>void;guard?:()=>void}):Promise<{resumed:any;policy:SessionPolicy;profile:SessionProfile}>{
   const original=options.profile??await readSessionProfile(options.file??(options.home?sessionFile(options.home,id):undefined),id),saved=original.settings;
   const {args,plan}=planCodexResume(id,original,options.cwd,{exact:!!options.beforeResume});
@@ -493,7 +493,7 @@ export async function resumeSession(rpc:RpcClient,id:string,options:{file?:strin
   const candidate=original.live?.activePermissionProfile?.id?undefined:sandboxCandidate(original);
   const settings:Record<string,unknown>={approvalPolicy:plan.policy.approval};
   for(const key of ['collaborationMode','disabledPluginIds'])if(saved[key]!==undefined)settings[key]=saved[key];
-                                         
+
   if(candidate)settings.sandboxPolicy=candidate;
   options.guard?.();
   current=await persistedAfter(rpc,id,file,current.offset,settings);
@@ -506,7 +506,7 @@ export async function resumeSession(rpc:RpcClient,id:string,options:{file?:strin
   }
   if(candidate&&!samePermission(current.settings.permissionProfile,plan.permission)){
     if(options.beforeResume)throw new BridgeError('policy_verification_failed','恢复后 Codex 报告的权限设置和原来的不一致，为安全起见暂停投递；消息已保留（运行 nxbridge status 查看）。');
-                                             
+
     options.guard?.();
     const repaired=await rpc.request('thread/resume',args,{timeout:30000,mutation:!!options.beforeResume});if(repaired.thread?.id!==id)throw new BridgeError('session_changed','重新核对时 Codex 会话已经变了，消息没有送出。');
     current=await readSessionProfile(file,id);options.guard?.();current=await persistedAfter(rpc,id,file,current.offset,{approvalPolicy:plan.policy.approval});

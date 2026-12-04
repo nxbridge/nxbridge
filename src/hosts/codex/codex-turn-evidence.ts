@@ -61,7 +61,7 @@ function start(cursor:Cursor,p:any,at:number):void{
   if(!id(p.turn_id))return resetEvidence(cursor);
   const earlier=cursor.active;
   if(earlier||cursor.turns.some(turn=>turn.turnId===p.turn_id)){
-                                
+
     resetEvidence(cursor);cursor.latestTurnId=p.turn_id;return;
   }
   const attribution=p.turn_attribution?.turn_id===p.turn_id?p.turn_attribution:undefined;
@@ -113,7 +113,7 @@ function textBlocks(content:unknown,kind:string):string|undefined{
 function itemCompleted(turn:ActiveTurn|undefined,p:any,at:number,sessionId:string):void{
   if(!turn||p.thread_id!==sessionId||at<turn.startedAt)return;
   const item=p.item;
-                                           
+
   if(item?.type==='SubAgentActivity'&&item.kind==='completed'&&id(item.agent_thread_id))return activity(turn,at);
   if(p.turn_id!==turn.turnId)return;
   if(item?.type==='UserMessage')return recordInput(turn,item);
@@ -133,7 +133,7 @@ function evidenceOfInjection(cursor:Cursor,p:any,m:any,at:number):void{
     (p.name==='receive_messages'&&p.namespace==='claude'||p.name==='mcp__claude__receive_messages')){
     cursor.offeredCall={id:callId,sequence:m.history_sequence};
   }else if(p.type==='function_call_output'&&id(p.id)&&offered?.id===callId&&offered.sequence<m.history_sequence){
-                                    
+
     cursor.offeredInjection={messageId:callId.slice('nxbridge-'.length),itemId:p.id,historySequence:m.history_sequence};
     cursor.offeredCall=undefined;
   }
@@ -225,7 +225,7 @@ function accept(cursor:Cursor,line:Buffer,sessionId:string):void{
 
 const empty=(status:CodexTurnEvidence['status']):CodexTurnEvidence=>({status,caughtUp:false,turns:[],bytesRead:0});
 
-                                           
+
 export async function readCodexTurnEvidence(file:unknown,sessionId:string,maxBytes=SCAN_BYTES):Promise<CodexTurnEvidence>{
   if(!id(file)||!id(sessionId))return empty('unavailable');
   const fd=await open(file,'r').catch(()=>undefined);if(!fd)return empty('unavailable');
@@ -241,7 +241,7 @@ export async function readCodexTurnEvidence(file:unknown,sessionId:string,maxByt
   const work=read(file,sessionId,key,fd,stat,maxBytes).finally(()=>pending.delete(key));pending.set(key,{stat,work});return work;
 }
 
-                                                  
+
 export async function catchUpCodexTurnEvidence(file:unknown,sessionId:string,current?:()=>boolean):Promise<CodexTurnEvidence>{
   let result=await readCodexTurnEvidence(file,sessionId),bytes=result.bytesRead;
   while(result.status==='supported'&&!result.caughtUp&&result.bytesRead&&bytes<SCAN_BYTES&&current?.()!==false){

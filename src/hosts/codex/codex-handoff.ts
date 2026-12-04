@@ -34,7 +34,7 @@ export interface ProvisionalCodexGroup {
   close():Promise<void>;
 }
 
-                                       
+
 export const HANDOFF_GROUP_BUDGET_MS=12000;
 export async function acquireCodexGroups(custody:CustodyAcquisition,open:(offers:readonly CustodyOffer[],signal:AbortSignal)=>Promise<ProvisionalCodexGroup>,
   measure?:<T>(stage:string,work:()=>Promise<T>,memberId?:string)=>Promise<T>,budgetMs=HANDOFF_GROUP_BUDGET_MS):Promise<{promoted:readonly string[];transferred:number;held:number}>{
@@ -66,7 +66,7 @@ export async function acquireCodexGroups(custody:CustodyAcquisition,open:(offers
       const acquireGroup=async()=>{
       if(ambiguous.has(group)||offers.some(offer=>offer.address!==offers[0]!.address||!offer.profile)||new Set(ids).size!==ids.length)throw handoffUnavailable();
       await verify();
-                                                    
+
       const opened=await(measure?measure('route_connect',()=>open(offers,signal),offers[0]!.memberId):open(offers,signal));
       if(signal.aborted){await opened.close();throw handoffUnavailable();}
       provisional=opened;
@@ -78,7 +78,7 @@ export async function acquireCodexGroups(custody:CustodyAcquisition,open:(offers
       await verify();
       };
       await Promise.race([acquireGroup(),aborted]);
-                                                    
+
       clearTimeout(timer);
       await custody.resolve(ids,'transferred');
       check();provisional!.validate();provisional!.promote();

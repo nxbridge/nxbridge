@@ -31,7 +31,7 @@ export async function migrateLegacyOwnership(home:string,store:Store):Promise<st
       const peer=store.peers().find(value=>value.id===child.peerId);if(!peer||peer.owner!=='nxbridge')continue;
       for(const [role,identity] of [['claude-worker',child.worker],['claude-child',child.wrapper],['claude-child',child.native]] as const)if(identity)snapshot.push({role,pid:identity.pid,generation:identity.startedAt,peerId:peer.id,sessionId:child.sessionId,configHome:child.configHome,source:'runtime'});
     }
-                                            
+
     store.setSetting('ownedProcessMigrationSnapshot',snapshot);
   }
   const notes:string[]=[],existing=ownedProcesses(home).records;
@@ -45,7 +45,7 @@ export async function migrateLegacyOwnership(home:string,store:Store):Promise<st
       if(proof.role==='claude-native'&&!/^claude(?:\.exe)?$/i.test(identity.name))throw Error('旧 Claude 进程身份不符');
       if(!existing.some(value=>value.identity.pid===identity.pid&&value.identity.startedAt===identity.startedAt&&(proof.role!=='claude-native'||value.role==='claude-native'&&value.peerId===proof.peerId)))existing.push(await recordOwnedProcess(home,{role:proof.role,identity,peerId:proof.peerId,sessionId:proof.sessionId,configHome:proof.configHome,proof:{kind:proof.source==='runtime'?'legacy-runtime':'legacy-ledger'}}));
       if(proof.role==='claude-native'&&proof.source==='ledger'&&proof.sessionId){
-                                               
+
         const parent=await claudeBackgroundHost(identity,proof.sessionId);
         if(parent&&store.peers().find(value=>value.id===proof.peerId)?.owner==='nxbridge'&&!existing.some(value=>value.role==='claude-native'&&value.peerId===proof.peerId&&value.identity.pid===parent.pid&&value.identity.startedAt===parent.startedAt))existing.push(await recordOwnedProcess(home,{role:'claude-native',identity:parent,peerId:proof.peerId,sessionId:proof.sessionId,configHome:proof.configHome,proof:{kind:'legacy-ledger'}}));
       }

@@ -55,7 +55,7 @@ test('隔离原生 Codex：流中及空闲转活动时成对注入不拆散工�
   for(let i=0;i<80;i++){try{rpc=await connectAppServer(endpoint,DEFAULT_CONFIG);break;}catch{await delay(100);}}assert.ok(rpc,'隔离 App Server 未就绪');
   rpc.on('notification',(event:RpcMessage)=>events.push(event));
   const {thread}=await rpc.request('thread/start',{cwd:directory,model:'gpt-5.1-codex',approvalPolicy:'never',sandbox:'read-only',dynamicTools:[{type:'function',name:'boundary_probe',description:'隔离边界工具',inputSchema:{type:'object',properties:{},additionalProperties:false}}]});
-                                         
+
   let toolRequest:RpcMessage|undefined;rpc.on('request',(event:RpcMessage)=>{if(event.method==='item/tool/call')toolRequest=event;});
   const inject=(suffix:string)=>rpc!.request('thread/inject_items',{threadId:thread.id,items:[{type:'function_call',call_id:'nxbridge-'+suffix,name:'receive_messages',namespace:'claude',arguments:'{}'},{type:'function_call_output',call_id:'nxbridge-'+suffix,output:JSON.stringify({messages:[{message_id:suffix,message:'隔离成对注入'}]})}]},{mutation:true});
   await rpc.request('turn/start',{threadId:thread.id,input:[{type:'text',text:'隔离流边界'}]},{mutation:true});

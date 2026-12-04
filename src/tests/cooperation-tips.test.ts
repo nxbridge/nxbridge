@@ -22,7 +22,7 @@ test('账本状态变化通知双方，事件不为通知重复读取正文或�
   const question=store.question(q.request_id),reads=questionReads.mock.callCount();changes.length=0;store.saveQuestion({...question,status:'timed_out'});both();assert.equal(questionReads.mock.callCount(),reads);
   store.setPaused(true,pair.id);both();store.setPaused(false,pair.id);both();store.unpair(pair.id);both();store.restorePair(pair.id);both();
 });
-                               
+
 function pulse(t:Parameters<typeof fixture>[0],f:ReturnType<typeof fixture>,ms:number):void{
   while(ms>0){const step=Math.min(ms,60000);t.mock.timers.tick(step);for(const peer of f.store.peers())f.broker.communicationTips.cooperation.observe(peer);ms-=step;}
 }

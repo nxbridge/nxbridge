@@ -16,7 +16,7 @@ const claudePrerequisites=(home:string,cwd:string)=>{
   try{const value=JSON.parse(readFileSync(path.join(home,'.claude.json'),'utf8')),project=value.projects?.[cwd.replaceAll('\\','/')]??value.projects?.[cwd];return[value.hasCompletedOnboarding,project?.hasTrustDialogAccepted,value.bypassPermissionsModeAccepted];}
   catch(error){return[(error as NodeJS.ErrnoException).code??'invalid'];}
 };
-                                         
+
 export function launchInputFingerprint(home:string,config:BridgeConfig,peer:Pick<Peer,'host'|'sessionId'|'cwd'>,configHome:string,proof:{executable?:string;profileId?:string}={}):string{
   const state=profileState(home),all=[...(state.observations??[]),...state.profiles].filter(value=>value.host===peer.host&&sameDirectory(value.configHome,configHome));
   const exact=all.filter(value=>value.sourceSession===peer.sessionId),records=exact.length?exact:proof.executable?all.filter(value=>value.id===proof.profileId||sameHostImage(value.exe,proof.executable!,peer.host)):all;

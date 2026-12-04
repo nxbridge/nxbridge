@@ -13,7 +13,7 @@ export type StartupOwner={pid:number;startedAt:string};
 type Owner=StartupOwner;
 type Reservation={pid:number;generation:string;token:string;expires_at?:number};
 export type StartupReservation=(()=>Promise<void>)&{token:string;assertCurrent:()=>Promise<void>};
-                                            
+
 export const BROKER_STARTUP_LEASE_MS=120000;
 const filename=(home:string)=>path.join(home,'run','broker-startup.db');
 const active=new Map<string,{home:string;deadline:number}>();
@@ -30,8 +30,8 @@ async function retryBusy<T>(work:()=>T,deadline:number):Promise<T>{
   }
 }
 
-                                     
-                                        
+
+
 async function locked<T>(home:string,work:(db:DatabaseSync)=>T|Promise<T>):Promise<T>{
   const filename=path.join(home,'run','broker-startup.db');
   stateDirectory(path.dirname(filename),0o700);
@@ -45,13 +45,13 @@ async function locked<T>(home:string,work:(db:DatabaseSync)=>T|Promise<T>):Promi
       await exec(                          embeddedSource("sql", `BEGIN IMMEDIATE`));
       db.exec(                          embeddedSource("sql", `CREATE TABLE IF NOT EXISTS reservation(slot INTEGER PRIMARY KEY CHECK(slot=1),pid INTEGER NOT NULL,generation TEXT NOT NULL,token TEXT NOT NULL,expires_at INTEGER NOT NULL DEFAULT 0)`));
       if(!db.prepare(                          embeddedSource("sql", `PRAGMA table_info(reservation)`)).all().some(row=>row.name==='expires_at'))db.exec(                          embeddedSource("sql", `ALTER TABLE reservation ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0`));
-                                        
+
       await exec(                          embeddedSource("sql", `COMMIT`));
     }
     await exec(                          embeddedSource("sql", `BEGIN IMMEDIATE`));
     const result=await work(db);
-                                            
-                                                 
+
+
     if(Number(db.prepare(                          embeddedSource("sql", `SELECT total_changes() AS n`)).get()!.n))await exec(                          embeddedSource("sql", `COMMIT`));
     else db.exec(                          embeddedSource("sql", `ROLLBACK`));
     return result;
@@ -62,7 +62,7 @@ async function locked<T>(home:string,work:(db:DatabaseSync)=>T|Promise<T>):Promi
 function snapshot(home:string):Reservation|undefined{
   if(!existsSync(filename(home)))return;
   const {DatabaseSync:Database}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
-                                                   
+
   const db=new Database(filename(home),{timeout:0});
   try{return db.prepare(                          embeddedSource("sql", `SELECT * FROM reservation WHERE slot=1`)).get() as Reservation|undefined;}
   catch(error){if((error as {errcode?:number}).errcode===5||/no such table: reservation/.test(String(error)))return;throw error;}
@@ -86,8 +86,8 @@ async function checked<T>(home:string,work:(db:DatabaseSync,row:Reservation|unde
         if(expired||!!row.expires_at&&row.expires_at<=Date.now()||state==='dead'){
           db.prepare(                          embeddedSource("sql", `DELETE FROM reservation WHERE slot=1 AND token=?`)).run(row.token);return changed;
         }else{
-                                             
-                                                 
+
+
           if(!row.expires_at){db.prepare(                          embeddedSource("sql", `UPDATE reservation SET expires_at=? WHERE slot=1 AND token=?`)).run(Date.now()+BROKER_STARTUP_LEASE_MS,row.token);return changed;}
         }
       }
@@ -98,7 +98,7 @@ async function checked<T>(home:string,work:(db:DatabaseSync,row:Reservation|unde
   }
 }
 
-                                  
+
 export async function startupHeldElsewhere(home:string,timeout=1500):Promise<boolean>{
   const row=snapshot(home);if(!row||!row.expires_at||row.expires_at<=Date.now()||leaked(row))return false;
   if(row.pid===process.pid)return true;
@@ -106,7 +106,7 @@ export async function startupHeldElsewhere(home:string,timeout=1500):Promise<boo
   return state!=='dead';
 }
 
-                             
+
 export async function assertStartupReservation(home:string,token?:string):Promise<void>{
   const local=token?active.get(token):undefined;
   if(local&&performance.now()>=local.deadline)throw new BridgeError('broker_reservation_lost','协调器启动预约已到期，本次未继续交接。');
@@ -139,7 +139,7 @@ export async function reserveBrokerStartup(home:string,owner:Owner):Promise<Star
     if(!existsSync(filename))return;
     try{await locked(home,async db=>{db.prepare(                          embeddedSource("sql", `DELETE FROM reservation WHERE slot=1 AND token=?`)).run(token);});}
     catch{
-                                                 
+
       if(attempt<3)setTimeout(()=>void remove(attempt+1),500).unref();
     }
   };

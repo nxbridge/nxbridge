@@ -27,7 +27,7 @@ export async function readTakeoverPolicy(file:string,sessionId:string,after?:num
   throw new BridgeError('policy_unverified','原会话缺少完整的权限生效记录。');
 }
 
-                                 
+
 function permissionDefinition(value:unknown):unknown{
   if(!value||typeof value!=='object'||Array.isArray(value))return value;
   return Object.fromEntries(Object.entries(value).filter(([,entry])=>entry!==null).map(([key,entry])=>[key,permissionDefinition(entry)]));
@@ -41,7 +41,7 @@ async function currentNamedDefinition(rpc:RpcClient,evidence:TakeoverPermissionE
   return permissionDefinition(policy);
 }
 
-                                            
+
 export async function captureNamedTakeoverDefinition(rpc:RpcClient,evidence:TakeoverPermissionEvidence,profile:SessionProfile):Promise<TakeoverPermissionEvidence['named']>{
   const active=evidence.policy.active;
   if(!active||builtinCodexPermission(active.id)||active.extends)return;
@@ -81,7 +81,7 @@ export async function takeoverRestoreArgs(rpc:RpcClient,original:TakeoverPermiss
 export function restartTakeoverEvidence(profile:SessionProfile):TakeoverPermissionEvidence|undefined{
   if(!profile.file||profile.takeoverPermissionConflict)return;
   const saved=profile.settings;
-                                            
+
   return takeoverPolicyEvidence(profile)??(profile.verified&&profile.complete&&saved.permissionProfile&&saved.approvalPolicy!=null
     &&saved.approvalsReviewer!=null&&typeof saved.cwd==='string'&&Array.isArray(saved.runtimeWorkspaceRoots)?{
       sessionId:profile.sessionId,file:profile.file,offset:profile.settingsOffset??0,cwd:saved.cwd,roots:saved.runtimeWorkspaceRoots,
@@ -89,7 +89,7 @@ export function restartTakeoverEvidence(profile:SessionProfile):TakeoverPermissi
     }:undefined);
 }
 
-                                     
+
 export async function acceptedTakeoverProfile(profile:SessionProfile,acceptance?:AcceptedTakeoverPermission):Promise<SessionProfile>{
   if(!acceptance||profile.sessionId!==acceptance.final.sessionId)return profile;
   const old=restartTakeoverEvidence(profile);

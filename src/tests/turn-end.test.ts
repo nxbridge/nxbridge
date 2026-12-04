@@ -86,7 +86,7 @@ test('启动核对连续读取同一次有界尾部的时间分片，不为每�
   writeFileSync(f.file,JSON.stringify({type:'session_meta',payload:{id:f.x.sessionId}})+'\n'+
     row({type:'task_started',turn_id:turnId})+row({type:'token_count',padding:'x'.repeat(1024*1024)}).repeat(10)+
     row({type:'task_complete',turn_id:turnId}),'utf8');
-                                         
+
   let elapsed=0;t.mock.method(performance,'now',()=>elapsed+=60);
   f.guard.recoverAtStartup(()=>true);await startupCheck(f.guard);
   assert.deepEqual(f.guard.startupStatus(),[]);
@@ -98,7 +98,7 @@ test('启动分片追读遇到持续增长的原生记录仍止于一次尾部�
   const f=setup(t),row=JSON.stringify({type:'event_msg',timestamp:new Date().toISOString(),payload:{type:'token_count',padding:'x'.repeat(128*1024)}})+'\n';
   writeFileSync(f.file,JSON.stringify({type:'session_meta',payload:{id:f.x.sessionId}})+'\n'+row.repeat(8),'utf8');
   let elapsed=0;t.mock.method(performance,'now',()=>elapsed+=60);
-                                           
+
   const evidence=await catchUpCodexTurnEvidence(f.file,f.x.sessionId!,()=>{appendFileSync(f.file,row,'utf8');return true;});
   assert.equal(evidence.status,'supported');assert.equal(evidence.caughtUp,false);assert.equal(evidence.bytesRead,8*1024*1024);
   const cancelled=await catchUpCodexTurnEvidence(f.file,f.x.sessionId!,()=>false);
@@ -128,7 +128,7 @@ for(const missing of ['foreground','ownership'] as const)test('核对期间角�
   completedHistory(f.file,f.x.sessionId!,'after-role-loss',at+1,at+2,at+3);
   f.guard.recoverAtStartup(()=>true);
   const checking=startupCheck(f.guard);
-                                    
+
   if(missing==='foreground')f.store.deactivate(f.c.id,foreground.epoch);else f.owned(false);
   await checking;
   assert.equal(f.guard.startupStatus().length,1);
@@ -525,7 +525,7 @@ test('同一完成事实在门槛撤回、重新准入和协调器重建的轨�
       hold=gate;f.hold(gate);guard.refresh(f.pair);
       assert.deepEqual(f.pending(),[]);assert.equal(guard.budget.status(f.c.id).used,1,'暂缓同一事实仍保留原预约，不额外扣次');
       hold=undefined;f.hold(undefined);
-                                            
+
       const turn='independent-'+index;guard.begin(f.fg(),turn);
       guard.complete(f.fg(),{turnId:turn,completedAt:Date.now(),stats:f.stats()});
       sub.mock.timers.tick(60001);guard.refresh(f.pair);

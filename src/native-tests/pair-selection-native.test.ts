@@ -16,7 +16,7 @@ import {resolveCli,runCli} from '../process/host-command.js';
 import {windowsPowerShell} from '../shared/windows-tools.js';
 import { NativeTerminal } from './terminal-fixture.js';
 
-                                        
+
 test('实际原生窗口唯一候选仍先确认及配对码：保留原消息，输入码不进入模型', {skip:process.platform!=='win32',timeout:170000},async t=>{
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),codexhome=path.join(root,'codex'),claudehome=path.join(root,'claude');
   for(const d of [home,codexhome,claudehome])mkdirSync(d,{recursive:true});

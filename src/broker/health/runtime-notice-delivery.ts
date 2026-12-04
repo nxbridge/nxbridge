@@ -12,7 +12,7 @@ import { remainingTime } from '../../shared/time-budget.js';
 
 export const RUNTIME_NOTICE_SUMMARY='nxbridge 运行状态有更新；本会话的 AI 将核验详情，必要时向你说明。';
 
-                                          
+
 export async function queueRuntimeNotice(home:string,sessionId:string,native:{pid:number;procStart:string},binding:{key:string;epoch:string},inbox:string,id:string,revision:string,permission?:Peer['permission']):Promise<{queued:true}|{drop:string}|{deferred:true}>{
   const current=(deadline?:number)=>{
     try{
@@ -30,8 +30,8 @@ export async function queueRuntimeNotice(home:string,sessionId:string,native:{pi
     return health.peek(fresh.pair.id,fresh.sender.id).some(n=>n.wake===true&&(n.id===id||n.componentIds?.includes(id)));
   },native,remainingTime(deadline,3000))===true;}catch(error){throw preSubmitError(error,'notice.pending','enqueue');}};
   const now=Date.now(),message:DeliveryMessage={id,pairId:value.pair.id,from:value.sender.id,to:value.sender.id,body:RUNTIME_NOTICE_SUMMARY,inReplyTo:null,via:null,callId:id,state:'accepted',createdAt:now,updatedAt:now,evidence:null,error:null,attempts:0,notice:true,beforeSubmit:async deadline=>!!current(deadline)&&pending(deadline)};
-                                             
-                                                                      
+
+
   const observed=permission??value.senderEndpoint!.nativePermission?.permission??value.senderEndpoint!.nativeInbound?.permission??'unknown';
   let result;
   try{result=await deliverClaudeInbox(value.sender,value.senderEndpoint!,message,{...value.sender,name:'nxbridge runtime monitor',permission:observed},()=>value.senderEndpoint!.configHome??claudeHome());}

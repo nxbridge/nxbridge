@@ -11,7 +11,7 @@ import { managedRuntimes, managedRuntimeNativeState, removeManagedRuntime } from
 import {describeError} from '../shared/errors.js';
 import {type BridgeConfig,type Endpoint} from '../types.js';
 
-                                                    
+
 export async function retireUnconfirmedContainers(home:string,options:{peerId?:string;protectedPeers?:string[];protectedEndpoints?:Endpoint[];guard?:(peerIds:string[],endpoints:string[])=>void}={}):Promise<{notes:string[];peerIds:string[]}>{
   const initial=ownedProcesses(home).records,initialRuntimes=managedRuntimes(home),notes:string[]=[],affected=new Set<string>();
   const protectedPeer=new Set(options.protectedPeers??[]),groups=new Map<string,typeof initial>();
@@ -32,13 +32,13 @@ export async function retireUnconfirmedContainers(home:string,options:{peerId?:s
     const unconfirmed=containers.filter((_,index)=>containerStates[index]==='unknown');if(!unconfirmed.length)continue;
     const identities=related.flatMap(record=>[record.identity,...(record.native?[record.native]:[])]).concat(peerBindings.flatMap(binding=>binding.native?[binding.native]:[]),peerRuntimes.flatMap(record=>record.value.wrapperPid!==undefined?[{pid:record.value.wrapperPid,startedAt:record.value.wrapperProcStart??''}]:[]));
     if((await Promise.all(identities.map(ownedProcessState))).some(state=>state!=='dead'))continue;
-                                                                
+
     const nativeRuntimes=peerRuntimes.filter(({value:runtime})=>runtime.pid!==undefined||snapshot.some(record=>record.native&&(record.proof.launchId===runtime.id||runtime.kind==='legacy'&&record.proof.launchId===runtime.endpoint))||peerBindings.some(binding=>binding.native&&binding.id===runtime.id));
     if((await Promise.all(nativeRuntimes.map(record=>managedRuntimeNativeState(home,record.value)))).some(state=>state!=='dead'))continue;
-                                                
+
     const retired=new Set<string>();
     for(const record of related.filter(record=>record.proof.launchId===launchId&&!unconfirmed.some(container=>container.id===record.id)))if(await ownedRecordState(record)==='dead'){await retireDeadOwnedProcess(record);retired.add(record.id);}
-                                                     
+
     const current=ownedProcesses(home).records.filter(record=>record.proof.launchId===launchId||containers.some(container=>container.id===record.id)||record.peerId&&peers.has(record.peerId));
     const currentBindings=nativeOwnershipRecords(home).filter(binding=>binding.id===launchId||peers.has(binding.peerId)),currentRuntimes=managedRuntimes(home).filter(record=>record.value.id===launchId||record.value.kind==='legacy'&&record.value.endpoint===launchId||record.value.peerId&&peers.has(record.value.peerId));
     if(!unchanged(related.filter(record=>!retired.has(record.id)),current)||!unchanged(peerBindings,currentBindings)||!unchanged(peerRuntimes.map(record=>record.value),currentRuntimes.map(record=>record.value)))continue;
@@ -53,7 +53,7 @@ export async function retireUnconfirmedContainers(home:string,options:{peerId?:s
   return{notes,peerIds:[...affected].filter(id=>!remaining.some(record=>record.peerId===id)&&!remainingRuntimes.some(record=>record.value.peerId===id)&&!remainingBindings.some(binding=>binding.peerId===id))};
 }
 
-                                     
+
 export async function releaseOwnedOffline(home:string,config:BridgeConfig):Promise<string[]>{
   return(await releaseOwnedOfflineStatus(home,config)).notes;
 }
@@ -114,7 +114,7 @@ export async function pruneProcessOwnership(home:string,purge=false):Promise<{di
   try{migrateRetiredCompletions(home);}catch(error){notes.push('已退出容器的完成凭据迁移未完成：'+describeError(error));}
   if(purge)try{
     const normalize=(file:string)=>process.platform==='win32'?path.resolve(file).toLowerCase():path.resolve(file),references=new Set(ownedProcesses(home).records.flatMap(record=>record.completionFile?[normalize(record.completionFile)]:[]));
-                                                  
+
     for(const entry of existsSync(directory)?readdirSync(directory,{withFileTypes:true}):[]){
       const match=/^([a-f0-9-]{36})\.json\.done$/.exec(entry.name);if(!match||!entry.isFile())continue;
       const file=path.join(directory,entry.name);
@@ -125,7 +125,7 @@ export async function pruneProcessOwnership(home:string,purge=false):Promise<{di
   if(!notes.length&&existsSync(directory)&&readdirSync(directory).length)notes.push('归属目录存在无法核验的文件，未删除。');
   if(!notes.length){
     const root=processRegistryRoot(),emptyParents=process.env.NXBRIDGE_PROCESS_REGISTRY?[]:[path.dirname(root)];
-                                                      
+
     for(const target of [directory,root,...emptyParents])try{if(!readdirSync(target).length)rmdirSync(target);}catch(error){if(!['ENOENT','ENOTEMPTY','EEXIST'].includes((error as NodeJS.ErrnoException).code??''))throw error;}
   }
   return{directory,removed:!existsSync(directory),notes,orphanReceiptsRemoved};

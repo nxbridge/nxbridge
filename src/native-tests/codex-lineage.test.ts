@@ -58,7 +58,7 @@ test('安装版 Codex 窗口：延迟新建、压缩、分支、恢复及关闭�
   const xa={host:'codex',sessionId:x.sessionId,callId:'lineage-question',binding:{key:s.bindings.find((b:any)=>b.peerId===x.id&&b.active).key,epoch:x.context.epoch}};
   const pending=await brokerCall<any>('question.create',{actor:xa,questions:[{id:'q',header:'验证',question:'沿袭验证？',options:[{label:'甲',description:'甲'},{label:'乙',description:'乙'}]}]},{home});
   const newOffset=terminal.output.length;await terminal.prompt('/new');await wait(()=>codexComposerReady(terminal!.output.slice(newOffset),'gpt-5.1-codex low'),'原生新对话尚未准备好接收输入');
-                                                      
+
   const newEndBeforePrompt=events().filter(e=>e.hook_event_name==='SessionEnd').length;
   s=await status();assert.equal(s.peers.find((p:any)=>p.id===x.id).sessionId,original);
   const accepted=await brokerCall<any>('send',{actor:ca,message:'NX_LINEAGE_WAITING_BODY'},{home});assert.equal((await status()).messages.find((m:any)=>m.id===accepted.message_id).state,'accepted');

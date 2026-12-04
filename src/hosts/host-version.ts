@@ -1,4 +1,4 @@
-                               
+
 export function profileVersionSupported(selected:string,writer:string):boolean{
   const parse=(v:string)=>/(\d+)\.(\d+)\.(\d+)(?:-([a-zA-Z0-9.-]+))?/.exec(v),a=parse(selected),b=parse(writer);if(!a||!b)return false;
   for(let i=1;i<=3;i++){const d=Number(a[i])-Number(b[i]);if(d)return d>0;}

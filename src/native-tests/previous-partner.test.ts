@@ -21,7 +21,7 @@ test('正式 CLI 兼容旧版无运行时副本凭据的 Codex 后台恢复，�
     const row=db.prepare('SELECT value FROM settings WHERE key=?').get('managedLaunchProof:'+target.id);assert.ok(row,'原生回收必须保留实际启动来源');
     const proof=JSON.parse(row.value as string);assert.equal(proof.sessionId,target.sessionId);assert.equal(proof.runtimeId,original.runtimeId);assert.equal(proof.configHome,original.configHome);
   }finally{db.close();}
-                                        
+
   const legacy=new DatabaseSync(path.join(f.home,'nxbridge.db'));
   try{legacy.prepare('DELETE FROM settings WHERE key=?').run('managedLaunchProof:'+target.id);}finally{legacy.close();}
   const listed=await command('pair');assert.ok(listed.stdout.includes('之前的后台搭档'),listed.stdout);assert.ok(listed.stdout.includes(target.id));

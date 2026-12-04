@@ -53,7 +53,7 @@ test('轮换后大小和修改时间相同，精确文件编号仍使旧权限�
   const {statSync,fstatSync}=fs;
   const old=statSync(file,{bigint:true}),fresh=statSync(replacement,{bigint:true});
   assert.notEqual(old.ino,fresh.ino);assert.equal(old.size,fresh.size);assert.equal(old.mtimeNs,fresh.mtimeNs);
-                                                    
+
   const aliases=[[old.ino,2n**63n],[fresh.ino,2n**63n+1n]] as const;
   const aliased=(stat:fs.Stats|fs.BigIntStats)=>{
     const alias=aliases.find(([inode])=>typeof stat.ino==='bigint'?inode===stat.ino:Number(inode)===stat.ino)?.[1];

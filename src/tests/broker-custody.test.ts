@@ -50,7 +50,7 @@ function fixture(t:TestContext){
   const temp=temporaryDirectory(),home=temp.directory,file=path.join(home,'nxbridge.db'),store=new Store(file),codex=new HandoffAdapter(),claude=new FakeAdapter();
   const broker=new Broker(store,{...DEFAULT_CONFIG,implicit:'never'},{codex,claude} as unknown as Adapters,home);
   const c=store.register(registration('claude','c')),x=store.register(registration('codex','x')),pair=store.pair(c.id,x.id);
-                                
+
   store.saveEndpoint({...store.endpoint(x.id)!,runtimeId:'custody-fixture'});
   t.after(async()=>{await broker.stop();store.close();await temp.cleanup();});
   const cx={host:'codex' as const,sessionId:'x',callId:'ask'};
@@ -76,7 +76,7 @@ function holdNativeProbe(f:ReturnType<typeof fixture>,entered:ReturnType<typeof 
 
 test('封存等待公开请求和 Mod 的实际内层工作，丢弃迟到生产者写入',async t=>{
   const f=fixture(t),actual=barrier(),outer=barrier(),entered=barrier();
-                                         
+
   const broker=f.broker as unknown as {dispatchRequest(method:string,raw:unknown):Promise<unknown>;dispatchAdmitted(method:string,raw:unknown):Promise<unknown>};
   const original=broker.dispatchRequest.bind(broker);
   broker.dispatchRequest=async(method,raw)=>{
@@ -187,7 +187,7 @@ test('实际 IPC 问题等待跨封存后完成正常长轮询并继续等待同
   });
   t.after(old.close);
   const wait=waitForPartnerQuestion<{status:string;expires_at?:string;answers?:Record<string,unknown>}>({actor:f.cx,request_id:created.request_id},home);
-                                   
+
   void wait.catch(()=>{});
   await admitted.wait;
   (await f.broker.sealForHandoff({updateId:'ipc-question',signal:new AbortController().signal,commit:()=>{}})).close();
@@ -359,7 +359,7 @@ test('补证期间 hook 立即回退，稍后的原生历史结算回执；早�
   f.store.saveEndpoint({...f.store.endpoint(f.x.id)!,mode:'app-server',address:'unix://隔离接班连接'});f.codex.promoted=[f.x.id];
   const original=f.store.accept(f.pair,f.c,'hook 之前已提交','native-output');f.store.claim(original.id);
   const transcript=path.join(f.home,'native-hook-history.jsonl');
-                                                       
+
   f.codex.reconcile=async peer=>(await readCodexHistory(transcript,peer.sessionId!)).receipts;
   holdNativeProbe(f,entered,resume);
   await ensureHome(f.home);
@@ -374,7 +374,7 @@ test('补证期间 hook 立即回退，稍后的原生历史结算回执；早�
       {type:'response_item',timestamp:at,payload:{type:'function_call',namespace:'claude',name:'receive_messages',call_id:'native-receive'}},
       {type:'response_item',timestamp:at,payload:{type:'function_call_output',id:'native-tool-output',call_id:'native-receive',output:JSON.stringify({messages:[{message_id:original.id}]})}},
     ].map(row=>JSON.stringify(row)).join('\n')+'\n';
-                                                             
+
     const program="import {hookClient} from "+JSON.stringify(new URL('../integration/hooks/hook-client.js',import.meta.url).href)+";\n"+
       "import {writeFileSync} from 'node:fs';\n"+
       "const output=await hookClient('codex',{hook_event_name:'Stop',session_id:'x'},()=>{throw Error('未提供回执');},async()=>{writeFileSync("+
@@ -442,7 +442,7 @@ test('普通重启的完成核对不阻止投递、全局回执对账和下一�
   const runtimeId=randomUUID(),previous=f.store.endpoint(f.x.id)!;
   f.store.saveEndpoint({...previous,address:'unix://held-completion-source',configHome:f.home,runtimeId});
   const peer=f.store.peer(f.x.id),endpoint=f.store.endpoint(f.x.id)!;
-                                          
+
   saveManagedRuntime(f.home,{id:runtimeId,owner:managedMarker(f.home),kind:'owned',state:'ready',dedicated:true,endpoint:endpoint.address,
     peerId:peer.id,sessionId:peer.sessionId!,pid:endpoint.pid!,procStart:endpoint.procStart!,configHome:f.home,createdAt:Date.now()});
   f.store.setSetting('turnEndFact:'+peer.id,{version:1,pairId:f.pair.id,sessionId:peer.sessionId,scope:turnNativeScope(peer,endpoint),state:'completed',turnId:'before-restart',at:Date.now(),reason:'unverified'});
@@ -504,7 +504,7 @@ for(const died of [false,true])test(died?'交接后运行时已退出的路由�
   await f.broker.start({offers:[],signal:new AbortController().signal,verify:async()=>false,resolve:async()=>{}});assert.equal(b.startupRoutes.blocked(f.x.id),true);
   const recover=t.mock.method(b.memberLifecycle as unknown as {recoverPairedPeer(id:string,pending:boolean):Promise<boolean>},'recoverPairedPeer',async()=>true);
   await b.memberLifecycle.schedulePairedRecovery(f.x.id,false);assert.ok(recover.mock.callCount()>0);
-                                         
+
   await f.broker.pump();
   if(died)f.store.saveEndpoint({...f.store.endpoint(f.x.id)!,native:{pid:process.pid,procStart:'recovered-native-generation'}});
   subscribed=true;t.mock.timers.tick(5001);await f.broker.pump();

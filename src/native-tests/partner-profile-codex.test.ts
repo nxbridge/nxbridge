@@ -24,7 +24,7 @@ import { FakeAdapter } from '../tests/support/fake-adapter.js';
 import { registration } from '../tests/support/registration.js';
 import { temporaryDirectory } from '../tests/support/temporary.js';
 
-                                             
+
 test('真实自有 Codex：显式选择、切换及重启保留服务档位，冻结默认值隔离原生配置漂移',{timeout:170000},async t=>{
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),codexHome=path.join(root,'codex');
   mkdirSync(codexHome);await ensureHome(home);
@@ -76,7 +76,7 @@ test('真实自有 Codex：显式选择、切换及重启保留服务档位，�
   };
   const invariants=(value:any)=>({sessionId:value.thread.id,provider:value.modelProvider,cwd:value.cwd,approval:value.approvalPolicy,reviewer:value.approvalsReviewer,sandbox:value.sandbox,permission:value.activePermissionProfile});
   const assertNativeTier=async(value:any,expected:string)=>{
-                                            
+
     assert.ok(value.serviceTier===null||value.serviceTier===expected,JSON.stringify({expected,actual:value.serviceTier}));
     const profile=await readSessionProfile(value.thread.path,value.thread.id);
     assert.equal(profile.appliedServiceTier?.value,expected);
@@ -116,10 +116,10 @@ test('真实自有 Codex：显式选择、切换及重启保留服务档位，�
   assert.deepEqual(frozenProfiles(home,config).codex,capture,'成员选择不能改写首次冻结的宿主默认值');
   const oldRuntime=runtimeFor(home,{peerId:primary.peerId})!.value;
   const driftedNative=nativeConfig({model:'gpt-6-sol',effort:'high'});writeFileSync(nativeFile,driftedNative,'utf8');
-                                           
+
   await broker!.stop();broker=undefined;adapter=undefined;store!.close();store=undefined;
   config={...config,partnerProfiles:{codex:{source:'frozen'}}};open();
-                                               
+
   await broker!.start();
   await wait(()=>{const endpoint=store!.endpoint(primary.peerId);return !!endpoint&&adapter!.hasSubscription(store!.peer(primary.peerId),endpoint);},'协调器启动后未重建原后台订阅');
   assert.equal(store!.endpoint(primary.peerId)?.runtimeId,oldRuntime.id);

@@ -8,7 +8,7 @@ import {type Host} from '../../types.js';
 
 export interface OpenCandidate {member_id:string;name:string;partner_name:string;session_id:string;cwd:string}
 
-                                        
+
 export async function openTarget(host:Host,args:string[]):Promise<TargetSelector|undefined>{
   const selected=await administrativeTarget(args);
   if(host!=='codex'||Object.keys(selected).length)return selected;

@@ -5,7 +5,7 @@ import { remainingTime } from '../../shared/time-budget.js';
 
 export interface WindowsHostIdentity {pid:number;parentPid:number;image:string;launchImage:string;procStart:string;procStartTicks:string;commandLine:string}
 
-                                      
+
 export class WindowsIdentitySession {
   private child?:ChildProcessWithoutNullStreams;
   private opening?:Promise<ChildProcessWithoutNullStreams>;
@@ -47,12 +47,12 @@ export class WindowsIdentitySession {
   async read(pid:number,timeout=2000,skipOrigin=false,host:'codex'|'claude'='codex'):Promise<WindowsHostIdentity>{
     return this.request(pid,timeout,skipOrigin?host+'-hook':host);
   }
-                                           
+
   async prepare(timeout=10000):Promise<void>{await this.request(process.pid,timeout,'process');}
   private async waitForOpen(timeout:number):Promise<ChildProcessWithoutNullStreams>{
     let timer:NodeJS.Timeout|undefined;
     try{return await Promise.race([this.open(timeout),new Promise<never>((_,reject)=>{
-                                          
+
       timer=setTimeout(()=>reject(new BridgeError('process_identity_unknown','等待身份查询助手启动超时，本次身份未确认。')),timeout);
     })]);}finally{clearTimeout(timer);}
   }
@@ -62,7 +62,7 @@ export class WindowsIdentitySession {
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{
         this.pending.delete(id);const error=new BridgeError('process_identity_unknown','身份查询助手超时，本次身份未确认。');reject(error);
-                                                
+
         if(!this.pending.size||performance.now()-this.lastResponseAt>=5000)this.fail(error,child);
       },budget);
       this.pending.set(id,{resolve,reject,timer});child.stdin.write(`${id} ${mode} ${pid}\n`);

@@ -6,13 +6,13 @@ import type { PartnerQuestion } from './questions.js';
 import {completionGuardText} from '../../broker/turn-end-text.js';
 import {configHomeKey,configHookTrustMessage,hookRefreshMessage,hookRefreshUnavailableMessage,hookRefreshUnavailableReason,mcpCleanupMessage,isStaleUserWindows,staleUserWindowsMessage,userWindowReloadText,type HookRefreshState} from '../../hosts/codex/codex-hook-text.js';
 
-                                                                                  
+
 function hookNotices(issues:any[]|undefined,name:(peerId:string)=>string|undefined):string[]{
   const seen=new Set<string>(),lines:string[]=[];
   for(const issue of issues??[]){
     if(issue?.scope==='config'&&issue.code==='hooks_trust_required'&&issue.config_home){
       if(seen.has('config:'+configHomeKey(issue.config_home)))continue;seen.add('config:'+configHomeKey(issue.config_home));
-                                  
+
       const grouped=(issues??[]).some(other=>isStaleUserWindows(other)&&configHomeKey(other.config_home)===configHomeKey(issue.config_home));
       lines.push([configHookTrustMessage(issue.config_home,true),grouped?undefined:userWindowReloadText(issue.user_windows??[])].filter(Boolean).join('\n'));
     }else if(isStaleUserWindows(issue)){
@@ -35,7 +35,7 @@ function hookNotices(issues:any[]|undefined,name:(peerId:string)=>string|undefin
 }
 
 export const DELIVERY_LABELS:Record<DeliveryState,string>={accepted:'已持久化',sending:'正在提交',runtimeQueued:'运行时已接受',held:'等待人工放行',contextObserved:'已观察到上下文记录',responded:'已有明确关联回复',refused:'已拒收',expired:'已过期',unknown:'接受情况待核对'};
-                                        
+
 export const terminalText=(value:string)=>value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
 
 export function formatMessage(message:Message,peers:Peer[]):string{
@@ -46,12 +46,12 @@ export function formatQuestion(q:PartnerQuestion):string{
   return terminalText(`问题 ${q.id} · ${q.status}${q.status==='pending'?' · 等待搭档':''}\n截止 ${new Date(q.expiresAt).toISOString()}\n${q.items.map(item=>`${item.id} ${item.header}：${item.question}${item.multiSelect?'（多选）':''}\n${(item.options??[]).map(option=>`- ${option.label}：${option.description}${option.preview?'\n'+option.preview:''}`).join('\n')}`).join('\n')}\n${q.status==='timed_out'?'搭档未答复。可自行决定改问用户或重新提问。\n':''}${q.answers?'答案：'+JSON.stringify(q.answers)+'\n来源：'+JSON.stringify(q.source)+'\n理由：'+q.rationale+'\n':''}`);
 }
 
-                                        
+
 const lossReason=(reason:string)=>({broker_shutdown:'后台服务被关停',identity_mismatch:'会话身份与记录不符',window_exit:'对方窗口已退出',external_release:'后台进程被回收',session_deleted:'原搭档的会话记录已被删除'} as Record<string,string>)[reason]??'原因未知';
 const lossTime=(at:number)=>new Date(at).toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit'});
-                                                         
+
 const lossRestore=(loss:any)=>loss.reason==='session_deleted'?(loss.restore_state==='resumable'?'原会话的记录已经找回，可以恢复：'+loss.restore_command+'\n':'原会话的记录已不在，找回之前无法恢复。')+(loss.replacement?.state==='uncertain'?'自动新建搭档的结果不明（'+loss.replacement.error+'）：等新会话向 nxbridge 登记、确认身份后再继续，期间不会再自动新建第二个。':loss.replacement?.state==='failed'&&loss.replacement.terminal?'自动新建搭档多次没有成功（'+loss.replacement.error+'），已停止自动重试。':loss.replacement?.state==='failed'?'自动新建搭档没有成功（'+loss.replacement.error+'），'+lossTime(loss.replacement.next_at)+' 会再试一次。':loss.replacement_suppressed?'已按你的选择，不自动新建搭档。':'')+(loss.held_message_ids?.length?'原搭档留下 '+loss.held_message_ids.length+' 条还没送达的消息，已保留，可以让 AI 查看。':'')+'需要新搭档时，让 AI 打开搭档选择即可。':loss.restore_state==='gone'?'原会话已不存在，无法恢复。':(loss.restore_state==='resumable'?'可以恢复：':'可尝试恢复：')+loss.restore_command;
-                                                         
+
 const providerCause=(r:any)=>{
   const code=r.statusCode?`返回 ${r.statusCode}`:'';
   return r.kind==='auth'?`模型服务拒绝了登录凭据（${code||'认证失败'}）`:r.kind==='quota'?`模型服务限流或额度不足（${code||'限流'}）`:r.kind==='timeout'?'模型服务请求超时':r.kind==='network'?'连不上模型服务':r.kind==='request'?'模型请求失败':r.statusCode>=500?`模型服务暂时不可用（${code}）`:`模型服务拒绝了请求（${code||'请求失败'}）`;
@@ -63,8 +63,8 @@ export function providerStatusText(health:any):string|undefined{
 }
 const profileText=(p:{model?:string;effort?:string|number;serviceTier?:string|null}|undefined)=>[p?.model!==undefined?'模型 '+p.model:'',p?.effort!==undefined?'推理强度 '+p.effort:'',p?.serviceTier!==undefined?'服务档位 '+(p.serviceTier??'未指定'):''].filter(Boolean).join('，');
 const profileSourceText=(p:any)=>{const view=p.partner_profile;if(view?.delivery_held||!['applied','host'].includes(view?.status))return'';const tags:Record<string,string>={recommended:'nxbridge 推荐',config:'nxbridge 配置',explicit:'此搭档单独指定',host:'宿主配置',frozen:'冻结'};const labels=[['model','模型'],['effort','强度'],['serviceTier','档位']].flatMap(([key,label])=>(key!=='serviceTier'||!view.tier_notice)&&view.effective?.[key!]!==undefined&&tags[view.sources?.[key!]]?[label+'来自'+tags[view.sources[key!]]]:[]);return labels.length?'（'+labels.join('，')+'）':'';};
-                                                    
-                                              
+
+
 function completionGuardNotices(members:any[]):string[]{
   const seen=new Set<string>(),lines:string[]=[];
   for(const member of members){
@@ -77,7 +77,7 @@ function completionGuardNotices(members:any[]):string[]{
   }
   return lines;
 }
-                                                                             
+
 export function restartPauseText(detail:any):string{
   if(detail?.code==='service_tier_mismatch')return'后台 Codex 重启后服务档位和原来对不上'+(detail.saved!==undefined||detail.live!==undefined?`（原来 ${detail.saved??'未指定'}，现在 ${detail.live??'未指定'}）`:'')+'，为免改用别的档位已暂停投递，消息已保留';
   if(detail?.code==='service_tier_unverified')return'后台 Codex 重启后没能确认服务档位和原来一致，为免改用别的档位已暂停投递，消息已保留';
@@ -86,7 +86,7 @@ export function restartPauseText(detail:any):string{
 function restartPauseNotice(member:any):string[]{
   return member?.state==='paused'&&(member.pause_reason??member.pauseReason)==='restart_incomplete'?[restartPauseText(member.pause_detail)]:[];
 }
-                               
+
 function profileNotice(member:any):string[]{
   const view=member?.partner_profile,wanted=profileText(view?.requested),who='后台 '+(member?.host==='codex'?'Codex':'Claude');
   if(view?.tier_notice&&!view.delivery_held)return[view.tier_notice.message];
@@ -96,10 +96,10 @@ function profileNotice(member:any):string[]{
   if(view.status==='applied')return[`${who}正在重新核对${wanted}是否仍然生效，核对完之前新消息先不发给它；一直停在这里时：nxbridge partner-profile ${member.host} --reset`];
   return[view.delivery_held?`${who}换成${wanted}的结果不明，或者实际设置和指定的不一致：${reason}。新消息先不发给它；放弃这次修改：nxbridge partner-profile ${member.host} --reset`:`${who}没能换成${wanted}：${reason}。它继续用原来的设置。`];
 }
-                                                                                              
+
 const UNRETRYABLE_LAUNCH=new Set(['claude_release_unresolved']);
-                                                                                          
-                                                
+
+
 function permissionChangeNotice(member:any):string[]{
   const change=member?.permission_change,text=change?.status_text;
   if(!text)return[];
@@ -115,7 +115,7 @@ export function formatStatus(status:any):string{
     `${status.paused?'配对已暂停（nxbridge resume'+(status.self?.id?' --member '+status.self.id:'')+' 恢复）':'已配对'}`,
     line('本窗口',status.self),line('搭档',status.partner),
     ...[status.self,status.partner].flatMap(p=>p.delivery_wait?[p.delivery_wait.message]:[]),
-                                                            
+
     ...[status.self,status.partner].flatMap(p=>p?.hosting?.held_unsent&&p.hosting.delivery_hold?.status?[`消息暂缓：${p.hosting.delivery_hold.status}`]:[]),
     ...(status.self.enabled===false?['本窗口的 nxbridge 已关闭；窗口和配对保留。']:[]),
     ...(status.partner.enabled===false?['搭档的 nxbridge 已关闭；发信已停用，不会自动启动替代窗口。']:[]),
@@ -124,10 +124,10 @@ export function formatStatus(status:any):string{
     ...[status.self,status.partner].flatMap(profileNotice),
     ...[status.self,status.partner].flatMap(permissionChangeNotice),
     ...[status.self,status.partner].flatMap(restartPauseNotice),
-                                      
-                                                                   
+
+
     ...[status.self,status.partner].flatMap(p=>{const hold=p?.childCompletions?.hold;if(!hold?.reason)return[];return hold.observing?[`Codex 的子代理已做完，正在核对主线程有没有接着处理（${hold.reason}），不用操作`]:[`Codex 的子代理已做完，尚未确认主线程接着处理：${hold.reason}。没动的话到原 Codex 窗口说一句继续，不用重跑子代理`];}),
-                                               
+
     ...completionGuardNotices([status.self,status.partner]),
     `待处理消息：${status.pending}；待处理问题：${status.questions?.length??0}`,
     ...(status.identityIssues??[]).map((issue:{message:string})=>'Codex 客户端身份：'+issue.message),

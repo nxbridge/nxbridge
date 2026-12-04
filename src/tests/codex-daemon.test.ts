@@ -41,7 +41,7 @@ test('daemon 消息只在目标线程取件，空闲与忙碌均不提交队列�
   assert.equal(queued,0);assert.equal(f.codex.delivered.length,0);assert.equal(f.store.message(message.id).state,'accepted');
   assert.throws(()=>f.broker.receive(actor(b.id,'b',bb)),{code:'unpaired'});
   const received=f.broker.receive(actor(a.id,'a',ba)) as any;assert.equal(received.messages[0].message,'只送给 a');assert.equal(f.store.message(message.id).state,'unknown');
-  f.store.updatePeer(a.id,{permission:'prompting'});                             
+  f.store.updatePeer(a.id,{permission:'prompting'});
   f.store.saveEndpoint({...f.store.endpoint(a.id)!,codexPermission:{sandbox:'read-only'}});
   await f.broker.dispatch('hook',{actor:actor(a.id,'a',ba),session_id:'a',hook_event_name:'PostToolUse',tool_name:'claude.receive_messages',tool_response:received,permission_mode:'bypassPermissions'});
   assert.equal(f.store.message(message.id).state,'contextObserved');assert.equal(f.store.peer(a.id).permission,'unknown','审批变化后旧沙箱失效；仅有 hook 不能推断完整访问');
@@ -208,10 +208,10 @@ test('持续连接扫描复用已核验原生代次，断线或调用代次变�
   (f.client as any).clients.set(normalizedHome(f.domain.configHome),connection);
   for(let index=0;index<2;index++)assert.equal(await f.client.scan(f.domain.configHome,f.domain,true),connection);
   assert.deepEqual(calls,['thread/loaded/list','thread/read','thread/loaded/list','thread/read']);
-                                                    
+
   await assert.rejects(f.client.scan(f.domain.configHome,{...f.domain,procStart:f.domain.procStart+'0'},true),{code:'daemon_identity_changed'});
   rpc.closed=true;
-                                                   
+
   await assert.rejects(f.client.scan(f.domain.configHome,f.domain,true),error=>['daemon_identity_changed',...(process.platform==='win32'?['process_identity_unknown']:[])].includes((error as {code:string}).code));
 });
 

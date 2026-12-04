@@ -11,7 +11,7 @@ export interface DeliveryWait {
   native_request?:{turn_id:string;item_id?:string;method:string};
 }
 
-                                         
+
 export function nativeDeliveryWait(peer:Peer,endpoint:Endpoint|undefined,pending:number,health?:TurnHealth):{delivery_wait?:DeliveryWait}{
   if(peer.host!=='codex')return{};
   if(endpoint?.pendingContext&&!peer.sessionId)return{delivery_wait:{state:'waiting_native_input',reason:'awaiting_first_prompt',host:'codex',member_id:peer.id,session_id:null,name:peer.name,pending,message:'所选 Codex 窗口尚未建立原生会话。请先在那个窗口输入一条消息，建立会话后会继续投递；无需更改权限或重发正文。'}};
@@ -21,7 +21,7 @@ export function nativeDeliveryWait(peer:Peer,endpoint:Endpoint|undefined,pending
   return{delivery_wait:{state:'needs_human',reason,host:'codex',member_id:peer.id,session_id:peer.sessionId,name:peer.name,pending,...(open?{open_command:open}:{}),...(request&&health?{native_request:{turn_id:health.turnId,...(request.itemId?{item_id:request.itemId}:{}),method:request.method}}:{}),message:open?'后台 Codex 正在等待原生审批或问题；在这个项目目录的终端运行 nxbridge open codex，可接续原轮次亲自处理；精确目标：'+open+'。消息保留，无需重跑，nxbridge 不会自动批准。':'需要你先在 Codex 窗口「'+peer.name+'」（会话 '+peer.sessionId+'）处理原生审批或问题；如窗口已关闭，请重新打开并恢复这个会话。消息保留，nxbridge 不会自动批准。'}};
 }
 
-                                                 
+
 export function daemonDelivery(peer:Peer,endpoint:Endpoint|undefined,pending:number,transitioning=false,directReady=false,pairPaused=false,contextChanged=false):{delivery_mode?:'daemon-pull'|'daemon-direct';delivery_wait?:DeliveryWait}{
   if(peer.host!=='codex'||!endpoint?.daemon)return{};
   if(directReady&&!pairPaused&&!contextChanged)return{delivery_mode:'daemon-direct'};

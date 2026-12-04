@@ -1,6 +1,6 @@
 import type { Endpoint, Peer } from '../../types.js';
 
-                                                    
+
 export function codexParent(thread:{parentThreadId?:string|null;source?:any}):string|undefined{
   const value=thread.parentThreadId??thread.source?.subAgent?.spawn?.parentThreadId??thread.source?.subAgent?.thread_spawn?.parent_thread_id;
   return typeof value==='string'&&value.length?value:undefined;
@@ -9,11 +9,11 @@ export function codexSubagent(thread:{parentThreadId?:string|null;source?:any;th
   return !!codexParent(thread)||thread.threadSource==='subagent'||!!thread.source?.subAgent;
 }
 
-                                              
+
 export function codexUserWindow(peer:{host:string;owner:string;kind:string}):boolean{
   return peer.host==='codex'&&peer.owner==='user'&&['root','fork'].includes(peer.kind);
 }
-                                         
+
 export function codexRuntimeChild(root:Peer,child:Peer,runtime:Endpoint,peers:Peer[],endpoints:Endpoint[]):boolean{
   const same=(peer:Peer)=>endpoints.some(ep=>ep.peerId===peer.id&&codexRuntimeEndpoint(ep,runtime));
   const seen=new Set<string>();let current=child;
@@ -34,7 +34,7 @@ export function codexRuntimeRoute(endpoint:CodexRuntimeRoute):CodexRuntimeRoute{
 
 export function codexRuntimeEndpoint(endpoint:Endpoint|undefined,runtime:Pick<Endpoint,'address'|'pid'|'procStart'|'runtimeId'>&Partial<Pick<Endpoint,'mode'|'epoch'>>,scope:'runtime'|'route'='runtime'):boolean{
   if(!endpoint)return false;
-                                         
+
   if(scope==='route')return endpoint.mode===runtime.mode&&endpoint.address===runtime.address&&endpoint.epoch===runtime.epoch
     &&endpoint.pid===runtime.pid&&endpoint.procStart===runtime.procStart&&endpoint.runtimeId===runtime.runtimeId;
   return endpoint.mode==='app-server'&&endpoint.address===runtime.address&&

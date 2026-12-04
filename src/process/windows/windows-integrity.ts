@@ -29,7 +29,7 @@ public static class NxIntegrityRepair {
  }
 }
 `);
-                                              
+
 export const windowsIntegrityScript=                                 embeddedSource("powershell", `
 $ErrorActionPreference='Stop'
 $files=[CodeDom.Compiler.TempFileCollection]::new($env:TEMP,$false)

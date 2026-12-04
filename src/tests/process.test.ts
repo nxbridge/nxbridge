@@ -99,7 +99,7 @@ test('Linux 原生后代返回同一套 /proc 代次与真实程序路径',{skip
   const started=Date.now(),child=spawn(process.execPath,['-e','process.title="codex";process.send("ready");setInterval(()=>{},1000)'],{stdio:['ignore','ignore','ignore','ipc']});
   try{
     await new Promise<void>((resolve,reject)=>{child.once('message',()=>resolve());child.once('error',reject);child.once('exit',()=>reject(Error('后代夹具提前退出')));});
-                                          
+
     const {state:_nativeState,...nativeIdentity}=await nativeDescendant(child.pid!,'codex',started);
     const {state:_queriedState,...queriedIdentity}=await processIdentity(child.pid!);
     assert.deepEqual(nativeIdentity,queriedIdentity);
@@ -108,7 +108,7 @@ test('Linux 原生后代返回同一套 /proc 代次与真实程序路径',{skip
 
 test('Linux C locale 下的 ps 只作枚举，真实中文及 NFD 程序路径仍从 procfs 完整读取',{skip:process.platform!=='linux'},async t=>{
   const root=temporary(t),directory=path.join(root,'中文 Ω e\u0301 含 空格'),binary=path.join(directory,'codex');mkdirSync(directory);copyFileSync(process.execPath,binary);chmodSync(binary,0o700);
-                                               
+
   const child=spawn(binary,['-e','process.title="codex";process.send("ready");setInterval(()=>{},1000)'],{stdio:['ignore','ignore','ignore','ipc']}),closed=new Promise<void>(resolve=>child.once('close',()=>resolve())),saved={LC_ALL:process.env.LC_ALL,LANG:process.env.LANG};
   try{
     await new Promise<void>((resolve,reject)=>{child.once('message',()=>resolve());child.once('error',reject);});

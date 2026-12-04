@@ -1,8 +1,8 @@
-                                     
+
 export function startProgress(context,turnId){
   const now=Date.now();
   context.nativeHealth={turnId:turnId??context.sessionId+':'+now,lastProgressAt:now,lastEventAt:now,state:'running',tools:[],source:'native-mod'};
-                                                
+
   context.nativeBackground={observedAt:now};
 }
 export function progress(context,turnId,kind,toolId,work=true){
@@ -16,7 +16,7 @@ export function progress(context,turnId,kind,toolId,work=true){
   else if(work){value.lastProgressAt=now;value.observedProgressAt=now;value.state='running';delete value.retry;}
 }
 export function streamProgress(context,turnId,chunk){
-                                                                           
+
   if((['text','thinking'].includes(chunk?.kind)&&chunk.text?.length)||(chunk?.kind==='input'&&chunk.json?.length)||chunk?.kind==='tool')progress(context,turnId,'progress');
   const event=chunk?.type==='stream_event'?chunk.event:chunk;
   if(chunk?.type==='system'&&chunk.subtype==='api_retry'){

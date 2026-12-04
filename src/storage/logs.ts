@@ -1,6 +1,6 @@
 import { closeSync, existsSync, fstatSync, ftruncateSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 
-                                           
+
 export function rotateLog(filename:string,maxBytes:number,backups:number):boolean{
   try{
     if(!existsSync(filename)||statSync(filename).size<maxBytes)return false;
@@ -14,7 +14,7 @@ export function rotateLog(filename:string,maxBytes:number,backups:number):boolea
   }
 }
 
-                                                  
+
 export function capLog(filename:string,maxBytes:number):boolean{
   let fd:number|undefined;
   try{

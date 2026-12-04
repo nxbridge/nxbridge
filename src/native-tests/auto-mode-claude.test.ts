@@ -52,7 +52,7 @@ test('官方 Claude 自动模式不可用：保留历史的手动副本、实际
   writeFileSync(path.join(claudehome,'settings.json'),JSON.stringify({crossSessionInbound:'accept',env:{ANTHROPIC_API_KEY:env.ANTHROPIC_API_KEY,ANTHROPIC_BASE_URL:env.ANTHROPIC_BASE_URL,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'}}),'utf8');
   await setupPublish();const identity=await processIdentity(process.pid);
   const source=await brokerCall('register',{host:'codex',sessionId:'mode-source',cwd:root,kind:'root',permission:'prompting',endpoint:{mode:'embedded',address:'',epoch:'mode-source',pid:process.pid,procStart:identity.startedAt}});
-                                               
+
   const store=new Store(path.join(home,'nxbridge.db'));
   try{
     const peer=store.placeholder('claude',root),launch=await prepareOwnedLaunch(selectHostLaunch('claude',config,{home,cwd:root}));

@@ -17,7 +17,7 @@ test('全局状态显示配置目录待信任（附用户窗口逐个恢复）�
   assert.match(text,/先信任 hooks，再把每个窗口退出后恢复原会话/);
   assert.match(text,/「甲」：退出后运行 codex resume s-1；「乙」：退出后运行 codex resume s-2；「丙」：退出后用原会话 ID 恢复。/);
   assert.equal(text.match(/后台 Codex「后台搭档」：/g)?.length,1);assert.match(text,/它空闲后，nxbridge 会按原会话自动重启它/);
-                                      
+
   assert.doesNotMatch(formatGlobalStatus({pairs:[],peers:[],messages:[],questions:[],capabilities:{integrationIssues:[{code:'hooks_blocked',peerId:'x'}]}}),/hook/);
 });
 
@@ -39,14 +39,14 @@ test('被进程挡住时写出进程号和程序名，一直不退出才需要�
   assert.match(blocked,/要等进程 4242（node\.exe）退出才能自动重启，退出后 nxbridge 会自己重试.*nxbridge restart codex --member bg/);
   assert.match(hookRefreshMessage('blocked','cmd',false,{pid:9,image:'/usr/bin/git'}),/waits for PID 9 \(git\) to exit.*run cmd outside codex when idle \(that process may be stopped too\)/);
   assert.match(blocked,/可以停掉的进程.*（这个进程可能会被一并结束）/);
-                                             
+
   assert.match(hookRefreshMessage('blocked','cmd',true),/没法确认这个后台 Codex 能安全重启.*投递不受影响.*运行 cmd/);assert.doesNotMatch(hookRefreshMessage('blocked','cmd',true),/等.*进程.*退出/);
   assert.match(hookRefreshMessage('blocked','cmd'),/not attempted: could not verify it is idle\/safe/);
-                                              
+
   const reasoned=hookRefreshMessage('blocked','',true,undefined,'消息 m1 仍为 unknown');
   assert.match(reasoned,/没法确认这个后台 Codex 能安全重启（消息 m1 仍为 unknown）/);assert.doesNotMatch(reasoned,/运行|restart/);
   assert.doesNotMatch(hookRefreshMessage('blocked','',false,undefined,'x'),/tell user|run /);
-                                                           
+
   assert.doesNotMatch(hookRefreshMessage('blocked','',true,{pid:5}),/运行/);
   assert.match(hookRefreshMessage('held','',true),/运行 nxbridge status 查看要执行的命令/);assert.match(hookRefreshMessage('held',''),/check nxbridge status for the command/);
   assert.match(hookRefreshMessage('service_outdated','',true),/运行一次 nxbridge update/);assert.match(hookRefreshMessage('bootstrap_required','',true),/运行一次 nxbridge bootstrap/);
@@ -65,7 +65,7 @@ test('配对通知档位：等待和重启中只进状态，被挡住或要 boot
     ['hooks_refresh_pending',1,'waiting_idle',undefined],['hooks_refresh_pending',1,'restarting',undefined],
     ['hooks_refresh_pending',3,'blocked',undefined],['hooks_refresh_pending',3,'bootstrap_required',undefined],['hooks_refresh_pending',3,'service_outdated',undefined],
     ['hooks_refresh_pending',4,'held:r1',true]]);
-                                         
+
   const quarantined=hookPairIssues([{code:'hooks_refresh_pending',message:'q',state:'held',request_id:'r2',quarantined:true}])[0]!;
   assert.deepEqual([quarantined.tier,quarantined.terminal,quarantined.factKey],[3,undefined,'quarantine:r2']);
   assert.ok((issues[3]!.settleMs??0)>=60_000);assert.equal(issues[4]!.settleMs,undefined);
@@ -124,7 +124,7 @@ test('插件更新前就开着的用户窗口：按恢复方式给出办法，�
   assert.match(human,/要它空闲、且没有别的窗口或程序还连着/);
   assert.doesNotMatch(human,/先在 \/hooks 里信任/);assert.match(staleUserWindowsMessage('/cfg','required',windows,true),/先在 \/hooks 里信任 nxbridge，再按下面处理/);
   const ai=staleUserWindowsMessage('/cfg','required',windows);
-                    
+
   assert.doesNotMatch(ai.replace(/[甲乙丙]/g,''),/\p{Script=Han}/u);
   assert.match(ai,/re-trust hooks in \/hooks first.*possible = inferred.*don't run yourself: 甲 \(\/w\/a\): when idle exit, then run codex resume s-1; 乙 \[possible\]: exit it; codex shared backend unloads the session only when idle with no other client attached.*丙 \[possible\]: runs in codex shared backend \(backend pid 77\).*nxbridge won't do it/);
   const group={scope:'config',code:'hooks_restart_required',owner:'user',tier:1,config_home:'/cfg',trust:'required',user_windows:windows,message:'ai'};
@@ -132,7 +132,7 @@ test('插件更新前就开着的用户窗口：按恢复方式给出办法，�
   assert.equal(text.match(/你自己开的 3 个 Codex 窗口/g)?.length,1);assert.doesNotMatch(text,/「丙」：退出后用原会话 ID 恢复/);
   assert.match(text,/Codex 配置目录 \/cfg 里 nxbridge 的 hooks 还没信任/);
   assert.equal(isStaleUserWindows({scope:'runtime',code:'hooks_restart_required',user_windows:windows}),false);
-                                              
+
   const variant=formatGlobalStatus({pairs:[],peers:[],messages:[],questions:[],capabilities:{integrationIssues:[configIssue,{...group,config_home:'/cfg/'}]}});
   assert.equal(variant.match(/你自己开的 3 个 Codex 窗口/g)?.length,1);assert.doesNotMatch(variant,/「丙」：退出后用原会话 ID 恢复/);
   assert.equal(configHomeKey('C:'+String.fromCharCode(92)+'Users','win32'),configHomeKey('c:'+String.fromCharCode(92)+'users','win32'));
@@ -144,7 +144,7 @@ test('用户旧窗口记录读不了：只说列不出窗口，不说后台自�
   assert.match(ai,/bg auto-restart \+ delivery unaffected/);assert.doesNotMatch(ai,/\p{Script=Han}/u);
   const text=formatGlobalStatus({pairs:[],peers:[],messages:[],questions:[],capabilities:{integrationIssues:[{scope:'config',code:'hooks_refresh_unavailable',owner:'user',tier:1,reason:'user_records_invalid',file:'/u.json',message:'ai'}]}});
   assert.match(text,/旧窗口清单可能不全/);assert.doesNotMatch(text,/列不出/);
-                                        
+
   const quarantined=hookRefreshUnavailableMessage('user_records_quarantined','/q.json',true);
   assert.match(quarantined,/另存到了 \/q\.json，旧窗口清单可能漏掉个别窗口.*确认不需要这个文件后把它删掉，这条提示就会消失/);
   assert.match(hookRefreshUnavailableMessage('user_records_quarantined','/q.json'),/set aside at \/q\.json.*don't delete it yourself/);

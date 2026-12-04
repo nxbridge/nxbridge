@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
 
-                                 
+
 const marker=/\/\* @nxbridge-embed (csharp|powershell|sql|javascript|sh|cmd) \*\//;
 const needsGap=(language,left,right)=>{
   const word=value=>/[\p{L}\p{N}\p{M}\p{Pc}@$\\]/u.test(value);
@@ -22,7 +22,7 @@ const quoteEnd=(text,start,quote,doubled=false,escape='\\')=>{
   throw Error('嵌入代码含未结束的字符串。');
 };
 export function compactCode(language,text){
-                                               
+
   if(language==='sh'||language==='cmd')return text;
   let result='',i=0;
   while(i<text.length){
@@ -37,7 +37,7 @@ export function compactCode(language,text){
     if(language==='powershell'&&char==='`'){const length=next==='\r'&&text[i+2]==='\n'?3:2;result+=text.slice(i,i+length);i+=length;continue;}
     if(language==='powershell'&&char==='"'){
       const end=quoteEnd(text,i,'"',true,'`');
-                                        
+
       if(text.slice(i,end).includes('$('))return text;
       result+=text.slice(i,end);i=end;continue;
     }
@@ -61,7 +61,7 @@ export function compactCode(language,text){
     result+=char;i++;
   }
   const compact=result.trim();
-                                       
+
   return language==='sql'?(/^\s/.test(text)?' ':'')+compact+(/\s$/.test(text)?' ':''):compact;
 }
 const templatePart=value=>JSON.stringify(value).slice(1,-1).replaceAll('`','\\`').replaceAll('${','\\${');

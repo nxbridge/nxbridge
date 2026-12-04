@@ -21,7 +21,7 @@ test('更新审计先持久化快照，允许普通终态轮转，拒绝待处�
   const old=store.accept(pair,c,'允许过期的历史','old');store.transition(old.id,'responded');
   const parent=store.accept(pair,c,'需要保留的祖先','parent');store.transition(parent.id,'responded');
   const pending=store.accept(pair,x,'仍待处理的回复','pending',parent.id);
-                                      
+
   (store as any).db.prepare('INSERT INTO questions(id,pair_id,actor_key,status,expires_at,data) VALUES(?,?,?,?,?,?)').run('坏问题',pair.id,'audit-malformed','pending',Date.now()+600000,'{invalid');
   const tool=path.join(PACKAGE_ROOT,'tools/audit-runtime-update.mjs'),file=path.join(root,'before.json'),run=(...args:string[])=>promisify(execFile)(process.execPath,['--no-warnings',tool,...args],{env:{...process.env,NXBRIDGE_HOME:home},windowsHide:true,timeout:10000});
   await run('snapshot',file);const before=JSON.parse(readFileSync(file,'utf8'));

@@ -3,7 +3,7 @@ import {readJson} from '../../shared/files.js';
 import type { SessionRecord } from './claude-inbox.js';
 import {BridgeError} from '../../shared/errors.js';
 
-                                                        
+
 export function assertClaudeSession(configHome:string|undefined,sessionId:string,native:{pid:number;procStart:string}):void{
   if(!configHome)throw new BridgeError('session_changed','Claude 原生窗口未登记配置目录，未消费通知。');
   let record:SessionRecord;

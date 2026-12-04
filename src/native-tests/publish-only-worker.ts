@@ -1,4 +1,4 @@
-                                               
+
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -33,7 +33,7 @@ try{
     const command=await execute(shell,['-NoLogo','-NoProfile','-NonInteractive','-Command',script],{cwd:directory,env,windowsHide:true,timeout:15000});assert.ok(command.stdout.includes(path.join(bin,'nxbridge.cmd')));assert.ok(command.stdout.split(/\r?\n/).includes('nxbridge '+version));result.steps.push('bare-command-from-user-path');
   }
   assert.match(readFileSync(path.join(codexHome,'config.toml'),'utf8'),/独立安装保留用户设置/);
-                              
+
   renameSync(publish,publish+'.removed');assert.equal((await run(launcher,['--version'])).trim(),'nxbridge '+version);result.steps.push('version-without-source');
   const updated=await json(launcher,['update','--bin-dir',bin]);assert.equal(updated.installed,true);assert.ok(updated.notes.some((note:string)=>note.includes('修复')));result.steps.push('update-without-source');
   const doctor=await json(launcher,['doctor']);assert.equal(doctor.elevated,false);assert.equal(doctor.runtime.independent,true);assert.deepEqual(doctor.runtime.drift,[]);assert.deepEqual(doctor.codexCapabilities.errors,{});assert.ok(doctor.codexCapabilities.mcp.some((server:any)=>server.tools.includes('config')));result.steps.push('doctor-without-source');

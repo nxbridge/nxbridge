@@ -140,13 +140,13 @@ test('重启错过待批准状态时以本插件审批变化补录，配置和�
   const beforeApproval=f.window(id+2,changedAt+2_000,'app-server');
   const afterApproval=f.window(id+3,changedAt+12_000,'embedded');
   const unrelated='model = "隔离"\n[hooks.state."其他插件:hooks/a.json:0"]\ntrusted_hash = "sha256:别的审批"\n';
-                                                 
+
   configAt(f.configHome,changedAt+4_000,unrelated+approval('初始内容'));
   service.observeTrust(f.configHome,repository,'trusted',[beforeApproval]);
   await service.refresh([beforeApproval]);
   assert.deepEqual(service.windows(),[]);
 
-                                                
+
   configAt(f.configHome,changedAt+10_000,approval('新版内容'));
   service=new CodexUserHookGenerations(f.home,f.io);
   service.observeTrust(f.configHome,repository,'trusted',[beforeApproval,afterApproval]);
@@ -486,7 +486,7 @@ test('安装日志崩溃重放保留精确用户代次与旧声明风险，后�
   assert.equal(intent.version,2);
   assert.deepEqual(intent.userHookContent.windows,[registered]);
   assert.equal(new CodexUserHookGenerations(f.home,f.io).windows().length,0);
-                                      
+
   await new Promise(resolve=>setTimeout(resolve,30));
   const bornDuringInterruption=f.window(id+4,intent.userHookContent.at+5,'daemon');
   await recoverSetup(f.home);

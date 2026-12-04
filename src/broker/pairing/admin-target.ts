@@ -7,7 +7,7 @@ export interface TargetSelector {
   native?:{host:Host;pid:number;procStart:string};
 }
 
-                                   
+
 export async function administrativeTarget(args:string[]):Promise<TargetSelector>{
   const fields={'--pair':'pair_id','--member':'peer_id','--session':'session_id'} as const;
   const result:TargetSelector={};

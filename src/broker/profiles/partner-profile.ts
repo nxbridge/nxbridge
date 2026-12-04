@@ -18,19 +18,19 @@ export type EffectiveModelProfile=Omit<ModelProfile,'serviceTier'>&{requestedMod
 const key=(peer:Peer)=>'partnerProfile:'+peer.id;
 type ProfileObservation={model?:string|null;effort?:string|number|null;serviceTier?:string|null};
 export const profileMatches=(wanted:ModelProfile,actual:ProfileObservation)=>profileFields.every(field=>wanted[field]===undefined||(field==='serviceTier'?sameServiceTier(wanted.serviceTier,actual.serviceTier):wanted[field]===actual[field]));
-                                                
+
 const verificationProfile=(peer:Peer,wanted:ModelProfile)=>peer.host==='codex'?{model:wanted.model,effort:wanted.effort}:wanted;
 export const hasProfile=(profile:ModelProfile)=>profileFields.some(field=>profile[field]!==undefined);
 const rejected=(code:string)=>['-32600','-32601','-32602','profile_change_unsupported','claude_control_rejected'].includes(code);
 const verificationMessage=(peer:Peer)=>`后台搭档实际用的模型、推理强度或服务档位和所选的不一致，新消息先不发。运行 nxbridge status 核对，或用 nxbridge partner-profile ${peer.host} --reset 清除这个搭档的单独选择。`;
 export function profileChangeFailure(error:unknown,submitted:boolean,accepted=false):DeliveryError{
   const failure=error as {code?:unknown;phase?:string;uncertain?:boolean},code=String(failure.code??'profile_change_failed');
-                                              
+
   const uncertain=submitted&&(accepted||failure.uncertain===true||failure.phase==='enqueue'||failure.phase!=='prepare'&&!rejected(code));
   return Object.assign(new DeliveryError(code,describeError(error),uncertain),{phase:uncertain?'enqueue':'prepare'});
 }
 
-                                     
+
 export class PartnerProfiles {
   constructor(private store:Store,private home:string,private config:BridgeConfig){}
   intent(peer:Peer):PartnerProfileIntent|undefined{

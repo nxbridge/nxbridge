@@ -18,40 +18,40 @@ const documents=[['docs/user-guide.md','README.md'],['LICENSE','LICENSE']].map((
   const filename=path.join(root,source);if(!existsSync(filename))throw Error('发布构建缺少必需文件：'+source);
   return{name,text:readFileSync(filename,'utf8').replaceAll('\r\n','\n')};
 });
-                             
+
 rmSync(output,{recursive:true,force:true});mkdirSync(output);
 const common={bundle:true,minify:true,treeShaking:true,legalComments:'none',sourcemap:false,charset:'utf8',target:'node24',logLevel:'warning'};
-                                          
+
 const wrapped={...common,lineLimit:120};
 const metadata=JSON.parse(readFileSync(path.join(root,'package.json'),'utf8'));
 const external=['node:*','bufferutil','utf-8-validate'];
 const embeddedRecords=[];
-                                                  
+
 const locales={name:'nxbridge-zod-locales',setup(context){context.onLoad({filter:/[\\/]zod[\\/]v4[\\/]locales[\\/]index\.js$/},args=>({contents:"export {default as en} from './en.js';",resolveDir:path.dirname(args.path),loader:'js'}));}};
 const vendorOptions={...wrapped,platform:'node',format:'esm',splitting:true,chunkNames:'vendor-shared-[hash]',entryPoints:{'vendor-core':path.join(root,'tools/vendor-core.mjs'),'vendor-mcp':path.join(root,'tools/vendor-mcp.mjs')},outdir:output,outExtension:{'.js':'.mjs'},external,plugins:[locales],metafile:true,banner:{js:"import {createRequire as __nxCreateRequire} from 'node:module';const require=__nxCreateRequire(import.meta.url);"}};
-                                 
+
 const vendorBuild=await build(vendorOptions);
 const vendorImports=new Map([['zod','./vendor-core.mjs'],['ws','./vendor-core.mjs'],['smol-toml','./vendor-core.mjs'],...['server/index.js','server/stdio.js','types.js'].map(name=>['@modelcontextprotocol/sdk/'+name,'./vendor-mcp.mjs'])]);
 const vendorResolve={name:'nxbridge-vendor-imports',setup(context){context.onResolve({filter:/^(?:zod|ws|smol-toml|@modelcontextprotocol\/sdk\/)/},args=>{
   if(!args.importer.startsWith(path.join(root,'src')+path.sep)||!vendorImports.has(args.path))return;
   return{path:vendorImports.get(args.path),external:true};
 });}};
-                                              
+
 const hookResolve={name:'nxbridge-hook-import',setup(context){context.onResolve({filter:/\/hook-control\.js$/},args=>path.basename(args.importer)==='hook-entry.ts'?{path:'./hook-control.mjs',external:true}:undefined);}};
-                                  
+
 const evidenceImports={name:'nxbridge-evidence-source',setup(context){context.onResolve({filter:/^\.\.\/dist\/.+\.js$/},args=>({path:path.join(root,'src',args.path.slice('../dist/'.length).replace(/\.js$/,'.ts'))}));}};
 const runtimeOptions={...wrapped,platform:'node',format:'esm',outdir:output,outExtension:{'.js':'.mjs'},define:{__NXBRIDGE_BUNDLED__:'true',__NXBRIDGE_VERSION__:JSON.stringify(metadata.version),__NXBRIDGE_IDENTITY_REVISION__:JSON.stringify(originalIdentityRevision(root)),'process.env.NODE_ENV':'"production"'},banner:{js:"import {createRequire as __nxCreateRequire} from 'node:module';const require=__nxCreateRequire(import.meta.url);"},external,metafile:true};
-                                           
+
 const native=await build({...runtimeOptions,banner:{},entryPoints:{'runtime-native-source':path.join(root,'src/process/windows/native-sources.ts')},plugins:[embeddedCodePlugin(root,embeddedRecords)]});
 const runtimeResolve={name:'nxbridge-runtime-imports',setup(context){context.onResolve({filter:/\/(?:native-sources|dispatch)\.js$/},args=>{
   if(!args.importer.startsWith(path.join(root,'src')+path.sep))return;
   if(args.path.endsWith('/native-sources.js'))return{path:'./runtime-native-source.mjs',external:true};
   if(path.basename(args.importer)==='cli.ts'&&args.path==='./app/dispatch.js')return{path:'./runtime-dispatch.mjs',external:true};
 });}};
-                                            
+
 const entryPoints=Object.fromEntries([['nxbridge','src/cli.ts'],['runtime-dispatch','src/app/dispatch.ts'],['question-control','src/integration/mcp/question-control.ts'],['mcp-entry','src/mcp-entry.ts'],['mod-entry','src/mod-entry.ts'],['hook-control','src/integration/hooks/hook-control.ts'],['macos-evidence','tools/collect-macos-evidence.mjs']].map(([name,source])=>[name,path.join(root,source)]));
 const main=await build({...runtimeOptions,entryPoints,plugins:[locales,vendorResolve,runtimeResolve,evidenceImports,embeddedCodePlugin(root,embeddedRecords)]});
-                                                
+
 const hook=await build({...runtimeOptions,entryPoints:{'hook-entry':path.join(root,'src/hook-entry.ts')},plugins:[locales,vendorResolve,hookResolve,embeddedCodePlugin(root,embeddedRecords)]});
 const metafiles=[main.metafile,vendorBuild.metafile,native.metafile,hook.metafile];
 const dependencyBytes={};
@@ -59,7 +59,7 @@ for(const meta of metafiles)for(const [filename,entry]of Object.entries(meta.out
   const sizes={};for(const [input,info]of Object.entries(entry.inputs)){const match=/node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(input),name=match?.[1]??'nxbridge';sizes[name]=(sizes[name]??0)+info.bytesInOutput;}dependencyBytes[path.basename(filename)]=sizes;
 }
 if(process.argv.includes('--analyze'))process.stderr.write(await analyzeMetafile(main.metafile));
-                                         
+
 const builtins=new Set(builtinModules.flatMap(name=>[name,'node:'+name]));
 const emittedFiles=new Set(metafiles.flatMap(meta=>Object.keys(meta.outputs).map(file=>path.resolve(root,file))));
 for(const meta of metafiles)for(const [file,item]of Object.entries(meta.outputs))for(const dependency of item.imports){
@@ -67,9 +67,9 @@ for(const meta of metafiles)for(const [file,item]of Object.entries(meta.outputs)
   if(dependency.path.startsWith('./')&&emittedFiles.has(path.resolve(root,path.dirname(file),dependency.path)))continue;
   throw Error('发布包仍依赖外部模块：'+dependency.path);
 }
-                                      
+
 const outputByFile=new Map(metafiles.flatMap(meta=>Object.entries(meta.outputs).map(([file,item])=>[path.resolve(root,file),item])));
-                                           
+
 const commandSources=new Set(['src/cli.ts','src/app/dispatch.ts','src/install/setup.ts','src/broker/coordinator.ts','src/broker/service.ts','src/broker/lifecycle/coordinator.ts','src/broker/health/coordinator.ts'].map(file=>path.resolve(root,file)));
 for(const name of ['question-control','mcp-entry','mod-entry','hook-control','macos-evidence']){
   const item=outputByFile.get(path.join(output,name+'.mjs'));
@@ -102,7 +102,7 @@ async function copy(directory,target){
     if(item.name==='README.md'||item.name==='zh.md'||/\.(?:map|ts)$/.test(item.name))continue;
     const source=path.join(directory,item.name),destination=path.join(target,item.name);
     if(item.isDirectory()){await copy(source,destination);continue;}
-                                 
+
     if(!item.isFile()||item.name==='runtime.json'||bundledInputs.has(source))continue;
     if(/\.[cm]?js$/.test(item.name)){
       const result=await transform(readFileSync(source,'utf8'),{minify:true,legalComments:'none',sourcemap:false,charset:'utf8',target:'node24',loader:'js'});writeFileSync(destination,result.code,'utf8');

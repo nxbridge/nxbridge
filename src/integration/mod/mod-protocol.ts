@@ -5,7 +5,7 @@ import {BridgeError} from '../../shared/errors.js';
 
 export interface ModContext {sessionId:string;binding?:unknown}
 
-                                                           
+
 export async function modInput(argument:string|undefined,stdin:AsyncIterable<Uint8Array>=process.stdin):Promise<unknown>{
   if(argument!=='-')return JSON.parse(argument??'{}');
   const chunks:Uint8Array[]=[];let bytes=0;
@@ -14,7 +14,7 @@ export async function modInput(argument:string|undefined,stdin:AsyncIterable<Uin
 }
 
 export const nativeInboundSchema=z.object({policy:z.enum(['accept','hold','refuse','default','unknown']),source:z.enum(['policy','flag','user','project','local','invalid','default']).optional(),dialogExpiry:z.string().max(20).optional(),dialogTimeoutMs:z.number().int().positive().optional(),observedAt:z.number().finite().nonnegative()});
-                                             
+
 const profileValues=z.object({model:z.string().min(1).max(200).optional(),effort:z.union([z.string().min(1).max(40),z.number().finite()]).optional()}).strict();
 export const nativeProfileSchema=z.object({model:z.string().min(1).max(200).optional(),flag:profileValues.optional(),effective:profileValues.optional(),effortOverride:z.string().min(1).max(40).optional(),runtimeEffort:profileValues.shape.effort.nullable(),effortUnverified:z.boolean().optional(),observedAt:z.number().finite().nonnegative()}).strict();
 export type NativeProfile=z.infer<typeof nativeProfileSchema>;
@@ -32,7 +32,7 @@ export const claudeTurnCompletedSchema=z.object({turn_id:turnId,completed_at:at,
   interventions:z.array(z.object({id:z.string().min(1).max(128),inert:z.boolean()}).strict()).max(16)}).strict();
 export const claudeHumanPromptSchema=z.object({human_origin:z.enum(['composer','desktop','vscode']),human_turn_id:turnId,human_input_at:at}).strict();
 
-                                            
+
 export const modContextSchema=z.object({
   sessionId:z.string(),inbox:z.string().min(1),cwd:z.string().optional(),
   binding:z.object({key:z.string(),epoch:z.string()}).optional(),contextStart:z.boolean().optional(),
@@ -47,12 +47,12 @@ export const modContextSchema=z.object({
   nativeSession:nativeSessionSchema.optional(),
 });
 
-                                        
+
 export function modResponse(input:{contextStart?:unknown;binding?:unknown},value:unknown,context:ModContext):unknown{
   return Object.hasOwn(input,'contextStart')||input.binding!==undefined?{value,context}:value;
 }
 
-                                                   
+
 export function modMonitorAdmission(input:{operation:string;mod_revision?:unknown}):boolean{
   return input.operation==='monitor-prepare'||typeof input.mod_revision!=='string'||!/^[a-f0-9]{16}$/.test(input.mod_revision);
 }

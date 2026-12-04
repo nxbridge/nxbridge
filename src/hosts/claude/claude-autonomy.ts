@@ -2,7 +2,7 @@ import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import {BridgeError} from '../../shared/errors.js';
 
-                                              
+
 export function claudeBypassConsent(configHome:string){
   let unreadable=false;
   const read=(name:string):Record<string,unknown>=>{
@@ -17,7 +17,7 @@ export function claudeBypassConsent(configHome:string){
   return{accepted:unreadable?null:false,config_home:configHome,code,message};
 }
 
-                                                 
+
 export function claudeLaunchPrerequisite(configHome:string,cwd:string){
   const consent=claudeBypassConsent(configHome);
   if(process.platform==='linux'&&process.getuid?.()===0)return{...consent,code:'claude_bypass_root_unsupported',message:'Claude 原生禁止 root/sudo 使用无人审批模式。请以普通 Linux 用户运行 nxbridge；原草稿已保留。'};

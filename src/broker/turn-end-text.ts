@@ -1,9 +1,9 @@
-                                           
-                                                                               
-                                                                 
-                                                                                                                         
-                                                                                                            
-                                                                                                                                                          
+
+
+
+
+
+
 
 export type TurnEndTipKind='background_zero'|'background_unreported'|'foreground_completed';
 export type CompletionReason='no_tools'|'work_after_message'|'unverified'|'reported';
@@ -14,11 +14,11 @@ export interface CompletionGuardView {
   background_id?:string;foreground_id?:string;state:'not_applicable'|'running'|'completed'|'pending'|'limited'|'unavailable';
   turn_id?:string;completed_at?:number|string;reason?:CompletionReason;hold?:CompletionHold;
   budget?:{used:number;limit:number;remaining:number;awaitingProof:number};
-                                  
+
   background_host?:Host;
 }
 
-                          
+
 function clock(at:number|string|undefined):string|undefined{
   if(at===undefined)return undefined;
   const date=new Date(at);if(Number.isNaN(date.getTime()))return undefined;
@@ -27,7 +27,7 @@ function clock(at:number|string|undefined):string|undefined{
 
 const lastTurn:Record<CompletionReason,string>={no_tools:'no work-tool calls',work_after_message:'work not reported',unverified:'unverified',reported:'reported, then stopped'};
 
-                              
+
 export function turnEndTip(kind:TurnEndTipKind,fields:TurnEndTipFields):string{
   const peer=fields.peerName,codex=fields.recipientHost==='codex';
   const ask=codex?`message it via claude.send_message reply_expected=true w/ next step`:`message it w/ [reply] + next step`;
@@ -43,11 +43,11 @@ const holdText:Record<Exclude<CompletionHold,'wake_budget_exhausted'|'native_sta
   disabled:'nxbridge 已关闭，暂不提醒',runtime_unavailable:'前台暂时连不上，恢复后再提醒',no_foreground:'但没有可以提醒的前台窗口',notice_cooldown:'刚提醒过，暂不重复提醒',notice_retry_held:'提醒没能送进前台，等前台下次忙完再送',foreground_tip_pending:'正在确认前台是否收到了结束时的提醒，等前台这一轮收尾',
 };
 
-                                        
+
 export function completionGuardText(view:CompletionGuardView):string|undefined{
   const who=view.background_host?`后台 ${view.background_host==='codex'?'Codex':'Claude'}`:'后台搭档';
   const at=clock(view.completed_at),stopped=`${who}${at?' '+at+' ':''}做完一轮停下了${view.reason?`（${reasonText[view.reason]}）`:''}`;
-                                           
+
   if(view.hold==='budget_unavailable')return`${stopped}；自动提醒的次数记录读不懂（可能装过别的版本），已暂停自动提醒（运行 nxbridge doctor 查看）`;
   if(view.state==='limited'||view.hold==='wake_budget_exhausted'){
     if(view.budget!==undefined&&view.budget.limit<=0)return`${stopped}；自动提醒已在配置里关闭（collaboration.completion_wake_limit = 0）`;

@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {BridgeError} from '../../shared/errors.js';
 import {type Actor,type RegisterInput,type SessionBinding,type WindowIdentity} from '../../types.js';
 
-                                         
+
 export function normalizedHome(value: string): string {
   let result = path.resolve(value);
   try { result = realpathSync.native(result); } catch {}
@@ -17,14 +17,14 @@ export function windowKey(identity: WindowIdentity): string {
   return JSON.stringify([identity.host, normalizedHome(identity.configHome), identity.pid, identity.procStart,...(identity.threadId?[identity.threadId]:[])]);
 }
 
-                                          
+
 export function hookContextMatches(key:string,sessionId:string,native:{pid:number;procStart:string}):boolean{
   const prefix=native.pid+':'+native.procStart+':';if(!key.startsWith(prefix))return false;
   const transcript=key.slice(prefix.length),name=path.posix.basename(transcript.replaceAll('\\','/'));
   return transcript===sessionId||name===sessionId+'.jsonl'||name.startsWith('rollout-')&&name.endsWith('-'+sessionId+'.jsonl');
 }
 
-                                             
+
 export function registrationWindow(input: RegisterInput): WindowIdentity | undefined {
   const e = input.endpoint;
   if(e.daemon&&input.kind!=='subagent'&&input.kind!=='unknown'&&e.pid&&e.procStart&&e.configHome)return{host:input.host,configHome:normalizedHome(e.configHome),pid:e.pid,procStart:e.procStart,threadId:e.daemon.rootSessionId??input.sessionId};
@@ -61,7 +61,7 @@ export class SessionBindings {
   known(peerId: string, sessionId: string): boolean { return !!statement(this.db,'SELECT 1 FROM session_lineage WHERE peer_id=? AND session_id=? LIMIT 1').get(peerId, sessionId); }
   acceptsBoundary(binding:SessionBinding,sessionId:string,startedAt:number):boolean{
     if(binding.activatedAt===undefined||startedAt>=binding.activatedAt)return true;
-                                         
+
     return binding.sessionId===sessionId&&!statement(this.db,'SELECT 1 FROM session_lineage WHERE peer_id=? AND session_id=? AND epoch<>? LIMIT 1').get(binding.peerId,sessionId,binding.epoch);
   }
   lineage(peerId: string): {sessionId:string;epoch:string;reason:string;observedAt:number}[] {
@@ -72,7 +72,7 @@ export class SessionBindings {
     return rows.length===1?rows[0]:undefined;
   }
   related(host: WindowIdentity['host'], sessionId: string, except?:string):SessionBinding[]{
-                                                 
+
     const rows = statement(this.db,`SELECT DISTINCT b.data FROM session_lineage l JOIN window_bindings b ON b.peer_id=l.peer_id AND b.active=1
       JOIN pairs p ON (p.archived=0 OR EXISTS(SELECT 1 FROM settings s WHERE s.key='pairLoss:'||l.peer_id AND s.value<>'null')) AND (p.claude=l.peer_id OR p.codex=l.peer_id)
       WHERE l.host=? AND l.session_id=?`).all(host, sessionId);

@@ -51,7 +51,7 @@ test('真实 Codex 队列：忙碌期合并、终态失败唤醒一次、零依�
   const entry=path.join(PACKAGE_ROOT,'publish','nxbridge.mjs'),flags=['--no-daemon','--no-alt-screen','--dangerously-bypass-hook-trust'],start=(args:string[])=>NativeTerminal.start(root,home,process.execPath,[entry,'shell-codex',Buffer.from(JSON.stringify(args)).toString('base64')],root,{...process.env,TERM:'xterm-256color',COLORTERM:'truecolor'});terminal=await start(flags);
   const status=()=>brokerCall<any>('status',{}, {home}),events=()=>brokerCall<any[]>('events',{}, {home}),wait=(check:()=>boolean|Promise<boolean>,why:string,timeout=25000)=>terminal!.wait(check,why+'；'+errors.join(';'),timeout);
   t.diagnostic('阶段：初始化真实嵌入窗口');await terminal.prompt('初始化唤醒验收');await wait(async()=>requests.length>0&&(await status()).peers.some((p:any)=>p.host==='codex'&&p.sessionId&&p.state==='ready'&&p.health?.state==='ready'),'初始化原生轮次未完成');
-                                              
+
   source=spawn(process.execPath,['-e','process.stdin.resume()'],{stdio:['pipe','ignore','ignore'],windowsHide:true});sourceExit=once(source,'exit');void sourceExit.catch(()=>{});await once(source,'spawn');
   const s=await status(),x=s.peers.find((p:any)=>p.host==='codex'&&p.sessionId),identity=await processIdentity(source.pid!);
   assert.equal(x.endpoint?.mode??s.endpoints?.find((ep:any)=>ep.peerId===x.id)?.mode,'embedded','包装器必须由原生 hook 登记嵌入窗口');
@@ -67,7 +67,7 @@ test('真实 Codex 队列：忙碌期合并、终态失败唤醒一次、零依�
     const locks=readdirSync(codexhome,{recursive:true,withFileTypes:true}).filter(file=>file.isFile()&&file.name.includes(x.sessionId)&&file.name.endsWith('.lock')).map(file=>{const filename=path.join(file.parentPath,file.name);return{filename,owners:windowsFileLockOwners(filename)};});
     const snapshot=await status();t.diagnostic(JSON.stringify({coldResumeFailure:{oldNativeState:(await probeProcesses([{pid:oldNative.pid,procStart:oldNative.startedAt}]))[0],locks,requests:requests.length,held,queue:readWakeQueue(codexhome,x.sessionId).items,peer:snapshot.peers.find((peer:any)=>peer.id===x.id),endpoints:snapshot.endpoints.filter((endpoint:any)=>endpoint.peerId===x.id)}}));throw error;
   }
-                                                              
+
   let endpoint:any;
   await wait(async()=>{endpoint=(await status()).endpoints.find((value:any)=>value.peerId===x.id&&value.mode==='embedded'&&value.active&&(value.pid!==oldNative.pid||value.procStart!==oldNative.startedAt));return endpoint!==undefined;},'恢复后的原生 hook 未登记新代次');
   const native=await processIdentity(endpoint.pid);
@@ -110,7 +110,7 @@ test('真实 Codex 队列：忙碌期合并、终态失败唤醒一次、零依�
   t.diagnostic('阶段：零消息和回复依赖时保留可达性观察，不生成投递故障提醒');
   const beforeHealth=requests.length;
   source.stdin!.end();await sourceExit;
-                                                       
+
   try{
     const db=new DatabaseSync(path.join(home,'nxbridge.db'),{readOnly:true});
     try{await wait(()=>{

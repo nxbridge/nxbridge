@@ -1,4 +1,4 @@
-                                           
+
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {spawn} from 'node:child_process';
@@ -21,7 +21,7 @@ const ownRegistry=process.env.NXBRIDGE_PROCESS_REGISTRY?undefined:mkdtempSync(pa
 process.env.NXBRIDGE_PROCESS_REGISTRY??=ownRegistry;process.env.NXBRIDGE_TEST_SCOPE??=randomUUID();
 const fixture={directory:process.argv[2]},directory=mkdtempSync(fixture.directory+'/child-lifecycle-'),home=directory+'/home',bridge=home+'/.nxbridge',claudehome=home+'/.claude';
 for(const dir of ['','.claude','.codex','.local/bin','.run'])mkdirSync(home+'/'+dir,{recursive:true,mode:0o700});
-                                                                     
+
 const env={NXBRIDGE_PROCESS_REGISTRY:process.env.NXBRIDGE_PROCESS_REGISTRY,NXBRIDGE_TEST_SCOPE:process.env.NXBRIDGE_TEST_SCOPE,HOME:home,PATH:[home+'/.local/bin',path.dirname(node),'/usr/local/bin','/usr/bin','/bin'].join(path.delimiter),LANG:'C.UTF-8',NXBRIDGE_HOME:bridge,CLAUDE_CONFIG_DIR:claudehome,CODEX_HOME:home+'/.codex',XDG_RUNTIME_DIR:home+'/.run',DISABLE_AUTOUPDATER:'1',DISABLE_TELEMETRY:'1',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'},requests=[],errors=[];let phase=1,hold=false,release,toolMode='reply';
 Object.assign(process.env,env);
 if(migrationProof){env.ENABLE_TOOL_SEARCH='false';process.env.ENABLE_TOOL_SEARCH='false';}
@@ -66,7 +66,7 @@ if(stopProofOnly||migrationProof){
  mkdirSync(proofPlugin+'/.claude-plugin',{recursive:true});mkdirSync(proofPlugin+'/hooks');
  writeFileSync(proofPlugin+'/.claude-plugin/plugin.json',JSON.stringify({name:'stop-proof',version:'1.0.0'}));
  writeFileSync(proofPlugin+'/hooks/hooks.json',JSON.stringify({modules:['./proof.js']}));
-                                                    
+
  writeFileSync(proofPlugin+'/hooks/proof.js',`export function register(on){
   on('classic.Stop',async($,e,next)=>{
    if(!e.agent_id&&!e.agent_transcript_path){
@@ -86,7 +86,7 @@ if(stopProofOnly||migrationProof){
 if(profileOnly){
  const proofPlugin=directory+'/profile-proof';mkdirSync(proofPlugin+'/.claude-plugin',{recursive:true});mkdirSync(proofPlugin+'/hooks');
  writeFileSync(proofPlugin+'/.claude-plugin/plugin.json',JSON.stringify({name:'profile-proof',version:'1.0.0'}));writeFileSync(proofPlugin+'/hooks/hooks.json',JSON.stringify({modules:['./proof.js']}));
-                                      
+
  writeFileSync(proofPlugin+'/hooks/proof.js',`export function register(on){
  on('session.append',async($,e,next)=>{const result=await next(e);if(e.door==='command'&&JSON.stringify(result.message).includes('<local-command-stdout>'))try{
   const evidence={result,user:await $.settings.read({source:'user'}),merged:await $.settings.read({key:'effortLevel'})};
@@ -99,7 +99,7 @@ const {writeConfiguration}=await import(base+'config/configuration.js'),{loadCon
 const actor={host:'codex',sessionId:'owned-sender',callId:'phase-1'},report={directory,paidCalls:0,steps:[]};let foreground,foregroundTty=false,peerId,sessionId,foregroundOutput='',foregroundErrors='';
 const status=()=>brokerCall('status');const wait=async f=>{const end=Date.now()+40000;while(!await f()){if(Date.now()>end){const snapshot=await status();throw Error('托管生命周期等待超时 '+JSON.stringify({phase,toolMode,errors,count:requests.length,peers:snapshot.peers.map(p=>({id:p.id,state:p.state,owner:p.owner,sessionId:p.sessionId})),endpoints:snapshot.endpoints.map(e=>({pid:e.pid,active:e.active,questionSupport:e.questionSupport})),record:peerId?claudeChild(bridge,peerId):undefined,foregroundOutput:foregroundOutput.slice(-2000),foregroundErrors:foregroundErrors.slice(-1000),log:existsSync(bridge+'/run/claude-child.log')?readFileSync(bridge+'/run/claude-child.log','utf8').slice(-1000):''}));}await new Promise(r=>setTimeout(r,100));}};
 async function send(){actor.callId='phase-'+phase;await brokerCall('send',{actor,message:'托管来信 '+phase});}
-                                                 
+
 async function ready(){await wait(async()=>{const s=await status(),p=s.peers.find(p=>p.id===s.pair?.claude);peerId=p?.id;sessionId=p?.sessionId;const reply=s.messages.find(m=>m.body==='托管回复 '+phase),health=peerId?claudeChild(bridge,peerId)?.health:undefined;return p?.state==='ready'&&reply&&health?.state==='ready'&&health.lastEventAt>=reply.createdAt&&s.endpoints.some(e=>e.peerId===peerId&&e.active&&e.questionSupport);});}
 function recoveryIncident(){
  const db=new DatabaseSync(bridge+'/nxbridge.db',{readOnly:true});
@@ -143,12 +143,12 @@ try{
   const selection=await brokerCall('pair.code',{actor});await brokerCall('pair.selection.commit',{actor,selection_id:selection.selection_id,action:'create'});
   report.steps.push('经真实 broker create 逐字段采用默认模型与推理强度，并在首份任务前核验');
  }else{
-                                   
+
   const {Store}=await import(base+'storage/store.js'),{ensureClaudeChild,claudeChildFile}=await import(base+'hosts/claude/claude-child.js'),store=new Store(bridge+'/nxbridge.db');
   try{
    const legacy=store.placeholder('claude',directory);
    const legacyControlIntent=migrationProof?()=>{
-                                               
+
     const file=claudeChildFile(bridge,legacy.id),intent=JSON.parse(readFileSync(file,'utf8'));
     assert.equal(intent.phase,'starting');assert.equal(intent.worker,undefined);
     writeFileSync(file,JSON.stringify({...intent,address:legacyControl}));

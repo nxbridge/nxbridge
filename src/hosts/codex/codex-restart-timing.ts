@@ -28,7 +28,7 @@ const milliseconds=({user,system}:NodeJS.CpuUsage)=>({user:round(user/1000),syst
 export async function withCodexRestartTiming<T>(identity:{kind:string;requestId?:string;incidentId?:string;brokerGeneration?:string},
   record:(timing:CodexRestartTiming)=>void,work:()=>Promise<T>,reuse=false):Promise<T>{
   if(reuse&&traceContext.getStore()?.active)return work();
-                                          
+
   const began=performance.now(),cpu=process.cpuUsage(),threadCpu=process.threadCpuUsage?.(),loop=performance.eventLoopUtilization();
   const delay=monitorEventLoopDelay({resolution:10});delay.enable();
   const trace:Trace={began,active:true,stages:{}};
@@ -47,7 +47,7 @@ export async function withCodexRestartTiming<T>(identity:{kind:string;requestId?
       ...(threadCpu?{threadCpuMs:milliseconds(process.threadCpuUsage(threadCpu))}:{}),
       eventLoop:{utilization:round(current.utilization),activeMs:round(current.active),
         ...(delay.count?{p99Ms:round(delay.percentile(99)/1e6),maxMs:round(delay.max/1e6)}:{})}};
-                              
+
     try{record(timing);}catch{                }
   }
 }
@@ -71,7 +71,7 @@ export function traceCodexRestartMcpCleanup(receipts:McpCleanupReceipt[]):void{
   const trace=traceContext.getStore();if(trace?.active&&receipts.length)trace.mcpCleanup=receipts;
 }
 
-                                         
+
 export function timeCodexRestart<T>(name:string,work:()=>T):T{
   const trace=traceContext.getStore();if(!trace?.active)return work();
   const began=performance.now(),finish=(failed=false)=>{

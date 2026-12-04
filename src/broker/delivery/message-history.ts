@@ -8,7 +8,7 @@ import { modelPeerName } from '../../integration/mcp/model-output.js';
 export const readMessagesSchema=z.object({message_ids:z.array(z.string().min(1).max(128)).min(1).max(20)}).strict();
 export const READ_MESSAGES_TOOL={name:'read_messages',description:"re-read pair msgs by id (read-only; both directions; this member's pairs incl archived); after compact re-read task ids before asking partner to resend",inputSchema:{type:'object' as const,properties:{message_ids:{type:'array',items:{type:'string',minLength:1,maxLength:128},minItems:1,maxItems:20}},required:['message_ids'],additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}};
 
-                                    
+
 export function readMessages(store:Store,peer:Peer,input:unknown){
   const {message_ids}=readMessagesSchema.parse(input),references=new References(store),messages=[],unavailable:string[]=[];
   for(const id of message_ids){

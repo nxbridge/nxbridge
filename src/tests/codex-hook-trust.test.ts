@@ -53,7 +53,7 @@ test('没有待刷新后台或 hook 故障时，元数据不变不会按时间�
   const trust=new CodexHookTrust(async()=>{reads++;return'trusted';});
   await trust.check(home,home,{refreshExpired:false});
   for(let index=0;index<4;index++){t.mock.timers.tick(60000);assert.equal(await trust.check(home,home,{refreshExpired:false}),'trusted');}
-                           
+
   assert.equal(reads,1);writeFileSync(file,'更新后的配置','utf8');await trust.check(home,home,{refreshExpired:false});assert.equal(reads,2);
 });
 
@@ -94,7 +94,7 @@ test('项目配置变更只撤销其原生结果，读取输入失败后仍能�
   assert.equal(checks.current(home,cwd),'unknown');assert.equal(checks.current(home,otherProject),'trusted');
   assert.equal(await checks.check(home,cwd),'trusted');
 
-                           
+
   rmSync(cwd,{recursive:true});
   assert.equal(checks.current(home,cwd),'unknown');assert.equal(await checks.check(home,cwd),'unknown');assert.equal(reads,3);
   mkdirSync(cwd);assert.equal(await checks.check(home,cwd),'trusted');assert.equal(reads,4);
@@ -122,7 +122,7 @@ test('控制面不可读时保留未知诊断，后续检查仍可恢复',async 
 
 test('原生失败区分重新信任与旧会话重启，状态和通知包含精确操作，成功 hook 撤销故障',async t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),home=temporary(t);
-                                  
+
   t.mock.method(f.broker,'codexHookAutoRefresh',()=>false);
   f.store.saveEndpoint({...f.store.endpoint(f.x.id)!,configHome:home});f.store.savePeer({...f.x,owner:'nxbridge'});
   let trust:'required'|'trusted'='required',checks=0;

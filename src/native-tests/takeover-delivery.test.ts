@@ -78,7 +78,7 @@ test('原生远程客户端沿用接管订阅，忙碌来信保留，冷接续�
   const stream=(turn:string)=>events.filter(event=>(event.params.turnId??event.params.turn?.id)===turn&&/^(item\/|turn\/)/.test(event.method))
     .map(event=>[event.method,event.params.item?.type??null,event.params.turn?.status??null]);
   let takeovers=new Takeovers(store);const lease=takeovers.begin(peer(),endpoint());
-                                       
+
   const foreground=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});
   await once(foreground,'spawn');await rememberOwnedChild(home,foreground,'host-control');
   const identity=await processIdentity(foreground.pid!);takeovers.claim(x.id,lease.id,{pid:identity.pid,procStart:identity.startedAt});
@@ -94,7 +94,7 @@ test('原生远程客户端沿用接管订阅，忙碌来信保留，冷接续�
   await wait(()=>requests===4&&peer().state==='busy','远程人工轮次没有进入忙碌状态');
   const second=store.accept(pair,c,'忙碌结束后处理这条来信','native-takeover-busy');
   await wake();assert.equal(requests,4);assert.equal(store.message(second.id).state,'accepted');assert.equal(store.message(second.id).attempts,0);
-                                                      
+
   const file=(await rpc.request('thread/read',{threadId:id,includeTurns:false})).thread.path;
   const saved=await readSessionProfile(file,id),subscriber=await connectAppServer(address,config,undefined,home);windows.push(subscriber);
   await remote.request('thread/read',{threadId:id,includeTurns:false});const eventOffset=events.length;
@@ -116,7 +116,7 @@ test('原生远程客户端沿用接管订阅，忙碌来信保留，冷接续�
   assert.equal(store.message(second.id).state,'contextObserved');assert.equal(store.message(second.id).attempts,1);
   const history=readFileSync(file,'utf8');
   assert.equal(history.split('接管空闲时收到的新任务').length-1,1);assert.equal(history.split('忙碌结束后处理这条来信').length-1,1);
-                                                     
+
   const pending=runtimeFor(home,{endpoint:address})!.value;
   pending.sessionVerification={sessionId:id,profile:await readSessionProfile(file,id)};
   assert.equal(pending.sessionVerification.profile.settings.reasoningEffort,'high');saveManagedRuntime(home,pending);
@@ -125,7 +125,7 @@ test('原生远程客户端沿用接管订阅，忙碌来信保留，冷接续�
   await remote.request('thread/settings/update',{threadId:id,effort:'medium'});
   const chosen=await remote.request('thread/resume',{threadId:id,excludeTurns:true});assert.equal(chosen.reasoningEffort,'medium');
   const selected=(value:any)=>Object.fromEntries(['model','modelProvider','reasoningEffort','serviceTier','approvalPolicy','approvalsReviewer','sandbox','activePermissionProfile'].map(key=>[key,value[key]]));
-                                              
+
   codex=new CodexAdapter(config,home);broker=new Broker(store,config,{codex,claude:new FakeAdapter()} as unknown as Adapters,home);
   const restored=await lifecycle(broker).schedulePairedRecovery(x.id,true);
   assert.deepEqual(selected(await remote.request('thread/resume',{threadId:id,excludeTurns:true})),selected(chosen),'重启追加订阅不能覆盖尚未开始新一轮的人工设置');
@@ -142,7 +142,7 @@ test('原生远程客户端沿用接管订阅，忙碌来信保留，冷接续�
   await wait(()=>requests===6&&store.message(third.id).state==='contextObserved','接班期间来信没有在远程窗口仍打开时自动送达');await idle();
   assert.deepEqual(selected(await remote.request('thread/resume',{threadId:id,excludeTurns:true})),selected(chosen),'升级接续及原来信唤醒仍保留人工设置');
   assert.equal(remote.closed,false);assert.equal(store.message(third.id).attempts,1);assert.equal(takeovers.get(x.id)?.id,lease.id);
-                                             
+
   await broker.stop();codex=new CodexAdapter(config,home);broker=new Broker(store,config,{codex,claude:new FakeAdapter()} as unknown as Adapters,home);
   const fourth=store.accept(pair,c,'窗口在重新订阅期间退出的来信','native-takeover-close-race');
   const reconnect=await codex.connect(address),request=reconnect.request.bind(reconnect);let closedInFlight=false;
@@ -163,7 +163,7 @@ test('原生远程客户端沿用接管订阅，忙碌来信保留，冷接续�
   assert.equal(current.id,initial.id);assert.equal(current.pid,initial.pid);assert.equal(current.procStart,initial.procStart);assert.equal(peer().sessionId,id);
   await wake();await wake();assert.equal(requests,7);
   assert.equal(store.message(first.id).attempts,1);assert.equal(store.message(second.id).attempts,1);
-                                              
+
   const openTakeoverWindow=async()=>{
     const window=await connectAppServer(address,config,undefined,home);windows.push(window);
     await window.request('thread/resume',{threadId:id,excludeTurns:true,config:{thread_unload_delay_secs:0}});
@@ -191,7 +191,7 @@ test('原生远程客户端沿用接管订阅，忙碌来信保留，冷接续�
   assert.equal(store.message(heldPolicy.id).state,'contextObserved');assert.equal(store.message(heldPolicy.id).attempts,1);
   assert.equal((await policyWindow.request('thread/resume',{threadId:id,excludeTurns:true})).reasoningEffort,'medium');
 
-                                           
+
   await broker.stop();codex=new CodexAdapter(config,home);broker=new Broker(store,config,{codex,claude:new FakeAdapter()} as unknown as Adapters,home);
   const transientRpc=await codex.connect(address),transientRequest=transientRpc.request.bind(transientRpc);
   const transient=t.mock.method(transientRpc,'request',async(...args:Parameters<typeof transientRpc.request>)=>{
@@ -210,7 +210,7 @@ test('原生远程客户端沿用接管订阅，忙碌来信保留，冷接续�
   await wake();await wait(()=>requests===9,'连接恢复后原来信没有送出');await idle();
   assert.equal(store.message(afterTransient.id).attempts,1);assert.equal(store.message(afterTransient.id).state,'contextObserved');
 
-                                                    
+
   const {window:coldWindow,holder:coldHolder,lease:coldLease}=await openTakeoverWindow();
   await coldWindow.request('thread/settings/update',{threadId:id,effort:'high'});
   await wait(async()=>(await readSessionProfile(file,id)).settings.reasoningEffort==='high','原窗口的 high 设置尚未写入原会话历史');
@@ -248,7 +248,7 @@ test('原生远程客户端沿用接管订阅，忙碌来信保留，冷接续�
   assert.equal(store.message(afterClose.id).state,'contextObserved');assert.equal(store.message(afterClose.id).attempts,1);
   assert.equal((await readSessionProfile(file,id)).settings.reasoningEffort,'medium');
   assert.equal(runtimeFor(home,{endpoint:address})!.value.pid,initial.pid);assert.equal(peer().sessionId,id);
-                                                       
+
   await codex.prepareHandoff([{peer:peer(),endpoint:endpoint()}],AbortSignal.timeout(8000));
   const offer=(codex as any).handoffPrepared[0]?.offer;assert.ok(offer);
   const nativeResume=CodexNativeRpc.prototype.resumeForHandoff;

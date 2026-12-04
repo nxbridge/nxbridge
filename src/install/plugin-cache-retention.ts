@@ -23,13 +23,13 @@ function safeParent(scope:string,file:string):void{
 
 function removeBackupRoot(home:string,root:string):void{
   const directory=path.resolve(root);if(!existsSync(directory))return;
-                                            
+
   const backups=path.join(realpathSync.native(home),'cache-retention-backups');
   if(path.relative(backups,realpathSync.native(path.dirname(directory)))!=='')throw new BridgeError('cache_retention_pending',`缓存副本清理目录超出了本次安装的 cache-retention-backups，未删除：${root}。请确认它的实际父目录为 ${backups}，修复后重新运行 nxbridge update；现有目录及已写入的恢复记录均已保留。`);
   rmSync(directory,{recursive:true});
 }
 
-                                      
+
 export async function recoverRetainedCaches(home:string,dryRun=false):Promise<string[]>{
   const file=pendingFile(home);if(!existsSync(file))return[];
   const value=(()=>{try{return readJson<PendingCaches>(file);}catch{return fail(file,'缓存恢复记录无法读取');}})();
@@ -45,12 +45,12 @@ export async function recoverRetainedCaches(home:string,dryRun=false):Promise<st
       if(Object.entries(current).some(([file,hash])=>cache.files[file]!==hash))fail(cache.directory,'旧缓存位置已有不同内容，未覆盖');
       if(!isDeepStrictEqual(current,cache.files)){
         if(!isDeepStrictEqual(fileHashes(cache.backup),cache.files))fail(cache.backup,'旧缓存副本已改变');
-                                                  
+
         for(const file of Object.keys(cache.files))if(current[file]===undefined){const destination=path.join(cache.directory,file);mkdirSync(path.dirname(destination),{recursive:true});atomicWriteFile(destination,readFileSync(path.join(cache.backup,file)),{exclusive:true});}
       }
     }else{
       if(!isDeepStrictEqual(fileHashes(cache.backup),cache.files))fail(cache.backup,'旧缓存副本已改变');
-                                      
+
       const stage=path.join(path.dirname(root),'.nxbridge-restore-'+randomUUID());
       try{await cp(cache.backup,stage,{recursive:true});mkdirSync(root,{recursive:true});renameSync(stage,cache.directory);}
       finally{if(existsSync(stage))rmSync(stage,{recursive:true});}
@@ -61,7 +61,7 @@ export async function recoverRetainedCaches(home:string,dryRun=false):Promise<st
   return restored;
 }
 
-                                               
+
 export function compareCacheVersions(left:string,right:string):number{
   if(left==='local'||right==='local')return left===right?0:left==='local'?1:-1;
   const parse=(value:string)=>/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(value);
@@ -97,7 +97,7 @@ export async function withRetainedCodexCaches<T>(home:string,hostHomes:string[],
     const identity=await processIdentity(process.pid),record:PendingCaches={owner:managedMarker(home),root,process:{pid:identity.pid,startedAt:identity.startedAt},caches};
     atomicWriteText(pendingFile(home),JSON.stringify(record,null,2)+'\n',{exclusive:true});published=true;
   }catch(error){
-                                        
+
     let referenced=published;
     if(!referenced)try{referenced=JSON.parse(readFileSync(pendingFile(home),'utf8')).root===root;}
     catch(readError){referenced=(readError as NodeJS.ErrnoException).code!=='ENOENT';}
@@ -108,7 +108,7 @@ export async function withRetainedCodexCaches<T>(home:string,hostHomes:string[],
   return{value,restored:directories,unretained};
 }
 
-                                        
+
 export async function pruneRetainedCodexCaches(home:string,directories:string[],active:string[],restored:string[],nativeProcesses:()=>Promise<{pid:number;startedAt:string}[]>):Promise<{removed:string[];retained:string[];notes:string[]}>{
   const old=directories.filter(directory=>!active.some(current=>sameDirectory(current,directory))&&!restored.some(current=>sameDirectory(current,directory)));
   const removed:string[]=[],retained=directories.filter(directory=>restored.some(current=>sameDirectory(current,directory))),notes:string[]=[];

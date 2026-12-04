@@ -14,20 +14,20 @@ const uid=()=>process.geteuid?.()??process.getuid?.()??-1;
 const filesystem=():Pick<UnixSocketIo,'realpath'|'lstat'|'readlink'|'uid'>=>({realpath:realpathSync.native,lstat:lstatSync,readlink:readlinkSync,uid:uid()});
 const stamp=(stat:SocketStat)=>[stat.dev,stat.ino].join(':');
 
-                                                                    
+
 export function codexSocketTarget(filename:string,io:Pick<UnixSocketIo,'realpath'|'uid'>=filesystem()):string{
   const advertised=path.join(io.realpath(path.dirname(filename)),path.basename(filename));
   return path.join(io.realpath('/tmp'),'codex-daemon-'+io.uid,createHash('sha256').update(advertised).digest('hex'));
 }
 
-                                          
+
 export function codexSocketAlias(filename:string,io:Pick<UnixSocketIo,'realpath'|'readlink'|'uid'>=filesystem()):string{
   const expected=codexSocketTarget(filename,io),target=path.resolve(path.dirname(filename),io.readlink(filename));
   if(target!==expected)throw new BridgeError('shared_backend','App Server socket 链接不符合原生入口派生规则，未授权停止或清理：'+JSON.stringify({requested:filename,resolved:target,expected}));
   return expected;
 }
 
-                                                           
+
 export function linuxSocketListener(table:string,fds:string[],filename:string,canonical:(file:string)=>string=realpathSync.native):boolean{
   const held=new Set(fds.flatMap(value=>/^socket:\[(\d+)\]$/.exec(value)?.slice(1)??[]));
   return table.split('\n').some(line=>{
@@ -50,7 +50,7 @@ export async function unixSocketListener(filename:string,pid:number):Promise<boo
 
 export interface UnixSocketProof {requested:string;resolved:string;kind:'direct'|'codex-alias';pid:number;generation:string;entryStamp:string;socketStamp:string}
 
-                                       
+
 export function codexSocketTargetMissing(filename:string,proof?:UnixSocketProof,io=filesystem()):boolean{
   try{
     const target=codexSocketTarget(filename,io);
@@ -65,7 +65,7 @@ export function codexSocketTargetMissing(filename:string,proof?:UnixSocketProof,
   }catch{return false;}
 }
 
-                                                     
+
 export function codexSocketPathMissing(filename:string,io=filesystem()):boolean{
   try{
     const entry=io.lstat(filename);
@@ -75,7 +75,7 @@ export function codexSocketPathMissing(filename:string,io=filesystem()):boolean{
   }catch(error){return(error as NodeJS.ErrnoException).code==='ENOENT';}
 }
 
-                                               
+
 export function currentCodexSocketAlias(proof:UnixSocketProof,io=filesystem()):boolean{
   if(proof.kind!=='codex-alias')return false;
   try{
@@ -85,7 +85,7 @@ export function currentCodexSocketAlias(proof:UnixSocketProof,io=filesystem()):b
       &&socket.isSocket()&&socket.uid===io.uid&&stamp(entry)===proof.entryStamp&&stamp(socket)===proof.socketStamp;
   }catch{return false;}
 }
-                                                 
+
 export async function proveUnixCodexSocket(filename:string,native:ProcessIdentity,io:UnixSocketIo={...filesystem(),identity:processIdentity,listener:unixSocketListener}):Promise<UnixSocketProof>{
   const details:Record<string,unknown>={requested:filename,expectedPid:native.pid,expectedGeneration:native.startedAt};
   try{
@@ -96,7 +96,7 @@ export async function proveUnixCodexSocket(filename:string,native:ProcessIdentit
     if(alias)details.expectedTarget=codexSocketTarget(filename,io);
     const resolved=alias?codexSocketAlias(filename,io):io.realpath(filename);
     const socket=alias?io.lstat(resolved):entry;
-                                        
+
     if(!socket.isSocket()||socket.isSymbolicLink())throw new Error('目标不是实际 socket');
     const entryStamp=stamp(entry),socketStamp=stamp(socket);
     details.listenerVerified=await io.listener(resolved,native.pid);

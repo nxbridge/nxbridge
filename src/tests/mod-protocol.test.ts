@@ -7,14 +7,14 @@ import { modContextSchema, modResponse, modInput } from '../integration/mod/mod-
 import {PACKAGE_ROOT} from '../shared/package-location.js';
 
 test('原生 Mod 宿主 API 只直接调用，不读取能力对象或方法值',()=>{
-                                                     
+
   const invalidReads=(name:string,source:string)=>{
     const ast=ts.createSourceFile(name,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS),invalid:string[]=[];
     const visit=(node:ts.Node)=>{
       if((ts.isPropertyAccessExpression(node)||ts.isElementAccessExpression(node))&&ts.isIdentifier(node.expression)&&node.expression.text==='$'){
         const member=node.parent;
         const direct=ts.isPropertyAccessExpression(node)&&!node.questionDotToken&&ts.isPropertyAccessExpression(member)&&!member.questionDotToken;
-                                                 
+
         const metadata=direct&&node.name.text==='plugin'&&member.name.text==='root';
         const called=direct&&ts.isCallExpression(member.parent)&&member.parent.expression===member&&!member.parent.questionDotToken;
         if(!metadata&&!called)invalid.push(name+':'+(ast.getLineAndCharacterOfPosition(node.getStart(ast)).line+1)+' '+node.getText(ast));

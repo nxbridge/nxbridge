@@ -80,7 +80,7 @@ export async function readWindowsAncestors(pid:number,depth:number,timeout=10000
 
 export function windowsAncestryFailure(error:unknown):BridgeError{
   const detail=error as {code?:string|number;stderr?:string;syscall?:string};
-                                                    
+
   const spawnFailed=typeof detail.code==='string'&&detail.syscall?.startsWith('spawn ');
   if(spawnFailed||detail.code===1&&detail.stderr?.trim()==='invalid ancestor pid')return new BridgeError('native_identity_unavailable','Windows 原生祖先助手不可用或版本较旧。');
   return new BridgeError('process_identity_unknown','Windows 原生祖先查询未完成，未改用较弱来源。');
@@ -90,7 +90,7 @@ export async function readWindowsHookIdentity(pid:number,home=identityHome(),hos
   return readWindowsIdentity(pid,home,skipOrigin?`${host}-hook`:host,timeout);
 }
 
-                                   
+
 export async function readWindowsProcessArguments(identity:Pick<ProcessIdentity,'pid'|'startedAt'>,timeout=10000):Promise<string>{
   const native=await readWindowsIdentity(identity.pid,identityHome(),'process',timeout);
   if(native.pid!==identity.pid||native.procStart!==identity.startedAt)throw new BridgeError('process_identity_unknown','原生参数查询期间进程代次改变。');
@@ -114,7 +114,7 @@ export async function readWindowsProcessGenerations(pids:number[],timeout:number
   return readProcessSnapshot(helper,['probe',...pids.map(String)],deadline);
 }
 
-                                     
+
 export async function stopWindowsProcess(identity:Pick<ProcessIdentity,'pid'|'startedAt'>,timeout:number,options:{deadline?:number;beforeSignal?:()=>void|false}={}):Promise<void>{
   const helper=await windowsHookIdentityHelper(identityHome());
   if(options.beforeSignal?.()===false)return;
@@ -139,7 +139,7 @@ export async function stopWindowsJob(job:string,root:{pid:number;startedAt:strin
   }catch(error){if((error as {stderr?:string}).stderr?.includes('job_contains_caller'))throw new BridgeError('process_is_caller','要停止的 Job 包含当前命令，未停止。请在外部终端重新执行。');throw error;}
 }
 
-                                        
+
 export async function assignGatedWindowsJob(identity:Pick<ProcessIdentity,'pid'|'startedAt'>,completionFile:string):Promise<{name:string;holder:{pid:number;startedAt:string};completionFile:string}>{
   const helper=await windowsHookIdentityHelper(identityHome());
   const {stdout}=await execute(helper,['job-attach',String(identity.pid),identity.startedAt,completionFile],{windowsHide:true,timeout:10000});return JSON.parse(stdout);

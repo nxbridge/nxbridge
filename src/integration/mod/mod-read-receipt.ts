@@ -31,26 +31,26 @@ export function sameModReadSecret(left:string,right:string):boolean{
   return left.length===64&&right.length===64&&timingSafeEqual(Buffer.from(left),Buffer.from(right));
 }
 
-                                                   
+
 export async function openModReadReceipt(home:string,configHome:string,identity:{record:SessionRecord;pid:number;native:ProcessIdentity},revision?:string):Promise<ModReadCredential>{
   mkdirSync(directory(home),{recursive:true,mode:0o700});
   const procStart=(identity.record.procStartFt??identity.record.procStart)!;
   const window={host:'claude' as const,configHome:normalizedHome(configHome),pid:identity.pid,procStart};
   const id=createHash('sha256').update(windowKey(window)).digest('hex'),secret=randomBytes(32).toString('hex');
   const receipt:ModReadReceipt={protocol:2,scope:'mod-read',id,secret,home:normalizedHome(home),configHome:window.configHome,native:{pid:identity.pid,procStart},sessionId:identity.record.sessionId,...(revision?{revision}:{}),openedAt:Date.now()};
-                                  
+
   atomicJson(filename(home,id),receipt,{durability:'buffered'});
   return{id,secret};
 }
 
-                                                 
+
 export function readModReadReceipt(home:string,raw:unknown):ModReadReceipt{
   const parsed=credentialSchema.safeParse(raw);if(!parsed.success)unavailable();
   const credential=parsed.data;
   try{
     const receipt=readReceipt(filename(home,credential.id));
     if(receipt.home!==normalizedHome(home)||!sameModReadSecret(receipt.secret,credential.secret))unavailable();
-                                        
+
     if(receipt.protocol===1&&readJson<{id:string}>(activationFile(home,receipt.windowId!)).id!==receipt.id)unavailable();
     assertClaudeSession(receipt.configHome,receipt.sessionId,receipt.native);
     return receipt;
@@ -63,7 +63,7 @@ export function bindModReadReceipt(home:string,credential:unknown,sessionId:stri
   return{...receipt,binding};
 }
 
-                                                 
+
 export async function pruneModReadReceipts(home:string,probe=probeProcesses):Promise<void>{
   let names:string[];try{names=readdirSync(directory(home));}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
   const receipts:ModReadReceipt[]=[];
@@ -72,7 +72,7 @@ export async function pruneModReadReceipts(home:string,probe=probeProcesses):Pro
     const states=await probe(receipts.map(receipt=>receipt.native));
     for(let index=0;index<receipts.length;index++)if(states[index]==='dead')try{unlinkSync(filename(home,receipts[index]!.id));}catch{}
   }
-                                     
+
   for(const name of names)if(name.startsWith('window-'))try{
     const file=path.join(directory(home),name),{id}=readJson<{id:string}>(file);
     try{readReceipt(filename(home,id));}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')unlinkSync(file);}

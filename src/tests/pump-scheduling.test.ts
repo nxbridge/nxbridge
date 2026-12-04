@@ -44,7 +44,7 @@ test('有待发消息的忙碌 Codex 不加速巡检，原生取件无需等定�
   f.store.updatePeer(f.x.id,{state:'busy'});
   const message=f.store.accept(pair,f.c,'交给正在工作的会话','busy-target');
   const pump=t.mock.method(f.broker,'pump',()=>Promise.resolve());
-                                             
+
   t.mock.method(f.codex,'observeActive',async()=>{});
   broker.scheduling=true;broker.armSchedulers();
   for(let i=0;i<4;i++){t.mock.timers.tick(1000);await settle();}

@@ -146,7 +146,7 @@ test('官方 Codex 原生专用后台按原会话续跑，父轮次最后一次�
     }
     return broker.dispatch(method,input);
   });
-                                        
+
   const placeholder=store.placeholder('codex',cwd),input=await adapter.create(placeholder,undefined,undefined,'bypass');
   const root=store.adopt(placeholder.id,input),address=input.endpoint.address,sessionId=input.sessionId;
   const runtime=managedRuntimes(home).find(record=>record.value.peerId===placeholder.id)?.value;
@@ -202,7 +202,7 @@ test('官方 Codex 原生专用后台按原会话续跑，父轮次最后一次�
       await wait(()=>phase.childStarted&&phase.finalSampled,'父会话最后一次采样和子代理请求未同时在途');
       phase.childReleased=true;phase.release();
       await wait(()=>!!phase.floor,'父会话最后一次请求等待时没有收到原生子代理完成 hook');
-                                                   
+
       phase.releaseFinal();
       await wait(()=>phase.rootStopEntered&&rollout(phase.childTranscript).some(row=>row.type==='event_msg'
         &&['task_complete','turn_complete'].includes(row.payload?.type)&&row.payload.turn_id===phase.childTurnId),'父会话进入 Stop 后，原生子代理未完成');

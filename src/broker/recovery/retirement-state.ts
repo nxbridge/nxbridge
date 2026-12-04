@@ -4,10 +4,10 @@ import {ownedProcesses} from '../../process/owned-processes.js';
 import {ownedProcessState,type OwnedIdentity,type ProcessState} from '../../process/process-stop.js';
 
 export interface RetirementRecord {attempts:number;nextAt:number;error?:string}
-                                        
+
 export async function retirementViews(home:string,pending:Record<string,RetirementRecord>,inspect:(identity:OwnedIdentity)=>Promise<ProcessState>=ownedProcessState){
   const runtimes=managedRuntimes(home),nativeNotes=new Map<string,string>(),bindings=nativeOwnershipRecords(home,(peerId,note)=>nativeNotes.set(peerId,note)),owned=ownedProcesses(home),records=new Map(Object.entries(pending));
-                                   
+
   for(const peerId of nativeNotes.keys())if(!records.has(peerId))records.set(peerId,{attempts:0,nextAt:0});
   return Promise.all([...records].map(async([peerId,{error,...value}])=>{
     const identities=new Map<string,OwnedIdentity>();let unsettled=false;

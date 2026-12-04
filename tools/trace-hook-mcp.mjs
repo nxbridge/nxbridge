@@ -1,4 +1,4 @@
-                                      
+
 import {appendFileSync,writeFileSync,existsSync,readFileSync} from 'node:fs';
 import {codexProcessIdentity} from '../dist/process/process.js';
 const log=process.env.NXBRIDGE_PROFILE_LOG,pending=new Map();

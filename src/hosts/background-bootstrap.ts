@@ -9,7 +9,7 @@ import { recordBackgroundState } from './background-state.js';
 import {BridgeError,DeliveryError} from '../shared/errors.js';
 import { verifyBackgroundContext } from './background-preflight.js';
 
-                                     
+
 export async function bootstrapBackground(home=bridgeHome(),services:{preflight?:typeof verifyBackgroundContext}={}):Promise<{text:string}>{
   let current:{pid:number;runtime?:{generation:string;windowsIndependent?:boolean}}|undefined;
   let needsTokenRepair=false;

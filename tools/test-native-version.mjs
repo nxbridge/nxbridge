@@ -1,4 +1,4 @@
-                                   
+
 import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -15,7 +15,7 @@ function npmCommand() {
   const fromScript = process.env.npm_execpath;
   if (fromScript && path.basename(fromScript) === 'npm-cli.js') return [process.execPath, path.resolve(fromScript)];
   if (process.platform !== 'win32') return ['npm'];
-                                                                         
+
   const directories = [path.dirname(process.execPath), ...(process.env.PATH ?? '').split(path.delimiter)];
   for (const directory of directories.filter(Boolean)) {
     const entry = path.join(directory, 'node_modules', 'npm', 'bin', 'npm-cli.js');
@@ -53,7 +53,7 @@ try {
     ], {cwd: directory});
     if (code !== 0) throw Error(`安装官方 Codex ${version} 失败（退出码 ${code}）。`);
     env.NXBRIDGE_TEST_CODEX_BINARY = path.join(directory, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-                                     
+
     const bin = process.platform === 'win32' ? directory : path.join(directory, 'node_modules', '.bin');
     env.PATH = [bin, process.env.PATH].filter(Boolean).join(path.delimiter);
   }

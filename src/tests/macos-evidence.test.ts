@@ -11,7 +11,7 @@ import { temporary } from './support/temporary.js';
 test('正式采集器复制后无需源码、dist 或 node_modules 即可查询，并区分源码隔离验收',async t=>{
   const root=temporary(t),runtime=path.join(root,'runtime');cpSync('publish',runtime,{recursive:true});
   const entry=pathToFileURL(path.join(runtime,'tools','collect-macos-evidence.mjs')).href;
-                                      
+
   const program="Object.defineProperty(process,'platform',{value:'darwin'});process.argv=['node','collector',...JSON.parse(process.argv[1])];await import("+JSON.stringify(entry)+");";
   const run=(args:string[])=>promisify(execFile)(process.execPath,['--input-type=module','-e',program,JSON.stringify(args)],{cwd:root,windowsHide:true,timeout:12000});
   const result=await run(['--pid',String(process.pid),'--home',root,'--session','00000000-0000-4000-8000-000000000001','--endpoint','unix://'+path.join(root,'absent.sock')]);

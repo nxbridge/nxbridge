@@ -20,7 +20,7 @@ function invalidToken(home:string):boolean{
   }
 }
 
-                                   
+
 function listening(address:string):Promise<boolean>{
   return new Promise((resolve,reject)=>{
     const socket=net.createConnection(address);
@@ -38,7 +38,7 @@ async function assertNoClaudeWorker(home:string):Promise<void>{
   for(const record of ownedProcesses(home).records.filter(value=>value.role==='claude-worker'&&!ownedRecordPredatesBoot(value))){
     if(await ownedProcessState(record.identity)!=='dead')throw blocked();
   }
-                                     
+
   const directory=ownedSocketDirectory(home);let names:string[];
   try{names=readdirSync(directory);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
   for(const name of names.filter(value=>/^cc-[a-f0-9]{16}\.sock$/.test(value))){
@@ -59,7 +59,7 @@ async function repairableBroker(home:string):Promise<{pid:number;startedAt:strin
   return candidates.values().next().value;
 }
 
-                                    
+
 export async function preflightIpcTokenRepair(home:string):Promise<boolean>{
   if(!invalidToken(home))return false;
   await assertNoClaudeWorker(home);
@@ -67,7 +67,7 @@ export async function preflightIpcTokenRepair(home:string):Promise<boolean>{
   return true;
 }
 
-                                      
+
 export async function repairIpcToken(home:string,startup:StartupReservation):Promise<boolean>{
   if(!invalidToken(home))return false;
   await assertNoClaudeWorker(home);
@@ -75,14 +75,14 @@ export async function repairIpcToken(home:string,startup:StartupReservation):Pro
   await startup.assertCurrent();
   const stoppingDeadline=performance.now()+15000;
   if(broker)await stopOwnedProcess(broker,{timeout:15000});
-                                                 
+
   while(await listening(ipcAddress(home))){
     const remaining=stoppingDeadline-performance.now();
     if(!broker||remaining<=0)throw new BridgeError('ipc_token_repair_blocked','旧协调器仍在监听，本地 IPC 令牌没有更换。请重启电脑后，再运行同样的命令。');
     await delay(Math.min(50,remaining));
   }
   await startup.assertCurrent();
-                                                    
+
   await assertNoClaudeWorker(home);
   if(!invalidToken(home))return false;
   atomicWriteText(ipcTokenFile(home),randomBytes(32).toString('hex'));

@@ -1,11 +1,11 @@
 import { writeTransport, clearWrite } from './mod-read.js';
 import { stopDeadline } from './mod-deadline.js';
 
-                                                       
+
 const operations=new Set(['state','prompt','register','recovery','observe','tip-agent','tip-sync','ref-capture','turn-stop-check','turn-completed']);
 const bytes=value=>new TextEncoder().encode(value);
 const json=value=>JSON.stringify(value).replace(/[^\x00-\x7f]/g,char=>'\\u'+char.charCodeAt(0).toString(16).padStart(4,'0'));
-                                                   
+
 async function mac(secret,value){
   const inner=new Uint8Array(64+bytes(value).length),outer=new Uint8Array(96);
   for(let i=0;i<64;i++){const key=i<32?parseInt(secret.slice(i*2,i*2+2),16):0;inner[i]=key^0x36;outer[i]=key^0x5c;}
@@ -15,7 +15,7 @@ async function mac(secret,value){
 async function exchange($,transport,body,maximum,admit){
   const text=json(body),signature=await mac(transport.secret,text),stop=new AbortController();
   try{
-                                          
+
     const budget=admit(maximum);
     const response=await Promise.race([$.http.fetch(transport.url,{method:'POST',headers:{'Content-Type':'application/json','X-Nxbridge-Id':transport.id,Authorization:'HMAC '+signature},body:text}),$.clock.sleep(budget,{signal:stop.signal}).then(()=>{throw Error('Mod write timeout');})]);
     if(typeof response.text!=='string'||bytes(response.text).length>2*1024*1024)throw Error('Mod write response invalid');
@@ -24,13 +24,13 @@ async function exchange($,transport,body,maximum,admit){
     return{status:response.status,...JSON.parse(envelope.body)};
   }finally{stop.abort();}
 }
-                                         
+
 export async function smallWrite($,context,input,admission){
   const transport=writeTransport(context);
   if(!transport||!operations.has(input.operation)||context.contextStart!==false)return{handled:false};
   const deadline=admission??stopDeadline(input.operation,input),budget=maximum=>deadline?deadline.check(maximum):maximum;
   let nonce,ticket;
-                                               
+
   try{
     const length=bytes(json(input)).length;if(length>2*1024*1024-256)return{handled:false};
     nonce=Array.from(crypto.getRandomValues(new Uint8Array(32)),value=>value.toString(16).padStart(2,'0')).join('');

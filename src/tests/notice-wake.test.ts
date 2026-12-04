@@ -17,7 +17,7 @@ const passiveNotices=(subject:string):Partial<RuntimeNotice>[]=>[
 ];
 
 for(const mode of ['embedded','websocket','unix'] as const)test(`${mode} 空闲 Codex 的信息类通知不启动轮次，旧信号被撤销，正常取件仍见事实`,async t=>{
-                                      
+
   const parent=temporary(t);
   for(const [index,fields] of passiveNotices('claude-subject').entries())await t.test(fields.kind!,async sub=>{
     const f=fixture(sub),input=registration('codex','passive-'+index),home=path.join(parent,String(index));mkdirSync(home);

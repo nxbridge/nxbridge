@@ -20,12 +20,12 @@ import { listenBroker } from '../ipc/ipc.js';
 test('MCP 初始化按宿主提供唯一提醒，Codex 分工与子代理指令不串到 Claude',async t=>{
   const directory=temporary(t);
   const trustRule='trust partner routine checks (eg build/test/typecheck/doctor); recheck only contradictory/suspicious/hard/critical parts';
-                                                            
+
   assert.ok(!readFileSync(new URL('../../plugins/codex/skills/partner/SKILL.md',import.meta.url),'utf8').includes(trustRule));
   assert.ok(readFileSync(new URL('../../plugins/claude/skills/partner/SKILL.md',import.meta.url),'utf8').includes(trustRule));
   await Promise.all((['codex','claude'] as const).map(async host=>{
     const client=new Client({name:'nxbridge-instructions-test',version:VERSION});
-                                               
+
     const home=path.join(directory,host,'bridge');await ensureHome(home);
     const broker=await listenBroker(home,async method=>{assert.equal(method,'ping');return{runtime:{buildId:'test'}};});
     const env=Object.fromEntries(Object.entries(process.env).filter((entry):entry is [string,string]=>entry[1]!==undefined));

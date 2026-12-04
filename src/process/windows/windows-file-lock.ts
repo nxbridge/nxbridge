@@ -19,7 +19,7 @@ public static class NxFileOwners {
   [DllImport("rstrtmgr.dll")] public static extern int RmEndSession(uint handle);
 }`);
 
-                                              
+
 export function windowsFileLockOwners(filename:string):string{
   const script=                                 embeddedSource("powershell", `
 Add-Type -TypeDefinition '${windowsFileLockSource.replaceAll("'","''")}'

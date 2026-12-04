@@ -40,12 +40,12 @@ export function chooseUserProfile(home:string,host:Host,cwd:string,state=profile
   const profiles=state.profiles.filter(value=>value.host===host).sort((a,b)=>b.capturedAt-a.capturedAt),session=state.preferred[host];
   const paired=session?profiles.find(value=>value.sourceSession===session):undefined;
   if(paired)return{profile:paired,notes:sameDirectory(paired.cwd,cwd)?[]:[`沿用当前配对窗口的启动环境（记录自 ${paired.cwd}）；新会话在 ${cwd} 中启动。`]};
-                                     
-                                
+
+
   let profile=profiles.find(value=>sameDirectory(value.cwd,cwd))??profiles.find(value=>existsSync(value.cwd));
   if(!profile)return{configHome:profiles[0]?.configHome,notes:profiles.length?[`之前记录的 ${host} 启动方式都来自已不存在的项目目录，这次改用${process.platform==='win32'?'系统保存的环境变量和 PATH':'当前进程继承并过滤会话变量后的环境和 PATH'}启动。以后你在常用项目里正常打开 ${host} 时，会自动重新记录。`]:[]};
   const original=profile,availability=profileAvailability(profile);
-                                          
+
   if(availability.available&&availability.updatedFrom)return{profile,notes:sameDirectory(profile.cwd,cwd)?[]:[`这个目录没有启动记录，沿用 ${profile.cwd} 的记录；新会话在 ${cwd} 中启动。`]};
   const candidates=[...profiles,...(state.observations??[]).filter(value=>value.host===host&&!!value.kind)].filter(value=>sameDirectory(value.configHome,original.configHome)&&profileAvailability(value).available);
   if(!availability.available){
@@ -61,7 +61,7 @@ export async function captureUserLaunch(home:string,capture:LaunchCapture,peer:P
   const runtime=capture.host==='codex'?managedRuntimes(home).map(record=>record.value).find(value=>value.pid===capture.nativePid&&value.procStart===capture.nativeGeneration):undefined;
   const previous=initial.observations?.find(value=>value.host===capture.host&&value.sourceSession===capture.sessionId&&value.sourcePid===capture.nativePid&&value.sourceGeneration===capture.nativeGeneration);
   const owned=!!previous?.owned||!!dependencies.owned||peer.owner==='nxbridge'||!!capture.env.NXBRIDGE_OWNED_LAUNCH||runtime?.pid===capture.nativePid&&runtime.procStart===capture.nativeGeneration;
-                                      
+
   if(previous&&!capture.force&&(!expectedPid||expectedPid===capture.nativePid)&&!!previous.owned===owned)return{configHome:previous.configHome,owned,cached:true,profile:owned?undefined:initial.profiles.find(value=>value.sourceSession===capture.sessionId&&value.sourcePid===capture.nativePid&&value.sourceGeneration===capture.nativeGeneration)};
   const chain=await(dependencies.ancestors??processAncestors)(capture.sourcePid,16),nativeIndex=chain.findIndex(value=>value.pid===capture.nativePid&&value.startedAt===capture.nativeGeneration),source=chain[0],native=chain[nativeIndex];
   if(!source||source.startedAt!==capture.sourceGeneration||!native||!new RegExp('^'+capture.host+'(?:\\.exe)?$','i').test(native.name)||expectedPid&&expectedPid!==native.pid||chain.slice(0,nativeIndex).some(value=>/^(?:cmd|powershell|pwsh|bash|zsh|sh)(?:\.exe)?$/i.test(value.name)))throw new BridgeError('launch_capture_unverified','无法确认这份启动环境来自该窗口自身，未记录。');
@@ -74,7 +74,7 @@ export async function captureUserLaunch(home:string,capture:LaunchCapture,peer:P
   const version=existing?.version??(dependencies.version?await dependencies.version(exe,clean.env):await probeVersion());
   const stable=owned&&runtime?.executable?runtime.executable:exe,kind=owned?(previous?.kind??(runtime?'managed':undefined)):undefined;
   const value:LaunchProfile={id:existing?.id??randomUUID(),host:capture.host,exe:stable,version,configHome,cwd:peer.cwd,env:kind?{}:clean.env as Record<string,string>,sourceSession:peer.sessionId!,sourcePid:native.pid,sourceGeneration:native.startedAt,capturedAt:Date.now(),dropped:clean.report.dropped,...(kind?{kind}:{})};
-                                   
+
   const state=profileState(home);
   if(owned)state.profiles=state.profiles.filter(item=>item.host!==capture.host||item.sourceSession!==capture.sessionId);
   else updateUserProfile(state,value);
@@ -89,7 +89,7 @@ export async function currentLaunchCapture(host:Host,sessionId:string,native:{pi
   return{host,sessionId,nativePid:native.pid,nativeGeneration:native.procStart,sourcePid:process.pid,sourceGeneration:source.startedAt,env:Object.fromEntries(Object.entries(process.env).filter((value):value is [string,string]=>typeof value[1]==='string'))};
 }
 
-                                                           
+
 export function recordManagedSessionLaunch(home:string,sessionId:string,cwd:string,runtime:ManagedRuntime):void{
   if(runtime.kind!=='owned'||runtime.state!=='ready'||!runtime.dedicated||!runtime.executable||!runtime.configHome||!runtime.pid||!runtime.procStart)return;
   const state=profileState(home),previous=state.observations?.find(value=>value.host==='codex'&&value.sourceSession===sessionId);
@@ -98,7 +98,7 @@ export function recordManagedSessionLaunch(home:string,sessionId:string,cwd:stri
   state.observations=[...(state.observations??[]).filter(item=>item.host!=='codex'||item.sourceSession!==sessionId),{...value,owned:true}];atomicJson(filename(home),state);
 }
 
-                                           
+
 export async function captureDaemonLaunch(home:string,peer:Pick<Peer,'sessionId'|'cwd'>,endpoint:Pick<Endpoint,'daemon'|'pid'|'procStart'|'configHome'>,dependencies:{identity?:typeof processIdentity;daemon?:typeof codexIsManagedDaemon;version?:(exe:string)=>Promise<string>}={}):Promise<LaunchProfile|undefined>{
   if(!peer.sessionId||!endpoint.daemon||!endpoint.pid||!endpoint.procStart||!endpoint.configHome)return;
   const state=profileState(home),previous=state.observations?.find(value=>value.host==='codex'&&value.kind==='daemon'&&value.sourceSession===peer.sessionId&&value.sourcePid===endpoint.pid&&value.sourceGeneration===endpoint.procStart&&sameDirectory(value.configHome,endpoint.configHome!));

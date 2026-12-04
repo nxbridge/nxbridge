@@ -15,7 +15,7 @@ import {delay} from '../shared/time.js';
 test('前台 Claude：新提示中断旧轮次后恢复，单独中断保持暂停，下一次用户输入恢复', { skip: process.platform !== 'win32', timeout: 170000 }, async t => {
   const temp = temporaryDirectory(), root = temp.directory, home = path.join(root, 'bridge'), claudehome = path.join(root, 'claude'), codexhome = path.join(root, 'codex');
   for (const directory of [home, claudehome, codexhome]) mkdirSync(directory, { recursive: true });
-                                           
+
   const overlay = path.join(root, 'observer'), eventsFile = path.join(root, 'events.json');
   mkdirSync(path.join(overlay, '.claude-plugin'), { recursive: true }); mkdirSync(path.join(overlay, 'hooks'));
   mkdirSync(path.join(overlay, 'commands')); writeFileSync(path.join(overlay, 'commands/resume.md'), '---\ndescription: 核验忙时原生命令恢复\n---\nPAUSE_RENDERED_COMMAND_BODY\n');
@@ -57,11 +57,11 @@ test('前台 Claude：新提示中断旧轮次后恢复，单独中断保持暂�
   terminal = await NativeTerminal.start(root, home, cli.command, [...cli.prefix, '--model', 'claude-sonnet-4-6', '--plugin-dir', overlay], root, { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' });
   const queuedPrompt=async(value:string)=>{
     const since=Date.now();terminal!.send(value);await delay(600);terminal!.send('\r');
-                                                    
+
     await terminal!.wait(()=>{
       let events:any[];
       try{events=JSON.parse(readFileSync(eventsFile,'utf8'));}catch(error){
-                                        
+
         if(error instanceof SyntaxError||(error as NodeJS.ErrnoException).code==='ENOENT')return false;throw error;
       }
       return events.some(event=>event.event==='prompt.submit'&&event.stage==='end'&&event.at>=since&&event.text?.includes(value));
@@ -76,12 +76,12 @@ test('前台 Claude：新提示中断旧轮次后恢复，单独中断保持暂�
   const submitted = events.find((e: any) => e.event === 'prompt.submit' && e.stage === 'end' && e.turnId === aborted?.turnId && e.text?.includes('PAUSE_NEW_USER_PROMPT'));
   const started = events.find((e: any) => e.event === 'turn.start' && e.stage === 'begin' && e.turnId !== aborted?.turnId);
   assert.ok(aborted && submitted && started && submitted.at <= aborted.at && aborted.at <= started.at, '未覆盖提交先于旧轮中断、新轮随后开始的竞态');
-                                       
+
   hold = true; await terminal.prompt('PAUSE_BEFORE_COMMAND'); await terminal.wait(() => held > 1, '命令前等待未开始', 15000);
   hold = false; terminal.send('/nxbridge-pause-observer:resume'); await delay(150); terminal.send('\u0018\u0013');
   await terminal.wait(async () => done > 1 && (await peer())?.state === 'ready', '忙时原生命令未恢复暂停', 15000);
   states.push({ stage: 'command-resume', state: (await peer())?.state });
-                                    
+
   hold = true; await terminal.prompt('PAUSE_WITHOUT_NEW_PROMPT'); await terminal.wait(() => held > 2, '第二次等待未开始', 15000);
   terminal.send('\u001b'); await terminal.wait(async () => (await peer())?.state === 'paused', '单独中断没有暂停', 15000);
   states.push({ stage: 'interrupt-only', state: (await peer())?.state });

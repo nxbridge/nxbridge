@@ -15,13 +15,13 @@ function rememberUnsupported(rpc:RpcClient,method:string,threadId:string,error:u
   let values=map.get(rpc);if(!values){values=new Set();map.set(rpc,values);}values.add(global?method:method+'|'+threadId);
 }
 
-                                     
+
 export async function catalogCodexThreads(rpc:RpcClient,ids:ReadonlySet<string>,options:{independent?:boolean;ancestorThreadId?:string;onComplete?:()=>void}={}):Promise<Map<string,CodexThread>>{
   const threads=new Map<string,CodexThread>(),deadline=performance.now()+5000;
   if(!ids.size)return threads;
   let pages=0;
-                                          
-                                           
+
+
   const scopes=options.ancestorThreadId&&!(ids.size===1&&ids.has(options.ancestorThreadId))?[options.ancestorThreadId,undefined]:[undefined];
   for(const ancestorThreadId of scopes){
     if(threads.size===ids.size)break;
@@ -29,7 +29,7 @@ export async function catalogCodexThreads(rpc:RpcClient,ids:ReadonlySet<string>,
     const cursors=new Set<string>();
     while(pages++<10){
       const timeout=Math.ceil(deadline-performance.now());if(timeout<=0)break;
-                                             
+
       const page=await rpc.request('thread/list',{limit:100,modelProviders:[],sourceKinds:['cli','vscode','exec','appServer','subAgent','subAgentReview','subAgentCompact','subAgentThreadSpawn','subAgentOther','unknown'],useStateDbOnly:true,...(ancestorThreadId?{ancestorThreadId}:{}),...(cursor?{cursor}:{})},{timeout});
       if(!Array.isArray(page.data))break;
       for(const thread of page.data)if(typeof thread?.id==='string'&&ids.has(thread.id)&&typeof thread.cwd==='string')threads.set(thread.id,thread);
@@ -39,7 +39,7 @@ export async function catalogCodexThreads(rpc:RpcClient,ids:ReadonlySet<string>,
       cursor=page.nextCursor;cursors.add(cursor!);
     }
   }
-                                                        
+
   for(const id of ids)if(!options.independent&&!threads.has(id)){
     const observed=observedThreads.get(rpc)?.get(id);
     if(observed)threads.set(id,{...observed,status:undefined});
@@ -53,7 +53,7 @@ export function observeCodexThreadIdentity(rpc:RpcClient,thread:CodexThread):voi
   if(observed.size>256)observed.delete(observed.keys().next().value!);
 }
 
-                                             
+
 export function readCodexThread(rpc:RpcClient,threadId:string,options:{turnId?:string;timeout?:number;progress?:boolean}={}):Promise<CodexThread>{
   let reads=pending.get(rpc);if(!reads){reads=new Map();pending.set(rpc,reads);}
   const key=threadId+'|'+(options.turnId??'')+'|'+!!options.progress,active=reads.get(key);if(active)return active;
@@ -63,7 +63,7 @@ export function readCodexThread(rpc:RpcClient,threadId:string,options:{turnId?:s
     if(unavailable(rpc,'thread/turns/list',threadId))return{...thread,turns:[],...(options.progress?{progressEvidence:false}:{})};
     try{
       const page=await timeCodexRestart('native_turn_summary',()=>rpc.request('thread/turns/list',{threadId,limit:options.turnId?16:1,sortDirection:'desc',itemsView:'summary'},{timeout:options.timeout??5000}));
-                                           
+
       const value={...thread,turns:[...(page.data??[])].reverse()};
       return options.progress?await readProgress(rpc,value,options.timeout):value;
     }catch(error){
@@ -73,7 +73,7 @@ export function readCodexThread(rpc:RpcClient,threadId:string,options:{turnId?:s
   })().finally(()=>reads!.delete(key));reads.set(key,work);return work;
 }
 
-                                       
+
 async function readProgress(rpc:RpcClient,thread:CodexThread,timeout=3000):Promise<CodexThread>{
   const turn=thread.turns?.at(-1);if(!turn?.id)return{...thread,progressEvidence:thread.status?.type!=='active'};
   if(turn.status!=='inProgress')return thread;
@@ -92,7 +92,7 @@ interface ItemFrontier {seen:Set<string>}
 export interface ItemEvidence {items:any[];complete:boolean;reason?:string}
 const frontiers=new WeakMap<RpcClient,Map<string,ItemFrontier>>();
 
-                                         
+
 export async function readCodexItems(rpc:RpcClient,threadId:string,turnId?:string):Promise<ItemEvidence>{
   if(unavailable(rpc,'thread/items/list',threadId))return{items:[],complete:false,reason:'原生宿主不支持此线程的有界条目读取'};
   let values=frontiers.get(rpc);if(!values){values=new Map();frontiers.set(rpc,values);}
@@ -105,7 +105,7 @@ export async function readCodexItems(rpc:RpcClient,threadId:string,turnId?:strin
       if(caughtUp){complete=true;break;}
       cursor=page.nextCursor??undefined;if(!cursor){complete=true;break;}
     }
-                                         
+
     if((complete||!previous)&&seen.size)values.set(key,{seen});
     while(values.size>32)values.delete(values.keys().next().value!);
     return{items:result,complete,...(!complete?{reason:'新近条目超出本轮分页预算，缺席结果未知'}:{})};

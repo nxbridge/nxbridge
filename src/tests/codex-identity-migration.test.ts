@@ -32,7 +32,7 @@ test('冷恢复的关闭证据来自实际 WebSocket 结束事件',async t=>{
   const endpoint='ws://127.0.0.1:'+(server.address() as {port:number}).port;
   const rpc=await connectAppServer(endpoint,DEFAULT_CONFIG,undefined,home,{readOnly:true});
   const websocket=[...server.clients][0]!,remoteClosed=once(websocket,'close');
-                           
+
   rpc.disconnected();assert.equal(rpc.closed,true);assert.equal(websocket.readyState,websocket.OPEN);
   assert.equal(await (adapter as any).closeColdResumeTransport(rpc),true);
   await remoteClosed;

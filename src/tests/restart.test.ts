@@ -47,7 +47,7 @@ for(const submitted of [false,true])test('停止前拒绝凭证来自停止边�
   const f=fixture(t);f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});
   (f.codex as any).restart=async(_peer:Peer,_endpoint:Endpoint,guard:()=>void,options:{onStopSubmitted?:()=>void})=>{
     guard();if(submitted)options.onStopSubmitted?.();
-                            
+
     throw new BridgeError('session_busy','原生状态发生变化');
   };
   const requestId='stop-phase-'+submitted,expected=submitted?undefined:'before_stop';

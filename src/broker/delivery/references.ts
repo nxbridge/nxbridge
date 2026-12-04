@@ -5,7 +5,7 @@ import type { Store } from '../../storage/store.js';
 const limit=256*1024;
 const agentId=/^\/?[\w-]+(?:\/[\w-]+)*$/;
 
-                                       
+
 export class References {
   constructor(private store:Store){}
   capture(peer:Peer,id:string,text:string):void{
@@ -23,7 +23,7 @@ export class References {
   expand(peer:Peer,text:string,seen=new Set<string>()):string{
     this.check(text);
     const parts:string[]=[];let offset=0,bytes=0;
-                                          
+
     const literals=[...text.matchAll(/(?<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?^\k<fence>[ \t]*$|(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)|"(?:\\.|[^"\\])*"|(?<![\p{L}\p{N}_])'(?:\\.|[^'\\])*'(?![\p{L}\p{N}_])|“[^”]*”|‘[^’]*’/gmu)].map(m=>({start:m.index,end:m.index+m[0].length}));
     let literal=0;
     const append=(part:string)=>{bytes+=Buffer.byteLength(part);if(bytes>limit)throw new BridgeError('ref_too_large','展开正文超过 256 KiB。');parts.push(part);};

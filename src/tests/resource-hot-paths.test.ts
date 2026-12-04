@@ -22,7 +22,7 @@ test('代表性长历史的空闲监控只读取元数据，保留未回复和�
   });
   assert.ok(f.store.seenUnansweredFacts(pair.id,f.x.id).some(message=>message.id===protectedId));
   const facts=f.store.deliveryIssueFacts(pair.id,f.x.id);assert.ok(facts.every(message=>!('body'in message)));
-                                    
+
   t.mock.method(f.store,'messagesFor',()=>{throw Error('健康监控不能物化全历史正文');});
   const notices=new DeliveryHealth(f.store),idle=new IdleNotices(f.store,notices),anomalies=new PairAnomalies(f.store,notices,VERSION);
   t.mock.timers.tick(180000);

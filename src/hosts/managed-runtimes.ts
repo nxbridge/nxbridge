@@ -15,7 +15,7 @@ export interface ManagedRuntime {
   endpoint:string;pid?:number;procStart?:string;wrapperPid?:number;wrapperProcStart?:string;
   configHome?:string;launchMethod?:string;createdAt:number;error?:string;failureCode?:string;launchSettled?:boolean;bootstrapRevision?:string;
   dedicated?:boolean;executable?:string;launchCommandKey?:string;version?:string;sessionId?:string;profileId?:string;authenticatedLoopback?:boolean;
-                                        
+
   launchEnvironment?:{path?:string;pathExt?:string};
   sessionVerification?:{sessionId:string;profile:SessionProfile;restartSourceId?:string};
   coldResumeUnconfirmed?:{sessionId:string;pid:number;procStart:string;attempts?:1|2;transportClosed?:boolean;broker?:OwnedIdentity;connectionId?:string};
@@ -23,13 +23,13 @@ export interface ManagedRuntime {
   threadUnloadDelaySecs?:number;bootId?:string;
 }
 export interface RuntimeRecord {file:string;value:ManagedRuntime}
-                                               
+
 export function preparedLaunchEnvironment(env:NodeJS.ProcessEnv):NonNullable<ManagedRuntime['launchEnvironment']>{
   const value=(name:string)=>Object.entries(env).find(([key])=>process.platform==='win32'?key.toUpperCase()===name:key===name)?.[1];
   const path=value('PATH'),pathExt=value('PATHEXT');
   return{...(path!==undefined?{path}:{}),...(pathExt!==undefined?{pathExt}:{})};
 }
-                            
+
 export function writeExistingRuntime({file,value}:RuntimeRecord):void{
   if(value.kind==='owned'){atomicJson(file,value);return;}
   const {id,owner,kind,state,...legacy}=value;
@@ -41,7 +41,7 @@ export function createRuntimeToken(home:string,value:ManagedRuntime):string{
   if(!value.authenticatedLoopback||!/^ws:\/\/127\.0\.0\.1:\d+$/.test(value.endpoint))throw new BridgeError('runtime_record_invalid','认证后台必须绑定本地回环地址。');
   const file=tokenFile(home,value.id);atomicWriteText(file,randomBytes(32).toString('hex'),{exclusive:true});return file;
 }
-                                     
+
 export function managedRuntimeToken(home:string,endpoint:string):string|undefined{
   if(!/^ws:\/\/127\.0\.0\.1:\d+$/.test(endpoint))return;
   const runtime=runtimeFor(home,{endpoint})?.value;if(!runtime?.authenticatedLoopback)return;
@@ -93,7 +93,7 @@ export function runtimeFor(home:string,selector:{peerId?:string;endpoint?:string
   if(active.length>1)throw new BridgeError('runtime_ambiguous','该成员有多个尚未核验结束的运行时，未启动第二个。');
   return active[0]??found.sort((a,b)=>b.value.createdAt-a.value.createdAt)[0];
 }
-                                   
+
 export function localCodexEndpoint(home:string|undefined,endpoint:string):boolean{
   if(endpoint.startsWith('unix://'))return true;
   if(!home||!/^ws:\/\/127\.0\.0\.1:\d+$/.test(endpoint))return false;
@@ -107,7 +107,7 @@ export function removeManagedRuntime(record:RuntimeRecord):void{
   if(record.value.authenticatedLoopback){const file=tokenFile(path.dirname(path.dirname(path.dirname(record.file))),record.value.id);if(existsSync(file))unlinkSync(file);}
 }
 
-                                
+
 function matchesRuntime(record:OwnedProcessRecord,runtime:ManagedRuntime):boolean{return record.proof.launchId===runtime.id||runtime.kind==='legacy'&&record.proof.launchId===runtime.endpoint;}
 function runtimePredatesBoot(runtime:ManagedRuntime,records:OwnedProcessRecord[]=[]):boolean{
   if(process.platform!=='linux')return false;
@@ -131,7 +131,7 @@ export async function managedRuntimeState(home:string,runtime:ManagedRuntime,rec
   return identities.size||runtime.launchSettled?'dead':'unknown';
 }
 
-                                                     
+
 export async function managedRuntimeNativeState(home:string,runtime:ManagedRuntime,knownNativeState?:ProcessState):Promise<ProcessState>{
   if(runtimePredatesBoot(runtime))return'dead';
   if(runtime.pid&&runtime.procStart&&(process.platform!=='linux'||runtime.bootId))return knownNativeState??ownedProcessState({pid:runtime.pid,startedAt:runtime.procStart});
@@ -141,7 +141,7 @@ export async function managedRuntimeNativeState(home:string,runtime:ManagedRunti
   const natives=new Map(records.filter(record=>record.native).map(record=>[record.native!.pid+':'+record.native!.startedAt,record.native!]));
   if(natives.size>1)return'unknown';
   if(natives.size)return ownedProcessState([...natives.values()][0]!);
-                                                        
+
   return managedRuntimeState(home,runtime);
 }
 

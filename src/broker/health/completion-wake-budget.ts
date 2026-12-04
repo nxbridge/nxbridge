@@ -23,7 +23,7 @@ const charge=(entry:Reservation|undefined)=>entry&&!returned(entry)?1:0;
 function normalize(value:LegacyBudget):Budget {
   return{...value,version:2,reservations:value.reservations.map((entry):Reservation=>{
     const identity={id:entry.id,scope:entry.scope,at:entry.at};
-                                                      
+
     if(entry.released)return{...identity,state:'released'};
     if(entry.settled)return{...identity,state:entry.refunded?'refunded':'completed',turnId:entry.turnId!};
     if(entry.turnId)return{...identity,state:'started',turnId:entry.turnId};
@@ -31,13 +31,13 @@ function normalize(value:LegacyBudget):Budget {
   })};
 }
 
-                                         
+
 export class CompletionWakeBudget {
   constructor(private storage:HealthStorage,private configuredLimit:number|(()=>number)=COMPLETION_WAKE_LIMIT){}
   private limit():number{return typeof this.configuredLimit==='function'?this.configuredLimit():this.configuredLimit;}
   private read(peerId:string):Budget|undefined {
     const value=this.storage.setting<Budget|LegacyBudget>(key(peerId));
-                                                   
+
     if(value&&value.version!==1&&value.version!==2)return;
     return value?.version===1?normalize(value):value??{version:2,epoch:'initial:'+peerId,limit:this.limit(),used:0,reservations:[]};
   }
@@ -48,7 +48,7 @@ export class CompletionWakeBudget {
     else value.reservations.push(next);
   }
   private save(peerId:string,value:Budget):void {
-                           
+
     const refunded=value.reservations.filter(returned).slice(-64);
     value.reservations=value.reservations.filter(entry=>!returned(entry)||refunded.includes(entry));
     this.storage.setSetting(key(peerId),value);
@@ -56,9 +56,9 @@ export class CompletionWakeBudget {
   human(peerId:string,input:{id:string;at:number}):boolean {
     return this.storage.transaction(()=>{
       const value=this.read(peerId);if(!value)return false;
-                              
+
       if(value.human&&(value.human.id===input.id||value.human.at>=input.at))return false;
-                                                
+
       const reservations=value.reservations.filter(entry=>entry.at>=input.at);
       this.save(peerId,{version:2,epoch:input.id,limit:this.limit(),used:reservations.reduce((used,entry)=>used+charge(entry),0),human:input,reservations});
       return true;
@@ -96,7 +96,7 @@ export class CompletionWakeBudget {
     return this.storage.transaction(()=>{
       const value=this.read(peerId);if(!value)return false;
       const entry=value.reservations.find(entry=>entry.id===noticeId);
-                                     
+
       if(!entry||entry.scope!==scope||!pending(entry)||entry.state==='started'&&entry.turnId!==unsubmittedTurnId)return false;
       if(entry.state==='retryable')return true;
       this.transition(value,entry,{id:entry.id,scope,at:entry.at,state:'retryable'});this.save(peerId,value);return true;
@@ -107,7 +107,7 @@ export class CompletionWakeBudget {
       const value=this.read(peerId);if(!value)return false;
       const entry=value.reservations.find(entry=>entry.id===noticeId);
       if(entry?.state!=='retryable')return false;
-                                             
+
       this.transition(value,entry,{...entry,state:'released'});this.save(peerId,value);return true;
     });
   }

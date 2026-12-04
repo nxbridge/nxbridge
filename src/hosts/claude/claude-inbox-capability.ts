@@ -8,7 +8,7 @@ const socketOption='--messaging-socket-path',probeOption='--nxbridge-capability-
 export async function probeClaudeInboxCapability(launch:HostLaunch,socketPath:string):Promise<boolean>{
   const {command,prefix}=launch.executable,release=await acquireHostControl(command);
   try{
-                                                                       
+
     await executeContainedCommand(command,[...prefix,socketOption,socketPath,probeOption],{cwd:launch.cwd,env:launch.env,home:launch.env.NXBRIDGE_HOME,timeout:8000,maxBuffer:64*1024});
   }catch(error){
     const result=error as {code?:number|string;signal?:string|null;killed?:boolean;stderr?:string};

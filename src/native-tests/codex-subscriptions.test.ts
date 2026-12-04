@@ -77,7 +77,7 @@ test('用户观察租约自动释放后仍可唤醒；关闭窗口后原 ID 可�
   await window.request('turn/start',{threadId:first.thread.id,input:[{type:'text',text:'生成持久历史'}]});
   await wait(async()=>requests>0&&(await window.request('thread/read',{threadId:first.thread.id,includeTurns:false})).thread.status.type==='idle','本地轮次没有完成');
   const peer=store.register({...threadRegistration(first.thread,endpoint,first)!,endpoint:{...threadRegistration(first.thread,endpoint,first)!.endpoint,configHome:codexHome}}),other=store.register(registration('claude','subscription-partner',{cwd:root}));store.pair(other.id,peer.id);
-                                     
+
   const releaseObservation=()=>wait(async()=>{
     await (broker as any).releaseIdleCodexSubscriptions();return !adapter.hasSubscription(peer,store.endpoint(peer.id)!);
   },'原生轮次及观察读取结束后没有释放用户观察租约');
@@ -99,7 +99,7 @@ test('用户观察租约自动释放后仍可唤醒；关闭窗口后原 ID 可�
   assert.equal(adapter.hasSubscription(peer,store.endpoint(peer.id)!),true);
   await releaseObservation();
   assert.equal(adapter.hasSubscription(peer,store.endpoint(peer.id)!),false);
-                                                   
+
   const retained=await connectAppServer(endpoint,config,undefined,home);windows.push(retained);
   const second=await retained.request('thread/start',{cwd:root,ephemeral:true});
   const foreground=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});
@@ -115,7 +115,7 @@ test('用户观察租约自动释放后仍可唤醒；关闭窗口后原 ID 可�
   await (broker as any).releaseIdleCodexSubscriptions();assert.equal(store.message(pending.id).state,'accepted');assert.equal(store.endpoint(peer.id),undefined);
   await wait(async()=>!(await retained.request('thread/loaded/list',{limit:100})).data.includes(first.thread.id),'窗口关闭后线程仍被服务观察订阅占用');
   assert.ok((await retained.request('thread/loaded/list',{limit:100})).data.includes(second.thread.id));assert.equal(liveProcess(runtime.pid!),true);
-                                            
+
   const freshEndpoint=await adapter.ensureEndpoint(root,'subscription-reopen'),fresh=await connectAppServer(freshEndpoint,config,undefined,home);windows.push(fresh);
   const resumed=await fresh.request('thread/resume',{threadId:first.thread.id});
   assert.equal(resumed.thread.id,first.thread.id);assert.match(JSON.stringify(resumed.thread.turns),/线程释放验收持久历史/);

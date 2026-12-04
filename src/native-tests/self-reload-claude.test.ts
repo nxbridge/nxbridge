@@ -52,10 +52,10 @@ for(const recoveryOnly of [false,true])test(recoveryOnly?'实际 Claude 通过 T
   await runCli('claude',['plugin','validate',plugin],{cwd:root,home,timeout:15000});(await ensureBroker(home)).close();const cli=resolveCli('claude');
   terminal=await NativeTerminal.start(root,home,cli.command,[...cli.prefix,'--plugin-dir',plugin,'--model','claude-sonnet-4-6'],root,{...process.env,TERM:'xterm-256color',COLORTERM:'truecolor'});
   const status=()=>brokerCall<any>('status',{}, {home}),wait=(predicate:()=>boolean|Promise<boolean>,reason:string)=>terminal!.wait(predicate,reason,35000);
-                                                                     
+
   await wait(async()=>stripVTControlCharacters(terminal!.output).includes('for shortcuts')&&(await status()).endpoints.some((endpoint:any)=>endpoint.modRevision===initialRevision&&endpoint.nativeDecision),'原生 Claude 启动未就绪');
   await terminal.prompt('初始化原生自行重载验收');await wait(()=>terminal!.output.includes('SELF_RELOAD_DONE_init'),'初始化轮次未结束');
-                                                    
+
   const select=requests.find(request=>request.phase==='init'&&request.body.tools?.some((tool:any)=>tool.name==='mcp__nxbridge__select_partner'))?.body.tools.find((tool:any)=>tool.name==='mcp__nxbridge__select_partner');
   assert.ok(select,'新 Claude 进程没有提供 select_partner');
   assert.deepEqual(select.input_schema.properties.model,{type:'string'});
@@ -66,16 +66,16 @@ for(const recoveryOnly of [false,true])test(recoveryOnly?'实际 Claude 通过 T
   assert.equal(select.input_schema.additionalProperties,false);
   t.diagnostic(JSON.stringify({freshSelectPartnerProfile:true,model:select.input_schema.properties.model,effort:select.input_schema.properties.effort,serviceTier:select.input_schema.properties.service_tier}));
   const initial=await status(),c=initial.peers.find((peer:any)=>peer.host==='claude'&&peer.context);assert.ok(c);assert.ok(initial.endpoints.some((endpoint:any)=>endpoint.peerId===c.id&&endpoint.modRevision===initialRevision));
-                                                                        
+
   await wait(async()=>(await status()).endpoints.some((endpoint:any)=>endpoint.peerId===c.id&&endpoint.nativeDecision?.bash==='ask'&&!endpoint.nativeDecision.rule),'普通模式的引擎判定没有登记为 ask');
   const native=await processIdentity(process.pid),x=await brokerCall<any>('register',{host:'codex',sessionId:'self-reload-counterpart',cwd:root,kind:'root',permission:'prompting',endpoint:{mode:'embedded',address:'',epoch:'counterpart',pid:native.pid,procStart:native.startedAt}},{home});await brokerCall('pair',{claude:c.id,codex:x.id},{home});
-                                                
+
   if(!recoveryOnly){
     const beforeReload=requests.length;phase='reload';writeFileSync(registerFile,original,'utf8');
     await wait(async()=>{const current=await status();return current.endpoints.some((endpoint:any)=>endpoint.peerId===c.id&&endpoint.active&&endpoint.modRevision===MOD_REVISION)&&!current.capabilities.integrationIssues.some((issue:any)=>issue.peerId===c.id&&issue.code==='mod_stale');},'实际插件没有重载为当前修订号');
     assert.equal(requests.length,beforeReload,'自动重载不应额外调用模型');
   }
-                                           
+
   t.diagnostic(JSON.stringify({discovery}));
   for(const name of ['answer_question','select_partner'])assert.equal(discovery[name],'loaded',name+' 应常驻');
   assert.equal(discovery.recover_partner,'absent','回收工具不能在首次请求时预加载');

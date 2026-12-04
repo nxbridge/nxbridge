@@ -8,7 +8,7 @@ const MAX_LATE_REPLIES=64;
 const circuitKey=(endpoint:string,method:string,params:any)=>JSON.stringify([endpoint,method,params?.threadId??'']);
 export function clearRpcFaults(endpoint:string):void{for(const key of circuits.keys())if(JSON.parse(key)[0]===endpoint)circuits.delete(key);}
 
-                                       
+
 export class RpcClient extends EventEmitter {
   private sequence=0;
   private pending=new Map<string|number,{resolve:(v:any)=>void;reject:(e:unknown)=>void;timer:NodeJS.Timeout;mutation:boolean;method:string;key?:string;maxBytes:number;onResponse?:()=>void}>();
@@ -53,7 +53,7 @@ export class RpcClient extends EventEmitter {
         this.pending.delete(id);
         if(options.onLateSuccess){
           this.late.set(id,options.onLateSuccess);
-                                          
+
           while(this.late.size>MAX_LATE_REPLIES)this.late.delete(this.late.keys().next().value!);
         }
         this.metrics.timeouts++;reject(new DeliveryError('timeout',`${method} 等待确认超时。`,options.mutation??false));
@@ -66,7 +66,7 @@ export class RpcClient extends EventEmitter {
   respond(id:string|number,result:unknown):void {if(!this.closed){this.beforeWireSend();this.sendWire({jsonrpc:'2.0',id,result});}}
   disconnected(reason='连接已断开。',code='disconnected'):void {
     if(this.closed)return;this.closed=true;
-                                            
+
     for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(Object.assign(new DeliveryError(code,reason,p.mutation),{operation:p.method}));}
     while(circuits.size>256)circuits.delete(circuits.keys().next().value!);
     this.pending.clear();this.late.clear();this.emit('disconnected');

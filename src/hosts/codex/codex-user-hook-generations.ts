@@ -89,7 +89,7 @@ export function isCodexUserHookStorageBusy(error:unknown):boolean{
   return storageError(error,'codex_user_hook_generations') instanceof StorageBusyError;
 }
 
-                                         
+
 export function codexUserHookCandidates(peers:readonly Peer[],endpoints:readonly Endpoint[],bindings:readonly SessionBinding[]=[]):CodexUserHookCandidate[]{
   const known=new Map(peers.filter(peer=>codexUserWindow(peer)&&peer.sessionId).map(peer=>[peer.id,peer]));
   const windows=new Map<string,CodexUserHookCandidate>();
@@ -145,7 +145,7 @@ function regularFileMtime(file:string):number|undefined{
   return stat?.isFile()&&stat.mtimeMs>0?stat.mtimeMs:undefined;
 }
 
-                                           
+
 function approvalProvenance(configHome:string,now:number,cache?:ApprovalCache):ApprovalProvenance|undefined{
   const file=path.join(configHome,'config.toml');
   let handle:number|undefined;
@@ -171,7 +171,7 @@ function approvalProvenance(configHome:string,now:number,cache?:ApprovalCache):A
     cache?.set(configHome,{stamp,value});
     return value;
   }catch(error){
-                                                
+
     if(stamp&&error instanceof Error&&!(error as NodeJS.ErrnoException).code)cache?.set(configHome,{stamp});
   }
   finally{if(handle!==undefined)closeSync(handle);}
@@ -191,7 +191,7 @@ function legacyProvenance(caches:readonly string[],now:number,approval?:Approval
     if(valid)contentAt=Math.max(contentAt,cacheAt);
   }
   if(!contentAt)return null;
-                                        
+
   if(approval&&approval.at>=contentAt&&Object.keys(approval.entries).length)return {contentAt,configWriteAt:approval.at};
   return {contentAt};
 }
@@ -201,7 +201,7 @@ export function planCodexUserHookContentChange(home:string,configHome:string,bef
   const declarationsChanged=[...new Set([...Object.keys(before),...Object.keys(after)])].some(file=>
     (file==='.codex-plugin/plugin.json'||file.startsWith('hooks/'))&&before[file]!==after[file]);
   let state:ConfigProvenance|undefined;
-                                    
+
   try{state=readTarget(home,scope);}catch{}
   let approval:ApprovalProvenance|undefined;
   let legacy=state?.legacy??null,windows:CodexUserHookCandidate[]=[];
@@ -215,11 +215,11 @@ export function planCodexUserHookContentChange(home:string,configHome:string,bef
 }
 
 function provenance<T>(home:string,write:boolean,read:(db:DatabaseSync)=>T):T{
-                                           
+
   const db=new Database(provenanceFile(home),{readOnly:!write,timeout:0});
   try{
     if(write){
-                                            
+
       db.exec(                          embeddedSource("sql", `CREATE TABLE IF NOT EXISTS config_provenance (config_home TEXT PRIMARY KEY, data TEXT NOT NULL)`));
       db.exec('BEGIN IMMEDIATE');
     }
@@ -400,7 +400,7 @@ export class CodexUserHookGenerations {
   private approvalCache:ApprovalCache=new Map();
 
   constructor(private home:string,private io=defaultIo){
-                                      
+
     try{this.updateView(readAll(home).states);}catch{}
   }
 
@@ -427,7 +427,7 @@ export class CodexUserHookGenerations {
         if(approval&&approval.at>=(state.approvalSnapshotAt??0)&&!isDeepStrictEqual(state.approvals,approval.entries)){
           const previousApprovals=state.approvals;
           if(previousApprovals&&Object.entries(approval.entries).some(([hook,hash])=>previousApprovals[hook]!==hash)){
-                                                   
+
             state.approvalAt=Math.max(state.approvalAt??0,approval.at);
             provenAt=approval.at;
           }
@@ -435,12 +435,12 @@ export class CodexUserHookGenerations {
           state.approvalSnapshotAt=approval.at;
         }
         if(previous?.required){
-                                                       
+
           if(!provenAt&&previous.requiredAt!==undefined&&state.approvalAt&&state.approvalAt>=previous.requiredAt)provenAt=state.approvalAt;
           const at=provenAt??now;
           state.trust[key]={required:false,trustedAt:at};
           for(const {window,bootId} of Object.values(previous.pending??{}))if(!predatesLinuxBoot(bootId))mark(state,window,at,'trust_change',false);
-                                                
+
           if(!provenAt)for(const window of scoped)mark(state,window,at,'trust_change',false);
         }
       }
@@ -535,7 +535,7 @@ export class CodexUserHookGenerations {
       return changed;
     };
     if(merge(preview).size)provenance(this.home,true,db=>{
-                                          
+
       for(const [configHome,state] of merge(readStates(db)))set(db,configHome,state);
     });
     const current=readAll(this.home).states,marked=new Map<string,CodexUserHookCandidate>();
@@ -559,7 +559,7 @@ export class CodexUserHookGenerations {
         set(db,configHome,state);
       }
     });
-                                           
+
     const result=readAll(this.home);
     this.updateView(result.states);
     errors.push(...result.invalid.values());

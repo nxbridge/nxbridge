@@ -452,7 +452,7 @@ for(const failure of ['policy','unrecorded'] as const)for(const pending of [fals
       {thread:{id,path:file,status:{type:'idle'}},cwd:home,runtimeWorkspaceRoots:[home],model:'model-a',modelProvider:'fixture',reasoningEffort:'medium',
         serviceTier:'priority',approvalPolicy:failure==='policy'?'on-request':'never',approvalsReviewer:'user'}}));
   },()=>{});t.after(()=>rpc.close());adapter.connect=async()=>rpc;(adapter as any).clients.set(endpoint.address,rpc);
-                                      
+
   if(!pending)writeFileSync(file,row('session_meta',{id})+row('turn_context',saved),'utf8');
   const request=rpc.request.bind(rpc);t.mock.method(rpc,'request',async(...args:Parameters<typeof rpc.request>)=>{
     if(!pending&&failure==='policy'&&args[0]==='thread/resume')appendFileSync(file,row('event_msg',{type:'thread_settings_applied',thread_id:id,thread_settings:{...saved,reasoning_effort:'medium',approval_policy:'on-request'}}),'utf8');
@@ -523,7 +523,7 @@ for(const outcome of ['ended','replaced','success'] as const)test('接管结束�
   let failedEvents=0;adapter.on('sessionVerificationFailed',()=>{failedEvents++;});
   const rpc=new RpcClient(message=>{void(async()=>{
     if(message.method==='thread/loaded/list'){rpc.receive({id:message.id,result:{data:[id]}});return;}
-                                         
+
     foregroundAlive=false;assert.equal(await takeovers.returned(peer.id,lease.id),true);
     if(outcome==='replaced'){const next=takeovers.begin(store.peer(peer.id),endpoint);takeovers.claim(peer.id,next.id,{pid:91232,procStart:'new-window'});}
     rpc.receive({id:message.id,result:{thread:{id,path:file,status:{type:'idle'}},cwd:home,runtimeWorkspaceRoots:[home],model:'model-a',modelProvider:'fixture',

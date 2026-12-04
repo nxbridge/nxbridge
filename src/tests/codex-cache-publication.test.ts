@@ -159,7 +159,7 @@ for(const token of ['local','0.1.0-rc.1'])test(`原生缓存令牌 ${token} 在�
   assert.deepEqual(fileHashes(payload(f.home)),fileHashes(f.cache('codex')));
   const stable=readJson<any>(path.join(payload(f.home),'.mcp.json'));
   assert.equal(stable.mcpServers.claude.args[0],path.join(f.home,'marketplace','plugins','codex','bridge.cjs'));
-                                              
+
   rmSync(f.cache('codex'),{recursive:true});const calls=f.calls.length;
   await setup({home:f.home,prepareOnly:true},f.services);
   assert.equal(f.calls.length,calls);assert.equal(readJson<any>(advertised(f.home)).version,token);

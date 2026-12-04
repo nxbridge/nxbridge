@@ -28,7 +28,7 @@ interface ProfileHooks {
   pump:()=>Promise<void>;
 }
 
-                                            
+
 export class PartnerProfileCoordination {
   readonly profiles:PartnerProfiles;
   private profileChecks=new Map<string,number>();
@@ -53,7 +53,7 @@ export class PartnerProfileCoordination {
       const actual=await adapters[peer.host].setProfile(peer,endpoint,intent.requested,guard);guard();
       this.profiles.applied(peer,actual);store.event('partner.profile.applied',{peerId:peer.id,sessionId:peer.sessionId,...actual});
     }catch(error){if((error as BridgeError).code!=='session_busy'){
-                                            
+
       if(this.profiles.intent(peer)?.at===intent.at)this.profiles.failed(peer,error);
       store.event('partner.profile.failed',{peerId:peer.id,error:describeError(error)});
     }}finally{release();}
@@ -84,7 +84,7 @@ export class PartnerProfileCoordination {
       if(current.sessionId!==peer.sessionId||current.owner!=='nxbridge'||state.stopped||!state.enabled)throw new BridgeError('session_changed','启动设置回读期间会话或归属已改变，任务未提交。');
       this.profiles.applied(current,actual);
     }catch(error){if(this.profiles.intent(peer)?.at===intent.at){
-                                             
+
       if((error as BridgeError).code==='profile_verification_failed')this.profiles.failed(peer,error);else this.profiles.waiting(peer,error);
     }}
   }

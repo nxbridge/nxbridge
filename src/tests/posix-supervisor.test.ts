@@ -35,7 +35,7 @@ test('POSIX 启动归属尚未提交时丢失所有者，监督进程主动回�
   const fixture=temporaryDirectory(),home=fixture.directory,ready=path.join(home,'started.json');
   const script="require('node:fs').writeFileSync(process.argv[1],JSON.stringify({pid:process.pid}));setInterval(()=>{},1000);";
   const supervisor=spawnPosixSupervisor(process.execPath,['-e',script,ready],{stdio:'ignore',waitForNative:true,home}),closed=once(supervisor,'close');
-                                                      
+
   const proof=await recordOwnedProcess(home,{role:'host-control',identity:await processIdentity(supervisor.pid!),parent:await processIdentity(process.pid),posixGroup:true,proof:{kind:'spawn'}});
   t.after(async()=>{await releaseOwnedProcess(proof);await fixture.cleanup();});
   for(let i=0;!existsSync(ready)&&i<100;i++)await delay(20);
@@ -54,7 +54,7 @@ test('POSIX 包装器先退出时保留已声明宿主，宿主退出后回收�
   const pids=JSON.parse(readFileSync(ready,'utf8')),identity=await processIdentity(pids.native),descendant=await processIdentity(pids.child);await watchPosixNative(supervisor,identity);
   await delay(300);assert.equal(await ownedRecordState(proof!),'alive');assert.equal(await ownedProcessState(identity),'alive');
   writeFileSync(stop,'退出','utf8');await closed;
-                                                    
+
   const deadline=performance.now()+2000;let state=await ownedProcessState(descendant),group=await ownedRecordState(proof!);
   while((state!=='dead'||group!=='dead')&&performance.now()<deadline){await delay(20);state=await ownedProcessState(descendant);group=await ownedRecordState(proof!);}
   assert.equal(state,'dead',`后代进程 ${descendant.pid} 在组长退出后仍未结束，状态 ${state}`);assert.equal(group,'dead',`监督进程 ${proof!.identity.pid} 的进程组仍未结束，状态 ${group}`);

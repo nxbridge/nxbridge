@@ -14,7 +14,7 @@ import { Store } from '../storage/store.js';
 import { temporaryDirectory } from '../tests/support/temporary.js';
 import { configClient } from '../hosts/codex/stdio-codex.js';
 
-                                    
+
 test('原生 Codex：nxref 首请求展开、短父调用、模型覆盖、最终答案捕获与正常失败拒绝',async t=>{
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),codexhome=path.join(temp.directory,'codex');
   mkdirSync(home,{recursive:true});mkdirSync(codexhome,{recursive:true});
@@ -92,7 +92,7 @@ test('原生 Codex：nxref 首请求展开、短父调用、模型覆盖、最�
       assert.equal(children.length,1,logs);assert.ok(JSON.stringify(children[0]!.body.input).includes(full));assert.ok(JSON.stringify(children[0]!.body.input).includes('[nxref msg:'+sourceId+']'));assert.ok(!JSON.stringify(children[0]!.body.input).includes('nxref:msg:'+sourceId));assert.equal(children[0]!.body.reasoning?.effort,'high');
       const parent=own.filter(r=>!r.child).at(-1)!.body;
       assert.ok(parent.input.some((v:any)=>v.type==='function_call'&&v.call_id==='spawn-ref'&&JSON.parse(v.arguments).message===`任务 nxref:msg:${sourceId}`));
-                                            
+
       assert.ok(expanded,'原生父轮结束前未取得子代理最终引用；'+logs.slice(-3500));
       assert.equal(expanded.text,`[nxref agent:${childId}]\nNATIVE_REF_CHILD_FINAL 子代理最终答案\n[/nxref]`);
       t.diagnostic(JSON.stringify({schemaV2,spawnResultId:childId,rootId,capture:true}));

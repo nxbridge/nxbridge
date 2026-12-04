@@ -30,7 +30,7 @@ test('Codex 运行时准备和连接失败仍可安全重试，只有原生新�
 test('Claude 原生创建在准备和启动守卫之后登记标记，标记失败结算未提交意图且不留下进程',async t=>{
   const actualUid=process.getuid?.();
   const home=temporary(t),program=path.join(home,'claude.cjs');
-                                         
+
   writeFileSync(program,`
     const args=process.argv.slice(2);
     if(args.includes('--version'))console.log('2.1.332 (Claude Code)');
@@ -45,7 +45,7 @@ test('Claude 原生创建在准备和启动守卫之后登记标记，标记失�
   writeFileSync(path.join(home,'settings.json'),JSON.stringify({skipDangerousModePermissionPrompt:true}),'utf8');
   let ready=false,marked=0;const failure=Error('标记处停止，禁止实际启动'),guardFailure=Error('启动守卫拒绝'),calls:string[]=[];
   const create=async()=>{
-                                        
+
     const uid=process.platform==='linux'&&actualUid===0?t.mock.method(process as typeof process&{getuid:()=>number},'getuid',()=>1000):undefined;
     try{return await adapter.create(peer,()=>{uid?.mock.restore();calls.push('guard');if(!ready)throw guardFailure;},'bypass',()=>{marked++;calls.push('create');throw failure;});}
     finally{uid?.mock.restore();}

@@ -7,12 +7,12 @@ export interface PermissionGuidance {
   receiver_member_id:string;receiver_session_id:string|null;message:string;
 }
 
-                                      
+
 export function permissionFacts(peer:Peer,endpoint?:Endpoint){
   return{class:peer.permission,...(peer.host==='codex'?{...endpoint?.codexPermission,...(endpoint?.codexPermissionObservation?{source:endpoint.codexPermissionObservation.source,observed_at:endpoint.codexPermissionObservation.observedAt}:{})}:{...(endpoint?.nativePermission?.mode?{mode:endpoint.nativePermission.mode}:{}),...(endpoint?.nativeDecision?{bash_decision:endpoint.nativeDecision.bash,decision_rule:endpoint.nativeDecision.rule}:{}),...(endpoint?.nativeInbound?{inbound_policy:endpoint.nativeInbound.policy,inbound_source:endpoint.nativeInbound.source}:{} )})};
 }
 
-                                         
+
 export function permissionGuidance(codex:Peer,claude:Peer,endpoint?:Endpoint):PermissionGuidance|undefined{
   const policy=endpoint?.nativeInbound?.policy,receiver=endpoint?.nativePermission?.permission??endpoint?.nativeInbound?.permission??claude.permission,sender=codex.permission;
   if(policy==='accept')return;

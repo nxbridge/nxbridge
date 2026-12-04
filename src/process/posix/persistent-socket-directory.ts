@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { BridgeError } from '../../shared/errors.js';
 
-                                       
+
 export function persistentSocketLocation(home: string, socketSuffix: string, userHome = homedir()): string {
   const root = path.resolve(home);
   const fits = (directory: string) => Buffer.byteLength(path.join(directory, socketSuffix)) <= 103;
@@ -24,7 +24,7 @@ export function persistentSocketDirectory(home: string, socketSuffix: string, us
   if (!stat.isDirectory() || stat.uid !== process.getuid?.()) {
     throw new BridgeError('socket_directory_conflict', `持久 Unix socket 需要当前用户拥有的实际目录：${directory}`);
   }
-                                
+
   if ((stat.mode & 0o777) !== 0o700) chmodSync(directory, 0o700);
   return directory;
 }

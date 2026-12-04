@@ -27,35 +27,35 @@ export interface IntegrationEvidence {
   modObservation?:FieldObservation<{version?:string;revision?:string}>;
   scope:string;since:number;turnsWithoutHook:number;lastTurnAt?:number;lastHookAt?:number;lastTurnId?:string;lastHookTurnId?:string;hookError?:string;modVersion?:string;modRevision?:string;modSeenAt?:number;
   nativeSessionAt?:number;firstNativeInteractionAt?:number;mcpInteractionAt?:number;
-                                                     
+
   currentModAt?:number;
   hookTimeouts?:{count:number;firstAt:number;lastAt:number;limitSeconds?:number};hookTrustIssue?:HookTrustIssue;hookRuntime?:CodexRuntimeRoute;
   wakeQueueError?:string;pickup?:{exhausted?:boolean;attempts:number;error?:string;anchor?:string;scope?:string};
   subagentHold?:{batchId:string;reason:string;
-                                                                                
+
     observing?:true};
-                                                                    
+
   failedTurnId?:string;
 }
 export const hookTimedOut=(error:string)=>/\bhook timed out\b|\bhook[^;\n]*\btimeout\b/i.test(error);
-                                                       
-                                                                      
+
+
 export interface PairIssue {kind:string;message:string;factKey?:string;terminal?:boolean;firstSeenAt?:number;asOf?:number;tier?:1|2|3|4;settleMs?:number}
-                                              
+
 const FACT_KINDS=new Set(['turn_failed','continuation_failed','pickup_exhausted','subagent_completion_held','hooks_refresh_pending']);
-                                                                                     
-                                            
+
+
 const HOOK_BLOCKED_SETTLE_MS=3*60_000;
 export function hookPairIssues(issues:readonly {code:string;message:string;state?:string;request_id?:string;quarantined?:boolean;tier?:PairIssue['tier'];scope?:string;owner?:string}[]):PairIssue[]{
   return issues.flatMap(issue=>{
-                                         
+
     if(issue.scope==='config'&&issue.owner==='user')return[];
     if(issue.code!=='hooks_refresh_pending')return{kind:issue.code,message:issue.message,...(issue.tier!==undefined?{tier:issue.tier}:{})};
     const state=issue.state??'waiting_idle';
-                                                  
+
     if(state==='held'&&issue.quarantined)return{kind:issue.code,message:issue.message,factKey:'quarantine:'+(issue.request_id??''),tier:3};
     if(state==='held')return{kind:issue.code,message:issue.message,factKey:'held:'+(issue.request_id??''),terminal:true,tier:4};
-                                                                      
+
     if(state==='blocked')return{kind:issue.code,message:issue.message,factKey:state,tier:3,settleMs:HOOK_BLOCKED_SETTLE_MS};
     return{kind:issue.code,message:issue.message,factKey:state,tier:state==='bootstrap_required'||state==='service_outdated'?3:1};
   });
@@ -63,7 +63,7 @@ export function hookPairIssues(issues:readonly {code:string;message:string;state
 export interface PairObservation {
   deliveryHold?:CodexDeliveryHold;
   nativeHistory?:{status:string;reason?:string};
-                                                        
+
   continuation?:{anchor:string;attempts:number;uncertain?:boolean;error?:string;scope?:string};
   pair:Pair;peer:Peer;endpoint?:Endpoint;now:number;messages:MessageFacts[];transitioning:boolean;
   questionPending:boolean;health?:TurnHealth;integration:IntegrationEvidence;version:string;
@@ -73,18 +73,18 @@ export interface PairObservation {
   pickup?:{exhausted?:boolean;attempts:number;error?:string;anchor?:string;scope?:string};
 }
 const grace=120000;
-                                                 
+
 export const MOD_STALE_GRACE_MS=MOD_STALE_NOTICE_MS;
 const claudeReload='only the affected Claude window may call its reload_plugins tool once at a safe turn end; if that tool is unavailable or next status is still stale, tell user to run native /reload-plugins there; Codex cannot reload another window; no retry loop';
 export function pairIssues(value:PairObservation):PairIssue[]{
   const {peer,endpoint,now,health,integration}=value,issues:PairIssue[]=[],add=(kind:string,message:string,factKey?:string,terminal?:boolean)=>issues.push({kind,message,...(factKey!==undefined?{factKey}:{}),...(terminal?{terminal}:{})});
   if(!value.pair.archived&&peer.launchFailure){add('launch_failed',`后台 ${peer.host} 启动失败：${peer.launchFailure.message}；消息已保留且未投递。修复原因后运行 nxbridge open ${peer.host} --member ${peer.id} 重试；详细诊断：nxbridge doctor`);return issues;}
-                                                            
+
   const failedTurn=()=>{if(health?.state==='failed'&&!value.questionPending)add('turn_failed',`${peer.host} turn ${health.turnId} failed${health.error?': '+health.error:''}`,JSON.stringify([peer.id,health.turnId]),true);};
   if(value.pair.archived||endpoint?.pendingContext)return issues;
   if(peer.host==='codex'&&integration.subagentHold&&!integration.subagentHold.observing)add('subagent_completion_held','Codex 的子代理已做完，尚未确认主线程接着处理（'+integration.subagentHold.reason+'）；请在原 Codex 窗口继续或查看 nxbridge status/doctor；不要重跑子代理',integration.subagentHold.batchId);
-                                                               
-                                                
+
+
   if(peer.state==='offline'){if(endpoint)failedTurn();return issues;}
   if(providerBlocked(health)){
     add('provider_retry',modelRequestText(health!.modelRequest!)+'；等待模型服务，必要时由用户检查供应商。');
@@ -96,14 +96,14 @@ export function pairIssues(value:PairObservation):PairIssue[]{
   }
   const contractSince=Math.max(integration.since,integration.nativeSessionAt??0,endpoint?.daemon?integration.firstNativeInteractionAt??now:0);
   if(value.replyContractActive===false&&now-contractSince>=grace)add('contract_inactive',`reply-link contract not verified by a current nxbridge interaction; seen-without-reply detection inactive; delivery and native-progress monitors remain active; ${peer.host==='codex'?(endpoint?.daemon?'shared-daemon Codex: tell user to continue in the existing Codex window '+peer.name+' (session '+peer.sessionId+'); current nxbridge MCP interaction verifies the contract; discovery/resume alone does not; do not ask to reopen/resume again or restart the shared daemon':peer.owner==='nxbridge'?partnerRestartAdvice(value.home):'user-owned Codex: tell user to reopen/resume original session id; AI must not restart it'):'native /reload-plugins in the original Claude window; other windows cannot reload it'}`);
-                                         
+
   if(peer.host==='claude'&&(now-integration.since>=grace||integration.mcpInteractionAt!==undefined&&(!endpoint?.questionSupport||integration.modSeenAt===undefined||now-integration.modSeenAt>=grace))){
     if(!endpoint?.questionSupport||now-(integration.modSeenAt??integration.since)>=grace||integration.mcpInteractionAt!==undefined&&integration.modSeenAt===undefined)add('mod_missing','no recent verified Mod registration/heartbeat; pure MCP may require extra native approval; '+claudeReload);
     else if(integration.modVersion!==value.version||value.modRevision!==undefined&&integration.modRevision!==value.modRevision)add('mod_stale',(integration.modVersion?`loaded Claude Mod ${integration.modVersion}/${integration.modRevision??'unknown'}, runtime ${value.version}/${value.modRevision??'unknown'}`:'loaded Claude Mod version unverified; possible old Mod')+'; '+claudeReload,JSON.stringify([integration.modRevision??integration.modVersion??null,value.modRevision??value.version]));
   }
   if(peer.host==='codex'){
     if(value.nativeHistory?.status==='unsupported')add('history_receipt_unverified','原生持久历史格式无法核验，消息只在完整调用与结果匹配后确认进入上下文；请查看 nxbridge doctor，勿重发正文');
-                                           
+
     const continuation=value.continuation;
     if(continuation&&(continuation.error||continuation.attempts>=3)){
       const exhausted=continuation.attempts>=3&&!continuation.uncertain;
@@ -116,8 +116,8 @@ export function pairIssues(value:PairObservation):PairIssue[]{
       else add('hooks_blocked',`hook failed (${integration.hookError.replace(/^hook\s+/i,'')}); ${diagnosisAdvice(value.home)}`);
     }
     else if((integration.hookTimeouts?.count??0)>=3&&now-integration.hookTimeouts!.firstAt>=HEALTH_UNVERIFIED_MS)add('hooks_timeout',`hook timeout after ${integration.hookTimeouts?.limitSeconds??10}s; info only, machine load may delay delivery; not a reason to restart`);
-                                                                                               
-                                                                            
+
+
     else if(!integration.hookTimeouts&&!integration.hookError&&!(integration.lastTurnId&&integration.lastHookTurnId===integration.lastTurnId)&&!(integration.lastTurnId&&(integration.failedTurnId===integration.lastTurnId||health?.state==='failed'&&health.turnId===integration.lastTurnId))&&(integration.turnsWithoutHook>=2||peer.state!=='busy'&&integration.lastTurnAt!==undefined&&now-integration.lastTurnAt>=grace&&(!integration.lastHookAt||integration.lastHookAt<integration.lastTurnAt)))add('hooks_missing',`no verified nxbridge hook event since ${new Date(integration.lastHookAt??integration.since).toISOString()}; possible untrusted/disabled hooks or old host; ${diagnosisAdvice(value.home)}`);
   }
   failedTurn();
@@ -138,7 +138,7 @@ export function pairIssues(value:PairObservation):PairIssue[]{
       add('busy_unanswered',`busy since ${new Date(peer.stateSince??peer.activityAt??now).toISOString()}; sync tip fired ${new Date(value.syncReminder.firedAt).toISOString()}, another sync period passed without a msg to you; last msg to you: ${last?last.id+' at '+new Date(last.createdAt).toISOString():'none'}; your msgs seen since its last send (<=3, newest first): ${value.unanswered.slice(0,3).map(m=>m.id).join(', ')}; native progress does not establish work on the current task`);
     }
     else if(health?.state==='networkRetrying'&&peer.host==='claude')add('turn_retrying',`${peer.host} native retry: ${health.retry?.message??'retry in progress'}; last progress ${new Date(health.lastProgressAt).toISOString()}`);
-                                                                        
+
     else if(health?.progressEvidence===false&&!['needsHuman','ready'].includes(health.state)&&now-health.lastProgressAt>=SILENCE_MS)add('progress_unverified',`${peer.host} turn ${health.turnId}: native progress observation unavailable for 10+ min (no event stream or latest-item read); not evidence of a stall; inspect original window/status`);
     else if(health&&now-health.lastProgressAt>=SILENCE_MS&&!['needsHuman','ready'].includes(health.state)&&(peer.host==='claude'||endpoint?.mode==='embedded'||health.tools.length))add(health.tools.length?'tool_wait':'turn_silent',`${peer.host} turn ${health.turnId}: ${health.tools.length?'waiting for native tool(s) '+health.tools.join(', '):'no observed progress'} for 10+ min; cause unknown, not proof of deadlock`);
     else if(!health&&now-Math.max(peer.stateSince??peer.activityAt??now,peer.activityAt??0)>=SILENCE_MS)add('progress_unverified',`${peer.host} reported busy for 10+ min; native progress observation unavailable; inspect original window/status, do not assume a hang`);
@@ -148,37 +148,37 @@ export function pairIssues(value:PairObservation):PairIssue[]{
 
 interface IssueNotice {id:string;recipient:string;kind:string;factKey?:string}
 interface Incidents {scope:string;issues:PairIssue[];notices:IssueNotice[];gone?:{kind:string;message:string;factKey?:string;firstSeenAt:number;goneAt:number}[]}
-                                                    
+
 export const TURN_FAILED_SETTLE_MS=30_000;
-                                                                                                                 
+
 function rejection(error:string|undefined):{status:number;type?:string}|undefined{
   const start=error?.indexOf('{')??-1;if(start<0)return;
   let value:any;try{value=JSON.parse(error!.slice(start));}catch{return;}
   const status=Number(value?.status??value?.error?.status);
   return Number.isInteger(status)&&status>=400&&status<=599?{status,...(typeof value?.error?.type==='string'?{type:value.error.type}:{})}:undefined;
 }
-                            
+
 function failureStatus(health:TurnHealth|undefined):{status?:number;kind?:string;type?:string}{
   const request=health?.modelRequest;
   if(request?.state==='failed')return{...(request.statusCode!==undefined?{status:request.statusCode}:{}),kind:request.kind,...(rejection(health?.error)?.type?{type:rejection(health?.error)!.type}:{})};
   const rejected=rejection(health?.error);
   return rejected?{status:rejected.status,kind:rejected.status===429?'quota':[401,403].includes(rejected.status)?'auth':'http',...(rejected.type?{type:rejected.type}:{})}:{};
 }
-                                                          
+
 const refusedRequest=(failure:{status?:number;kind?:string})=>failure.kind==='http'&&failure.status!==undefined&&failure.status>=400&&failure.status<500&&![401,403,408,429].includes(failure.status);
-                                     
+
 function failureCause(health:TurnHealth|undefined):string{
   const request=health?.modelRequest,failure=failureStatus(health),code=failure.status;
   const cause=request?.state==='failed'&&request.kind==='timeout'?'model request timeout':request?.state==='failed'&&request.kind==='network'?'provider unreachable':failure.kind==='quota'?`provider rate limit/quota (${code??429})`:failure.kind==='auth'?`provider rejected credentials (${code??'auth'})`:code&&code>=500?`provider unavailable (${code})`:code?`provider refused the request (${code}${failure.type?' '+failure.type:''})`:request?.state==='failed'?'model request failed':undefined;
   const error=health?.error?.replace(/\s+/g,' ').trim().slice(0,300);
   return [cause,error?'native error: '+error:undefined].filter(Boolean).join('; ')||'cause not reported';
 }
-                                                          
-                                                                                                                                                                                                                                 
-                                                                               
-                                                                                                            
-                                                                       
-                                                                                                                                                                    
+
+
+
+
+
+
 function automationStoppedText(peer:Peer,endpoint:Endpoint|undefined,kind:string,pickup:IntegrationEvidence['pickup'],continuation:{attempts:number;error?:string}|undefined):string{
   const facts=kind==='pickup_exhausted'
     ? `your partner ${peer.name} (${peer.host}) has not picked up your msg(s) after ${pickup?.attempts??'several'} wake attempts; automatic waking stopped; msgs stay in its durable inbox (nothing lost or replayed)${pickup?.error?'; last wake error: '+pickup.error.replace(/\s+/g,' ').slice(0,300):''}`
@@ -188,7 +188,7 @@ function automationStoppedText(peer:Peer,endpoint:Endpoint|undefined,kind:string
     : `It is a user-owned window: AI cannot restart it; tell the user the exact step: continue in the original ${peer.host} window "${peer.name}" (session ${peer.sessionId??'unknown'})${kind==='pickup_exhausted'?' and call claude.receive_messages there':''}; no restart, no resend.`;
   return `nxbridge runtime monitor (not partner reply or user msg): ${facts}. ${action} Meanwhile continue work that does not depend on it.`;
 }
-                                                                                                                                                     
+
 function turnFailedText(peer:Peer,health:TurnHealth|undefined,issue:PairIssue):string{
   const failure=failureStatus(health),persistent=failure.kind==='quota'||failure.kind==='auth';
   const decide=refusedRequest(failure)
@@ -197,9 +197,9 @@ function turnFailedText(peer:Peer,health:TurnHealth|undefined,issue:PairIssue):s
   return `nxbridge runtime monitor (not partner reply or user msg): your partner ${peer.name} (${peer.host}) turn ${health?.turnId??'unknown'} failed (observed ${new Date(issue.firstSeenAt??Date.now()).toISOString()}): ${failureCause(health)}. Native retries are exhausted; it will not resume this work by itself; nothing was replayed. ${decide} Repeat failures are rate-limited.`;
 }
 const CURRENT_MOD_PREFERENCE_MS=120_000;
-                                                                       
+
 const FLAP_MS=120_000;
-                                                                            
+
 const DEPENDENCY_MS=5*60_000,QUIET_MS=15*60_000,DELIVERY_STUCK_MS=3*60_000;
 export class PairAnomalies {
   constructor(private store:Store,private notices:DeliveryHealth,private version:string,private resources?:ResourceHealth,private home?:string,private deliveryHold?:(peer:Peer)=>CodexDeliveryHold|undefined,private hookIssues?:(peer:Peer)=>PairIssue[]){}
@@ -213,7 +213,7 @@ export class PairAnomalies {
   private normalizeEvidence(peer:Peer,value:IntegrationEvidence|undefined,scope:string):IntegrationEvidence{
     if(value?.scope!==scope)return{scope,since:Date.now(),turnsWithoutHook:0};
     if(!value.hookRuntime||this.store.endpoints(peer.id).some(endpoint=>endpoint.active&&codexRuntimeEndpoint(endpoint,value.hookRuntime!,'route')))return value;
-                                       
+
     const current={...value};delete current.hookError;delete current.hookTrustIssue;delete current.hookTimeouts;delete current.hookRuntime;return current;
   }
   private currentEvidence(peer:Peer,scope=this.scope(peer)):IntegrationEvidence{
@@ -239,13 +239,13 @@ export class PairAnomalies {
     if(input.pickup!==undefined){if(input.pickup)value.pickup=input.pickup;else delete value.pickup;}
     if(input.subagentHold!==undefined){if(input.subagentHold)value.subagentHold=input.subagentHold;else delete value.subagentHold;}
     if(input.wakeQueueError!==undefined){if(input.wakeQueueError)value.wakeQueueError=input.wakeQueueError;else delete value.wakeQueueError;}
-                                                        
+
     if(input.turn){value.lastTurnAt=Date.now();value.lastTurnId=input.turnId;value.turnsWithoutHook=input.turnId&&value.lastHookTurnId===input.turnId?0:value.turnsWithoutHook+1;}
     if(input.hook||input.hookSeen){value.lastHookAt=Date.now();value.turnsWithoutHook=0;}
     if(input.hook&&input.turnId)value.lastHookTurnId=input.turnId;
-                                                             
+
     if(input.turnFailed&&input.turnId&&value.lastTurnId===input.turnId&&value.lastHookTurnId!==input.turnId&&value.failedTurnId!==input.turnId){value.turnsWithoutHook=Math.max(0,value.turnsWithoutHook-1);value.failedTurnId=input.turnId;}
-                                                     
+
     if(input.hook){delete value.hookError;delete value.hookTimeouts;delete value.hookTrustIssue;delete value.hookRuntime;}
     if(input.nativeHook)value.nativeHookDurations=[...(value.nativeHookDurations??[]),input.nativeHook].slice(-40);
     if(input.hookError){
@@ -261,8 +261,8 @@ export class PairAnomalies {
     }
     if(input.hookTrustIssue!==undefined){if(input.hookTrustIssue)value.hookTrustIssue=input.hookTrustIssue;else delete value.hookTrustIssue;}
     const prior=value.modObservation??(value.modVersion||value.modRevision?{value:{version:value.modVersion,revision:value.modRevision},source:'prior-mod',context:value.scope,observedAt:value.modSeenAt??value.since}:undefined);
-                                                                    
-                                                                                   
+
+
     let incoming:{version?:string;revision?:string}={version:input.modVersion,revision:input.modRevision};
     if(input.modRevision!==undefined){
       const now=Date.now();
@@ -287,10 +287,10 @@ export class PairAnomalies {
       const receipt=this.store.setting<{sessionId?:string;reportedAt?:number;diagnostic:{consecutive:number;last_error:{at:number}}}>('modReceiptDiagnostic:'+peer.id);
       const hookIssues=this.hookIssues?.(peer)??[];
       if(hookIssues.length)value.issues=[...value.issues.filter(issue=>!hookIssues.some(extra=>extra.kind===issue.kind||extra.kind==='hooks_refresh_pending'&&issue.kind==='hooks_restart_required')),...hookIssues];
-                                                             
+
       const cleanup=peer.host==='codex'?readMcpCleanup(this.store,peer):undefined;
       if(cleanup?.survivors.length)value.issues.push({kind:'mcp_cleanup_incomplete',message:mcpCleanupMessage(cleanup.survivors),tier:1});
-                                                                          
+
       const same=(row:{kind:string;message:string;factKey?:string},issue:PairIssue)=>row.kind===issue.kind&&(issue.kind==='mod_stale'?row.message===issue.message:FACT_KINDS.has(issue.kind)?row.factKey===issue.factKey:true);
       const recent=previous?.scope===scope?[...previous.issues,...(previous.gone??[]).filter(row=>now-row.goneAt<FLAP_MS)]:[];
       for(const issue of value.issues){const old=recent.find(row=>same(row,issue));issue.firstSeenAt=old?.firstSeenAt??now;issue.asOf=integration.modObservation?.observedAt??now;}
@@ -298,9 +298,9 @@ export class PairAnomalies {
         const gone=[...previous.issues.filter(row=>!value.issues.some(issue=>same(row,issue))).map(row=>({kind:row.kind,message:row.message,...(row.factKey!==undefined?{factKey:row.factKey}:{}),firstSeenAt:row.firstSeenAt??now,goneAt:now})),...(previous.gone??[]).filter(row=>now-row.goneAt<FLAP_MS&&!value.issues.some(issue=>same(row,issue)))];
         if(gone.length)value.gone=gone;
       }
-                                                    
+
       const expected=eligible?this.store.expectedReplyFacts(pair.id,peer.id,binding?.activatedAt??pair.createdAt):[];
-                                                                                  
+
       const dependencySince=eligible?this.store.deliveryDependencySince(pair.id,peer.id):undefined,dependent=dependencySince!==undefined;
       const contact=Math.max(lastMessage?.createdAt??0,this.store.setting<number>('functionalDelivery:'+peer.id)??0);
       const waited=(since:number)=>dependent?now-Math.max(dependencySince!,contact,since):0;
@@ -313,10 +313,10 @@ export class PairAnomalies {
           case'provider_retry':case'turn_retrying':return dependent&&waited(issue.firstSeenAt??now)>=DEPENDENCY_MS?3:1;
           case'turn_silent':case'tool_wait':case'progress_unverified':return dependent&&waited(health?.lastProgressAt??issue.firstSeenAt??now)>=QUIET_MS?3:1;
           case'busy_unanswered':return expected.length?3:1;
-                                                                                                                        
-                                                           
+
+
           case'turn_failed':return issue.terminal&&['ready','unknown','offline'].includes(peer.state)&&age>=TURN_FAILED_SETTLE_MS?4:1;
-                                                        
+
           case'continuation_failed':case'pickup_exhausted':return issue.terminal&&peer.state==='ready'?4:1;
           case'delivery_accepted':case'delivery_sending':case'delivery_runtimeQueued':case'delivery_held':return age>=DELIVERY_STUCK_MS?3:2;
           default:return 3;
@@ -324,23 +324,23 @@ export class PairAnomalies {
       };
       const receiptFailed=receipt?.sessionId===peer.sessionId&&receipt.diagnostic.consecutive>0&&(receipt.reportedAt??receipt.diagnostic.last_error.at)>=(integration.modSeenAt??0);
       const staleIssue=value.issues.find(issue=>issue.kind==='mod_stale'),staleNotice=staleIssue?modStaleNotice(this.store,peer,staleIssue.firstSeenAt!,MOD_REVISION,now):undefined;
-                                       
+
       const targets=(issue:PairIssue):string[]=>tier(issue)<3?[]:issue.kind==='mod_missing'?[peer.id,recipient]:issue.kind==='mod_stale'?(!staleNotice?[]:[peer.id,...(receiptFailed?[recipient]:[])]):[recipient];
-                                                                        
+
       const noticeTier=(issue:PairIssue,target:string):3|4=>issue.kind==='mod_stale'&&target===peer.id?(staleNotice?.tier??3):tier(issue)===4?4:3;
-                                      
-                                                     
+
+
       for(const notice of previous?.notices??[])if(previous?.scope!==scope||!value.issues.some(issue=>issue.kind===notice.kind&&targets(issue).includes(notice.recipient)&&(!FACT_KINDS.has(issue.kind)||issue.factKey===notice.factKey))){this.notices.cancel(pair.id,notice.recipient,notice.id);this.store.event('health.pair.cancel',{pairId:pair.id,peerId:peer.id,recipient:notice.recipient,noticeId:notice.id,kind:notice.kind,scopeChanged:previous?.scope!==scope,inIssues:value.issues.some(issue=>issue.kind===notice.kind),site:site??null});}else value.notices.push(notice);
       const managed=this.store.setting<{pairId:string;state:string}>('managedRecovery:'+peer.id);
-                                                                     
+
       if(!pair.paused)for(const issue of value.issues.filter(issue=>(issue.kind==='subagent_completion_held'||issue.kind==='hooks_refresh_pending'&&issue.terminal||peer.launchFailure||!['paused','needsHuman','offline'].includes(peer.state)||peer.state==='offline'&&issue.kind==='turn_failed')&&(issue.kind!=='launch_failed'||managed?.pairId!==pair.id||managed.state==='closed')))for(const target of targets(issue)){
         const existing=value.notices.find(n=>n.kind===issue.kind&&n.recipient===target),id=existing?.id??randomUUID(),recipientPeer=target===peer.id?peer:partner,other=target===peer.id?partner:peer;
         if(!existing)value.notices.push({id,recipient:target,kind:issue.kind,...(FACT_KINDS.has(issue.kind)&&issue.factKey!==undefined?{factKey:issue.factKey}:{})});
         const fallback=target!==peer.id&&['mod_missing','mod_stale'].includes(issue.kind)?' User guidance only: the affected Claude window was already notified, but its Mod is missing or its latest receipt failed. Tell user to run native /reload-plugins there only if still unresolved; do not relay this to Claude or repeat a reload already handled.':'';
         const scope=noticeScope(pair,recipientPeer,other,(target===peer.id?binding:partnerBinding)?.epoch,(target===peer.id?partnerBinding:binding)?.epoch),evidence=issue.kind==='hooks_timeout'?resourceEvidence(this.resources?.snapshot().sample):'';let message=`nxbridge runtime monitor (not partner reply or user msg): ${peer.host}: ${issue.message}.${fallback} Facts only; inspect and decide; no task replay; AI actions limited to the explicitly scoped steps above.${evidence?' '+evidence:''}`;
         const tierFor=noticeTier(issue,target);
-                                                                              
-                                                                                                                                                                        
+
+
         if(issue.kind==='mod_stale'&&target===peer.id&&tierFor===4)message=`nxbridge: this window's Claude Mod is outdated (loaded ${integration.modRevision??integration.modVersion??'unknown'}, current ${MOD_REVISION}; current stable since ${new Date(issue.firstSeenAt??now).toISOString()}). Call reload_plugins once now: it reloads when this turn ends and does not disturb the current task. Later updates reload automatically, so this will not repeat. If the tool is unavailable, tell the user to run /reload-plugins in this window.`;
         if(issue.kind==='turn_failed')message=turnFailedText(peer,health,issue);
         else if(tierFor===4&&(issue.kind==='continuation_failed'||issue.kind==='pickup_exhausted'))message=automationStoppedText(peer,endpoint,issue.kind,integration.pickup,direct?.continuation);

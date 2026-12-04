@@ -29,7 +29,7 @@ async function observeForeground(store:Store,value:Takeover,host:Peer['host']):P
   if(candidates.some(result=>result.status==='rejected'))return;
   return candidates.flatMap(result=>result.status==='fulfilled'&&result.value?[result.value]:[]);
 }
-                                
+
 export class Takeovers {
   permissions?:Pick<TakeoverPermissions,'opened'|'foregroundMayHaveOpened'|'returned'>;
   constructor(private store:Store,private probe=probeProcesses,private observe=(value:Takeover,host:Peer['host'])=>observeForeground(store,value,host),private sessionState?:(peer:Peer)=>Promise<'alive'|'dead'|'unknown'>,private alive=liveProcess,private ancestors=processAncestors){}
@@ -37,7 +37,7 @@ export class Takeovers {
   allowsCodexSubscription(peer:Peer,endpoint:Endpoint):boolean{
     const lease=this.get(peer.id);if(!lease)return true;
     const original=lease.endpoint,native=endpoint.native??endpoint,held=original?.native??original;
-                                                
+
     return lease.kind==='remote'&&lease.peerId===peer.id&&lease.sessionId===peer.sessionId&&lease.pairId===this.store.pairFor(peer.id)?.id
       &&original?.mode==='app-server'&&original.address===endpoint.address&&original.epoch===endpoint.epoch
       &&original.bindingEpoch===endpoint.bindingEpoch&&!!endpoint.runtimeId&&original.runtimeId===endpoint.runtimeId
@@ -77,7 +77,7 @@ export class Takeovers {
     if(!current)return;
     if(current?.id!==lease.id||this.store.peer(peer.id).sessionId!==input.sessionId||this.store.pairFor(peer.id)?.id!==lease.pairId)throw new BridgeError('session_changed','接管核验期间会话或配对已经改变。');
     if(!currentHolder||!chain.some(identity=>identity.pid===currentHolder.pid&&identity.startedAt===currentHolder.procStart))throw new BridgeError('foreground_active','接管启动身份已经改变，未接纳其他窗口。');
-                                           
+
     const adopted=this.store.adopt(peer.id,input);this.store.updatePeer(peer.id,{owner:'nxbridge'});return this.store.peer(adopted.id);
   }
   begin(peer:Peer,endpoint?:Endpoint,handoffId?:string,controller?:Takeover['controller'],handle?:string,permissionBaseline?:TakeoverPermissionEvidence):Takeover{
@@ -107,7 +107,7 @@ export class Takeovers {
     const holderSet=()=>windows().map(window=>JSON.stringify([identityKey(window.foreground),window.sessionId])).sort().join('|'),before=holderSet();
     const others=[...new Map(windows().map(window=>window.foreground).filter(holder=>identityKey(holder)!==identityKey(value.foreground)).map(holder=>[identityKey(holder),holder])).values()];
     const identities=[...(value.foreground?[value.foreground]:[]),...others,...(backend?[backend]:[])];
-                                   
+
     const states=identities.every(native=>this.alive(native.pid))?identities.map(()=>'alive' as const):await this.probe(identities);
     const tui=value.foreground?states[0]:undefined,server=backend?states.at(-1):undefined;
     if(server!=='dead'&&states.slice(value.foreground?1:0,(value.foreground?1:0)+others.length).some(state=>state!=='dead'))return false;
@@ -117,17 +117,17 @@ export class Takeovers {
       const matches=await this.observe(value,this.store.peer(peerId).host);if(!matches)return false;
       if(this.get(peerId)?.id!==id)return false;
       if(matches.length===1){this.claim(peerId,id,matches[0]!);return false;}
-                                              
+
       observedAbsent=matches.length===0&&await this.sessionState?.(this.store.peer(peerId))==='dead';
     }
     if(tui!=='dead'&&!(outcome&&!value.foreground)&&!observedAbsent&&!(value.kind==='remote'&&server==='dead'))return false;
     const current=this.get(peerId);
-                                         
+
     if(current?.id!==id||identityKey(current.foreground)!==identityKey(value.foreground)||holderSet()!==before)return false;
     this.store.transaction(()=>{
       this.store.setSetting(key(peerId),null);
       const peer=this.store.peer(peerId);
-                                     
+
       const observed=!!current.foreground||windows().some(window=>window.sessionId===current.sessionId);
       const couldHaveOpened=observed||outcome!=='not_started';
       if(couldHaveOpened&&!current.foreground)this.permissions?.foregroundMayHaveOpened(current,peer);
@@ -139,7 +139,7 @@ export class Takeovers {
   }
 }
 
-                                          
+
 export function recordManagedAdoption(store:Store,peer:Peer,input:RegisterInput,original?:Endpoint):void{
   if(peer.host==='codex'&&hostingRecord(store,peer)?.released){writeHosting(store,peer,{phase:undefined,verified:true,reason:undefined});return;}
   if(store.setting(key(peer.id)))throw new BridgeError('foreground_active','原接管尚未结束，未覆盖其租约。');

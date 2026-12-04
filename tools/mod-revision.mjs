@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const workspace=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 export function synchronizeModRevision(root=workspace,{check=false}={}){
   const directory=path.join(root,'plugins/claude/hooks');
-                                                  
+
   const inputs=readdirSync(directory).filter(name=>name.endsWith('.js')&&name!=='integration-revision.js').sort();
   const hash=createHash('sha256');
   for(const name of inputs)hash.update(name+'\0'+readFileSync(path.join(directory,name),'utf8').replaceAll('\r\n','\n')+'\0');

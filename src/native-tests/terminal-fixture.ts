@@ -11,7 +11,7 @@ import { processIdentity, type ProcessIdentity } from '../process/process.js';
 import { recordOwnedProcess, rememberOwnedDescendants, releaseOwnedProcess, type OwnedProcessRecord } from '../process/owned-processes.js';
 import { assignGatedWindowsJob } from '../process/windows/windows-hook-identity.js';
 
-                                        
+
 const source=String.raw`
 using System;using System.IO;using System.Text;using System.Threading;using System.ComponentModel;using System.Runtime.InteropServices;using Microsoft.Win32.SafeHandles;
 public sealed class NxTerminal:IDisposable {
@@ -106,10 +106,10 @@ export class NativeTerminal {
   }
   static async start(root:string,home:string,exe:string,args:string[],cwd:string,env:NodeJS.ProcessEnv):Promise<NativeTerminal>{
     const host=path.basename(exe).toLowerCase().includes('claude')?'claude':'codex';
-                                                  
+
     const terminalArgs=host==='claude'&&!args.includes('--permission-mode')?[...args,'--permission-mode','default']:args;
     const directory=path.join(root,'terminal-'+randomUUID()),compiler=path.join(directory,'compiler'),ready=path.join(directory,'ready');mkdirSync(compiler,{recursive:true});
-                                                         
+
     const launcher=windowsPowerShell(),nativeReady=path.join(directory,'native-ready'),nativeCommand=[exe,...terminalArgs].map(windowsArgument).join(' '),startedAt=Date.now();
     const phases:{stage:string;at:number;elapsedMs:number;remainingMs:number}[]=[],mark=(stage:string)=>{const at=Date.now();phases.push({stage,at,elapsedMs:at-startedAt,remainingMs:Math.max(0,15000-(at-startedAt))});};
     mark('controller-spawn-requested');
@@ -131,7 +131,7 @@ export class NativeTerminal {
       return terminal;
     }catch(error){
       mark('startup-failed');let cleanupError:unknown;try{await terminal.close();}catch(failure){cleanupError=String(failure);}
-                                        
+
       throw new Error(String(error)+'\n'+JSON.stringify({terminalStartup:phases,...(cleanupError?{cleanupError}:{})})+'\n'+terminal.errors+'\n'+terminal.output,{cause:error});
     }
   }
@@ -141,17 +141,17 @@ export class NativeTerminal {
     while(!await check()){if(this.child.exitCode!==null||Date.now()>end)throw Error(reason+'\n'+this.errors+'\n'+stripVTControlCharacters(this.output).split(/\r?\n/).filter(v=>v.trim()).join('\n').slice(-4500));await delay(50);}
   }
   async prompt(value:string):Promise<void>{
-                                                   
+
     const offset=this.output.length;this.send(value);
     if(this.host==='claude'&&value)await this.wait(()=>stripVTControlCharacters(this.output.slice(offset)).replace(/\s+/gu,'').includes(value.replace(/\s+/gu,'')),'原生输入未回显',15000);
     await delay(this.host==='claude'?600:150);
-                                                   
+
     this.send((this.host==='codex'&&value?'\x1b[F':'')+'\r');
   }
   async close():Promise<void>{
     if(this.child.exitCode!==null){if(this.launch)await releaseOwnedProcess(this.launch.record);return;}
     try{
-                                               
+
       if(this.launch)await rememberOwnedDescendants(this.launch.home,this.launch.wrapper,this.launch.id);
     }catch(error){if((error as {code?:string}).code!=='process_missing')throw error;}
     finally{this.child.stdin.end('stop\n');await this.exited;if(this.launch)await releaseOwnedProcess(this.launch.record);}

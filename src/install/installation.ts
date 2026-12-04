@@ -62,10 +62,10 @@ export function planShim(home:string,options:{directories?:string[];pathValue?:s
   const directories=[...new Set((options.pathValue??persistent?.PATH??process.env.PATH??'').split(delimiter).filter(Boolean).map(directory=>path.resolve(directory.replace(/^"|"$/g,''))))];
   const stable=directories.filter(directory=>!temporaryPath(directory,persistent??process.env));
   const names=platform==='win32'?['nxbridge.exe','nxbridge.ps1','nxbridge.cmd','nxbridge','nxbridge.cjs']:['nxbridge'];
-                                                             
+
   const existing=stable.filter(directory=>names.some(name=>ownsFile(path.join(directory,name),home)));
   const userHome=persistent?.USERPROFILE??persistent?.HOME??homedir();
-                                                   
+
   const node=options.node??process.execPath,nodeDirectory=path.dirname(node);
   const candidates=options.directories?.map(directory=>({directory,reason:'使用显式指定且已经在 PATH 中的目录'}))??[
     ...existing.map(directory=>({directory,reason:'保留已有的 nxbridge 自有命令位置'})),
@@ -194,11 +194,11 @@ export function inspectInstallation(home:string):Record<string,unknown>{
   }catch(error){return{recorded:true,error:String(error)};}
 }
 
-                                        
+
 export function installedCacheStatus(home:string):{host:'claude'|'codex';directory:string;cacheVersion:string|null;nativeVersionAtUpdate:string|null;inventoryObservedAt:string|null;nativeInventoryLag:boolean;notice?:string}[]{
   try{
     const state=readJson<{cacheDirectories?:{host:'claude'|'codex';directory:string}[];cacheInventory?:{directory:string;nativeVersion:string|null;observedAt:string}[]}>(path.join(home,'setup-state.json'));
-                                           
+
     const inventories=new Map<string,string[]>();
     return(state.cacheDirectories??[]).filter(value=>{
       try{

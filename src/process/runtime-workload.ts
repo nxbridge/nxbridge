@@ -53,12 +53,12 @@ function jobConsole(candidate:ProcessIdentity,inWindowsJob:boolean):boolean{
 }
 const consoleParent=(candidate:ProcessIdentity,parent:ProcessIdentity)=>parent.pid===candidate.parentPid&&/^\d+$/.test(parent.startedAt)&&BigInt(candidate.startedAt)>=BigInt(parent.startedAt);
 
-                                              
+
 export function ownedWindowsConsoleInfrastructure(candidate:ProcessIdentity,scope:{inWindowsJob:boolean;nativeChain:readonly ProcessIdentity[]}):boolean {
   return jobConsole(candidate,scope.inWindowsJob)&&scope.nativeChain.some(parent=>consoleParent(candidate,parent));
 }
 
-                                   
+
 export async function assertRuntimeWorkloadIdle(workload: RuntimeWorkload): Promise<void> {
   const stale = await inspectRuntimeWorkload(workload);
   if (stale && await inspectRuntimeWorkload(workload))
@@ -85,12 +85,12 @@ async function inspectRuntimeWorkload({ native, owners, infrastructure }: Runtim
         if (process.pid !== native.pid) roots.push(process);
       }
     } else if (container.posixGroup && container.native && generation(container.native) === generation(native)) {
-                                            
+
       const current = await processIdentity(container.identity.pid);
       if (generation(current) !== generation(container.identity) || ended(current)) throw unavailable();
       structural.add(generation(current));roots.push(current);
     } else if (container.windowsJob) {
-                                            
+
       if (await ownedProcessState(container.identity) !== 'dead') throw unavailable();
     } else throw unavailable();
   }
@@ -128,7 +128,7 @@ async function inspectRuntimeWorkload({ native, owners, infrastructure }: Runtim
       try { if (await infrastructure?.(candidate,{inWindowsJob:jobMembers.has(generation(candidate)),nativeChain:roots,windowsJobMembers,inContainer:containerMembers.has(generation(candidate)),containerMembers:[...containerMembers.values()],processes})) continue; }
       catch (error) { failure = {error}; }
       if (await ownedProcessState(candidate) === 'dead') {
-                                                
+
         stale = true;
         continue;
       }
@@ -146,7 +146,7 @@ async function inspectRuntimeWorkload({ native, owners, infrastructure }: Runtim
       if (seen.size > 128) throw unavailable();
       const children = await posixChildren(frontier, deadline);
       if(container?.posixGroup&&children.some(child=>!scope.has(generation(child)))){
-                                                        
+
         const current=await processDescendants(container.identity,container);
         for(const member of current)if(!ended(member))containerMembers.set(generation(member),member);
         collect(current);
@@ -155,7 +155,7 @@ async function inspectRuntimeWorkload({ native, owners, infrastructure }: Runtim
       frontier = children.flatMap(child => seen.has(child.pid) ? [] : [child.pid]);
     }
   }
-                                                     
+
   await inspect([...scope.values()]);
   if (await ownedProcessState(native) !== 'alive') throw unavailable();
   return stale;
@@ -168,7 +168,7 @@ export function mcpCommands(servers: unknown): McpCommand[] {
       ? [{ command: server.command, args: server.args as string[] | undefined,...(typeof server.cwd==='string'?{cwd:server.cwd}:{}),...(server.env&&typeof server.env==='object'&&!Array.isArray(server.env)&&Object.values(server.env).every(value=>typeof value==='string')?{env:server.env as Record<string,string>}:{}) }] : []);
 }
 
-                                   
+
 export function pluginMcpCommands(inventory:unknown,configHome:string):McpCommand[]{
   const object=inventory&&typeof inventory==='object'?inventory as Record<string,unknown>:{};
   const plugins=Array.isArray(inventory)?inventory:Array.isArray(object.installed)?object.installed:Array.isArray(object.plugins)?object.plugins:[];
@@ -195,7 +195,7 @@ export function pluginMcpCommands(inventory:unknown,configHome:string):McpComman
   });
 }
 
-                                           
+
 export async function nativeMcpPath(native:ProcessIdentity):Promise<string|undefined>{
   if(process.platform!=='linux')return;
   let value:string|undefined;
@@ -231,7 +231,7 @@ export async function nxbridgeRuntimeInfrastructure(home: string, candidate: Pro
   return index > 0 && argv[index + 1] === 'mcp' && argv[index + 2] === '--host' && ['codex','claude'].includes(argv[index + 3] ?? '');
 }
 
-                                         
+
 export async function configuredMcpInfrastructure(native: ProcessIdentity, commands: readonly McpCommand[], candidate: ProcessIdentity,context:McpCommandContext={}): Promise<boolean> {
   if (candidate.parentPid !== native.pid || !candidate.image || !commands.length) return false;
   const observed = process.platform==='win32'?await readWindowsProcessArguments(candidate):await codexArguments(candidate);
@@ -239,7 +239,7 @@ export async function configuredMcpInfrastructure(native: ProcessIdentity, comma
   return commands.some(command=>matchesMcpCommand(candidate,observed,command,context));
 }
 
-                                               
+
 export async function codexNativeHelperInfrastructure(native:ProcessIdentity,candidate:ProcessIdentity,readArguments=codexArguments):Promise<boolean>{
   const name=process.platform==='win32'?'codex-code-mode-host.exe':'codex-code-mode-host';
   if(candidate.parentPid!==native.pid||!native.image||!candidate.image||!generationOrdered(native,candidate))return false;
@@ -250,7 +250,7 @@ export async function codexNativeHelperInfrastructure(native:ProcessIdentity,can
   return args.length===3&&args[1]==='--listen'&&args[2]==='grpc+stdio://';
 }
 
-                                                      
+
 export async function verifyMcpRoot(native:ProcessIdentity,root:ProcessIdentity,verify:(candidate:ProcessIdentity)=>Promise<boolean>,io={identity:processIdentity,state:ownedProcessState}):Promise<boolean>{
   try{
     const accepted=await verify(root);if(accepted||root.image)return accepted;
@@ -258,13 +258,13 @@ export async function verifyMcpRoot(native:ProcessIdentity,root:ProcessIdentity,
     if(generation(candidate)!==generation(root)||candidate.parentPid!==root.parentPid||candidate.parentPid!==native.pid)throw unavailable();
     return await verify(candidate);
   }catch(error){
-                                              
+
     if(await io.state(root)==='dead')return false;
     throw error;
   }
 }
 
-                                                  
+
 export function createMcpWorkload(native:ProcessIdentity,commands:readonly McpCommand[],context:McpCommandContext={},additionalRootProof?:(root:ProcessIdentity)=>Promise<boolean>){
   const proofs=new Map<string,Promise<boolean>>();
   const groups=new Map<string,McpGroupProof>();
@@ -309,7 +309,7 @@ export function createMcpWorkload(native:ProcessIdentity,commands:readonly McpCo
       const chain=scope.processes?ancestry(candidate,scope):await processAncestors(candidate.pid,32),index=chain.findIndex(parent=>generation(parent)===generation(native));
       if(!chain[0]||generation(chain[0])!==generation(candidate)||index<=0)return false;
       const root=chain[index-1]!;
-                                               
+
       if(scope.containerMembers.some(member=>generation(member)===generation(root))||!await rootVerified(root))return false;
       if(scope.processes)await prepareGroups(scope);
       const key=generation(root);let proof=groups.get(key);

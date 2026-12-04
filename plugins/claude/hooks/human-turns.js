@@ -1,5 +1,5 @@
-                                
-                                   
+
+
 export class HumanTurns {
   pending = new WeakMap();
   latest = new WeakMap();
@@ -13,14 +13,14 @@ export class HumanTurns {
     return candidate.text === text || candidate.command && text.includes('<command-name>/' + candidate.command + '</command-name>');
   }
   consume(context, pending, index) {
-                                                        
+
     const after = pending[index].after;
     const remaining = pending.filter((value, position) => position > index || value.after !== after);
     if (remaining.length) this.pending.set(context, remaining); else this.pending.delete(context);
   }
   evidence(context,candidate,turn) {
     const entry=candidate.entry;
-                                             
+
     if(entry && this.input.get(context)===entry && entry.first===turn && candidate.origin && turn.turnId && candidate.text===turn.text) {
       this.input.delete(context);
       return {human_origin:candidate.origin,human_turn_id:turn.turnId,human_input_at:turn.startedAt};
@@ -30,7 +30,7 @@ export class HumanTurns {
   submit(context, event, result, before, entry, origin) {
     if (result?.drop !== undefined || typeof result?.text !== 'string') return false;
     const current = this.latest.get(context);
-                                               
+
     const candidate = { after: event.turnId ?? before?.turnId, text: result.text, command: event.command?.name,entry,origin };
     const pending = this.pending.get(context) ?? [];
     pending.push(candidate);
@@ -38,7 +38,7 @@ export class HumanTurns {
       this.consume(context, pending, pending.length - 1);
       return { turnId: current.turnId,...this.evidence(context,candidate,current) };
     }
-                                        
+
     if (pending.length > 64) pending.splice(0, pending.length - 64);
     this.pending.set(context, pending);
     return false;

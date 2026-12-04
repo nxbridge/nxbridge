@@ -165,7 +165,7 @@ test('回收补证无法及时定位早先轮次时，尾部正向回执仍可�
     {type:'response_item',payload:{type:'function_call',name:'receive_messages',namespace:'claude',call_id:'latest'}},
     {type:'response_item',payload:{type:'function_call_output',call_id:'latest',output:{messages:[{message_id:'received'}]}}},
   ]);
-                                     
+
   t.mock.method(performance,'now',()=>0);
   try{
     const result=await catchUpCodexHistory(file,id,Date.parse('2026-11-26T10:05:00Z'));
@@ -205,7 +205,7 @@ test('大历史只读取新增完整行；部分尾行不抹掉已验证回执�
 });
 
 test('普通输出按旧版解码结果保留检查点，跨块与缓存释放不改变调用或回执',async t=>{
-                                           
+
   const legacyMessages=(output:any):any[]=>{
     if(typeof output==='string'){try{return legacyMessages(JSON.parse(output));}catch{return[];}}
     if(Array.isArray(output))return output.filter(item=>item?.type==='text'||item?.type==='input_text').flatMap(item=>legacyMessages(item.text));
@@ -250,7 +250,7 @@ test('普通输出按旧版解码结果保留检查点，跨块与缓存释放�
   call('repeated-output',true);output('repeated-output','ordinary text');output('repeated-output',JSON.stringify(nested));
   call('receive-across',true);call('ordinary-across',false);call('plain-across',false);
   const before={turnId,calls:[...calls],outputs:[...outputs]},expectedBefore=structuredClone(before),prefix=rows.map(row=>JSON.stringify(row)).join('\n')+'\n';
-                                          
+
   writeFileSync(file,prefix+JSON.stringify({type:'event_msg',payload:{type:'agent_message',message:'x'.repeat(10*1024*1024)+JSON.stringify(nested)}})+'\n','utf8');
   const first=await readCodexHistory(file,sessionId,{checkpoint:true});assert.equal(first.status,'supported');assert.equal(first.complete,false);assert.ok(first.checkpoint);
   const state=(checkpoint:NonNullable<typeof first.checkpoint>)=>({turnId:checkpoint.turnId,calls:checkpoint.calls,outputs:checkpoint.outputs});
@@ -261,7 +261,7 @@ test('普通输出按旧版解码结果保留检查点，跨块与缓存释放�
   const suffixStart=rows.length,acrossValue=[{type:'input_text',text:'Wall time: 0.2 seconds'},{type:'text',text:JSON.stringify(nested)}];
   for(const messageId of output('receive-across',acrossValue))receipts.push({messageId,turnId,itemId:'receive-across',callId:'receive-across'});
   output('ordinary-across',JSON.stringify(nested));output('plain-across','Process exited with code 0\nOutput:\nordinary text');
-                                         
+
   rows.push({type:'response_item',payload:{type:'function_call_output',output:JSON.stringify(nested)}});
   call('out-of-order',false);output('out-of-order','ordinary late output');
   appendFileSync(file,rows.slice(suffixStart).map(row=>JSON.stringify(row)).join('\n')+'\n{"type":','utf8');

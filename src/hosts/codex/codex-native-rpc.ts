@@ -4,7 +4,7 @@ import { loadedCodexThreads } from './codex-restart.js';
 
 interface Waiting {nextAt:number;checking:boolean;wedged:boolean;pending:Set<object>}
 
-                                               
+
 function controlThread(method:string,params:unknown):string|undefined{
   const id=(params as {threadId?:unknown}|undefined)?.threadId;
   return typeof id==='string'&&/^(?:turn\/(?:start|steer|interrupt|settings\/update)|thread\/(?:read|resume|unsubscribe|delete|inject_items|name\/set|settings\/update|queue\/[^/]+|backgroundTerminals\/[^/]+))$/.test(method)?id:undefined;
@@ -24,11 +24,11 @@ export class CodexNativeRpc extends RpcClient {
     });
   }
 
-                                            
+
   seal():void{this.sealed=true;}
   hasHandoffPending():boolean{return [...this.waiting.values()].some(state=>state.checking);}
 
-                                        
+
   resumeForHandoff(args:Record<string,unknown>,options:Required<Pick<RpcRequestOptions,'timeout'|'beforeSend'>>&Pick<RpcRequestOptions,'onResponse'>):Promise<any>{
     return super.request('thread/resume',args,{...options,mutation:true});
   }
@@ -36,7 +36,7 @@ export class CodexNativeRpc extends RpcClient {
     if(this.sealed)throw Object.assign(new BridgeError('handoff_sealed','原协调器已封存，未向原生连接发送请求。'),{phase:'prepare'});
   }
 
-                                           
+
   confirmThreadAbsent(id:string):void{this.waiting.delete(id);this.emit('threadAbsent',id);}
 
   private hold(state:Pick<Waiting,'wedged'>):RuntimeRecoveryHold{
@@ -65,7 +65,7 @@ export class CodexNativeRpc extends RpcClient {
     if(state){
       if(!state.checking&&this.now()>=state.nextAt){
         state.checking=true;
-                                               
+
         try{await this.independentEvidence(id,state);}
         finally{state.checking=false;state.nextAt=this.now()+30000;}
       }
@@ -80,7 +80,7 @@ export class CodexNativeRpc extends RpcClient {
     try{return await super.request<T>(method,params,{...options,onLateSuccess});}
     catch(error){
       if((error as BridgeError).code!=='timeout')throw error;
-                                           
+
       state=this.waiting.get(id);
       if(!state){
         state={nextAt:this.now()+30000,checking:true,wedged:false,pending:new Set()};
@@ -90,7 +90,7 @@ export class CodexNativeRpc extends RpcClient {
         this.emit('threadUnconfirmed',id);
       }
       state.pending.add(evidence);
-                           
+
       if(options.mutation)throw error;
       throw this.hold(state);
     }

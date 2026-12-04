@@ -7,7 +7,7 @@ import { disabledMember } from '../../broker/member-state.js';
 import {BridgeError} from '../../shared/errors.js';
 import {isEmbeddedWake,type Host} from '../../types.js';
 
-                                              
+
 async function request(home:string,method:string,params:unknown,timeout:number):Promise<any>{
   let token:string;try{token=ipcToken(home);}catch(error){throw Object.assign(error as Error,{hookUnsubmitted:true});}
   return new Promise((resolve,reject)=>{

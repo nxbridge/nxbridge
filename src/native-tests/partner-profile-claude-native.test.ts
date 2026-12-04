@@ -16,7 +16,7 @@ import { stopOwnedProcess } from '../process/process-stop.js';
 import { nativeOwnership } from '../process/owned-native.js';
 import { ClaudeAdapter } from '../hosts/claude/adapter.js';
 
-                                                              
+
 test('Windows 原生后台 Claude：新建核对、被结束后以同一会话恢复，保留模型与推理强度且不改用户设置',{skip:process.platform!=='win32',timeout:175000},async t=>{
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),claudehome=path.join(root,'claude'),codexhome=path.join(root,'codex');
   for(const directory of [home,claudehome,codexhome])mkdirSync(directory);
@@ -39,7 +39,7 @@ test('Windows 原生后台 Claude：新建核对、被结束后以同一会话�
   writeConfiguration(home,[{key:'partners.claude.model',value:'opus'},{key:'partners.claude.effort',value:'high'}],'setup');
   writeFileSync(path.join(codexhome,'config.toml'),'web_search="disabled"\n[features]\napps=false\nremote_plugin=false\n','utf8');
   writeFileSync(path.join(claudehome,'.claude.json'),JSON.stringify({hasCompletedOnboarding:true,customApiKeyResponses:{approved:[env.ANTHROPIC_API_KEY.slice(-20)],rejected:[]},projects:{[root.replaceAll('\\','/')]:{hasTrustDialogAccepted:true}}}),'utf8');
-                                        
+
   const settings=JSON.stringify({skipDangerousModePermissionPrompt:true,permissions:{defaultMode:'default'},env:{ANTHROPIC_API_KEY:env.ANTHROPIC_API_KEY,ANTHROPIC_BASE_URL:env.ANTHROPIC_BASE_URL,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'}});writeFileSync(path.join(claudehome,'settings.json'),settings,'utf8');
   await setupPublish();const userSettings=readFileSync(path.join(claudehome,'settings.json'),'utf8'),native=await processIdentity(process.pid);
   await brokerCall<any>('register',{host:'codex',sessionId:'profile-source',cwd:root,kind:'root',permission:'prompting',endpoint:{mode:'embedded',address:'',epoch:'source',pid:process.pid,procStart:native.startedAt}});
@@ -66,7 +66,7 @@ test('Windows 原生后台 Claude：新建核对、被结束后以同一会话�
   assert.ok(models.every(value=>value===profile.model));assert.equal(readFileSync(path.join(claudehome,'settings.json'),'utf8'),userSettings);assert.deepEqual(errors,[]);
   assert.equal(restored?.handle,ownership.handle,'原生管理器重建时必须保留原 handle，不能创建副本');
   t.diagnostic(JSON.stringify({stage:'recovered',sessionId:current.sessionId,beforePid:endpoint.pid,afterPid:rebound.pid,profile:current.partner_profile,requests,realModelCalls:0}));
-                                               
+
   const settled=Date.now()+15000;while(status.peers.find((p:any)=>p.id===peer.id)?.state!=='ready'){assert.ok(Date.now()<settled,'恢复后的任务未结束');await delay(100);status=await brokerCall('status');}
   await brokerCall('pause');
   const controller=await claudeBackgroundHost(await processIdentity(restored!.native!.pid)),daemon:any=readJson(path.join(claudehome,'daemon.status.json'));

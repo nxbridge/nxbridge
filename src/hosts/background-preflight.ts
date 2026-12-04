@@ -4,7 +4,7 @@ import { probeIndependentWindows } from '../process/windows/windows-background.j
 import { deferBackgroundRetry, requireBackgroundRetry } from './background-state.js';
 import {describeError} from '../shared/errors.js';
 
-                                          
+
 export async function verifyBackgroundContext(home:string):Promise<void>{
   if(process.platform!=='win32')return;
   requireBackgroundRetry(home);

@@ -20,7 +20,7 @@ function sameNative(value:HealthSnapshot,native:Native):boolean{
   const endpoint=value.senderEndpoint,recorded=endpoint?.native??(endpoint?.pid?{pid:endpoint.pid,procStart:endpoint.procStart}:undefined);
   return recorded?.pid===native.pid&&recorded.procStart===native.procStart;
 }
-                                                        
+
 export async function collectRuntimeNotices(home:string,host:Host,sessionId:string,native:Native,contextKey?:string,modVersion?:string,modRevision?:string,options:{admit?:boolean;noticeId?:string;binding?:{key:string;epoch:string};deadline?:number;readyBoundary?:boolean;onDeferred?:()=>void}={}):Promise<RuntimeNotice[]>{
   const timeout=(limit:number)=>remainingTime(options.deadline,limit);
   if(!installationEnabled(home))return[];
@@ -29,12 +29,12 @@ export async function collectRuntimeNotices(home:string,host:Host,sessionId:stri
   if(value.sender.enabled===false)return[];
   const claimant={host,peerId:value.sender.id,sessionId,...native};
   if(options.binding&&(value.binding?.key!==options.binding.key||value.binding.epoch!==options.binding.epoch))return[];
-                                   
+
   if(options.admit!==false&&options.deadline!==undefined&&options.deadline-performance.now()<4500)return[];
   if(value.change&&!value.change.admitted)return updateHealthSnapshot(home,host,sessionId,contextKey,(_health,current,storage)=>sameNative(current,native)?changeNotices(storage,current.sender,options):[],native,timeout(3000))??[];
   if(value.pair.archived&&!value.loss)return[];
   if(value.partner.enabled===false)return[];
-                                                
+
   if(value.loss)return updateHealthSnapshot(home,host,sessionId,contextKey,(_health,current,storage)=>{
     if(!current.loss||current.loss.id!==value.loss!.id||!sameNative(current,native))return[];
     return lossNotices(storage,current.sender,current.loss,options);
@@ -51,7 +51,7 @@ export async function collectRuntimeNotices(home:string,host:Host,sessionId:stri
     }
     finally{rpc.close();}
   }catch(error){
-                                            
+
     if(requested&&options.admit!==false&&(error as {uncertain?:boolean}).uncertain===true)throw error;
     const code=(error as {code?:string}).code??'';
     if(!['ENOENT','ECONNREFUSED','ECONNRESET','EPIPE','disconnected','broker_timeout','timeout','ETIMEDOUT'].includes(code))throw error;
@@ -75,7 +75,7 @@ export async function collectRuntimeNotices(home:string,host:Host,sessionId:stri
     health.observe(current.pair,current.sender,current.partner,current.counts,availability,true,current.scope);
     if(['paused','needsHuman','offline'].includes(current.sender.state))return[];
     const notices=options.noticeId?([health.get(current.pair.id,current.sender.id,options.noticeId)].filter(Boolean) as RuntimeNotice[]):options.admit===false?health.peek(current.pair.id,current.sender.id,true):health.take(current.pair.id,current.sender.id,true);
-                                                     
+
     const fresh=notices.filter(n=>!n.source);
     return options.admit===false?fresh.map(n=>noticeSignal(n) as RuntimeNotice):fresh.flatMap(n=>{const prepared=health.prepare(current.pair.id,current.sender.id,n.id,current.scope,true);return prepared?[prepared]:[];});
   },native,timeout(3000))??[];

@@ -51,14 +51,14 @@ async function runSelectedCli(host:Host,args:string[],selection:HostLaunch,optio
   try{
     control=host==='claude'?await beginTestControl(options.home??bridgeHome(),selection.configHome):undefined;
     const guard=options.beforeSpawn,background=args.includes('--bg');
-                                       
+
     if(background)await guard?.();
     const settings={cwd:options.cwd??selection.cwd,env:options.env??selection.env,timeout:options.timeout??15000,maxBuffer:8*1024*1024};
     const argv=host==='claude'?claudeLaunchArgs(exe.prefix,args,settings.cwd):[...exe.prefix,...args];
     let refusal:{error:unknown}|undefined;
     const refuse=(error:unknown):never=>{refusal={error};throw error;};
     try{
-                                        
+
       if(!background)return(await executeContainedCommand(exe.command,argv,{...settings,home:options.home??bridgeHome(),onSpawn:options.onSpawn,
         beforeSpawn:guard&&(()=>{try{return guard()?.catch(refuse);}catch(error){return refuse(error);}})})).stdout;
       const pending=execute(exe.command,argv,{...settings,windowsHide:true,encoding:'utf8'});

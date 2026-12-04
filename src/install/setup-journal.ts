@@ -57,7 +57,7 @@ function cacheCommittedAt(intent:CacheIntent,at:number):number{
     if(intent.before[file]===intent.after[file])continue;
     let target=path.join(intent.target,file);
     if(intent.after[file]===undefined){
-                                           
+
       while(target!==intent.target&&!existsSync(target))target=path.dirname(target);
     }
     const info=lstatSync(target,{throwIfNoEntry:false});
@@ -79,12 +79,12 @@ function finish(home:string,intent:Intent,checkpoint:Checkpoint):void{
   if(intent.kind==='cache'&&intent.version===2&&intent.userHookContent){
     const deferred=deferredCodexUserHookJournal(home,intent.temporaryToken!),earlier=text(deferred);
     if(earlier!==null){
-                                            
+
       if(earlier!==text(file))conflict([file,deferred],'钩子待补录日志身份冲突');
     }else{
       try{publishCodexUserHookContentChange(home,intent.userHookContent);}
       catch{
-                                                   
+
         retryWindowsFileOperation(()=>renameSync(file,deferred),file);
         try{syncDirectory(home);}
         catch(error){process.stderr.write(`nxbridge：钩子待补录日志已移交（${deferred}）。无法确认目录已同步到磁盘（${describeError(error)}）。\n`);}
@@ -109,13 +109,13 @@ function apply(home:string,intent:Intent,checkpoint:Checkpoint=()=>{},cached?:Ca
     }
   }else{
     if(intent.temporaryToken!==undefined&&(typeof intent.temporaryToken!=='string'||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(intent.temporaryToken)))conflict([pendingFile(home)],'缓存临时令牌格式无效，请恢复原记录后重试');
-                                               
+
     if(intent.host==='claude'){delete intent.before['.orphaned_at'];delete intent.after['.orphaned_at'];}
     if(!cached){
       safeTree(home,intent.source);safeTree(intent.hostHome,intent.target);
       const contents=new Map<string,Buffer>();
       if(!existsSync(intent.source)||!isDeepStrictEqual(snapshot(intent.source,intent.host,contents),intent.after))conflict([intent.source],'插件恢复来源缺失或已改变，请恢复该目录后重试');
-                                                     
+
       if(intent.temporaryToken)for(const file of Object.keys(intent.after)){
         const temporary=path.join(intent.target,file)+'.'+intent.temporaryToken+'.tmp';
         if(existsSync(temporary)){safeTree(intent.hostHome,temporary);retryWindowsFileOperation(()=>unlinkSync(temporary),temporary);}
@@ -123,7 +123,7 @@ function apply(home:string,intent:Intent,checkpoint:Checkpoint=()=>{},cached?:Ca
       cached={current:existsSync(intent.target)?snapshot(intent.target,intent.host):{},contents};
     }
     const changed=cacheChanges(intent,cached.current);if(changed.length)conflict(changed.map(file=>path.join(intent.target,file)));
-                                               
+
     for(const file of Object.keys(intent.before).filter(file=>intent.after[file]===undefined)){
       const target=path.join(intent.target,file);
       if(existsSync(target))retryWindowsFileOperation(()=>unlinkSync(target),target);
@@ -140,11 +140,11 @@ function apply(home:string,intent:Intent,checkpoint:Checkpoint=()=>{},cached?:Ca
   }
   const refreshHomes=intent.kind==='files'?intent.hookRefreshHomes??[]:intent.host==='codex'&&!isDeepStrictEqual(intent.before,intent.after)?[intent.hostHome]:[];
   if(refreshHomes.length){
-                                          
+
     if(!intent.hookRefresh){
       intent.hookRefresh=refreshHomes.map(configHome=>captureCodexHookRefresh(home,configHome,randomUUID()));
       if(intent.kind==='cache'&&intent.version===2&&intent.userHookContent){
-                                                    
+
         intent.userHookContent.at=cacheCommittedAt(intent,intent.userHookContent.at);
       }
       atomicWriteText(pendingFile(home),json(intent));
@@ -161,15 +161,15 @@ function commit(home:string,intent:Omit<FilesIntent,'process'|'version'|'owner'>
   const userHookContent=intent.kind==='cache'&&intent.host==='codex'&&!isDeepStrictEqual(intent.before,intent.after)?
     planCodexUserHookContentChange(home,intent.hostHome,intent.before,intent.after):undefined;
   const value={...intent,...(intent.kind==='cache'?{temporaryToken:randomUUID()}:{}),...(userHookContent?{userHookContent}:{}),version:userHookContent?2:1,owner:managedMarker(home),process} as Intent;
-                                          
+
   atomicWriteText(pendingFile(home),json(value),{exclusive:true});checkpoint(value.label+':intent');
   apply(home,value,checkpoint,cached);
 }
 
 export async function recoverSetup(home:string,dryRun=false):Promise<string[]>{
   if(!existsSync(pendingFile(home)))return[];
-                                              
-                                    
+
+
   let lock:DatabaseSync|undefined;
   if(!dryRun){
     const file=path.join(home,'setup-recovery.db');
@@ -177,10 +177,10 @@ export async function recoverSetup(home:string,dryRun=false):Promise<string[]>{
     catch(error){lock?.close();if((error as {errcode?:number}).errcode===5)throw new BridgeError('setup_in_progress','另一个进程正在恢复安装，请等它结束后重试；没有停止该进程。');throw new BridgeError('setup_recovery_lock',`无法取得安装恢复锁 ${file}：${error instanceof Error?error.message:String(error)}。请先关闭正在恢复的 setup/update，再运行一次同样的命令；未修改配置或权限。`);}
   }
   try{
-                                    
+
   if(!existsSync(pendingFile(home)))return[];
   let intent:Intent;try{intent=JSON.parse(readFileSync(pendingFile(home),'utf8'));}catch{conflict([pendingFile(home)],'恢复记录无法读取，请从备份恢复该记录后重试');}
-                                        
+
   const knownVersion=intent?.version===1||intent?.version===2&&intent.kind==='cache'&&intent.host==='codex'&&
     typeof intent.temporaryToken==='string'&&!!intent.userHookContent&&sameDirectory(intent.userHookContent.configHome,intent.hostHome)&&
     Array.isArray(intent.userHookContent.windows)&&Number.isFinite(intent.userHookContent.at);
@@ -210,12 +210,12 @@ export async function commitCache(home:string,host:'codex'|'claude',hostHome:str
   const writer=await owner();
   if(!cacheBelongsTo(target,host,home))throw new BridgeError('cache_conflict',`${target} 无法核验为 ${home} 这套 nxbridge 安装的自有缓存，未覆盖。请确认当前 NXBRIDGE_HOME 与 ${host} 配置目录是否配套；若缓存属于另一套安装，请使用那套安装维护，或让不同安装使用独立的 ${host} 配置目录后重新执行 setup。`);
   safeTree(home,source);safeTree(hostHome,target);
-                                              
+
   const contents=new Map<string,Buffer>(),before=snapshot(target,host),after=snapshot(source,host,contents);
   commit(home,{kind:'cache',label:'cache:'+host,host,hostHome,source,target,before,after},{pid:writer.pid,startedAt:writer.startedAt},checkpoint,{current:before,contents});
 }
 
-                                            
+
 export async function repairCodexCache(home:string,hostHome:string,target:string,source?:string,checkpoint?:Checkpoint):Promise<boolean>{
   const writer=source?await owner():undefined;
   const fail=(reason:string):never=>{throw new BridgeError('cache_conflict',`${target} 的插件缓存不完整，${reason}，未覆盖无法核验的内容。请先等使用该配置目录的 Codex 会话退出，保存并将这个目录移到插件缓存目录之外，再用原 Codex 命令和配置目录执行 plugin add nxbridge@nxbridge-local --json；该命令会启用插件，如果原先禁用，请随后再次禁用。最后运行 nxbridge update。`);};
@@ -235,7 +235,7 @@ export async function repairCodexCache(home:string,hostHome:string,target:string
   try{safeTree(home,source);}catch{fail('私有载荷来源无法核验：'+source);}
   const contents=new Map<string,Buffer>(),after=snapshot(source,'codex',contents);
   const unknown=Object.keys(before!).filter(file=>after[file]===undefined);if(unknown.length)fail('存在未登记的文件 '+unknown.join('、'));
-                                            
+
   commit(home,{kind:'cache',label:'cache:codex',host:'codex',hostHome,source,target,before:before!,after},{pid:writer!.pid,startedAt:writer!.startedAt},checkpoint,{current:before!,contents});
   return true;
 }

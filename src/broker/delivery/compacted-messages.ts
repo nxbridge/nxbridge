@@ -10,7 +10,7 @@ function exchange(item:any):Exchange|undefined{
   return match?.[1] as Exchange|undefined;
 }
 
-                                               
+
 function outputIds(value:any,kind:Exchange,ids:Set<string>):void{
   if(typeof value==='string'){try{outputIds(JSON.parse(value),kind,ids);}catch{}return;}
   if(Array.isArray(value)){for(const block of value)if(['text','input_text','output_text'].includes(block?.type))outputIds(block.text,kind,ids);return;}
@@ -22,11 +22,11 @@ function outputIds(value:any,kind:Exchange,ids:Set<string>):void{
   if(value.structuredContent)outputIds(value.structuredContent,kind,ids);
 }
 
-                                            
+
 async function windowStart(file:FileHandle,size:number,check:()=>void):Promise<number>{
   let position=size,boundaries=0,fragments:Buffer[]=[];
   const boundary=(parts:Buffer[])=>{
-                                             
+
     const line=parts.length===1?parts[0]!:Buffer.concat(parts);
     if(!line.includes('"compacted"'))return false;
     try{return JSON.parse(line.toString('utf8')).type==='compacted';}catch{return false;}
@@ -45,7 +45,7 @@ async function windowStart(file:FileHandle,size:number,check:()=>void):Promise<n
   return 0;
 }
 
-                                       
+
 export async function compactedMessageIds(transcript:string,budgetMs=3000):Promise<string[]>{
   const deadline=performance.now()+budgetMs,signal=AbortSignal.timeout(budgetMs),check=()=>{signal.throwIfAborted();if(performance.now()>=deadline)throw Error('压缩窗口读取超过时间预算');};
   check();const file=await open(transcript,'r');let start:number,size:number;

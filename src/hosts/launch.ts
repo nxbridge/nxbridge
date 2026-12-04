@@ -43,7 +43,7 @@ export function launchMode(args:string[]):LaunchSelection{
       if(key==='--remote-auth-token-env')tokenEnv=value;
     }
   }
-                                        
+
   if(endpoint)return{mode:'remote',endpoint,...(tokenEnv?{tokenEnv}:{})};
   return{mode:'native'};
 }
@@ -71,7 +71,7 @@ export async function interactive(host:Host,args:string[],onStarted?:(child:Chil
 export async function launchCodex(args:string[]):Promise<number>{
   const config=loadConfig(),home=bridgeHome(),selected=launchMode(args),sessionId=resumeThreadArgument(args),launchProfile=selectHostLaunch('codex',config,{foreground:true,...(process.env.CODEX_HOME?{configHome:process.env.CODEX_HOME}:{})});
   let endpoint=selected.endpoint;
-                                                 
+
   if(sessionId&&!endpoint){
     let target:any;
     try{if(managedRuntimes(home).some(({value})=>value.state==='ready'&&value.pid&&liveProcess(value.pid)&&value.configHome&&sameDirectory(value.configHome,launchProfile.configHome))){
@@ -85,7 +85,7 @@ export async function launchCodex(args:string[]):Promise<number>{
   let foreground:{pid:number;procStart:string}|undefined;
   try{return await interactive('codex',launch,async child=>{
     const identity=await processIdentity(child.pid!);foreground={pid:identity.pid,procStart:identity.startedAt};
-                                      
+
     try{await brokerCall('codex.foreground.started',{endpoint,...(sessionId?{session_id:sessionId}:{}),foreground},{timeout:5000,mutation:true});await brokerCall('codex.connect',{endpoint,...(selected.endpoint?{bearerToken:tokenFromEnvironment(selected.tokenEnv)}:{})},{timeout:15000});if(sessionId)await brokerCall('codex.foreground.prepare',{endpoint,session_id:sessionId,cwd:launchProfile.cwd,home:launchProfile.configHome},{timeout:15000,mutation:true});}
     catch(error){process.stderr.write('nxbridge：原生窗口已启动，通信观察暂未连接：'+String(error)+'\n');}
   },{launch:launchProfile});}

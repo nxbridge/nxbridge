@@ -5,11 +5,11 @@ import type { TestContext } from 'node:test';
 import { cleanupTestProcesses, registerTestDirectory } from '../../process/test-processes.js';
 import {delay} from '../../shared/time.js';
 
-                                                        
+
 function prepareFixtureRemoval(directory:string):void{
   for(const entry of readdirSync(directory,{withFileTypes:true})){
     const filename=path.join(directory,entry.name);
-                                                                  
+
     if(entry.isSymbolicLink()){unlinkSync(filename);continue;}
     if(entry.isDirectory())prepareFixtureRemoval(filename);else if(entry.isFile())chmodSync(filename,0o666);
   }
@@ -22,9 +22,9 @@ async function removeFixture(directory:string):Promise<void>{
   }catch(error){
     const code=(error as NodeJS.ErrnoException).code;
     if(code==='ENOENT'&&!existsSync(directory))return;
-                                                     
+
     if(attempt>=6||!['ENOENT','EBUSY','EPERM','ENOTEMPTY','EMFILE','ENFILE'].includes(code??''))throw error;
-                                        
+
     await delay(200*(attempt+1));
   }
 }
@@ -35,7 +35,7 @@ export function temporaryDirectory(root=tmpdir()):{directory:string;cleanup:()=>
 }
 export function temporary(t:TestContext):string{const tmp=temporaryDirectory();t.after(tmp.cleanup);return tmp.directory;}
 
-                                            
+
 export function temporaryAlias(t:TestContext):string{
   const root=temporary(t),actual=path.join(root,'actual'),alias=path.join(root,'alias');
   mkdirSync(actual);symlinkSync(actual,alias,process.platform==='win32'?'junction':'dir');

@@ -36,8 +36,8 @@ function readDaemonPid(filename:string):number|undefined{
 
 export async function windowsQueueSocketVacant(filename:string,launch:HostLaunch,home:string,run=executeContainedCommand):Promise<boolean>{
   try{lstatSync(filename);}catch(error){if(absent(error))return true;}
-                                               
-                                            
+
+
   try{
     await run(launch.executable.command,['app-server','proxy','--sock',filename],{cwd:launch.cwd,env:launch.env,home,timeout:1500,maxBuffer:8192});
     return false;
@@ -45,13 +45,13 @@ export async function windowsQueueSocketVacant(filename:string,launch:HostLaunch
     const failure=error as {code?:unknown;killed?:boolean;signal?:unknown;stderr?:unknown};
     if(failure.code!==1||failure.killed||failure.signal||typeof failure.stderr!=='string')return false;
     const [context,cause,detail]=failure.stderr.trim().split(/\r?\n/).filter(Boolean).slice(-3);
-                                  
+
     return context==='Error: failed to connect to socket at '+filename&&cause==='Caused by:'
       &&detail!==undefined&&/\(os error (?:10061|2|3)\)$/.test(detail);
   }
 }
 
-                                                 
+
 async function defaultSocketVacant(filename:string,launch:HostLaunch,home:string):Promise<boolean>{
   if(process.platform==='win32')return windowsQueueSocketVacant(filename,launch,home);
   return new Promise(resolve=>{
@@ -66,7 +66,7 @@ async function defaultSocketVacant(filename:string,launch:HostLaunch,home:string
 const defaults={run:runCli,control:configClient,identity:processIdentity,dedicated:verifyDedicatedCodex,
   daemon:codexIsManagedDaemon,unixSocket:proveUnixCodexSocket,live:liveProcess,socketVacant:defaultSocketVacant};
 
-                                    
+
 export async function queueCodexWake(home:string,config:BridgeConfig,peer:Peer,endpoint:Endpoint,options:CodexQueueOptions,io=defaults):Promise<CodexQueueReceipt>{
   const {sessionId}=peer,{address,configHome,pid,procStart}=endpoint,{clientUserMessageId,message}=options;
   if(peer.host!=='codex'||!['root','fork'].includes(peer.kind)||!sessionId||!uuid.test(sessionId)||!configHome||!path.isAbsolute(configHome)
@@ -87,7 +87,7 @@ export async function queueCodexWake(home:string,config:BridgeConfig,peer:Peer,e
   const launchOriginal=()=>{
     const state=profileState(home);
     const profile=[...(state.observations??[]),...state.profiles].find(value=>value.host==='codex'&&value.sourceSession===sessionId&&value.sourcePid===pid&&value.sourceGeneration===procStart&&sameDirectory(value.configHome,configHome)&&sameHostImage(value.exe,image,'codex'));
-                                      
+
     const launch=selectHostLaunch('codex',{...config,codexHome:undefined,codexBinary:undefined,codexCommand:undefined},{home,cwd:peer.cwd,sessionId,configHome,executable:image,record:profile,unobserved:!profile},state);
     launch.executable={command:image,prefix:[]};
     for(const name of Object.keys(launch.env))if(name.toUpperCase()==='NXBRIDGE_CODEX_REMOTE_TOKEN')delete launch.env[name];
@@ -110,13 +110,13 @@ export async function queueCodexWake(home:string,config:BridgeConfig,peer:Peer,e
     catch(error){
       if(absent(error))return null;
       if(process.platform!=='win32'||file!==socket||!['EACCES','EPERM'].includes((error as NodeJS.ErrnoException).code??''))throw collision();
-                                                      
+
       const {dev,ino,mtimeMs}=lstatSync(path.dirname(file));return['parent',dev,ino,mtimeMs];
     }
   }));
   const verifyEmbedded=async(launch:HostLaunch)=>{
     if(!await io.socketVacant(socket,launch,home))throw collision();
-                                           
+
     for(const file of daemonFiles){
       const daemonPid=readDaemonPid(file);
       if(daemonPid&&io.live(daemonPid)&&await io.daemon(await io.identity(daemonPid)))throw collision();
@@ -144,7 +144,7 @@ export async function queueCodexWake(home:string,config:BridgeConfig,peer:Peer,e
     if(attempted)throw unavailable();
     await original();
     if(endpoint.daemon?!daemonPidMatches():!embedded&&privateRuntime().id!==runtimeId)throw unavailable();
-                                       
+
     const stamp=embedded?embeddedSnapshot():undefined;
     if(embeddedLaunch)await verifyEmbedded(embeddedLaunch);
     await options.beforeSubmit();
@@ -156,7 +156,7 @@ export async function queueCodexWake(home:string,config:BridgeConfig,peer:Peer,e
   try{
     let result:unknown;
     if(options.requestRemote){
-                                                   
+
       result=await options.requestRemote(params,authorize);
     }else{
       control=await io.control(config,home,embeddedLaunch);
@@ -172,7 +172,7 @@ export async function queueCodexWake(home:string,config:BridgeConfig,peer:Peer,e
     if(error instanceof DeliveryError&&!error.uncertain)throw error;
     throw Object.assign(new DeliveryError('queue_result_unknown','Codex 队列提交结果未知，保留原预约。',true),{cause:error});
   }finally{
-                                      
+
     try{await control?.close();}catch{                   }
   }
 }

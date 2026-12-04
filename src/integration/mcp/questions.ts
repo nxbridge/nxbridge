@@ -16,14 +16,14 @@ export const codexAskSchema=z.object({questions:z.array(codexQuestion).min(1).ma
 const claudeAskSchema=z.array(claudeQuestion).min(1).max(4);
 const answerSchema=z.object({request_id:text,questions:z.array(z.unknown()).optional(),annotations:z.record(z.string(),z.unknown()).optional(),action:z.enum(['answer','needs_user','ask_user']).default('answer'),answers:z.record(z.string(),z.unknown()).optional(),rationale:z.string().optional()}).strict();
 
-                                 
+
 const optionJson={type:'object',properties:{label:{type:'string',description:'display text; keep recommended marker eg "(Recommended)"'},description:{type:'string',description:'effect if chosen'}},required:['label','description'],additionalProperties:false};
-                                               
-                                                      
+
+
 export const codexQuestionJson={type:'object',properties:{id:{type:'string',description:'stable id'},header:{type:'string',description:'short group label'},question:{type:'string',description:'full standalone question'},isOther:{type:'boolean',description:'allow free text, default true'},options:{type:'array',minItems:2,maxItems:4,items:optionJson,description:'give if user may decide (claude user form needs 2-4)'}},required:['id','header','question'],additionalProperties:false};
-                                                                                                    
+
 export const ASK_TOOL={name:'ask',description:'ask claude: returns pending+request_id at once (pending != answer); answer/timeout later as partner msg w/ same request_id; claude.status shows state; default timeout 10min. '+QUESTION_ROUTING_INSTRUCTIONS,inputSchema:{type:'object' as const,properties:{questions:{type:'array',minItems:1,maxItems:3,items:codexQuestionJson}},required:['questions'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}};
-                                                                                                              
+
 const questionEchoJson={...codexQuestionJson,properties:{...codexQuestionJson.properties,multiSelect:{type:'boolean'},options:{...codexQuestionJson.properties.options,items:{...optionJson,properties:{...optionJson.properties,preview:{type:'string'}}}}}};
 export const ANSWER_TOOL={name:'answer_question',description:'answer pending claude q: request_id + answers for every question id + rationale. user must decide -> action=needs_user + rationale, omit answers (claude asks user natively). questions: optional exact echo. no counter-ask',inputSchema:{type:'object' as const,properties:{request_id:{type:'string'},questions:{type:'array',maxItems:4,items:questionEchoJson},action:{type:'string',enum:['answer','needs_user']},answers:{type:'object',additionalProperties:{type:'object',properties:{answers:{type:'array',items:{type:'string'}}},required:['answers'],additionalProperties:false}},rationale:{type:'string'}},required:['request_id'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}};
 
@@ -45,13 +45,13 @@ export function codexView(q:PartnerQuestion){return q.items.map(({id,header,ques
 export function claudeView(q:PartnerQuestion){return q.items.map(({header,question,options,multiSelect})=>({question,header,options:options??[],multiSelect}));}
 export function questionResult(q:PartnerQuestion):Record<string,unknown>{
   const answers=q.answers&&(q.format==='codex'?q.answers:Object.fromEntries(q.items.map(item=>[item.question,q.answers![item.id]!.answers.join(', ')])));
-                                       
-                                                      
+
+
   const needsUser=q.format==='claude'?'user must decide; ask user natively with saved questions':q.fallback==='mod_unavailable'?'claude answer tool unavailable; tell user to reload/enable nxbridge Mod, then re-ask; native ask only if user typed task in your window':'user must decide: re-ask claude w/ 2-4 options per q; native ask only if user typed task in your window';
   return{request_id:q.id,status:q.status,...(q.terminalReason?{reason:q.terminalReason}:{}),...(answers?{answers,source:q.source,rationale:q.rationale,...(q.annotations?{annotations:q.annotations}:{})}:{}),...(q.status==='timed_out'?{message:'no partner answer; if needed re-ask claude; native ask only if user typed task in your window'}:{}),...(q.status==='needs_user'?{rationale:q.rationale,message:needsUser}:{}),expires_at:new Date(q.expiresAt).toISOString()};
 }
 
-                                        
+
 export class Questions {
   private waiters=new Map<string,Set<{handoff:boolean;finish:(error?:BridgeError)=>void}>>();
   private waitingPaused=false;
@@ -71,7 +71,7 @@ export class Questions {
     q.originEpoch=this.store.bindings.current(sender.id)?.epoch;
     q.respondentEpoch=this.store.bindings.current(q.to)?.epoch;
     return this.store.transaction(()=>{
-                                                              
+
       const body=JSON.stringify({type:'nxbridge.question',request_id:q.id,questions:q.items,expires_at:new Date(q.expiresAt).toISOString(),instruction:'answer_question: all answers+rationale; unsure -> escalate to user; no counter-ask'});
       q.messageId=this.store.accept(pair,sender,body,'question:'+q.id).id;this.store.saveQuestion(q);
       if(sender.host==='codex'&&this.store.endpoint(q.to)?.questionSupport===false){
@@ -96,7 +96,7 @@ export class Questions {
     if(input.action==='ask_user'){
       if(peer.host!=='claude'||q.format!=='codex'||input.answers!==undefined)throw new BridgeError('invalid_upgrade','只有 Claude 回答 Codex 时可使用 ask_user，且不能同时提交答案。');
       if(q.status==='awaiting_user')throw new BridgeError('awaiting_user','这个问题已经在等待原生用户回答，不能重复弹表单。');
-                                                         
+
       if(q.items.some(item=>!item.options||item.options.length<2)){q.fallback='no_options';q.rationale='claude user form needs 2-4 options per q; some q lack them';return this.finish(q,'needs_user',key,input);}
       return this.store.transaction(()=>{q.status='awaiting_user';q.formLease=randomUUID();const receipt={request_id:q.id,status:q.status,form_lease:q.formLease,questions:claudeView(q)};q.submissions={...q.submissions,[key]:{input,receipt}};this.store.saveQuestion(q);this.changed(q.id);return receipt;});
     }
@@ -174,7 +174,7 @@ export class Questions {
   }
   sweep():void{
     for(const q of this.store.questions(true))this.store.faults.sync('question_sweep:'+q.id,()=>this.store.transaction(()=>{if(!this.enabled(q))return;const pair=this.store.pairFor(q.from);if(!pair||pair.id!==q.pairId||pair.paused)this.finish(q,'cancelled');else if(q.expiresAt<=Date.now())this.finish(q,'timed_out');}));
-                                                     
+
     for(const q of this.store.expiredQuestionRoutes())this.store.faults.sync('question_route:'+q.id,()=>this.store.transaction(()=>{if(this.enabled(q)){q.terminalReason='user_routing_timed_out';this.finish(q,'timed_out',undefined,undefined,false);}}));
   }
   async wait(peer:Peer,id:string,handoff=false):Promise<Record<string,unknown>>{

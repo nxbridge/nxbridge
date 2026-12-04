@@ -120,7 +120,7 @@ test('Mod 异常只由本窗口处理；缺失或最近回执失败才给对端�
 test('只有明确且尚未解决的原生拒绝在轮次结束后产生一次告警，非零退出仅为工具事实',t=>{
   const {store,broker,c,x}=fixture(t),pair=store.pair(c.id,x.id),base={turnId:'turn',lastProgressAt:Date.now(),lastEventAt:Date.now(),state:'ready' as const,tools:[]};
   const health={...base,nativeIssue:{kind:'approval_denied' as const,turn_id:'turn',item_id:'tool',at:Date.now()}},detect=(value=health)=>broker.pairAnomalies.observe(pair,x,value);
-                             
+
   detect();detect();assert.equal(store.events().filter(event=>event.type==='health.pair.alert'&&(event.data as any).kind==='native_denied').length,0);assert.equal(broker.deliveryHealth.hasPending(pair.id,c.id),false);
   assert.equal(broker.pairAnomalies.issues(x.id)[0]?.kind,'native_denied');
   broker.pairAnomalies.observe(pair,x,{...base,nativeIssue:{...health.nativeIssue,kind:'tool_failed',exit_code:1}});assert.deepEqual(broker.pairAnomalies.issues(x.id),[]);

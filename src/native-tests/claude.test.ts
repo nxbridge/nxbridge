@@ -58,18 +58,18 @@ test('官方 Claude：消息、搭档问答、来源路由与可取消等待', {
   const restoreEnvironment=overrideEnvironment(env);
   t.after(async()=>{
     clearInterval(trace);
-                                                   
+
     try{await temp.cleanup();}finally{model.closeAllConnections();await new Promise<void>(resolve=>model.close(()=>resolve()));restoreEnvironment();}
   });
-                                  
+
   const wrapper=path.join(directory,'claude-wrapper.mjs'),nativeClaude=resolveCli('claude');
   writeFileSync(wrapper,`import {spawn} from 'node:child_process';delete process.env.NXBRIDGE_OWNED_LAUNCH;const c=spawn(${JSON.stringify(nativeClaude.command)},[...${JSON.stringify(nativeClaude.prefix)},...process.argv.slice(2)],{env:process.env,stdio:'inherit',windowsHide:true});c.on('exit',code=>process.exit(code??1));c.on('error',()=>process.exit(1));`,'utf8');
   const config={...DEFAULT_CONFIG,compatibilityWake:'strict' as const,claudeCommand:[process.execPath,wrapper],claudeHome:claudehome};
   writeFileSync(path.join(nxhome,'config.json'),JSON.stringify(config));
-                               
+
   const nativeCwd=process.platform==='win32'?(await execute(windowsPowerShell(),['-NoProfile','-NonInteractive','-Command','(Get-Location).Path'],{cwd:directory,windowsHide:true})).stdout.trim():directory;
   const shortCwd=process.platform==='win32'?(await execute(windowsPowerShell(),['-NoProfile','-NonInteractive','-Command','$fs=New-Object -ComObject Scripting.FileSystemObject; $fs.GetFolder((Get-Location).Path).ShortPath'],{cwd:directory,windowsHide:true})).stdout.trim():directory;
-                                              
+
   const projects=Object.fromEntries([directory,nativeCwd,shortCwd,realpathSync(directory)].map(p=>[p.replaceAll('\\','/'),{hasTrustDialogAccepted:true}]));
   writeFileSync(path.join(claudehome,'.claude.json'),JSON.stringify({hasCompletedOnboarding:true,customApiKeyResponses:{approved:[env.ANTHROPIC_API_KEY!.slice(-20)],rejected:[]},projects}));
   writeFileSync(path.join(claudehome,'settings.json'),JSON.stringify({crossSessionInbound:'accept',autoUpdatesChannel:'stable',env:{ANTHROPIC_API_KEY:env.ANTHROPIC_API_KEY,ANTHROPIC_BASE_URL:env.ANTHROPIC_BASE_URL,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'}}));
@@ -79,7 +79,7 @@ test('官方 Claude：消息、搭档问答、来源路由与可取消等待', {
   const installedPlugins=JSON.parse(await runCli('claude',['plugin','list','--json']));
   const runtime=await processIdentity(process.pid);
   const source=await brokerCall('register',{host:'codex',sessionId:'codex-fixture',cwd:directory,name:'Codex 测试搭档',kind:'root',permission:'prompting',endpoint:{mode:'embedded',address:'',epoch:'fixture',pid:process.pid,procStart:runtime.startedAt}});
-                                                           
+
   await pairLegacyClaude(nxhome,directory,config,source.id);
   assert.equal(requests.length,0);
   checkpoint='initial-delivery';
@@ -116,7 +116,7 @@ test('官方 Claude：消息、搭档问答、来源路由与可取消等待', {
   assert.ok(['contextObserved','responded'].includes(status.messages.find((m:any)=>m.id===incoming.message_id).state),'正文必须已进入上下文；自动关联回复可能已将回执推进到 responded');
   assert.ok(mainRequests.some(r=>r.tools?.some((v:any)=>/answer_question$/.test(v.name))),'Mod 未注册 answer_question');
   const launches=await brokerCall<any>('launch.status');assert.equal(launches.profiles.some((profile:any)=>profile.host==='claude'&&profile.sourceSession===sessionId),false,'自有后台 Claude 不能覆盖用户启动记录');assert.ok(launches.observations.some((profile:any)=>profile.host==='claude'&&profile.sourceSession===sessionId),'Mod 没有绑定自有会话的实际配置目录');
-                                 
+
   const noticeId=randomUUID(),target=status.peers.find((p:any)=>p.sessionId===sessionId),sender=status.peers.find((p:any)=>p.sessionId==='codex-fixture');
   const targetEndpoint=status.endpoints.find((e:any)=>e.peerId===target.id&&e.active),noticeAdapter=new ClaudeAdapter(DEFAULT_CONFIG);
   try{await noticeAdapter.deliver(target,targetEndpoint,{...status.messages.find((m:any)=>m.id===incoming.message_id),id:noticeId,body:'nxbridge runtime monitor (not partner reply): 原生通知验收',inReplyTo:null,notice:true},sender);}
@@ -146,7 +146,7 @@ test('官方 Claude：消息、搭档问答、来源路由与可取消等待', {
   assert.equal((await brokerCall('status')).questions.find((q:any)=>q.id===questionId).source.kind,'partner');
   await waitUntil(async()=>requests.some(r=>r.messages?.some((m:any)=>Array.isArray(m.content)&&m.content.some((v:any)=>v.type==='tool_result'&&v.tool_use_id==='native-question-codexAsk'))));
   const answerReceipt=requests.flatMap(r=>r.messages??[]).flatMap(m=>Array.isArray(m.content)?m.content:[]).find(v=>v.type==='tool_result'&&v.tool_use_id==='native-question-codexAsk');assert.equal(Boolean(answerReceipt.is_error),false);assert.match(JSON.stringify(answerReceipt.content),/answered/);
-                                          
+
   await waitUntil(async()=> (await brokerCall('status')).peers.some((p:any)=>p.sessionId===sessionId&&p.state==='ready'));
   for(const scenario of ['claudeAsk',process.env.NXBRIDGE_TEST_ASK_HOLD_MS?'timeout':'needsUser']){
     phase=scenario;

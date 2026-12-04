@@ -1,6 +1,6 @@
-                                                
+
 const CLASS_TEXT = { bypass: '全部放行类（含计划模式）', prompting: '需确认类' };
-                                                   
+
 const SOURCE_FIX = {
   policy: '这是组织的托管策略，只有管理员能改',
   project: '这是项目设置（.claude/settings.json）里设的，删掉其中的 crossSessionInbound 即可',
@@ -15,9 +15,9 @@ export const permissionText = guide => !guide ? undefined
   : guide.state === 'class_mismatch' && guide.receiver_class === 'bypass' ? `本窗口是${CLASS_TEXT.bypass}、Codex 是${CLASS_TEXT.prompting}，Codex 的消息会被拦下等你审核：在审核框放行，或按 Shift+Tab 把本窗口切到普通模式`
   : guide.state === 'class_mismatch' ? `Codex 是全部放行模式、本窗口不是，Codex 的消息会被拦下等你审核：在审核框放行，或让 Codex 不用全部放行模式运行`
   : undefined;
-                                                               
-                                            
-                                                                                      
+
+
+
 const PAIR_STATES = new Set(['class_mismatch', 'held', 'refused']);
 export function pairPermission(guide) {
   if (!PAIR_STATES.has(guide?.state)) return undefined;
@@ -30,8 +30,8 @@ export function pairPermission(guide) {
     model: `tell user now: Codex replies to this window ${guide.state === 'refused' ? 'are refused' : 'are held for user approval (approval dialog; unhandled ~5 min -> expire, never delivered)'}; fix: ${fix}`,
   };
 }
-                                                                     
-                                                              
+
+
 const RECENT_MS = 30 * 60_000;
 const count = value => Number.isInteger(value) && value > 0 ? value : 0;
 const recent = (side, now) => typeof side?.latest_at === 'number' && now - side.latest_at <= RECENT_MS;

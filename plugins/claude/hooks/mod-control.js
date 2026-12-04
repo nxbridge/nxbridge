@@ -2,24 +2,24 @@ import { prepareRead, attachRead, closeRead, smallRead } from './mod-read.js';
 import { smallWrite } from './mod-write.js';
 import { stopDeadline } from './mod-deadline.js';
 let active,ending,modVersion,modRevision,diagnostics,carried,sessionFacts;
-                                                         
+
 export function noteReceiptFailure(op,error,consecutive){diagnostics={consecutive,last_error:{op,code:typeof error?.code==='string'?error.code:'unknown',at:Date.now()}};}
-                                                               
+
 export function setModVersion(version,revision){selfOff=false;modVersion=typeof version==='string'&&version?version:undefined;modRevision=revision;active=undefined;ending=undefined;}
 export async function captureContext($){
   const sessionId=await $.session.id();
   if(!active||active.sessionId!==sessionId){
     const contextReason=ending&&ending.context===active?ending.reason:undefined;
     active={sessionId,cwd:await $.session.cwd(),inbox:await $.env.get('CLAUDE_CODE_MESSAGING_SOCKET'),contextStart:true,...(contextReason?{contextReason}:{})};
-                                                                                      
+
     if(carried?.sessionId===sessionId)active.nativePermission=carried.value;
     applySessionFacts(active);
     ending=undefined;
   }
   return active;
 }
-                                                            
-                                                                                                                              
+
+
 function noteSessionFacts(sessionId,facts){
   const base=sessionFacts?.sessionId===sessionId?sessionFacts:{sessionId};
   sessionFacts={...base,...facts};
@@ -34,24 +34,24 @@ export async function observeInteractive($,value){
   const sessionId=await $.session.id();
   noteSessionFacts(sessionId,{interactive:typeof value==='boolean'?value:undefined});
 }
-                                                 
-                                                                   
-                                        
-                                               
+
+
+
+
 const publishing=new WeakMap();
 export const ownedProfileContext=context=>!!context&&publishing.get(context)?.owned===true;
 export function markContextStarted(context){publishing.set(context,{...publishing.get(context),started:true});}
 export async function publishFacts($,context){
   const mode=context?.nativePermission?.mode,decision=context?.nativeDecision,inbound=context?.nativeInbound,state=context&&publishing.get(context);
   if(!state?.started||!inbound||!decision&&(!mode||mode==='unknown'))return;
-                                 
+
   const profile=context.nativeProfile,key=JSON.stringify([context.binding?.epoch??null,mode??null,decision?.bash??null,decision?.rule??null,inbound.policy,inbound.source??null,profile?.model??null,profile?.flag??null,profile?.effective??null,profile?.effortOverride??null,profile?.effortUnverified??false,profile&&Object.hasOwn(profile,'runtimeEffort')?[profile.runtimeEffort]:[]]);
   if(state.published===key)return;
   state.published=key;
   try{await call($,'register',{context});}catch{if(state.published===key)delete state.published;}
 }
-                                                                        
-                                                                               
+
+
 const PROBE_COMMAND='nxbridge-permission-probe --noop';
 export async function observeDecision($){
   const context=await captureContext($);
@@ -64,17 +64,17 @@ export async function observePermission($,event){
   if(event.agent_id||event.agent_transcript_path)return;
   const context=await captureContext($);
   if(event.session_id!==context.sessionId)return;
-                                    
+
   context.nativePermission={mode:typeof event.permission_mode==='string'?event.permission_mode:'unknown',observedAt:Date.now()};
   carried={sessionId:context.sessionId,value:context.nativePermission};
   if(typeof event.transcript_path==='string'&&event.transcript_path)noteSessionFacts(context.sessionId,{transcriptPath:event.transcript_path});
 }
-                                                                            
-                                                                    
+
+
 const INBOUND_RANK={accept:1,hold:2,refuse:3};
 export function effectiveInbound(values){return inboundDecision(values).policy;}
-                                                                                            
-                                             
+
+
 export function inboundDecision(values){
   const known=value=>Object.hasOwn(INBOUND_RANK,value);
   let policy,source;
@@ -93,14 +93,14 @@ export async function observeInbound($){
   try{
     const sources=['policy','flag','user','project','local'],values={};
     for(const source of sources){const settings=await $.settings.read({source});if(settings&&Object.hasOwn(settings,'crossSessionInbound'))values[source]=settings.crossSessionInbound;}
-                                                                                                           
+
     const expiry=await $.settings.read({key:'dialogExpiry'}),timeout=Number(await $.env.get('CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS'));
     const decision=inboundDecision(values);
     context.nativeInbound={policy:decision.policy,source:decision.source,...(typeof expiry==='string'&&expiry.length<=20?{dialogExpiry:expiry}:{}),...(Number.isSafeInteger(timeout)&&timeout>0?{dialogTimeoutMs:timeout}:{}),observedAt:Date.now()};
   }catch{context.nativeInbound={policy:'unknown',observedAt:Date.now()};}
 }
-                                                                                                    
-                                                            
+
+
 const profileModel=value=>typeof value==='string'&&value.length>0&&value.length<=200?value:undefined;
 const profileEffort=value=>typeof value==='number'&&Number.isFinite(value)?value:typeof value==='string'&&value.length>0&&value.length<=40?value:undefined;
 const profileValues=(model,effort)=>{const value={...(profileModel(model)?{model}:{}),...(profileEffort(effort)!==undefined?{effort}:{})};return Object.keys(value).length?value:undefined;};
@@ -139,21 +139,21 @@ export function observeEffortAppend($,event,result,context){try{
   effortCommands.delete(context);
   const effort=confirmedEffort(stdout[1]);
   if(effort===undefined&&(/^(?:Cancelled$|Kept effort level as |Invalid argument: |Failed to set effort level: |Not applied: CLAUDE_CODE_EFFORT_LEVEL=|CLAUDE_CODE_EFFORT_LEVEL=|Usage: \/effort [\[<]|Current effort level: |Effort level: auto\b|Ultracode (?:needs dynamic workflows enabled|isn't available on |on \(this session only\):|off\. Effort stays ))/.test(stdout[1])||/^[^\s]+ is session-scoped and won't reach the remote process\./.test(stdout[1])))return;
-                                                 
+
   context.nativeProfile={...context.nativeProfile,...(effort!==undefined?{runtimeEffort:effort}:{}),effortUnverified:effort===undefined,observedAt:Date.now()};
   scheduleProfileRead($);
 }catch{}}
 export function scheduleProfileRead($){
   if(!ownedProfileContext(active))return;
   const context=active;
-                                                  
+
   $.clock.after(0,async()=>{try{
     if(isOff()||active!==context||!ownedProfileContext(context))return;
     await observeProfile($);
     if(active===context&&!isOff())await publishFacts($,context);
   }catch{}});
 }
-                                                    
+
 const bypassClass=mode=>mode==='bypassPermissions'||mode==='plan'||mode==='bypass';
 export function predictedHold(context,fromMode){
   const policy=context?.nativeInbound?.policy,mode=context?.nativePermission?.mode;
@@ -174,29 +174,29 @@ export function unpackContext(value,context){
   }
   return value;
 }
-                                                                                                 
+
 const LONG_OPERATIONS=new Set(['send','selection-resolve','selection-commit','partner-profile','partner-recover']);
 async function processCall($,operation,context,input,deadline){
   const data=JSON.stringify({operation,...context,...(modVersion?{mod_version:modVersion}:{}),...(modRevision?{mod_revision:modRevision}:{}),...input});
   const timeoutMs=deadline?deadline.check():LONG_OPERATIONS.has(operation)?135_000:operation==='turn-stop-check'||operation==='turn-completed'?6_000:undefined;
-                                           
+
   const result=await $.process.run(['node','--no-warnings',$.plugin.root+'/bridge.cjs','mod',operation==='send'?'-':data],{...(timeoutMs!==undefined?{timeoutMs}:{}),...(operation==='send'?{stdin:data}:{})});
   if(result.exitCode!==0){
     let detail;try{detail=JSON.parse(result.stderr.trim());}catch{}
-                          
+
     throw Object.assign(new Error(detail?.message||result.stderr||'nxbridge call failed'),{code:detail?.code,model_message:detail?.model_message,uncertain:detail?detail.uncertain===true:true,...(typeof detail?.phase==='string'?{phase:detail.phase}:{})});
   }
   return JSON.parse(result.stdout);
 }
-                                                               
+
 let selfOff=false;
-                                        
+
 const lifecycleCalls=new WeakMap();
 const OFF_ALLOWED=new Set(['switch','status','status-human','monitor','control-open']);
 const OFF_RESULT={enabled:false,disabled:true,code:'member_disabled'};
 export const isOff=()=>selfOff;
 export const markOff=value=>{selfOff=value;};
-                                               
+
 function noteOff(operation,value){if(value?.disabled===true&&value.code==='member_disabled')selfOff=true;else if(operation==='status'&&value&&typeof value==='object')selfOff=false;}
 export async function call($,operation,payload={}){
   if(selfOff&&!OFF_ALLOWED.has(operation))return operation==='monitor-prepare'?{...OFF_RESULT,notices:[]}:OFF_RESULT;

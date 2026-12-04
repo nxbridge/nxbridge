@@ -16,7 +16,7 @@ interface DeliveryHooks {
   childRunning(peer:Peer):boolean;
 }
 
-                                                
+
 export class CodexDeliveryGate {
   constructor(private store:Store,private hooks:DeliveryHooks){}
   hold(peer:Peer,expectedEndpoint?:Endpoint,expectedPairId?:string):CodexDeliveryHold|undefined {

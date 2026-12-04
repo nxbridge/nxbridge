@@ -21,7 +21,7 @@ test('提权 Codex 可在当前用户私有的中完整性目录监听，权限�
   const directory=await socketDirectory(home),endpoint='unix://'+path.join(directory,'integrity.sock');
   await promisify(execFile)(windowsTool('icacls.exe'),[directory,'/setintegritylevel','(OI)(CI)M'],{windowsHide:true});
   let ended=false,failure:unknown;
-                                        
+
   const pending=runCli('codex',['--no-daemon','app-server','--listen',endpoint],{home,config:{...DEFAULT_CONFIG,codexHome:configHome,...(process.env.NXBRIDGE_TEST_CODEX_BINARY?{codexBinary:process.env.NXBRIDGE_TEST_CODEX_BINARY}:{})},timeout:12000}).catch(error=>{failure=error;}).finally(()=>{ended=true;});
   let client:Awaited<ReturnType<typeof connectAppServer>>|undefined;
   try{

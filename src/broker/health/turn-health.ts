@@ -5,7 +5,7 @@ import type { ModelRequestStatus } from '../../hosts/codex/codex-model-request.j
 export const SILENCE_MS=10*60*1000,RECENT_PROGRESS_MS=30000;
 export interface NativeHumanRequest {id:string;method:string;itemId?:string}
 export interface NativeIssue {kind:'tool_failed'|'approval_denied'|'sandbox_denied';turn_id:string;item_id?:string;tool?:string;exit_code?:number;message?:string;at:number}
-                                         
+
 export function nativeToolIssue(item:any,turnId:string,at:number):NativeIssue|undefined{
   const failed=item?.status==='failed'||item?.status==='declined'||item?.error||typeof item?.exitCode==='number'&&item.exitCode!==0;
   if(!failed)return;
@@ -38,7 +38,7 @@ function turnFingerprint(turn:any,items:any[]):string{
   for(const item of items){
     const text=item.text,raw=typeof text==='string',encoding=raw&&!/[\uD800-\uDFFF]/u.test(text)?'utf8':'utf16le';
     hash.update(JSON.stringify([item.id,item.type,item.status,item.updatedAt??item.updated_at,raw,raw?text.length:text,...(raw?[encoding]:[])]));
-                                                        
+
     if(raw)hash.update(text,encoding);
   }
   return hash.digest('hex');
@@ -69,7 +69,7 @@ export class TurnHealthTracker {
       value={turnId,lastProgressAt:now,lastEventAt:now,state:'running',tools:[]};this.turns.set(key,{health:value,revision:++this.sequence,nativeStarted:method==='turn/started'});
     }
     if(!value||turnId&&value.turnId!==turnId)return;
-                                   
+
     if(['ready','failed'].includes(value.state)&&method!=='turn/completed'&&method!=='thread/status/changed')return;
     this.turns.get(key)!.revision=++this.sequence;
     value.lastEventAt=now;
@@ -88,7 +88,7 @@ export class TurnHealthTracker {
       return;
     }
     if(method==='turn/completed'){value.state=p.turn?.status==='failed'?'failed':'ready';value.completion=p.turn?.status;value.error=p.turn?.error?.message?.slice(0,1200);value.observedProgressAt=now;delete value.retry;delete value.humanRequests;value.tools=[];return;}
-                                    
+
     if((method==='item/started'||method==='item/completed')&&!incoming(p.item)){
       if(tool(p.item)&&typeof p.item.id==='string')value.tools=method==='item/started'?[...new Set([...value.tools,p.item.id])]:value.tools.filter(id=>id!==p.item.id);
       if(method==='item/completed'){
@@ -104,7 +104,7 @@ export class TurnHealthTracker {
   }
   read(address:string,thread:any,expectedRevision?:number):TurnHealth|undefined{
     if(typeof thread?.id!=='string')return;
-                                         
+
     if(expectedRevision!==undefined&&this.revision(address,thread.id)!==expectedRevision)return this.get(address,thread.id);
     const key=this.key(address,thread.id),turn=thread.turns?.at(-1),inactive=['idle','notLoaded'].includes(thread.status?.type),now=this.now();
     if(!turn?.id){

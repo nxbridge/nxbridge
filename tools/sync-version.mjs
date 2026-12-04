@@ -14,7 +14,7 @@ export function synchronizeVersions(root=workspace,{check=false}={}){
     change(value);
     if(JSON.stringify(value)!==before){const newline=source.includes('\r\n')?'\r\n':'\n';changes.push({relative,file,text:JSON.stringify(value,null,2).replaceAll('\n',newline)+newline});}
   };
-                                
+
   update('package-lock.json',value=>{value.version=version;value.packages[''].version=version;});
   for(const relative of pluginManifests)update(relative,value=>{value.version=version;});
   if(check&&changes.length)throw Error('版本元数据与 package.json 不一致：'+changes.map(change=>change.relative).join('、')+'。请重新构建以同步。');

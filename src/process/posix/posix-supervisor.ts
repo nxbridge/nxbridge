@@ -6,7 +6,7 @@ import net from 'node:net';
 import {BridgeError} from '../../shared/errors.js';
 import { persistentSocketDirectory } from './persistent-socket-directory.js';
 
-                                     
+
 export const posixSupervisorSource=                                 embeddedSource("javascript", `
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -15,12 +15,12 @@ export function supervise(onTerminate,completionFile) {
  let stopping=false,requested=false;
  const stop=(grace=2000)=>{
   if(stopping)return;stopping=true;
-                                   
+
   if(!grace){process.kill(-process.pid,'SIGKILL');return;}
   process.kill(-process.pid,'SIGTERM');
   void settle(grace,true).then(rows=>{
    if(rows.length){process.kill(-process.pid,'SIGKILL');return;}
-                                            
+
    if(completionFile)try{writeFileSync(completionFile,'',{flag:'wx',encoding:'utf8'});}catch(error){if(error.code!=='EEXIST')throw error;}
    process.exit(0);
   }).catch(error=>{process.stderr.write(String(error)+'\\n');process.kill(-process.pid,'SIGKILL');});
@@ -46,7 +46,7 @@ export function supervise(onTerminate,completionFile) {
    if(stopping&&!draining)return[];if(!rows.length||Date.now()>=deadline)return rows.map(row=>row.image);
    await new Promise(resolve=>setTimeout(resolve,Math.min(50,Math.max(0,deadline-Date.now()))));
    rows=rows.filter(row=>present(row.pid));
-                                        
+
    if(!rows.length||Date.now()>=deadline)rows=await members();
   }
  };
@@ -89,7 +89,7 @@ export async function watchPosixNative(child:ChildProcess,identity:{pid:number;s
   const {processIdentity}=await import('../process.js');await declarePosixNative(value.posixControl,await processIdentity(child.pid!),identity);
 }
 
-                                                              
+
 export function spawnPosixSupervisor(command:string,args:string[],options:SpawnOptions&({waitForNative?:false;home?:never}|{waitForNative:boolean;home:string})={}):ChildProcess{
   const source=                                 embeddedSource("javascript", `
 import {spawn,execFile} from 'node:child_process';
@@ -133,7 +133,7 @@ if(request.waitForNative){
   const found=await identity(requested.pid);
   if(!found||found.startedAt!==requested.startedAt||found.group!==process.pid||/^[ZX]/.test(found.state)||found.pid===process.pid)throw Error('原生宿主不是此容器内的存活代次');
   native={pid:found.pid,startedAt:found.startedAt};
-                                          
+
   if(native.pid===child.pid){if(child.exitCode!==null||child.signalCode!==null)supervisor.stop();}
   else timer=setInterval(()=>void observe(),500);
  };
@@ -153,7 +153,7 @@ child.once('exit',async(code,signal)=>{
  report({code,signal});
  if(!request.waitForNative||native?.pid===child.pid)supervisor.stop();
  else if(!native&&!supervisor.stopping)try{if(!(await supervisor.settle(0)).length)supervisor.stop();}catch(error){process.stderr.write(String(error)+'\\n');}
-                                             
+
 });
 }
 `);

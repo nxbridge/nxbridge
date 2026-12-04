@@ -13,7 +13,7 @@ class ControlRpcClient extends RpcClient {
   override close():Promise<void>{super.close();return this.finish();}
 }
 
-                                  
+
 export async function configClient(config:BridgeConfig,home?:string,launch?:HostLaunch):Promise<RpcClient>{
   const selectedHome=home??bridgeHome();
   return backendCodexClient(()=>openConfigTransport(config,selectedHome,launch));
@@ -31,7 +31,7 @@ async function openConfigTransport(config:BridgeConfig,home:string,selectedLaunc
       closing=closeContainedCommand(child).finally(()=>{
         lines.close();child.stdin?.destroy();child.stdout?.destroy();child.stderr?.destroy();
       });
-                                                
+
       void closing.catch(error=>process.stderr.write('控制进程回收未完成：'+String(error)+'\n'));
     }
     return closing;

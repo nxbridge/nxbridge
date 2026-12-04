@@ -36,7 +36,7 @@ export async function validateCustodyStartup(home:string,descriptor:CustodyDescr
     throw error;
   }
   return{offered,claim:async()=>{
-                                          
+
     const identity=await processIdentity(process.pid);
     return SuccessorCustody.claim(home,descriptor,identity);
   }};
@@ -82,7 +82,7 @@ export class SuccessorCustody implements CustodyAcquisition {
     const send=()=>this.rpc.request('resolve',{ids,outcome},{timeout:remainingTime(deadline,1500)});
     try{await send();}
     catch(error){
-                                               
+
       if(this.rpc.closed||(error as {code?:string}).code!=='timeout')throw error;
       await send();
     }

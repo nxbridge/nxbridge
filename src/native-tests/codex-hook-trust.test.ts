@@ -25,7 +25,7 @@ test('原生磁盘 hooks 信任核验区分人工批准前后，诊断全过程�
   const client=await configClient(config,home);let hooks:any[];
   try{
     hooks=(await client.request('hooks/list',{cwds:[temp.directory]})).data.flatMap((row:any)=>row.hooks??[]).filter((hook:any)=>hook.pluginId==='nxbridge@nxbridge-local');assert.equal(hooks.length,9);
-                                              
+
     await client.request('config/batchWrite',{edits:[{keyPath:'hooks.state',value:Object.fromEntries(hooks.map(hook=>[hook.key,{enabled:true,trusted_hash:hook.currentHash}])),mergeStrategy:'replace'}],filePath:file},{mutation:true});
   }finally{await client.close();}
   await check('trusted');
@@ -56,7 +56,7 @@ test('原生 hooks 信任检查保留项目链接的上级配置',{timeout:60000
   });
   writeFileSync(file,content,'utf8');
   const config={...DEFAULT_CONFIG,codexHome,...(process.env.NXBRIDGE_TEST_CODEX_BINARY?{codexBinary:process.env.NXBRIDGE_TEST_CODEX_BINARY}:{})};
-                                        
+
   const physicalTrust=await readCodexHookTrust(config,home,codexHome,project),logicalTrust=await readCodexHookTrust(config,home,codexHome,link);
   const results=new Map<string,string>();
   const trust=new CodexHookTrust(async(configHome,cwd)=>{

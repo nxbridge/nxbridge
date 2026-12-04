@@ -38,7 +38,7 @@ test('前台 Claude：批准后长工具恢复运行，当前子代理输出推�
     for(const event of [{type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:message.stop_reason,stop_sequence:null},usage:{output_tokens:5}},{type:'message_stop'}])emit(event);res.end();
   }catch(error){errors.push(String(error));res.writeHead(500);res.end(String(error));}});
   await new Promise<void>(resolve=>model.listen(0,'127.0.0.1',resolve));
-                                                               
+
   const env={NXBRIDGE_HOME:home,CLAUDE_CONFIG_DIR:claudehome,CODEX_HOME:codexhome,ANTHROPIC_API_KEY:'native-health-local-key',ANTHROPIC_BASE_URL:`http://127.0.0.1:${(model.address() as any).port}`,DISABLE_AUTOUPDATER:'1',DISABLE_TELEMETRY:'1',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:'1'},restoreEnvironment=overrideEnvironment(env);
   const peer=async()=>(await brokerCall<any>('status',{}, {home})).peers.find((value:any)=>value.host==='claude'&&value.kind==='root');
   t.after(async()=>{try{if(!passed)t.diagnostic(JSON.stringify({phase,childStarted,status:await brokerCall('status',{}, {home,start:false,timeout:1000}).catch(error=>String(error)),errors,terminal:terminal?.output.slice(-3000)}));await terminal?.close();await temp.cleanup();}finally{model.closeAllConnections();await new Promise<void>(resolve=>model.close(()=>resolve()));restoreEnvironment();}});

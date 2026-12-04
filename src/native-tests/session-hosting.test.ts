@@ -117,7 +117,7 @@ test('原生托管新建清理、首轮、释放和再托管保持同一会话�
   await wait(async()=>{try{plainRpc=await connectAppServer(plainAddress,config,undefined,home);return true;}catch{return false;}});
   const plainSettings=await plainRpc!.request('thread/resume',{threadId:id,excludeTurns:true,config:{thread_unload_delay_secs:0}});
   await plainRpc!.close();assert.deepEqual(await releaseNativeTestLaunches(home,record=>record.proof.launchId===plainLaunch),[]);
-                                               
+
   const shared=await codex.ensureEndpoint(temp.directory,undefined,undefined,id,codexhome);await codex.connect(shared);
   await codex.resumeForeground(shared,codexhome);
   const remote=await connectAppServer(shared,config,undefined,home);t.after(()=>remote.close());

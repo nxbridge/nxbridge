@@ -1,4 +1,4 @@
-                                
+
 export function stopDeadline(operation,input){
   const at=operation==='turn-stop-check'&&input.stop_hook_active===false?input.deadline_at:undefined;
   if(at===undefined)return;

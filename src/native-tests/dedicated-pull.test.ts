@@ -70,7 +70,7 @@ test('官方专用 Codex HTTP：空闲成对注入、忙碌真实取件、中断
   const bootstrap=await send('HTTP_PRIVATE_BODY_FIRST_UNMATERIALIZED');await wait(()=>observed(bootstrap.message_id));await wait(()=>[...completed.values()].some(turn=>turn.status==='completed'));
   await wait(async()=>(await client!.request('thread/read',{threadId:thread.id,includeTurns:false})).thread.status.type==='idle');
   let release!:()=>void;gate=new Promise<void>(resolve=>{release=resolve;});const first=await send('HTTP_PRIVATE_BODY_A'),second=await send('HTTP_PRIVATE_BODY_B');release();gate=undefined;await wait(()=>observed(first.message_id));await wait(()=>observed(second.message_id));await wait(()=>[...completed.values()].some(turn=>turn.status==='completed'));
-                                             
+
   await wait(()=>requests.some(body=>(body.input??[]).some((item:any)=>item.type==='function_call_output'&&JSON.stringify(item.output).includes('HTTP_PRIVATE_BODY_A'))));
   const outputs=requests.flatMap(body=>body.input??[]).filter(item=>item.type==='function_call_output'&&JSON.stringify(item.output).includes('HTTP_PRIVATE_BODY_A'));
   assert.ok(outputs.length);assert.ok(outputs.every(item=>typeof item.call_id==='string'));
@@ -78,13 +78,13 @@ test('官方专用 Codex HTTP：空闲成对注入、忙碌真实取件、中断
   const idle=async()=>(await client!.request('thread/read',{threadId:thread.id,includeTurns:false})).thread.status.type==='idle';await wait(idle);
   hold=true;const active=await client!.request('turn/start',{threadId:thread.id,input:[{type:'text',text:'隔离的忙碌取件轮次'}]});await wait(()=>!!finishHeld);
   const during=await send('HTTP_PRIVATE_BODY_WHILE_BUSY');assert.equal((await status()).messages.find((message:any)=>message.id===during.message_id).state,'accepted');
-                                              
+
   hold=false;pull=true;finishHeld!();finishHeld=undefined;await wait(()=>observed(during.message_id),40000);await wait(()=>completed.has(active.turn.id));await wait(idle);
   const baseline=completed.size;hold=true;const busy=await client!.request('turn/start',{threadId:thread.id,input:[{type:'text',text:'隔离的待中断轮次'}]});await wait(()=>!!finishHeld);
   const pending=await send('HTTP_PRIVATE_BODY_AFTER_INTERRUPT');assert.equal((await status()).messages.find((message:any)=>message.id===pending.message_id).state,'accepted');
   await client!.request('turn/interrupt',{threadId:thread.id,turnId:busy.turn.id});await wait(()=>completed.size>baseline);hold=false;finishHeld=undefined;
-                                          
-                                             
+
+
   const resumeBaseline=new Set(completed.keys());await brokerCall('shutdown',{releaseOwned:false},{home,start:false});await waitForBrokerReady();assert.equal((await status()).messages.find((message:any)=>message.id===pending.message_id).state,'accepted');
   await brokerCall('resume',{}, {home});await wait(()=>observed(pending.message_id));await wait(()=>[...completed.values()].some(turn=>!resumeBaseline.has(turn.id)&&turn.status==='completed'));await wait(idle);
   const failureBaseline=new Set(completed.keys());fail=true;const failed=await send('HTTP_PRIVATE_BODY_AFTER_FAILURE');await wait(()=>[...completed.values()].some(turn=>!failureBaseline.has(turn.id)&&turn.status==='failed'));

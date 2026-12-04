@@ -7,7 +7,7 @@ export function parseConfiguration(text:string,filename:string):Record<string,un
   try{return decode(text.replace(/^\ufeff/,'')) as Record<string,unknown>;}
   catch(error){
     const value=error as {line?:number;column?:number};
-                               
+
     throw new BridgeError('invalid_config',`${filename}:${value.line??1}:${value.column??1}：TOML 格式无效；原文件未修改。`);
   }
 }
@@ -16,7 +16,7 @@ function leaves(value:unknown,prefix:string[]=[]):string[][]{
   if(value&&typeof value==='object'&&!(value instanceof Date)&&Object.keys(value).length)return Object.entries(value).flatMap(([key,item])=>leaves(item,[...prefix,key]));
   return[prefix];
 }
-                                
+
 function locations(text:string):Location[]{
   const lines=text.match(/[^\n]*\n|[^\n]+$/g)??[],result:Location[]=[];
   let context:string[]=[],offset=0;

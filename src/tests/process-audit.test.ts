@@ -17,7 +17,7 @@ test('外部状态只展示已登记的进程事实，保留损坏记录诊断',
   const broker=new Broker(store,config,{codex:new FakeAdapter(),claude:new FakeAdapter()} as unknown as Adapters,home);
   t.after(async()=>{await broker.stop();store.close();rmSync(directory,{recursive:true});await temp.cleanup();});
   mkdirSync(directory,{recursive:true});
-                                              
+
   atomicJson(path.join(directory,id+'.json'),{version:1,id,home,role:'host-control',identity:{pid:2147483647,startedAt:'登记代次'},peerId:'登记成员',sessionId:'登记会话',windowsJob:'不存在的 Job',proof:{kind:'spawn'},createdAt:1});
   atomicJson(path.join(directory,broken+'.json'),{version:0,id:broken,home});
   const status=await broker.dispatch('status',{}) as any;

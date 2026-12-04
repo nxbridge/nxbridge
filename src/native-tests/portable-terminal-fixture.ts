@@ -20,7 +20,7 @@ export interface Terminal {
   close():Promise<void>;
 }
 
-                                                   
+
 export function codexComposerReady(output:string,modelFooter:string):boolean{
   const visible=stripVTControlCharacters(output),banner=visible.lastIndexOf('OpenAI Codex');
   return banner>=0&&visible.includes(modelFooter,banner+'OpenAI Codex'.length);
@@ -55,9 +55,9 @@ class PosixTerminal implements Terminal {
     const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'",launchId=randomUUID(),completion=containerCompletionFile(home);
     const worker=fileURLToPath(new URL('./posix-terminal-worker.js',import.meta.url));
     const command='stty cols 150 rows 45 && exec '+[process.execPath,worker,home,ready,completion,launchId,exe,...terminalArgs].map(quote).join(' ');
-                                                            
+
     const scriptArgs=process.platform==='darwin'?['-q','/dev/null','/bin/sh','-c',command]:['-q','-f','-e','-c',command,'/dev/null'];
-                                                                          
+
     const pipedInput=process.platform==='darwin';
     const child=pipedInput?spawnPosixSupervisor('/bin/sh',['-c','/bin/cat | exec "$@"','nxbridge-pty','/usr/bin/script',...scriptArgs],{cwd,env,stdio:['pipe','pipe','pipe']}):spawn('/usr/bin/script',scriptArgs,{cwd,env,stdio:['pipe','pipe','pipe']});
     const terminal=new PosixTerminal(child as ChildProcessWithoutNullStreams,host);
@@ -87,7 +87,7 @@ class PosixTerminal implements Terminal {
   }
   async prompt(value:string):Promise<void>{
     const offset=this.output.length;
-                                                 
+
     this.send(this.host==='codex'&&value?'\x1b[200~'+value+'\x1b[201~':value);
     if(this.host==='claude'&&value)await this.wait(()=>stripVTControlCharacters(this.output.slice(offset)).replace(/\s+/gu,'').includes(value.replace(/\s+/gu,'')),'原生输入未回显',15000);
     await delay(this.host==='claude'?600:150);this.send('\r');

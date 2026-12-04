@@ -174,7 +174,7 @@ test('恢复步骤直接对用户说当前这一步，只写用到的目录、�
     for(const [codes,expected] of families)for(const code of codes){
       incident.preconditionCode=code;const step=recoveryUserStep(peer,incident)!;
       assert.match(step,expected,host+':'+code);assert.doesNotMatch(step,/请用户|AI/,host+':'+code);
-                              
+
       if(['workspace_untrusted','trust_required'].includes(code))for(const part of [peer.cwd,incident.configHome,incident.proof.executable!,peer.host])assert.ok(step.includes(part),host+':'+code);
       if(['launch_profile_missing','profile_version_unsupported'].includes(code))assert.ok(step.includes(incident.proof.executable!));
       if(code==='profile_version_unsupported'||code==='launch_provenance_missing')assert.ok(step.includes(incident.sessionId));
@@ -257,7 +257,7 @@ test(`外部打开触发已核验的 Claude 交回，随后真正崩溃仍受限
     for(let launch=0;launch<6;launch++){
       recovery.claim(incident,undefined,recovery.authorize(peer.id,`manual-${launch}`));recovery.settled(incident);
     }
-                                          
+
     f.store.setSetting(managedRecoveryKey(peer.id),{...incident,userAuthorization:{id:'legacy-open',unused:true}});
   }else{
     for(let launch=0;launch<(limit==='recovery_exhausted'?3:1);launch++){

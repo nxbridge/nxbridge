@@ -36,7 +36,7 @@ test('原生启动回执先于 PID 时持久绑定；前台、错误 handle 和�
     try{const binding=nativeOwnership(home,peer.id);if(binding)forgetNativeOwnership(binding);}
     finally{
       store.close();
-                                      
+
       if(previous===undefined)delete process.env.NXBRIDGE_PROCESS_REGISTRY;else process.env.NXBRIDGE_PROCESS_REGISTRY=previous;
       await temp.cleanup();
     }

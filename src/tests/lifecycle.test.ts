@@ -155,7 +155,7 @@ test('自有闲置线程无需来信即可恢复原 ID，失败退避，用户�
   store.updatePeer(x.id,{owner:'nxbridge',state:'offline'});codex.attachFailure=Error('暂时断线');
   await broker.pump();assert.equal(codex.attached.length,2);assert.equal(codex.ensured,1);assert.equal(codex.created.length,0);
   await broker.pump();assert.equal(codex.attached.length,2,'退避期间不能反复连接');
-                         
+
   (lifecycle(broker) as any).recoveryAt.delete(x.id);const incident=broker.managedRecovery.get(x.id)!;incident.nextAt=0;store.setSetting('managedRecovery:'+x.id,incident);codex.attachFailure=undefined;
   await broker.pump();assert.equal(store.peer(x.id).sessionId,'x');assert.equal(store.peer(x.id).state,'ready');assert.equal(codex.created.length,0);
   store.updatePeer(x.id,{owner:'user',state:'offline'});store.updatePeer(c.id,{state:'offline'});const count=codex.attached.length;
@@ -175,7 +175,7 @@ test('App Server 更换端点后只恢复保存的线程；Claude 自有会话�
 test('用户 App Server 断线只重连观察通道，不 resume、启动宿主或新建线程',async t=>{
   const {store,broker,c,x,codex,claude}=fixture(t);store.pair(c.id,x.id);
   codex.emit('disconnected','unix://test-server');assert.equal(store.peer(x.id).state,'offline');
-                                               
+
   await broker.pump();assert.deepEqual([...new Set(codex.connected)],['unix://test-server']);assert.equal(store.peer(x.id).state,'offline');assert.equal(store.peer(x.id).owner,'user');assert.equal(store.peer(x.id).sessionId,'x');
   assert.equal(codex.attached.length,0);assert.equal(codex.ensured,0);assert.equal(codex.created.length,0);assert.equal(claude.woken.length,0);
   await broker.pump();assert.equal(codex.attached.length,0);assert.equal(codex.ensured,0);assert.equal(codex.created.length,0);assert.equal(claude.woken.length,0);

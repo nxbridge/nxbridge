@@ -24,7 +24,7 @@ test('轻量客户端复用登记、通知、控制与失败保护，旧协调�
   const store=new Store(':memory:'),broker=new Broker(store,{...DEFAULT_CONFIG,implicit:'never'},{codex:new FakeAdapter(),claude:new FakeAdapter()} as any,home);
   let legacy=false,uncertain=false;const calls:string[]=[];
   const server=await listenBroker(home,async(method,params)=>{calls.push(method);if(method==='hook.client'&&legacy)throw new BridgeError('unknown_method','旧协调器');if(method==='hook.client'&&uncertain)throw new BridgeError('timeout','已提交的结果未知');return broker.dispatch(method,params);});
-                                                    
+
   const entry=path.join(PACKAGE_ROOT,'publish/hook-entry.mjs'),script=`process.title='codex';const{spawn}=require('node:child_process');process.on('message',p=>{
     const began=performance.now(),entry=${JSON.stringify(entry)},shell=p.test_shell===true;
     const executable=shell?process.env.ComSpec:process.execPath,args=shell?['/d','/s','/c','""'+process.execPath+'" "'+entry+'" hook --host codex"']:[entry,'hook','--host','codex'];

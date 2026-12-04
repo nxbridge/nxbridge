@@ -37,7 +37,7 @@ test('原生 Codex 接受保护器 systemMessage，完成告警保留超时证�
   let rpc:Awaited<ReturnType<typeof connectAppServer>>|undefined,child:Awaited<ReturnType<typeof startNativeTestHost>>['child']|undefined;
   t.after(async()=>{await rpc?.close();assert.deepEqual(await releaseNativeTestLaunches(home),[]);if(child&&child.exitCode===null&&child.signalCode===null)await once(child,'exit');try{await brokerCall('shutdown',{releaseOwned:false},{home,start:false});}catch{}model.closeAllConnections();await new Promise<void>(resolve=>model.close(()=>resolve()));restoreEnvironment();await temp.cleanup();});
   const marketplace=await preparePlugins(home,{packageRoot:path.join(PACKAGE_ROOT,'publish')});await runCli('codex',['plugin','marketplace','add',marketplace,'--json'],{config});await runCli('codex',['plugin','add','nxbridge@nxbridge-local','--json'],{config});
-                                           
+
   const fixture=path.join(root,'marker.cjs'),traceFile=path.join(root,'marker-stages.jsonl');
   const systemMessage='nxbridge hook timed out after 10s; result unconfirmed',output=JSON.stringify({systemMessage})+'\n';
   writeFileSync(fixture,`
@@ -58,7 +58,7 @@ process.stdin.resume();
   const reserve=net.createServer();await new Promise<void>(resolve=>reserve.listen(0,'127.0.0.1',resolve));const port=(reserve.address() as AddressInfo).port;await new Promise<void>(resolve=>reserve.close(()=>resolve()));
   const address=`ws://127.0.0.1:${port}`,option=(key:string,value:unknown)=>['-c',key+'='+JSON.stringify(value)];
   const launch=selectHostLaunch('codex',config,{cwd:root});
-                                                
+
   if(process.platform==='win32')launch.env.PATH=[path.dirname(process.execPath),environmentPath(launch.env)].filter(Boolean).join(path.delimiter);
   ({child}=await startNativeTestHost(launch,['--no-daemon','--dangerously-bypass-hook-trust','app-server','--listen',address,...option('features.hooks',true),...option('features.apps',false),...option('model_provider','hook_probe'),...option('model_providers.hook_probe.name','本地 hook 验收'),...option('model_providers.hook_probe.base_url',`http://127.0.0.1:${(model.address() as AddressInfo).port}/v1`),...option('model_providers.hook_probe.wire_api','responses'),...option('model_providers.hook_probe.requires_openai_auth',false)],{home,stdio:['ignore','ignore','pipe']}));
   let stderr='';child.stderr!.on('data',value=>stderr+=value.toString());

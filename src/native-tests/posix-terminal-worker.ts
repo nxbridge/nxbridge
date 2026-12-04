@@ -6,7 +6,7 @@ import {psEnvironment} from '../process/posix/posix-process.js';
 import {atomicJson} from '../shared/files.js';
 
 const [home,ready,completionFile,launchId,executable,...args]=process.argv.slice(2);
-                                             
+
 const group=execFileSync('/bin/ps',['-p',String(process.pid),'-o','pgid='],{encoding:'utf8',env:psEnvironment()}).trim();
 if(group!==String(process.pid))throw Error('伪终端工作进程不是独立进程组的组长');
 const supervisor=await supervisePosixGroup();

@@ -29,7 +29,7 @@ export function hookTrustFromList(hooks:NativeHook[]):HookTrust{
   return own.length&&own.every(hook=>hook.trustStatus==='trusted'||hook.trustStatus==='managed')?'trusted':'unknown';
 }
 
-                                                        
+
 export async function readCodexHookTrust(config:BridgeConfig,home:string,configHome:string,cwd:string):Promise<HookTrust>{
   const selected={...config,codexHome:configHome};
   const client=await configClient(selected,home,selectHostLaunch('codex',selected,{home,cwd,configHome}));
@@ -42,7 +42,7 @@ export async function readCodexHookTrust(config:BridgeConfig,home:string,configH
 const cacheLifetime=60000;
 
 function trustPaths(home:string,cwd:string):[home:string,cwd:string]|undefined{
-                                        
+
   try{return [realpathSync.native(path.resolve(home)),path.resolve(cwd)];}
   catch{return undefined;}
 }
@@ -73,10 +73,10 @@ function addTreeStamps(stamps:FileStamp[],root:string):void{
   }
 }
 
-                                                
+
 function trustStamp(home:string,cwd:string):string|undefined{
   try{
-                                   
+
     const stamps:FileStamp[]=[home,cwd].map(directory=>{
       const info=statSync(directory,{bigint:true});return[directory,`${info.dev}:${info.ino}`];
     });
@@ -102,12 +102,12 @@ interface TrustCheck {
 
 function stillCurrent(check:TrustCheck,stamp:string|undefined):boolean{
   if(stamp!==undefined&&check.stamp===stamp)return true;
-                                    
+
   check.stamp=undefined;
   return false;
 }
 
-                                   
+
 export class CodexHookTrust {
   private checks=new Map<string,TrustCheck>();
   constructor(private read:(configHome:string,cwd:string)=>Promise<HookTrust>){}

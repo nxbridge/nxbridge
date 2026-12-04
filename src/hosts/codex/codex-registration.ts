@@ -3,7 +3,7 @@ import path from 'node:path';
 import { parse } from 'smol-toml';
 import {readJson} from '../../shared/files.js';
 
-                                             
+
 export function inspectCodexRegistration(home:string){
   const issues:{code:string;message:string}[]=[];
   const stateFile=path.join(home,'setup-state.json');
@@ -31,14 +31,14 @@ export function inspectCodexRegistration(home:string){
     const directNames=names===true||typeof names==='object'&&names?.enabled===true&&(names.server_names===undefined||names.server_names.includes('claude'));
     const directTools=code===false||typeof code==='object'&&code?.enabled===false||typeof code==='object'&&code?.direct_only_tool_namespaces?.includes('claude');
     const applied=new Set(setup.changes?.map(change=>change.keyPath));
-                                                
+
     if(features?.code_mode_only_strict_3p_tools!==true&&(applied.has('features.non_prefixed_mcp_tool_names')&&!directNames||applied.has('features.code_mode')&&!directTools)){
       issues.push({code:'codex_namespace_missing',message:'安装时写入 Codex 配置文件的 claude 工具设置已缺失或被改动，新开或重新加载的 Codex 窗口可能找不到搭档工具。请运行 nxbridge setup 恢复，然后重启 Codex；如果是你有意改的，可以忽略这条提示。'});
       return{state:'repair_required',configFile,issues};
     }
     return{state:'current',configFile,issues};
   }catch{
-                                         
+
     issues.push({code:'codex_config_unreadable',message:configFile?'无法读取 '+configFile+'，不能确认 Codex 是否登记了 nxbridge 插件。请检查这个文件的格式和读取权限。':'无法读取 nxbridge 的安装记录 '+stateFile+'，不能确认 Codex 插件登记情况。'});
     return{state:'unknown',configFile,issues};
   }

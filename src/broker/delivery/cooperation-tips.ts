@@ -18,15 +18,15 @@ interface Options {
 }
 const key=(peer:Peer)=>'cooperation:'+peer.id;
 const root=(peer:Peer)=>!!peer.sessionId&&['root','fork'].includes(peer.kind)&&peer.enabled!==false;
-                                         
+
 const elapsedWork=(at:number,now:number)=>now>=at&&now-at<=120000?now-at:0;
 
-                                  
+
 export function cooperationInterval(minutes:number,effort:Peer['effort']):number{
   return minutes*60000*({medium:2/3,high:5/6,xhigh:1,max:1}[String(effort).toLowerCase()]??.5);
 }
 
-                                       
+
 export class CooperationTips {
   constructor(private store:Store,private options:Options={}){}
   private config():BridgeConfig{return this.options.config?.()??DEFAULT_CONFIG;}
@@ -48,7 +48,7 @@ export class CooperationTips {
     const scope=this.scope(peer);if(!scope){const previous=this.store.setting<Clock>(key(peer));if(previous?.running){if(this.config().syncTipMinutes)previous.work+=elapsedWork(previous.checkedAt,now);previous.checkedAt=now;previous.running=false;this.store.setSetting(key(peer),previous);}return;}
     let state=this.store.setting<Clock>(key(peer));
     if(state?.scope!==scope){
-                                         
+
       const sameConversation=state&&JSON.parse(state.scope)[0]===peer.sessionId;
       state={scope,checkedAt:now,running:this.eligible(peer),work:0,contact:0,count:0,
         seenBands:sameConversation?state!.seenBands:[],...(sameConversation?{pendingBand:state!.pendingBand,compaction:state!.compaction,compactedAt:state!.compactedAt,baselinePending:state!.baselinePending}:{})};
@@ -68,7 +68,7 @@ export class CooperationTips {
     }
   }
   changed(peer:Peer):void{
-                                           
+
     this.observe(peer);const pair=this.store.pairFor(peer.id);
     if(pair)this.observe(this.store.peer(pair[peer.host==='codex'?'claude':'codex']));
   }
@@ -79,7 +79,7 @@ export class CooperationTips {
       const receiptKey='syncTip:message:'+message.id,receipt=this.store.setting<string|{incoming?:string;outgoing?:string}>(receiptKey);
       const previous=typeof receipt==='string'?{incoming:receipt}:receipt??{},direction=incoming?'incoming':'outgoing';
       if(previous[direction]===state.scope)return;
-                                
+
       if(!incoming&&message.createdAt<(state.sentAt??0))return;
       state.contact=state.work;
       if(!incoming){state.count=0;delete state.firstTip;delete state.firstTipWork;state.sentAt=message.createdAt;delete state.pendingBand;}
@@ -97,7 +97,7 @@ export class CooperationTips {
     delete state.baselinePending;
     this.store.setSetting(key(peer),state);
   }
-                                       
+
   contextKey(peer:Peer):string{return JSON.stringify([peer.sessionId??null,this.store.setting<Clock>(key(peer))?.compaction??null]);}
   compacted(peer:Peer,id:string,at=Date.now()):void{
     const state=this.clock(this.store.peer(peer.id));if(!state||state.compaction===id||at<(this.store.bindings.current(peer.id)?.activatedAt??0)||at<(state.compactedAt??0))return;

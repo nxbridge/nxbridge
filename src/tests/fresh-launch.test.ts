@@ -22,7 +22,7 @@ test('新会话、恢复与分叉完整透传官方入口，选择器不探测�
   const requested:string[]=[],server=await listenBroker(home,async method=>{requested.push(method);if(method==='ping')return{version:VERSION,pid:process.pid};throw new BridgeError('runtime_launch_unconfirmed','原运行时仍存活但身份不兼容，不能复用');});t.after(server.close);
   const entry=process.env.NXBRIDGE_TEST_LAUNCH_ENTRY??CLI_PATH;
   const scenarios=[[],['--yolo'],['-m','test-model'],['--no-daemon'],['修复问题'],['-C',other],['--model','resume'],['--','resume'],['resume'],['resume','--last'],['resume','00000000-0000-7000-8000-000000000001','--yolo'],['resume','-s','read-only','-a','on-request'],['fork','--last'],['resume','--full-auto'],['--profile','work','resume'],['resume','--cd',other]];
-                                             
+
   for(let offset=0;offset<scenarios.length;offset+=4)await Promise.all(scenarios.slice(offset,offset+4).map(async args=>{
     const {stdout}=await promisify(execFile)(process.execPath,[entry,'shell-codex',Buffer.from(JSON.stringify(args)).toString('base64')],{cwd:directory,env:{...process.env,NXBRIDGE_HOME:home},windowsHide:true,timeout:10000});
     assert.deepEqual(JSON.parse(stdout),{fresh:true,args});

@@ -61,7 +61,7 @@ function exactOld(home:string,old:CodexRecycleGeneration) {
   return record;
 }
 
-                                                
+
 export async function readCodexRecycleScope(rpc:RpcClient,rootId:string,options:{
   registry?:Set<string>;ownedRootRollout?:SessionProfile;
 }={}):Promise<{loaded:Set<string>;threads:Map<string,CodexThread>;originalRootOmitted:boolean}> {
@@ -70,7 +70,7 @@ export async function readCodexRecycleScope(rpc:RpcClient,rootId:string,options:
   const threads=await catalogCodexThreads(rpc,new Set([...loaded,rootId]),{independent:true,ancestorThreadId:rootId,onComplete:()=>{complete=true;}});
   let root=threads.get(rootId),originalRootOmitted=false;
   const rollout=options.ownedRootRollout,meta=rollout?.meta;
-                                                                 
+
   if(!root&&loaded.has(rootId)&&complete&&rollout?.verified&&rollout.complete&&rollout.file&&rollout.sessionId===rootId
     &&meta?.id===rootId&&meta.session_id===rootId&&!meta.parent_thread_id&&!meta.attached_thread
     &&typeof meta.cwd==='string'&&(!meta.thread_source||meta.thread_source==='user')&&['cli','vscode','exec','mcp','appServer','app_server'].includes(meta.source)){
@@ -131,7 +131,7 @@ export async function readCodexRecycleThreadWork(rpc:RpcClient,thread:CodexThrea
 }
 
 function settingsKey(args:Record<string,unknown>,profile:SessionProfile,runtime:ManagedRuntime):string {
-                                         
+
   return createHash('sha256').update(JSON.stringify([args,normalizedPermission(profile.settings.permissionProfile),
     profile.settings.collaborationMode,profile.settings.disabledPluginIds,
     runtime.configHome,runtime.executable,runtime.version,runtime.profileId,runtime.launchMethod,runtime.launchCommandKey])).digest('hex');
@@ -150,7 +150,7 @@ export function planExactCodexRecycle(profile:SessionProfile,cwd:string):Record<
     ||!settings.modelProvider||!Array.isArray(settings.runtimeWorkspaceRoots)||!settings.runtimeWorkspaceRoots.every((root:unknown)=>typeof root==='string')
     ||!settings.permissionProfile)throw profileError();
   const {args}=planCodexResume(profile.sessionId,profile,cwd,{exact:true});
-                                      
+
   if(profile.activePermission&&profile.activePermission.id!==args.permissions)throw profileError();
   if(args.permissions&&(!live?.activePermissionProfile?.id||!builtinCodexPermission(String(args.permissions))
     &&!profile.livePermissionConfig?.['permissions.'+String(args.permissions)]))throw profileError();
@@ -202,7 +202,7 @@ export async function collectCodexRecycleEvidence(options:CollectOptions):Promis
     if(!loaded.has(id)&&trigger!=='cold_exhausted')return {evidence:{kind:'natural'}};
     evidenceSource='rollout';
     const savedFile=originalRollout(runtime,endpoint.nativeSession?.transcriptPath),savedRollout=savedFile?await readSessionProfile(savedFile,id,{trackWork:true}):undefined;
-                                   
+
     if(savedRollout?.pendingTail)await verifyRestartProfileCurrent(savedRollout,{current:savedRollout});
     evidenceSource='catalog';
     const {threads,originalRootOmitted}=await readCodexRecycleScope(rpc,id,{registry:loaded,ownedRootRollout:savedRollout});
@@ -268,7 +268,7 @@ export async function inspectCodexRecycleOld(home:string,old:CodexRecycleGenerat
   const boot=currentLinuxBootId();
   if(old.bootId&&boot&&old.bootId!==boot||!liveProcess(old.pid))return 'dead';
   if(record&&await managedRuntimeNativeState(home,record.value)==='alive')return 'alive';
-                                           
+
   try{
     const current=await processIdentity(old.pid);
     if(current.startedAt!==old.procStart)return 'dead';
@@ -289,7 +289,7 @@ export async function stopCodexRecycleOld(home:string,old:CodexRecycleGeneration
   }});
 }
 
-                                               
+
 export async function retireCodexRecycleOld(home:string,old:CodexRecycleGeneration,guard:()=>void,work?:CodexRecycleWork):Promise<void> {
   if(await inspectCodexRecycleOld(home,old)!=='dead')throw authorityError();
   const record=exactOld(home,old);

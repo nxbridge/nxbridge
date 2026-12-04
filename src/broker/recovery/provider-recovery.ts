@@ -5,7 +5,7 @@ import type { RpcMessage } from '../../ipc/rpc.js';
 import type {RuntimeNotice} from '../health/contracts.js';
 
 interface Outage {id:string;sessionId:string;scope:string;retryTurn?:string;failed:string[];notified?:boolean}
-                                               
+
 export class ProviderRecovery {
   constructor(private store:Store){}
   observe(peer:Peer,scope:string,message:RpcMessage):RuntimeNotice|undefined{

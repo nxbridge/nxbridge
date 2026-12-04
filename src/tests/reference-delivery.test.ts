@@ -32,7 +32,7 @@ test('embedded 单条快照缺失不会回滚整批，坏记录不占 20 条取�
   store.saveEndpoint({...store.endpoint(c.id)!,mode:'embedded'});
   for(let i=0;i<21;i++){
     const m=store.accept(pair,x,'nxref:agent:child','missing-'+i);broker.references.snapshot(m,'完整正文');
-                                    
+
     database(store).prepare('DELETE FROM settings WHERE key=?').run('ref:message:'+m.id);bad.push(m.id);
   }
   const good=store.accept(pair,x,'正常正文','good'),actor={host:'claude' as const,sessionId:'c',callId:'receive'};

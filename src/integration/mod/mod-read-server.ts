@@ -18,10 +18,10 @@ const token=z.string().regex(/^[a-f0-9]{64}$/);
 const writeEnvelope=z.discriminatedUnion('phase',[z.object({phase:z.literal('prepare'),nonce:token,operation:z.enum(MOD_WRITE_OPERATIONS),bytes:z.number().int().nonnegative().max(2*1024*1024-256)}).strict(),z.object({phase:z.literal('commit'),nonce:token,ticket:token,input:writeSchema}).strict()]);
 const sign=(secret:string,body:string)=>createHmac('sha256',Buffer.from(secret,'hex')).update(body).digest('hex');
 const denied=()=>Object.assign(new Error('Mod 只读通道不可用。'),{code:'mod_read_unavailable'});
-                                                   
+
 export const FETCH_BLOCKED_PORTS:ReadonlySet<number>=new Set([1,7,9,11,13,15,17,19,20,21,22,23,25,37,42,43,53,69,77,79,87,95,101,102,103,104,109,110,111,113,115,117,119,123,135,137,139,143,161,179,389,427,465,512,513,514,515,526,530,531,532,540,548,554,556,563,587,601,636,989,990,993,995,1719,1720,1723,2049,3659,4045,4190,5060,5061,6000,6566,6665,6666,6667,6668,6669,6679,6697,10080]);
 
-                                        
+
 export class ModReadServer {
   private server?:http.Server;
   private listening?:Promise<void>;
@@ -43,7 +43,7 @@ export class ModReadServer {
     }
     await this.listening;if(this.closed)throw denied();
     for(const[id,capability]of this.capabilities)if(capability.actor.binding?.key===actor.binding?.key)this.remove(id);
-                                  
+
     if(this.capabilities.size>=1024)this.remove(this.capabilities.keys().next().value!);
     const transport:ModReadTransport={url:`http://127.0.0.1:${(this.server!.address() as {port:number}).port}/mod-read`,id:randomBytes(32).toString('hex'),secret:randomBytes(32).toString('hex'),bindingEpoch:actor.binding!.epoch};
     const capability:Capability={transport,receipt,actor,endpointEpoch,inflight:new Set(),prepared:new Map()};
@@ -87,13 +87,13 @@ export class ModReadServer {
         const envelope=JSON.parse(raw);nonce=typeof envelope.nonce==='string'&&/^[a-f0-9]{64}$/.test(envelope.nonce)?envelope.nonce:undefined;phase=envelope.phase;
         const parsed=writeEnvelope.safeParse(envelope);if(!parsed.success){if(nonce&&['prepare','commit'].includes(phase!))this.writeReply(response,transport,phase!,nonce,409,{admitted:false});else this.reject(response);return;}
         if(parsed.data.phase==='prepare'){
-                                                   
+
           if(this.paused()||capability.prepared.size>=128){this.writeReply(response,transport,phase!,nonce!,409,{admitted:false});return;}
           const ticket=randomBytes(32).toString('hex');
           capability.prepared.set(ticket,{until:Date.now()+5000,nonce:nonce!,operation:parsed.data.operation});this.writeReply(response,transport,phase!,nonce!,200,{ready:true,ticket});return;
         }
         const ready=capability.prepared.get(parsed.data.ticket);capability.prepared.delete(parsed.data.ticket);
-                                                       
+
         if(!ready||ready.nonce!==nonce){this.writeReply(response,transport,phase!,nonce!,409,{admitted:true,error:{code:'mod_commit_unknown',message:'commit ticket unavailable; outcome unknown; check result before retry',uncertain:true}});return;}
         if(this.paused()||ready.until<Date.now()||ready.operation!==parsed.data.input.operation){this.writeReply(response,transport,phase!,nonce!,409,{admitted:false});return;}
         const work=this.write!(parsed.data.input,capability.actor,capability.receipt,capability.endpointEpoch,()=>{submitted=true;});this.pendingWrites.add(work);

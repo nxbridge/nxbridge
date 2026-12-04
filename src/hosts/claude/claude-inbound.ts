@@ -4,9 +4,9 @@ import type { Endpoint, Message, Peer, PermissionClass } from '../../types.js';
 import {noticeScope} from '../../broker/health/contracts.js';
 import {type DeliveryHealth} from '../../broker/health/delivery.js';
 
-                                              
+
 export const claudePermissionClass=(mode?:string):PermissionClass=>['bypassPermissions','plan','bypass'].includes(mode??'')?'bypass':['default','acceptEdits','dontAsk','auto','prompting'].includes(mode??'')?'prompting':'unknown';
-                                           
+
 export function claudeObservedPermission(mode?:string,decision?:Endpoint['nativeDecision']):PermissionClass{
   const permission=claudePermissionClass(mode);
   return permission!=='unknown'?permission:decision?.bash==='allow'&&decision.rule===undefined?'bypass':decision&&decision.bash!=='allow'?'prompting':'unknown';
@@ -38,7 +38,7 @@ function approvalDuration(raw?:string,override?:number):{ms?:number;verified:boo
   return Number.isSafeInteger(ms)&&ms>=0?{ms,verified:true}:{ms:300000,verified:false};
 }
 
-                                            
+
 export class ClaudeInbound {
   constructor(private store:Store,private notices:DeliveryHealth){}
   private scope(message:Message):string|undefined{
@@ -69,7 +69,7 @@ export class ClaudeInbound {
     this.store.setSetting(approvalKey(message.id),null);
   }
   rejected(message:Message,status:'refused'|'expired',reason?:string):void{
-                                         
+
     if(message.state===status||this.store.message(message.id).state!==status)return;
     this.resolved(message);
     const scope=this.scope(message);if(!scope)return;

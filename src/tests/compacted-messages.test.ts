@@ -18,7 +18,7 @@ for(const count of [0,1,4,5,8])test(`压缩窗口有 ${count} 条：只附回最
   const outside=f.store.accept(pair,f.c,'窗口外旧消息','outside');
   const messages=Array.from({length:count},(_,index)=>f.store.accept(pair,index%2?f.x:f.c,'窗口内正文 '+index,'in-'+index));
   const unobserved=f.store.accept(pair,f.c,'尚未进入上下文的新消息','unobserved');
-                                       
+
   const ids=messages.map(m=>m.id).reverse();
   const text=recoveryDigest(f.store,f.x,pair,1,[...ids,...ids]),rows=digestRows(text);
   assert.deepEqual(rows.map(row=>row.meta.message_id),messages.slice(-5).map(m=>m.id));
@@ -61,7 +61,7 @@ test('窗口编号来自真实通信工具；排除重读、引用、摘要和�
   ];
   writeFileSync(file,rows.map(row=>JSON.stringify(row)).join('\n')+'\n{"type":','utf8');
   assert.deepEqual(await compactedMessageIds(file),['injected-incoming','actual-outgoing','actual-incoming']);
-                                        
+
   writeFileSync(file,[boundary([incoming('retained')]),item(incoming('current')),boundary()].map(row=>JSON.stringify(row)).join('\n'),'utf8');
   assert.deepEqual(await compactedMessageIds(file),['retained','current']);
   writeFileSync(file,[item(incoming('before-remote')),boundary([{type:'compaction',encrypted_content:'opaque-remote-summary'}]),item(incoming('after-remote')),boundary()].map(row=>JSON.stringify(row)).join('\n'),'utf8');

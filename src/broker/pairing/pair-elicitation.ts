@@ -6,7 +6,7 @@ import { hostLabel } from './pair-presentation.js';
 interface SelectionView {status:string;selection_id:string;host:'claude'|'codex';candidates:PairCandidate[];allowed_actions:string[];pairing_code?:string;expires_at:number;mode?:'change';current_partner?:{name:string;owner:string;state:string}}
 type SelectionRpc=(method:string,params:Record<string,unknown>)=>Promise<any>;
 
-                                      
+
 export async function elicitPartner(server:Pick<Server,'getClientCapabilities'|'elicitInput'>,initial:unknown,rpc:SelectionRpc,options?:RequestOptions):Promise<unknown>{
   const value=initial as SelectionView,capabilities=server.getClientCapabilities()?.elicitation;
   if(!['selection_required','launch_precondition','bootstrap_required'].includes(value?.status))return initial;
@@ -33,8 +33,8 @@ export async function elicitPartner(server:Pick<Server,'getClientCapabilities'|'
     const current=await rpc('pair.selection.get',{selection_id:value.selection_id});
     if(current.status==='paired'||current.status==='unpaired')return current;
     const choice=result.action==='accept'?result.content?.choice:undefined;
-                                                          
-                             
+
+
     if(result.action!=='accept'||!choices.some(option=>option.const===choice))return inChat();
     const groupCandidates=choices.find(option=>option.const===choice)?.candidates;
     if(groupCandidates)return{...view,candidates:groupCandidates,status:'pick_in_chat',message:'nothing changed/sent; draft kept. Discuss these candidates with user (former_partner=earlier bg partner, resumes its own session); commit only their explicit choice via select_partner using selection_id + key. Never choose yourself; do not resend original draft. Pairing code also works in target window.'};

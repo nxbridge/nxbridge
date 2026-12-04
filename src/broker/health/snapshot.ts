@@ -52,7 +52,7 @@ function snapshot(db:DatabaseSync,host:Host,sessionId:string,contextKey?:string,
   const validChange=change?.session_id===sender.sessionId&&change.binding?.key===binding?.key&&change.binding?.epoch===binding?.epoch?change:undefined;
   return{pair,sender,partner,senderEndpoint:route(sender.id),endpoint:route(partner.id),scope:noticeScope(pair,sender,partner,binding?.epoch,bindingFor(partner.id)?.epoch),...(binding?{binding:{key:binding.key,epoch:binding.epoch}}:{}),...(loss?{loss}:{}),...(validChange?{change:validChange}:{})};
 }
-                                  
+
 function deliverySnapshot(db:DatabaseSync,value:HealthSnapshot):HealthDeliverySnapshot{
   const counts=emptyDeliveryCounts();
   for(const r of db.prepare(                          embeddedSource("sql", `SELECT state,count(*) AS count FROM messages WHERE pair_id=? AND sender=? GROUP BY state`)).all(value.pair.id,value.sender.id))if(Object.hasOwn(counts,r.state as string))counts[r.state as keyof DeliveryCounts]=Number(r.count);
@@ -70,7 +70,7 @@ export function readHealthSnapshot(home:string,host:Host,sessionId:string,contex
   const db=openHealthDatabase(home,true,busyTimeoutMs);if(!db)return;
   try{db.exec(                          embeddedSource("sql", `BEGIN`));const value=snapshot(db,host,sessionId,contextKey,native);db.exec(                          embeddedSource("sql", `COMMIT`));return value;}catch(error){throw storageError(error,'health.read');}finally{if(db.isTransaction)db.exec(                          embeddedSource("sql", `ROLLBACK`));db.close();}
 }
-                                                      
+
 export function updateHealthSnapshot<T>(home:string,host:Host,sessionId:string,contextKey:string|undefined,work:(health:DeliveryHealth,value:HealthDeliverySnapshot,storage:HealthStorage)=>T,native?:{pid:number;procStart:string},busyTimeoutMs=3000):T|undefined{
   const db=openHealthDatabase(home,false,busyTimeoutMs);if(!db)return;
   try{

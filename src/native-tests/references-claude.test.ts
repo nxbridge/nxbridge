@@ -19,7 +19,7 @@ import { pairLegacyClaude } from './legacy-claude-fixture.js';
 
 const execute=promisify(execFile);
 
-                                                   
+
 test('官方 Claude：Agent 返回 ID 与完成事件一致，nxref 边界进入子代理首请求', {skip:process.platform!=='win32',timeout:120000},async t=>{
   const temp=temporaryDirectory(),directory=temp.directory,home=path.join(directory,'bridge'),claudehome=path.join(directory,'claude');
   for(const d of [home,claudehome,path.join(directory,'codex')])mkdirSync(d,{recursive:true});
@@ -54,7 +54,7 @@ test('官方 Claude：Agent 返回 ID 与完成事件一致，nxref 边界进入
   const shortCwd=(await execute(windowsPowerShell(),['-NoProfile','-NonInteractive','-Command','$fs=New-Object -ComObject Scripting.FileSystemObject; $fs.GetFolder((Get-Location).Path).ShortPath'],{cwd:directory,windowsHide:true})).stdout.trim();
   const projects=Object.fromEntries([directory,nativeCwd,shortCwd].map(p=>[p.replaceAll('\\','/'),{hasTrustDialogAccepted:true}]));
   writeFileSync(path.join(claudehome,'.claude.json'),JSON.stringify({hasCompletedOnboarding:true,customApiKeyResponses:{approved:[env.ANTHROPIC_API_KEY.slice(-20)],rejected:[]},projects}),'utf8');
-                                                                                             
+
   writeFileSync(path.join(claudehome,'settings.json'),JSON.stringify({crossSessionInbound:'accept',autoUpdatesChannel:'stable',permissions:{defaultMode:'default'},env:{ANTHROPIC_API_KEY:env.ANTHROPIC_API_KEY,ANTHROPIC_BASE_URL:env.ANTHROPIC_BASE_URL,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'}}),'utf8');
   await setup();
   const runtime=await processIdentity(process.pid);

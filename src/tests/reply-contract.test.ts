@@ -59,7 +59,7 @@ test('未加载回复协议的旧成员明确告警，已验证的新 MCP 或 Mo
   f.broker.pairAnomalies.evidence(x);t.mock.timers.tick(120001);
   f.broker.pairAnomalies.observe(pair,x);f.broker.pairAnomalies.observe(pair,x);
   assert.ok(f.broker.pairAnomalies.issues(x.id).some(issue=>issue.kind==='contract_inactive'));
-                               
+
   assert.equal(f.store.events(0,1000).filter(e=>e.type==='health.pair.alert'&&(e.data as any).kind==='contract_inactive').length,0);assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false);
   const status:any=f.broker.status({host:'claude',sessionId:'c',callId:'status'});assert.ok(status.integrationIssues.some((issue:any)=>issue.code==='contract_inactive'));
   const current=codexIdentity({threadId:'old'},'/project',{pid:process.pid,procStart:'test',appServer:true});assert.equal(current.registration.replyContract,1);

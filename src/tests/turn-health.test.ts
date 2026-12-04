@@ -7,7 +7,7 @@ import {writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {temporary} from './support/temporary.js';
 const boundedResult=(method:string|undefined,thread:any)=>method==='thread/turns/list'?{data:[...(thread.turns??[])].reverse()}:method==='thread/items/list'?{data:(thread.turns?.at(-1)?.items??[]).slice(-1).map((item:any)=>({turnId:thread.turns.at(-1).id,item}))}:{thread};
-                                      
+
 function nativeThread(t:TestContext,thread:any):any{
   const file=path.join(temporary(t),'native.jsonl');
   writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:thread.id}})+'\n'+JSON.stringify({timestamp:new Date().toISOString(),type:'event_msg',payload:{type:'task_started',turn_id:thread.turns.at(-1).id}})+'\n','utf8');

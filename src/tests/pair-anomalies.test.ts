@@ -72,7 +72,7 @@ test('原生 hooks 证据按成员和上下文计数，恢复清除问题；旧 
   assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.x.id),false,'原窗口的 Mod 可用时只在该窗口处理，避免对端重复转述');
   f.broker.pairAnomalies.observe(pair,f.c);assert.equal(f.store.events(0,1000).filter(event=>event.type==='health.pair.alert'&&(event.data as any).kind==='mod_stale').length,1,'受影响窗口只通知一次');
   const monitored:any=await f.broker.dispatch('health.monitor',{actor:{host:'claude',sessionId:'c',callId:'old-mod-monitor'}});
-                                               
+
   const ownNotice=monitored.notices.find((notice:any)=>/Claude Mod is outdated \(loaded 0\.1\.0[\s\S]*Call reload_plugins once now/.test(notice.message));assert.ok(ownNotice,'旧 Mod 已有的 monitor 入口实际返回自身异常');
   f.broker.deliveryHealth.outcome(pair.id,f.c.id,ownNotice.id,'submitted');
   f.broker.pairAnomalies.integration(f.c,{mod:true,modVersion:VERSION,modRevision:MOD_REVISION});f.broker.pairAnomalies.observe(pair,f.c);assert.deepEqual(f.broker.pairAnomalies.issues(f.c.id),[]);
@@ -103,7 +103,7 @@ test('同轮 UserPromptSubmit 在 turn/started 前完成仍是有效证据，下
   assert.ok(f.broker.pairAnomalies.issues(f.x.id).some(issue=>issue.kind==='hooks_missing'));
   emit('hook/completed','missing',{run:{source:'plugin',sourcePath:'nxbridge/hooks',status:'completed'}});f.broker.pairAnomalies.observe(pair,f.x);
   assert.deepEqual(f.broker.pairAnomalies.issues(f.x.id),[]);assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false);
-                                                                
+
   t.mock.timers.tick(1);emit('turn/started','long',{turn:{id:'long'}});f.store.updatePeer(f.x.id,{state:'busy'});t.mock.timers.tick(30*60000);f.broker.pairAnomalies.observe(pair,f.store.peer(f.x.id));
   assert.equal(f.broker.pairAnomalies.issues(f.x.id).some(issue=>issue.kind==='hooks_missing'),false,'进行中的长轮次不报 hooks 缺失');
   f.store.updatePeer(f.x.id,{state:'ready'});f.broker.pairAnomalies.observe(pair,f.store.peer(f.x.id));
@@ -116,7 +116,7 @@ test('以失败结束、没有 hook 的轮次不算 hooks 失效：时间分支�
   const emit=(method:string,turnId:string,params:Record<string,unknown>={})=>f.codex.emit('native',{address,message:{method,params:{threadId:f.x.sessionId,turnId,...params}}});
   const missing=()=>{f.broker.pairAnomalies.observe(pair,f.store.peer(f.x.id));return f.broker.pairAnomalies.issues(f.x.id).some(issue=>issue.kind==='hooks_missing');};
   f.store.updatePeer(f.x.id,{state:'ready'});
-                                                                
+
   emit('turn/started','ok',{turn:{id:'ok'}});emit('hook/completed','ok',{run:{source:'plugin',sourcePath:'nxbridge/hooks',status:'completed',eventName:'stop'}});
   t.mock.timers.tick(1000);emit('turn/started','f1',{turn:{id:'f1'}});t.mock.timers.tick(4000);
   emit('turn/completed','f1',{turn:{id:'f1',status:'failed',error:{message:'exceeded retry limit, last status: 429 Too Many Requests'}}});
@@ -126,7 +126,7 @@ test('以失败结束、没有 hook 的轮次不算 hooks 失效：时间分支�
   t.mock.timers.tick(120001);assert.equal(missing(),false,'连续两轮都失败也不算');
   emit('turn/started','done',{turn:{id:'done'}});emit('turn/completed','done',{turn:{id:'done',status:'completed'}});
   t.mock.timers.tick(120001);assert.ok(missing(),'正常结束却仍没有任何 hook：照常告警');
-                                     
+
   const base:PairObservation={pair,peer:{...f.x,state:'ready'},endpoint:f.store.endpoint(f.x.id),now:Date.now(),messages:[],transitioning:false,questionPending:false,integration:{scope:'test',since:0,turnsWithoutHook:1,lastTurnAt:Date.now()-120001,lastTurnId:'x',lastHookAt:Date.now()-200000,lastHookTurnId:'w'},version:'0.1.1'};
   assert.ok(pairIssues(base).some(issue=>issue.kind==='hooks_missing'));
   assert.equal(pairIssues({...base,health:{turnId:'x',lastProgressAt:0,lastEventAt:0,state:'failed',tools:[]}}).some(issue=>issue.kind==='hooks_missing'),false);
@@ -135,7 +135,7 @@ test('以失败结束、没有 hook 的轮次不算 hooks 失效：时间分支�
 test('服务拒绝请求本身（4xx，如模型要求更新版本的 Codex）：叫醒时说明通常会重复、请用户处理，最多再试一次、不反复重发',t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
   const error=JSON.stringify({type:'error',status:400,error:{type:'invalid_request_error',message:"The 'gpt-6.1-sol' model requires a newer version of Codex. Please upgrade to the latest app or CLI and try again."}});
-                                                                                  
+
   for(const parsed of [false,true]){
     const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{state:'ready'});
     const modelRequest=parsed?{state:'failed' as const,kind:'http' as const,statusCode:400,at:Date.now(),source:'native-log' as const}:{state:'succeeded' as const,kind:'http' as const,statusCode:200,at:Date.now()-180000,source:'native-log' as const};
@@ -179,14 +179,14 @@ test('MCP 注册和监测使用同一同步提醒，不能撤回仍在等回复�
   detect();assert.equal(f.store.events(0,1000).filter(event=>event.type==='health.pair.alert'&&(event.data as any).kind==='busy_unanswered').length,1,'不同入口刷新仍沿用同一条通知');
 });
 
-                                                                       
+
 test('无待投递消息时宿主故障不打扰模型，正常空闲无告警；系统通知不写成任务消息',async t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
   const f=fixture(t);f.store.pair(f.c.id,f.x.id);await f.broker.pump();assert.equal(f.claude.delivered.length,0);
   f.codex.probe=async()=>({state:'blocked',reasons:['native host exited'],checked_at:Date.now()});t.mock.timers.tick(30001);await f.broker.pump();
   assert.equal(f.claude.delivered.length,0);const picked=await f.broker.dispatch('health.monitor',{actor:{host:'claude',sessionId:'c',callId:'runtime-fact'}}) as any;
   assert.deepEqual(picked.notices,[],'没有依赖时不排队给模型');assert.equal(f.store.messages().length,0);
-                                                           
+
   t.mock.timers.tick(6*60000);await f.broker.pump();assert.equal(f.claude.delivered.length,0);
   const later=(await f.broker.dispatch('health.monitor',{actor:{host:'claude',sessionId:'c',callId:'runtime-again'}}) as any).notices;
   assert.equal(later.filter((notice:any)=>/native host exited|undeliverable|runtime/.test(notice.message)&&!/Mod registration/.test(notice.message)).length,0,'持续故障但仍无依赖：依旧不打扰模型');
@@ -209,10 +209,10 @@ test('对方模型服务重试只进状态栏；本方确实在等且持续 5 �
   t.mock.timers.tick(10*60000);detect();assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false,'没人在等：常规 503 重试不打扰模型');
   const task=f.store.accept(pair,f.c,'需要回复的任务','task',undefined,undefined,'explicit',true);f.store.transition(task.id,'contextObserved');
   const first=f.broker.pairAnomalies.issues(f.x.id).find(issue=>issue.kind==='provider_retry')!.firstSeenAt;
-                       
+
   f.store.updatePeer(f.x.id,{state:'offline'});detect();t.mock.timers.tick(30000);f.store.updatePeer(f.x.id,{state:'busy'});detect();
   assert.equal(f.broker.pairAnomalies.issues(f.x.id).find(issue=>issue.kind==='provider_retry')!.firstSeenAt,first,'正文里的时间变化和短暂离线不当作新问题');
-                                                    
+
   assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false,'依赖刚开始，不立即提醒');
   t.mock.timers.tick(4*60000);detect();assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false);
   t.mock.timers.tick(60000);detect();
@@ -232,7 +232,7 @@ test('对方长时间没有进展：旧的沉默遇上新的等待不立即提�
   t.mock.timers.tick(4*60000);detect();assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false,'沉默已 24 分钟，但才等了 4 分钟：不提醒');
   t.mock.timers.tick(11*60000);detect();assert.equal(f.broker.deliveryHealth.peek(pair.id,f.c.id).length,1,'等待满 15 分钟仍无进展：提醒一次');
   const notice=f.broker.deliveryHealth.peek(pair.id,f.c.id)[0]!;assert.equal(f.broker.deliveryHealth.get(pair.id,f.c.id,notice.id)?.wake,false);
-                           
+
   f.store.accept(pair,f.x,'结果如下','reply',task.id);t.mock.timers.tick(1000);detect();
   assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false,'对方已回复，撤回未送出的提醒');
 });
@@ -261,13 +261,13 @@ test('搭档这一轮失败（原生重试用尽）：停下 30 秒后叫醒对�
   assert.equal(notice!.tier,4);assert.equal(notice!.wake,true,'没人会接着做：叫醒对方');
   assert.match(notice!.message,/turn t1 failed/);assert.match(notice!.message,/rate limit\/quota \(429\)/);assert.match(notice!.message,/will not resume this work by itself/);assert.match(notice!.message,/Quota\/auth errors usually persist/);
   assert.equal(alerts(),1);
-                                           
+
   f.store.updatePeer(f.x.id,{state:'offline'});detect();assert.equal(f.broker.deliveryHealth.peek(pair.id,f.c.id)[0]?.id,notice!.id,'短暂离线不撤回');
   f.store.updatePeer(f.x.id,{state:'ready'});detect();assert.equal(f.broker.deliveryHealth.peek(pair.id,f.c.id)[0]?.id,notice!.id);assert.equal(alerts(),1);
-                     
+
   assert.ok(f.broker.deliveryHealth.prepare(pair.id,f.c.id,notice!.id,f.broker.deliveryHealth.get(pair.id,f.c.id,notice!.id)!.scope));f.broker.deliveryHealth.outcome(pair.id,f.c.id,notice!.id,'submitted');
   t.mock.timers.tick(60000);detect();assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false,'同一轮只提醒一次');assert.equal(alerts(),1);
-                                                       
+
   health={...failed('t2'),state:'running' as const};f.store.updatePeer(f.x.id,{state:'busy'});detect();
   health=failed('t2');f.store.updatePeer(f.x.id,{state:'ready'});detect();assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false,'新的失败轮次重新等 30 秒');
   t.mock.timers.tick(30000);detect();assert.equal(alerts(),2,'新的失败轮次是一件新的事');
@@ -286,7 +286,7 @@ test('失败方又忙起来、有待答问题或被用户暂停时不叫醒；Cl
   }
   const base:PairObservation={pair,peer:{...f.x,state:'ready'},endpoint:f.store.endpoint(f.x.id),now:Date.now(),messages:[],transitioning:false,questionPending:true,integration:{scope:'test',since:0,turnsWithoutHook:0},version:'0.1.1',health:failed};
   assert.equal(pairIssues(base).some(issue=>issue.kind==='turn_failed'),false,'有待答问题：回答会开启新一轮');
-                                                        
+
   f.store.updatePeer(f.c.id,{state:'ready'});
   f.broker.pairAnomalies.observe(pair,f.store.peer(f.c.id),failed);t.mock.timers.tick(30000);f.broker.pairAnomalies.observe(pair,f.store.peer(f.c.id),failed);
   const [notice]=f.broker.deliveryHealth.peek(pair.id,f.x.id);assert.equal(notice?.wake,true);assert.match(notice!.message,/\(claude\) turn t failed[\s\S]*native error: API Error: 529 overloaded/);
@@ -306,7 +306,7 @@ test('续跑或唤醒次数用完才叫醒发信方一次；仍在重试或结�
   assert.match(notice!.message,/starting its model failed 3 times \(启动超时\)/);assert.match(notice!.message,/do not resend the body/);
   assert.equal(f.store.peer(f.x.id).owner==='nxbridge',false);assert.match(notice!.message,/user-owned window: AI cannot restart it[\s\S]*no restart, no resend/);
   f.store.setSetting('codexDirect:'+f.x.id,null);detect();assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false,'续跑恢复：撤回');
-                                                        
+
   f.store.updatePeer(f.x.id,{state:'busy'});f.broker.pairAnomalies.integration(f.x,{pickup:{exhausted:true,attempts:3,anchor:'m1',scope:'wake-scope'}});detect();
   assert.ok(f.broker.pairAnomalies.issues(f.x.id).some(issue=>issue.kind==='pickup_exhausted'));assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false,'对方忙：本轮结束可能取件');
   f.store.updatePeer(f.x.id,{state:'ready',owner:'nxbridge'});t.mock.timers.tick(10*60000);detect();

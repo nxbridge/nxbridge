@@ -55,7 +55,7 @@ test('原生 Codex 自动审核执行、持久权限、工具暴露与 HTTP 故�
   await rpc.request('thread/delete',{threadId:empty.thread.id},{mutation:true});
   assert.ok(!(await rpc.request<any>('thread/loaded/list',{})).data.includes(empty.thread.id),'本次未使用空线程删除后应卸载');
   await run(tools.thread.id,'LOCAL_TOOL_EXPOSURE');
-                                         
+
   let healthNow=Date.now();const health=new TurnHealthTracker(()=>healthNow);
   for(const event of events)health.observe('native',event);
   const idle=(await rpc.request<any>('thread/read',{threadId:tools.thread.id,includeTurns:true})).thread;
@@ -76,7 +76,7 @@ test('原生 Codex 自动审核执行、持久权限、工具暴露与 HTTP 故�
   await run(changed.thread.id,'LOCAL_PERMISSION_AFTER',{approvalPolicy:'never',sandboxPolicy:{type:'dangerFullAccess'}});
   const changedEvidence=(await persistedCodexPermission(changed.thread.path,changed.thread.id))!;assert.equal(classifyCodexPermission(changedEvidence),'bypass');assert.equal(changedEvidence.autoReview,false);
   phase='provider';const failed=await run(value.thread.id,'LOCAL_PROVIDER_FAILURE'),turn=failed.find(e=>e.method==='turn/completed')!.params.turn.id;
-                                          
+
   const native=await codexProcessIdentity(10000,Number(readFileSync(mcpPid,'utf8')));
   let evidence;const until=Date.now()+15000;while(!(evidence=new CodexModelRequests().read(home,value.thread.id,turn,native.pid))){assert.ok(Date.now()<until,'未读到实际 HTTP 故障日志');await delay(200);}
   assert.equal(evidence.statusCode,503);assert.equal(evidence.source,'native-log');assert.doesNotMatch(JSON.stringify(evidence),/127\.0\.0\.1|isolated provider/);

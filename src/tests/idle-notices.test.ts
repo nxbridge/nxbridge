@@ -15,8 +15,8 @@ async function ordinaryInput(f:ReturnType<typeof fixture>,peer:Peer):Promise<voi
   else f.codex.emit('native',{address:f.store.endpoint(peer.id)!.address,message:{method:'item/started',params:{threadId:peer.sessionId,turnId:'ordinary-turn',item:{type:'userMessage',id:'ordinary-input',content:[{type:'text',text:'继续当前任务'}]}}}});
 }
 
-                                                                              
-                                                           
+
+
 const IDLE=300001;
 function ask(f:ReturnType<typeof fixture>,pair:Pair,sender:Peer,body:string,callId:string,expected=true,inReplyTo?:string):Message{
   const message=f.store.accept(pair,sender,body,callId,inReplyTo,undefined,'explicit',expected);f.store.transition(message.id,'contextObserved','原生上下文证据');return message;
@@ -81,7 +81,7 @@ test('两端都在等对方回复时各自只提醒一次，通知轮次和观�
   t.mock.timers.tick(IDLE);await f.broker.pump();await f.broker.pump();
   const initial=count();assert.ok(initial>=1);
   for(let round=0;round<3;round++){
-                                                            
+
     f.codex.emit('state',f.x.sessionId,'busy',f.store.endpoint(f.x.id)!.address);
     f.codex.emit('native',{address:f.store.endpoint(f.x.id)!.address,message:{method:'item/completed',params:{threadId:f.x.sessionId,turnId:'notice-turn',item:{type:'functionCallOutput',id:'notice-output',namespace:'claude',name:'receive_messages',output:JSON.stringify({notices:[{notice_id:'automatic',message:'只处理系统事实'}]})}}}});
     await f.broker.dispatch('peer.state',{actor:{host:'claude',sessionId:'c',callId:'notice-state'},state:'busy'});
@@ -107,7 +107,7 @@ test('持久工作阶段在数据库重开后仍只提醒一次，真实新输�
   store.close();store=new Store(filename);health=new DeliveryHealth(store);observer=new IdleNotices(store,health);
   store.updatePeer(x.id,{state:'busy'});observer.observe(pair,store.peer(x.id),2);t.mock.timers.tick(1000);store.updatePeer(x.id,{state:'ready'});t.mock.timers.tick(600001);observer.observe(pair,store.peer(x.id),2);
   assert.equal(health.peek(pair.id,c.id).length,0);assert.equal(store.events(0,1000).filter(e=>e.type==='health.idle.unanswered').length,1);
-                                            
+
   store.updatePeer(x.id,{activityAt:Date.now(),state:'busy'});t.mock.timers.tick(1000);store.updatePeer(x.id,{state:'ready'});t.mock.timers.tick(IDLE);observer.observe(pair,store.peer(x.id),2);
   assert.equal(health.peek(pair.id,c.id).length,0,'同一回复义务只提醒一次');
   const next=store.accept(pair,c,'新的需要回复的任务','next',undefined,undefined,'explicit',true);store.transition(next.id,'contextObserved');t.mock.timers.tick(IDLE);observer.observe(pair,store.peer(x.id),2);

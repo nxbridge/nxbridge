@@ -13,7 +13,7 @@ const same=(left:string,right:string)=>{try{const a=canonical(left),b=canonical(
 function manifest(file:string):any{try{return JSON.parse(readFileSync(file,'utf8'));}catch{return undefined;}}
 function* ancestors(directory:string):Generator<string>{for(;;){yield directory;const parent=path.dirname(directory);if(parent===directory)return;directory=parent;}}
 function resolvePackage(from:string,name:string):string|undefined{
-                                                            
+
   for(const directory of ancestors(from)){const file=path.join(directory,'node_modules',name,'package.json');if(existsSync(file))return file;}
   return;
 }
@@ -39,7 +39,7 @@ function packageRoot(executable:Executable):{root:string;entry:string}|undefined
 }
 
 function manager(root:string,entry:string,env:NodeJS.ProcessEnv):'NPM'|'BUN'|'PNPM'|'VITE_PLUS'{
-                                                                   
+
   for(const start of new Set([root,path.dirname(entry)]))for(const directory of ancestors(start)){
     if(path.basename(directory)==='packages'){
       const record=manifest(path.join(directory,'@openai','codex.json'));
@@ -55,7 +55,7 @@ function manager(root:string,entry:string,env:NodeJS.ProcessEnv):'NPM'|'BUN'|'PN
   return /\bbun\//.test(values.npm_config_user_agent??'')||(values.npm_execpath??'').includes('bun')||root.replaceAll('\\','/').includes('.bun/install/global')?'BUN':'NPM';
 }
 
-                                                
+
 export function codexPackageEnvironment(executable:Executable,input:NodeJS.ProcessEnv):NodeJS.ProcessEnv{
   const env={...input};for(const key of Object.keys(env))if(managed.test(key))delete env[key];
   const found=packageRoot(executable);if(found){env.CODEX_MANAGED_PACKAGE_ROOT=found.root;env['CODEX_MANAGED_BY_'+manager(found.root,found.entry,env)]='1';}

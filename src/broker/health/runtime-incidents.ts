@@ -13,7 +13,7 @@ export interface IncidentStatus {
 }
 interface Incident extends IncidentStatus {scope:string;successAt?:number;closed?:boolean}
 
-                                  
+
 export function missingClaudeInboxModelText(peer:Peer,self=false):string{
   const subject=self?"Your Claude inbox socket path is missing; you cannot receive partner messages.":'Claude partner inbox socket path missing (possibly OS temporary cleanup); its process is alive.';
   const action=peer.owner==='nxbridge'?'nxbridge attempts a bounded same-session restart at safe idle; if blocked, inspect recovery in nxbridge status.':`Tell the user: at idle exit ${self?'this Claude window':'that Claude window'}, then use its original launch in its cwd with --resume ${peer.sessionId}.`;
@@ -42,7 +42,7 @@ export function faultCause(error:unknown):{code:string;layer:IncidentLayer;cause
   return{code,layer:'delivery',causeClass:'unknown',userText:'搭档投递尚未确认，消息已保留，正在核验。',action:{owner:'runtime',text:'核验原编号的投递结果。'}};
 }
 
-                                          
+
 export class RuntimeIncidents {
   constructor(private storage:HealthStorage,private now=Date.now){}
   current(peer:Peer,endpoint?:Endpoint):IncidentStatus|undefined{
@@ -52,7 +52,7 @@ export class RuntimeIncidents {
   }
   canAttempt(peer:Peer,endpoint?:Endpoint):boolean{
     const value=this.current(peer,endpoint);if(!value)return true;
-                                        
+
     if(['claude_inbox_missing','codex_socket_target_missing'].includes(value.code))return true;
     return value.state==='recovering'||(value.retryAt??Infinity)<=this.now();
   }

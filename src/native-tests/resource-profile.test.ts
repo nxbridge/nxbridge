@@ -12,7 +12,7 @@ import {delay} from '../shared/time.js';
 import {PACKAGE_ROOT} from '../shared/package-location.js';
 import {windowsPowerShell} from '../shared/windows-tools.js';
 
-                                           
+
 const preload=`import cp from 'node:child_process';import{channel}from'node:diagnostics_channel';import{syncBuiltinESMExports}from'node:module';import{appendFileSync}from'node:fs';import path from'node:path';
 const root=process.env.NXBRIDGE_PROFILE_DIR,file=path.join(root,process.pid+'.jsonl'),record=value=>appendFileSync(file,JSON.stringify({...value,pid:process.pid,at:Date.now()})+'\\n');
 record({type:'boot',parent:process.ppid,args:process.argv});

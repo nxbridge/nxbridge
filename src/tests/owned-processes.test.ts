@@ -43,7 +43,7 @@ test('持久归属副本在 home 删除后仍能核验并释放本次启动进�
   assert.equal(ownedProcesses(home).records[0]?.identity.startedAt,identity.startedAt);
   await releaseOwnedProcess(record);assert.equal(await ownedProcessState(identity),'dead');
   assert.equal(ownedProcesses(home).records.length,0);
-                                     
+
   await closed;assert.notEqual(child.exitCode===null&&child.signalCode===null,true);
 });
 
@@ -118,7 +118,7 @@ test('Windows 停止持有器前记录已退休则正常结束，变更或转交
     const pending=retireDeadOwnedProcess(record,'dead-generation',()=>{
       assert.ok(ownedProcesses(home).records.some(value=>value.id===record.id));
     });
-                                  
+
     if(change==='退休'){
       forgetOwnedProcess(record);
       await pending;
@@ -198,7 +198,7 @@ test('主账本无法打开时仍核验外部归属并释放自有进程，保�
 });
 
 for(const selector of ['--session-id','--resume'])test('Windows 旧 Claude 端点的同代专属 PTY 父链一并迁移，首次释放不遗留宿主：'+selector,{skip:process.platform!=='win32',timeout:30000},async t=>{
-                                                       
+
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),configHome=path.join(temp.directory,'claude-home'),official=path.join(temp.directory,process.platform==='win32'?'claude.exe':'claude'),sessionId=randomUUID();
   mkdirSync(home);copyFileSync(process.execPath,official);
   const store=new Store(path.join(home,'nxbridge.db')),adapter=new ClaudeAdapter({...DEFAULT_CONFIG,claudeHome:configHome},home);

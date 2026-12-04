@@ -32,8 +32,8 @@ import { windowsHelperStatus } from '../../process/windows/windows-hook-identity
 import { containedCommandStatus } from '../../process/contained-command.js';
 
 export async function diagnoseCodexCapabilities(config:ReturnType<typeof loadConfig>,home:string,cwd:string):Promise<Record<string,unknown>>{
-                                                           
-                                                   
+
+
   const inventory=await runCli('codex',['plugin','list','--json','--marketplace','nxbridge-local'],{config,home}).then(raw=>{
       const value=JSON.parse(raw),plugins=Array.isArray(value)?value:value.plugins??value.installed??value.data;
       if(!Array.isArray(plugins))throw Error('Codex 插件清单不是数组');
@@ -62,7 +62,7 @@ export async function diagnoseCodexCapabilities(config:ReturnType<typeof loadCon
   }finally{await client.close();}
 }
 
-                                      
+
 export async function diagnoseCurrent(selector:TargetSelector,home=bridgeHome()):Promise<Record<string,unknown>>{
   const [context,ping]=await Promise.all([
     brokerCall<{status:unknown;codex?:{configHome?:string;cwd:string}}>('doctor.current',selector,{home,start:false}),
@@ -124,7 +124,7 @@ export async function diagnose(home=bridgeHome()):Promise<Record<string,unknown>
     ['bridge',async()=>{
       const [s,identity]=await Promise.all([brokerCall('status',{}, {home,start:false}),brokerCall('ping',{}, {home,start:false})]),current=activeRuntime(home);
       result.retirements=s.capabilities?.retirements??[];const rawIssues=s.capabilities?.integrationIssues??s.integrationIssues??[],integrationIssues=rawIssues.map((issue:any)=>{
-                                    
+
         if(issue.scope==='config'&&issue.code==='hooks_trust_required'&&issue.config_home)
           return{...issue,message:[configHookTrustMessage(issue.config_home,true),rawIssues.some((other:any)=>isStaleUserWindows(other)&&configHomeKey(other.config_home)===configHomeKey(issue.config_home))?undefined:userWindowReloadText(issue.user_windows??[])].filter(Boolean).join('\n')};
         if(isStaleUserWindows(issue))return{...issue,message:staleUserWindowsMessage(issue.config_home,issue.trust??'unknown',issue.user_windows,true)};

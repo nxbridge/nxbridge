@@ -32,7 +32,7 @@ async function readBytes(fd:number,start:number,length:number):Promise<Buffer>{
   return buffer.subarray(0,offset);
 }
 
-                                       
+
 async function seekSince(fd:number,cache:Cache,since:number,started:number):Promise<number>{
   const seek=cache.seek!;
   let bytesRead=0;
@@ -50,7 +50,7 @@ async function seekSince(fd:number,cache:Cache,since:number,started:number):Prom
         const text=window.subarray(line,end);
         if(text.includes('task_started')||text.includes('turn_started')){
           let row:any;try{row=JSON.parse(text.toString('utf8'));}catch{                    }
-                                          
+
           if(row?.type==='event_msg'&&['task_started','turn_started'].includes(row.payload?.type)&&Date.parse(row.timestamp)<since){
             cache.offset=cache.readOffset=left+line;delete cache.seek;return bytesRead;
           }
@@ -63,7 +63,7 @@ async function seekSince(fd:number,cache:Cache,since:number,started:number):Prom
   if(seek.before===seek.headerEnd){cache.offset=cache.readOffset=seek.headerEnd;delete cache.seek;}
   return bytesRead;
 }
-                                        
+
 function irrelevantLargeLine(head:string,cache:Cache):boolean{
   let depth=0,payloadDepth=0,rowType:string|undefined;
   const fields:Record<string,string>={};
@@ -89,7 +89,7 @@ function irrelevantLargeLine(head:string,cache:Cache):boolean{
 }
 function outputMessages(output:unknown,skipPlainText=false):any[]{
   if(typeof output==='string'){
-                                                 
+
     if(skipPlainText&&!/^\s*(?:\{|\[|")/.test(output))return[];
     try{return outputMessages(JSON.parse(output),skipPlainText);}catch{return[];}
   }
@@ -102,11 +102,11 @@ function outputMessages(output:unknown,skipPlainText=false):any[]{
 const receiveCall=(item:any)=>item.type==='function_call'&&messageReadNames.has(item.name)&&(item.name.startsWith('mcp__claude__')||item.namespace==='claude');
 function accept(cache:Cache,line:string,sessionId:string):void{
   if(!line.trim())return;
-                                              
+
   if(cache.verified&&!/function_call|task_started|turn_started|session_meta/.test(line)){if(!line.trimEnd().endsWith('}'))cache.invalid=true;return;}
   let row:any;try{row=JSON.parse(line);}catch{cache.invalid=true;return;}
   if(!cache.verified){if(row.type!=='session_meta'||row.payload?.id!==sessionId){cache.invalid=true;return;}cache.verified=true;return;}
-                                        
+
   if(row.type==='session_meta')return;
   if(row.type==='event_msg'&&['task_started','turn_started'].includes(row.payload?.type)&&typeof row.payload.turn_id==='string')cache.turnId=row.payload.turn_id;
   if(row.type!=='response_item')return;
@@ -116,7 +116,7 @@ function accept(cache:Cache,line:string,sessionId:string):void{
   const old=cache.outputs.get(item.call_id),call=cache.calls.get(item.call_id),valid=(item.name===undefined||messageReadNames.has(item.name))&&(item.namespace===undefined||item.namespace==='claude');
   cache.outputs.set(item.call_id,{count:(old?.count??0)+1,afterCall:cache.calls.has(item.call_id),itemId:typeof item.id==='string'?item.id:item.call_id,ids:valid?outputMessages(item.output,call?.count===1&&!call.receive&&!old).flatMap(message=>typeof message?.message_id==='string'&&message.message_id?[message.message_id]:[]):[]});
 }
-                                                         
+
 export async function readCodexHistory(filename:unknown,sessionId:string,options:ReadOptions={}):Promise<HistoryEvidence>{
   if(typeof filename!=='string'||!filename)return{status:'unavailable',receipts:[],calls:[],reason:'官方线程没有提供可读取的持久历史路径'};
   let fd:number|undefined,stat:BigIntStats;
@@ -137,7 +137,7 @@ export async function readCodexHistory(filename:unknown,sessionId:string,options
   const work=read(filename,sessionId,key,options,fd,stat).finally(()=>pending.delete(key));pending.set(key,{stat,work});return work;
 }
 
-                                          
+
 export async function catchUpCodexHistory(filename:unknown,sessionId:string,since:number):Promise<HistoryEvidence>{
   const started=performance.now(),options={since};
   let result=await readCodexHistory(filename,sessionId,options);

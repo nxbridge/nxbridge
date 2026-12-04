@@ -8,7 +8,7 @@ const covered = turn => turn.covered && turn.pendingTools.size === 0;
 const stats = turn => ({startedAt:turn.startedAt,covered:covered(turn),actions:turn.actions+turn.pendingTools.size,workTools:turn.workTools,lastWorkAt:turn.lastWorkAt,
   ...(turn.partnerMessageId?{partnerDriven:true,partnerMessageIds:[turn.partnerMessageId]}:{})});
 
-                                    
+
 export class TurnCompletion {
   turns = new WeakMap();
   wake = new WeakMap();
@@ -25,7 +25,7 @@ export class TurnCompletion {
     this.turns.set(context,turn);
     const wake = this.wake.get(context);
     this.wake.delete(context);
-                                                      
+
     if (wake?.ids && wake.text === event.text) {
       wake.turn = turn;
       this.claim(context,wake);
@@ -83,7 +83,7 @@ export class TurnCompletion {
     }
   }
   finished(turn,tool,bridgeSend=false) {
-                                           
+
     if(turn&&!turn.published&&workTool(tool,bridgeSend))turn.lastWorkAt=Date.now();
   }
   step(turn, chunk, inputChunks) {
@@ -95,7 +95,7 @@ export class TurnCompletion {
       else if (block?.type === 'tool_use') this.pendingTool(turn,block.id);
       else if (block?.type?.endsWith('_tool_use')) turn.covered = false;
     }
-                                                    
+
     if (chunk?.kind === 'input' && chunk.json?.length && !inputChunks.has(chunk.index)) inputChunks.set(chunk.index,false);
     if (chunk?.kind === 'tool') {
       inputChunks.set(chunk.index,true);
@@ -133,12 +133,12 @@ export class TurnCompletion {
   }
 }
 
-                                                     
+
 export function closeTurnStop(attempt) {
   if(!attempt||attempt.turn.stopPending!==attempt)return;
   attempt.turn.stopPending=undefined;
 }
-                                            
+
 export async function publishStopConfirmation($,tracker,context,turn){
   const pending=turn.pendingConfirmation;
   if(!pending||pending.inFlight)return;
@@ -154,12 +154,12 @@ export async function checkTurnStop($,tracker,context,attempt,event,result,signa
   const {turn,prompt,background} = attempt;
   const current = () => tracker.current(context) === turn && turn.stopPending === attempt;
   if (!current() || await captureContext($) !== context || !current()) return result;
-                                                    
+
   if(attempt.confirmed){
     await publishStopConfirmation($,tracker,context,turn);
     if(!current()||await captureContext($)!==context||!current())return result;
   }
-                                   
+
   if (result?.preventContinuation || signal.aborted) {
     closeTurnStop(attempt);
     return result;

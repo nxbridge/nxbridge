@@ -35,7 +35,7 @@ test('健康写入跨进程等候短暂写锁，WAL 读取不受写事务阻塞'
 
 test('长期写锁有界退出，数字 busy 类型穿过 IPC 后仍只允许明确提交前重试',async t=>{
   const f=healthFixture(t),{release}=await holdWriter(t,f.filename);
-                                       
+
   let busy:unknown;const began=performance.now();try{updateHealthSnapshot(f.home,'codex','storage-root',undefined,()=>true);}catch(error){busy=error;}finally{await release();}
   assert.ok(busy instanceof StorageBusyError);assert.ok(performance.now()-began>=2500);assert.equal(modelError(busy).uncertain,true);assert.equal(modelError(busy).phase,undefined);
   const home=temporary(t);await ensureHome(home);

@@ -14,7 +14,7 @@ interface SelectionPorts {
   retireImplicitPartner(sender:Peer,expected?:string):void;
 }
 
-                                         
+
 export class SelectionResolver {
   private resolvingSelections=new Map<string,Promise<unknown>>();
   constructor(private readonly store:Store,private readonly config:BridgeConfig,private readonly ports:SelectionPorts){}

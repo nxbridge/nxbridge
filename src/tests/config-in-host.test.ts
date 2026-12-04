@@ -126,7 +126,7 @@ test('App Server 无进程字段时使用原生 MCP 的独立证据，不覆盖�
   await broker.dispatch('mcp.register',embedded);
   const proposed:any=await broker.dispatch('config.model',{actor,input:{action:'set',key:'collaboration.implicit',value:'never'}});
   assert.equal(proposed.status,'needs_confirmation');assert.deepEqual(store.endpoint(root.id),{...direct.endpoint,native:{pid:process.pid,procStart:'native-generation'},peerId:root.id,active:true,seenAt:store.endpoint(root.id)!.seenAt});assert.equal(store.peer(root.id).kind,'root');
-                                  
+
   codex.emit('register',direct);assert.ok((broker.configuration!.pending(session('codex','root',`${process.pid}:native-generation`)) as any).confirmation);
   store.deactivate(root.id);codex.emit('register',{...direct,endpoint:{...direct.endpoint,epoch:'new-server'}});
   await assert.rejects(broker.dispatch('config.model',{actor,input:{action:'list'}}),{code:'config_context_unverified'});

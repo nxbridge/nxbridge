@@ -1,9 +1,9 @@
 import { call, markOff } from './mod-control.js';
 import { inputSource, attestedHuman, refuseHuman } from './human-origin.js';
 
-                                                     
-                                                                          
-                                                                                                                                               
+
+
+
 const SPEC={name:'set_enabled',isDeferred:true,description:"switch nxbridge for self or partner, ONLY on user's explicit request. off keeps window, pair + queued msgs, never starts a replacement. model can only turn off; turning on needs user: type /nxbridge on [codex|claude] in a native input, or run `nxbridge on <codex|claude>` in a terminal",inputSchema:{type:'object',properties:{target:{type:'string',enum:['self','partner']},enabled:{type:'boolean'},user_requested:{type:'boolean',const:true}},required:['target','enabled','user_requested'],additionalProperties:false}};
 let tool;
 export async function switchStart($){tool=(await $.tool.register(SPEC)).tool;}
@@ -12,12 +12,12 @@ export async function switchCall($,e,next){
   if(e.agentId)return{deny:'nxbridge set_enabled: root session only'};
   const input=e;
   if(input.user_requested!==true||!['self','partner'].includes(input.target)||typeof input.enabled!=='boolean')return{deny:'nxbridge set_enabled: need target self|partner, enabled bool, user_requested true'};
-                                                                                                    
+
   if(input.enabled)return{result:'not done: turning nxbridge on needs the user; tell user to type `/nxbridge on` (this window) or `/nxbridge on codex` (partner) in the input box, or run `nxbridge on <claude|codex>` in a terminal'};
   try{const value=await call($,'switch',{target:input.target,enabled:false});if(input.target==='self')markOff(true);return{result:value?.message??'nxbridge off'};}
   catch(error){return{result:'not switched: '+(error?.model_message||error?.message||'call failed')};}
 }
-                                                         
+
 export const SWITCH_COMMAND=/^(on|off)(?:\s+(self|claude|codex))?$/;
 export async function switchCommand($,e){
   const match=SWITCH_COMMAND.exec(e.args?.trim()??'');

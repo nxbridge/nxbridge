@@ -32,7 +32,7 @@ test('实际 Claude Mod：忙碌和真实含缓存用量经 tip-sync 合并为�
     const emit=(event:any)=>res.write('event: '+event.type+'\ndata: '+JSON.stringify(event)+'\n\n');
     emit({type:'message_start',message:{id,type:'message',role:'assistant',model:body.model,content:[],usage:{input_tokens:5,cache_read_input_tokens:40,output_tokens:1}}});
     emit({type:'content_block_start',index:0,content_block:item});
-                                             
+
     if(tool==='sync-second'&&!await holdModelStream(res,65000))return;
     emit({type:'content_block_delta',index:0,delta:tool?{type:'input_json_delta',partial_json:'{}'}:{type:'text_delta',text}});
     emit({type:'content_block_stop',index:0});emit({type:'message_delta',delta:{stop_reason:tool?'tool_use':'end_turn',stop_sequence:null},usage:{output_tokens:5}});emit({type:'message_stop'});res.end();

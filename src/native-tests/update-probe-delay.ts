@@ -1,7 +1,7 @@
 import net from 'node:net';
 
-                                       
-                                                       
+
+
 const emit=net.Socket.prototype.emit;
 let pendingReplies=0;
 net.Socket.prototype.emit=function(this:net.Socket,event:string|symbol,...args:any[]):boolean{

@@ -150,14 +150,14 @@ test('Windows 持有进程异常退出后仅回收登记代次，不将缺失的
   if(!await requireIndependentWindows(t))return;
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge');mkdirSync(path.join(home,'run'),{recursive:true});
   const root=await launchIndependentWindows({home,executable:process.execPath,args:['-e','setInterval(()=>{},1000)'],cwd:home,env:process.env,logfile:path.join(home,'run','root.log'),role:'codex-runtime',launchId:randomUUID()});
-                                               
+
   t.after(async()=>{await stopOwnedProcess(root.identity);assert.equal(await ownedProcessState(root.identity),'dead');completeOwnedContainer(root);await releaseOwnedProcess(root);await temp.cleanup();});
   assert.ok(root.windowsHolder);await stopOwnedProcess(root.windowsHolder);
   assert.equal(await ownedRecordState(root),'unknown');assert.equal(await ownedProcessState(root.identity),'alive');
   await assert.rejects(rememberOwnedDescendants(home,root.identity,root.proof.launchId!),/job_holder_missing/);
   await assert.rejects(releaseOwnedProcess(root),{code:'process_identity_unknown'});assert.equal(await ownedProcessState(root.identity),'dead');assert.equal(await ownedRecordState(root),'unknown');
   completeOwnedContainer(root);await rememberOwnedDescendants(home,root.identity,root.proof.launchId!);
-                                            
+
   const original=fs.existsSync;let observations=0;
   t.mock.method(fs,'existsSync',(file:fs.PathLike)=>file===root.completionFile?++observations>1&&original(file):original(file));syncBuiltinESMExports();
   try{
@@ -219,7 +219,7 @@ public static class NxDenyTerminate {
  public static bool Denied(uint pid){IntPtr handle=OpenProcess(0x101001,false,pid);if(handle==IntPtr.Zero)return Marshal.GetLastWin32Error()==5;CloseHandle(handle);return false;}
 }`;
   writeFileSync(worker,`import{spawn}from'node:child_process';import{once}from'node:events';import{processIdentity}from ${JSON.stringify(new URL('../process/process.js',import.meta.url).href)};import{stopWindowsProcess}from ${JSON.stringify(new URL('../process/windows/windows-hook-identity.js',import.meta.url).href)};await stopWindowsProcess(${JSON.stringify({...identity,startedAt:(BigInt(identity.startedAt)+1n).toString()})},1000);const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});await once(child,'spawn');const closed=once(child,'close');try{await stopWindowsProcess(await processIdentity(child.pid),1000);await closed;}finally{if(child.exitCode===null&&child.signalCode===null)child.kill();}`,'utf8');
-                                                    
+
   const script="$ErrorActionPreference='Stop';Add-Type -TypeDefinition $env:NXBRIDGE_DENY_SOURCE;[NxDenyTerminate]::DisableDebug();$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;$descriptor=[Security.AccessControl.RawSecurityDescriptor]::new('D:(D;;0x1;;;'+$sid+')(A;;0x1fffff;;;'+$sid+')');$bytes=New-Object byte[] $descriptor.BinaryLength;$descriptor.GetBinaryForm($bytes,0);[NxDenyTerminate]::Deny([uint32]$env:NXBRIDGE_DENY_PID,$bytes);[NxDenyTerminate]::Denied([uint32]$env:NXBRIDGE_DENY_PID);& $env:NXBRIDGE_DENY_NODE $env:NXBRIDGE_DENY_WORKER;if($LASTEXITCODE -ne 0){throw '旧代次只读停止失败'}";
   const result=await promisify(execFile)(windowsPowerShell(),['-NoLogo','-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,env:{...process.env,NXBRIDGE_DENY_SOURCE:source,NXBRIDGE_DENY_PID:String(child.pid),NXBRIDGE_DENY_NODE:process.execPath,NXBRIDGE_DENY_WORKER:worker}});assert.equal(result.stdout.trim(),'True');
   assert.equal(await ownedProcessState(identity),'alive');

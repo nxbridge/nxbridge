@@ -36,7 +36,7 @@ function staleDesktop(t:Parameters<typeof fixture>[0]){
 function successor(f:ReturnType<typeof staleDesktop>){
   const executable=path.join(f.desktop,'2.1.325','f13cbdd19d9e','claude.app','Contents','MacOS','claude');
   mkdirSync(path.dirname(executable),{recursive:true});
-                              
+
   const image=Buffer.alloc(32);image.writeUInt32LE(0xfeedfacf,0);image.writeUInt32LE(0x0100000c,4);image.writeUInt32LE(2,12);
   writeFileSync(executable,image,{mode:0o755});return executable;
 }
@@ -54,7 +54,7 @@ test('卸载保留的 Mac 桌面旧版本记录不阻塞重新安装，预览和
   const preview:any=await setup({home:f.home,dryRun:true},f.services);
   assert.equal(preview.runtimeLaunches.claude.purpose,'runtime-default');assert.equal(preview.runtimeLaunches.claude.executable,executable);assert.equal(preview.runtimeLaunches.claude.configHome,f.claude);
   assert.deepEqual(readFileSync(f.stateFile),stateBefore);assert.equal(existsSync(path.join(f.home,'runtime')),false);assert.equal(existsSync(path.join(f.home,'marketplace')),false);assert.equal(existsSync(path.join(f.home,'bin')),false);f.assertPreserved();
-                                                   
+
   let moved=false,result:any;
   try{result=await setup({home:f.home},{...f.services,checkpoint:step=>{if(step==='prepared'){renameSync(executable,executable+'.更新中');moved=true;}}});}
   finally{if(moved)renameSync(executable+'.更新中',executable);}
@@ -69,7 +69,7 @@ test('旧发布包 prepared 阶段留下的 pendingSetup 可直接无新选项�
   const manifest=readJson<any>(path.join(source,'publish.json'));manifest.files=fileHashes(source,['publish.json']);
   manifest.buildId=manifest.version+'-'+createHash('sha256').update(JSON.stringify({files:manifest.files,dependencies:manifest.dependencies})).digest('hex').slice(0,12);atomicJson(path.join(source,'publish.json'),manifest);
   const candidate=await stageRuntime(f.home,source);
-                                         
+
   atomicJson(f.stateFile,{...f.state,disabled:false,pendingSetup:{runtimeDirectory:candidate.directory,buildId:candidate.buildId,source,binDirectory:f.bin,hostHomes:f.state.hostHomes}});
   await preparePlugins(f.home,{packageRoot:candidate.directory,launcher:path.join(f.home,'bin','nxbridge.cjs')});
   renameSync(source,source+'.已移动');
@@ -81,7 +81,7 @@ test('旧发布包 prepared 阶段留下的 pendingSetup 可直接无新选项�
 
 test('运行入口解析失败只作为预览和正式安装的说明，不在 prepared 后中止安装',async t=>{
   const f=staleDesktop(t);
-                              
+
   writeFileSync(f.configFile,stringify({hosts:{codex:{binary:process.execPath,home:f.codex},claude:{command:['nxbridge-isolated-missing-'+path.basename(f.directory)],home:f.claude}}}),'utf8');
   const configBefore=readFileSync(f.configFile),profilesBefore=readFileSync(path.join(f.home,'launch-profiles.json')),stateBefore=readFileSync(f.stateFile);
   const preview:any=await setup({home:f.home,dryRun:true},f.services);

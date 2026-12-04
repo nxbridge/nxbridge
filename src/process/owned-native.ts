@@ -29,12 +29,12 @@ const file=(home:string,peerId:string)=>path.join(processRegistryDirectory(home)
 export function nativeOwnership(home:string,peerId:string,options:{includePreviousBoot?:boolean}={}):NativeOwnership|undefined{
   let value:NativeOwnership;
   try{value=readJson<NativeOwnership>(file(home,peerId));}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
-                               
+
   if(value.version!==1)throw new BridgeError('process_record_invalid','原生后台归属记录来自其他版本，未停止。');
   return options.includePreviousBoot||!predatesLinuxBoot(value.bootId)?value:undefined;
 }
 export function saveNativeOwnership(value:NativeOwnership):void{
-                                             
+
   const filename=file(value.home,value.peerId);stateDirectory(path.dirname(filename),0o700);atomicJson(filename,value);
 }
 export function nativeOwnershipForSession(home:string,sessionId:string):NativeOwnership|undefined{
@@ -62,7 +62,7 @@ export async function beginNativeLaunch(home:string,peer:Peer,configHome:string)
 }
 const nativeHandlePattern=/^\s*backgrounded\s*·\s*([a-f0-9-]{8,36})(?=\s*(?:·|\(|$))/i;
 function nativeLaunchHandles(output:string):string[]{
-                                         
+
   return [...new Set(output.split(/\r?\n/).flatMap(line=>{
     const match=nativeHandlePattern.exec(line);return match?[match[1]!]:[];
   }))];
@@ -71,7 +71,7 @@ export function nativeLaunchHandle(output:string):string{
   const handles=nativeLaunchHandles(output);
   if(handles.length!==1)throw new BridgeError('claude_launch_unverified','Claude 后台启动命令的返回结果中没有唯一可核验的会话 handle；已保留启动记录，请运行 nxbridge doctor。');return handles[0]!;
 }
-                                                       
+
 export function failNativeLaunch(intent:NativeOwnership,error:unknown,neverSpawned=false):boolean{
   const value=error as {exitCode?:number;signal?:string;cause?:{stdout?:string;killed?:boolean}};
   if(predatesLinuxBoot(intent.bootId)||nativeOwnership(intent.home,intent.peerId)?.id!==intent.id)return false;
@@ -96,11 +96,11 @@ export async function captureNativeProcess(binding:NativeOwnership,agent:{id?:st
   const host=await claudeBackgroundHost(identity);
   const replaced=!!binding.native&&(binding.native.pid!==identity.pid||binding.native.startedAt!==identity.startedAt);
   const supervisor=!binding.supervisor||replaced?await nativeSupervisorIdentity(binding.configHome):undefined;
-                                                                  
+
   const ancestry=host&&supervisor?await processAncestors(host.pid,2):[];
   const linked=!!host&&!!supervisor&&ancestry[0]?.startedAt===host.startedAt&&ancestry[1]?.pid===supervisor.pid&&ancestry[1].startedAt===supervisor.startedAt;
   if(replaced){
-                                                                 
+
     const ownedHost=host&&ownedProcesses(binding.home).records.some(value=>!value.releasedToUser&&value.proof.launchId===binding.id&&ownedRecordMatchesGeneration(value,host));
     const ownedSupervisor=linked&&/^claude(?:\.exe)?$/i.test(supervisor!.name)&&supervisor!.image&&identity.image&&sameHostImage(supervisor!.image,identity.image,'claude')&&(!binding.nativeImage||sameHostImage(binding.nativeImage,identity.image,'claude'));
     if(await ownedProcessState(binding.native!)!=='dead'||!ownedHost&&!ownedSupervisor)throw new BridgeError('process_record_changed','同一 Claude 会话已换成未登记的新进程，未认领用户窗口。');
@@ -109,7 +109,7 @@ export async function captureNativeProcess(binding:NativeOwnership,agent:{id?:st
   const remember=(candidate:ProcessIdentity)=>recordOwnedProcess(binding.home,{role:'claude-native',identity:candidate,peerId:binding.peerId,sessionId:binding.sessionId,configHome:binding.configHome,handle:binding.handle,proof:{kind:'native-session',launchId:binding.id}});
   if(!captured(identity))await remember(identity);
   if(host&&!captured(host))await remember(host);
-                                                      
+
   const current=readJson<SessionRecord>(path.join(binding.configHome,'sessions',agent.pid+'.json'));
   if(current.sessionId!==binding.sessionId||!matchesProcess(current,identity))throw new BridgeError('claude_launch_unverified','Claude 会话在归属核验期间已切换或换代。');
   const ownership=nativeOwnership(binding.home,binding.peerId);

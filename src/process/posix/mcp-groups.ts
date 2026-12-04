@@ -47,7 +47,7 @@ export async function readMcpIdentities(pids:readonly number[],query:ProcessQuer
   });
 }
 
-                                                  
+
 export async function readMcpProcesses(pids:readonly number[],query:ProcessQuery=execute,platform=process.platform):Promise<GroupProcess[]>{
   if(!pids.length)return[];
   const unique=[...new Set(pids)];
@@ -63,7 +63,7 @@ export async function readMcpProcesses(pids:readonly number[],query:ProcessQuery
   if(platform!=='darwin')return[];
   const before=await readMcpIdentities(unique,query,platform);
   if(!before.length)return[];
-                                                                         
+
   const script='function run(args){ObjC.bindFunction("getpgid",["int",["int"]]);ObjC.bindFunction("getsid",["int",["int"]]);return JSON.stringify(args.map(function(value){var pid=Number(value);return {pid:pid,group:$.getpgid(pid),session:$.getsid(pid)};}));}';
   const {stdout}=await query('/usr/bin/osascript',['-l','JavaScript','-e',script,'--',...before.map(identity=>String(identity.pid))],{encoding:'utf8',timeout:3000,maxBuffer:1024*1024});
   const metadata:unknown=JSON.parse(stdout);if(!Array.isArray(metadata))throw Error('无法读取 POSIX 进程组');
@@ -86,7 +86,7 @@ async function groupSnapshot(groups:readonly number[],pinned:readonly number[]=[
   return readMcpProcesses([...pids,...pinned]);
 }
 
-                                                   
+
 function verifyGroupMembers(root:GroupProcess,session:number,members:readonly GroupProcess[]):void{
   if(root.group!==root.pid||root.session!==session)throw unavailable(root);
   const identities=new Map(members.map(member=>[member.pid,member]));
@@ -134,7 +134,7 @@ interface CleanupIo {
   wait:(milliseconds:number)=>Promise<void>;
 }
 const cleanupIo:CleanupIo={processes:readMcpProcesses,groups:groupSnapshot,signal:(group,signal)=>{process.kill(-group,signal);},wait:delay};
-                                                
+
 export async function cleanupMcpGroups(proofs:readonly McpGroupProof[],io:CleanupIo=cleanupIo):Promise<McpCleanupReceipt[]>{
   if(!proofs.length)return[];
   const entries=proofs.map(proof=>({pins:proof,finished:false,receipt:{root:{pid:proof.root.pid,procStart:proof.root.startedAt},group:proof.group,session:proof.session,signals:[],outcome:'exited',survivors:surviving(proof,proof.members)} as McpCleanupReceipt}));
@@ -152,7 +152,7 @@ export async function cleanupMcpGroups(proofs:readonly McpGroupProof[],io:Cleanu
       if(!entry.receipt.survivors.length)entry.finished=true;
     }
   };
-                                           
+
   await io.wait(1000);await refresh();
   for(const signal of ['SIGTERM','SIGKILL'] as const){
     const active=entries.filter(entry=>!entry.finished&&entry.receipt.survivors.length);if(!active.length)break;
@@ -170,7 +170,7 @@ export async function cleanupMcpGroups(proofs:readonly McpGroupProof[],io:Cleanu
         entry.receipt.survivors.push(...surviving(entry.pins,added));verified.push(entry);
       }catch(error){failed(entry,error);}
     }
-                                                
+
     let leaders:GroupProcess[];
     try{leaders=await io.processes(verified.map(entry=>entry.pins.root.pid));}
     catch(error){for(const entry of verified)failed(entry,error);await refresh();break;}

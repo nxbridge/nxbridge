@@ -65,7 +65,7 @@ for(const host of ['codex','claude'] as const)test(`${host} 恢复提示只列�
   for(let index=0;index<40;index++){
     const old=f.store.accept(pair,partner,'历史知会，无需回复','old-'+index);f.store.transition(old.id,'contextObserved');
   }
-                                  
+
   const ack=f.store.accept(pair,self,'已知悉，继续实施','ack');
   assert.match(f.broker.recovery.facts(actor)!.text,/partner msgs since your last send \(<=3, newest first\): none;/);
   const recent=['请继续','FYI：附加信息','措辞不同的跟进','最新纠正'].map((body,index)=>{
@@ -94,7 +94,7 @@ test('当前租约排除前一上下文已观察的消息，仍包含切换后�
   f.store.register({...root,sessionId:'after',contextStart:true});
   const binding=f.store.bindings.current(self.id)!,actor={host:'codex' as const,memberId:self.id,sessionId:'after',callId:'context',binding:{key:binding.key,epoch:binding.epoch}};
   f.store.transition(queued.id,'contextObserved');
-                    
+
   f.store.messagesFor=()=>{throw Error('恢复事实读取了完整历史');};
   const text=f.broker.recovery.facts(actor)!.text;assert.ok(!text.includes(old.id)&&text.includes(queued.id));
   const nextPartner=f.store.register(registration('claude','replacement'));f.store.pair(nextPartner.id,self.id,true);

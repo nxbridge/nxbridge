@@ -11,8 +11,8 @@ import {delay} from '../shared/time.js';
 import {remainingTime} from '../shared/time-budget.js';
 import type {RuntimeManifest} from './runtime-install.js';
 
-                         
-                                       
+
+
 const knownPreHandoff=new Set(['0.1.1-20462655d259','0.1.1-b5073b5c0020','0.1.1-2441d4ab28d8','0.1.1-965cfcc58ae0']);
 type Ping={pid:number;runtime?:{generation?:string;buildId?:string;windowsIndependent?:boolean};handoff?:{protocol:number;pending?:boolean}&CustodyResult};
 type ServingGeneration={pid:number;generation?:string;buildId?:string};
@@ -27,7 +27,7 @@ async function waitForLegacyQuestions(home:string,reservation:StartupReservation
   const pending=()=>read!.prepare(                          embeddedSource("sql", `SELECT max(expires_at) AS expiry,count(*) AS n FROM questions WHERE status IN ('pending','awaiting_user')`)).get() as {expiry:number|null;n:number};
   const deferred=()=>new BridgeError('handoff_legacy_wait','旧协调器仍有未完成的问题。处理完成后运行 nxbridge update 接班。');
   try{
-                                                
+
     read=new DatabaseSync(path.join(home,'nxbridge.db'),{readOnly:true,timeout:0});
     let active=pending();if(!active.n)return;
     const reservedUntil=await startupReservationDeadline(home,reservation.token,updater);
@@ -36,7 +36,7 @@ async function waitForLegacyQuestions(home:string,reservation:StartupReservation
     while(active.n&&performance.now()<deadline){
       await delay(Math.min(400,Math.max(0,deadline-performance.now())));active=pending();
     }
-                                 
+
     if(active.n)throw deferred();
   }catch(error){
     if(error instanceof BridgeError)throw error;
@@ -107,12 +107,12 @@ export async function updateBroker(home:string,{buildId,files}:RuntimeManifest,b
     checkpoint('wait_ready',{old:result.servingGeneration,offered:result.handoff.held,withCustody:!!launch});
     let after=await broker<Ping>('ping',{}, {home,reserved:true,custody:launch,deadline});
     const serving=generation(after),settledBy=deadline??performance.now()+30000;
-                                            
+
     while(after.handoff?.pending){
       await delay(remainingTime(settledBy,100));
       try{after=await broker<Ping>('ping',{}, {home,start:false,timeout:remainingTime(settledBy,1500)});}
       catch(error){
-                                                    
+
         const code=(error as {code?:string}|null)?.code;
         if(code==='timeout'||code==='broker_timeout')continue;
         throw error;

@@ -79,7 +79,7 @@ test('结束原因随旧窗口租约保存，普通 hook 先登记后继也保�
   const c=store.register(window('claude','c',10)),x=store.register(window('codex','x',11));store.pair(c.id,x.id);
   for(const reason of ['reset','switch'] as const){
     const old=actor(store,c.id);store.endContext(old,reason);
-                                        
+
     store.register(window('claude',old.sessionId,10));store.endContext(actor(store,c.id));
     const next='after-'+reason;store.register(window('claude',next,10));
     assert.equal(store.bindings.lineage(c.id).at(-1)?.reason,reason);

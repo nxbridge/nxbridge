@@ -199,13 +199,13 @@ test('原生 hook 在 MCP 与 broker 均死亡时注入可读通知，不启动 
   assert.deepEqual(JSON.parse((await invoke({agent_id:'child'})).stdout),{});
   assert.deepEqual(JSON.parse((await invoke({transcript_path:'foreign'})).stdout),{});
   assert.deepEqual(JSON.parse((await invoke()).stdout),{});const observed=store.setting<any>('turnHealthDelivery:'+pair.id+':'+x.id);store.setSetting('turnHealthDelivery:'+pair.id+':'+x.id,{...observed,since:Date.now()-300001,dependencySince:Date.now()-300001});
-                                             
+
   const clockDb=new DatabaseSync(path.join(home,'nxbridge.db'));try{clockDb.prepare('UPDATE messages SET created_at=? WHERE pair_id=?').run(Date.now()-300001,pair.id);}finally{clockDb.close();}
   const result=await invoke(),parsed=JSON.parse(result.stdout);assert.ok(parsed.hookSpecificOutput,'原生 hook 没有上下文：'+result.stderr);const contextText=parsed.hookSpecificOutput.additionalContext;
   assert.equal(result.code,0);assert.match(contextText,/system_notice source=runtime_monitor/);assert.match(contextText,/delivery remains unconfirmed/);assert.match(contextText,/unknown=1/);
   const reasons=store.setting<any>('turnHealthDelivery:'+pair.id+':'+x.id).reasons.join();assert.match(reasons,/broker endpoint unavailable/);assert.match(reasons,/sender MCP bridge exited/);
   assert.deepEqual(JSON.parse((await invoke()).stdout),{});assert.equal(store.message(queued.id).attempts,0);assert.equal(store.message(unknown.id).attempts,1);assert.equal(store.message(unknown.id).state,'unknown');assert.equal(existsSync(path.join(home,'run','launch-broker.json')),false);
-                                                 
+
   const outage=new DatabaseSync(path.join(home,'run','broker-outage.db'));
   try{outage.prepare("UPDATE outage SET data=json_set(data,'$.since',?) WHERE slot=1").run(Date.now()-120001);}finally{outage.close();}
   const task=JSON.parse((await invoke()).stdout).hookSpecificOutput.additionalContext;
@@ -216,7 +216,7 @@ test('原生 hook 在 MCP 与 broker 均死亡时注入可读通知，不启动 
   assert.equal(existsSync(path.join(home,'run','launch-broker.json')),false);
   const codex=new FakeAdapter(),claude=new FakeAdapter();broker=new Broker(store,{...DEFAULT_CONFIG,implicit:'never'},{codex,claude} as any,home);server=await listenBroker(home,(method,params)=>broker!.dispatch(method,params));
   const endpoint=store.endpoint(x.id)!;store.saveEndpoint({...endpoint,bridge:{pid:driver.pid!,procStart:native.startedAt}});
-                                                     
+
   const admission=store.setting<any>('healthNoticeAdmission:'+x.id);store.setSetting('healthNoticeAdmission:'+x.id,{...admission,lastAt:Date.now()-60000});
   assert.deepEqual(JSON.parse((await invoke()).stdout),{},'自动巡检不追加恢复上下文');assert.deepEqual(JSON.parse((await invoke()).stdout),{});
 });

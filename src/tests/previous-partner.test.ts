@@ -100,7 +100,7 @@ test('CLI 列表和选择器区分历史成员与运行窗口，重复会话仍�
 
 test('另一成员持有原会话时拒绝后台恢复；核验期间的新窗口也阻止提交',async t=>{
   const f=fixture(t);history(f,f.x);const old=f.store.pair(f.c.id,f.x.id);f.store.unpair(old.id);f.store.deactivate(f.x.id);
-                               
+
   (f.store as any).db.prepare('DELETE FROM endpoints WHERE peer_id=?').run(f.x.id);
   const a=actor(f.c,'holder'),view=await f.broker.dispatch('pair.code',{actor:a}) as any,candidate=view.candidates.find((value:any)=>value.member_id===f.x.id);
   const alias=f.store.register(registration('codex',f.x.sessionId!,{endpoint:{mode:'embedded',address:'alias',epoch:'alias',configHome:f.broker.home,pid:process.pid,procStart:'alias'}}));

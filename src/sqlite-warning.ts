@@ -1,4 +1,4 @@
-                                                       
+
 const printer=process.listeners('warning').find(listener=>listener.name==='onWarning');
 if(printer){
   process.off('warning',printer);

@@ -4,7 +4,7 @@ import type { setup } from './setup.js';
 
 export const SETUP_HELP='用法：nxbridge setup|update [--dry-run] [--prepare-only] [--from <publish 目录>] [--bin-dir <目录>]\n  --codex-command / --claude-command <可执行文件>\n  --codex-command-arg / --claude-command-arg <参数>（可重复）\n  --codex-home / --claude-home <配置目录>\n  --clear-codex-command / --clear-claude-command\n  --help / -h：只显示帮助\n';
 
-                                     
+
 export function setupArguments(args:string[]):{help:boolean;options:Parameters<typeof setup>[0]}{
   const switches=new Set(['--dry-run','--prepare-only','--help','-h','--clear-codex-command','--clear-claude-command']);
   const values=new Set(['--from','--bin-dir','--codex-command','--claude-command','--codex-command-arg','--claude-command-arg','--codex-home','--claude-home']);

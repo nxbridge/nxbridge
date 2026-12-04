@@ -66,7 +66,7 @@ test('原生冷恢复回执丢失后，必须等待同一根线程卸载才限�
   const placeholder=store.placeholder('codex',temp.directory),address=await adapter.ensureEndpoint(temp.directory,placeholder.id),runtime=managedRuntimes(home).find(record=>record.value.peerId===placeholder.id)!.value;
   let rpc=await adapter.connect(address);
   const started=await rpc.request('thread/start',{cwd:temp.directory,serviceTier:'default'}),input=threadRegistration(started.thread,address,started)!;
-                                                   
+
   input.endpoint={...input.endpoint,configHome:codexHome,runtimeId:runtime.id,pid:runtime.pid!,procStart:runtime.procStart!};const root=store.adopt(placeholder.id,input),endpoint=store.endpoint(root.id)!;
   const partner=store.register(registration('claude','subagent-counterpart'));store.pair(partner.id,root.id);
   (adapter as any).ownedRoutes.subscribed({peer:root,endpoint},rpc);
@@ -93,7 +93,7 @@ test('原生冷恢复回执丢失后，必须等待同一根线程卸载才限�
   assert.equal(adapter.hasSubscription(store.peer(root.id),endpoint),false);
   const sessionId=root.sessionId!,beforeRecovery=modelRequests,first=rpc,keeper=await connectAppServer(address,config,undefined,home,{readOnly:true});
   t.after(()=>keeper.close());
-                                      
+
   assert.equal((await keeper.request('thread/resume',{threadId:childId,excludeTurns:true})).thread.id,childId);
   const attempts:unknown[]=[];let acknowledge!:()=>void,droppingResume=false;
   const nativeAck=new Promise<void>(resolve=>acknowledge=resolve);
@@ -109,7 +109,7 @@ test('原生冷恢复回执丢失后，必须等待同一根线程卸载才限�
   try{
     const failed=assert.rejects(adapter.attach(store.peer(root.id),endpoint),{code:'timeout'});
     await Promise.race([nativeAck,failed.then(()=>assert.fail('没有收到可丢弃的真实原生恢复回执'))]);
-                                
+
     const held=await keeper.request('thread/resume',{threadId:sessionId,excludeTurns:true});assert.equal(held.thread.id,sessionId);
     await failed;
   }finally{firstTrace.mock.restore();loseAck.mock.restore();}

@@ -17,7 +17,7 @@ export type ManagedThreadLookup=(runtime:ManagedRuntime,sessionId:string)=>Promi
 function sameRuntime(a:ManagedRuntime,b:ManagedRuntime|undefined):boolean{
   return !!b&&a.id===b.id&&a.kind===b.kind&&a.peerId===b.peerId&&a.endpoint===b.endpoint&&a.pid===b.pid&&a.procStart===b.procStart&&a.configHome===b.configHome&&a.sessionId===b.sessionId&&a.state===b.state;
 }
-                                        
+
 async function nativeRelation(peer:Peer,runtime:ManagedRuntime,thread:ThreadIdentity,read:ManagedThreadLookup):Promise<'descendant'|'foreign'|'unverified'>{
   const seen=new Set<string>([thread.id]);let current=thread;
   for(let depth=0;depth<32;depth++){
@@ -35,7 +35,7 @@ export function managedDescendant(store:Store,peer:Peer,input:{kind?:string;pare
 export function clearManagedChildConflict(store:Store,peer:Peer,runtimeId:string,input:RegisterInput):void{
   if(managedDescendant(store,peer,input)||input.kind==='subagent'&&!input.parentId)clearManagedConflict(store,peer.id,runtimeId,input.sessionId);
 }
-                                              
+
 export async function reconcileManagedCodexConflict(store:Store,home:string,peer:Peer,read:ManagedThreadLookup):Promise<void>{
   const key='managedRuntimeConflict:'+peer.id,conflict=store.setting<ManagedConflict>(key);if(!conflict||peer.host!=='codex')return;
   for(const runtimeId of conflict.overflowRuntimeIds??[]){
@@ -59,12 +59,12 @@ export async function reconcileManagedCodexConflict(store:Store,home:string,peer
       reason=relation==='descendant'?'native_descendant':'legacy_unverified';
     }
   }
-  catch{return;}                                
+  catch{return;}
   if(JSON.stringify(store.setting(key))!==JSON.stringify(conflict)||store.peer(peer.id).sessionId!==peer.sessionId||store.pairFor(peer.id)?.id!==pairId||!sameRuntime(runtime,runtimeFor(home,{peerId:peer.id,id:runtime.id})?.value))return;
   if(clearManagedConflict(store,peer.id,runtime.id,thread.id,conflict))store.event('hosting.conflict.cleared',{peerId:peer.id,runtimeId:runtime.id,sessionId:thread.id,reason});
 }
 
-                                                        
+
 export async function managedCodexRegistration(store:Store,home:string,input:RegisterInput,read?:ManagedThreadLookup):Promise<Peer|undefined>{
   if(input.host!=='codex'||!input.endpoint.pid||!input.endpoint.procStart)return;
   const native={pid:input.endpoint.pid,startedAt:input.endpoint.procStart},observedState=input.endpoint.mode==='app-server'?input.state:undefined,records=managedRuntimes(home),owned=ownedProcesses(home).records;
@@ -106,7 +106,7 @@ export async function managedCodexRegistration(store:Store,home:string,input:Reg
   const result=store.adopt(peer.id,{...input,state,permission:input.endpoint.codexPermission?daemonPermission(input.endpoint.codexPermission):input.permission});store.updatePeer(peer.id,{owner:'nxbridge'});return result;
 }
 
-                                             
+
 export async function managedRegistration(store:Store,home:string,input:RegisterInput,read=(id:string)=>nativeOwnership(home,id),corroborate?:(proof:NativeOwnership,input:RegisterInput)=>Promise<NativeOwnership|undefined>):Promise<Peer|undefined>{
   if(input.host!=='claude'||!['root','fork'].includes(input.kind??'root')||!input.endpoint.configHome||!input.endpoint.pid||!input.endpoint.procStart)return;
   const candidates=store.peers().filter(peer=>peer.host===input.host&&peer.sessionId===input.sessionId&&store.pairFor(peer.id));

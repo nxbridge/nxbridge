@@ -73,12 +73,12 @@ test(registrationDelay?'官方 Codex MCP 注册延迟：真实配置和发信不
   const marketplace=await preparePlugins(home),trace=path.join(directory,'mcp.jsonl'),mcpFile=path.join(marketplace,'plugins/codex/.mcp.json'),mcpConfig=JSON.parse(readFileSync(mcpFile,'utf8'));
   mcpConfig.mcpServers.claude={command:process.execPath,args:[fileURLToPath(new URL('../../tools/trace-hook-mcp.mjs',import.meta.url)),'mcp','--host','codex'],env:{NXBRIDGE_HOME:home,CODEX_HOME:codexhome,NXBRIDGE_PROFILE_LOG:trace}};writeFileSync(mcpFile,JSON.stringify(mcpConfig),'utf8');
   await runCli('codex',['plugin','marketplace','add',marketplace,'--json'],{config});await runCli('codex',['plugin','add','nxbridge@nxbridge-local','--json'],{config});
-                                                              
+
   const declared=JSON.parse(readFileSync(path.join(PACKAGE_ROOT,'plugins/codex/hooks/hooks.json'),'utf8'));
   for(const groups of Object.values(declared.hooks) as any[])for(const group of groups)for(const entry of group.hooks)if(entry.type==='command')entry.command=entry.command.replaceAll('${PLUGIN_ROOT}',path.join(marketplace,'plugins/codex').replaceAll('\\','/'));
   declared.hooks.UserPromptSubmit.push({hooks:[{type:'command',command:'node "'+hook.replaceAll('\\','/')+'"'}]});writeFileSync(path.join(codexhome,'hooks.json'),JSON.stringify(declared),'utf8');
   if(registrationDelay){
-                                           
+
     const launcher=path.join(directory,'delayed-broker.mjs');
     writeFileSync(launcher,`import{Broker}from ${JSON.stringify(new URL('../broker/coordinator.js',import.meta.url).href)};import{runService}from ${JSON.stringify(new URL('../broker/service.js',import.meta.url).href)};import{appendFileSync}from'node:fs';import{setTimeout as delay}from'node:timers/promises';let calls=0;const original=Broker.prototype.dispatch;Broker.prototype.dispatch=async function(method,params){const started=Date.now(),index=method==='mcp.register'?++calls:undefined;if(index===1||index===3)await delay(${registrationDelay});try{const value=await original.call(this,method,params);if(index||method==='send'||method==='config.model')appendFileSync(${JSON.stringify(registrationLog)},JSON.stringify({method,index,elapsedMs:Date.now()-started,ok:true})+'\\n','utf8');return value;}catch(error){appendFileSync(${JSON.stringify(registrationLog)},JSON.stringify({method,index,elapsedMs:Date.now()-started,error:String(error)})+'\\n','utf8');throw error;}};await runService();`,'utf8');
     const child=spawn(process.execPath,['--no-warnings',launcher],{cwd:directory,env:process.env,stdio:['ignore','ignore','pipe'],windowsHide:true});
@@ -93,7 +93,7 @@ test(registrationDelay?'官方 Codex MCP 注册延迟：真实配置和发信不
   const start=async(id:string,input:any)=>{const result=await client!.request('turn/start',{threadId:id,...input});await wait(()=>completed.has(result.turn.id));return result;};
   const {thread}=await client.request('thread/start',{cwd:directory,approvalPolicy:'never',sandbox:'danger-full-access',config:{'hooks.state':state}});
   rootId=thread.id;
-                                             
+
   const mcp=await client.request('mcpServerStatus/list',{threadId:thread.id,limit:100}),bridge=mcp.data.find((server:any)=>server.name==='claude');
   assert.ok(bridge?.tools?.config,'原生插件尚未提供配置工具：'+JSON.stringify(mcp.data.map((server:any)=>({name:server.name,status:server.runtimeStatus,error:server.toolsError}))));
   await start(thread.id,{input:[{type:'text',text:'测试模型配置入口'}]});
@@ -125,7 +125,7 @@ test(registrationDelay?'官方 Codex MCP 注册延迟：真实配置和发信不
   const before=bodies.length;await start(thread.id,{input:[{type:'text',text:proposed.review}]});assert.equal(bodies.length,before);assert.ok(feedback.at(-1)?.includes(confirmation));
   await start(thread.id,{input:[{type:'text',text:confirmation}]});assert.equal(bodies.length,before,'确认应由原生 hook 消费，不调用模型');assert.equal(loadBridgeConfig(home).implicit,'on-demand');
   await start(thread.id,{input:[{type:'text',text:confirmation}]});assert.equal(loadBridgeConfig(home).implicit,'on-demand');assert.equal(bodies.length,before);
-                                           
+
   const store=new Store(path.join(home,'nxbridge.db'));try{const peer=store.find('codex',thread.id)!;store.updatePeer(peer.id,{owner:'nxbridge'});}finally{store.close();}
   const next:any=await brokerCall('config.model',{actor:{host:'codex',sessionId:thread.id,callId:'owned-config'},input:{action:'set',key:'collaboration.subagent_send',value:'deny'}});
   await start(thread.id,{input:[{type:'text',text:next.review}]});const nextConfirmation=/nxbridge config confirm [a-f0-9]{16}/.exec(feedback.at(-1)!)![0];

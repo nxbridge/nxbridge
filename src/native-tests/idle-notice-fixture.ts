@@ -41,7 +41,7 @@ export async function verifyNativeIdleNotice(t:TestContext,linked:boolean,repeat
     if(!body.stream){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({id:'claude-native',type:'message',role:'assistant',model:body.model,content:[{type:'text',text}],stop_reason:'end_turn',usage:{input_tokens:1,output_tokens:1}}));return;}
     res.writeHead(200,{'content-type':'text/event-stream'});const emit=(event:any)=>res.write('event: '+event.type+'\ndata: '+JSON.stringify(event)+'\n\n');
     emit({type:'message_start',message:{id:'claude-native',type:'message',role:'assistant',model:body.model,content:[],usage:{input_tokens:1,output_tokens:1}}});emit({type:'content_block_start',index:0,content_block:{type:'text',text:''}});
-                                              
+
     if(!repeat&&main&&!held&&/STALE_CHECKPOINT|LINKED_FINAL/.test(JSON.stringify(body.messages))){held=true;const heartbeat=setInterval(()=>res.write(': keepalive\n\n'),5000);try{await delay(65000);}finally{clearInterval(heartbeat);}}
     emit({type:'content_block_delta',index:0,delta:{type:'text_delta',text}});emit({type:'content_block_stop',index:0});emit({type:'message_delta',delta:{stop_reason:'end_turn'},usage:{output_tokens:1}});emit({type:'message_stop'});res.end();
   }catch(error){errors.push(String(error));if(!res.headersSent)res.writeHead(500);res.end(String(error));}});
@@ -76,16 +76,16 @@ export async function verifyNativeIdleNotice(t:TestContext,linked:boolean,repeat
     stage('先发送旧进度，再接收新任务');responsePhase='checkpoint';
     const checkpoint=await rpc.request('turn/start',{threadId:thread.id,input:[{type:'text',text:'同步此前进度'}]});await wait(()=>completed.has(checkpoint.turn.id),'旧进度轮次未结束');
   }
-                                  
+
   stage('task');responsePhase='task';const result=await brokerCall<any>('send',{actor:{host:'claude',memberId:c.id,sessionId:c.sessionId,callId:'native-task'},message:'IDLE_NATIVE_TASK 继续当前已授权任务。',reply_expected:true},{home});taskId=result.message_id;
   await wait(async()=>{const value=await status();return value.peers.find((peer:any)=>peer.id===x.id)?.state==='ready'&&value.messages.some((message:any)=>message.id===taskId&&['contextObserved','responded'].includes(message.state))&&value.messages.some((message:any)=>message.from===x.id&&/STALE_CHECKPOINT|LINKED_FINAL/.test(message.body));},'Codex 没有实际完成搭档轮次');
   if(repeat)await wait(async()=>{const value=await status();return[c.id,x.id].every(id=>value.peers.find((peer:any)=>peer.id===id)?.state==='ready')&&value.messages.length===2&&value.messages.every((message:any)=>message.state==='contextObserved');},'两条普通消息未完成原生上下文核验');
   {
     stage('推进隔离库空闲宽限时钟');
-                                               
+
     const db=new DatabaseSync(path.join(home,'nxbridge.db')),elapsed=idleNoticeMinutes*60000+120001;try{
       db.exec('PRAGMA busy_timeout=300');db.exec('BEGIN IMMEDIATE');
-                                                     
+
       db.prepare('UPDATE pairs SET created_at=created_at-? WHERE claude=? AND codex=?').run(elapsed,c.id,x.id);
       db.prepare('UPDATE messages SET created_at=created_at-?,updated_at=updated_at-? WHERE sender IN (?,?)').run(elapsed,elapsed,c.id,x.id);
       for(const peer of [c,x]){
@@ -104,7 +104,7 @@ export async function verifyNativeIdleNotice(t:TestContext,linked:boolean,repeat
     await wait(async()=>(await brokerCall<any[]>('events',{}, {home})).some(event=>event.type==='health.idle.unanswered'&&event.data.peerId===x.id),'没有生成待回复任务的被动提醒');
     await wait(async()=>(await status()).peers.find((peer:any)=>peer.id===c.id)?.state==='ready','发起方原有轮次没有结束',85000);
     const beforeInput=claudeMain().length,silentUntil=Date.now()+16000;
-                                      
+
     while(Date.now()<silentUntil){assert.equal(claudeMain().length,beforeInput,'被动提醒自行启动了发起方模型');assert.equal(codexRequests.length,codexBaseline,'被动提醒唤醒了接收方');await delay(250);}
     assert.equal(claudeNotified(),false,'被动提醒在正常输入前进入了模型');
     const passive=await status();for(const peer of [c,x])assert.equal(passive.peers.find((value:any)=>value.id===peer.id)?.activityAt,idle.peers.find((value:any)=>value.id===peer.id)?.activityAt,'被动提醒不能冒充普通输入');
@@ -113,7 +113,7 @@ export async function verifyNativeIdleNotice(t:TestContext,linked:boolean,repeat
   }
   if(repeat){
     const codexNotified=()=>codexRequests.some(body=>JSON.stringify(body.input).includes('idle_unanswered'));
-                                                                
+
     await wait(async()=>{const value=await status(),sender=value.peers.find((peer:any)=>peer.id===c.id),previous=idle.peers.find((peer:any)=>peer.id===c.id);return sender?.health?.turnId!==previous?.health?.turnId&&sender?.activityAt>previous?.activityAt&&[c.id,x.id].every(id=>value.peers.find((peer:any)=>peer.id===id)?.state==='ready');},'附上被动提醒的新轮次及真实输入回执没有完成');
     const after=await status(),events=await brokerCall<any[]>('events',{}, {home}),notices=events.filter(event=>event.type==='health.idle.unanswered');
     assert.equal(notices.length,1);assert.equal(notices[0].data.recipient,c.id);assert.equal(codexNotified(),false,'后续发信已关闭旧方向的指针，不能双向互相唤醒');
@@ -124,7 +124,7 @@ export async function verifyNativeIdleNotice(t:TestContext,linked:boolean,repeat
     const ping=await brokerCall<any>('ping',{}, {home}),identity=await processIdentity(ping.pid);assert.equal(identity.startedAt,ping.runtime.generation);await stopOwnedProcess(identity);
     await brokerCall('ping',{}, {home});
     assert.equal((await status()).peers.find((peer:any)=>peer.id===c.id)?.health?.turnId,after.peers.find((peer:any)=>peer.id===c.id)?.health?.turnId,'协调器重启后保留已核验的前台轮次');
-                                                 
+
     const db=new DatabaseSync(path.join(home,'nxbridge.db'));try{
       db.exec('PRAGMA busy_timeout=300');db.exec('BEGIN IMMEDIATE');
       for(const peer of [c,x]){

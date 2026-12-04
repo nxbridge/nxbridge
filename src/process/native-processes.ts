@@ -9,7 +9,7 @@ import {type Endpoint,type SessionBinding} from '../types.js';
 
 export interface KnownNativeProcess {pid:number;startedAt:string;configHome?:string}
 
-                                        
+
 export async function knownNativeProcesses(home:string,host:'codex'|'claude',configHome?:string):Promise<KnownNativeProcess[]>{
   const candidates:KnownNativeProcess[]=[],database=path.join(home,'nxbridge.db');
   const add=(pid:number|null|undefined,startedAt:string|null|undefined,observedHome?:string)=>{

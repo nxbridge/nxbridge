@@ -24,7 +24,7 @@ import {NativeTerminal} from './terminal-fixture.js';
 import {readModelBody} from './model-http-fixture.js';
 
 async function localFixture(t:TestContext,close:()=>Promise<void>){
-                                                     
+
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),codexHome=root;
   mkdirSync(home);
   const env={NXBRIDGE_HOME:home,CODEX_HOME:codexHome,OPENAI_API_KEY:'turn-origin-local-only'},restore=overrideEnvironment(env);

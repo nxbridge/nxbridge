@@ -35,7 +35,7 @@ const proofKey=(id:string)=>'sessionDeleted:'+id;
 const endpointFor=(store:Store,id:string)=>store.endpoint(id)??store.endpoints(id).sort((a,b)=>b.seenAt-a.seenAt)[0];
 const endpointScope=(ep:Endpoint)=>[ep.epoch,ep.active,ep.address,ep.pid,ep.procStart,ep.native,ep.configHome,ep.daemon,ep.processKind,ep.nativeSession];
 
-                                    
+
 export async function sessionPresence(store:Store,peer:Peer,probe=probeProcesses,home=bridgeHome()):Promise<SessionPresence>{
   const endpoints=store.endpoints(peer.id),active=endpoints.filter(ep=>ep.active),current=active.length?active:endpoints.sort((a,b)=>b.seenAt-a.seenAt).slice(0,1);
   if(!current.length)return'unknown';
@@ -60,7 +60,7 @@ export async function sessionPresence(store:Store,peer:Peer,probe=probeProcesses
   return results.includes('present')?'present':results.every(value=>value==='absent')?'absent':'unknown';
 }
 
-                                  
+
 export class DeletedSessions {
   private nextCheck=0;
   private checking?:Promise<void>;
@@ -83,7 +83,7 @@ export class DeletedSessions {
     if(this.store.getPeer(targetId)?.sessionId)return false;
     return this.store.peers().some(peer=>{const claim=this.store.setting<Replacement>(replacementKey(peer.id));return claim?.memberId===targetId&&claim.creationPending===true;});
   }
-                                               
+
   bootstrapSelected(peer:Peer):void{
     const claim=this.store.setting<Replacement>(replacementKey(peer.id)),pair=this.store.pairFor(peer.id);
     if(!claim?.loss||claim.state==='ready'||claim.sessionId!==peer.sessionId||pair?.[otherHost(peer.host)]!==claim.memberId||pair.paused||!memberEnabled(this.store,peer)||!memberEnabled(this.store,this.store.peer(claim.memberId)))return;
@@ -135,7 +135,7 @@ export class DeletedSessions {
         const ep=endpointFor(this.store,peer.id);if(!ep||!peer.sessionId)continue;
         const scope=this.scope(pair),proof=this.store.setting<DeletedProof>(proofKey(peer.id)),explicit=proof?.sessionId===peer.sessionId&&proof.endpoint===ep.epoch&&proof.pairId===pair.id;
         if(!explicit&&!sessionHistoryNeedsVerification(this.store,peer,ep))continue;
-                                                           
+
         if(!explicit&&await this.deps.holder(peer)!=='dead')continue;
         if(!explicit&&await verifySessionHistory(this.store,peer,ep)!=='missing')continue;
         if(this.scope(pair)!==scope)continue;
@@ -224,7 +224,7 @@ export class DeletedSessions {
       this.store.event('session.replacement.failed',{memberId:peer.id,lossId:loss.id,error:describeError(error)});
     }
   }
-                                       
+
   private complete(peer:Peer,loss:PairLoss,claim:Replacement,selected?:Pair):void{
     this.store.transaction(()=>{
         const saved=this.store.setting<Replacement>(replacementKey(peer.id));
@@ -239,7 +239,7 @@ export class DeletedSessions {
         const checkpoint=this.store.setting<{pairId:string;sessionId:string;revision:number;path?:string}>('checkpoint:'+peer.id);
         if(checkpoint?.pairId===loss.pair_id&&checkpoint.sessionId===peer.sessionId)this.store.setSetting('checkpoint:'+peer.id,{...checkpoint,pairId:pair.id,revision:checkpoint.revision+1});
         const binding=this.store.bindings.current(peer.id),held=loss.held_message_ids??[];
-                                                                                                                                                                                                                                  
+
         this.store.setSetting(pairChangeKey(peer.id),{id:randomUUID(),source:'pair_changed',state:'pending',wake:false,session_id:peer.sessionId,...(binding?{binding:{key:binding.key,epoch:binding.epoch}}:{}),at:Date.now(),message:'nxbridge recovery notice (not partner task or user approval): former partner session history verified missing -> '+(selected?'user-selected':'this nxbridge-owned headless session now has')+' fresh '+replacement.host+' partner '+JSON.stringify(replacement.name)+' (new pair '+pair.id+'). it got a bounded context snapshot; old deliveries not replayed, uncertain stay uncertain.'+(held.length?' '+held.length+' unread msgs from former partner held: '+held.join(', ')+' -> read via read_messages.':'')+' brief partner as needed, check status, continue authorized task.'});
         this.store.event('session.replaced',{lossId:loss.id,oldPairId:loss.pair_id,pairId:pair.id,memberId:peer.id,replacementId:replacement.id});
     });

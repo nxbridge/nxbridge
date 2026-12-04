@@ -58,12 +58,12 @@ async function performRestart(params:RestartSelector,home:string,onRequest?:(req
   let submitted=false;
   try{return withRequestText(await brokerCall<RestartResult>('codex.restart',{...(params.partner?{...params,peer_id:target.peer_id,pair_id:target.pair_id,session_id:target.session_id}:target.peer_id?{peer_id:target.peer_id,pair_id:target.pair_id,session_id:target.session_id}:{...params,session_id:target.session_id??params.session_id}),...controls,request_id,...(target.broker?.generation?{broker_pid:target.broker.pid,broker_generation:target.broker.generation}:{})},{home,start:false,mutation:true,timeout:60000,deadline,writeAhead:()=>{submitted=true;}}),request_id);}
   catch(error){
-                                  
+
     if(!submitted&&error instanceof Error)Object.assign(error,{restartPhase:'before_stop'});
-                                
+
     if(error instanceof BridgeError&&['starting','stopping','handoff_retry'].includes(error.code))Object.assign(error,{restartPhase:'before_stop'});
     if(!(error instanceof DeliveryError&&error.uncertain))return withRequestError(error,request_id);
-                                
+
     let pending=false;
     while(performance.now()<deadline){
       try{

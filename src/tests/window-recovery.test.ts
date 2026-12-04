@@ -141,7 +141,7 @@ for(const mode of ['embedded','app-server'] as const)test(`托管死亡后 ${mod
 for(const fromPartner of [false,true])test(`托管仍活时暂停路由，${fromPartner?'原搭档':'恢复窗口'}显式选择后保留同一配对与消息`,async t=>{
   const {store,broker}=fixture(t),home=path.resolve('/isolated/conflict-codex'),original=store.register(registration('codex','managed-live',{endpoint:{mode:'app-server',address:'unix://old',epoch:'old',pid:90101,procStart:'old',configHome:home,runtimeId:'old-runtime'}}));store.updatePeer(original.id,{owner:'nxbridge'});
   const partner=store.register(window('claude','live-partner',90102)),pair=store.pair(partner.id,original.id),pending=store.accept(pair,partner,'原队列','pending');let detached=0;
-                                       
+
   const takeovers=(broker as any).takeovers;
   t.mock.method(takeovers,'probe',async(identities:unknown[])=>identities.map(()=> 'alive'));
   t.mock.method(takeovers,'observe',async()=>undefined);

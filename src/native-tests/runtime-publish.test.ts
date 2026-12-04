@@ -28,7 +28,7 @@ test('发布安装器：来源移走后修复、显式来源更新及从已安�
   const run=async(entry:string,args:string[])=>JSON.parse((await execute(process.execPath,['--no-warnings',entry,...args],{cwd:directory,env,windowsHide:true,timeout:90000,maxBuffer:4*1024*1024})).stdout);
   const revision=async(destination:string,label:string)=>{
     await cp(path.join(PACKAGE_ROOT,'publish'),destination,{recursive:true});
-                                            
+
     const runtime=path.join(destination,'nxbridge.mjs');
     writeFileSync(runtime,readFileSync(runtime,'utf8')+'\n// '+label+'\n','utf8');
     const manifest=readJson<any>(path.join(destination,'publish.json'));manifest.files=fileHashes(destination,['publish.json']);
@@ -55,7 +55,7 @@ test('发布安装器：来源移走后修复、显式来源更新及从已安�
   const recoveryWorker=`import {readFileSync} from 'node:fs';import {setup} from ${JSON.stringify(new URL('../install/setup.js',import.meta.url).href)};const f=JSON.parse(readFileSync(process.argv[1],'utf8'));await setup({home:f.home,from:f.from,binDirectory:f.binDirectory},{pathValue:f.pathValue,binDirectories:[f.binDirectory],checkpoint:step=>{if(step==='activation:write:2')process.exit(79);}});`;
   await assert.rejects(execute(process.execPath,['--no-warnings','--input-type=module','-e',recoveryWorker,recoveryFixture],{cwd:directory,env,windowsHide:true,timeout:90000,maxBuffer:4*1024*1024}),error=>(error as {code?:number}).code===79);
   assert.equal(existsSync(path.join(home,'setup-pending.json')),true);assert.equal(readJson<any>(path.join(home,'bin','runtime.json')).buildId,second.buildId);assert.equal(readJson<any>(path.join(home,'install-manifest.json')).buildId,first.buildId);
-                                        
+
   const updated=await run(launcher,['update']);
   assert.equal(updated.runtime.buildId,second.buildId);assert.equal(updated.runtime.previous.buildId,first.buildId);
   assert.deepEqual(fileHashes(codexBundle),bundleBefore,'运行时切换及中断恢复必须保持 Codex 插件全部字节不变');

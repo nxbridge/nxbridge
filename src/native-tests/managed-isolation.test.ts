@@ -23,7 +23,7 @@ import {managedMarker} from '../install/installation.js';
 test('原生隔离：核验专用 socket 及原生链接，客户端断开不停止后台；无模型调用',{timeout:60000},async t=>{
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),configHome=path.join(root,'codex'),launchId=randomUUID();
   let client:Awaited<ReturnType<typeof connectAppServer>>|undefined;
-                                                   
+
   t.after(async()=>{
     client?.close();
     try{
@@ -35,7 +35,7 @@ test('原生隔离：核验专用 socket 及原生链接，客户端断开不停
   const config={...DEFAULT_CONFIG,codexHome:configHome,...(process.env.NXBRIDGE_TEST_CODEX_BINARY?{codexBinary:process.env.NXBRIDGE_TEST_CODEX_BINARY}:{})},launch=selectHostLaunch('codex',config,{home,cwd:root});
   await requireDedicatedCodex(launch);const endpoint='unix://'+path.join(await socketDirectory(home),'isolation.sock'),at=Date.now();
   const args=[...launch.executable.prefix,'--no-daemon','app-server','--listen',endpoint],logfile=path.join(home,'run','isolation.log');let stderr='',wrapper:OwnedProcessRecord;
-                                            
+
   if(process.platform==='win32')wrapper=await launchIndependentWindows({home,executable:launch.executable.command,args,cwd:launch.cwd,env:launch.env,logfile,role:'codex-runtime',launchId,configHome});
   else{
     const child=spawnPosixSupervisor(launch.executable.command,args,{cwd:launch.cwd,env:launch.env,stdio:['ignore','ignore','pipe'],waitForNative:true,home});

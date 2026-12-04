@@ -31,14 +31,14 @@ export const MESSAGE_TOOLS=[
   RECOVER_PARTNER_TOOL,
   MEMBER_CONTROL_TOOL,
   READ_MESSAGES_TOOL,
-                                   
+
   {name:'send_message',description:'msg partner; returns once saved, doesnt wait read/reply; saved msgs need no resend/polling, replies/alerts come via nxbridge delivery',inputSchema:{type:'object' as const,properties:{message:{type:'string'},reply_expected:{type:'boolean',description:'true for a task/question that needs a reply; omitted/false for reports or FYI'},in_reply_to:{type:'string',description:'id of the partner msg this one answers or finishes; omit for a new topic'}},required:['message'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
-                                    
+
   {name:'status',description:'partner/link state + needs-human flags; doesnt wake partner',inputSchema:{type:'object' as const,properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}},
-                                                    
+
   {name:'receive_messages',description:'fetch pending partner msgs; call when an nxbridge notice says msgs await pickup; otherwise msgs arrive on their own, no polling',inputSchema:{type:'object' as const,properties:{},additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
   {name:'choose_partner',description:'open native partner picker when user wants to pair, switch, or unpair; user chooses; does not commit a choice automatically',inputSchema:{type:'object' as const,properties:{},additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
-                                                                                                                                          
+
   {name:'select_partner',description:'commit user\'s explicit partner choice only; never choose yourself. pass selection_id + key (choose), or action: create/adopt/wait/unpair/cancel. create may include model + effort for new owned partner',inputSchema:{type:'object' as const,properties:{selection_id:{type:'string'},key:{type:'string'},action:{type:'string',enum:['choose','create','adopt','wait','unpair','cancel']},model:{type:'string'},effort:{anyOf:[{type:'string'},{type:'number',minimum:0}]}},required:['selection_id'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
 ];
 
@@ -50,10 +50,10 @@ export function codexIdentity(meta:Record<string,unknown>,cwd=process.cwd(),runt
   return{actor:{host:'codex',sessionId:threadId,callId:typeof meta.callId==='string'?meta.callId:randomUUID(),...(sessionId&&threadId!==sessionId?{via:threadId}:{}),...(typeof meta.turnId==='string'?{turnId:meta.turnId}:{})},registration:{host:'codex',sessionId:threadId,cwd,name:'Codex',kind:threadId===sessionId?'root':'unknown',permission,replyContract:1,endpoint:{mode:'embedded',address:'',epoch:`embedded:${runtime.pid}:${runtime.procStart}:${threadId}`,pid:runtime.pid,procStart:runtime.procStart,configHome:codexHome(),processKind:runtime.appServer?'app-server':'foreground',codexPermission:evidence,...(runtime.managedDaemon?{daemon:{address:'',...evidence}}:{})}}};
 }
 
-                                                    
+
 export function registerMcpIdentity<T=any>(connection:Pick<BrokerSession,'request'>,method:'register'|'mcp.register',input:unknown):Promise<T>{return connection.request<T>(method,input,{timeout:45000});}
 
-                                                         
+
 export function codexPartnerActor(actor:Actor,registered:{id:string;kind?:Peer['kind'];binding?:Actor['binding']}):Actor{
   if(registered.kind==='subagent'||registered.kind==='unknown'&&actor.via)throw new BridgeError('subagent_denied','Codex 子代理只能向父代理汇报，由独立主会话调用 Claude 搭档工具。');
   if(!registered.kind||!['root','fork'].includes(registered.kind))throw new BridgeError('unverified_identity','尚未核验独立 Codex 主会话身份，不能调用搭档工具。');
@@ -88,7 +88,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
     try{await brokerCall('launch.capture',await currentLaunchCapture(host,sessionId,native));}
     catch(error){process.stderr.write('nxbridge 启动环境登记：'+(error instanceof Error?error.message:String(error))+'\n');}
   };
-                                          
+
   if(host==='claude')try{const identity=await claudeIdentity(),address=process.env.CLAUDE_CODE_MESSAGING_SOCKET;localContext={host,sessionId:identity.record.sessionId,pid:identity.pid,procStart:identity.native.startedAt};locallyDisabled=!!disabledMember(bridgeHome(),localContext);if(address&&!locallyDisabled){const registration=claudeRegistration(identity,address,false);registration.replyContract=1;registration.endpoint.bridge=await bridgeIdentity();await brokerCall('register',registration,{timeout:15000});}}catch{}
   let reconnect:NodeJS.Timeout|undefined,maintenance:Promise<void>|undefined,retries=0;
   const schedule=()=>{if(closing||reconnect||maintenance)return;reconnect=setTimeout(()=>{reconnect=undefined;void maintain();},Math.min(30000,1000*2**Math.min(retries++,5)));reconnect.unref();};
@@ -109,7 +109,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
         const disabled=disabledMember(bridgeHome(),{host,sessionId:identity.actor.sessionId,...await codexRuntime!,configHome:codexHome()});
         localContext={host,sessionId:identity.actor.sessionId,...await codexRuntime!,configHome:codexHome()};
         if(disabled){
-                                     
+
           codexPartnerActor(identity.actor,{id:disabled.peerId,kind:identity.registration.kind});
           locallyDisabled=true;if(request.params.name!=='status')return{content:[{type:'text' as const,text:JSON.stringify(memberOffResultFor({host,id:disabled.peerId}))}]};
           actor={...identity.actor,memberId:disabled.peerId,sessionId:disabled.sessionId!};
@@ -117,7 +117,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
         locallyDisabled=false;
         identity.registration.boundaryStartedAt=boundaryStartedAt;
         identity.registration.endpoint.bridge=await bridgeIdentity();
-                                                
+
         const registered=await registerMcpIdentity<{id:string;enabled?:boolean;kind?:Peer['kind'];binding?:Actor['binding']}>(connection,'mcp.register',identity.registration);actor=codexPartnerActor(identity.actor,registered);if(registered.enabled===false)return{content:[{type:'text' as const,text:JSON.stringify(memberOffResultFor({host,id:registered.id}))}]};await capture(actor.sessionId,await codexRuntime!);
         }
       }else{

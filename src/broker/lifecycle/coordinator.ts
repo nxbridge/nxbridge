@@ -69,7 +69,7 @@ export type StoredLaunchProof=ManagedIncident['proof']&{sessionId:string;restore
 export function codexRequester(store:Store,peer:Peer):string|undefined{const pair=store.pairFor(peer.id);return pair?store.peer(pair.claude).sessionId??undefined:undefined;}
 export function isCodexIdentityError(error:unknown):error is BridgeError{return error instanceof BridgeError&&error.code.startsWith('codex_identity_');}
 
-                                            
+
 export class BrokerLifecycleCoordinator {
   private memberRecoveries=new Map<string,Promise<boolean>>();
   private restoringMembers=new Set<string>();
@@ -188,7 +188,7 @@ export class BrokerLifecycleCoordinator {
     const pairId=store.pairFor(peer.id)?.id,sessionId=peer.sessionId;
     const guard=()=>{
       const current=store.peer(peer.id),pair=store.pairFor(peer.id),sourcePair=provisional?store.pairFor(provisional.peerId):undefined;
-                                          
+
       const selected=!!provisional&&!!pair&&pair.id===sourcePair?.id&&pair[otherHost(peer.host)]===provisional.peerId;
       if(!selected)provisional?.authorize?.();
       const intent=provisional?store.setting<{peerId:string;sessionId:string}>('implicitPartner:'+provisional.peerId):undefined;
@@ -206,7 +206,7 @@ export class BrokerLifecycleCoordinator {
         if(migration){this.transportMigrations.launchGuard(migration);return;}
         if(cause==='foreground-handback'){launchCause=cause;return;}
         const incident=this.recoveryIncident(peer);
-                                                     
+
         if(claimedAttempt){
           if(incident.state!=='recovering'||incident.attempts.at(-1)?.id!==claimedAttempt)throw new BridgeError('incident_changed','消息连接恢复的启动额度已改变，未重复启动。');
         }else{this.services.managedRecovery.absent(incident);this.services.managedRecovery.claim(incident,extraReason,authorization);}
@@ -222,7 +222,7 @@ export class BrokerLifecycleCoordinator {
           store.setSetting('ownedClaudePolicy:'+peer.id,{sessionId:null,inboundAccept:source?.permission!=='bypass'});
           const sessionId=await adapters.claude.create(peer,guard,source?.permission??'unknown',beforeCreate);
           store.setSetting('ownedClaudePolicy:'+peer.id,{sessionId,inboundAccept:source?.permission!=='bypass'});
-                                            
+
           store.updatePeer(peer.id,{sessionId});
           for(let i=0;i<50;i++){
             if(i===0||i%10===0){const discovered=await adapters.claude.discover(sessionId);if(discovered)store.adopt(peer.id,discovered);}
@@ -386,7 +386,7 @@ export class BrokerLifecycleCoordinator {
         if(cause==='foreground-handback')return true;
         if(peer.host==='codex'&&this.services.takeovers.get(peer.id)&&!this.environment.adapters.codex.hasSubscription(store.peer(peer.id),store.endpoint(peer.id)!))return false;
       }else{
-                                         
+
         const endpoint=store.endpoints(peer.id).filter(e=>e.mode==='app-server').sort((a,b)=>a.seenAt-b.seenAt).at(-1);
         if(!endpoint)return false;
         await this.environment.adapters.codex.connect(endpoint.address);
@@ -501,12 +501,12 @@ export class BrokerLifecycleCoordinator {
     const holders=()=>store.peersForSession(peer.host,peer.sessionId!).filter(other=>other.id!==peer.id&&['root','fork'].includes(other.kind)).flatMap(other=>store.endpoints(other.id).filter(ep=>ep.active&&ep.configHome&&homes.some(home=>sameDirectory(home,ep.configHome!))).map(endpoint=>({peer:other,endpoint})));
     const others=holders(),snapshot=JSON.stringify(others);
     for(const {peer:other} of others)if(await this.nativeSessionState(other)!=='dead')throw new BridgeError('foreground_active','同一配置目录和会话仍由另一成员使用，或其状态待核验，未重复恢复。');
-                                    
+
     if(JSON.stringify(holders())!==snapshot)throw new BridgeError('session_changed','核验期间原会话的持有窗口已经改变，请重新选择。');
   }
   returnClaudeChild(peer:Peer,child:ClaudeChildRecord,handoffId:string):void{
     const endpoint=this.environment.store.endpoint(peer.id),profile=endpoint?.nativeProfile;
-                                       
+
     const current=profile?.model&&endpoint?.pid===child.foreground?.pid&&endpoint?.procStart===child.foreground?.startedAt?{model:profile.model,...(profile.effortUnverified||profile.runtimeEffort!==undefined||profile.effortOverride!==undefined||profile.effective?.effort!==undefined?{effort:nativeProfileEffort(profile)}:{})}:undefined;
     if(current&&profile?.effortUnverified)this.environment.store.event('partner.profile.unverified',{peerId:peer.id,sessionId:peer.sessionId,field:'effort',action:'host_default'});
     childHandoff(this.environment.home,peer.id,'stopped',handoffId,current);
@@ -540,7 +540,7 @@ export class BrokerLifecycleCoordinator {
     if(discovered.sessionId===value.old_session_id)throw new BridgeError('session_changed','原生权限恢复没有创建新的会话 ID，未覆盖原上下文。');
     const provisional=store.peers().find(candidate=>candidate.id!==peer.id&&candidate.host==='claude'&&candidate.sessionId===discovered.sessionId&&store.endpoints(candidate.id).some(ep=>ep.pid===discovered.endpoint.pid&&ep.procStart===discovered.endpoint.procStart));
     const observed=provisional?store.endpoint(provisional.id):undefined,permission=observed?.nativePermission??discovered.endpoint.nativePermission;
-                                                                 
+
     if(permission&&permission.mode!=='unknown'&&permission.mode!=='default')throw new BridgeError('policy_verification_failed','手动副本的实际权限模式与启动要求不符，保留启动记录，未继续投递。');
     const binding=store.bindings.current(peer.id),completed={...value,phase:'ready' as const,phase_at:Date.now(),session_id:discovered.sessionId,mode_checked:permission?.mode==='default',error:undefined};
     store.transaction(()=>{
@@ -601,7 +601,7 @@ export class BrokerLifecycleCoordinator {
             stopIssued=true;
           });
           guard();store.deactivate(peer.id);save({phase:'launching',requested_mode:'default'});
-                                           
+
           const sessionId=await this.environment.adapters.claude.createManualCopy(peer,value.source!,guard);
           save({phase:'binding',session_id:sessionId});
         }else if(value.phase==='launching'){
@@ -616,7 +616,7 @@ export class BrokerLifecycleCoordinator {
           value=this.completeClaudeAuto(peer,discovered,value);
         }
       }catch(error){
-                                            
+
         const code=(error as BridgeError).code;
         if(code==='fallback_changed'){}
         else if(value.phase==='pending')save({phase:'blocked',error:describeError(error).slice(0,1200)});
@@ -650,12 +650,12 @@ export class BrokerLifecycleCoordinator {
     this.restoringMembers.add(peer.id);
     try{
       guard();
-                                                        
+
       await adapters.codex.attach(peer,endpoint,{prepare:guard,...(this.services.takeovers.get(peer.id)?{subscribeLoaded:()=>this.services.takeovers.codexSubscriptionGuard(peer,endpoint)}:{})});guard();
       this.subscriptionHolds.delete(peer.id);
     }catch(error){
       const current=this.services.takeovers.get(peer.id);
-                                                           
+
       if(current&&error instanceof BridgeError){
         const code=error.code==='takeover_unverified'?'takeover_unverified':'owned_subscription_waiting';
         const reason=describeError(error).slice(0,1200);
@@ -688,7 +688,7 @@ export class BrokerLifecycleCoordinator {
         if(await this.codexRecycle.advance(peer))return;
       }else this.codexRecycle.reconcileAuthority(peer);
     }
-                                         
+
     const child=process.platform==='linux'&&peer.host==='claude'?claudeChild(this.environment.home,id):undefined;
     if(peer.owner==='nxbridge'&&child&&['handoff','user'].includes(child.phase))return;
     if(peer.owner==='nxbridge')this.transportMigrations.reconcile(id);
@@ -702,7 +702,7 @@ export class BrokerLifecycleCoordinator {
       const needsProbe=endpoint&&(peer.host!=='codex'||endpoint.mode!=='app-server'||endpoint.daemon
         ||hasCodexSocketPath(endpoint.address)||!['ready','busy'].includes(peer.state)||failedProbe
         ||(recovery.get(id)?.state??'closed')!=='closed');
-                                           
+
       const availability=needsProbe?await health.probeRuntime(peer,!!failedProbe):undefined;
       if(availability?.deliveryIssue==='claude_inbox_missing'){
         this.services.managedRecovery.ready(id,false);
@@ -727,7 +727,7 @@ export class BrokerLifecycleCoordinator {
         try{await reconciliation;}finally{this.restoringMembers.delete(id);}
         return;
       }
-                                   
+
       if(!claudeChildLaunchCause(child)&&(availability||!endpoint||peer.state==='offline'))recovery.ready(id,!!availability&&peer.state!=='offline'&&availability.state==='reachable');
       if(!peer.sessionId){if(hasPending&&!peer.launchFailure)restore=()=>this.prepare(peer);}
       else if(!endpoint||peer.state==='offline')restore=()=>this.recover(peer);
@@ -741,7 +741,7 @@ export class BrokerLifecycleCoordinator {
     const prior=this.services.managedRecovery.get(peer.id);
     if(!prior&&peer.launchFailure?.code!=='claude_start_pending')return false;
     const binding=nativeOwnership(home,peer.id);
-                                                       
+
     if(binding?.phase!=='intent'||binding.handle||binding.native||binding.sessionId!==peer.sessionId||Date.now()-binding.createdAt<30000)return false;
     if(prior?.state==='blocked'&&prior.preconditionCode==='claude_release_unresolved'){
       if(peer.state==='ready')store.updatePeer(peer.id,{state:'unknown'});
@@ -817,7 +817,7 @@ export class BrokerLifecycleCoordinator {
     }finally{this.restoringMembers.delete(peer.id);}
   }
 
-                                             
+
   private async repairClaudeInbox(peer:Peer,endpoint:Endpoint,extraReason?:string,migration?:TransportMigration):Promise<void>{
     if(this.hooks.startupBlocked?.(peer.id))return;
     const {store,home,adapters}=this.environment,pair=store.pairFor(peer.id),current=store.peer(peer.id);
@@ -860,7 +860,7 @@ export class BrokerLifecycleCoordinator {
           }else if(source?.id!==proof!.id||source.native?.pid!==endpoint.pid||source.native.startedAt!==endpoint.procStart)throw new BridgeError('process_record_changed','消息连接恢复前原生进程代次已改变，未停止后继会话。');
         };
         idle();await adapters.claude.assertIdleWorkload(peer,endpoint);idle();
-                                       
+
         if(migration)this.transportMigrations.claim(migration,store.peer(peer.id),store.endpoint(peer.id)!,pairId);
         else attemptId=engine.claim(incident!,extraReason).id;
       });
@@ -884,7 +884,7 @@ export class BrokerLifecycleCoordinator {
     const work=this.pumpStage('member_recovery:'+id,()=>this.recoverPairedPeer(id,hasPending)).finally(()=>{if(this.memberRecoveries.get(id)===work)this.memberRecoveries.delete(id);});
     this.memberRecoveries.set(id,work);return work;
   }
-                                                 
+
   queuedRecoveryDue(id:string):boolean{
     const {store}=this.environment;
     if(this.memberRecoveries.has(id)||!store.faults.ready('member_recovery:'+id)||this.hooks.startupRecoveryBlocked?.(id)
@@ -913,7 +913,7 @@ export class BrokerLifecycleCoordinator {
   }
   schedulePairedRecoveries(targets?:ReadonlySet<string>):Map<string,Promise<boolean>>{
     const recoveries=new Map<string,Promise<boolean>>();
-                                                 
+
     this.environment.store.faults.sync('member_recovery_schedule',()=>{
       const accepted=targets?undefined:new Set(this.environment.store.pendingRecipients());
       for(const pair of this.environment.store.pairs())for(const id of [pair.claude,pair.codex])
@@ -1011,7 +1011,7 @@ export class BrokerLifecycleCoordinator {
         }
       }catch(error){if(!(error instanceof BridgeError)||error.code!=='retirement_authority_changed')failure=error;}
       finally{
-                                                 
+
         const pending=this.retirements();
         const current=store.getPeer(id),disabled=current?.owner==='nxbridge'&&current.sessionId===peer.sessionId&&!store.pairFor(id)&&!memberEnabled(store,current);
         if(!disabled){

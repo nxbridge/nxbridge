@@ -1,4 +1,4 @@
-                                  
+
 import path from 'node:path';
 import { homedir } from 'node:os';
 
@@ -10,7 +10,7 @@ export function configHookTrustMessage(configHome:string,human=false):string{
     :trustRequiredAdvice;
 }
 
-                                                               
+
 export function codexResumeCommand(sessionId:string,configHome?:string,platform:NodeJS.Platform=process.platform,cwd?:string):string{
   const fallback=path.join(homedir(),'.codex'),win=platform==='win32';
   const same=(a:string,b:string)=>win?path.resolve(a).toLowerCase()===path.resolve(b).toLowerCase():path.resolve(a)===path.resolve(b);
@@ -26,13 +26,13 @@ const imageName=(image:string)=>image.split(/[\\/]/).pop()||image;
 const blockerName=(blocker:HookRefreshBlocker,human:boolean)=>human
   ?`进程 ${blocker.pid}${blocker.image?`（${imageName(blocker.image)}）`:''}`
   :`PID ${blocker.pid}${blocker.image?` (${imageName(blocker.image)})`:''}`;
-                                                      
-                                                                              
+
+
 export function hookRefreshMessage(state:HookRefreshState,command:string,human=false,blocker?:HookRefreshBlocker,reason?:string):string{
   if(state==='restarting')return human
     ?'正在按原会话重启这个后台 Codex，加载更新后的插件（会话和历史保留，期间的消息排队等它重启好再送）。'
     :'nxbridge restarting this bg codex (same session) to load updated plugin; msgs queued meanwhile; wait';
-                                                                
+
   if(state==='blocked')return blocker
     ?(human
       ?`这个后台 Codex 要等${blockerName(blocker,true)}退出才能自动重启，退出后 nxbridge 会自己重试，投递不受影响。`+(command?`如果它是一直在跑、可以停掉的进程（比如 MCP 服务），等 Codex 空闲后在 Codex 之外的终端运行 ${command}（这个进程可能会被一并结束）。`:'')
@@ -43,7 +43,7 @@ export function hookRefreshMessage(state:HookRefreshState,command:string,human=f
   if(state==='held')return human
     ?'这个后台 Codex 的自动重启没能确认完成，已暂停给它投递，消息都保留着，确认结果后自动恢复。'+(command?`等它空闲后在 Codex 之外的终端运行 ${command}，或查看 nxbridge status。`:'运行 nxbridge status 查看要执行的命令。')
     :'auto-restart of this bg codex not confirmed; delivery held (msgs kept) until restart result verified; tell user: '+(command?`when idle run ${command} outside codex, or check nxbridge status`:'check nxbridge status for the command')+"; don't retry yourself";
-                                      
+
   if(state==='service_outdated'){command||='nxbridge update';return human
     ?`nxbridge 后台服务还是旧版本，暂时没法自动重启这个后台 Codex：在 Codex 之外的普通终端运行一次 ${command} 让新版接手，之后会在它空闲时自动按原会话重启；如果更新本身报错，按它给出的提示处理，或运行 nxbridge doctor 查看。`
     :`nxbridge service still runs old build; bg codex auto-restart waits for new service; tell user: run ${command} once from a normal terminal outside codex, then auto-restart at idle; if update itself errors, follow its message or nxbridge doctor`;}
@@ -55,7 +55,7 @@ export function hookRefreshMessage(state:HookRefreshState,command:string,human=f
     :'codex plugin changed after this bg session started; nxbridge auto-restarts it (same session) once hooks trusted + idle; no action';
 }
 
-                                                          
+
 export function hookOpenRestartNotice(human=true):string{
   return human?'Codex 已信任新版 hooks，但这个后台会话还在用旧的信任状态：先按原会话重启它（会话和历史保留），再打开。'
     :'hooks trusted on disk but this bg session runs old snapshot; restarting it (same session) before opening';
@@ -64,25 +64,25 @@ export function hookOpenRestartNotice(human=true):string{
 export type HookRefreshUnavailableReason='records_invalid'|'attempts_invalid'|'user_records_invalid'|'user_records_quarantined'|'user_records_busy';
 const unavailableReasons=new Set<unknown>(['attempts_invalid','user_records_invalid','user_records_quarantined','user_records_busy']);
 export const hookRefreshUnavailableReason=(reason:unknown):HookRefreshUnavailableReason=>unavailableReasons.has(reason)?reason as HookRefreshUnavailableReason:'records_invalid';
-                                                 
+
 const staleFallback=(human:boolean)=>human
   ?'哪个窗口一直报“plugin contents changed; hook approval required”：独立窗口等它空闲后退出再恢复原会话；在 Codex 共用后台里运行的窗口，可能还要等后台本身重新加载或重启（nxbridge 不会替你操作）。'
   :'if a user window keeps showing "plugin contents changed; hook approval required", tell user: standalone window -> exit when idle, resume same session; window in codex shared backend -> may also need that backend reloaded/restarted by user (nxbridge won\'t)';
-                                                                           
+
 export function hookRefreshUnavailableMessage(reason:HookRefreshUnavailableReason,file:string,human=false,archiveKey?:string):string{
-                                   
+
   if(reason==='attempts_invalid'){const where=archiveKey?(human?`${file}（记录 ${archiveKey}）`:`${file} (key ${archiveKey})`):file;return human
     ?`nxbridge 的 Codex 自动重启记录损坏，原内容保留在 ${where}。为安全已暂停给相关后台 Codex 投递，消息都保留着：等它们空闲后，按 nxbridge status 里每个后台给出的命令在 Codex 之外的终端各运行一次，完成后自动恢复投递。`
     :`codex auto-restart state corrupt; original state kept at ${where}; delivery to affected bg codex held, msgs kept; tell user: when idle run each member's command from nxbridge status outside codex; don't retry yourself`;}
-                                                    
+
   if(reason==='user_records_invalid')return human
     ?`nxbridge 记录“插件更新或信任之前就开着的你自己的 Codex 窗口”的文件有部分读不了（${file}），旧窗口清单可能不全，文件原样保留；后台 Codex 的自动重启和消息投递不受影响。${staleFallback(true)}`
     :`part of nxbridge records of user's pre-update codex windows unreadable (${file}); stale-window list may be incomplete; file kept; bg auto-restart + delivery unaffected; ${staleFallback(false)}`;
-                                           
+
   if(reason==='user_records_quarantined')return human
     ?`nxbridge 把一条读不了的旧窗口记录另存到了 ${file}，旧窗口清单可能漏掉个别窗口；后台 Codex 的自动重启和消息投递不受影响。${staleFallback(true)}确认不需要这个文件后把它删掉，这条提示就会消失。`
     :`one unreadable record of user's pre-update codex windows set aside at ${file}; stale-window list may miss some windows; bg auto-restart + delivery unaffected; ${staleFallback(false)}; notice clears once user deletes that file (tell user, don't delete it yourself)`;
-                                   
+
   if(reason==='user_records_busy')return human
     ?`nxbridge 记录你自己旧 Codex 窗口的文件（${file}）被占用了较长时间，旧窗口清单暂时没法更新（可能还列着已关掉的窗口，或漏掉新的）；后台 Codex 的自动重启和消息投递不受影响。占用解除后会自动恢复；一直不恢复的话，看看是不是有别的程序一直打开着这个文件。`
     :`nxbridge records of user's pre-update codex windows locked for a long time (${file}); stale-window list not updating (may show closed windows or miss new ones); bg auto-restart + delivery unaffected; recovers by itself once released; if it persists, tell user another program may hold that file`;
@@ -91,7 +91,7 @@ export function hookRefreshUnavailableMessage(reason:HookRefreshUnavailableReaso
     :`codex hooks refresh records unreadable (${file}); auto-restart off, file kept, delivery unaffected; tell user: to load updated plugin, when bg codex idle run nxbridge restart codex --member <id> outside codex`;
 }
 
-                                                                    
+
 export function mcpCleanupMessage(processes:readonly {pid:number;image?:string}[],human=false):string{
   const list=processes.map(item=>human?`${item.pid}${item.image?`（${imageName(item.image)}）`:''}`:`${item.pid}${item.image?` (${imageName(item.image)})`:''}`).join(human?'、':', ');
   return human
@@ -99,7 +99,7 @@ export function mcpCleanupMessage(processes:readonly {pid:number;image?:string}[
     :`after bg codex restart, exit of old MCP process(es) ${list} not confirmed (may still run); nxbridge could not safely end them; info only, user may end them if unneeded`;
 }
 
-                                                                            
+
 export type UserWindowRecovery='resume_window'|'unload_then_resume'|'reload_backend_then_resume';
 export interface StaleUserWindow {name:string;cwd?:string;session_id?:string;pid?:number;certainty:'possible'|'confirmed';recovery:UserWindowRecovery;resume_command?:string}
 const resumeTail=(window:StaleUserWindow,human:boolean)=>window.resume_command
@@ -107,19 +107,19 @@ const resumeTail=(window:StaleUserWindow,human:boolean)=>window.resume_command
   :window.session_id?(human?`按会话 ID ${window.session_id} 恢复`:`resume session ${window.session_id}`):(human?'恢复原会话':'resume same session');
 const windowStep=(window:StaleUserWindow,human:boolean)=>{
   const tail=resumeTail(window,human);
-                                                               
-                                                     
+
+
   const backend=window.pid?(human?`（后台进程 ${window.pid}）`:` (backend pid ${window.pid})`):'';
   const lifetime=human?`这条提示要等这个后台进程${window.pid?` ${window.pid} `:''}结束才会消失`:`this notice stays until that backend process${window.pid?` ${window.pid}`:''} ends`;
   if(window.recovery==='unload_then_resume')return human?`退出这个窗口，等 Codex 共用后台卸载这个会话（要它空闲、且没有别的窗口或程序还连着）后再${tail}，一般就不再报错；恢复后还报错说明还没卸载，稍后再试。${lifetime}`:`exit it; codex shared backend unloads the session only when idle with no other client attached; after unload ${tail}, usually stops the error; still failing -> not unloaded yet, retry later; ${lifetime}`;
   if(window.recovery==='reload_backend_then_resume')return human?`它在 Codex 的共用后台${backend}里运行，后台本身重新加载或重启后才会用上新插件，nxbridge 不会替你操作：等这个后台上的工作都可以中断时，由你重启这个后台，再${tail}（后台进程结束后这条提示自动消失）`:`runs in codex shared backend${backend}; only reloading/restarting that backend picks up the new plugin; nxbridge won't do it; when all its work can stop, user restarts that backend, then ${tail}; notice clears when that backend process ends`;
   return human?`等它空闲后退出，再${tail}`:`when idle exit, then ${tail}`;
 };
-                                                        
+
 export const configHomeKey=(home:string,platform:NodeJS.Platform=process.platform)=>{const value=path.resolve(home);return platform==='win32'?value.toLowerCase():value;};
-                                                               
+
 export const isStaleUserWindows=(issue:any):boolean=>issue?.scope==='config'&&issue?.code==='hooks_restart_required'&&typeof issue.config_home==='string'&&Array.isArray(issue.user_windows)&&issue.user_windows.length>0;
-                                                                                
+
 export function staleUserWindowsMessage(configHome:string,trust:'required'|'trusted'|'unknown',windows:readonly StaleUserWindow[],human=false):string{
   if(human){
     const head=`Codex 配置目录 ${configHome} 下，你自己开的 ${windows.length} 个 Codex 窗口在插件更新或信任之前就已打开，还在用旧版 hooks 的会一直报“plugin contents changed; hook approval required”，在窗口里再信任一次也没用，要逐个退出再恢复`+(trust==='required'?'；先在 /hooks 里信任 nxbridge，再按下面处理':'')+'（nxbridge 不会动这些窗口）：';
@@ -130,7 +130,7 @@ export function staleUserWindowsMessage(configHome:string,trust:'required'|'trus
     +windows.map(window=>`${window.name}${window.cwd?` (${window.cwd})`:''}${window.certainty==='possible'?' [possible]':''}: ${windowStep(window,false)}`).join('; ');
 }
 
-                                            
+
 export function userWindowReloadText(windows:{name:string;session_id?:string;resume_command?:string}[]):string|undefined{
   if(!windows.length)return;
   return '你自己开的 Codex 窗口：先信任 hooks，再把每个窗口退出后恢复原会话，否则 hook 会一直报“plugin contents changed; hook approval required”：'

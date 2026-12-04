@@ -10,7 +10,7 @@ import { modContextSchema } from '../mod/mod-protocol.js';
 import { claudeObservedPermission } from '../../hosts/claude/claude-inbound.js';
 import { waitForPartnerQuestion } from './question-wait.js';
 
-                                                   
+
 async function main():Promise<void>{
   let raw='';for await(const chunk of process.stdin){raw+=chunk;if(Buffer.byteLength(raw)>2*1024*1024)throw new BridgeError('input_too_large','问题控制输入超过限制。');}
   const p=modContextSchema.extend({operation:z.enum(['create','get','answer','answer_user','cancel','cancel_turn','origin','wait']),form_lease:z.string().optional(),callId:z.string().optional(),request_id:z.string().optional(),message_id:z.string().optional(),questions:z.unknown().optional(),turn_id:z.string().optional(),tool_use_id:z.string().optional(),task_message_id:z.string().optional(),input:z.unknown().optional()}).strict().parse(JSON.parse(raw));

@@ -9,7 +9,7 @@ import { nativeOwnershipRecords } from '../../process/owned-native.js';
 
 const migrationKey='legacyTakeoverMigration:v2';
 interface LegacyCandidate {sessionId:string;eligible:boolean;nextAt:number;returned?:boolean}
-                                           
+
 export function captureLegacyTakeovers(store:Store,home:string):Record<string,LegacyCandidate>{
   const existing=store.setting<Record<string,LegacyCandidate>>(migrationKey);if(existing)return existing;
   const records=ownedProcesses(home).records,values:Record<string,LegacyCandidate>={};
@@ -22,7 +22,7 @@ export function captureLegacyTakeovers(store:Store,home:string):Record<string,Le
   store.setSetting(migrationKey,values);return values;
 }
 
-                                                  
+
 export async function returnLegacyTakeover(store:Store,home:string,peer:Peer,probe=probeProcesses):Promise<boolean>{
   const migration=captureLegacyTakeovers(store,home),candidate=migration[peer.id];
   if(!candidate||candidate.returned||candidate.sessionId!==peer.sessionId||candidate.nextAt>Date.now())return false;

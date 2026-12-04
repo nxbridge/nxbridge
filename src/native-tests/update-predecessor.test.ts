@@ -18,7 +18,7 @@ test('实际 2c 发布包以多条忙碌和空闲原会话接班，更新结果�
   const routeCount=9,f=await multiRuntimeFixture(t,true,routeCount,previousPublish);
   assert.equal((await f.call('ping')).runtime.buildId,'0.1.1-2c874cd3ef76');
   const snapshot=(threads:any[])=>threads.map(thread=>({id:thread.id,turnId:thread.turns.at(-1)?.id,status:thread.turns.at(-1)?.status}));
-                                        
+
   const store=new Store(path.join(f.home,'nxbridge.db'));
   try{
     store.transaction(()=>{

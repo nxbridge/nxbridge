@@ -9,7 +9,7 @@ function hookErrorResult(rawHost:string|undefined,input:any,error:unknown):unkno
   return rawHost==='codex'?codexSessionAnchor(input,result):result;
 }
 
-                                    
+
 export async function hookCommand(args:string[],execute:(host:Host,input:any,provided:(ack:()=>Promise<void>)=>void)=>Promise<unknown>):Promise<void>{
   const hostIndex=args.indexOf('--host'),rawHost=hostIndex<0?undefined:args[hostIndex+1];let input:any,written=false,flushed=false,expired=false,exitCode=0,guard:NodeJS.Timeout|undefined,flushGuard:NodeJS.Timeout|undefined;
   const inheritedStart=Number(process.env.NXBRIDGE_HOOK_STARTED_AT),inheritedAge=performance.timeOrigin-inheritedStart,startedAt=Number.isFinite(inheritedStart)&&inheritedAge>=0&&inheritedAge<10000?inheritedStart:performance.timeOrigin;
@@ -17,12 +17,12 @@ export async function hookCommand(args:string[],execute:(host:Host,input:any,pro
     written=true;
     return new Promise<void>((resolve,reject)=>process.stdout.write(output,error=>{flushed=true;if(expired)process.exit(exitCode);if(error)reject(error);else resolve();}));
   };
-                                                
+
   const arm=(limit:number)=>{
     clearTimeout(guard);if(rawHost!=='codex')return;
     guard=setTimeout(()=>{
       expired=true;if(flushed){process.exit(0);return;}
-                                                    
+
       flushGuard=setTimeout(()=>process.exit(exitCode),150);
       if(!written){
         const marker=hookTimeoutMessage(limit===2700?3:10);

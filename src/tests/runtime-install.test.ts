@@ -74,7 +74,7 @@ test('保留当前与上一版；更老版本按活 broker 的 PID 和进程代�
     const candidate=await stageRuntime(home,revision(directory,name));candidates.push(candidate);
     installShim(planShim(home,{directories:[bin],pathValue:bin,entry:candidate.entry,runtime:pointerDetails(home,candidate)}));
     if(name==='a'){
-                                               
+
       const child=spawn(process.execPath,['--no-warnings',CLI_PATH,'service'],{env:{...process.env,NXBRIDGE_HOME:home},windowsHide:true,stdio:['ignore','pipe','pipe']});pid=child.pid;
       let logs='';child.stdout.on('data',value=>logs=(logs+value).slice(-3000));child.stderr.on('data',value=>logs=(logs+value).slice(-3000));
       let identity:any;const end=Date.now()+10000;

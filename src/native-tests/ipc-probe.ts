@@ -19,7 +19,7 @@ export async function probeIpcWave(home:string,clients:number,began:number){
       return {rpc,connectMs:performance.now()-at};
     }catch(error){return{connectMs:performance.now()-at,code:(error as {code?:string}).code??'unknown'};}
   }));
-                                       
+
   const connected=connections.filter(connection=>connection.rpc&&!connection.rpc.closed).length;
   const samples=await Promise.all(connections.map(async({rpc,connectMs,code}):Promise<IpcSample>=>{
     if(!rpc)return{connectMs,code};

@@ -132,7 +132,7 @@ test('退休的原生代次不制造活动预约歧义；无关损坏归属保�
   assert.equal(ownedProcesses(home).notes.length,1);assert.equal(await managedRuntimeState(home,ended),'dead');
   assert.equal(await managedRuntimeState(home,record(home,'reserved')),'unknown');
   const adapter=new CodexAdapter(DEFAULT_CONFIG,home);t.after(()=>adapter.close());const seen:string[]=[];
-                                                        
+
   const declared:string[]=[];
   t.mock.method(adapter as any,'declareRuntimeNative',async(saved:ManagedRuntime)=>{declared.push(saved.id);return identity;});
   t.mock.method(adapter,'connect',async(endpoint:string)=>{seen.push(endpoint);return{} as any;});
@@ -146,7 +146,7 @@ test('握手前失败仍回收本次创建的完整容器，并允许下次重�
   writeFileSync(script,`const{spawn}=require('node:child_process'),fs=require('node:fs');if(process.argv.includes('--help')){process.stdout.write('fixture app-server');}else{const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});fs.writeFileSync(${JSON.stringify(output)},JSON.stringify({wrapper:process.pid,child:child.pid,launchEnvironment:{path:process.env.PATH,pathExt:process.env.PATHEXT}}));setInterval(()=>{},1000);}`,'utf8');
   const adapter=new CodexAdapter({...DEFAULT_CONFIG,codexCommand:[process.execPath,script],codexHome:home},home);t.after(async()=>{adapter.close();assert.deepEqual(await releaseRecordedProcesses(home,()=>true),[]);});
   let attempts=0,lastId:string|undefined,identities:Awaited<ReturnType<typeof processIdentity>>[]=[],container:OwnedProcessRecord|undefined;
-                                             
+
   const boundary=adapter as unknown as Record<'declareRuntimeNative'|'connect',()=>Promise<unknown>>;
   const rejectHandoff=async()=>{
     const deadline=Date.now()+5000;
@@ -170,7 +170,7 @@ test('握手前失败仍回收本次创建的完整容器，并允许下次重�
     assert.equal(ownedProcesses(home).records.some(record=>record.proof.launchId===saved.id),false);
     for(const identity of identities)assert.equal(await ownedProcessState(identity),'dead');unlinkSync(output);
     assert.ok(container);
-                                                 
+
     atomicJson(path.join(processRegistryDirectory(home),container.id+'.json'),container);
     const pending={...saved,pid:undefined,procStart:undefined,launchSettled:undefined};saveManagedRuntime(home,pending);
     assert.equal(await managedRuntimeState(home,pending),'dead');assert.equal(await managedRuntimeNativeState(home,pending),'dead');
@@ -275,7 +275,7 @@ test('无关原生大帧触及传输保护，保留明确原因且不无限扩�
   const home=temporary(t);await ensureHome(home);
   const { WebSocketServer }=await import('ws');
   const server=new WebSocketServer({host:'127.0.0.1',port:0});await once(server,'listening');
-                                           
+
   t.after(()=>new Promise<void>(resolve=>{for(const client of server.clients)client.terminate();server.close(()=>resolve());}));
   const payload=JSON.stringify({jsonrpc:'2.0',method:'large/fixture',params:{text:'x'.repeat(17*1024*1024)}});
   server.on('connection',socket=>socket.on('message',data=>{const request=JSON.parse(String(data));if(request.method==='initialize')socket.send(JSON.stringify({jsonrpc:'2.0',id:request.id,result:codexInitializeResult}));else socket.send(payload);}));

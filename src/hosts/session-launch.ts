@@ -23,7 +23,7 @@ export function sessionEvidenceFile(host:Host,home:string,id:string):string|unde
   if(!/^[\w-]+$/.test(id))return;
   try{const file=globSync('projects/**/'+id+'.jsonl',{cwd:home})[0];return file?path.join(home,file):undefined;}catch{return;}
 }
-                                         
+
 export async function sessionWriterVersion(host:Host,home:string,id:string):Promise<string|undefined>{
   if(host==='codex')return(await readSessionProfile(sessionFile(home,id),id)).meta.cli_version;
   if(!/^[\w-]+$/.test(id))return;
@@ -36,7 +36,7 @@ async function versionOf(launch:HostLaunch):Promise<string>{
   const key=JSON.stringify([launch.host,launch.executable,executableStamp(launch.executable.command),...launch.executable.prefix.slice(0,1).map(executableStamp)]);
   let work=versions.get(key);if(!work){work=runCli(launch.host,['--version'],{launch,timeout:8000}).then(value=>value.trim());versions.set(key,work);void work.catch(()=>versions.delete(key));if(versions.size>128)versions.delete(versions.keys().next().value!);}return work;
 }
-                                                   
+
 export async function selectNewSessionLaunch(host:Host,config:BridgeConfig,options:HostLaunchOptions={},probe=versionOf):Promise<HostLaunch>{
   const state=profileState(options.home??bridgeHome()),initial=selectHostLaunch(host,config,options,state);
   if(host!=='codex'||options.sessionId||options.executable||options.profileId||['command','pin','paired-profile'].includes(initial.method))return initial;
@@ -56,7 +56,7 @@ export async function verifiedLaunchStatus(home:string,config:BridgeConfig,cwd=p
   try{status.selections.codex=launchMetadata(await selectNewSessionLaunch('codex',config,{home,cwd}));}catch(error){status.selections.codex={error:error instanceof Error?error.message:String(error)};}
   return status;
 }
-                                                 
+
 export async function selectSessionLaunch(host:Host,config:BridgeConfig,options:HostLaunchOptions={},dependencies:{version?:(launch:HostLaunch)=>Promise<string>;writer?:string}={}):Promise<HostLaunch>{
   if(!options.sessionId)return selectNewSessionLaunch(host,config,options,dependencies.version??versionOf);
   const home=options.home??bridgeHome(),state=profileState(home),all=[...(state.observations??[]),...state.profiles].filter(value=>value.host===host&&(!options.configHome||sameDirectory(value.configHome,options.configHome)));
@@ -66,7 +66,7 @@ export async function selectSessionLaunch(host:Host,config:BridgeConfig,options:
     ...exact.filter(value=>!options.executable||sameHostImage(value.exe,options.executable,host)).sort((a,b)=>b.capturedAt-a.capturedAt).map(record=>({record,source:record.kind==='daemon'?'本会话 daemon':record.kind==='managed'?'本会话托管后台':'本会话窗口'})),
     ...(!options.executable&&!exact.length?(bound?[bound]:all.filter(value=>!value.kind)).sort((a,b)=>Number(sameDirectory(b.cwd,options.cwd??process.cwd()))-Number(sameDirectory(a.cwd,options.cwd??process.cwd()))||b.capturedAt-a.capturedAt).map(record=>({record,source:'同配置目录的兼容记录'})):[])
   ];
-                                                         
+
   if(!candidates.length&&!options.configHome)candidates.push({source:'默认启动入口'});
   const checked:LaunchCandidate[]=[],seen=new Set<string>();
   let writer=dependencies.writer;
@@ -86,7 +86,7 @@ export async function selectSessionLaunch(host:Host,config:BridgeConfig,options:
       return launch;
     }catch(error){const code=(error as {code?:string}).code;if(code==='original_home_changed'||code&&/^(?:session_|rollout_|resume_)/.test(code))throw error;checked.push({executable:launch?.executable.command??candidate.executable??candidate.record?.exe??'显式配置',source:candidate.source,reason:code&&failureText[code]||'版本或入口无法核验',...(code?{code}:{})});}
   }
-                                       
+
   const code=!checked.length?'launch_provenance_missing':checked.some(value=>!deterministicEntryFailure(value.code))?'launch_probe_unavailable':checked.some(value=>value.code==='launch_image_ambiguous')?'launch_image_ambiguous':checked.some(value=>value.version)?'profile_version_unsupported':'launch_profile_missing';
   const detail=checked.length?checked.map(value=>value.executable+'（'+(value.version??'版本未知')+'）：'+value.reason).join('；'):'此会话尚未留下可核验的程序来源';
   const pins=[...(config[commandKey(host)]?['command']:[]),...((host==='codex'?config.codexBinary:config.claudeBinary)?['binary']:[])];

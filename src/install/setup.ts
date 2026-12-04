@@ -43,7 +43,7 @@ import { windowsHookIdentityHelper, withWindowsIdentityHome } from '../process/w
 import { registerTestDirectory } from '../process/test-processes.js';
 
 export const MARKETPLACE='nxbridge-local';
-                                        
+
 const pluginInventoryArgs=(host:Host)=>['plugin','list','--json',...(host==='codex'?['--marketplace',MARKETPLACE]:[])];
 interface ConfigChange {keyPath:string;before:unknown;after:unknown}
 interface PendingSetup {runtimeDirectory:string;buildId:string;source:string;binDirectory:string|null;commands?:Partial<Record<Host,string[]|null>>;hostHomes:Record<Host,string>;requestedHomes?:Partial<Record<Host,string>>}
@@ -58,14 +58,14 @@ export interface SetupServices {
   pathValue:string;
   nodeVersion:string;
   entry:string;
-                                          
+
   nativeProcesses:()=>Promise<{pid:number;startedAt:string}[]>;
   backgroundPreflight:(home:string)=>Promise<void>;
   checkpoint?:(step:string)=>void;
 }
 const freshState=(home:string):SetupState=>({version:1,changes:[],claudeInstalled:false,codexInstalled:false,marketplace:path.join(home,'marketplace')});
 const servicesFor=(home:string,input:Partial<SetupServices>,config=loadConfig(home))=>{
-                                           
+
   let codexDirectory=input.codexDirectory,claudeDirectory=input.claudeDirectory;
   return{run:(host:Host,args:string[])=>runCli(host,args,{config,home,timeout:30000}),control:()=>configClient(config,home),broker:brokerCall,nodeVersion:process.versions.node,entry:CLI_PATH,nativeProcesses:()=>knownNativeProcesses(home,'codex',codexDirectory??selectHostLaunch('codex',config,{home}).configHome),backgroundPreflight:verifyBackgroundContext,...input,
     get codexDirectory(){return codexDirectory??=selectHostLaunch('codex',config,{home}).configHome;},set codexDirectory(value:string){codexDirectory=value;},
@@ -96,10 +96,10 @@ const codexPayload=(root:string)=>path.join(root,'.nxbridge-payload','codex');
 const codexManifest=(directory:string)=>path.join(directory,'.codex-plugin','plugin.json');
 
 
-                                         
+
 async function codexPublicationVersion(home:string,configHome:string,plugins:any[],source?:{directory:string;repaired:Set<string>;checkpoint?:(step:string)=>void}):Promise<string|undefined>{
   let records=plugins.filter(value=>value.installed!==false);
-                                            
+
   if(!records.length){
     const file=path.join(configHome,'config.toml'),configured=existsSync(file)?(parse(readFileSync(file,'utf8')) as Record<string,any>).plugins?.[`nxbridge@${MARKETPLACE}`]:undefined;
     const stateFile=path.join(home,'setup-state.json'),state=existsSync(stateFile)?readJson<SetupState>(stateFile):undefined;
@@ -149,7 +149,7 @@ export async function preparePlugins(home=bridgeHome(),options:{packageRoot?:str
   const root=path.join(home,'marketplace');
   const stateFile=path.join(home,'setup-state.json'),state=existsSync(stateFile)?readJson<SetupState>(stateFile):undefined;assertMarketplace(home,state);
   let codexVersion:string|undefined;
-                                                 
+
   if(!options.codexVersion){
     const manifest=codexManifest(path.join(root,'plugins','codex'));
     if(existsSync(manifest))codexVersion=readJson<{version?:string|null}>(manifest).version??'local';
@@ -167,10 +167,10 @@ export async function preparePlugins(home=bridgeHome(),options:{packageRoot?:str
     server.command=process.execPath;
     server.args[0]=path.join(target,'bridge.cjs');
     files.set('.mcp.json',json(mcp));
-                                            
+
     const targets=host==='codex'?[codexPayload(root),target]:[target];
     for(const directory of targets){
-                                             
+
       if(host==='codex'&&directory===target&&options.codexVersion)codexVersion=await options.codexVersion(codexPayload(root));
       const previous=existsSync(directory)?fileHashes(directory):{};
       for(const [file,content] of files){
@@ -179,31 +179,31 @@ export async function preparePlugins(home=bridgeHome(),options:{packageRoot?:str
         if(existsSync(destination)&&readFileSync(destination).equals(published))continue;
         mkdirSync(path.dirname(destination),{recursive:true});atomicWriteFile(destination,published);
       }
-                                
+
       for(const file of Object.keys(previous))if(!files.has(file))unlinkSync(path.join(directory,file));
     }
   }
   mkdirSync(path.join(root,'.agents','plugins'),{recursive:true});
   atomicJson(path.join(root,'.agents','plugins','marketplace.json'),{name:MARKETPLACE,plugins:[{name:'nxbridge',source:{source:'local',path:'./plugins/codex'},policy:{installation:'AVAILABLE',authentication:'ON_INSTALL'},category:'Productivity'}]});
   mkdirSync(path.join(root,'.claude-plugin'),{recursive:true});
-                                             
+
   const version=readJson<{version:string}>(path.join(root,'plugins','claude','.claude-plugin','plugin.json')).version;
   atomicJson(path.join(root,'.claude-plugin','marketplace.json'),{name:MARKETPLACE,owner:{name:'nxbridge'},plugins:[{name:'nxbridge',source:'./plugins/claude',description:'Claude 与 Codex 的平等搭档通信',version}]});
   ensureConfiguration(home);
   return root;
 }
 
-                                                           
-                                                                                           
-                                                             
-                                                                                                                  
+
+
+
+
 export interface CodexUpdateTargets {owned:{id:string;name:string}[];user:{name:string;sessionId?:string;configHome?:string}[];autoRestartAvailable?:boolean}
-                                                   
-                                                                                                   
-                                                                                                  
+
+
+
 function codexReloadSteps(targets?:CodexUpdateTargets,trustPending=true,pluginChanged=true):string[]{
   const first=trustPending&&pluginChanged?'先信任 hooks，再':'';
-                                                                        
+
   const userLine=pluginChanged
     ?`你自己开的 Codex 窗口：${first}逐个退出再恢复原会话，在那之前可能一直报“plugin contents changed; hook approval required”；哪些窗口受影响、各自怎么恢复，以 nxbridge status 里的清单为准（在 Codex 共用后台里运行的窗口可能还要重启后台）。`
     :`你自己开的 Codex 窗口：这次更新没有改 Codex 插件的 hooks${trustPending?'':'，不需要重新信任'}；窗口里 nxbridge 的工具要等这个窗口退出再恢复原会话后才用上新版，不急的话下次重开时自然生效。已有窗口如果还在报“plugin contents changed”，按 nxbridge status 里的清单处理。`;
@@ -230,13 +230,13 @@ export function updateGuidance(reloadRequired:Record<Host,boolean>,hookTrustRequ
   const base='更新完成，运行文件已复制到 nxbridge 私有目录，原工程目录可以移走或删除。';
   const notice=reloadRequired.claude||reloadRequired.codex?base+'插件内容有变化，已打开的窗口按下面的步骤操作后才会用上新版本。'
     :trust?base+'插件内容没有变化，但 Codex 里 nxbridge 的 hook 还没有重新信任，请按下面的步骤确认。'
-                                                  
+
     :base+'插件内容没有变化，这次更新不需要已打开的 Claude 和 Codex 窗口额外操作；以前就有的 Codex hook 报错（如“plugin contents changed”）仍按 nxbridge status 里的清单处理。';
   return{next,notice};
 }
 
 export async function setup(options:{home?:string;prepareOnly?:boolean;dryRun?:boolean;binDirectory?:string;from?:string;commands?:Partial<Record<Host,string[]|null>>;hostHomes?:Partial<Record<Host,string>>}={},input:Partial<SetupServices>={}):Promise<unknown>{
-                                        
+
   const controlHome=options.dryRun&&!options.prepareOnly?mkdtempSync(path.join(tmpdir(),'nxbridge-preflight-')):undefined,created=new Set<string>();
   if(options.dryRun)for(const root of [options.home??bridgeHome(),...(controlHome?[controlHome]:[])])for(let directory=processRegistryDirectory(root);!existsSync(directory);directory=path.dirname(directory))created.add(directory);
   let result:unknown;
@@ -245,7 +245,7 @@ export async function setup(options:{home?:string;prepareOnly?:boolean;dryRun?:b
     return result=await setupInner(options,input);
   }
   finally{
-                                              
+
     for(const directory of [...created].sort((a,b)=>b.length-a.length))try{rmdirSync(directory);}catch{                           }
     if(controlHome)try{rmSync(controlHome,{recursive:true,maxRetries:6,retryDelay:200});}catch(error){
       const note=`预检临时目录未能清理，已保留 ${controlHome}（可以手动删除）：${describeError(error)}`;
@@ -267,7 +267,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
     recoveryNotes.push('已沿用中断前的发布版本和命令位置，继续完成安装。');
   }
   for(const host of ['codex','claude'] as const){const command=options.commands?.[host];if(command===null)delete config[commandKey(host)];else if(command!==undefined){if(!command.length||!command[0])throw new BridgeError('launch_command_invalid','自定义启动命令不能为空。');config[commandKey(host)]=command;}if(options.hostHomes?.[host])config[homeKey(host)]=path.resolve(options.hostHomes[host]!);}
-                                        
+
   const installationConfig={...config};
   for(const host of ['codex','claude'] as const){const recorded=state.hostHomes?.[host];if(recorded&&!options.hostHomes?.[host])installationConfig[homeKey(host)]=recorded;}
   const services=servicesFor(home,input,installationConfig),root=path.join(home,'marketplace');
@@ -282,13 +282,13 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
     const remedy=pending?`这次没有改动任何文件，上次没装完的安装保持原样。在 ${path.join(home,'config.toml')} 里加上下面两行，再运行同样的命令接着安装：\n[hosts.${host}]\nbinary = "<程序完整路径>"`:`还没有写入任何文件。用 --${host}-command <程序完整路径> 指定程序后，重新运行 setup。`;
     return new BridgeError(code,`setup 需要运行 ${host} 来登记插件，但${cause}。${remedy}`);
   };
-                                       
+
   const selectedLaunches=input.run?undefined:Object.fromEntries((['codex','claude'] as const).map(host=>{
     try{return[host,selectHostLaunch(host,installationConfig,{home})];}catch(error){throw installationFailure(host,error);}
   }));
   if(selectedLaunches)services.run=(host,args)=>runCli(host,args,{config:installationConfig,home:controlHome??home,timeout:30000,launch:selectedLaunches[host]});
   if(controlHome&&!input.control)services.control=value=>configClient(value,controlHome,selectedLaunches?.codex??selectHostLaunch('codex',value,{home}));
-                                                  
+
   const versions=await Promise.all((['claude','codex'] as const).map(async host=>{
     try{return{host,version:(await services.run(host,['--version'])).trim()};}catch(error){throw installationFailure(host,error);}
   }));
@@ -306,7 +306,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
   const configFile=path.join(services.codexDirectory,'config.toml'),current=existsSync(configFile)?parse(readFileSync(configFile,'utf8')) as Record<string,any>:{};
   if(current.mcp_servers?.claude)throw new BridgeError('namespace_conflict','用户已配置名为 claude 的 MCP 服务，不能覆盖。请先处理命名冲突。');
   let shim=planShim(home,{directories:options.binDirectory?[options.binDirectory]:services.binDirectories,pathValue:services.pathValue,entry:services.entry});
-                                               
+
   for(const file of state.managedFiles??[])if(existsSync(file.file)&&readFileSync(file.file,'utf8')!==file.content)throw new BridgeError('managed_file_modified',`${file.file} 被改动过，未覆盖；确认不需要这些改动后删除该文件，再重新执行 setup。`);
   const inventories=await Promise.all((['claude','codex'] as const).map(async host=>{
     const version=versions.find(value=>value.host===host)!.version;
@@ -333,7 +333,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
     const launch=selectedLaunches![host]!,selectedConfigHome=launch.configHome;
     return[host,{...launchMetadata({...launch,configHome}),purpose:'installation-control',...(!sameDirectory(selectedConfigHome,configHome)?{selectedConfigHome}:{}),versionProbe:version,versionVerification:'probe-only',...(launch.profile?{capturedVersionDiffers:launch.profile.version.trim()!==version}:{})}];
   }));
-                                            
+
   type RuntimeSelection=(ReturnType<typeof launchMetadata>&{purpose:string})|{error:string;code:string;missingHome?:string};
   const runtimeLaunches=Object.fromEntries((['codex','claude'] as const).map((host):[Host,RuntimeSelection]=>{
     try{return[host,{...launchMetadata(selectHostLaunch(host,config,{home})),purpose:'runtime-default'}];}
@@ -378,18 +378,18 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
   }});state.disabled=false;state.marketplace=root;atomicJson(statePath,state);
   services.checkpoint?.('prepared');
   const notes:string[]=[...recoveryNotes,...runtimeNotes,...(source.repair?['原来的安装来源已经不在了，这次用私有目录里已安装的版本做修复；要升级，请用 --from 指定新的 publish 目录。']:[])],updates:unknown[]=[],reloadRequired={claude:false,codex:false};
-                                                                     
+
   let codexPluginChanged=false;
   if(repairedToken)notes.push('已重新生成损坏的本地 IPC 令牌。');
   if(background){saveClaudeBackground(home,config,background);if(background.notice)notes.push(background.notice);}
   for(const inventory of inventories){
     const {host}=inventory,marketKey=host==='claude'?'claudeMarketplace':'codexMarketplace',installedKey=host==='claude'?'claudeInstalled':'codexInstalled';
-                                          
+
     if(host==='codex'){inventory.plugins=items(await services.run(host,pluginInventoryArgs(host))).filter(ownedPlugin);inventory.installed=pluginPresent(inventory.plugins);}
     const beforeHomes=[host==='codex'?services.codexDirectory:services.claudeDirectory,...inventory.plugins.filter(value=>typeof value.installPath==='string').map(value=>path.resolve(value.installPath,'../../../../..'))];
     const beforeDirectories=[...new Set(beforeHomes.flatMap(directory=>installedCacheDirectories(directory,host)))].filter(directory=>inventory.plugins.some(value=>value.installed!==false&&(typeof value.installPath==='string'?sameDirectory(value.installPath,directory):path.basename(directory)===value.version)));
     const payload=host==='codex'?codexPayload(root):path.join(root,'plugins',host),preparedFiles=pluginFileHashes(payload,host);
-                                           
+
     const filesChanged=!beforeDirectories.length||beforeDirectories.some(directory=>!isDeepStrictEqual(pluginFileHashes(directory,host),preparedFiles));
     if(host==='codex')codexPluginChanged=filesChanged;
     reloadRequired[host]=entryChanged(host==='codex'?['mcp-entry.mjs']:['mod-entry.mjs','mcp-entry.mjs'])||filesChanged;
@@ -398,7 +398,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
       const homes=[services.codexDirectory,...inventory.plugins.filter(value=>typeof value.installPath==='string').map(value=>path.resolve(value.installPath,'../../../../..'))];
       const previousVersion=readJson<{version:string}>(codexManifest(path.join(root,'plugins','codex'))).version;
       const result=await withRetainedCodexCaches(home,homes,targetVersion,async()=>{
-                                                      
+
         const noHosts=await services.nativeProcesses().then(value=>value.length===0,()=>false);
         const latest=items(await services.run('codex',pluginInventoryArgs('codex'))).filter(ownedPlugin).filter(value=>value.installed!==false);
         if(codexInitiallyInstalled&&!latest.length)return false;
@@ -406,7 +406,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
         publishCodexVersion(root,targetVersion);
         await services.run('codex',['plugin','add',`nxbridge@${MARKETPLACE}`,'--json']);return true;
       }).catch(async error=>{
-                                                
+
         try{
           const installed=items(await services.run('codex',pluginInventoryArgs('codex'))).filter(ownedPlugin);
           publishCodexVersion(root,await codexPublicationVersion(home,services.codexDirectory,installed,{directory:payload,repaired:repairedCodexCaches,checkpoint:services.checkpoint})??previousVersion);
@@ -429,7 +429,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
       catch(error){notes.push(`Claude 官方更新未完成，将检查现有自有缓存：${describeError(error)}`);mode='file-sync-fallback';}
     }else{
       const records=inventory.plugins.filter(value=>value.installed!==false),versionChanged=records.some(value=>value.version!==targetVersion);
-                                             
+
       let noKnownHosts=false,hostsUnknown=false;
       if(versionChanged&&records.every(value=>value.enabled===true))try{noKnownHosts=(await services.nativeProcesses()).length===0;}catch{hostsUnknown=true;                       }
       if(versionChanged&&records.every(value=>value.enabled===true)&&noKnownHosts){
@@ -441,7 +441,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
     }
     const installed=items(await services.run(host,pluginInventoryArgs(host))).filter(ownedPlugin);
     if(!pluginPresent(installed))throw new BridgeError('plugin_registration_missing',`${host} 未报告 nxbridge 安装成功，保留安装记录以便修复。`);
-                                                
+
     if(host==='codex'){publishCodexVersion(root,(await codexPublicationVersion(home,services.codexDirectory,installed,{directory:payload,repaired:repairedCodexCaches,checkpoint:services.checkpoint}))!);reloadRequired.codex||=repairedCodexCaches.size>0;codexPluginChanged||=repairedCodexCaches.size>0;}
     const homes=[host==='claude'?services.claudeDirectory:services.codexDirectory,...installed.filter(value=>typeof value.installPath==='string').map(value=>path.resolve(value.installPath,'../../../../..'))];
     let directories=[...new Set(homes.flatMap(directory=>installedCacheDirectories(directory,host)))];
@@ -460,7 +460,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
     services.checkpoint?.('cache-state:'+host);
   }
   if(repairedCodexCaches.size)notes.push('已补齐并修复本次安装可核验的 Codex 插件缓存：'+[...repairedCodexCaches].join('、')+'。已打开的 Codex 会话请按下方步骤重新加载。');
-                                              
+
   let hookTrustRequired:boolean|undefined;
   const hookClient=await services.control(installationConfig).catch(()=>undefined);
   if(hookClient)try{
@@ -560,7 +560,7 @@ export async function uninstall(home=bridgeHome(),options:{dryRun?:boolean;purge
       for(const change of state.changes){
         const value=change.keyPath.split('.').reduce<any>((parent,key)=>parent?.[key],current);
         if(equal(value,change.after)){
-                                             
+
           if(typeof change.before==='boolean')edits.push({keyPath:change.keyPath,value:null,mergeStrategy:'replace'});
           edits.push({keyPath:change.keyPath,value:change.before,mergeStrategy:'replace'});
         }else notes.push(`${change.keyPath} 已被用户修改，保留当前值。`);

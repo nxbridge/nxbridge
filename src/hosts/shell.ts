@@ -54,7 +54,7 @@ function managedBlock(text:string):{start:number;end:number}|undefined{
 }
 
 export function wrapperBlock(shell:WrapperShell,node=process.execPath,entry=CLI_PATH,eol='\n'):string{
-                                                        
+
   const command=shell==='powershell'?[
     'function global:codex {',
     `    $nxbridgeNode = ${psQuote(node)}`,

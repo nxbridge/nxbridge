@@ -31,7 +31,7 @@ const pairFrom = (row: Row): Pair => ({ id: row.id as string, claude: row.claude
 const messageColumns=['id','pair_id','sender','recipient','in_reply_to','original_reply_to','reply_source','reply_expected','via','call_id','state','created_at','updated_at','evidence','error','attempts'];
 const bodyProjection=(prefix:string)=>messageColumns.map(column=>prefix+column).concat('CAST('+prefix+'body AS BLOB) AS body').join(',');
 const messageFields=bodyProjection(''),joinedMessageFields=bodyProjection('m.');
-                                                                 
+
 const sqliteText=(value:unknown):string=>{const bytes=value as Uint8Array;return Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength).toString('utf8');};
 const messageFrom = (r: Row): Message => ({ id:r.id as string,pairId:r.pair_id as string,from:r.sender as string,to:r.recipient as string,body:sqliteText(r.body),inReplyTo:(r.original_reply_to??r.in_reply_to) as string|null,...(r.reply_source?{replySource:r.reply_source as Message['replySource']}:{}),replyExpected:r.reply_expected===1,via:r.via as string|null,callId:r.call_id as string,state:r.state as DeliveryState,createdAt:r.created_at as number,updatedAt:r.updated_at as number,evidence:r.evidence as string|null,error:r.error as string|null,attempts:r.attempts as number });
 
@@ -57,12 +57,12 @@ export class Store {
   }
 
   close(): void { if(this.db.isOpen)this.db.close(); }
-                                           
+
   seal():void{this.close();}
   private decode<T>(kind:string,id:string,raw:string):T|undefined{
     const stage='record:'+kind+':'+id;
     try{const value=JSON.parse(raw) as T;this.faults.recovered(stage);return value;}
-                                            
+
     catch(error){this.faults.failedOnce(stage,error);return;}
   }
   private readPeer(row:Row):Peer|undefined{
@@ -83,7 +83,7 @@ export class Store {
   saveQuestion(q:PartnerQuestion):void{statement(this.db,'INSERT INTO questions(id,pair_id,actor_key,status,expires_at,data) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,data=excluded.data').run(q.id,q.pairId,q.actorKey,q.status,q.expiresAt,JSON.stringify(q));this.event('question.state',{request_id:q.id,status:q.status},[q.from,q.to]);}
   event(type: string, data: unknown,cooperationIds?:readonly string[]): void {
     statement(this.db,'INSERT INTO events(created_at,type,data) VALUES(?,?,?)').run(Date.now(),type,JSON.stringify(data));
-                                    
+
     if(cooperationIds?.length)this.onCooperationChange?.([...new Set(cooperationIds)]);
   }
   restartRequest(requestId:string):{type:string;response?:unknown;error?:{code:string;message:string;uncertain?:boolean;restartPhase?:'before_stop';restartBlocker?:{pid:number;procStart:string;image?:string}}}|undefined{
@@ -91,7 +91,7 @@ export class Store {
     return row?{...JSON.parse(row.data as string),type:row.type}:undefined;
   }
   events(after = 0, limit = 100): Row[] { return statement(this.db,'SELECT * FROM events WHERE seq>? ORDER BY seq LIMIT ?').all(after,limit).flatMap(row=>{const data=this.decode('event',String(row.seq),String(row.data));return data===undefined?[]:[{...row,data}];}); }
-                                                
+
   codexNativeReceipt(messageId:string,sessionId:string,itemId:string):boolean{
     const matches=(evidence:unknown)=>typeof evidence==='string'&&evidence.startsWith('Codex ')&&evidence.includes(`，thread=${sessionId}，turn=`)&&evidence.endsWith(`，item=${itemId}`);
     if(matches(this.message(messageId).evidence))return true;
@@ -155,7 +155,7 @@ export class Store {
   savePeer(peer: Peer): Peer {
     const previous=this.getPeer(peer.id);
     if(peer.state!=='paused'||previous&&previous.sessionId!==peer.sessionId)delete peer.pauseReason;
-                                               
+
     peer.stateSince=previous?.state===peer.state&&previous.sessionId===peer.sessionId?previous.stateSince??Date.now():Date.now();
     statement(this.db,'INSERT INTO peers(id,host,session_id,data) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET host=excluded.host,session_id=excluded.session_id,data=excluded.data').run(peer.id,peer.host,peer.sessionId,JSON.stringify(peer));
     if(previous&&(previous.state!==peer.state||previous.sessionId!==peer.sessionId||previous.enabled!==peer.enabled)){
@@ -195,7 +195,7 @@ export class Store {
     }
     if(!previous){
       const matches=this.peers().filter(p=>p.host===input.host&&p.sessionId===input.sessionId&&(input.endpoint.processKind!=='app-server'||!this.bindings.current(p.id)&&this.endpoints(p.id).some(e=>{const native=e.native??e;return native.pid===input.endpoint.pid&&native.procStart===input.endpoint.procStart;}))&&(input.endpoint.mode!=='app-server'||this.endpoints(p.id).some(e=>e.mode==='app-server'&&e.address===input.endpoint.address)));
-                                               
+
       if(!window){if(matches.length>1)throw new BridgeError('ambiguous_context','会话对应多个窗口，需要重新加载插件。');previous=matches[0];}
       else if(matches.length===1&&!this.bindings.current(matches[0]!.id)&&this.endpoints(matches[0]!.id).some(e=>e.mode!=='app-server'&&e.pid===window.pid&&e.procStart===window.procStart))previous=matches[0];
     }
@@ -212,20 +212,20 @@ export class Store {
     let current=binding;
     if(window){
       if(!binding?.active||binding.sessionId!==input.sessionId){
-                                                         
+
         const reason=input.contextReason&&input.contextReason!=='unknown'?input.contextReason:binding?.active?binding.transitionReason??'unknown':'unknown';
         current=this.bindings.activate(window,peer.id,input.sessionId,reason);
         if(binding?.active&&binding.sessionId!==input.sessionId){
           this.rotateContext(peer.id,binding,reason);
         }
         for(const ep of this.endpoints(peer.id))if(ep.active&&ep.mode!=='app-server')this.deactivate(peer.id,ep.epoch);
-                                          
+
       }else this.bindings.save({...binding,observedAt:Date.now(),transitioning:false,transitionReason:input.contextStart?undefined:binding.transitionReason});
     }
     for(const old of this.endpoints(peer.id))if(old.active&&old.pid&&(!liveProcess(old.pid)||(old.pid===input.endpoint.pid&&old.mode===input.endpoint.mode&&old.epoch!==input.endpoint.epoch)))this.deactivate(peer.id,old.epoch);
     const oldEndpoint=this.endpoints(peer.id).find(e=>e.epoch===input.endpoint.epoch);
     const questionSupport=oldEndpoint?.questionSupport===true?true:input.endpoint.questionSupport??oldEndpoint?.questionSupport;
-                                                          
+
     const sameNative=!!input.endpoint.pid&&!!input.endpoint.procStart&&oldEndpoint?.pid===input.endpoint.pid&&oldEndpoint.procStart===input.endpoint.procStart;
     const nativePermission=input.endpoint.nativePermission??(sameNative?oldEndpoint?.nativePermission:undefined);
     const inbound=input.endpoint.nativeInbound??(sameNative?oldEndpoint?.nativeInbound:undefined);
@@ -238,8 +238,8 @@ export class Store {
     const modVersion=input.endpoint.modVersion??(sameModContext?oldEndpoint?.modVersion:undefined),modRevision=input.endpoint.modRevision??(sameModContext&&(input.endpoint.modVersion===undefined||input.endpoint.modVersion===oldEndpoint?.modVersion)?oldEndpoint?.modRevision:undefined);
     const endpoint: Endpoint={...input.endpoint,...(current?{bindingEpoch:current.epoch}:{}),...(oldEndpoint?.native?{native:oldEndpoint.native}:{}),...(oldEndpoint?.bridge?{bridge:oldEndpoint.bridge}:{}),...(input.endpoint.native?{native:input.endpoint.native}:{}),...(input.endpoint.bridge?{bridge:input.endpoint.bridge}:{}),...(modVersion?{modVersion}:{}),...(modRevision?{modRevision}:{}),...(questionSupport!==undefined?{questionSupport}:{}),...(nativePermission?{nativePermission}:{}),...(inbound?{nativeInbound:{...inbound,...(inboundPermission?{permission:inboundPermission}:{})}}:{}),peerId:peer.id,seenAt:Date.now(),active:true};
     if(nativeSession&&Object.keys(nativeSession).length)endpoint.nativeSession=nativeSession;
-                                           
-                                                     
+
+
     if(endpoint.daemon&&sameNative&&oldEndpoint?.bindingEpoch===current?.epoch)endpoint.daemon={...oldEndpoint.daemon,...endpoint.daemon};
     if(input.host==='codex'){
       const sameContext=sameNative&&previous?.sessionId===input.sessionId&&oldEndpoint?.bindingEpoch===current?.epoch;
@@ -303,7 +303,7 @@ export class Store {
         if(provisionalId&&(existing.host!==input.host||!sameNative))throw new BridgeError('context_changed','临时成员不属于本次核验的原生窗口。');
         const inPair=statement(this.db,'SELECT id FROM pairs WHERE claude=? OR codex=?').get(existing.id,existing.id);
         if(inPair)throw new BridgeError('peer_already_paired','恢复发现的会话已参与其他配对，不能收养。');
-                                                           
+
         for(const old of this.bindings.all())if(old.peerId===id&&old.active&&old.key!==binding?.key)this.bindings.save({...old,active:false});
         this.selections.rebind(existing.id,id);
         for(const endpoint of this.endpoints(existing.id))this.saveEndpoint({...endpoint,peerId:id});
@@ -315,7 +315,7 @@ export class Store {
         statement(this.db,'DELETE FROM peers WHERE id=?').run(existing.id);
         if(window){const key='pendingCodex:'+windowKey(window),pending=this.setting<Record<string,unknown>>(key);if(pending)this.setSetting(key,{...pending,peerId:id,confirmed:true});}
       }
-                                                                
+
       if(target.state==='starting'||target.state==='offline')this.updatePeer(id,{state:'ready'});
       return this.registerContext(input,undefined,id);
     });
@@ -367,7 +367,7 @@ export class Store {
   contextNotices(peerId:string):ContextRotation[]{const pair=this.pairFor(peerId);return pair?statement(this.db,'SELECT data FROM context_notices WHERE recipient=? AND pair_id=? AND acknowledged=0 ORDER BY rowid').all(peerId,pair.id).map(r=>JSON.parse(r.data as string)):[];}
   acknowledgeContextNotice(peerId:string,id:string):void{statement(this.db,'UPDATE context_notices SET acknowledged=1 WHERE id=? AND recipient=?').run(id,peerId);}
   admitContextNotice(peerId:string,id:string):boolean{
-                                            
+
     const changed=statement(this.db,'UPDATE context_notices SET acknowledged=2 WHERE id=? AND recipient=? AND acknowledged=0').run(id,peerId).changes>0;
     if(changed)this.event('context.notice.admitted',{noticeId:id,peerId,state:'unknown'});return changed;
   }
@@ -393,7 +393,7 @@ export class Store {
   messages(limit=100): Message[] {return statement(this.db,'SELECT '+messageFields+' FROM messages ORDER BY rowid DESC LIMIT ?').all(limit).map(messageFrom).reverse();}
   messagesFor(pairId:string):Message[]{return statement(this.db,'SELECT '+messageFields+' FROM messages WHERE pair_id=? ORDER BY rowid').all(pairId).map(messageFrom);}
   recoveryMessageIds(pairId:string,peerId:string,since=0):string[]{
-                                            
+
     return this.sinceLastSendRows(pairId,peerId,since,'id').map(row=>row.id as string);
   }
   seenSinceLastSendFacts(pairId:string,peerId:string,since=0):MessageFacts[]{
@@ -420,7 +420,7 @@ export class Store {
     this.transaction(()=>{
       const key='replyContract:'+peerId;if(this.setting(key))return;
       this.peer(peerId);const at=Date.now();
-                                              
+
       const boundary=statement(this.db,"SELECT id FROM messages WHERE recipient=? AND state='contextObserved' AND updated_at=?").all(peerId,at).map(row=>row.id as string);
       this.setSetting(key,{at,boundary,source});this.event('reply.contract.loaded',{peerId,at,source});
     });
@@ -450,7 +450,7 @@ export class Store {
     return{...counts,...(latest===undefined?{}:{latest_at:latest})};
   }
   deliveryDependencySince(pairId:string,recipientId:string):number|undefined{
-                                                  
+
     const times=[...this.deliveryIssueFacts(pairId,recipientId).filter(message=>['accepted','sending','runtimeQueued','held','unknown'].includes(message.state)).map(message=>message.createdAt),...this.expectedReplyFacts(pairId,recipientId).map(message=>message.updatedAt)];
     return times.length?Math.min(...times):undefined;
   }
@@ -489,27 +489,27 @@ export class Store {
   pendingFacts(peerId?:string):PendingMessageFacts[]{return statement(this.db,"SELECT m.id,m.pair_id,m.recipient,m.attempts FROM messages m JOIN pairs p ON p.id=m.pair_id AND p.archived=0 AND p.paused=0 WHERE m.state='accepted'"+(peerId?' AND m.recipient=?':'')+' ORDER BY m.rowid').all(...(peerId?[peerId]:[])).map(row=>({id:row.id as string,pairId:row.pair_id as string,to:row.recipient as string,attempts:row.attempts as number}));}
   pendingRecipients():string[]{return statement(this.db,"SELECT DISTINCT m.recipient FROM messages m JOIN pairs p ON p.id=m.pair_id AND p.archived=0 AND p.paused=0 WHERE m.state='accepted'").all().map(row=>row.recipient as string);}
   firstPendingId(peerId:string):string|undefined{return statement(this.db,"SELECT m.id FROM messages m JOIN pairs p ON p.id=m.pair_id AND p.archived=0 AND p.paused=0 WHERE m.state='accepted' AND m.recipient=? ORDER BY m.rowid LIMIT 1").get(peerId)?.id as string|undefined;}
-                                        
+
   pendingMessage(facts:PendingMessageFacts):Message|undefined{const row=statement(this.db,'SELECT '+joinedMessageFields+" FROM messages m JOIN pairs p ON p.id=m.pair_id AND p.archived=0 AND p.paused=0 WHERE m.state='accepted' AND m.id=? AND m.pair_id=? AND m.recipient=? AND m.attempts=?").get(facts.id,facts.pairId,facts.to,facts.attempts);return row?messageFrom(row):undefined;}
   inboundApprovals():{message:Message;approval:NativeApproval}[]{return statement(this.db,'SELECT '+joinedMessageFields+",s.value AS approval FROM settings s JOIN messages m ON s.key='claudeApproval:'||m.id WHERE s.value<>'null'").all().flatMap(row=>{const approval=this.decode<NativeApproval>('inbound_approval',String(row.id),String(row.approval));return approval?[{message:messageFrom(row),approval}]:[];});}
   pendingCount(peerId?:string):number{return Number(statement(this.db,"SELECT count(*) AS n FROM messages m JOIN pairs p ON p.id=m.pair_id AND p.archived=0 AND p.paused=0 WHERE m.state='accepted'"+(peerId?' AND m.recipient=?':'')).get(...(peerId?[peerId]:[]))!.n);}
   unsettledDeliveryFacts(pairId:string,senderId:string):{id:string;state:string}[]{return statement(this.db,"SELECT id,state FROM messages WHERE pair_id=? AND sender=? AND state IN ('accepted','sending','runtimeQueued','held','unknown') ORDER BY id").all(pairId,senderId).map(row=>({id:row.id as string,state:row.state as string}));}
   claim(id: string): boolean {const row=statement(this.db,'SELECT recipient FROM messages WHERE id=?').get(id);if(!row)throw new BridgeError('message_missing','消息不存在。');const binding=this.bindings.current(row.recipient as string);if(binding?.transitioning)return false;return Number(statement(this.db,"UPDATE messages SET state='sending',delivery_epoch=?,attempts=attempts+1,updated_at=? WHERE id=? AND state='accepted'").run(binding?.epoch??null,Date.now(),id).changes)===1;}
   retireQueuedDelivery(id:string,evidence:string):void{
-                                        
+
     const row=statement(this.db,"UPDATE messages SET state='unknown',evidence=?,error=NULL,updated_at=? WHERE id=? AND state='runtimeQueued' RETURNING sender,recipient").get(evidence,Date.now(),id);
     if(row)this.event('message.state',{messageId:id,state:'unknown',evidence},[row.sender as string,row.recipient as string]);
   }
   transition(id: string,state: DeliveryState,evidence?: string,error?: string): void {
     const message=this.message(id),before=message.state;
-                                             
+
     if(before==='responded'||(before==='contextObserved'&&state!=='responded')||(['refused','expired'].includes(before)&&!['contextObserved','responded'].includes(state))||(before==='runtimeQueued'&&['accepted','sending','unknown'].includes(state))||(before==='held'&&['accepted','sending','unknown'].includes(state)))return;
     if(before===state)return;
     statement(this.db,'UPDATE messages SET state=?,evidence=?,error=?,updated_at=? WHERE id=?').run(state,evidence??null,error??null,Date.now(),id);
     this.event('message.state',{messageId:id,state,evidence,error},[message.from,message.to]);
     if(state==='contextObserved'||state==='responded')this.onDeliveryObserved?.({...message,state,updatedAt:Date.now()});
   }
-                                        
+
   interruptedDeliverySnapshot():{pairs:readonly Pair[];sending:ReadonlyMap<string,number>}{
     const pairs=this.pairs(),sending=new Map(pairs.flatMap(pair=>[pair.codex,pair.claude].map(id=>[id,this.deliveryCounts(pair.id,id).sending] as const)));
     return{pairs,sending};

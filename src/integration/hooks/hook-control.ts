@@ -22,7 +22,7 @@ export interface HookExecution {
   call?:typeof callBroker;
 }
 export async function hook(host:Host,input:any,provided:(ack:()=>Promise<void>)=>void,execution:HookExecution={}):Promise<unknown>{
-                                                            
+
   const began=performance.now(),home=execution.home??bridgeHome(),configHome=execution.configHome??codexHome();
   const inheritedStart=Number(process.env.NXBRIDGE_HOOK_STARTED_AT),inheritedAge=performance.timeOrigin-inheritedStart,startedAt=execution.startedAt??(Number.isFinite(inheritedStart)&&inheritedAge>=0&&inheritedAge<10000?inheritedStart:performance.timeOrigin);
   const deadline=execution.deadline??(host==='codex'?(['SessionEnd','Interrupt'].includes(input.hook_event_name)?2300:9000)-(performance.timeOrigin-startedAt):undefined);
@@ -36,7 +36,7 @@ export async function hook(host:Host,input:any,provided:(ack:()=>Promise<void>)=
     if(address){
       const registration=claudeRegistration(identity,address,undefined,execution.claude);
       if(!input.agent_id&&!input.agent_transcript_path&&typeof input.transcript_path==='string')registration.endpoint.nativeSession={transcriptPath:input.transcript_path};
-                                                                    
+
       registration.contextStart=input.hook_event_name==='SessionStart';
       registration.contextReason=input.source==='clear'?'reset':input.source==='resume'?'switch':'unknown';
       registration.boundaryStartedAt=execution.startedAt??performance.timeOrigin;
@@ -93,7 +93,7 @@ export async function hook(host:Host,input:any,provided:(ack:()=>Promise<void>)=
   try{result=await brokerCall('hook',input,{timeout:2000,start:input.hook_event_name==='SessionStart'});}
   catch(error){
     if(!monitor)throw error;
-                                               
+
     if(input.hook_event_name==='UserPromptSubmit'&&isEmbeddedWake(input.prompt))return{continue:false};
     notices=await collectRuntimeNotices(home,'codex',input.session_id,runtime,input.context_key,undefined,undefined,{deadline});
     if(!notices.length)throw error;
@@ -103,7 +103,7 @@ export async function hook(host:Host,input:any,provided:(ack:()=>Promise<void>)=
   if(result?.continue===false)return result;
   if(monitor&&!notices.length)try{notices=await collectRuntimeNotices(home,'codex',input.session_id,runtime,input.context_key,undefined,undefined,{deadline});}catch(error){process.stderr.write('nxbridge 运行时监测：'+describeError(error)+'\n');}
   if(notices.length){
-                                                       
+
     provided(async()=>{for(const notice of notices)await acknowledgeRuntimeNotice(home,'codex',input.session_id,runtime,notice.id,'unknown','hook output written; native admission unconfirmed',input.context_key,Math.max(0,Math.min(3000,(deadline??Infinity)-performance.now())));});
     const original=result?.hookSpecificOutput??{};
     return{...result,hookSpecificOutput:{...original,hookEventName:input.hook_event_name,additionalContext:[original.additionalContext,...notices.map(runtimeNoticeText)].filter(Boolean).join('\n\n')}};

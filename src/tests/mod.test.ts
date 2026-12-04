@@ -24,7 +24,7 @@ async function harness(options:{deferPrompts?:boolean;noticeTurnId?:string;notic
     settings:{read:async(args:any)=>{const all=(responses.settings??{}) as Record<string,any>;if(args?.source)return all[args.source]??{};if(args?.key)return all.merged?.[args.key];return all.merged??{};}},
     session:{id:async()=>sessionId,model:async()=>{const model=(responses as any)['session-model'];if(model instanceof Error)throw model;return model;},cwd:async()=>'/project',surfaces:async()=>(responses.surfaces as string[]|undefined)??[],usage:async()=>{const usage=(responses as any)['session-usage'];if(usage instanceof Error)throw usage;return usage??{context:{window:1000000}};},messages:async()=>responses.messages??[],append:async(input:unknown)=>{appends.push(input);return{};}},env:{get:async(name?:string)=>name==='CLAUDE_CODE_EFFORT_LEVEL'?(responses as any)['effort-env']:'/tmp/inbox'},plugin:{root:'/plugin'},
     fs:{read:async(file:string)=>{const files=responses.files as Record<string,string>|undefined;if(files&&file in files)return files[file];throw Error('missing '+file);}},agent:{list:async()=>[{id:'child'}]},
-                                                 
+
     prompt:{submit:async(input:any)=>{const pending={...input,skipHooks:true};if(options.deferPrompts){queuedPrompts.push(pending);return{};}return consumePrompt(pending);}},
     tool:{check:async(args:any)=>{checks.push(args);const verdict=(responses as any)['tool-check'];if(verdict instanceof Error)throw verdict;return verdict??{decision:'ask'};},register:async(spec:{name:string})=>({tool:'mcp__nxbridge__'+spec.name}),call:async()=>{throw Error('原生表单必须使用 ui.ask');}},command:{register:async()=>{},run:async(input:any)=>{commandRuns.push(input);return input.command==='effort'?(responses['effort-current']??{text:''}):{text:'Reloaded'};}},ui:{status:(text:string|undefined)=>statuses.push(text),toast:(text:string)=>toasts.push(text),ask:async(question:string,options:any)=>{
       const result=await run('tool.call',{tool:'AskUserQuestion',questions:[{question,header:options.header,options:options.options?.map((label:string)=>({label,description:''})),multiSelect:options.multiSelect===true}]},async(input:unknown)=>{nativeCalls.push(input);if(nativeResult instanceof Error)throw nativeResult;return typeof nativeResult==='function'?nativeResult(input):nativeResult;});
@@ -41,7 +41,7 @@ async function harness(options:{deferPrompts?:boolean;noticeTurnId?:string;notic
         if(options.deferPrompts)queuedPrompts.push(pending);else await consumePrompt(pending);response={queued:true};
       }
       const value=stderr?undefined:typeof response==='function'?await response(input):response??(input.operation==='turn-completed'?{recorded:true}:{message_id:'saved-message',paired:true,partner:{state:'ready'}});
-                                                
+
       if(value?.status==='selection_required')lastSelection=value;
       return stderr?{exitCode:1,stderr}:{exitCode:0,stdout:JSON.stringify(value)};
     },spawn:async function*(){yield{stream:'stdout',text:JSON.stringify(waitResult)};}},
@@ -58,7 +58,7 @@ async function harness(options:{deferPrompts?:boolean;noticeTurnId?:string;notic
     return invoke(0,e);
   };
   const runningTicks=new Set<Function>();
-                                       
+
   return{snapshot:(operation='status')=>control.call($,operation),timeouts,checks,calls,nativeCalls,statuses,toasts,prompts,appends,commandRuns,flush:async()=>{for(const fn of deferred.splice(0))await fn();},consumePrompt:async()=>{assert.ok(queuedPrompts.length,'没有待消费的原生提示');return consumePrompt(queuedPrompts.shift());},session:(id:string)=>{sessionId=id;},tick:async()=>{for(const fn of ticks){if(runningTicks.has(fn))continue;runningTicks.add(fn);try{await fn();}finally{runningTicks.delete(fn);}}},run,fail:(detail?:unknown)=>{failure=detail?JSON.stringify(detail):'断连';},error:(operation:string,detail:unknown)=>{errors[operation]=JSON.stringify(detail);},nativeResult:(value:unknown)=>{nativeResult=value;},uiFailure:(value:Error)=>{uiFailure=value;},response:(operation:string,value:unknown)=>{responses[operation]=value;},waitResult:(value:unknown)=>{waitResult=value;}};
 }
 
@@ -253,7 +253,7 @@ test('Mod 仅在原生明确丢弃完成提醒时回报未提交，允许后台�
     const ack=h.calls.find(c=>c.operation==='monitor-ack');
     assert.equal(ack?.notice_id,id);
     assert.equal(ack?.state,knownDrop?'not_submitted':'unknown');
-                                         
+
     await h.tick();
     assert.deepEqual(h.calls.filter(c=>c.operation==='monitor-enqueue').map(c=>c.notice_id),knownDrop?[id,id]:[id]);
   }
@@ -392,21 +392,21 @@ test('Mod 原生审核决定恢复仍在执行的工具，迟到决定不能修�
     const states=()=>h.calls.filter(c=>c.operation==='state').map(c=>c.state);
     await h.run('classic.PermissionRequest',{session_id:'session',tool_name:'Bash'});
     assert.equal((await snapshot()).state,'needsHuman');
-                                   
+
     assert.equal(states().at(-1),'needsHuman');
     t.mock.timers.tick(1000);
     await h.run('telemetry.log',{to:'collector',event:'tool_decision',attributes:{tool_use_id:'other',decision:'accept'}});
     assert.equal((await snapshot()).state,'needsHuman');assert.equal(states().at(-1),'needsHuman');
     await h.run('telemetry.log',{to:'collector',event:'tool_decision',attributes:{tool_use_id:'approval-tool',decision:'accept',source:'user_temporary'}});
     const running=await snapshot();assert.equal(running.state,'running');assert.deepEqual(running.tools,['approval-tool']);
-                             
+
     const answered=states().length;assert.equal(states().at(-1),'busy');
     await h.run('telemetry.log',{to:'collector',event:'tool_decision',attributes:{tool_use_id:'approval-tool',decision:'accept',source:'user_temporary'}});assert.equal(states().length,answered);
     assert.equal(running.lastProgressAt,2001000,'批准后执行的工具必须恢复实际进展');
     await h.run('turn.start',{turnId:'next-permission'});t.mock.timers.tick(1000);
     await h.run('telemetry.log',{to:'collector',event:'tool_decision',attributes:{tool_use_id:'approval-tool',decision:'reject'}});
     assert.equal((await snapshot()).lastProgressAt,2001000);
-                                                
+
     await h.run('classic.PermissionRequest',{session_id:'session',tool_name:'Bash'});const waiting=states().length;assert.equal(states().at(-1),'needsHuman');
     await h.run('telemetry.log',{to:'collector',event:'tool_decision',attributes:{tool_use_id:'approval-tool',decision:'accept',source:'user_temporary'}});assert.equal(states().length,waiting);
     return{result:'执行完成'};
@@ -440,14 +440,14 @@ test('只有原生用户来源记录新输入，通知及子代理输入不重�
   for(const origin of ['peer','peer-send-message','plugin'])await h.run('prompt.submit',{origin:{kind:origin},text:'[nxbridge system_notice source=idle_unanswered notice_id=notice]\n系统事实'},async(e:any)=>e);
   await h.run('prompt.submit',{origin:{kind:'composer'},agentId:'child',text:'子代理输入'},async(e:any)=>e);
   assert.equal(h.calls.filter(c=>c.operation==='prompt').length,0);
-                               
+
   await h.run('prompt.submit',{origin:{kind:'sdk'},text:'脚本输入'},async(e:any)=>e);await h.run('turn.start',{turnId:'script',text:'脚本输入'});
   assert.equal(h.calls.filter(c=>c.operation==='prompt').length,0);
   for(const origin of ['composer','bridge']){
     await h.run('prompt.submit',{origin:{kind:origin},text:'真正的用户输入'},async(e:any)=>e);
     await h.run('turn.start',{turnId:origin,text:'真正的用户输入'});
   }
-                                                  
+
   h.response('surfaces',['desktop']);
   await h.run('prompt.submit',{origin:{kind:'sdk'},text:'桌面端用户输入'},async(e:any)=>e);
   await h.run('turn.start',{turnId:'desktop',text:'桌面端用户输入'});
@@ -466,7 +466,7 @@ test('Mod 忙时提交等实际新轮次开始才恢复，旧中断不能把完�
   await h.run('classic.Stop',{session_id:c.sessionId,background_tasks:[],session_crons:[]});
   await h.run('turn.start',{turnId:'new',text:'新任务'});assert.equal(store.peer(c.id).state,'busy');
   await h.run('turn.complete',{turnId:'new',isAborted:false});assert.equal(store.peer(c.id).state,'ready');
-                                
+
   await h.run('turn.complete',{turnId:'old',isAborted:true});assert.equal(store.peer(c.id).state,'ready');
   assert.equal(h.calls.filter(call=>call.operation==='prompt').length,1);
 });
@@ -582,13 +582,13 @@ test('同一空闲提醒在消费前因临时门槛撤销，恢复后沿用原�
 
 test('只限空闲送达的提醒：空闲边界才声明 ready_boundary；回合中到达或忙时入队被推迟都不报失败，之后沿用原编号重送',async()=>{
   const notice={id:'background-completed:fixture',wake:true,readyOnly:true,source:'background_completed'};
-                                                
+
   const idle=await harness({deferPrompts:true});await idle.run('session.start',{});
   idle.response('monitor',{notices:[notice]});idle.response('monitor-prepare',{notices:[{...notice,message:'Codex 结束一轮的转发'}]});
   await idle.tick();await idle.consumePrompt();
   assert.equal(idle.calls.find(c=>c.operation==='monitor-prepare')?.ready_boundary,true);
   assert.equal(idle.prompts.length,1);assert.match(idle.prompts[0].context.join('\n'),/Codex 结束一轮的转发/);
-                                                
+
   const busy=await harness({deferPrompts:true,noticeTurnId:'turn-1'});await busy.run('session.start',{});
   busy.response('monitor',{notices:[notice]});busy.response('monitor-prepare',{notices:[],deferred:true});
   await busy.tick();assert.equal((await busy.consumePrompt()).drop,'nxbridge：这条提醒暂时不送，条件满足时再送，无需处理');
@@ -596,7 +596,7 @@ test('只限空闲送达的提醒：空闲边界才声明 ready_boundary；回�
   assert.equal(busy.calls.filter(c=>c.operation==='monitor-ack').length,0);assert.equal(busy.prompts.length,0);
   await busy.tick();assert.equal(busy.calls.filter(c=>c.operation==='monitor-enqueue').length,2);
   assert.ok(!busy.statuses.some((s:any)=>/运行时通知/.test(String(s))),'推迟不是失败，不进状态栏');
-                                        
+
   const refused=await harness({deferPrompts:true});await refused.run('session.start',{});
   refused.response('monitor',{notices:[notice]});refused.response('monitor-enqueue',{deferred:true});
   await refused.tick();await refused.tick();
@@ -658,7 +658,7 @@ test('Mod 空闲和轮中通知使用同一正文，空正文关闭入口，下�
 test('Mod 原生经典事件只观察本根实际权限，缺失和轮转不沿用旧模式；只在模式变化时登记一次，不额外启动进程',async()=>{
   const h=await harness();await h.run('session.start',{});const before=h.calls.length;
   const native={session_id:'session',permission_mode:'default'};
-                                                
+
   assert.deepEqual(await h.run('classic.UserPromptSubmit',native,async(e:any)=>e),native);assert.ok(h.calls.length-before<=1);assert.ok(h.calls.slice(before).every(c=>c.operation==='register'));
   const settled=h.calls.length;await h.run('classic.UserPromptSubmit',native,async(e:any)=>e);assert.equal(h.calls.length,settled);
   await h.snapshot();assert.equal(h.calls.at(-1).nativePermission.mode,'default');assert.ok(h.calls.at(-1).nativePermission.observedAt>0);
@@ -748,7 +748,7 @@ test('Mod 未收到子代理开始事件时，完成仍沿用其原始启动上�
   h.session('new-context');await h.run('turn.start',{turnId:'new'});h.calls.length=0;
   await h.run('turn.complete',{agentId:'child',turnId:'nested-unseen',answer:'子任务完成',isAborted:false});
   const captured=h.calls.find(c=>c.operation==='ref-capture');assert.ok(captured);assert.equal(captured.sessionId,'session');assert.equal(captured.text,'子任务完成');
-                                   
+
   h.calls.length=0;await h.run('turn.complete',{agentId:'child',turnId:'continued-unseen',answer:'继续后的答案',isAborted:false});
   const again=h.calls.find(c=>c.operation==='ref-capture');assert.ok(again);assert.equal(again.sessionId,'session');assert.equal(again.text,'继续后的答案');
 });
@@ -770,7 +770,7 @@ test('Mod 对话切换通知不唤醒、绝不直接写入对话：留到根会�
   h.response('monitor',{notices:[{id:'rotation',source:'context_rotation',wake:false,message:'partner context changed'}]});
   await h.tick();await h.tick();assert.equal(h.prompts.length,0);assert.equal(h.appends.length,0);
   assert.equal(h.calls.some(c=>c.operation==='monitor-prepare'||c.operation==='monitor-ack'),false,'留在插件里时不取正文、不回报');
-                     
+
   const child=await h.run('tool.call',{tool:'Bash',tool_use_id:'c1',agentId:'child'},async()=>({result:{}}));assert.equal(child.context,undefined);
   const result=await h.run('tool.call',{tool:'Bash',tool_use_id:'t1'},async()=>({result:{}}));
   assert.match(result.context.join('\n'),/source=context_rotation[\s\S]*partner context changed/);
@@ -787,7 +787,7 @@ test('Mod 留在插件里的提醒随下一次输入提交附上；输入被丢�
   assert.equal(h.calls.some(c=>c.operation==='monitor-ack'),false,'被丢弃的输入不算送达');
   const submitted=await h.run('prompt.submit',{origin:{kind:'composer'},text:'hi again'},echo);
   assert.match(submitted.context.join('\n'),/info for next prompt/);assert.equal(h.calls.filter(c=>c.operation==='monitor-ack').at(-1).state,'submitted');
-                                          
+
   assert.equal(h.calls.filter(c=>c.operation==='monitor-prepare').length,1);
   const r=await harness();await r.run('session.start',{});
   r.response('monitor',{notices:[{id:'gone',source:'pair_anomaly',wake:false,message:'stale'}]});await r.tick();r.response('monitor-prepare',{notices:[]});
@@ -804,17 +804,17 @@ test('Mod 协调器断线：本地监测给出的 broker_outage 唤醒走原生 
   p.response('monitor',{notices:[{id:'outage-2',source:'broker_outage',kind:'broker_outage',epoch:'e1',wake:false,message:'coordinator unreachable; another window handles it'}]});
   await p.tick();assert.equal(p.calls.some(c=>c.operation==='monitor-enqueue'),false);assert.equal(p.prompts.length,0);assert.equal(p.appends.length,0);
   assert.match((await p.run('tool.call',{tool:'Bash',tool_use_id:'p1'},async()=>({result:{}}))).context.join('\n'),/another window handles it/);
-                                                  
+
   const r=await harness();await r.run('session.start',{});
   assert.equal((await r.run('prompt.submit',{origin:{kind:'plugin',name:'nxbridge'},text:'nxbridge notice pickup broker-outage:e2'})).drop,'nxbridge：这条提醒送达前问题已消失，已自动丢弃，无需处理');
   const ack=r.calls.filter(c=>c.operation==='monitor-ack').at(-1);assert.equal(ack.notice_id,'broker-outage:e2');assert.equal(ack.state,'denied');assert.equal(ack.error,'outage_definitive_not_delivered');
-                                                    
+
   const c=await harness({deferPrompts:true});await c.run('session.start',{});
   const sig=(at:number)=>({notices:[{id:'broker-outage:e4',source:'broker_outage',kind:'broker_outage',epoch:'e4',wake:true,claimedBy:{at},message:'task'}]});
   c.response('monitor',sig(1));await c.tick();c.response('monitor',sig(1));await c.tick();
   assert.equal(c.calls.filter(x=>x.operation==='monitor-enqueue').length,1);
   c.response('monitor',sig(2));await c.tick();assert.equal(c.calls.filter(x=>x.operation==='monitor-enqueue').length,2);
-                                                  
+
   const q=await harness({deferPrompts:true});await q.run('session.start',{});
   q.response('monitor',{notices:[{id:'broker-outage:e3',source:'broker_outage',kind:'broker_outage',epoch:'e3',wake:true,message:'task'}]});
   await q.tick();q.response('monitor-prepare',{notices:[]});
@@ -905,13 +905,13 @@ test('配对时两边权限模式不同：选择框、配对码和换绑结果�
   h.response('pair-code',{status:'selection_required',selection_id:'c',expires_at:Date.now()+600000,candidates:[{key:'a',label:'窗口甲',description:'空闲'}],allowed_actions:['choose','create','cancel']});
   h.response('selection-commit',{status:'paired',partner_name:'窗口甲',permission_guidance:{state:'refused'}});
   assert.match((await h.run('command.run',{command:'nxbridge',args:'pair',origin:{kind:'composer'}})).text,/^已与 Codex「窗口甲」配对。注意：本窗口设置为拒收其他会话的消息.*在 \/config 里修改接收设置/);
-                                             
+
   h.response('selection-commit',{status:'paired',partner_name:'窗口甲',permission_guidance:{state:'refused',policy_source:'policy'}});
   assert.match((await h.run('command.run',{command:'nxbridge',args:'pair',origin:{kind:'composer'}})).text,/拒收其他会话的消息.*组织的托管策略，只有管理员能改/);
   h.response('selection-commit',{status:'paired',partner_name:'窗口甲',permission_guidance:{state:'refused',policy_source:'project'}});
   assert.match((await h.run('command.run',{command:'nxbridge',args:'pair',origin:{kind:'composer'}})).text,/\.claude\/settings\.json.*crossSessionInbound/);
   assert.match((await h.run('tool.call',{tool:'mcp__nxbridge__choose_partner',input:{}})).result,/paired with "窗口甲"; tell user now: Codex replies to this window are refused/);
-                    
+
   h.response('selection-commit',{status:'paired',partner_name:'窗口甲'});
   assert.equal((await h.run('command.run',{command:'nxbridge',args:'pair',origin:{kind:'composer'}})).text,'已与 Codex「窗口甲」配对。');
 });
@@ -1002,7 +1002,7 @@ test('Mod /nxbridge pair 与 choose_partner：已配对时可换绑、解除或�
   const tool=await h.run('tool.call',{tool:'mcp__nxbridge__choose_partner',input:{}});
   assert.match(tool.result,/paired with "窗口甲"; cancelled_message_ids=m1 \(never delivered/);
   assert.equal(h.calls.filter(c=>c.operation==='selection-commit').at(-1).key,'a');
-                                                         
+
   assert.match((await h.run('command.run',{command:'nxbridge',args:'pair 1234',origin:{kind:'sdk'}})).text,/你本人在这个 Claude 窗口的输入框里提交/);
   assert.deepEqual([h.calls.at(-1).operation,h.calls.at(-1).command,h.calls.at(-1).origin],['human-refused','pair','sdk']);assert.ok(!JSON.stringify(h.calls.at(-1)).includes('1234'));
   h.response('surfaces',['desktop']);h.response('pair-code-commit',{requester_name:'窗口乙'});
@@ -1068,14 +1068,14 @@ test('Mod 非全部放行模式：权限提醒按两端类别给一步操作，�
   const wait=await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'正文',tool_use_id:'p2'});
   assert.equal(wait.result.success,false);assert.match(wait.result.message,/waits for user approval.*nxbridge open codex.*--member m.*never auto-approved.*do not resend.*p2/);
   assert.equal(wait.result.display,'消息已保存：Codex「后台搭档」在等你批准操作，在项目目录终端运行 nxbridge open codex --member m 处理');
-                                
+
   h.response('send',{status:'paused',delivery_state:'accepted',message_id:'p3',message:'saved',delivery_wait:{...human,reason:'native_input'}});
   const asked=await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'正文',tool_use_id:'p3'});
   assert.match(asked.result.message,/waits for user answer to its question.*nxbridge open codex --member m/);assert.equal(asked.result.display,'消息已保存：Codex「后台搭档」在等你回答问题，在项目目录终端运行 nxbridge open codex --member m 处理');
   h.response('send',{status:'queued',message_id:'p3',message:'saved',permission_guidance:guide,native_issue:{kind:'sandbox_denied',turn_id:'u',tool:'shell',exit_code:1,message:'write blocked',at:1}});
   const queued=await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'正文',tool_use_id:'p3'});
   assert.equal(queued.result.success,true);assert.equal(queued.result.message,'saved; message_id=p3\npermission: class_mismatch - native will hold: classes differ\ncodex native issue: sandbox_denied tool=shell - write blocked');
-                                                         
+
   h.response('send',{status:'queued',message_id:'p4',message:'saved',native_issue:{kind:'tool_failed',turn_id:'u',tool:'commandExecution',exit_code:1,at:1},notes:[{incidentId:'i1',text:'delivery to codex retrying 3min'},{text:''},{text:'b'},{text:'c'},{text:'d'}]});
   const plain=await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'正文',tool_use_id:'p4'});
   assert.equal(plain.result.message,'saved; message_id=p4\ndelivery to codex retrying 3min\nb\nc');
@@ -1099,7 +1099,7 @@ test('Mod 状态栏显示后台归并的事故说明（用户动手的优先）�
     {id:'a',state:'observing',attempts:3,userText:'发给 Codex 的消息暂时送不出去，正在自动重试'},
     {id:'b',state:'blocked',attempts:1,userText:'Codex 需要你重新信任 hooks：在 Codex 窗口输入 /hooks',action:{owner:'user',text:'/hooks'}}]});
   await h.tick();assert.equal(h.statuses.at(-1),'Codex 需要你重新信任 hooks：在 Codex 窗口输入 /hooks');
-                      
+
   h.response('status',{paired:true,self:{state:'ready'},partner:{state:'ready'},integrationIssues:[],incidents:[{id:'c',state:'blocked',attempts:1,userText:'原生宿主需要用户确认信任或权限。',action:{owner:'user',text:'在原生窗口完成当前信任或权限提示。'}}]});
   await h.tick();assert.equal(h.statuses.at(-1),'原生宿主需要用户确认信任或权限；你需要：在原生窗口完成当前信任或权限提示。');
   h.response('status',{paired:true,self:{state:'ready'},partner:{state:'ready'},integrationIssues:[],incidents:[{id:'a',state:'observing',attempts:3,userText:'发给 Codex 的消息暂时送不出去，正在自动重试'}]});
@@ -1146,14 +1146,14 @@ test('Mod 共用 daemon 只拉不推：发送结果和状态栏点名窗口、�
   h.response('send',{status:'waiting_native_interaction',message_id:'m2',delivery_wait:{...wait,state:'waiting_native_interaction'}});
   const busy=await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'正文',tool_use_id:'d2'});
   assert.match(busy.result.display,/等 Codex 窗口「旧会话」下一次交互时取件/);
-                                                                                                       
+
   h.response('send',{status:'queued',message_id:'m3',message:'saved',delivery_wait:{...wait,state:'context_changing',reason:'native_context_changed',pending:1}});
   const changed=await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'正文',tool_use_id:'d3'});
   assert.equal(changed.result.success,true);assert.match(changed.result.message,/NOT delivered.*newer conversation.*"旧会话".*thread-1.*nxbridge pair.*do not resend.*m3/);
   assert.equal(changed.result.display,'消息已保存但未送达：这个项目开了新的 Codex 对话，原会话「旧会话」暂不唤醒');
   h.response('status',{paired:true,self:{state:'ready'},partner:{state:'ready',delivery_mode:'daemon-pull',delivery_wait:{...wait,state:'context_changing',reason:'native_context_changed',pending:1}},integrationIssues:[]});await h.tick();
   assert.match(h.statuses.at(-1)!,/有 1 条消息还没送到 Codex 会话「旧会话」.*新的 Codex 对话.*nxbridge pair/);
-                                       
+
   h.response('status',{paired:true,self:{state:'ready'},partner:{state:'ready',delivery_mode:'daemon-pull',delivery_wait:{...wait,state:'context_changing',pending:1}},integrationIssues:[]});await h.tick();
   assert.equal(h.statuses.at(-1),'有 1 条消息在等 Codex 会话「旧会话」完成上下文核验后取件');
   h.response('send',{status:'queued',message_id:'m4',message:'saved',delivery_wait:{...wait,state:'context_changing',pending:1}});
@@ -1187,7 +1187,7 @@ test('Mod 重新加载后尚未观测到权限模式时，运行时通知等观�
   await h.tick();await h.tick();
   assert.equal(h.calls.filter(c=>c.operation==='monitor-enqueue').length,1);
   assert.ok(!h.statuses.some(text=>/运行时通知/.test(text??'')));
-                                         
+
   await h.run('classic.UserPromptSubmit',{session_id:'session'},async(e:any)=>e);await h.tick();await h.tick();
   await h.run('classic.UserPromptSubmit',{session_id:'session',permission_mode:'futureMode'},async(e:any)=>e);await h.tick();
   assert.equal(h.calls.filter(c=>c.operation==='monitor-enqueue').length,1);
@@ -1358,7 +1358,7 @@ test('Mod 上报加载时的插件版本，状态栏按集成问题给出用户�
   h.response('status',status(['hooks_missing']));await h.tick();assert.match(h.statuses.at(-1)!,/hooks 似乎没有生效.*\/hooks/);
   h.response('status',status(['hooks_timeout']));await h.tick();assert.equal(h.statuses.at(-1),'Codex 的 nxbridge hook 多次超时（可能机器负载高），消息可能延迟');
   h.response('status',{...status([]),partner:{state:'paused'}});await h.tick();assert.equal(h.statuses.at(-1),'Codex 窗口被你中断了，消息在等待（在该窗口继续后送达）');
-                                  
+
   h.response('status',{...status([]),partner:{state:'paused',owner:'nxbridge',pause_reason:'restart_incomplete'}});await h.tick();assert.match(h.statuses.at(-1)!,/后台 Codex 的重启没有完整完成.*nxbridge status/);
   const tier={status:'applied',delivery_held:false,tier_notice:{message:'服务档位：要求 ultrafast，Codex 未报告实际档位'}};
   h.response('status',{...status([]),partner:{state:'ready',owner:'nxbridge',partner_profile:tier}});await h.tick();assert.equal(h.statuses.at(-1),tier.tier_notice.message);
@@ -1370,14 +1370,14 @@ test('Mod 上报加载时的插件版本，状态栏按集成问题给出用户�
   h.response('status',status([{code:'hooks_missing'},{code:'hooks_blocked'}]));await h.tick();assert.match(h.statuses.at(-1)!,/hook 执行失败.*doctor/);
   h.response('status',status([{code:'hooks_blocked'},{code:'hooks_trust_required'}]));await h.tick();assert.match(h.statuses.at(-1)!,/需要重新信任.*\/hooks/);
   h.response('status',status([{code:'hooks_blocked'},{code:'hooks_restart_required'}]));await h.tick();assert.match(h.statuses.at(-1)!,/已信任新版 hooks.*nxbridge.*空闲.*自动按原会话重启.*自己开的.*退出后恢复原会话/);
-                                   
+
   h.response('status',status([{code:'hooks_restart_required',peerId:'codex-peer',owner:'nxbridge'}]));await h.tick();
   assert.match(h.statuses.at(-1)!,/后台 Codex 会话还在用旧版：nxbridge 会在它空闲时自动按原会话重启/);assert.doesNotMatch(h.statuses.at(-1)!,/你开的|自己开的/);
   h.response('status',status([{code:'hooks_restart_required',peerId:'codex-peer',owner:'user'}]));await h.tick();
   assert.match(h.statuses.at(-1)!,/你开的这个 Codex 窗口还在用旧版.*按原会话 ID 恢复/);assert.doesNotMatch(h.statuses.at(-1)!,/Claude 会/);
   h.response('status',status([{code:'hooks_restart_required',peerId:'a',owner:'user'},{code:'hooks_restart_required',peerId:'b',owner:'nxbridge'}]));await h.tick();
   assert.match(h.statuses.at(-1)!,/nxbridge 后台的 Codex 会在空闲时自动按原会话重启.*自己开的/);
-                                                     
+
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'waiting_idle'}]));await h.tick();assert.match(h.statuses.at(-1)!,/后台 Codex 空闲后，nxbridge 会自动按原会话重启它/);assert.doesNotMatch(h.statuses.at(-1)!,/信任/);
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'held',retry_command:'nxbridge restart codex --member codex-peer'}]));await h.tick();assert.match(h.statuses.at(-1)!,/自动重启没能确认完成.*nxbridge restart codex --member codex-peer/);
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'blocked',blocker:{pid:4242,image:'node.exe'},retry_command:'nxbridge restart codex --member codex-peer'}]));await h.tick();assert.match(h.statuses.at(-1)!,/要等进程 4242 退出才能自动重启，退出后会自己重试；一直不退出、可以停掉的话.*--member codex-peer（这个进程可能会被一并结束）/);
@@ -1388,10 +1388,10 @@ test('Mod 上报加载时的插件版本，状态栏按集成问题给出用户�
   h.response('status',status([{code:'mcp_cleanup_incomplete',peerId:'codex-peer',processes:[{pid:11},{pid:12}]}]));await h.tick();assert.match(h.statuses.at(-1)!,/旧的 MCP 服务进程 11、12 退出尚未确认（可能还在运行；不影响投递/);
   h.response('status',status([{code:'mcp_cleanup_incomplete',peerId:'codex-peer',processes:[{pid:11}]},{code:'hooks_blocked'}]));await h.tick();assert.match(h.statuses.at(-1)!,/hook 执行失败/);
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'service_outdated',retry_command:'nxbridge bootstrap'}]));await h.tick();assert.match(h.statuses.at(-1)!,/后台服务还是旧版本.*普通终端运行一次 nxbridge bootstrap 让新版接手/);
-                                
+
   h.response('status',status([{code:'hooks_restart_required',peerId:'codex-peer',owner:'user',session_id:'s-9',resume_command:"CODEX_HOME='/cfg' codex resume s-9"}]));await h.tick();assert.match(h.statuses.at(-1)!,/运行 CODEX_HOME='\/cfg' codex resume s-9 恢复/);
   h.response('status',status([{scope:'config',code:'hooks_trust_required',config_home:'/cfg',user_windows:[{name:'甲',session_id:'s-1'}]}]));await h.tick();assert.match(h.statuses.at(-1)!,/配置目录 \/cfg.*信任后你开的 1 个 Codex 窗口要逐个退出再恢复原会话/);
-                                                       
+
   const stale=(windows:any[])=>({scope:'config',code:'hooks_restart_required',owner:'user',config_home:'/cfg',trust:'trusted',user_windows:windows});
   h.response('status',status([stale([{name:'甲',certainty:'confirmed',recovery:'resume_window',resume_command:'codex resume s-1'}])]));await h.tick();assert.match(h.statuses.at(-1)!,/你开的 Codex 窗口「甲」还在用旧版 hooks，会一直报 plugin contents changed：等它空闲后退出，再在项目目录的终端运行 codex resume s-1 恢复/);
   h.response('status',status([stale([{name:'甲',certainty:'possible',recovery:'resume_window'}])]));await h.tick();assert.match(h.statuses.at(-1)!,/「甲」可能还在用旧版 hooks（没报 plugin contents changed 就不用管）/);
@@ -1404,10 +1404,10 @@ test('Mod 上报加载时的插件版本，状态栏按集成问题给出用户�
   h.response('status',status([{code:'hooks_blocked'},{code:'mod_missing',peerId:'self',message:'后台说明'}]));await h.tick();assert.match(h.statuses.at(-1)!,/插件未登记或无响应/);
   h.response('status',status([{code:'hooks_blocked'},{code:'mod_stale'}]));await h.tick();assert.match(h.statuses.at(-1)!,/\/reload-plugins/);
   h.response('status',{...status(['mod_stale']),partner:{state:'needsHuman'}});await h.tick();assert.match(h.statuses.at(-1)!,/等待人工处理/);
-                                                            
+
   h.response('status',{...status([{code:'launch_failed',peerId:'codex-peer'}]),partner:{state:'needsHuman'}});await h.tick();assert.match(h.statuses.at(-1)!,/后台搭档启动失败.*\/nxbridge/);
   h.response('status',{...status(['launch_failed']),partner:{state:'offline'}});await h.tick();assert.match(h.statuses.at(-1)!,/后台搭档启动失败/);
-                                     
+
   h.response('status',{...status([{code:'launch_failed',peerId:'c',message:'后台 codex 启动失败：项目目录没被信任；修复原因后运行 nxbridge open codex --member c 重试',retry_command:'nxbridge open codex --member c'}]),partner:{state:'offline'}});await h.tick();
   assert.equal(h.statuses.at(-1),'后台 codex 启动失败：项目目录没被信任；修复原因后运行 nxbridge open codex --member c 重试');
   h.response('status',{...status([{code:'launch_failed',peerId:'c',message:'x'.repeat(300),retry_command:'nxbridge open codex --member c'}]),partner:{state:'offline'}});await h.tick();
@@ -1420,7 +1420,7 @@ test('Mod 上报加载时的插件版本，状态栏按集成问题给出用户�
   assert.match(h.statuses.at(-1)!,/还没加载新版规则.*后台 Codex 会由 Claude 择机自动重启/);assert.doesNotMatch(h.statuses.at(-1)!,/你开的/);
   h.response('status',{...status([{code:'contract_inactive',peerId:'codex-peer',owner:'user'}]),self:{id:'me',state:'ready'}});await h.tick();
   assert.match(h.statuses.at(-1)!,/还没加载新版规则.*你开的这个 Codex 窗口.*按原会话 ID 恢复/);assert.doesNotMatch(h.statuses.at(-1)!,/Claude/);
-                                                                   
+
   h.response('status',{...status([{code:'hooks_restart_required',peerId:'codex-peer',owner:'user',session_id:'s-1',name:'甲',resume_command:'codex resume s-1'}]),self:{id:'me',state:'ready'}});await h.tick();
   assert.equal(h.statuses.at(-1),'Codex 已信任新版 hooks，但你开的这个 Codex 窗口「甲」还在用旧版：等它空闲后退出，再在项目目录的终端运行 codex resume s-1 恢复');
   h.response('status',{...status([{code:'hooks_restart_required',peerId:'codex-peer',owner:'user',session_id:'s-1',name:'甲'}]),self:{id:'me',state:'ready'}});await h.tick();
@@ -1428,7 +1428,7 @@ test('Mod 上报加载时的插件版本，状态栏按集成问题给出用户�
   h.response('status',{...status([{code:'contract_inactive',peerId:'codex-peer',owner:'user',name:'乙'}]),partner:{state:'busy',delivery_mode:'daemon-direct'},self:{id:'me',state:'ready'}});await h.tick();
   assert.equal(h.statuses.at(-1),'Codex 还没加载新版规则，暂时检测不到“停下未回复”：在你开的那个 Codex 窗口「乙」里继续对话即可生效，不用重开或恢复');
   h.response('status',{...status([{code:'contract_inactive',peerId:'me'}]),self:{id:'me',state:'ready'}});await h.tick();assert.equal(h.statuses.at(-1),undefined);
-                                         
+
   h.response('status',status([{code:'subagent_completion_held',peerId:'codex-peer',owner:'nxbridge'}]));await h.tick();
   assert.equal(h.statuses.at(-1),'Codex 的子代理已做完，尚未确认后台 Codex 接着处理（运行 /nxbridge 查看原因）');
   h.response('status',status([{code:'subagent_completion_held',peerId:'codex-peer',owner:'user',session_id:'s-2',name:'丙'}]));await h.tick();
@@ -1450,7 +1450,7 @@ test('Mod 托管后台掉线自动恢复：状态栏按阶段说明进度和一�
   assert.match(await show({...base,state:'unknown'}) as string,/上一次恢复结果不明，正在核对；核对清楚前不会再启动，避免同一会话同时运行两份/);
   assert.equal(await show({...base,state:'ready',held:1}),'后台 Codex 已按原会话自动恢复，不用手动 resume，1 条待送消息会继续投递');
   assert.equal(await show({...base,state:'ready',adopted:true,held:0}),'已把你打开的 Codex 窗口接回原配对，同一会话继续；关掉这个窗口后自动交还后台（可用 /nxbridge pair 换绑或解除）');
-                                   
+
   assert.equal(await show(undefined),'后台搭档启动失败，消息已保留（运行 /nxbridge 查看原因和重试命令）');
   h.response('status',{paired:true,self:{state:'ready',recovery:{...base,state:'ready',adopted:true}},partner:{state:'ready'},integrationIssues:[]});await h.tick();
   assert.equal(h.statuses.at(-1),'本窗口已接回原配对，同一会话继续（可用 /nxbridge pair 换绑或解除）');
@@ -1470,7 +1470,7 @@ test('Mod 配对被意外解除时状态栏和 ListAgents 陈述原因与恢复�
   assert.doesNotMatch(listing,/pairs on demand/);
   h.response('status',{paired:false,pair_lost:{...lost,reason:'future_reason',restore_state:'gone'}});await h.tick();
   assert.equal(h.statuses.at(-1),'与 Codex 的配对被意外解除（原因未知），原会话已不存在，下次发信可新建搭档');
-                                        
+
   const deleted={...lost,reason:'session_deleted',restore_state:'gone'};
   h.response('status',{paired:false,pair_lost:{...deleted,held_message_ids:['a','b']}});await h.tick();
   assert.equal(h.statuses.at(-1),'与 Codex 的配对被意外解除（原搭档的会话记录已被删除），原会话记录不在了，下次发信可新建搭档；原搭档留下的 2 条未读消息已保留');
@@ -1542,11 +1542,11 @@ test('Mod 会话托管转移：窗口关闭时配对保留，四选一由用户�
   assert.equal(adopted.commit.action,'adopt');
   assert.equal(adopted.result.result.success,true);assert.match(adopted.result.result.display,/正在把 Codex 会话「长期会话」转到后台（同一会话、同一配对），2 条消息在等/);
   assert.match(adopted.result.result.message,/NOT delivered: hosting pref=bg phase=adopting/);assert.match(adopted.result.result.message,/message_id=m-1/);
-                                               
+
   const waited=await pick(()=>undefined,{status:'held',message_id:'m-1',hosting});
   assert.equal(waited.commit.action,'cancel');
   const chosen=await pick(labels=>labels[1],{status:'held',message_id:'m-1',hosting});assert.equal(chosen.commit.action,'wait');assert.match(waited.result.result.display,/窗口已关闭，2 条消息在等：重新打开这个会话后送达/);
-                          
+
   const h=await harness(),original={result:{listing:'原生列表'}};await h.run('session.start',{});h.response('send',selection);
   const plain=await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'正文',tool_use_id:'host-plain'});
   assert.match(plain.result.message,/ask user: continue original session in bg \/ wait for window \/ new partner \/ unpair; commit user's answer via select_partner selection_id=host action=adopt\|wait\|create\|unpair; never choose yourself/);
@@ -1570,25 +1570,25 @@ test('Mod 只凭原生审核结论记下“自动模式不可用”的事实和�
   const h=await harness();await h.run('session.start',{});
   const denial='Auto mode is unavailable: its safety check does not run for this session, so Agent was not run.';
   const lastFacts=async()=>{await h.snapshot();return h.calls.at(-1).nativeAutoMode;};
-                  
+
   const decision=(attributes:any)=>h.run('telemetry.log',{to:'collector',event:'tool_decision',attributes:{decision:'reject',source:'config',tool_name:'Agent',tool_use_id:'t3',tool_source:'builtin',classifier_verdict:'unavailable',permission_mode:'auto','session.id':'session',...attributes}},async(e:any)=>e);
-                   
+
   assert.equal(await lastFacts(),undefined);
-                                     
+
   await h.run('classic.PreToolUse',{session_id:'session',permission_mode:'auto'});
   const native={ref:1,result:'Error: '+denial,text:denial,isError:true};
   assert.deepEqual(await h.run('tool.call',{tool:'Agent',tool_use_id:'t0'},async()=>native),native);
   await h.run('tool.call',{tool:'Bash',tool_use_id:'t1'},async()=>({deny:denial}));
-                            
+
   await decision({classifier_verdict:'block'});await decision({decision:'accept'});await decision({permission_mode:'default'});await decision({'session.id':'other'});await decision({classifier_verdict:undefined});
   assert.equal(await lastFacts(),undefined);
   await decision({});await decision({tool_name:'Bash',tool_use_id:'t4',agent_id:'child'});
-                           
+
   const busy=h.calls.filter(c=>c.operation==='state'&&c.state==='busy');
   assert.equal(busy.length,1);assert.equal(busy[0].nativeAutoMode.unavailable.toolUseId,'t3');
   const facts=await lastFacts();
   assert.deepEqual(facts,{unavailable:{at:facts.unavailable.at,tool:'Agent',toolUseId:'t3'},observedAt:facts.unavailable.at});assert.ok(facts.observedAt>0);
-                                                
+
   await h.run('turn.start',{turnId:'turn-1'});
   await h.run('classic.Stop',{session_id:'session',permission_mode:'auto',agent_id:'child',background_tasks:[{id:'x'},{id:'y'},{id:'z'}]});
   await h.run('classic.Stop',{session_id:'session',permission_mode:'auto',background_tasks:[{id:'b1',type:'shell',status:'running',description:'build'}],session_crons:[]});
@@ -1596,16 +1596,16 @@ test('Mod 只凭原生审核结论记下“自动模式不可用”的事实和�
   const ready=h.calls.filter(c=>c.operation==='state').at(-1);
   assert.equal(ready.state,'ready');assert.equal(ready.nativeAutoMode.unavailable.toolUseId,'t3');assert.equal(ready.nativeBackground.tasks,1);assert.equal(ready.nativeBackground.crons,0);
   assert.ok(!JSON.stringify(ready.nativeBackground).includes('build'));
-                                           
+
   const states=()=>h.calls.filter(c=>c.operation==='state');
   await h.run('turn.start',{turnId:'turn-2'});const before=states().length;
-                               
+
   const busy2=states().at(-1);assert.equal(busy2.state,'busy');assert.deepEqual(Object.keys(busy2.nativeBackground),['observedAt']);assert.ok(busy2.nativeBackground.observedAt>=ready.nativeBackground.observedAt);
   await h.run('classic.Stop',{session_id:'session',permission_mode:'auto',background_tasks:[],session_crons:[]});assert.equal(states().length,before);
   await h.run('turn.complete',{turnId:'turn-2'});assert.equal(states().length,before+1);assert.equal(states().at(-1).nativeBackground.tasks,0);
   await h.run('classic.Stop',{session_id:'session',permission_mode:'auto',background_tasks:[{id:'late'},{id:'late2'}],session_crons:[{id:'c'}]});
   assert.equal(states().length,before+2);assert.equal(states().at(-1).state,'ready');assert.equal(states().at(-1).nativeBackground.tasks,2);assert.equal(states().at(-1).nativeBackground.crons,1);
-                                   
+
   const show=async(value:any)=>{h.response('status',{paired:true,self:{state:'ready',claude_auto_mode:value},partner:{state:'ready'},integrationIssues:[]});await h.tick();return h.statuses.at(-1);};
   assert.equal(await show({phase:'pending',session_id:'session'}),'自动模式在这个会话里用不了（安全检查过不去）：等这一轮和后台任务都结束，nxbridge 会换成手动模式的副本接着跑（保留对话历史，配对不变）');
   for(const phase of ['stopping','launching','binding'])assert.equal(await show({phase}),'正在换成手动模式的副本接着跑（保留对话历史，配对不变），换好后这个会话不再收消息');
@@ -1613,7 +1613,7 @@ test('Mod 只凭原生审核结论记下“自动模式不可用”的事实和�
   assert.equal(await show({phase:'blocked',error:'有定时任务在跑'}),'自动模式在这个会话里用不了，nxbridge 没有自动换成手动模式（有定时任务在跑）；消息照常投递，需要安全检查的操作仍会被拒，可运行 nxbridge open claude 处理');
   assert.equal(await show({phase:'ready',old_session_id:'session',session_id:'copy'}),undefined);
   h.session('new');assert.equal((await lastFacts()),undefined);
-                    
+
   const child=await harness();await child.run('session.start',{});
   await child.run('telemetry.log',{to:'collector',event:'tool_decision',attributes:{decision:'reject',tool_name:'Bash',tool_use_id:'c1',agent_id:'child',classifier_verdict:'unavailable',permission_mode:'auto','session.id':'session'}},async(e:any)=>e);
   await child.snapshot();
@@ -1673,12 +1673,12 @@ test('Mod 回执失败不再静默：连续三次提示用户，最近错误随�
   assert.ok(!h.statuses.some(text=>/回执连续失败/.test(text??'')));
   assert.equal(observes()[0].mod_diagnostics,undefined);assert.equal(observes()[1].mod_diagnostics.consecutive,1);
   await receive('aaaa-0003');assert.match(h.statuses.at(-1)!,/消息回执连续失败.*\/reload-plugins/);
-                                                     
+
   assert.equal((await h.run('tool.call',{tool:'Read',agentId:'child'},async()=>({result:'ok'}))).context,undefined);
   const told=await h.run('tool.call',{tool:'Read'},async()=>({result:'ok'}));assert.match(told.context.join('\n'),/receipts failed 3\+ times.*reload_plugins once/);
   assert.ok(!(await h.run('tool.call',{tool:'Read'},async()=>({result:'ok'}))).context?.some((t:string)=>/receipts failed/.test(t)));
   assert.match((await h.run('tool.call',{tool:'mcp__nxbridge__reload_plugins'})).result,/^scheduled/);
-                                         
+
   const before=h.calls.length;h.response('status',{paired:true,paused:false,self:{state:'ready'},partner:{state:'ready'}});await h.tick();assert.match(h.statuses.at(-1)!,/回执连续失败/);
   const carried=h.calls.slice(before).filter(c=>c.mod_diagnostics);assert.equal(carried.length,1);
   assert.equal(carried[0].mod_diagnostics.consecutive,3);assert.equal(carried[0].mod_diagnostics.last_error.op,'observe');assert.equal(carried[0].mod_diagnostics.last_error.code,'stale_context');assert.equal(typeof carried[0].mod_diagnostics.last_error.at,'number');
@@ -1713,7 +1713,7 @@ test('reload_plugins 只在本窗口 Mod 过期时登记，本轮正常结束后
   assert.equal(h.commandRuns.length,0);
   await h.run('turn.complete',{});await h.run('turn.complete',{});
   assert.deepEqual(h.commandRuns,[{command:'reload-plugins'}]);
-                                
+
   assert.match((await tool()).result,/^scheduled/);h.response('status',{paired:true,self:{id:'me'},integrationIssues:[]});
   await h.run('turn.complete',{});assert.equal(h.commandRuns.length,1);
 });
@@ -1725,13 +1725,13 @@ test('重新加载执行后插件仍过期（远程连接下宿主不执行）�
   h.response('status',stale);
   assert.match((await h.run('tool.call',{tool:'mcp__nxbridge__reload_plugins'})).result,/^scheduled/);
   await h.run('turn.complete',{});assert.equal(h.commandRuns.length,1);
-                              
+
   await h.tick();assert.match(h.statuses.at(-1)!,/空闲时会自动重新加载/);
   t.mock.timers.tick(6000);await h.tick();
   assert.match(h.statuses.at(-1)!,/没能自动重新加载插件（Claude 返回：Reloaded）.*远程连接.*回到电脑上.*\/reload-plugins.*\/resume/);
   assert.match((await h.run('tool.call',{tool:'mcp__nxbridge__reload_plugins'})).result,/^not scheduled: reload already ran.*Claude said: Reloaded.*remote/);
   await h.run('turn.complete',{});assert.equal(h.commandRuns.length,1,'不在每轮结束时反复重新加载');
-                                        
+
   h.response('status',{...stale,integrationIssues:[]});await h.tick();assert.doesNotMatch(String(h.statuses.at(-1)),/重新加载/);
   assert.match((await h.run('tool.call',{tool:'mcp__nxbridge__reload_plugins'})).result,/^not needed/);
 });
@@ -1781,10 +1781,10 @@ test('Mod 给原生“好久没汇报”提醒补上设置里的语言，原句�
   const before=h.calls.length;
   h.response('settings',{merged:{language:' 简体中文 '}});
   assert.equal((await remind()).text,`${native} Use user lang as their prompt ask; default 简体中文.`);
-                                       
+
   h.response('settings',{merged:{language:'japanese'}});assert.match((await remind()).text,/; default japanese\.$/);
   for(const merged of [{},{language:'  '},{language:3}]){h.response('settings',{merged});assert.equal((await remind()).text,`${native} Use user lang as their prompt ask.`);}
-                                       
+
   h.response('settings',{merged:{language:'简体中文'}});
   assert.equal((await remind({agentId:'child'})).text,native);
   assert.equal((await h.run('prompt.attachment',{type:'todo_reminder',text:'todo',origin:{kind:'engine'}},async(input:any)=>({text:input.text}))).text,'todo');
@@ -1806,7 +1806,7 @@ test('Mod 仅本窗口真实用户提交恢复暂停，状态栏区分本地和�
   await h.run('prompt.submit',{origin:{kind:'bridge'},text:'桥接输入'});await h.run('turn.start',{turnId:'bridge-user',text:'桥接输入'});assert.equal(h.calls.filter(c=>c.operation==='prompt').length,2);
   h.response('status',{paired:true,paused:false,self:{state:'paused'},partner:{state:'ready'}});await h.tick();assert.equal(h.statuses.at(-1),'本窗口已暂停（中断后，发消息即恢复）');
   h.response('status',{paired:true,paused:true,self:{state:'paused'},partner:{state:'ready'}});await h.tick();assert.match(h.statuses.at(-1)!,/配对已暂停.*nxbridge resume/);
-                                           
+
   h.response('status',{paired:true,paused:false,self:{state:'ready'},partner:{state:'busy'}});await h.tick();assert.equal(h.statuses.at(-1),undefined);
   h.response('status',{paired:true,paused:false,self:{state:'ready'},partner:{state:'needsHuman'}});await h.tick();assert.equal(h.statuses.at(-1),'Codex 等待人工处理（到 Codex 窗口查看）');
   h.response('status',{paired:true,paused:false,self:{state:'ready'},partner:{state:'offline'}});
@@ -1844,7 +1844,7 @@ test('SDK 策略读取失败、类型不符或读取期间换对话均不恢复�
 
 test('Mod 配置命令只接受根输入框来源，模型接口不提供确认',async()=>{
   const h=await harness();await h.run('session.start',{});h.calls.length=0;
-                                                          
+
   const refused=[{origin:{kind:'model'}},{origin:{kind:'bridge'}},{origin:{kind:'peer'}},{origin:{kind:'plugin'}},{origin:{kind:'composer'},agentId:'child'},{origin:{kind:'sdk'}},{origin:{kind:'sdk'},surfaces:['mobile']},{origin:{kind:'sdk'},surfaces:['desktop'],agentId:'child'},{}];
   for(const {surfaces,...event} of refused as any[]){
     h.response('surfaces',surfaces??[]);
@@ -1852,9 +1852,9 @@ test('Mod 配置命令只接受根输入框来源，模型接口不提供确认'
   }
   assert.ok(h.calls.every(c=>c.operation==='human-refused'&&c.command==='config'&&!JSON.stringify(c).includes('0123456789abcdef')));
   assert.deepEqual(h.calls.map(c=>[c.origin,c.surfaces]),[['model',[]],['bridge',[]],['peer',[]],['plugin',[]],['composer',[]],['sdk',[]],['sdk',['mobile']],['sdk',['desktop']],['none',[]]]);
-                   
+
   h.calls.length=0;h.error('human-refused','broker down');assert.match((await h.run('command.run',{command:'nxbridge',args:'config pending',origin:{kind:'peer'}})).text,/输入框里提交/);
-                                                    
+
   for(const surface of ['desktop','vscode']){
     h.response('surfaces',[surface]);h.response('config',{proposal_id:'p'});
     assert.match((await h.run('command.run',{command:'nxbridge',args:'config pending',origin:{kind:'sdk'}})).text,/proposal_id/);assert.deepEqual([h.calls.at(-1).operation,h.calls.at(-1).origin,h.calls.at(-1).args],['config','composer','pending']);
@@ -2016,7 +2016,7 @@ test('Mod 根模型状态去重，数字零保留，子代理 step 不污染；�
 
 test('Mod 开关：本窗口关闭后不登记、不注入、不发信，只保留开关和状态；开启只接受用户输入框',async()=>{
   const h=await harness();await h.run('session.start',{});
-                      
+
   let count=h.calls.length;
   assert.match((await h.run('tool.call',{tool:'mcp__nxbridge__set_enabled',target:'partner',enabled:true,user_requested:true})).result,/needs the user.*\/nxbridge on codex/);assert.equal(h.calls.length,count);
   for(const input of [{target:'partner',enabled:false},{target:'partner',enabled:false,user_requested:false},{target:'other',enabled:false,user_requested:true},{target:'partner',enabled:'false',user_requested:true}])assert.match((await h.run('tool.call',{tool:'mcp__nxbridge__set_enabled',...input})).deny,/need target/);
@@ -2024,20 +2024,20 @@ test('Mod 开关：本窗口关闭后不登记、不注入、不发信，只保�
   h.response('switch',{member_id:'codex-peer',enabled:false,message:'已关闭'});
   assert.equal((await h.run('tool.call',{tool:'mcp__nxbridge__set_enabled',target:'partner',enabled:false,user_requested:true})).result,'已关闭');
   assert.deepEqual([h.calls.at(-1).operation,h.calls.at(-1).target,h.calls.at(-1).enabled,h.calls.at(-1).origin],['switch','partner',false,undefined]);
-                       
+
   h.response('status',{paired:true,paused:false,self:{state:'ready'},partner:{state:'ready',enabled:false}});await h.tick();assert.match(h.statuses.at(-1)!,/Codex 的 nxbridge 已关闭.*\/nxbridge on codex/);
-                                             
+
   assert.match((await h.run('command.run',{command:'nxbridge',args:'on codex'})).text,/你本人在这个 Claude 窗口的输入框里提交.*nxbridge on codex/);
   assert.deepEqual([h.calls.at(-1).operation,h.calls.at(-1).command,h.calls.at(-1).origin],['human-refused','switch','none']);
   h.response('switch',{member_id:'codex-peer',enabled:true,message:'已开启'});
   assert.equal((await h.run('command.run',{command:'nxbridge',args:'on codex',origin:{kind:'composer'}})).text,'已开启');
   assert.deepEqual([h.calls.at(-1).operation,h.calls.at(-1).target,h.calls.at(-1).enabled,h.calls.at(-1).origin],['switch','partner',true,'composer']);
-                                                     
+
   h.response('surfaces',['vscode']);
   assert.equal((await h.run('command.run',{command:'nxbridge',args:'on codex',origin:{kind:'sdk'}})).text,'已开启');
   assert.deepEqual([h.calls.at(-1).operation,h.calls.at(-1).origin],['switch','composer']);
   h.response('surfaces',[]);
-                                   
+
   h.response('switch',{member_id:'self',enabled:false,message:'本窗口已关闭'});
   await h.run('command.run',{command:'nxbridge',args:'off',origin:{kind:'composer'}});
   count=h.calls.length;
@@ -2047,7 +2047,7 @@ test('Mod 开关：本窗口关闭后不登记、不注入、不发信，只保�
   await h.run('turn.start',{turnId:'off-turn'});await h.run('turn.complete',{turnId:'off-turn',isAborted:false});
   assert.equal(h.calls.length,count);
   h.response('status',{paired:true,disabled:true,code:'member_disabled',enabled:false});await h.tick();assert.match(h.statuses.at(-1)!,/本窗口的 nxbridge 已关闭.*\/nxbridge on/);
-                        
+
   h.response('switch',{member_id:'self',enabled:true,message:'本窗口已开启'});
   assert.equal((await h.run('command.run',{command:'nxbridge',args:'on',origin:{kind:'composer'}})).text,'本窗口已开启');
   count=h.calls.length;const enabled=await h.run('prompt.compose',{},async()=>({sections:[]}));assert.ok(enabled.sections.length);assert.equal(h.calls.length,count);
@@ -2061,7 +2061,7 @@ test('Mod 状态栏：模型服务挡住 Codex 时只说原因和最近一次时
   const line=h.statuses.at(-1)!;assert.match(line,/模型服务暂时不可用（返回 503）.*正在自动重试.*最近一次/);assert.ok(line.includes(clock));assert.doesNotMatch(line,/recover|中断|nxbridge status|原因未知/);
   h.response('status',health({state:'retrying',kind:'auth',statusCode:401,at,source:'native-log',blocking:true}));await h.tick();assert.match(h.statuses.at(-1)!,/拒绝了登录凭据.*检查 Codex 的登录或密钥/);
   h.response('status',health({state:'failed',kind:'quota',statusCode:429,at,source:'native-log',blocking:true}));await h.tick();assert.match(h.statuses.at(-1)!,/这一轮已停止：模型服务限流或额度不足/);
-                     
+
   h.response('status',health({state:'failed',kind:'http',statusCode:503,at,source:'native-log',blocking:false}));await h.tick();assert.doesNotMatch(h.statuses.at(-1)??'',/模型服务/);
 });
 
@@ -2071,7 +2071,7 @@ test('Mod 状态栏：Codex 这一轮失败时写出模型服务给的原因，�
   h.response('status',failed({error:'exceeded retry limit, last status: 429 Too Many Requests',modelRequest:{state:'failed',kind:'quota',statusCode:429,at,source:'native-log',blocking:false}}));await h.tick();
   assert.match(h.statuses.at(-1)!,/^Codex 这一轮失败：模型服务限流或额度不足（返回 429），已重试到上限，最近一次 .*（运行 nxbridge status 查看）$/);
   h.response('status',failed({error:'context window exceeded'}));await h.tick();assert.equal(h.statuses.at(-1),'Codex 这一轮执行失败（运行 nxbridge status 查看）');
-                                                                                         
+
   const rejected=JSON.stringify({type:'error',status:400,error:{type:'invalid_request_error',message:"The 'gpt-6.1-sol' model requires a newer version of Codex. Please upgrade to the latest app or CLI and try again."}});
   for(const modelRequest of [{state:'succeeded',kind:'http',statusCode:200,at,source:'native-log'},{state:'failed',kind:'http',statusCode:400,at,source:'native-log'}]){
     h.response('status',failed({error:rejected,modelRequest}));await h.tick();
@@ -2081,7 +2081,7 @@ test('Mod 状态栏：Codex 这一轮失败时写出模型服务给的原因，�
   assert.equal(h.statuses.at(-1),'Codex 这一轮失败：模型服务拒绝了请求（返回 400）（运行 nxbridge status 查看）');
 });
 
-                                                                  
+
 function noticeLedger(h:Awaited<ReturnType<typeof harness>>){
   const notices:any[]=[],pending=()=>notices.filter(n=>!n.admitted&&n.eligible!==false);
   h.response('monitor',()=>{const list=pending();return{notices:list.length?[{id:list[0].id,source:list[0].source,tier:list.some(n=>n.wake)?4:3,wake:list.some(n=>n.wake===true)}]:[]};});
@@ -2096,7 +2096,7 @@ function noticeLedger(h:Awaited<ReturnType<typeof harness>>){
 
 test('Mod 唤醒先领取：留在插件里的告知不会把排队唤醒的正文领走，两条在同一次唤醒里送达（agscan 实测丢失）',async()=>{
   const h=await harness({deferPrompts:true});await h.run('session.start',{});const ledger=noticeLedger(h);
-                                                       
+
   const failed=ledger.add({id:'turn-failed',source:'pair_anomaly',wake:true,eligible:false,message:'partner turn failed; decide whether to send one short resume msg'});
   const idle=ledger.add({id:'idle',source:'idle_unanswered',wake:false,message:'Expected reply still pending'});
   await h.tick();assert.equal(h.calls.some(c=>['monitor-enqueue','monitor-prepare'].includes(c.operation)),false,'告知留在插件里，不领取');
@@ -2112,7 +2112,7 @@ test('Mod 留在插件里的告知编号后来带上唤醒（合并进需要处�
   const h=await harness({deferPrompts:true});await h.run('session.start',{});const ledger=noticeLedger(h);
   const idle=ledger.add({id:'idle',source:'idle_unanswered',wake:false,message:'Expected reply still pending'});
   await h.tick();assert.equal(h.calls.some(c=>c.operation==='monitor-enqueue'),false);
-                                                     
+
   const failed=ledger.add({id:'turn-failed',source:'pair_anomaly',wake:true,message:'partner turn failed; decide whether to send one short resume msg'});
   await h.tick();assert.deepEqual(h.calls.filter(c=>c.operation==='monitor-enqueue').map(c=>c.notice_id),['idle']);
   await h.consumePrompt();assert.equal(h.prompts.length,1);assert.match(h.prompts[0].context.join('\n'),/Expected reply still pending[\s\S]*partner turn failed/);
@@ -2125,14 +2125,14 @@ test('Mod 唤醒正文已随前面的工具结果附上：唤醒标记晚到时�
   const failed=ledger.add({id:'turn-failed',source:'pair_anomaly',wake:true,eligible:false,message:'partner turn failed'});
   ledger.add({id:'idle',source:'idle_unanswered',wake:false,message:'Expected reply still pending'});
   await h.tick();failed.eligible=true;await h.tick();assert.equal(h.calls.filter(c=>c.operation==='monitor-enqueue').length,1);
-                                            
+
   const tool=await h.run('tool.call',{tool:'Bash',tool_use_id:'t1'},async()=>({result:{}}));
   assert.match(tool.context.join('\n'),/Expected reply still pending[\s\S]*partner turn failed/);assert.equal(failed.state,'submitted');
   const late=await h.consumePrompt();assert.equal(late.drop,'nxbridge：这条提醒已随前面的对话附上，无需处理');assert.equal(h.prompts.length,0);
 });
 
 test('Mod 观测到启动时的实际权限模式和接收设置后主动登记一次，不等第一份任务；未变化不重复，变化后再登记',async()=>{
-                                                      
+
   for(const early of [false,true]){
     const h=await harness();h.response('settings',{flag:{crossSessionInbound:'accept'}});
     const sessionStart=()=>h.run('classic.SessionStart',{session_id:'session',permission_mode:'bypassPermissions'},async(e:any)=>e);
@@ -2188,9 +2188,9 @@ test('Mod 登记本会话实际模型和推理强度的原值供后台核对，�
   assert.ok(sent,'必须在第一份工作前登记');
   assert.deepEqual({...sent.nativeProfile,observedAt:0},{model:'claude-opus-5-5',flag:{model:'opus',effort:'high'},effective:{model:'opus',effort:'high'},effortOverride:'low',observedAt:0});
   assert.equal(modContextSchema.shape.nativeProfile.safeParse(sent.nativeProfile).success,true);
-                     
+
   assert.ok(h.commandRuns.every((run:any)=>!['model','effort'].includes(run?.command)));
-                                      
+
   const bare=await harness();
   bare.response('settings',{flag:{crossSessionInbound:'accept'}});bare.response('session-model' as any,new Error('unsupported'));
   await bare.run('session.start',{});
@@ -2253,11 +2253,11 @@ test('Mod 原生 SessionStart 不带模式时用引擎判定核对实际效果�
   await h.run('session.start',{});
   await h.run('classic.SessionStart',{session_id:'session'},async(e:any)=>e);
   const started=h.calls.findIndex(c=>c.operation==='context-start'),registers=h.calls.filter((c,i)=>c.operation==='register'&&i>started);
-                                              
+
   assert.ok(registers.length>=1);const sent=registers.at(-1);
   assert.deepEqual({bash:sent.nativeDecision.bash,rule:sent.nativeDecision.rule},{bash:'allow',rule:undefined});assert.equal(sent.nativePermission.mode,'unknown');assert.equal(sent.nativeInbound.policy,'accept');
   assert.ok(h.checks.length>=1);assert.ok(h.checks.every((c:any)=>c.tool==='Bash'&&/^nxbridge-permission-probe/.test(c.input.command)));
-                                   
+
   h.response('tool-check' as any,{decision:'ask'});
   await h.run('classic.UserPromptSubmit',{session_id:'session',permission_mode:'default'},async(e:any)=>e);
   const after=h.calls.filter((c,i)=>c.operation==='register'&&i>started);assert.equal(after.length,registers.length+1);assert.equal(after.at(-1).nativeDecision.bash,'ask');
@@ -2316,7 +2316,7 @@ test('Mod 协作提醒查询带上根会话上下文用量和最近一次确认�
   await h.run('turn.start',{turnId:'t1'});
   const tick=async(id:string)=>{await h.run('tool.call',{tool:'Read',tool_use_id:id},async()=>({result:'ok'}));};
   await tick('a');
-                    
+
   const realNow=Date.now;let offset=0;Date.now=()=>realNow()+offset;
   try{
     h.response('session-usage' as any,{context:{tokens:612345,window:1000000,percent:61}});offset+=61000;await tick('b');
@@ -2336,18 +2336,18 @@ test('Mod 运行时通知遇到数据库繁忙且能证明尚未提交：静默�
   const busy={code:'storage_busy',uncertain:false,phase:'prepare',message:'database is locked'};
   h.response('monitor',{notices:[{id:'busy-1',wake:false}]});h.error('monitor-prepare',busy);
   const noticeStatus=()=>h.statuses.filter(s=>/运行时通知/.test(s??'')).at(-1);
-                                             
+
   let n=0;const cycle=async()=>{await h.tick();await h.run('tool.call',{tool:'Bash',tool_use_id:'b'+(n++)},async()=>({result:{}}));};
   for(let i=0;i<3;i++){await cycle();assert.equal(noticeStatus(),undefined,'重试期间不提示');}
   assert.equal(h.calls.filter(c=>c.operation==='monitor-prepare').length,3,'每次边界都重新尝试');
   await cycle();assert.match(noticeStatus()!,/运行时通知暂未送达：数据库繁忙（会自动重试）/);
-                                     
+
   const tried=h.calls.filter(c=>c.operation==='monitor-prepare').length;await cycle();assert.equal(h.calls.filter(c=>c.operation==='monitor-prepare').length,tried);
   const realNow=Date.now;try{Date.now=()=>realNow()+61_000;await cycle();}finally{Date.now=realNow;}
   assert.equal(h.calls.filter(c=>c.operation==='monitor-prepare').length,tried+1,'过了退避间隔继续重试');
   h.response('monitor',{notices:[]});h.error('monitor-prepare',undefined);await h.tick();
   const latest=h.statuses.at(-1)??'';assert.doesNotMatch(latest,/运行时通知/,'通知已不在待处理列表，提示清除');
-                       
+
   h.response('monitor',{notices:[{id:'uncertain-1',wake:false}]});h.error('monitor-prepare',{code:'storage_busy',uncertain:true,phase:'submit',message:'locked'});
   await cycle();assert.match(noticeStatus()!,/运行时通知未确认/);const prepared=h.calls.filter(c=>c.operation==='monitor-prepare').length;
   await cycle();assert.equal(h.calls.filter(c=>c.operation==='monitor-prepare').length,prepared,'结果不明不重试');
@@ -2395,11 +2395,11 @@ test('状态栏：消息暂缓的原因只作兜底，不盖住审批、启动�
   const delivery_hold={code:'pending_user',status:'对方在等你批准操作或回答问题，处理完再送',model:'held: partner awaits user approval/answer; delivers after user acts'};
   const hosting={preference:'bg',phase:'background',wake_capable:true,held_unsent:1,delivery_hold};
   const show=async(partner:any,issues:any[]=[])=>{h.response('status',{paired:true,self:{state:'ready'},partner:{hosting,...partner},integrationIssues:issues});await h.tick();return h.statuses.at(-1);};
-                        
+
   assert.equal(await show({state:'needsHuman',delivery_wait:{state:'needs_human',open_command:'nxbridge open codex --member c'}}),'Codex在等你处理：在这个项目目录的终端运行 nxbridge open codex --member c 打开原会话处理（不会自动批准）');
-                       
+
   assert.equal(await show({state:'offline'},[{code:'launch_failed',peerId:'c',message:'后台 codex 启动失败：项目目录没被信任；修复原因后运行 nxbridge open codex --member c 重试'}]),'后台 codex 启动失败：项目目录没被信任；修复原因后运行 nxbridge open codex --member c 重试');
-                      
+
   assert.equal(await show({state:'ready'}),'1 条消息在等：对方在等你批准操作或回答问题，处理完再送');
 });
 
@@ -2420,7 +2420,7 @@ test('状态栏：接手窗口权限改动待决定只在最后显示，不盖�
   const delivery_hold={code:'permission_restore_unverified',status:'权限改回请求已发出，正在核对是否生效，核对完再送',model:'held'};
   assert.equal(await show({permission_change:{...pending,state:'restoring',status_text:'正在把后台 Codex 的权限改回原设置并核对'},hosting:{preference:'bg',phase:'background',wake_capable:true,held_unsent:1,delivery_hold}}),'1 条消息在等：权限改回请求已发出，正在核对是否生效，核对完再送');
   assert.equal(await show({permission_change:{...pending,state:'restored',status_text:'后台 Codex 的权限已改回原设置'}}),undefined);
-                                                 
+
   const recheck='后台 Codex 的权限改回结果没能确认：请求已发出，但一直连不上后台，现在用的是哪套设置还不确定。自动核对次数已用完，核对清之前发给它的消息先不送；可以在终端运行 nxbridge open codex --member c 再核对一次';
   assert.equal(await show({permission_change:{...pending,state:'failed',recheck_via_open:true,status_text:recheck},hosting:{preference:'bg',phase:'background',wake_capable:true,held_unsent:1,delivery_hold}}),recheck);
 });

@@ -29,7 +29,7 @@ export function findForbiddenEdges(root = projectRoot) {
   const canonical = ts.sys.useCaseSensitiveFileNames ? filename => filename : filename => filename.toLowerCase();
   const cache = ts.createModuleResolutionCache(root, canonical, resolverOptions);
   const edges = new Set();
-                                 
+
   for (const [directory, denied] of Object.entries(boundaries)) {
     const entries = readdirSync(path.join(root, 'src', directory), {recursive: true, withFileTypes: true});
     for (const entry of entries) {

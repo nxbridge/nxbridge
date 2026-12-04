@@ -42,7 +42,7 @@ function receiveStatus(child:ChildProcess,stream:NodeJS.ReadWriteStream,home:str
   });
 }
 
-                                      
+
 const posixCommandSource=                                 embeddedSource("javascript", `
 import {spawn} from 'node:child_process';
 import {Socket} from 'node:net';
@@ -62,7 +62,7 @@ child.once('exit',async(code,signal)=>{
 });
 `);
 
-                                    
+
 export async function spawnContainedCommand(command:string,args:string[],options:SpawnOptions&{home?:string;beforeSpawn?:()=>void|Promise<void>}={}):Promise<ChildProcess>{
   const {home,beforeSpawn,...settings}=options;
   const launch=async(executable:string,argv:string[],spawnOptions:SpawnOptions)=>{
@@ -84,7 +84,7 @@ export async function spawnContainedCommand(command:string,args:string[],options
   receiveStatus(child,child.stdio[3] as unknown as NodeJS.ReadWriteStream,home??bridgeHome(),command);return child;
 }
 
-                                     
+
 export async function closeContainedCommand(child:ChildProcess,grace=1000+CONTAINED_COMMAND_EXIT_GRACE_MS):Promise<void>{
   if(child.exitCode!==null||child.signalCode!==null)return;
   await new Promise<void>((resolve,reject)=>{

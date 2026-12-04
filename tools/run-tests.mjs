@@ -1,4 +1,4 @@
-                                                 
+
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {globSync,mkdtempSync,mkdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
@@ -7,13 +7,13 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 const workspace=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-                                    
+
 process.env.DISABLE_AUTOUPDATER='1';
 const args=process.argv.length>2?process.argv.slice(2):['--test','--test-timeout=30000','dist/tests/**/*.test.js'];
 const files=args.filter(value=>value.endsWith('.test.js')).flatMap(value=>/[*?{]/.test(value)?[...globSync(value,{cwd:workspace})].sort():[value]);
 const batchSize=args.includes('--test-concurrency=1')?1:6;
 if(files.length>batchSize){
-                                             
+
   const flags=args.filter(value=>!value.endsWith('.test.js'));let code=0,active,interrupted=false;
   const interrupt=()=>{interrupted=true;active?.kill('SIGTERM');};for(const signal of ['SIGINT','SIGTERM'])process.on(signal,interrupt);
   for(let offset=0;offset<files.length&&!interrupted;offset+=batchSize){
@@ -26,7 +26,7 @@ if(files.length>batchSize){
 const parent=realpathSync(tmpdir()),registry=mkdtempSync(path.join(parent,'nxbridge-test-processes-')),scope=randomUUID();
 process.env.NXBRIDGE_TEST_PROTECTED_HOMES??=JSON.stringify([...new Set([process.env.NXBRIDGE_HOME,path.join((await import('node:os')).homedir(),'.nxbridge')].filter(Boolean).map(value=>path.resolve(value)))]);
 process.env.NXBRIDGE_PROCESS_REGISTRY=registry;process.env.NXBRIDGE_TEST_SCOPE=scope;
-                                         
+
 const scopeHome=path.join(registry,'runner');mkdirSync(scopeHome);
 for(const [key,name]of [['NXBRIDGE_HOME','bridge'],['CODEX_HOME','codex'],['CLAUDE_CONFIG_DIR','claude']]){
   process.env[key]=path.join(scopeHome,name);mkdirSync(process.env[key]);
@@ -56,7 +56,7 @@ try{
   const deadline=performance.now()+timeout;
   const expired=new Promise(resolve=>{watchdog=setTimeout(()=>{interrupt();resolve({code:124,error:'测试会话超时'});},timeout);});
   if(process.platform==='win32'){
-                                                    
+
     const budget=()=>{const remaining=Math.floor(deadline-performance.now());if(remaining<=0)throw Error('测试会话超时');return Math.min(30000,remaining);};
     await windowsHookIdentityHelper(undefined,budget());
     await promisify(execFile)(windowsPowerShell(),['-NoLogo','-NoProfile','-NonInteractive','-Command',"$null=[Microsoft.Win32.Registry]::CurrentUser.Name;$null=(@{}|ConvertTo-Json -Compress)"],{windowsHide:true,timeout:budget()});
@@ -71,7 +71,7 @@ try{
 }catch(error){result={code:1,error:error?.stack??String(error)};
 }finally{
   clearTimeout(watchdog);
-                                            
+
   if(rootRecord)try{await releaseOwnedProcess(rootRecord);}catch(error){trackingErrors.push(String(error));}
   else if(child.exitCode===null&&child.signalCode===null){if(root)try{await stopOwnedProcess(root,{force:true});}catch(error){trackingErrors.push(String(error));}else child.kill();}
   const cleanup=await cleanupTestProcesses();

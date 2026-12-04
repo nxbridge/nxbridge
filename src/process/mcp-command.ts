@@ -11,7 +11,7 @@ export interface McpCommand {
 }
 export interface McpCommandContext {cwd?:string;path?:string;pathExt?:string}
 
-                                                   
+
 export function mcpArgumentsProvable(args:readonly string[],platform=process.platform):boolean{
   return platform!=='darwin'||args.every(value=>value!==''&&!/[\s'"]/.test(value));
 }
@@ -43,7 +43,7 @@ function shebang(file:string):string|undefined{
   }finally{if(fd!==undefined)closeSync(fd);}
 }
 
-                                            
+
 function splitInterpreter(line:string):string[]|undefined{
   if(/[$`]/.test(line))return;
   const tokens:string[]=[],pattern=/'([^']*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|([^\s'"\\]+)|\\(.)/g;
@@ -62,7 +62,7 @@ function splitInterpreter(line:string):string[]|undefined{
 }
 
 interface Invocation {image:string;args:{value:string;file?:true}[]}
-                                                                 
+
 export function mcpInterpreter(line:string,platform=process.platform):{command:string;args:string[]}|undefined{
   const directive=platform==='darwin'?line.split('#',1)[0]!.trim():line;
   const match=/^(\S+)(?:\s+(.*))?$/.exec(directive);if(!match)return;
@@ -91,7 +91,7 @@ function invocation(file:string,args:Invocation['args'],cwd:string,context:McpCo
   return invocation(resolved,[...interpreter.args.map(value=>({value})),{value:file,file:true},...args],cwd,context,env,seen);
 }
 
-                                                       
+
 function batchArgument(value:string):string|undefined{
   if(/[\0\r\n]/.test(value))return;
   const quote=!value||value.endsWith('\\')||[...value].some(character=>
@@ -108,13 +108,13 @@ function commandShellMatches(image:string,line:string|undefined,file:string,args
   const payload=line.slice(prelude[0].length);if(!payload.startsWith('""'))return false;
   const closing=payload.indexOf('"',2);if(closing<0)return false;
   const script=payload.slice(2,closing);
-                                          
+
   if(/[\0\r\n%]/.test(script)||!sameFile(path.resolve(cwd,script),file))return false;
   const encoded=args.map(batchArgument);if(encoded.some(value=>value===undefined))return false;
   return payload.slice(closing+1)===(encoded.length?' '+encoded.join(' '):'')+'"';
 }
 
-                                                
+
 export function matchesMcpCommand(candidate:ProcessIdentity,observed:readonly string[]|string,command:McpCommand,context:McpCommandContext={}):boolean{
   const line=typeof observed==='string'?observed:undefined,argv=typeof observed==='string'?windowsArguments(observed):observed;
   if(!candidate.image||!argv.length)return false;
@@ -128,7 +128,7 @@ export function matchesMcpCommand(candidate:ProcessIdentity,observed:readonly st
     if(expected&&sameFile(expected.image,candidate.image)&&expected.args.length===argv.length-1
       &&expected.args.every((arg,index)=>arg.file?!!argv[index+1]&&sameFile(arg.value,path.resolve(cwd,argv[index+1]!)):arg.value===argv[index+1]))return true;
   }catch{                              }
-                                       
+
   if(path.isAbsolute(command.command))return sameFile(command.command,candidate.image)&&args.length===argv.length-1&&args.every((arg,index)=>arg===argv[index+1]);
   if(path.basename(command.command)!==command.command)return false;
   const basename=(value:string)=>process.platform==='win32'?path.basename(value).toLowerCase().replace(/\.exe$/,''):path.basename(value);

@@ -35,7 +35,7 @@ import { managedRuntimeToken, managedRuntimes, runtimeFor, saveManagedRuntime } 
 
 const execute=promisify(execFile);
 
-                                                                
+
 test('显式独立引导后重启托管会话，旧 MCP 竞争不改变协调器且完成结果明确',{skip:process.platform!=='win32',timeout:180000},async t=>{
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),codexhome=path.join(temp.directory,'codex');
   const entry=path.join(PACKAGE_ROOT,'publish','nxbridge.mjs');
@@ -51,7 +51,7 @@ test('显式独立引导后重启托管会话，旧 MCP 竞争不改变协调器
       const raw=await readModelBody(req);
       if(!req.url?.includes('/responses')){res.writeHead(200,{'content-type':'application/json'});res.end('{"data":[]}');return;}
       const body=JSON.parse(raw.toString()),last=body.input?.at?.(-1);
-                                             
+
       if(!(last?.type==='function_call_output'&&last.name==='receive_messages'&&/"notices":\[\{/.test(last.output??'')&&!/"messages":\[\{/.test(last.output??'')))count++;
       const item={type:'message',id:'service-final',role:'assistant',status:'completed',content:[{type:'output_text',text:'隔离服务重启的持久答案'}]};
       res.writeHead(200,{'content-type':'text/event-stream'});
@@ -96,7 +96,7 @@ test('显式独立引导后重启托管会话，旧 MCP 竞争不改变协调器
   rpc.on('notification',message=>{if(message.method==='turn/completed')complete=true;});
   await rpc.request('turn/start',{threadId:peer.sessionId,input:[{type:'text',text:'启动隔离 broker 后结束。'}]},{mutation:true});
   await wait(()=>complete);
-                                           
+
   const starter=path.join(temp.directory,'start-broker.mjs');
   writeFileSync(starter,"import {spawn} from 'node:child_process';const child=spawn(process.execPath,['--no-warnings',"+JSON.stringify(entry)+",'service'],{detached:true,windowsHide:true,stdio:'ignore',env:{...process.env,NXBRIDGE_SERVICE_ORIGIN:'[]'}});child.unref();",'utf8');
   const terminal=await rpc.request('command/exec',{command:[process.execPath,'--no-warnings',starter],cwd:temp.directory,timeoutMs:20000,sandboxPolicy:{type:'dangerFullAccess'}},{timeout:25000,mutation:true});
@@ -104,7 +104,7 @@ test('显式独立引导后重启托管会话，旧 MCP 竞争不改变协调器
   await wait(async()=>{try{await brokerCall('ping',{}, {home,start:false});return true;}catch{return false;}});
   const before=await brokerCall('ping',{}, {home,start:false});
   assert.deepEqual(before.origin,[],'祖先记录缺失不能作为脱离目标宿主的证据');
-                                                     
+
   const legacyScript=path.join(temp.directory,'legacy-mcp.mjs');
   writeFileSync(legacyScript,`import{writeFileSync,appendFileSync}from'node:fs';import{ensureBroker,connectBroker}from${JSON.stringify(pathToFileURL(path.join(PACKAGE_ROOT,'dist','ipc','ipc.js')).href)};import{processIdentity}from${JSON.stringify(pathToFileURL(path.join(PACKAGE_ROOT,'dist','process','process.js')).href)};writeFileSync(${JSON.stringify(legacyFile)},JSON.stringify({pid:process.pid,generation:(await processIdentity(process.pid)).startedAt}));let busy=false;setInterval(async()=>{if(busy)return;busy=true;try{const c=await connectBroker(${JSON.stringify(home)},100);try{await c.request('ping',{}, {timeout:100});}finally{c.close();}}catch{appendFileSync(${JSON.stringify(attempts)},'attempt\\n');try{const c=await ensureBroker(${JSON.stringify(home)});c.close();}catch{}}finally{busy=false;}},20);`,'utf8');
   const legacyStarter=path.join(temp.directory,'start-legacy.mjs');
@@ -114,7 +114,7 @@ test('显式独立引导后重启托管会话，旧 MCP 竞争不改变协调器
   const {thread:originalThread}=await rpc.request('thread/read',{threadId:peer.sessionId,includeTurns:false});
   const readProfile=async(file:string)=>withPersistedCodexPermission(await readSessionProfile(file,peer.sessionId!));
   const originalPlan=planCodexResume(peer.sessionId!,await readProfile(originalThread.path),peer.cwd,{exact:true});
-                                  
+
   const observer=await connectAppServer(address,config,undefined,home,{readOnly:true});
   try{
     const loaded=async()=>(await observer.request('thread/loaded/list',{})).data.includes(peer.sessionId);
@@ -148,7 +148,7 @@ test('显式独立引导后重启托管会话，旧 MCP 竞争不改变协调器
   let result;
   try{result=await execute(process.execPath,['--no-warnings',entry,'restart','codex','--member',peer.id],{env:process.env,windowsHide:true,timeout:90000});}
   catch(error){
-                                            
+
     const evidence=new DatabaseSync(path.join(home,'nxbridge.db'),{readOnly:true,timeout:1000});
     try{
       const events=evidence.prepare("SELECT seq,type,data FROM events WHERE type LIKE '%restart%' OR type LIKE '%recover%' OR type LIKE '%subscription%' ORDER BY seq DESC LIMIT 24").all().map(row=>({...row,data:JSON.parse(row.data as string)}));

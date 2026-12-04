@@ -2,7 +2,7 @@ import {statSync} from 'node:fs';
 import path from 'node:path';
 import {describeError} from '../shared/errors.js';
 
-                                          
+
 export class ConfigurationReload {
   private stamp:string;
   private checkedAt=Number.NEGATIVE_INFINITY;

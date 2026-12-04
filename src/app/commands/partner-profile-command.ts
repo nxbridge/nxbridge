@@ -31,7 +31,7 @@ const describe=(profile:DisplayProfile|undefined,sources?:Record<string,string>)
   const source=sourceLabels[sources?.[key!]??''];return[`${label} ${value??'未指定'}${source?'（'+source+'）':''}`];
 }).join('，');
 const reason=(view:ProfileView)=>(view.error?.message??'原因未知').trim().replace(/[。.]+$/,'');
-                          
+
 export function formatPartnerProfile(view:ProfileView):string{
   const sources=view.tier_notice?{...view.sources,serviceTier:''}:view.sources;
   const current=describe(view.effective,view.status==='applied'&&!view.delivery_held?sources:undefined)||'搭档尚未报告生效设置',requested=describe(view.requested,view.sources);

@@ -12,7 +12,7 @@ export interface IdleSnapshot {
 interface Episode {scope:string;work?:string;noticeId?:string;recipient:string;pairId:string}
 const age=(now:number,at:number)=>Math.max(0,Math.floor((now-at)/60000))+'m';
 
-                                       
+
 export function idleUnanswered(value:IdleSnapshot):string|undefined{
   const {pair,partner,now,since,minutes,lastMessage}=value,messages=value.messages.filter(message=>message.replyExpected===true);
   if(!minutes||pair.paused||pair.archived||partner.state!=='ready'||!partner.sessionId||value.transitioning||value.queued||value.questionTowardDelegator||!messages.length)return;
@@ -29,13 +29,13 @@ export class IdleNotices {
     this.store.transaction(()=>{
       const delegator=this.store.peer(pair[partner.host==='codex'?'claude':'codex']),binding=this.store.bindings.current(partner.id),recipientBinding=this.store.bindings.current(delegator.id),key='idleNotice:'+partner.id;
       const scope=JSON.stringify([pair.id,binding?.epoch??partner.sessionId,recipientBinding?.epoch??delegator.sessionId]),previous=this.store.setting<Episode>(key);
-                                               
+
       const oldScope=previous?JSON.parse(previous.scope):undefined;
       const sameContext=previous?.scope===scope||Array.isArray(oldScope)&&typeof oldScope[2]==='number'&&oldScope[0]===pair.id&&oldScope[1]===(binding?.epoch??partner.sessionId);
       let episode:Episode=sameContext?{...previous!,scope}:{scope,recipient:delegator.id,pairId:pair.id};
       const save=()=>{if(!previous||previous.scope!==episode.scope||previous.work!==episode.work||previous.noticeId!==episode.noticeId)this.store.setSetting(key,episode);};
       const lastMessage=this.store.lastMessageFacts(pair.id,partner.id);
-                                              
+
       const work=JSON.stringify([partner.activityAt??null,lastMessage?.id??null,this.store.lastMessageFacts(pair.id,delegator.id)?.id??null]);
       if(!sameContext||episode.work!==undefined&&episode.work!==work){
         if(previous?.noticeId)this.notices.cancel(previous.pairId,previous.recipient,previous.noticeId);

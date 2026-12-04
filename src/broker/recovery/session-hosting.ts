@@ -46,7 +46,7 @@ export function writeHosting(store:Store,peer:Peer,patch:Partial<HostingRecord>=
 function verificationPending(peer:Peer,value:HostingRecord|undefined):boolean{
   return !!value?.verifying&&peer.owner==='nxbridge';
 }
-                                             
+
 export function hostingHold(store:Store,peer:Peer):'session_conflict'|'hosting_transition'|'hosting_window_closed'|'hosting_awaiting_window'|'hosting_blocked'|undefined{
   if(peer.host!=='codex'||!peer.sessionId)return;
   if(store.setting('managedRuntimeConflict:'+peer.id))return'session_conflict';
@@ -78,7 +78,7 @@ export function closeHostedWindow(store:Store,peer:Peer,epoch?:string):void{
   store.updatePeer(peer.id,{state:'offline'});
   if(peer.sessionId&&store.pairFor(peer.id))writeHosting(store,peer,{...(record?.released?{phase:'awaiting_window' as const}:{phase:undefined}),reason:undefined});
 }
-                                            
+
 function holderTopology(store:Store,peer:Peer):string{
   const endpoints=store.endpoints(peer.id).map(ep=>JSON.stringify([ep.epoch,ep.mode,ep.address,ep.active,ep.pid,ep.procStart,ep.configHome,ep.runtimeId,ep.native,ep.bridge,ep.bindingEpoch,ep.processKind,ep.daemon?[ep.daemon.address,ep.daemon.rootSessionId,ep.daemon.forkedFromId]:null,ep.pendingContext])).sort();
   const b=store.bindings.current(peer.id);
@@ -224,7 +224,7 @@ export class SessionTransfers {
       if(codexAppServerArguments(args)&&!args.includes('--managed-daemon')&&!args.includes('proxy')&&!args.some(arg=>/[\\/]app-server-(?:control|daemon)[\\/]/i.test(arg)))throw new BridgeError('holder_unknown',`原生 App Server（PID ${row.pid}）可能仍持有原会话，当前无法观察其线程。请先在 ChatGPT 应用中关闭该会话；若仍受阻，完全退出 ChatGPT 应用或对应 Codex 应用，再运行 nxbridge adopt codex --member ${peer.id} 重试。`);
       }catch(error){
         const code=(error as {code?:string}).code;if(code==='process_missing')continue;
-                                               
+
         if(['ENOENT','ESRCH','process_identity_unknown'].includes(code??''))try{await(this.ops.identity??processIdentity)(row.pid);}catch(current){if((current as {code?:string}).code==='process_missing')continue;}
         throw error;
       }

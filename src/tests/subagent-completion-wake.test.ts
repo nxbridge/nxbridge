@@ -18,7 +18,7 @@ import { overrideEnvironment } from './support/environment.js';
 
 function setup(t:TestContext){
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),broker=f.broker as any;
-                                   
+
   broker.pump=async()=>{};
   let native=0,queued=0;
   (f.codex as any).wakeSubagents=async(_p:any,_e:any,_s:any,authorize:()=>Promise<boolean>)=>await authorize()?'wake-'+(++native):undefined;
@@ -63,7 +63,7 @@ test('多个直属子结果跨实例和并发只提交一轮，带上已有搭�
   assert.equal(f.ledger.available(f.peer()),false);
   f.store.updatePeer(f.x.id,{state:'ready'});
   await f.signal();assert.equal(f.counts().native,1);
-                                      
+
   await f.broker.dispatch('receive',{host:'codex',sessionId:'x',callId:'read-partner'});
   f.store.updatePeer(f.x.id,{state:'ready'});
   assert.deepEqual(await f.prompt(),{continue:false});

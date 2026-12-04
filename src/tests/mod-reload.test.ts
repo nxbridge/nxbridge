@@ -23,14 +23,14 @@ test('插件自动重新加载：新版稳定后才下发，同一目标版本�
 
 test('插件过期提醒模型：旧插件下发后不报告尝试就叫醒一次（第 4 档）；新插件试过后在途不提醒，空闲后仍过期才第 3 档',()=>{
   const store=memory(),since=1_000_000;
-                                    
+
   assert.equal(modStaleNotice(store,{id:'c',state:'ready'},since,REV,since+MOD_STALE_NOTICE_MS-1),undefined);
   assert.deepEqual(modStaleNotice(store,{id:'c',state:'ready'},since,REV,since+MOD_STALE_NOTICE_MS),{tier:4});
-                                                             
+
   const offered=since+MOD_RELOAD_STABLE_MS,action=reloadAction(store,'c',since,REV,offered)!;
   assert.equal(modStaleNotice(store,{id:'c',state:'ready'},since,REV,offered+MOD_RELOAD_ATTEMPT_MS-1),undefined,'新插件一个状态周期内就会报告，先等');
   assert.deepEqual(modStaleNotice(store,{id:'c',state:'busy'},since,REV,offered+MOD_RELOAD_ATTEMPT_MS),{tier:4},'旧插件：忙时也叫醒（原生收件箱在轮中排队，模型登记本轮结束后重载）');
-                                                        
+
   const store2=memory(),action2=reloadAction(store2,'c',since,REV,offered)!;recordReloadAttempt(store2,'c',action2.attemptId,REV,offered+10000);
   assert.equal(modStaleNotice(store2,{id:'c',state:'busy'},since,REV,offered+3600000),undefined,'本轮还没结束，重载排在空闲时执行');
   assert.equal(modStaleNotice(store2,{id:'c',state:'ready'},since,REV,offered+10000+MOD_RELOAD_SETTLE_MS-1),undefined);
@@ -57,7 +57,7 @@ test('后台：旧插件窗口过期时只叫醒一次（同一事实只提交�
     assert.equal(notice.tier,4);assert.equal(notice.wake,true,'旧插件：叫醒该窗口去调用 reload_plugins');assert.ok(notice.factKey);
     assert.match(notice.message,/Call reload_plugins once now[\s\S]*will not repeat/,'叫醒时写明要做的一步，不让模型以“还在频繁更新”为由跳过');
     assert.ok(health.prepare(pair.id,f.c.id,notice.id,notice.scope));health.outcome(pair.id,f.c.id,notice.id,'submitted');
-                                        
+
     for(let i=0;i<8;i++){t.mock.timers.tick(15000);beat();f.broker.pairAnomalies.observe(pair,f.store.peer(f.c.id));}
     t.mock.timers.tick(600001);beat();f.broker.pairAnomalies.observe(pair,f.store.peer(f.c.id));
     assert.equal(health.peek(pair.id,f.c.id).length,0,'同一事实只叫醒一次');

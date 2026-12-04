@@ -24,7 +24,7 @@ const resultFailures=new Map<unknown,string>([
 function resultOutcome(message:{subtype?:unknown;is_error?:unknown;terminal_reason?:unknown;api_error_status?:unknown;api_error_type?:unknown;api_error_code?:unknown}):Pick<TurnHealth,'state'|'completion'|'error'>|undefined{
   const {subtype,is_error,terminal_reason,api_error_status,api_error_type,api_error_code}=message;
   const status=typeof api_error_status==='number'&&Number.isInteger(api_error_status)&&api_error_status>=400&&api_error_status<=599?api_error_status:undefined;
-                                                      
+
   const apiFailure=terminal_reason==='api_error'||status!==undefined||typeof api_error_type==='string'&&api_error_type.length>0||typeof api_error_code==='string'&&api_error_code.length>0;
   const reason=terminalFailures.get(terminal_reason)??(apiFailure?`Claude API 请求失败${status===undefined?'':`（HTTP ${status}）`}`:resultFailures.get(subtype));
   if(is_error===true||reason||typeof subtype==='string'&&subtype.startsWith('error_'))return{state:'failed',completion:'failed',error:reason??unknownFailure};
@@ -34,7 +34,7 @@ function resultOutcome(message:{subtype?:unknown;is_error?:unknown;terminal_reas
   }
 }
 
-                                             
+
 export function normalizeClaudeTurnHealth(value:TurnHealth):TurnHealth{
   if(value.state!=='failed')return value;
   const legacyError=value.error==='Claude 原生 turn 失败（success）'||value.error==='Claude 原生 turn 失败（unknown）';
@@ -42,7 +42,7 @@ export function normalizeClaudeTurnHealth(value:TurnHealth):TurnHealth{
   return{...value,completion:'failed',error:legacyError?unknownFailure:value.error??unknownFailure};
 }
 
-                                  
+
 export class ClaudeStreamHealth {
   value?:TurnHealth;
   human?:{kind:'approval'|'question';tool:string};
@@ -71,7 +71,7 @@ export class ClaudeStreamHealth {
     }
     if(type==='result'){
       const outcome=resultOutcome(message);if(!outcome)return;
-                                           
+
       const previous=this.value;
       const active=previous&&!['ready','failed'].includes(previous.state)?previous:undefined;
       const turnId=active?.turnId??(typeof message.uuid==='string'?message.uuid:randomUUID());

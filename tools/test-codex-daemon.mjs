@@ -7,7 +7,7 @@ import { gunzipSync,zstdDecompressSync } from 'node:zlib';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import {homedir} from 'node:os';
-                                                
+
 
 const {workspace,directory:root,wakeProbeOnly=false}=JSON.parse(readFileSync(process.argv[2],'utf8'));
 const load=name=>import(pathToFileURL(path.join(workspace,'dist',name+'.js'))),require=createRequire(path.join(workspace,'package.json')),{stringify}=require('smol-toml');
@@ -26,11 +26,11 @@ try{
   Object.assign(process.env,{NXBRIDGE_HOME:home,CODEX_HOME:codexhome,CLAUDE_CONFIG_DIR:claudehome,OPENAI_API_KEY:'isolated-local-only'});
   stage({phase:'原生 daemon 隔离验收',platform:process.platform,root});
   writeFileSync(path.join(home,'config.json'),JSON.stringify({...DEFAULT_CONFIG,codexHome:codexhome,claudeHome:claudehome,implicit:'never',compatibilityWake:'strict'}),'utf8');
-                                
+
   const sourceCatalog=path.join(homedir(),'.codex','.tmp');
   for(const name of ['plugins','plugins.sha','app-server-remote-plugin-sync-v1'])if(existsSync(path.join(sourceCatalog,name))){mkdirSync(path.join(codexhome,'.tmp'),{recursive:true});cpSync(path.join(sourceCatalog,name),path.join(codexhome,'.tmp',name),{recursive:true});}
   if(process.platform==='linux'&&existsSync(path.join(homedir(),'.codex/packages/app-server-daemon/current'))){
-                                                              
+
     const source=realpathSync(path.join(homedir(),'.codex/packages/app-server-daemon/current')),packages=path.join(codexhome,'packages/app-server-daemon'),tag=path.basename(source);
     const linkTree=(from,to)=>{mkdirSync(to,{recursive:true});for(const item of readdirSync(from,{withFileTypes:true})){const a=path.join(from,item.name),b=path.join(to,item.name);if(item.isDirectory())linkTree(a,b);else if(item.isSymbolicLink())symlinkSync(readlinkSync(a),b);else linkSync(a,b);}};
     linkTree(source,path.join(packages,'releases',tag));symlinkSync(path.join('releases',tag),path.join(packages,'current'),'dir');
@@ -66,7 +66,7 @@ try{
   const capture=path.join(root,'capture.cjs');writeFileSync(capture,`const fs=require('node:fs');let input='';process.stdin.on('data',c=>input+=c);process.stdin.on('end',()=>{fs.appendFileSync(${JSON.stringify(eventsFile)},JSON.stringify({pid:process.pid,ppid:process.ppid,input:JSON.parse(input)})+'\\n');console.log('{}');});`,'utf8');
   writeFileSync(path.join(codexhome,'hooks.json'),JSON.stringify({hooks:Object.fromEntries(['SessionStart','SessionEnd','UserPromptSubmit','Stop','Interrupt'].map(name=>[name,[{hooks:[{type:'command',command:'node "'+capture+'"',timeout:name==='SessionEnd'||name==='Interrupt'?3:5}]}]]))}),'utf8');
   const marketplace=await preparePlugins(home);stage({phase:'插件已准备'});
-                                               
+
   const tracedBridge=path.join(marketplace,'plugins','codex','bridge.cjs');
   if(process.env.NXBRIDGE_DAEMON_HOOK_TRACE!=='0')writeFileSync(tracedBridge,`if(process.argv[2]==='hook'){const trace={at:Date.now(),pid:process.pid,ppid:process.ppid,input:'',stdout:'',stderr:''},read=process.stdin.read;process.stdin.read=function(...args){const value=read.apply(this,args);if(value)trace.input+=String(value);return value;};for(const key of ['stdout','stderr']){const stream=process[key],write=stream.write;stream.write=function(chunk,...args){trace[key]+=String(chunk);return write.call(this,chunk,...args);};}process.once('exit',code=>require('node:fs').appendFileSync(${JSON.stringify(hookOutputFile)},JSON.stringify({...trace,code,endedAt:Date.now()})+'\\n'));}\n`+readFileSync(tracedBridge,'utf8'),'utf8');
   await runCli('codex',['plugin','marketplace','add',marketplace,'--json']);await runCli('codex',['plugin','add','nxbridge@nxbridge-local','--json']);
@@ -77,7 +77,7 @@ try{
     stage({phase:noDaemon?'启动 embedded 对照':'启动默认 daemon'});if(!noDaemon)daemonLaunchAttempted=true;
     const value=await startTerminal(root,home,exe.command,[...exe.prefix,'--no-alt-screen',...(noDaemon?['--no-daemon']:[]),...(resume?['resume',resume]:[])],cwd,{...process.env,TERM:'xterm-256color',COLORTERM:'truecolor'});
     await value.wait(()=>stripVTControlCharacters(value.output).includes('gpt-5.1-codex low'),'原生 TUI 尚未完成加载',20000);
-                                         
+
     const pidfile=path.join(codexhome,'app-server-daemon','daemon.pid');
     if(!noDaemon&&existsSync(pidfile))await rememberDaemon(JSON.parse(readFileSync(pidfile,'utf8')).pid);
     return value;
@@ -108,7 +108,7 @@ try{
       const files=parseLsofFields(await readMacProcessOutput('/usr/sbin/lsof',['-nP','-a','-p',String(terminal.identity.pid),'-d','0,1','-F','pftn']));
       const input=files.find(file=>file.pid===terminal.identity.pid&&/^0/.test(file.fd)),output=files.find(file=>file.pid===terminal.identity.pid&&/^1/.test(file.fd));
       assert.equal(input?.type,'CHR');assert.equal(output?.name,input?.name);assert.match(input.name,/^\/dev\/(?:ttys|pts\/)/);
-                                                         
+
       tui={...tui,requestedHome:codexhome,stdin:input.name,stdout:output.name};
     }
     result.wakeProbe={threadKeys:Object.keys(before),status:before.status,canAcceptDirectInput:before.canAcceptDirectInput,tui};
@@ -153,9 +153,9 @@ try{
     const beforeReadOnly=requestHeaders.at(-1),{connectAppServer}=await load('hosts/codex/adapter');client=await connectAppServer('unix://'+result.daemonInfo.socketPath,config,undefined,home,{readOnly:true});
     const wait=async check=>{const deadline=Date.now()+14000;while(!await check()){assert.ok(Date.now()<deadline,'原生状态未在期限内收敛');await delay(200);}};
     const firstId=events().find(e=>e.input.hook_event_name==='SessionStart').input.session_id,rootPeer=result.daemonStatus.peers.find(p=>p.sessionId===firstId);
-                                                      
+
     await wait(async()=>(await client.request('thread/read',{threadId:firstId,includeTurns:false})).thread.status.type==='idle');
-                                                     
+
     const {Store}=await load('storage/store'),{Broker}=await load('broker/coordinator'),{FakeAdapter}=await load('tests/support/fake-adapter'),idleStore=new Store(':memory:'),idleBroker=new Broker(idleStore,config,{codex:new FakeAdapter(),claude:new FakeAdapter()},home);
     try{
       await idleBroker.daemons.scan(codexhome);
@@ -169,7 +169,7 @@ try{
     const c=await brokerCall('register',{host:'claude',sessionId:'fixture-claude',cwd:root,kind:'root',permission:'prompting',endpoint:{mode:'claude-inbox',address:path.join(root,'fixture-inbox.sock'),epoch:'fixture-claude',pid:process.pid,procStart:(await processIdentity(process.pid)).startedAt,configHome:claudehome}},{home,start:false});
     const pair=await brokerCall('pair',{claude:c.id,codex:rootPeer.id},{home,start:false}),actor={host:'claude',memberId:c.id,sessionId:c.sessionId,callId:'acceptance-send',binding:c.binding};
     const {DeliveryHealth}=await load('broker/health/delivery'),noticeStore=new Store(path.join(home,'nxbridge.db')),passiveMarker='DAEMON_PASSIVE_HEALTH_FACT';
-                                                               
+
     try{new DeliveryHealth(noticeStore).enqueue(pair.id,rootPeer.id,{id:'native-passive-health',state:'pending',tier:3,kind:'native-passive-information',message:passiveMarker});}finally{noticeStore.close();}
     const passiveRequests=requests.length;await delay(6500);assert.equal(requests.length,passiveRequests,'信息类通知不能启动真实 daemon 模型轮次');
     await turn('DAEMON_PASSIVE_NEXT_NATURAL');
@@ -197,7 +197,7 @@ try{
     const firstTerminal=terminal,other=path.join(root,'other-project');mkdirSync(other);secondTerminal=await start(false,other);terminal=secondTerminal;await turn('MCP_PROBE_2');
     const secondId=events().filter(e=>e.input.hook_event_name==='SessionStart').at(-1).input.session_id,secondPeer=(await status()).peers.find(p=>p.sessionId===secondId);assert.equal(secondPeer.cwd,other);assert.notEqual(secondPeer.id,rootPeer.id);terminal=firstTerminal;
     const newOffset=terminal.output.length;await terminal.prompt('/new');await terminal.wait(()=>codexComposerReady(terminal.output.slice(newOffset),'gpt-5.1-codex low'),'新会话尚未准备好接收输入');
-                                                      
+
     await turn('MCP_PROBE_3');
     const newId=events().filter(e=>e.input.hook_event_name==='SessionStart').at(-1).input.session_id;assert.notEqual(newId,forkId);
     await wait(async()=>!(await status()).endpoints.some(endpoint=>endpoint.peerId===rootPeer.id&&endpoint.active));
@@ -205,7 +205,7 @@ try{
     assert.equal(held.persisted,true);assert.equal(held.read_confirmed,false);assert.equal(held.status,'selection_required');assert.equal(held.reason,'hosting');assert.equal(held.current_pair_id,pair.id);assert.ok(held.hosting);assert.ok(held.allowed_actions.includes('wait'));assert.match(held.message,/message saved;/);assert.equal(held.delivery_state,'accepted');
     assert.equal((await client.request('thread/queue/list',{threadId:forkId})).data.length,0);
     await terminal.close();terminal=secondTerminal;secondTerminal=undefined;
-                                              
+
     await wait(async()=>!(await status()).endpoints.some(endpoint=>endpoint.peerId===rootPeer.id&&endpoint.active));
     assert.equal((await status()).pairs.find(p=>p.id===pair.id)?.codex,rootPeer.id);
     const saved=await brokerCall('message',{message_id:held.message_id},{home,start:false});assert.equal(saved.state,'accepted');assert.equal(saved.attempts,0);assert.equal(saved.to,rootPeer.id);assert.equal(saved.body,'HELD_AFTER_NEW_NO_HEADLESS');assert.equal(requests.some(r=>JSON.stringify(r.input).includes('HELD_AFTER_NEW_NO_HEADLESS')),false);
@@ -233,7 +233,7 @@ try{
 finally{
   const failures=[],steps=[['终端',()=>terminal?.close()],['第二终端',()=>secondTerminal?.close()],['控制连接',()=>client?.close()]];
   if(daemonLaunchAttempted)steps.push(['隔离 daemon',()=>runCli('codex',['app-server','daemon','stop'],{timeout:12000})]);
-                           
+
   for(const [name,finish] of steps)try{await finish();}catch(error){failures.push(name+'：'+String(error));}
   try{await brokerCall('shutdown',{releaseOwned:false},{home,start:false});}catch{}
   if(failures.length){result.cleanupError=failures.join('\n');process.exitCode=1;}

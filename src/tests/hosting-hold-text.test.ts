@@ -17,7 +17,7 @@ test('后台 Codex 正在工作时模型看到暂缓原因，不再被说成只�
   const line = hostingModel(h);
   assert.match(line, /1 held: queued: partner busy/);
   assert.doesNotMatch(line, /no wake/);
-                                           
+
   assert.equal(hostingText(h), undefined);
   assert.equal(hostingHoldText(h), undefined);
 });
@@ -64,7 +64,7 @@ test('接手窗口权限改动：状态栏只在待决定、排队、正在改�
   assert.equal(permissionChangeText({ permission_change: change('restore_pending', '权限改回已排队：后台 Codex 空闲时改回原设置') }), '权限改回已排队：后台 Codex 空闲时改回原设置');
   assert.equal(permissionChangeText({ permission_change: change('restoring', '正在把后台 Codex 的权限改回原设置并核对') }), '正在把后台 Codex 的权限改回原设置并核对');
   for (const state of ['restored', 'failed', 'kept', 'superseded']) assert.equal(permissionChangeText({ permission_change: change(state, '某个结果') }), undefined, state);
-                                   
+
   assert.equal(permissionChangeText({ permission_change: { ...change('pending', '你在接手窗口里改了后台 Codex 的审批方式 on-request → never，现在按新设置运行'), restore_available: false } }), undefined);
   assert.equal(permissionChangeText({}), undefined);
 });

@@ -17,7 +17,7 @@ import type {Peer,Endpoint,Message} from '../types.js';
 test('Claude 已退出但父进程尚未回收时，不向仍可连接的旧 inbox 提交消息',{skip:process.platform!=='linux',timeout:15000},async t=>{
   const directory=temporary(t),configHome=path.join(directory,'claude'),address=path.join(directory,'inbox.sock');
   mkdirSync(path.join(configHome,'sessions'),{recursive:true});
-                                              
+
   const parent=spawn(process.execPath,['-e',`const{spawn}=require('node:child_process');const child=spawn(process.execPath,['-e','process.send("ready");setInterval(()=>{},1000)'],{stdio:['ignore','ignore','ignore','ipc']});child.once('message',()=>process.send(child.pid));process.on('message',()=>{child.kill();process.exit();});`],{stdio:['ignore','ignore','ignore','ipc']});
   t.after(async()=>{if(parent.exitCode===null&&parent.signalCode===null){const exit=once(parent,'exit');parent.kill('SIGCONT');parent.send('stop');await exit;}});
   const [pid]=await once(parent,'message'),native=await processIdentity(pid);

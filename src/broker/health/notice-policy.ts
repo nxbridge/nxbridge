@@ -17,7 +17,7 @@ export function noticeTier(notice:RuntimeNotice):0|1|2|3|4{
 }
 interface Admission {lastAt:number;kinds:Record<string,{at:number;severity:number;factKey?:string}>}
 
-                                           
+
 export function noticeCanWake(notice:RuntimeNotice,_recipient:string):boolean{
   if(notice.tier!==undefined)return notice.tier===4;
   if(notice.source==='claude_auto_mode')return notice.wake===true&&notice.kind?.startsWith('claude_auto_mode:')===true&&!!notice.factKey;
@@ -28,7 +28,7 @@ export function noticeCanWake(notice:RuntimeNotice,_recipient:string):boolean{
 
 export const noticeSignal=(notice:RuntimeNotice)=>({id:notice.id,source:notice.source,tier:noticeTier(notice),wake:noticeTier(notice)===4,...(notice.readyOnly?{readyOnly:true}:{}),...(notice.source==='broker_outage'?{kind:notice.kind,epoch:notice.epoch,since:notice.since,claimedBy:notice.claimedBy}:{})});
 
-                                     
+
 export class HealthNoticePolicy {
   private foregroundEdge?: (recipient:string)=>string;
   constructor(private storage:HealthStorage){}
@@ -40,7 +40,7 @@ export class HealthNoticePolicy {
   }
   retryHold(recipient:string,notice:RuntimeNotice):'notice_retry_held'|undefined{
     const retry=notice.completionRetry;
-                                       
+
     if(notice.retryBeforeSubmit&&retry&&retry.offers>=2&&retry.edge===(this.observedEdge(recipient)??retry.edge))return'notice_retry_held';
   }
   private key(recipient:string):string{return 'healthNoticeAdmission:'+recipient;}
@@ -57,12 +57,12 @@ export class HealthNoticePolicy {
     const last=state?.kinds[notice.kind??notice.source??'runtime'];
     if(!retry&&notice.factKey!==undefined&&last?.factKey===notice.factKey)return false;
     if(notice.source==='takeover_permission_change'||notice.source==='takeover_permission_result')return true;
-                                          
+
     if(!retry&&(notice.kind==='explicit_recovery'||notice.source==='managed_recovery'&&notice.factKey
       &&/^codex_recycle_(?:decision|result|held|acceptance_lapsed):/.test(notice.kind??'')))return true;
     if(state&&now-state.lastAt<HEALTH_NOTICE_INTERVAL_MS)return false;
     if(retry)return true;
-                                   
+
     if(notice.source==='background_completed'&&notice.factKey!==undefined)return true;
     if(notice.source==='managed_recovery'&&notice.recovery?.wake===true)return true;
     if(notice.phase==='recovery')return true;
@@ -70,7 +70,7 @@ export class HealthNoticePolicy {
   }
   admit(recipient:string,notices:RuntimeNotice[],now=Date.now()):void{
     const observed=notices.length?this.observedEdge(recipient):undefined;
-                                                        
+
     for(const notice of notices){
       const edge=observed??notice.completionRetry?.edge??INITIAL_RETRY_EDGE;
       notice.completionRetry={edge,offers:notice.completionRetry?.edge===edge?notice.completionRetry.offers+1:1,at:now};

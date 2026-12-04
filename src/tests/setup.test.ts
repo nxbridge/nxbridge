@@ -130,7 +130,7 @@ test('插件更新按当前存活的 Codex 根会话给出确切重启或恢复�
   writeFileSync(path.join(f.cache('codex'),'bridge.cjs'),'待更新的原插件','utf8');
   const updated=await setup({home:f.home},f.services) as any,text=updated.next.join('\n');
   assert.match(text,/nxbridge restart codex --member owned/);assert.match(text,/你自己开的 Codex 窗口：/);assert.doesNotMatch(text,/「已结束窗口」|codex resume/);assert.doesNotMatch(text,/gone-session|child-session|off-session|<成员ID>|下一轮会自动恢复/);
-                                          
+
   assert.match(text,/你自己开的 Codex 窗口：(先信任 hooks，再)?逐个退出再恢复原会话，在那之前可能一直报“plugin contents changed; hook approval required”；哪些窗口受影响、各自怎么恢复，以 nxbridge status 里的清单为准/);
   status={peers:[],endpoints:[]};writeFileSync(path.join(f.cache('codex'),'bridge.cjs'),'再次更新的原插件','utf8');
   const empty=await setup({home:f.home},f.services) as any;assert.equal(empty.next.some((value:string)=>/restart codex|codex resume/.test(value)),false);
@@ -151,11 +151,11 @@ test('新协调器会自动刷新时，后台 Codex 不再列手动命令；用�
     if(trust==='trusted'){assert.doesNotMatch(text,/先信任 hooks|先做这一步/);assert.match(text,/你自己开的 Codex 窗口：逐个退出再恢复原会话/);}
     else{assert.match(text,/先做这一步：/);assert.match(text,/信任 hooks 后，nxbridge 会在它们空闲时自动按原会话重启/);assert.match(text,/先信任 hooks，再逐个退出再恢复原会话/);}
   }
-                                   
+
   delete (status.capabilities as any).codexHookAutoRefresh;f.trust('trusted');writeFileSync(path.join(f.cache('codex'),'bridge.cjs'),'旧协调器下的原插件','utf8');
   const manual=(await setup({home:f.home},f.services) as any).next.join('\n');
   assert.match(manual,/nxbridge restart codex --member owned/);assert.doesNotMatch(manual,/自动按原会话重启/);
-                                                                            
+
   (status.capabilities as any).codexHookAutoRefresh=false;(status.endpoints[1] as any).configHome=f.codex;writeFileSync(path.join(f.cache('codex'),'bridge.cjs'),'未启动独立后台时的原插件','utf8');
   const bootstrap=(await setup({home:f.home},f.services) as any).next.join('\n');
   assert.match(bootstrap,/独立后台还没启动，没法自动重启：先在普通 PowerShell 运行一次 nxbridge bootstrap/);assert.doesNotMatch(bootstrap,/--member owned/);
@@ -167,10 +167,10 @@ test('只是程序入口变了时，不要求信任也不承诺不报错；已�
   const entryOnly=updateGuidance({claude:false,codex:true},false,targets,false).next.join(' ');
   assert.match(entryOnly,/你自己开的 Codex 窗口：这次更新没有改 Codex 插件的 hooks，不需要重新信任；窗口里 nxbridge 的工具要等这个窗口退出再恢复原会话后才用上新版.*按 nxbridge status 里的清单处理/);
   assert.doesNotMatch(entryOnly,/先信任 hooks|不会报错/);assert.match(entryOnly,/nxbridge 会在它们空闲时自动按原会话重启/);
-                              
+
   const unknownTrust=updateGuidance({claude:false,codex:true},undefined,targets,false).next;
   assert.doesNotMatch(unknownTrust.join(' '),/先信任 hooks，再|重新信任才会生效/);assert.equal(unknownTrust.some(value=>value.startsWith('先做这一步')),false);
-                          
+
   const pendingTrust=updateGuidance({claude:false,codex:true},true,targets,false).next.join(' ');
   assert.match(pendingTrust,/先做这一步：Codex 里 nxbridge 的 hook 需要重新信任/);assert.doesNotMatch(pendingTrust,/不需要重新信任/);
   assert.match(updateGuidance({claude:false,codex:true},true,targets,true).next.join(' '),/先信任 hooks，再逐个退出再恢复原会话/);
@@ -179,7 +179,7 @@ test('只是程序入口变了时，不要求信任也不承诺不报错；已�
 test('协调器交接失败不会把安装留在“没装完”状态：恢复标记照常清除，下次更新照常进行',async t=>{
   const f=fixture(t);await setup({home:f.home},f.services);
   const stateFile=path.join(f.home,'setup-state.json'),pending=()=>readJson<{pendingSetup?:unknown}>(stateFile).pendingSetup!==undefined;
-                                                    
+
   for(const note of ['交接失败','失败后再次更新']){
     writeFileSync(path.join(f.cache('codex'),'bridge.cjs'),'恢复标记检查 '+note,'utf8');
     f.services.broker=async()=>{throw Object.assign(Error('交接失败'),{code:'EPERM'});};

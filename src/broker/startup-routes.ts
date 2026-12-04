@@ -2,7 +2,7 @@ export const STARTUP_CATCHUP_WAIT_MS=8000,STARTUP_ROUTE_CEILING_MS=120000;
 export const STARTUP_SERVING_METHODS=new Set(['ping','status','receive','messages.read','send']);
 type Recovery={phase:'pending'|'degraded';since:number;nextCheck:number;timer:NodeJS.Timeout};
 
-                                              
+
 export class StartupRoutes {
   private routes=new Map<string,Recovery>();
   constructor(private degraded:(memberId:string)=>void,private ceiling=STARTUP_ROUTE_CEILING_MS){}
@@ -33,7 +33,7 @@ export class StartupRoutes {
   close():void{for(const state of this.routes.values())clearTimeout(state.timer);this.routes.clear();}
 }
 
-                                 
+
 export async function waitForStartupCatchup(work:Promise<unknown>,budget=STARTUP_CATCHUP_WAIT_MS):Promise<void>{
   let timer:NodeJS.Timeout|undefined;
   try{await Promise.race([work,new Promise<void>(resolve=>{timer=setTimeout(resolve,budget);})]);}

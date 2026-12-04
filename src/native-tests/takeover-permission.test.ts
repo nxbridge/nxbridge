@@ -50,7 +50,7 @@ test('原生空闲后台只恢复原审批方式、审批人和沙箱权限，�
   writeConfig(definition);
   const originalSandbox={type:'managed',file_system:{type:'restricted',entries:[{path:{type:'special',value:{kind:'root'}},access:'read'}]},network:'restricted'};
   const event=(type:string,payload:unknown)=>JSON.stringify({timestamp,type,payload})+'\n';
-                                       
+
   writeFileSync(history,event('session_meta',{id:sessionId,session_id:sessionId,timestamp,cwd:root,originator:'codex-tui',cli_version:cliVersion,source:'cli',model_provider:provider,runtime_workspace_roots:[root]})
     +event('event_msg',{type:'thread_settings_applied',thread_id:sessionId,thread_settings:{model,model_provider_id:provider,reasoning_effort:'low',service_tier:'default',
       approval_policy:'on-request',approvals_reviewer:'auto_review',permission_profile:originalSandbox,active_permission_profile:{id:permissions},
@@ -93,7 +93,7 @@ test('原生空闲后台只恢复原审批方式、审批人和沙箱权限，�
   const submitted:number[]=[];
   const restore=()=>codex.restoreTakeoverPermission(peer(),endpoint(),original,closed,()=>{},intent=>submitted.push(intent.before.offset));
 
-                                               
+
   assert.deepEqual(await releaseNativeTestLaunches(home),[]);
   const replacementAddress=await codex.ensureEndpoint(root,member.id,undefined,sessionId,codexHome);
   const replacement=runtimeFor(home,{peerId:member.id,endpoint:replacementAddress})?.value;
@@ -103,7 +103,7 @@ test('原生空闲后台只恢复原审批方式、审批人和沙箱权限，�
   store.adopt(member.id,registration('codex',sessionId,{cwd:root,state:'ready',endpoint:{mode:'app-server',address:replacement.endpoint,epoch:replacement.endpoint,runtimeId:replacement.id,pid:replacement.pid,procStart:replacement.procStart,configHome:codexHome}}));
   rpc=await codex.attach(peer(),endpoint());
 
-                                   
+
   const beforeOpen=(await readTakeoverPolicy(history,sessionId)).evidence;
   const generation=codex.takeoverProbeGeneration(peer(),endpoint());
   assert.ok(generation);
@@ -124,7 +124,7 @@ test('原生空闲后台只恢复原审批方式、审批人和沙箱权限，�
   await assert.rejects(restore(),{code:'policy_not_representable'});
   assert.deepEqual(submitted,[]);assert.equal((await codex.observeTakeoverPermission(peer(),original)).offset,probed.offset);
   writeConfig(definition);
-                                    
+
   appendFileSync(history,event('turn_context',{model:'stale-model',effort:'low',service_tier:'default'}),'utf8');
   const applied=await restore();
   assert.equal(submitted.length,1);assert.ok(submitted[0]!>probed.offset);assert.ok(applied.offset>submitted[0]!);

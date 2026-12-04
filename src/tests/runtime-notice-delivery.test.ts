@@ -111,12 +111,12 @@ test('重载后的空闲通知沿用同代次实际权限，明确未知或进�
   const {store,broker,input,c,pair,payloads,id,identity,address,revision,home}=await inboxFixture(t);
   new DeliveryHealth(store).enqueue(pair.id,c.id,{id,message:'权限验收',state:'pending',kind:'explicit_recovery'});
   const enqueue=(permission?:'prompting'|'bypass'|'unknown')=>{const binding=store.bindings.current(c.id)!;return queueRuntimeNotice(home,c.sessionId!,identity,{key:binding.key,epoch:binding.epoch},address,id,revision,permission);};
-                                
+
   assert.equal(store.peer(c.id).permission,'prompting');
   assert.deepEqual(await enqueue(),{queued:true});assert.doesNotMatch(payloads.at(-1).message.content,/from-mode=/);
   const observed={permission:'bypass' as const,observedAt:Date.now()};
   await broker.dispatch('register',{...input,permission:'bypass',endpoint:{...input.endpoint,nativePermission:observed,nativeInbound:{policy:'default',observedAt:Date.now()}}});
-                                                    
+
   await broker.dispatch('register',{...input,permission:undefined,endpoint:{...input.endpoint,nativeInbound:{policy:'default',observedAt:Date.now()}}});
   assert.deepEqual(store.endpoint(c.id)!.nativePermission,observed);
   assert.equal(store.endpoint(c.id)!.nativeInbound?.permission,'bypass');
@@ -125,7 +125,7 @@ test('重载后的空闲通知沿用同代次实际权限，明确未知或进�
   await broker.dispatch('register',{...input,endpoint:{...input.endpoint,nativePermission:{permission:'unknown',observedAt:Date.now()}}});
   assert.deepEqual(await enqueue(),{queued:true});assert.doesNotMatch(payloads.at(-1).message.content,/from-mode=/);
   assert.equal(payloads.length,4);
-                                                 
+
   store.adopt(c.id,{...input,endpoint:{...input.endpoint,procStart:'previous-generation',nativePermission:observed}});
   store.adopt(c.id,{...input,permission:undefined});
   assert.equal(store.endpoint(c.id)!.nativePermission,undefined);

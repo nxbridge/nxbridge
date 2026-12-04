@@ -9,14 +9,14 @@ export interface ResourceSample {
 }
 export type ResourceSampler=(lagMs:number)=>Promise<ResourceSample>;
 
-                                                
+
 export function resourceSampler(home:string,platform:NodeJS.Platform=process.platform):ResourceSampler{
-                                       
+
   if(process.env.NXBRIDGE_TEST_SCOPE)return async lag=>({checkedAt:Date.now(),brokerLagMs:lag,io:{systemAvailable:false},unavailable:['isolated test sampler']});
   return async brokerLagMs=>{
     const totals=()=>os.cpus().reduce((sum,c)=>({idle:sum.idle+c.times.idle,total:sum.total+Object.values(c.times).reduce((a,b)=>a+b,0)}),{idle:0,total:0});
     const before=totals(),usage=process.resourceUsage(),cpuStarted=performance.now();
-                                            
+
     await new Promise<void>(resolve=>setTimeout(resolve,100));
     const cpuWindowMs=performance.now()-cpuStarted,after=totals();
     const value:ResourceSample={checkedAt:Date.now(),memoryFreeBytes:os.freemem(),memoryTotalBytes:os.totalmem(),brokerLagMs:Math.max(brokerLagMs,cpuWindowMs-100),io:{systemAvailable:false},unavailable:[]};

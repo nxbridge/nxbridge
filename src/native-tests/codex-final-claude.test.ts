@@ -24,7 +24,7 @@ import { saveManagedRuntime } from '../hosts/managed-runtimes.js';
 import { managedMarker } from '../install/installation.js';
 import { delay } from '../shared/time.js';
 
-                                                         
+
 test('实际 Claude：忙时保留后台完成事实，停下时同轮继续，空闲时只叫醒一次且不转发最终正文',{skip:process.platform!=='win32',timeout:170000},async t=>{
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),claudehome=path.join(root,'claude'),codexhome=path.join(root,'codex');
   for(const directory of [home,claudehome,codexhome])mkdirSync(directory,{recursive:true});
@@ -42,7 +42,7 @@ test('实际 Claude：忙时保留后台完成事实，停下时同轮继续，�
     const body=JSON.parse(raw),main=body.tools?.some((tool:any)=>tool.name==='ListAgents'),text=JSON.stringify(body.messages??[]);
     const request:ModelRequest|undefined=main?{text,at:Date.now(),order:++order}:undefined;
     if(request)requests.push(request);
-                                                  
+
     const hold=main&&!held&&text.includes(HOLD);if(hold)held=true;
     const reply=main?'NATIVE_COMPLETION_ACK':JSON.stringify(body.system).includes('security monitor')?'<severity>0</severity>':'{"state":"done"}';
     const message={id:'final-'+Date.now(),type:'message',role:'assistant',model:body.model,content:[{type:'text',text:reply}],stop_reason:'end_turn',stop_sequence:null,usage:{input_tokens:10,output_tokens:5}};
@@ -75,7 +75,7 @@ test('实际 Claude：忙时保留后台完成事实，停下时同轮继续，�
       await listener?.close();await broker.stop(false);claudeAdapter.close();
     }finally{store.close();model.closeAllConnections();if(model.listening)await new Promise<void>(resolve=>model.close(()=>resolve()));restore();await temp.cleanup();}
   });
-                                                         
+
   const dispatch=broker.dispatch.bind(broker);
   t.mock.method(broker,'dispatch',async(method:string,input:unknown)=>{
     const fields=input as {turn_id?:string;state?:string;ready_boundary?:boolean;actor?:{sessionId?:string}}|undefined;
@@ -99,7 +99,7 @@ test('实际 Claude：忙时保留后台完成事实，停下时同轮继续，�
   stage('启动实际终端');
   const cli=resolveCli('claude');terminal=await NativeTerminal.start(root,home,cli.command,[...cli.prefix,'--model','claude-sonnet-4-6'],root,{...process.env,TERM:'xterm-256color',COLORTERM:'truecolor'});
   const claude=()=>store.peers().find(p=>p.host==='claude'&&p.kind==='root'&&!!p.sessionId);
-                                         
+
   stage('热身一轮');await terminal.prompt('NATIVE_FINAL_WARMUP');
   await terminal.wait(()=>requests.some(r=>r.text.includes('NATIVE_FINAL_WARMUP'))&&claude()?.state==='ready','实际 Claude 没有完成热身一轮',60000);
   const claudePeer=claude()!;
@@ -115,14 +115,14 @@ test('实际 Claude：忙时保留后台完成事实，停下时同轮继续，�
   const history=path.join(codexhome,'sessions','2026','11','23','rollout-fixture-'+codexSession+'.jsonl');mkdirSync(path.dirname(history),{recursive:true});
   writeFileSync(history,JSON.stringify({type:'session_meta',payload:{id:codexSession}})+'\n','utf8');
   store.setSetting('codexTranscript:'+codex.id,{sessionId:codexSession,file:history});
-                                           
+
   for(const child of ['first-child','second-child'])broker.subagentCompletions.record(store.peer(codex.id),child,child+'-turn',undefined,history);
   const childWake=broker.subagentCompletions.reserve(store.peer(codex.id),'native');assert.ok(childWake);
   broker.subagentCompletions.outcome(store.peer(codex.id),childWake,'submitted','completed-child-wake');
   assert.ok(broker.subagentCompletions.consume(store.peer(codex.id),broker.subagentCompletions.context(store.peer(codex.id))));
   broker.subagentCompletions.settle(store.peer(codex.id),history,'completed-child-wake');
   assert.equal(broker.subagentCompletions.status(store.peer(codex.id))?.unconfirmed,2);
-                                                       
+
   const last=store.accept(pair,store.peer(codex.id),'隔离进度：控制台候选已构建，接着做公网检查','fixture-last-send');
   store.transition(last.id,'contextObserved','原生上下文已核验');
   const messagesBefore=store.messages().length;
@@ -193,7 +193,7 @@ test('实际 Claude：忙时保留后台完成事实，停下时同轮继续，�
   assert.equal(noticeReceipts.length,1,'Mod 只在原生空闲边界领取一次完成提醒');
   stage('叫醒这一轮结束，再经过一次监测');
   await terminal.wait(()=>claude()?.state==='ready','叫醒轮次没有结束',40000);
-                                          
+
   const after=Date.now();await delay(17000);
   assert.equal(requests.filter(r=>r.at>=after).length,0,'同一回合只叫醒一次');
   assert.equal(status().state,'completed');

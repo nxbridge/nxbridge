@@ -17,11 +17,11 @@ export function refreshRestoreObservations(store:Store,unavailableOnly=false):vo
   if(!unavailableOnly){histories.delete(store);return;}
   const cached=histories.get(store);if(cached)for(const [key,state] of cached)if(state!=='resumable')cached.delete(key);
 }
-                                         
+
 export function restorableOwnedPartner(store:Store,peer:Peer,home=partnerConfigHome(store,peer),fresh=false):boolean{
   if(peer.owner!=='nxbridge'||peer.enabled===false||!['root','fork'].includes(peer.kind)||!peer.sessionId||store.pairFor(peer.id)||store.bindings.current(peer.id)?.transitioning)return false;
   const hosting=store.setting<HostingRecord>(hostingKey(peer.id)),auto=store.setting<ClaudeAutoFallback>(claudeAutoKey(peer.id));
-                                    
+
   if(hosting?.memberId===peer.id&&hosting.sessionId===peer.sessionId&&hosting.released||auto&&(auto.old_session_id===peer.sessionId||auto.session_id===peer.sessionId)&&claudeAutoPhaseHolds(auto.phase)||store.setting('managedSessionConflict:'+peer.id)||store.setting('takeover:'+peer.id))return false;
   if(store.peersForSession(peer.host,peer.sessionId).some(other=>other.id!==peer.id&&store.pairFor(other.id)&&(!home||!partnerConfigHome(store,other)||sameDirectory(home,partnerConfigHome(store,other)!))))return false;
   const endpoint=store.endpoints(peer.id).filter(value=>value.configHome&&home&&sameDirectory(value.configHome,home)).sort((a,b)=>b.seenAt-a.seenAt)[0];
@@ -36,7 +36,7 @@ export function restoreState(peer:Peer,configHome?:string):RestoreState{
   if(!peer.sessionId)return'gone';
   if(peer.owner==='user')return'unverified';
   if(!configHome||!existsSync(configHome))return'unverified';
-                                    
+
   if(!/^[a-zA-Z0-9_-]+$/.test(peer.sessionId))return'unverified';
   try{
     const patterns=peer.host==='codex'?['sessions/**/rollout-*-'+peer.sessionId+'.jsonl','sessions/'+peer.sessionId+'.jsonl','archived_sessions/**/rollout-*-'+peer.sessionId+'.jsonl']:['projects/**/'+peer.sessionId+'.jsonl'];

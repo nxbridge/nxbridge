@@ -10,7 +10,7 @@ export function matchingCodexForegroundWindows(store:Store,endpoint:string,sessi
   return(store.setting<CodexForegroundWindow[]>(setting)??[]).filter(window=>overlaps(window,{endpoint,sessionId}));
 }
 
-                                         
+
 export class CodexForegroundWindows {
   private checking?:Promise<void>;
   constructor(private store:Store,private onEnded:(window:CodexForegroundWindow)=>Promise<void>,private probe=probeProcesses){}
@@ -33,7 +33,7 @@ export class CodexForegroundWindows {
     for(const window of windows){
       const id=key(window);if(known.get(id)!=='dead'||only&&only!==id)continue;
       const siblings=this.windows().filter(other=>key(other)!==id&&overlaps(window,other));
-                                     
+
       if(siblings.some(other=>known.get(key(other))!=='alive'&&known.get(key(other))!=='dead'))continue;
       if(!siblings.some(other=>known.get(key(other))==='alive'))await this.onEnded(window);
       this.store.setSetting(setting,this.windows().filter(value=>key(value)!==id));

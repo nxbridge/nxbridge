@@ -19,14 +19,14 @@ import {delay} from '../shared/time.js';
 import {windowsPowerShell} from '../shared/windows-tools.js';
 import { NativeTerminal } from './terminal-fixture.js';
 
-                                  
+
 test('实际双端配对 Mod 空闲资源：单变体 60 秒外部 OS 测量', {skip:process.platform!=='win32'||!process.env.NXBRIDGE_PAIRED_PROFILE,timeout:170000},async t=>{
   const label=process.env.NXBRIDGE_PAIRED_PROFILE!,publish=label==='baseline'?process.env.NXBRIDGE_PROFILE_BASELINE!:path.join(PACKAGE_ROOT,'publish');
   assert.ok(publish);assert.ok(['baseline','candidate'].includes(label));
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),claudehome=path.join(root,'claude'),codexhome=path.join(root,'codex'),metrics=path.join(root,'metrics');
   for(const directory of [home,claudehome,codexhome,metrics])mkdirSync(directory,{recursive:true});
   const preload=path.join(root,'profile.mjs');
-                                 
+
   writeFileSync(preload,`import{channel}from'node:diagnostics_channel';import{appendFileSync}from'node:fs';import path from'node:path';const file=path.join(process.env.NXBRIDGE_PROFILE_DIR,process.pid+'.jsonl'),record=value=>appendFileSync(file,JSON.stringify({...value,pid:process.pid,at:Date.now()})+'\\n');record({type:'boot',parent:process.ppid,args:process.argv});channel('child_process').subscribe(event=>process.nextTick(()=>record({type:'spawn',child:event.process.pid,command:event.process.spawnfile})));process.on('exit',()=>record({type:'exit',cpu:process.cpuUsage(),peakRssBytes:process.resourceUsage().maxRSS*1024}));`,'utf8');
   const requests:{claude:number;codex:number}={claude:0,codex:0},errors:string[]=[];
   const model=http.createServer(async(req,res)=>{try{
@@ -52,7 +52,7 @@ test('实际双端配对 Mod 空闲资源：单变体 60 秒外部 OS 测量', {
   writeFileSync(path.join(claudehome,'settings.json'),JSON.stringify({crossSessionInbound:'accept',env:{ANTHROPIC_API_KEY:env.ANTHROPIC_API_KEY,ANTHROPIC_BASE_URL:url,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'}}),'utf8');
   writeFileSync(path.join(codexhome,'config.toml'),stringify({model:'gpt-5.1-codex',model_provider:'local_profile',model_reasoning_effort:'low',approval_policy:'never',sandbox_mode:'read-only',suppress_unstable_features_warning:true,check_for_update_on_startup:false,features:{hooks:true,apps:false,remote_plugin:false},model_providers:{local_profile:{name:'本地资源测量',base_url:url+'/v1',wire_api:'responses',requires_openai_auth:false}},projects:{[root]:{trust_level:'trusted'}}}),'utf8');
   const marketplace=await preparePlugins(home,{packageRoot:publish,launcher:entry});
-                                                              
+
   for(const host of ['claude','codex']){const runtimeFile=path.join(marketplace,'plugins',host,'runtime.json'),runtime=JSON.parse(readFileSync(runtimeFile,'utf8'));delete runtime.launcher;writeFileSync(runtimeFile,JSON.stringify(runtime),'utf8');}
   await runCli('codex',['plugin','marketplace','add',marketplace,'--json']);await runCli('codex',['plugin','add','nxbridge@nxbridge-local','--json']);
   service=spawn(process.execPath,[entry,'service'],{env:process.env,windowsHide:true,stdio:['ignore','ignore','pipe']});service.stderr!.on('data',chunk=>errors.push(String(chunk)));closed=new Promise<void>(resolve=>service!.once('close',()=>resolve()));

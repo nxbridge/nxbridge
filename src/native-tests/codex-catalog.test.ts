@@ -64,7 +64,7 @@ test('官方 Codex 独立状态目录完整核验加载范围，旧版兼容且�
   assert.equal(scope.threads.get(thread.id)?.id,thread.id);
   const ordinary=await catalogCodexThreads(rpc,new Set([thread.id]));
   assert.equal(ordinary.get(thread.id)?.id,thread.id);
-                                                          
+
   const records=readFileSync(thread.path,'utf8').trim().split('\n').map(line=>JSON.parse(line));
   const childIds=[randomUUID(),randomUUID()];
   for(const [index,id] of childIds.entries()){
@@ -84,7 +84,7 @@ test('官方 Codex 独立状态目录完整核验加载范围，旧版兼容且�
     assert.equal(resumed.id,id);
     assert.equal(resumed.parentThreadId??resumed.source?.subAgent?.thread_spawn?.parent_thread_id,index?childIds[0]:thread.id);
   }
-                                      
+
   const stateFile=readdirSync(codexHome).find(name=>/^state_\d+\.sqlite$/.test(name));assert.ok(stateFile);
   const state=new DatabaseSync(path.join(codexHome,stateFile),{timeout:1000});
   try{

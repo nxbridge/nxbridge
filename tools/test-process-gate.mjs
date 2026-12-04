@@ -1,4 +1,4 @@
-                                  
+
 import {existsSync,readFileSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 const filename=process.env.NXBRIDGE_TEST_START_GATE;

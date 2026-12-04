@@ -42,7 +42,7 @@ function commandExecutable(argv:string[],env:NodeJS.ProcessEnv):Executable{
   const resolved=resolveCli('codex',path.resolve(file));return{command:resolved.command,prefix:[...resolved.prefix,...args]};
 }
 
-                                                          
+
 export const codexTerminalVariables=['TERM_PROGRAM','TERM_PROGRAM_VERSION','GHOSTTY_RESOURCES_DIR','WEZTERM_VERSION','ITERM_SESSION_ID','ITERM_PROFILE','ITERM_PROFILE_NAME','KITTY_WINDOW_ID','ALACRITTY_SOCKET','KONSOLE_VERSION','GNOME_TERMINAL_SCREEN','VTE_VERSION','WT_SESSION','TERM','TMUX','TMUX_PANE','ZELLIJ','ZELLIJ_SESSION_NAME'] as const;
 
 export function selectHostLaunch(host:Host,config:BridgeConfig,options:HostLaunchOptions={},state=profileState(options.home??bridgeHome())):HostLaunch{
@@ -112,7 +112,7 @@ export function launchStatus(home:string,config:BridgeConfig,cwd=process.cwd()){
 export async function prepareOwnedLaunch(launch:HostLaunch):Promise<HostLaunch>{
   assertLaunchPreconditions(launch);
   if(!launch.explicitExecutable&&(launch.updatedFrom||launch.version===undefined&&(desktopHostImages(launch.executable.command,launch.host)?.images.length??0)>1)){
-                                           
+
     const stdout=launch.version??await runCli(launch.host,['--version'],{launch,home:launch.env.NXBRIDGE_HOME,timeout:8000});
     if(!profileVersionSupported(stdout,stdout))throw new BridgeError('launch_profile_missing',`${launch.host} 安装渠道里的新版本 ${launch.executable.command} 没有报出可识别的版本号，所以没有用它启动。可能是更新还没完成，完成后会自动重试；也可以在系统终端运行 nxbridge config set hosts.${launch.host}.binary <程序完整路径>。`);
     launch.version=stdout.trim();
@@ -124,7 +124,7 @@ export async function prepareOwnedLaunch(launch:HostLaunch):Promise<HostLaunch>{
   }
   return{...launch,env:{...launch.env,NXBRIDGE_OWNED_LAUNCH:launch.host+':'+randomUUID()}};
 }
-                                                 
+
 export function assertLaunchPreconditions(launch:HostLaunch):void{
   if(!existsSync(launch.executable.command))throw missingLaunch(launch.host,'exe',launch.executable.command);
   if(!existsSync(launch.cwd))throw missingLaunch(launch.host,'cwd',launch.cwd);
@@ -139,7 +139,7 @@ export function assertLaunchPreconditions(launch:HostLaunch):void{
   }
 }
 const imageProofs=new Map<string,Promise<{image:string;output:string}>>();
-                                              
+
 export async function verifyLaunchImages(launch:HostLaunch,probe:(image:string)=>Promise<string>):Promise<string|undefined>{
   if(launch.explicitExecutable)return;
   const original=launch.updatedFrom??launch.profile?.exe??launch.executable.command,candidates=desktopHostImages(original,launch.host);

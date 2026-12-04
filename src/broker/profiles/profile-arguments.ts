@@ -10,7 +10,7 @@ export function claudeProfileArgs(profile:ModelProfile):string[]{
   return[...(profile.model?['--model',profile.model]:[]),...(profile.effort!==undefined?['--effort',String(profile.effort)]:[])];
 }
 
-                                                           
+
 export function claudeLaunchArgs(prefix:string[],args:string[],cwd:string):string[]{
   const argv=[...prefix,...args],layers:{index:number;length:number;value:string}[]=[];
   for(let index=0;index<argv.length;index++){
@@ -20,13 +20,13 @@ export function claudeLaunchArgs(prefix:string[],args:string[],cwd:string):strin
   }
   if(layers.length<2||!layers.some(layer=>layer.index<prefix.length)||!layers.some(layer=>layer.index>=prefix.length))return argv;
   let settings:Record<string,unknown>={};
-                                         
+
   for(const layer of [layers.filter(layer=>layer.index<prefix.length).at(-1)!,layers.filter(layer=>layer.index>=prefix.length).at(-1)!]){
     let value:unknown;
     try{const input=layer.value.trim(),json=(input.startsWith('{')?input:readFileSync(path.resolve(cwd,layer.value),'utf8')).replace(/^\uFEFF/,'');value=JSON.parse(json.trim()?json:'{}');}
     catch{throw new BridgeError('invalid_config',`hosts.claude.command 里的 --settings 无法读取或解析，未启动后台。相对路径基于后台搭档的项目目录 ${cwd}；请改成完整路径，或直接传入 JSON 对象。`);}
     if(!value||typeof value!=='object'||Array.isArray(value))throw new BridgeError('invalid_config','自定义 Claude 命令的 --settings 必须是 JSON 对象，未启动后台。');
-                                             
+
     settings={...settings,...value};
   }
   const last=layers.at(-1)!,drop=new Set(layers.flatMap(layer=>Array.from({length:layer.length},(_,offset)=>layer.index+offset)));

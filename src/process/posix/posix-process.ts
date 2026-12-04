@@ -9,11 +9,11 @@ import type { ProcessAncestry, ProcessIdentity } from '../process.js';
 const execute=promisify(execFile);
 export const psEnvironment=(platform=process.platform):NodeJS.ProcessEnv=>{
   const env:NodeJS.ProcessEnv={...process.env,LC_TIME:'C',TZ:'UTC'};
-                                                                
+
   if(platform==='darwin')env.LC_CTYPE='UTF-8';
   delete env.LC_ALL;return env;
 };
-                                         
+
 export const PS_IDENTITY_FIELDS='pid=,ppid=,stat=,lstart=,comm=';
 export function parsePsProcess(line:string):ProcessIdentity|undefined{
   const match=/^\s*(\d+)\s+(\d+)\s+(\S+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d+:\d+:\d+\s+\d{4})\s+(.+?)\s*$/.exec(line);
@@ -22,7 +22,7 @@ export function parsePsProcess(line:string):ProcessIdentity|undefined{
   return{pid:Number(match[1]),parentPid:Number(match[2]),state:match[3]![0],name:path.posix.basename(image),startedAt,procStart:startedAt,...(path.posix.isAbsolute(image)?{image}:{})};
 }
 export function parseProcProcess(pid:number,stat:string,image?:string):ProcessIdentity{
-                                                     
+
   const start=stat.indexOf('('),end=stat.lastIndexOf(')'),fields=stat.slice(end+2).trim().split(/\s+/),parentPid=Number(fields[1]),generation=fields[19];
   if(start<0||end<start||Number(stat.slice(0,start).trim())!==pid||!/^\d+$/.test(generation??'')||!Number.isSafeInteger(parentPid)||parentPid<0||!fields[0])throw new BridgeError('process_identity_invalid','无法解析 Linux 原生进程身份。');
   return{pid,parentPid,name:stat.slice(start+1,end),startedAt:generation!,procStart:generation!,state:fields[0],...(image?{image}:{})};
@@ -66,7 +66,7 @@ export async function readPosixAncestry(pid:number,depth:number,deadline:number,
     ancestors.push(row);current=row.parentPid;
     if(current===0||io.platform==='darwin'&&current===1){complete=true;reason='root';break;}
   }
-                                                                 
+
   const renamed=io.platform==='darwin'?ancestors.filter(value=>!value.image&&!ended(value)):[];
   if(renamed.length){
     const pids=renamed.map(value=>value.pid),kernel=await readPs(pids,PS_IDENTITY_FIELDS.replace('comm=','ucomm='));
@@ -86,13 +86,13 @@ export async function readPosixAncestry(pid:number,depth:number,deadline:number,
     for(const value of renamed){
       const native=kernel.get(value.pid);if(!native)continue;
       if(native.startedAt!==value.startedAt)throw new BridgeError('process_identity_unknown','进程代次在程序映像核验期间变化。');
-                                              
+
       if(/\s/.test(value.name))value.name=native.name;
       const candidates=images.get(value.pid);if(candidates?.size===1)value.image=[...candidates][0];
     }
   }
-                                                 
-                                                   
+
+
   const finalPs=io.platform!=='linux'&&(ancestors.length>1||renamed.length)?await readPs(ancestors.map(row=>row.pid)):undefined;
   if(ancestors.length>1||renamed.length)for(let index=0;index<ancestors.length;index++){
     const row=ancestors[index]!;let final:ProcessIdentity;

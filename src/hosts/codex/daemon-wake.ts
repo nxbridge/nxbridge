@@ -7,7 +7,7 @@ type ContextEndpoint=Pick<Endpoint,'configHome'|'pid'|'procStart'>;
 interface NativeContext {sessionId:string;revision:number}
 const contextKey=(peer:ContextPeer,endpoint:ContextEndpoint)=>endpoint.configHome&&endpoint.pid&&endpoint.procStart?'daemonNativeContext:'+JSON.stringify([normalizedHome(endpoint.configHome),endpoint.pid,endpoint.procStart,normalizedHome(peer.cwd)]):undefined;
 
-                                                  
+
 export function observeDaemonContext(store:Store,peer:ContextPeer,endpoint:ContextEndpoint):void{
   const key=contextKey(peer,endpoint);if(!key||!peer.sessionId)return;
   const previous=store.setting<NativeContext>(key);if(previous?.sessionId===peer.sessionId)return;
@@ -19,7 +19,7 @@ export function daemonContextChanged(store:Store,peer:Peer,endpoint:Endpoint|und
   return !!current&&current.sessionId!==peer.sessionId&&current.revision>(consent?.contextRevision??0);
 }
 
-                                  
+
 export function authorizeDaemonWake(store:Store,pair:Pair,source:'selection'|'code'|'terminal'):void{
   const peer=store.peer(pair.codex),endpoint=store.endpoint(peer.id),key=endpoint?contextKey(peer,endpoint):undefined;
   store.setSetting('daemonWakeConsent:'+pair.id,{source,at:Date.now(),contextRevision:key?store.setting<NativeContext>(key)?.revision??0:0});

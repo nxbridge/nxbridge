@@ -148,7 +148,7 @@ test('Stop 已报告超时后即使墙钟仍在截止前，迟到凭据也不能
       if(operation==='control-open'){entered();await credentials;}
       return{exitCode:0,stdout:JSON.stringify({credential:{id:'a'.repeat(64),secret:'b'.repeat(64)}})};
     }}};
-                                          
+
   const pending=native.call(sdk,'turn-stop-check',{turn_id:'turn',stop_hook_active:false,deadline_at:Date.now()+60000});
   await started;expire();await assert.rejects(pending,/deadline/);release();await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(calls,['control-open']);
@@ -166,7 +166,7 @@ test('去重与事务合并保持同序列状态和通知等价，每次响应�
       const a=await window(home,configHome,104),c=store.register(registration('claude',a.record.sessionId,{cwd:configHome,endpoint:{mode:'claude-inbox',address:'isolated',epoch:'native',pid:104,procStart:a.record.procStart,configHome,questionSupport:true}})),x=store.register(registration('codex','partner',{cwd:configHome}));store.pair(c.id,x.id);
       const binding=store.bindings.current(c.id)!,actor={...a.actor,binding:{key:binding.key,epoch:binding.epoch}},transport=await broker.dispatch('mod.read.open',{actor,credential:a.credential}) as ModReadTransport;
       if(legacy){
-                                             
+
         const current=(broker.pairAnomalies as any).currentEvidence.bind(broker.pairAnomalies),integration=broker.pairAnomalies.integration.bind(broker.pairAnomalies);
         broker.pairAnomalies.evidence=peer=>{const value=current(peer);store.setSetting('integration:'+peer.id,value);return value;};
         broker.pairAnomalies.integration=(peer,input)=>{broker.pairAnomalies.evidence(peer);integration(peer,input);};

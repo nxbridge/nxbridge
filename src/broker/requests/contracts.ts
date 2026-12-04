@@ -7,7 +7,7 @@ export const actorSchema=z.object({host,memberId:text.optional(),sessionId:text,
 export const targetSchema=z.object({actor:actorSchema.optional(),pair_id:text.optional(),peer_id:text.optional(),session_id:text.optional(),native:z.object({host,pid:z.number().int().positive(),procStart:text}).optional()});
 export const profileSchema=z.object({model:z.string().min(1).nullable().optional(),effort:z.union([z.string().min(1),z.number().finite()]).nullable().optional(),serviceTier:z.string().min(1).nullable().optional()});
 export const processSchema=z.object({pid:z.number().int().positive(),procStart:text});
-                                         
+
 export const hookClientSchema=z.object({hook_pid:z.number().int().positive(),config_home:text,cwd:text,started_at:z.number().finite(),elapsed_ms:z.number().finite().nonnegative(),input:z.record(z.string(),z.unknown())}).strict();
 export const mcpHookClientSchema=hookClientSchema.extend({thread_id:text});
 export const claudeHookClientSchema=hookClientSchema.extend({messaging_socket:text.optional(),owned_launch:z.object({peerId:z.string().uuid(),launchId:z.string().uuid()}).optional()});

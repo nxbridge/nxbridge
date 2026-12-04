@@ -18,7 +18,7 @@ test('普通 RPC 复用启动首选缓存，配对和成员归属改变仍刷新
   await broker.dispatch('ping',{});assert.deepEqual(profileState(home).preferred,{codex:'x',claude:'c'});
   const filename=path.join(home,'launch-profiles.json'),state=profileState(home);
   writeFileSync(filename,'临时不可解析的采集文件','utf8');
-  await broker.dispatch('ping',{});                          
+  await broker.dispatch('ping',{});
   atomicJson(filename,{...state,observations:[]});
   store.updatePeer(c.id,{owner:'nxbridge'});await broker.dispatch('ping',{});assert.deepEqual(profileState(home).preferred,{codex:'x'});
   const c2=store.register(registration('claude','c2')),x2=store.register(registration('codex','x2'));store.pair(c2.id,x2.id);

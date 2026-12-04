@@ -5,11 +5,11 @@ import { nativeForm, isNativeForm } from './native-form.js';
 const peerOrigin = origin => ['peer', 'peer-send-message'].includes(origin?.kind);
 const messageId = text => typeof text === 'string' && /\[nxbridge message_id=([0-9a-f-]+)/.exec(text)?.[1];
 
-                                                                        
-                                                                       
+
+
 const trace=[];
 const note=entry=>{trace.push({at:Date.now(),...entry});if(trace.length>12)trace.shift();};
-                                     
+
 export class TurnSources {
   candidate;
   current;
@@ -51,7 +51,7 @@ async function control($, operation, payload = {}) {
   }
   return unpackContext(JSON.parse(result.stdout),context);
 }
-                                          
+
 const verifications = new WeakMap();
 function verifySource($, evidence, context) {
   if (!verifications.has(evidence)) verifications.set(evidence, (async () => {
@@ -84,8 +84,8 @@ const option = { type: 'object', properties: { label: { type: 'string' }, descri
 const question = { type: 'object', properties: { id: { type: 'string' }, question: { type: 'string' }, header: { type: 'string' }, options: { type: 'array', items: option }, multiSelect: { type: 'boolean' }, isOther: { type: 'boolean' } }, required: ['question', 'header'], additionalProperties: false };
 export const ANSWER_SPEC = {
   name: 'answer_question', isDeferred: false,
-                                                                                                                                                                  
-                                      
+
+
   description: 'answer pending codex q: request_id, answers for every q {exact question text: answer}, rationale. user must decide -> action=ask_user, omit answers -> mod shows native form w/ saved questions. optional: questions (exact echo), annotations. no counter-ask',
   inputSchema: { type: 'object', properties: { request_id: { type: 'string' }, questions: { type: 'array', items: question }, annotations: { type: 'object' }, action: { type: 'string', enum: ['answer', 'ask_user'] }, answers: { type: 'object', additionalProperties: { type: 'string' } }, rationale: { type: 'string' } }, required: ['request_id'], additionalProperties: false },
 };
@@ -95,7 +95,7 @@ let answerTool;
 let sourceSession;
 async function questionContext($){const context=await captureContext($);if(sourceSession!==context){if(sourceSession)note({p:'reset'});sources.clear();sourceSession=context;}return context;}
 export async function questionSubmit($, e, next) { await questionContext($);sources.submit(e); return next(e); }
-                                                        
+
 export async function questionCall($, e, next) {
     const context=await questionContext($);
     if (answerTool && e.tool === answerTool) {
@@ -109,7 +109,7 @@ export async function questionCall($, e, next) {
         const native = await human($, next, () => nativeForm($,receipt.questions),context);
         nativeAnswers = native.result?.answers; nativeAnnotations = native.result?.annotations;
         if (!native.result?.answers) throw Object.assign(new Error('native ask returned incomplete answers'                   ), { model_message: 'native form returned no full answers' });
-                                   
+
         const result = await control($, 'answer_user', { callId: e.tool_use_id + ':user',context,form_lease:formLease, input: { request_id: args.request_id, answers: native.result.answers, rationale: 'answered by user via claude native form', ...(native.result.annotations ? { annotations: native.result.annotations } : {}) } });
         return { result: JSON.stringify({ ...result, user_answers: nativeAnswers, ...(nativeAnnotations ? { user_annotations: nativeAnnotations } : {}) }) };
       } catch (error) {
@@ -131,7 +131,7 @@ export async function questionCall($, e, next) {
       if(verified)task=evidence.id;else turn.source=undefined;
     }
     if (!task) {
-                                      
+
       if (!e.agentId && trace.slice(trace.findLastIndex(entry => entry.p === 'reset') + 1).some(entry => entry.id)) { note({ p:'ask', source:false }); try { await call($, 'register', { context, question_diagnostics: trace.slice() }); } catch {} }
       return human($, next, () => next(e),context);
     }
@@ -142,7 +142,7 @@ export async function questionCall($, e, next) {
       const result = created.status === 'pending' ? await wait($, requestId,context) : created;
       if((await captureContext($))!==context)throw new Error('origin context changed');
       if (next.signal.aborted) throw new Error('user interrupted'            );
-                                                       
+
       if (result.status === 'answered') return { result: { questions: e.questions, answers: result.answers, ...(result.annotations ? { annotations: result.annotations } : {}) }, context: [`answered by codex partner, not user; request ${requestId}; rationale: ${result.rationale}`] };
     } catch (error) {
       if (error.code === 'question_pending') return { deny: modelMessage(error) };
@@ -152,8 +152,8 @@ export async function questionCall($, e, next) {
     if((await captureContext($))!==context)return{deny:'origin context changed; old native question canceled'};
     return human($, next, () => next(e),context);
 }
-                                                                                                                                         
-                                                     
+
+
 export const QUESTION_NOTE = "your q in codex-given task -> AskUserQuestion as usual (mod asks codex first; unresolved -> user)";
 export async function questionStart($) { sources.clear();note({p:'reset'});sourceSession=await captureContext($); answerTool = (await $.tool.register(ANSWER_SPEC)).tool; }
 export async function questionAppend($, e, result,context) {
@@ -163,11 +163,11 @@ export async function questionAppend($, e, result,context) {
       if (!peerOrigin(e.origin)) { if (result.message.content?.some?.(c => c.type === 'text' && messageId(c.text))) note({ p:'append', kind:e.origin?.kind??'none', r:'not_peer' }); return; }
       const text = result.message.content.filter(c => c.type === 'text').map(c => c.text).join('\n');
       const id = messageId(text); if (!id) return;
-                                               
+
       return sources.append(id, result.uuid || e.uuid, text);
 }
 export function questionTurn(e) { sources.start(e); }
-                                           
+
 export function turnSource(agentId,context) { return sourceSession===context&&sources.source(agentId)?sources.current.candidate.evidence:undefined; }
 export async function questionComplete($, e,context) { if (!e.agentId) { if (e.isAborted) try { await control($, 'cancel_turn', { turn_id: e.turnId,context }); } catch {} if(sourceSession===context&&(!sources.current||sources.current.turnId===e.turnId))sources.clear(); } }
 export function questionReset(){sources.clear();sourceSession=undefined;}

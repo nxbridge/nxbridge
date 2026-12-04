@@ -92,7 +92,7 @@ test('本地 App Server 不响应 HTTP 升级时沿用握手超时并回收连�
   t.after(async()=>{try{if(server){for(const peer of peers)peer.destroy();await new Promise<void>(resolve=>server!.close(()=>resolve()));}}finally{await temp.cleanup();}});
   if(process.platform==='win32')writeFileSync(script,`import{writeFileSync}from'node:fs';writeFileSync(${JSON.stringify(pidFile)},String(process.pid));process.stdin.resume();setInterval(()=>{},1000);`,'utf8');
   else{
-                                                   
+
     server=net.createServer(socket=>{peers.add(socket);disconnected=once(socket,'close');socket.once('close',()=>peers.delete(socket));socket.resume();});
     await new Promise<void>(resolve=>server!.listen(filename,resolve));
   }
@@ -108,13 +108,13 @@ test('Windows proxy 在初始化前退出时只拒绝连接，不终止协调器
   const home=temporary(t),script=path.join(home,'exited-proxy.mjs');
   writeFileSync(script,"process.exitCode=17;",'utf8');
   await assert.rejects(connectAppServer('unix://'+path.join(home,'absent.sock'),{...DEFAULT_CONFIG,codexBinary:script,codexHome:home},undefined,home),error=>{
-                                                    
+
     assert.ok(['ERR_STREAM_PREMATURE_CLOSE','proxy_closed','ECONNRESET','EPIPE'].includes((error as {code:string}).code),String(error));return true;
   });
 });
 
-                                                       
-                                    
+
+
 test('Windows proxy 保留正常初始化、断线通知和关闭回收', {skip:process.platform!=='win32',timeout:90000}, async t=>{
   const temp=temporaryDirectory(),home=temp.directory,script=path.join(home,'proxy.mjs'),events=path.join(home,'proxy-events.jsonl'),server=new WebSocketServer({host:'127.0.0.1',port:0}),started=Date.now(),phases:{ms:number;phase:string}[]=[];
   const phase=(value:string)=>{phases.push({ms:Date.now()-started,phase:value});};

@@ -19,7 +19,7 @@ import { ownedProcesses, releaseOwnedProcess, rememberOwnedChild } from '../proc
 import { temporaryDirectory } from './support/temporary.js';
 import { requireIndependentWindows } from './support/windows-job.js';
 
-                                         
+
 const source=                             embeddedSource("csharp", `
 using System;using System.ComponentModel;using System.Runtime.InteropServices;using System.Text;
 public sealed class NxPrivateJob:IDisposable {
@@ -81,7 +81,7 @@ async function until(check:()=>boolean|Promise<boolean>,reason:string):Promise<v
 }
 
 async function startController(t:TestContext,home:string,root:string,files:{runner:string;compiler:string;close:string;error:string;ready:string;membership:string},allow:boolean,nested:boolean){
-                                                   
+
   const child=spawn(windowsPowerShell(),['-NoLogo','-NoProfile','-NonInteractive','-Command',controller],{cwd:root,windowsHide:true,stdio:'ignore',env:{...process.env,NXBRIDGE_JOB_SOURCE:source,NXBRIDGE_JOB_COMPILER:files.compiler,NXBRIDGE_JOB_NODE:process.execPath,NXBRIDGE_JOB_COMMAND:[process.execPath,files.runner].map(windowsArgument).join(' '),NXBRIDGE_JOB_CWD:root,NXBRIDGE_JOB_ALLOW:allow?'yes':'no',NXBRIDGE_JOB_NESTED:nested?'yes':'no',NXBRIDGE_JOB_CLOSE:files.close,NXBRIDGE_JOB_ERROR:files.error,NXBRIDGE_JOB_READY:files.ready,NXBRIDGE_JOB_MEMBERSHIP:files.membership}});
   const closed=once(child,'close');
   t.after(async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();await closed;});

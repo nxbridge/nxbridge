@@ -145,7 +145,7 @@ export class CodexRecycleControl {
   async advance(peer:Peer,acceptance?:CodexRecycleAcceptance):Promise<boolean> {
     const {store,home,codex,recovery,delivery}=this.services,pair=store.pairFor(peer.id);
     this.reconcileAuthority(peer);
-                                                
+
     if(this.hasRegistrationConflict(peer.id)){
       if(store.setting(marker(peer.id)))store.setSetting(marker(peer.id),null);
       this.due.delete(peer.id);this.observationBackoff.delete(peer.id);return false;
@@ -181,7 +181,7 @@ export class CodexRecycleControl {
       cancelDecisions();store.setSetting(marker(peer.id),null);return false;
     }
     if(trigger==='loaded_unleased'&&sameCandidate&&running?.id===candidate.runtimeId&&running.procStart===candidate.procStart){
-                                               
+
       if(candidate.idleSince!==undefined&&Date.now()-candidate.idleSince>=(running.threadUnloadDelaySecs??60)*1000+5000){
         trigger='loaded_unleased_expired';
         store.setSetting(marker(peer.id),{...candidate,trigger} satisfies Candidate);
@@ -333,7 +333,7 @@ export class CodexRecycleControl {
     }
     const exhausted=stage?.phase==='held'&&stage.observationGap?.exhausted;
     const lapsed=exhausted?stage?.observationGap?.lapsedRevision:undefined;
-                                                          
+
     const publication=exhausted&&stage.observationGap?.publication;
     if(exhausted&&!lapsed&&!publication)cancelDecisions();
     if(publication)delivery.cancelKind(pair.id,owner.id,'codex_recycle_held:'+peer.id);

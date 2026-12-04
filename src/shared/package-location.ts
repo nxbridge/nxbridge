@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-                                     
+
 declare const __NXBRIDGE_BUNDLED__:boolean;
 const bundled=typeof __NXBRIDGE_BUNDLED__!=='undefined'&&__NXBRIDGE_BUNDLED__;
 export const PACKAGE_ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),bundled?'.':'../..');

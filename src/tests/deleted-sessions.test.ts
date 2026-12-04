@@ -76,7 +76,7 @@ test('两方向无人值守恢复只建一个新成员，附上下文，旧消�
 test('普通离线、缺少持久化证据、外部归档不触发删除恢复',async t=>{
   const f=setup(t,{presence:'absent'});f.store.updatePeer(f.dead.id,{state:'offline'});
   await f.manager.sweep();assert.equal(f.store.pairFor(f.survivor.id)?.id,f.pair.id);assert.equal(f.created(),0);
-                                      
+
   f.markDeleted();f.store.updatePeer(f.dead.id,{sessionId:'later-session'});await f.manager.sweep(true);
   assert.equal(f.store.pairFor(f.survivor.id)?.id,f.pair.id);
 });
@@ -119,7 +119,7 @@ test('创建确认超时或提交后崩溃不再创建，后来可信登记身�
   f.deps.prepare=async(_target,_source,guard,beforeCreate)=>{guard();beforeCreate();submits++;throw new DeliveryError('timeout','thread/start 结果不确定',true);};
   f.markDeleted();await f.manager.sweep();assert.equal(pairLoss(f.store,f.survivor)!.replacement!.state,'uncertain');
   const key='deletedReplacement:'+f.survivor.id,claim=f.store.setting<any>(key);
-                                        
+
   f.store.setSetting(key,{...claim,state:'staged',nextAt:0});
   const restarted=new DeletedSessions(f.store,{...DEFAULT_CONFIG},f.deps);await restarted.sweep();assert.equal(submits,1);
   f.store.adopt(claim.memberId,registration(f.dead.host,'late-confirmed-session'));f.deps.prepare=prepare;
@@ -158,7 +158,7 @@ test('Broker 保留删除恢复的部分启动预约，维护后沿用原会话�
   const f=fixture(t,{implicit:'on-demand'});await unattended(t,f);const {store,broker,c,x,codex}=f;
   const pair=store.pair(c.id,x.id),create=codex.create.bind(codex);
   codex.create=async(...args)=>{const input=await create(...args);store.adopt(args[0].id,input);throw Error('创建已完成，返回登记暂时失败');};
-                                   
+
   codex.emit('native',{address:store.endpoint(x.id)!.address,message:{method:'thread/deleted',params:{threadId:x.sessionId}}});
   await new Promise(resolve=>setImmediate(resolve));await broker.deletedSessions.sweep(true);
   const key='deletedReplacement:'+c.id,claim=store.setting<any>(key);assert.equal(claim.state,'failed');assert.equal(codex.created.length,1);
@@ -246,7 +246,7 @@ test('实际 Broker 允许找回历史后恢复原配对，托管接管不能绕
   const endpoint={...f.store.endpoint(f.x.id)!,configHome:home,nativeSession:{transcriptPath:file}};f.store.saveEndpoint(endpoint);f.broker.deletedSessions.observe(f.x,endpoint);
   const pair=f.store.pair(f.c.id,f.x.id);f.broker.deletedSessions.deleted(f.x,endpoint);unlinkSync(file);await f.broker.deletedSessions.sweep(true);
   await assert.rejects(f.broker.dispatch('pair.restore',{pair_id:pair.id}),{code:'pair_restore_unavailable'});
-                           
+
   await assert.rejects((f.broker as any).hostingTarget({peer_id:f.x.id},true),{code:'pair_restore_unavailable'});
   await assert.rejects((f.broker as any).hostingTarget({pair_id:pair.id},true),{code:'pair_restore_unavailable'});
   const actor={host:'claude',sessionId:'c',callId:'restore-picker'};
@@ -325,7 +325,7 @@ test('不确定创建会向仍存活的自有后台投递终止通知一次',asy
   const f=fixture(t,{implicit:'on-demand'});await unattended(t,f);f.store.pair(f.c.id,f.x.id);
   f.codex.create=async(...args)=>{await args[4]?.();throw new DeliveryError('timeout','创建已提交，响应未知',true);};
   f.broker.deletedSessions.deleted(f.x,f.store.endpoint(f.x.id)!);await f.broker.deletedSessions.sweep(true);
-                                     
+
   await new Promise(resolve=>setImmediate(resolve));await (f.broker as any).runtimeHealth.waitForIdle();
   assert.equal(f.claude.delivered.length,1);assert.match(f.claude.delivered[0]!.body,/no 2nd auto create/);
   await f.broker.deletedSessions.sweep(true);assert.equal(f.claude.delivered.length,1);

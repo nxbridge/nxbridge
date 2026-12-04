@@ -15,7 +15,7 @@ export function resolveNodeRuntime(pinned:string,env=persistentEnvironment()):st
   throw new BridgeError('node_missing','记录的 Node.js 已不存在，系统 PATH 中也没有 Node.js 24～26；请安装兼容版本，再用新 Node 运行私有目录 bin/nxbridge.cjs update 修复。');
 }
 
-                                              
+
 export function windowsNodeDiscovery():string{
   return [
     "$ErrorActionPreference='Stop'; $nxVars=@{}; $nxPaths=@();",

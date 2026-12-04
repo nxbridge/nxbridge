@@ -1,4 +1,4 @@
-                                                            
+
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,11 +9,11 @@ import {verifyPublish} from '../dist/install/runtime-install.js';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),source=path.join(root,'publish');
 const manifest=verifyPublish(source),top='nxbridge-'+manifest.version;
-                                                
+
 const releases=path.join(root,'artifacts','releases'),archive=path.join(releases,'nxbridge-'+manifest.buildId+'.zip');
 const expected=[...Object.keys(manifest.files),'publish.json'].sort();
 const sevenZip=process.platform==='win32'?'C:/Program Files/7-Zip/7z.exe':'7z';
-                                                   
+
 const tar=process.platform==='win32'?path.join(process.env.SystemRoot??'C:/Windows','System32','tar.exe'):process.platform==='linux'?'bsdtar':'tar';
 const run=(command,args,options={})=>execFileSync(command,args,{encoding:'utf8',windowsHide:true,...options});
 let hasSevenZip=false;try{run(sevenZip,['i'],{stdio:'ignore'});hasSevenZip=true;}catch{}
@@ -25,7 +25,7 @@ function check(file){
   const files=entries.filter(name=>!name.endsWith('/')).map(name=>name.slice(top.length+1)).sort();
   if(JSON.stringify(files)!==JSON.stringify(expected))throw Error('ZIP 文件清单与发布清单不一致');
   const directories=new Set([top+'/']);
-                                         
+
   const addDirectories=(directory,prefix)=>{for(const entry of fs.readdirSync(directory,{withFileTypes:true}))if(entry.isDirectory()){const relative=prefix+entry.name+'/';directories.add(relative);addDirectories(path.join(directory,entry.name),relative);}};
   addDirectories(source,top+'/');
   const details=run(tar,['-tvf',file]).split(/\r?\n/).filter(Boolean);
@@ -40,7 +40,7 @@ function check(file){
     if(/^Attributes = .*C/m.test(details))throw Error('ZIP 条目带有 NTFS 压缩属性 C');
     run(sevenZip,['t',file],{stdio:'ignore'});
   }
-                                                
+
   for(const name of expected){
     const sourceFile=path.join(source,name),wanted=name==='publish.json'?createHash('sha256').update(fs.readFileSync(sourceFile)).digest('hex'):manifest.files[name];
     let content;

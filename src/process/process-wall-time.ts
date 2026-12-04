@@ -4,7 +4,7 @@ import {promisify} from 'node:util';
 
 type LinuxClock={bootMs:number;ticksPerSecond:number};
 
-                                    
+
 export function processStartTimeUpperBound(procStart:string,platform:NodeJS.Platform,linux?:LinuxClock):number|undefined{
   if(platform==='darwin'){
     const start=Date.parse(procStart+' UTC');
@@ -13,7 +13,7 @@ export function processStartTimeUpperBound(procStart:string,platform:NodeJS.Plat
   if(!/^\d{1,20}$/.test(procStart))return;
   if(platform==='win32'){
     const time=BigInt(procStart),ms=Number(time/10000n-11644473600000n);
-                                                  
+
     return ms>=0&&ms<=Date.now()?ms+1:undefined;
   }
   if(platform==='linux'&&linux)return linux.bootMs+1000+(Number(procStart)+1)*1000/linux.ticksPerSecond;
@@ -21,7 +21,7 @@ export function processStartTimeUpperBound(procStart:string,platform:NodeJS.Plat
 
 let linuxClock:Promise<LinuxClock|undefined>|undefined;
 
-                                                              
+
 export async function processStartWallClock():Promise<(procStart:string)=>number|undefined>{
   const platform=process.platform;
   if(platform!=='linux')return procStart=>processStartTimeUpperBound(procStart,platform);

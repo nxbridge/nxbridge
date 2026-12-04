@@ -245,7 +245,7 @@ export class Broker {
         const id=this.subagentCompletions.reserve(peer,'native_existing');
         if(!id)throw new DeliveryError('wake_coalesced','父会话已有待消费的唤醒。');
         try{const turn=await(endpoint.daemon?this.daemons:adapters.codex).continueInjected(peer,endpoint);this.subagentCompletions.outcome(peer,id,'submitted',turn);return turn;}
-                                               
+
         catch(error){this.subagentCompletions.outcome(peer,id,'not_submitted');throw error;}
       }
     });
@@ -403,7 +403,7 @@ export class Broker {
           const {address,message}=args[0],session=message.params?.threadId??message.params?.thread?.id;
           const peer=typeof session==='string'?this.runtimePeer(session,address):undefined;
           if(!peer||!this.promotedObservers?.has(peer.id)&&!this.startupRoutes.incomplete(peer.id))return;
-                                                      
+
           this.health.observe(address,message);return;
         }
         if(synchronous){listener(...args);return;}
@@ -418,7 +418,7 @@ export class Broker {
         const peer=this.runtimePeer(message.params?.threadId,address),endpoint=peer?this.runtimeEndpoint(peer.id):undefined;
         if(peer&&endpoint&&endpoint.address===address)this.deletedSessions.deleted(peer,endpoint);
       }
-                                                 
+
       const lifecycle=['turn/started','turn/completed','hook/completed','item/started','item/completed','thread/tokenUsage/updated','error'].includes(message.method);
       const owner=lifecycle?this.runtimePeer(message.params?.threadId??message.params?.thread?.id,address):undefined;if(owner&&!this.enabled(owner.id))return;
       this.health.observe(address,message);if(message.method==='error'||message.method==='turn/completed')this.runtimeHealth.resetTurnCheck();
@@ -453,13 +453,13 @@ export class Broker {
           if(known?.sessionId===peer.sessionId)this.subagentCompletions.settle(peer,known.file,turnId);
         }
         if(peer)this.background('turn_end:'+peer.id,async()=>{await this.turnEnds.scan(this.store.peer(peer.id));const pair=this.store.pairFor(peer.id);if(pair)this.turnEnds.refresh(pair);});
-                                                                  
+
         if(peer&&message.params?.turn?.status==='failed'&&typeof message.params.turn.id==='string')this.pairAnomalies.integration(peer,{turnFailed:true,turnId:message.params.turn.id});
       }
       const ordinaryInput=(message.method==='item/started'||message.method==='item/completed')&&message.params?.item?.type==='userMessage';
       const peer=(message.method==='turn/started'||message.method==='hook/completed'||ordinaryInput)?owner:undefined;
       if(peer&&message.method==='turn/started'&&typeof message.params?.turn?.id==='string')this.codexDirect.continued(peer.id,message.params.turn.id);
-                                                                 
+
       if(peer&&ordinaryInput&&!message.params.item.content?.some((entry:any)=>isEmbeddedWake(entry.text)))this.store.updatePeer(peer.id,{activityAt:Date.now()});
       if(peer&&message.method==='turn/started')this.pairAnomalies.integration(peer,{turn:true,turnId:message.params?.turn?.id??message.params?.turnId});
       const run=message.params?.run;
@@ -468,7 +468,7 @@ export class Broker {
         const guarded=run.status==='completed'?hookGuardTimeout(run.entries):undefined;
         const nativeHook=typeof run.eventName==='string'&&run.eventName.length<=64&&typeof run.durationMs==='number'&&Number.isFinite(run.durationMs)&&run.durationMs>=0?{event:run.eventName,durationMs:run.durationMs}:undefined;
         if(run.status==='failed'||guarded){
-                                               
+
           this.store.event('hook.native.failed',{peerId:peer.id,sessionId:peer.sessionId,turnId:message.params?.turnId,event:run.eventName,startedAt:run.startedAt,completedAt:run.completedAt,durationMs:run.durationMs});
           this.pairAnomalies.integration(peer,{nativeHook,hookRuntime,hookError:guarded||(run.entries??[]).filter((entry:any)=>entry.kind==='error').map((entry:any)=>entry.text).join('; ')||'no detail'});
           this.refreshHookTrust(peer);
@@ -495,7 +495,7 @@ export class Broker {
       if(matches.length>1)return;
       const peer=await this.windowRecovery.register(r),ep=this.runtimeEndpoint(peer.id);if(ep)this.deletedSessions.observe(peer,ep);this.background('codex_observe:'+peer.id,()=>this.observeActiveCodex(peer));this.wakeScheduledDelivery(peer.id);
     });
-                                            
+
     on(adapters.codex,'sessionPolicy',({memberId,sessionId,policy,runtimeId})=>{const peer=this.store.getPeer(memberId);if(peer&&peer.sessionId===sessionId&&this.store.pairFor(peer.id)&&(!hostingRecord(this.store,peer)?.verificationRuntimeId||hostingRecord(this.store,peer)?.verificationRuntimeId===runtimeId))writeHosting(this.store,peer,{policy,verifying:false,verified:true,verificationError:undefined});},true);
     on(adapters.codex,'sessionVerifying',({memberId,sessionId,runtimeId,endpoint})=>{const peer=this.store.getPeer(memberId);if(peer&&peer.owner==='nxbridge'&&peer.sessionId===sessionId&&this.store.pairFor(peer.id))writeHosting(this.store,peer,{verifying:true,verified:false,verificationRuntimeId:runtimeId,verificationEndpoint:endpoint,verificationTakeoverId:undefined,verificationError:undefined});},true);
     on(adapters.codex,'sessionVerified',({memberId,sessionId,runtimeId})=>{
@@ -572,10 +572,10 @@ export class Broker {
     const current=()=>!this.stopped&&this.enabled(peer.id)&&codexUserWindow(this.store.peer(peer.id))&&this.store.peer(peer.id).sessionId===peer.sessionId&&this.store.endpoint(peer.id)?.epoch===endpoint.epoch;
     let observed=peer;
     const work=(async()=>{
-                                      
+
       do{
         this.codexObservationRefresh.delete(key);
-                                                
+
         await this.adapters.codex.observeActive(observed,endpoint);if(!current())return;
         const revision=this.health.revision(endpoint.address,peer.sessionId!),snapshot=await this.adapters.codex.injectionState(peer,endpoint);if(!current())return;
         this.health.read(endpoint.address,snapshot.thread,revision);
@@ -590,14 +590,14 @@ export class Broker {
   private async releaseIdleCodexSubscriptions(address?:string,legacySessionId?:string,wait=true):Promise<void>{
     const adapter=this.adapters.codex;
     const pending:Promise<unknown>[]=[];
-                                          
+
     const targets=new Map<string,{peer:Peer;endpoint:Endpoint}>();
     for(const peer of this.store.peers())if(codexUserWindow(peer)&&peer.sessionId)for(const endpoint of this.store.endpoints(peer.id))if(endpoint.active||adapter.hasSubscription(peer,endpoint))targets.set(endpoint.address+'|'+peer.sessionId,{peer,endpoint});
     for(const target of adapter.userSubscriptions())targets.set(target.endpoint.address+'|'+target.peer.sessionId,target);
     for(const {peer,endpoint} of targets.values()){
       if(!codexUserWindow(peer)||!codexUserWindow(this.store.peer(peer.id))||endpoint.mode!=='app-server'||endpoint.daemon||address&&endpoint.address!==address)continue;
       const key=endpoint.address+'|'+peer.sessionId,fenceKey=codexForegroundEndKey(endpoint.address,peer.sessionId!),runtime=runtimeFor(this.home,{endpoint:endpoint.address})?.value;
-                                               
+
       if(address&&(!legacySessionId||legacySessionId===peer.sessionId)&&(legacySessionId||adapter.hasSubscription(peer,endpoint)||this.store.pendingCount(peer.id))&&(legacySessionId||runtime?.threadUnloadDelaySecs===0))this.store.setSetting(fenceKey,{runtimeId:runtime?.id,pid:runtime?.pid,procStart:runtime?.procStart,epoch:endpoint.epoch,exact:!!legacySessionId} satisfies CodexForegroundEnd);
       const checking=this.codexSubscriptionChecks.get(key);
       if(checking){pending.push(checking);continue;}
@@ -614,15 +614,15 @@ export class Broker {
       if(!canRelease())continue;
       const work=this.store.faults.run('codex_subscription:'+key,async()=>{
         const result=await adapter.releaseIdle(peer,endpoint,canRelease,!!codexForegroundEnd(this.store,peer,endpoint));
-                                                     
+
         const ended=codexForegroundEnd(this.store,peer,endpoint),currentRuntime=ended?runtimeFor(this.home,{endpoint:endpoint.address})?.value:undefined;
-                                                        
+
         const sameRuntime=currentRuntime?.id===ended?.runtimeId&&currentRuntime?.pid===ended?.pid&&currentRuntime?.procStart===ended?.procStart;
         const legacyClosed=sameRuntime&&currentRuntime?.kind==='owned'&&currentRuntime.threadUnloadDelaySecs!==0&&ended?.exact&&(result==='released'||result==='idle');
         if((result==='unloaded'||legacyClosed)&&canRelease()&&this.store.peer(peer.id).sessionId===peer.sessionId&&this.store.endpoint(peer.id)?.epoch===endpoint.epoch){closeHostedWindow(this.store,this.store.peer(peer.id),endpoint.epoch);if(ended)this.store.setSetting(fenceKey,null);}
         else if(ended&&canRelease()){
           if(currentRuntime&&!sameRuntime){this.store.setSetting(fenceKey,null);return;}
-                                                   
+
           if(sameRuntime&&currentRuntime?.threadUnloadDelaySecs===0&&ended.released&&result==='idle')this.store.setSetting(fenceKey,null);
           else if(result==='released'||result==='idle')this.store.setSetting(fenceKey,{...ended,released:true});
         }
@@ -658,7 +658,7 @@ export class Broker {
   }
   private syncLaunchPreferences():void{
     const preferred:Partial<Record<Host,string>>={},pairs=this.store.pairs();
-                                       
+
     if(pairs.length===1)for(const host of ['codex','claude'] as const){const peer=this.store.getPeer(pairs[0]![host]);if(peer?.owner==='user'&&peer.sessionId)preferred[host]=peer.sessionId;}
     const key=JSON.stringify(preferred);if(key===this.launchPreferenceKey)return;
     setPreferredProfiles(this.home,preferred);
@@ -667,7 +667,7 @@ export class Broker {
   async start(custody?:CustodyAcquisition,trace?:import('./startup-diagnostics.js').BrokerStartupDiagnostics,onServing?:()=>void):Promise<void>{
     this.startupActive=true;
     if(custody)this.handoff='acquiring';
-                                           
+
     trace?.mark('reconcile','begin');
     this.communicationTips.cooperation.restarted();
     await this.pumpStage('startup_legacy',()=>{captureLegacyTakeovers(this.store,this.home);});
@@ -684,7 +684,7 @@ export class Broker {
     this.questions.recoverAfterStart();
     await this.deliveryHealth.reconcileAtStartup(this.store,interrupted);
     trace?.mark('reconcile','end');
-                                         
+
     this.turnEnds.recoverAtStartup(()=>!this.producersPaused);
     this.startupServing=true;onServing?.();trace?.mark('serving','end',undefined,this.runtime?.generation);
     const acquire=()=>this.adapters.codex.acquireHandoff(custody!,trace?.measure);
@@ -705,7 +705,7 @@ export class Broker {
     this.scheduling=true;this.armSchedulers(promoted);
     await waitForStartupCatchup(catchingUp);
     this.promotedObservers=undefined;
-                                            
+
     const endpoints=[...new Set(this.store.endpoints().filter(e=>e.mode==='app-server'&&this.enabled(e.peerId)&&!this.memberLifecycle.ownedCodexRoute(e.peerId)).map(e=>e.address))];
     trace?.mark('connect_other_endpoints','begin');
     await Promise.allSettled(endpoints.map(e=>this.adapters.codex.connect(e).catch(error=>{
@@ -733,7 +733,7 @@ export class Broker {
         this.background('managed_exits',()=>this.memberLifecycle.observeManagedExits());
         this.background('timer_pump',()=>this.pump());
       }else{
-                                         
+
         for(const id of targets)this.wakeQueuedRecovery(id);
       }
       observeBrokerReachable(this.home);
@@ -818,7 +818,7 @@ export class Broker {
     this.deliveryWakes.add(id);
     if(waking)return;
     void this.runtimeHealth.trackHealth((async()=>{
-                                          
+
       await this.pumping;
       const ids=[...this.deliveryWakes];this.deliveryWakes.clear();
       if(this.producersPaused)return;
@@ -835,7 +835,7 @@ export class Broker {
   private wakeMemberRecovery(id:string):void{
     if(!this.scheduling||this.producersPaused)return;
     this.background('member_recovery_signal:'+id,async()=>{
-                                       
+
       await this.memberLifecycle.recoveryWork(id);
       if(this.producersPaused)return;
       if(await this.memberLifecycle.schedulePairedRecovery(id,this.queuedDelivery(id)))this.wakeScheduledDelivery(id);
@@ -845,7 +845,7 @@ export class Broker {
     for(const ep of this.store.endpoints())if(ep.active&&ep.mode==='app-server'&&ep.address===address){
       if(!this.enabled(ep.peerId))continue;
       this.store.saveEndpoint({...ep,active:false});const peer=this.store.peer(ep.peerId);
-                                              
+
       if(peer.state!=='offline'&&!(peer.state==='paused'&&this.memberLifecycle.isRestarting(peer.id)))this.store.updatePeer(peer.id,{state:'offline'});
       if(peer.owner==='nxbridge')this.wakeMemberRecovery(peer.id);
     }
@@ -878,7 +878,7 @@ export class Broker {
     const target=this.store.pairFor(id)?.codex??id;
     if(!this.startupRoutes.blocked(target))return false;
     const route=this.memberLifecycle.ownedCodexRoute(target);
-                                            
+
     return !!route&&this.adapters.codex.hasSubscription(route.peer,route.endpoint);
   }
   private async track<T>(work:()=>Promise<T>):Promise<T>{
@@ -1015,7 +1015,7 @@ export class Broker {
     if(!['root','fork'].includes(peer.kind))throw new BridgeError('unverified_parent','父链没有到达可核验的独立主会话。');
     return peer;
   }
-                                              
+
   private partnerActor(input:Actor):Peer {
     if(input.host!=='codex')return this.actor(input);
     const peer=this.store.resolve(input);
@@ -1046,7 +1046,7 @@ export class Broker {
     const ownIngress=(value:Endpoint)=>value.mode==='embedded'&&value.processKind==='app-server'&&!value.daemon&&value.pid===source.pid&&value.procStart===source.procStart;
     if(this.stopped||current.owner!=='nxbridge'||current.sessionId!==input.sessionId||this.store.bindings.current(peer.id)||endpoints.some(value=>value.active&&value.epoch!==endpoint.epoch&&!ownIngress(value)))throw new BridgeError('session_changed','托管路由或窗口已变化，未恢复观察端点。');
     this.store.transaction(()=>{
-                                               
+
       for(const value of endpoints)if(value.active&&ownIngress(value))this.store.deactivate(peer.id,value.epoch);
       this.store.saveEndpoint({...endpoint,active:true,seenAt:Date.now()});
       this.store.updatePeer(peer.id,{...(current.state==='offline'?{state:'unknown' as const}:{}),launchFailure:undefined});
@@ -1064,7 +1064,7 @@ export class Broker {
       try{
         const runtime=runtimeFor(this.home,{peerId:peer.id})?.value;
         if(runtime?.kind!=='owned'||runtime.state!=='ready'||!runtime.pid||!runtime.procStart||!endpoints.some(value=>value.mode==='app-server'&&!value.daemon&&value.address===runtime.endpoint))return;
-                                                
+
         await this.restoreOwnedCodexIngress({host:'codex',sessionId:peer.sessionId,cwd:peer.cwd,endpoint:{mode:'embedded',address:'',epoch:'owned-observer',pid:runtime.pid,procStart:runtime.procStart,processKind:'app-server'}},[peer]);
         const restored=this.store.endpoint(peer.id);
         if(restored?.mode==='app-server'&&restored.address===runtime.endpoint)await this.adapters.codex.attach(this.store.peer(peer.id),restored);
@@ -1145,12 +1145,12 @@ export class Broker {
   }
   private selectionSend(intent:SendIntent,wake=true,selectedPair?:Pair):unknown{
     this.deletedSessions.bootstrapSelected(this.actor(intent.actor));
-                                             
+
     return selectedPair?this.acceptMessage(this.partnerActor(intent.actor),selectedPair,intent,wake):this.send(intent,wake);
   }
   private async selectionDelivery(result:unknown,target:Peer):Promise<unknown>{
     if(this.deletedSessions.pendingCreation(target.id)){
-                                                                                                                          
+
       const message='partner selected but its session start is unconfirmed: launch sent, identity not verified yet; pairing kept, no second create. wait for it to register (nxbridge status); if it never does, tell user (they may unpair or choose another).';
       return{...result as object,status:'launch_precondition',launch_precondition:{code:'session_unverified',message,member_id:target.id},message};
     }
@@ -1211,7 +1211,7 @@ export class Broker {
     return pair?{...await this.selectionDelivery(result,this.store.peer(pair[otherHost(sender.host)])) as object,selection_id:p.selection_id}:result;
   }
   private async resumeRestoredPair(pair:Pair,homes?:ReadonlyMap<string,string>):Promise<void>{
-                                        
+
     this.memberLifecycle.cancelRetirements([pair.claude,pair.codex]);
     for(const id of [pair.claude,pair.codex]){
       const peer=this.store.peer(id);if(peer.owner!=='nxbridge')continue;
@@ -1221,7 +1221,7 @@ export class Broker {
       try{await this.memberLifecycle.prepare(peer);}
       catch(error){
         if(error instanceof RuntimeRecoveryHold)continue;
-                                                  
+
         if(!this.store.peer(id).launchFailure)this.store.updatePeer(id,{launchFailure:{at:Date.now(),...(error instanceof BridgeError?{code:error.code}:{}),message:describeError(error).slice(0,1200)}});
         this.store.event('pair.partner.start.failed',{peerId:id,error:describeError(error)});
       }
@@ -1395,7 +1395,7 @@ export class Broker {
       if(!replyTo&&input.auto_reply_to&&input.auto_reply_text&&sender.host==='claude'&&!input.actor.via&&sender.sessionId===input.actor.sessionId){
         try{
           const original=this.store.message(input.auto_reply_to);
-                                                            
+
           if(original.pairId===pair.id&&original.to===sender.id&&original.from===pair.codex&&input.auto_reply_text.includes(this.references.message(original).replaceAll('</cross-session-message>','&lt;/cross-session-message&gt;'))){replyTo=original.id;source='auto';}
         }catch(error){if(!(error instanceof BridgeError)||!['message_missing','ref_missing'].includes(error.code))throw error;}
       }
@@ -1422,7 +1422,7 @@ export class Broker {
         route_recovery_pending:true,message:'saved; route recovery pending; not submitted or awakened by this request'};
     }
     await this.syncPendingWindows(invokingPair?new Set([invokingPair.claude,invokingPair.codex]):undefined);
-                                           
+
     if(!this.store.pairFor(invoking.id))refreshRestoreObservations(this.store,true);
     if(pairLoss(this.store,invoking))return this.store.selections.create(invoking,input.actor,this.config,input,'pair_lost');
     const held=this.windowRecovery.hold(input,this.config);if(held)return held;
@@ -1476,7 +1476,7 @@ export class Broker {
   }
   private async syncPendingWindows(peerIds?:ReadonlySet<string>):Promise<void>{
     if(!peerIds)await this.pumpStage('daemon_sync',()=>this.daemons.sync());
-                                         
+
     const peers=peerIds?[...peerIds].map(id=>this.store.peer(id)):this.store.peers();
     await Promise.allSettled(peers.map(peer=>this.pumpStage('paused_window:'+peer.id,async()=>{
       if(peer.state!=='paused'||!this.enabled(peer.id)||this.memberLifecycle.isRestarting(peer.id))return;
@@ -1511,7 +1511,7 @@ export class Broker {
     const requestedNotice=p.notice_id?this.deliveryHealth.get(pair.id,sender.id,p.notice_id):undefined;
     if(p.admit!==false&&requestedNotice?.readyOnly&&!p.ready_boundary)return{notices:[],deferred:true};
     const scope=this.runtimeHealth.noticeScope(pair,sender),offered=await this.runtimeHealth.prepareNotices(p.actor,p.notice_id?[p.notice_id]:undefined,false);
-                                               
+
     if(p.admit!==false&&p.ready_boundary&&sender.host==='claude')await this.turnEnds.scan(this.store.peer(pair.codex));
     return this.store.transaction(()=>{
     const current=this.actor(p.actor),currentPair=this.store.pairFor(current.id);
@@ -1522,9 +1522,9 @@ export class Broker {
     const notices=p.admit===false?offered:this.runtimeHealth.admitNotices(currentPair,current,offered,scope,false,p.ready_boundary===true);
     const rotations:RuntimeNotice[]=this.store.contextNotices(sender.id).map(rotation=>({id:rotation.id,message:contextNotice(rotation,this.store.peer(rotation.peerId)),state:'pending',source:'context_rotation',wake:false}));
     const selected=[...rotations.filter(n=>(!p.notice_id||n.id===p.notice_id)&&(p.admit===false||this.store.admitContextNotice(sender.id,n.id))),...notices];
-                                            
+
     const recovery=this.runtimeHealth.outageRecovery(sender,p.admit!==false,p.notice_id);if(recovery)selected.push(recovery);
-                                                 
+
     return{notices:p.admit===false?selected.filter(n=>!n.readyOnly||this.store.endpoint(current.id)?.modRevision===MOD_REVISION&&this.turnEnds.ready(currentPair)).map(noticeSignal):selected};
     });
   }
@@ -1574,7 +1574,7 @@ export class Broker {
   private async modRead(actor:Actor,operation:ModReadOperation,receipt:ModReadReceipt,endpointEpoch:string,nativeHealth?:TurnHealth):Promise<unknown>{
     const {peer,endpoint:ownEndpoint}=this.modReadPeer(actor,receipt,endpointEpoch),pair=this.store.pairFor(peer.id);
     if(!this.enabled(peer.id))return operation==='monitor'?{...this.offResult(peer),notices:[]}:this.offResult(peer);
-                                        
+
     return this.store.transaction(()=>{
     if(nativeHealth&&(!ownEndpoint.nativeHealth||nativeHealth.lastEventAt>ownEndpoint.nativeHealth.lastEventAt)){
       this.store.saveEndpoint({...ownEndpoint,nativeHealth:{...nativeHealth,source:'native-mod'}});this.turnEnds.native(peer,nativeHealth);
@@ -1584,7 +1584,7 @@ export class Broker {
       const changed=changeNotices(this.store,peer,{admit:false});if(changed.length)return{notices:changed};
       const loss=pairLoss(this.store,peer);if(loss)return{notices:lossNotices(this.store,peer,loss,{admit:false})};
       if(!pair||pair.paused||['paused','needsHuman','offline'].includes(peer.state))return{notices:[]};
-                                                        
+
       this.runtimeHealth.refreshNoticeConditions(pair,'mod_monitor');
       const recovery=this.runtimeHealth.outageRecovery(peer,false);
       return{notices:[...this.store.contextNotices(peer.id).map(n=>({id:n.id,source:'context_rotation',wake:false})),...this.deliveryHealth.peek(pair.id,peer.id).filter(n=>!n.readyOnly||this.turnEnds.ready(pair)).map(noticeSignal),...(recovery?[noticeSignal(recovery)]:[])]};
@@ -1596,7 +1596,7 @@ export class Broker {
     return{completion_guard:this.turnEnds.status(peer),incidents:this.runtimeHealth.incidentViews([peer.id,...(partner?[partner.id]:[])]),notes:this.runtimeHealth.incidentNotes(partner?[partner.id]:[],peer.id),paired:!!pair,self:{id:peer.id,state:peer.state,enabled:this.enabled(peer.id)},...(loss?{pair_lost:loss}:{}),...(permission?{permission_guidance:permission}:{}),...(pair?{paused:pair.paused,waiting_context:(this.store.bindings.current(partner!.id)?.transitioning===true||endpoint?.pendingContext===true)&&this.store.pendingCount(partner!.id)>0,partner:{state:partner!.state,enabled:this.enabled(partner!.id),...this.runtimeHealth.deliveryGuidance(partner!),...(health?.nativeIssue?{native_issue:health.nativeIssue}:{}),...(health?{health:{state:health.state,progressEvidence:health.progressEvidence,...(health.retry?{retry:health.retry}:{}),...(health.modelRequest?{modelRequest:health.modelRequest}:{})}}:{})}}:{}),
       ...(pair?{delivery_admission:this.runtimeHealth.deliveryAdmission(peer,pair)}:{}),
       integrationIssues:this.integrationIssues([peer.id,...(partner?[partner.id]:[])]),
-                                                           
+
       ...((action=>action?{integrationAction:action}:{})(reloadAction(this.store,peer.id,this.pairAnomalies.issues(peer.id).find(issue=>issue.kind==='mod_stale')?.firstSeenAt,MOD_REVISION)))};
     });
   }
@@ -1652,7 +1652,7 @@ export class Broker {
     if(this.profiles.blocks(peer))return{messages:[],status:'held',partner_profile:this.profiles.view(peer)};
     if(pair.paused||peer.state==='paused'||peer.state==='needsHuman')return{messages:[],status:'paused'};
     const activation=this.memberLifecycle.deliveryActivationHold(peer.id);if(activation)return{messages:[],status:'held',reason:activation};
-                           
+
     const endpoint=this.store.endpoint(peer.id);
     if(endpoint?.mode!=='embedded'&&!(peer.host==='codex'&&endpoint?.mode==='app-server'))return{status:'automatic'};
     const key=`receive:${peer.id}:${actor.binding?.epoch??actor.sessionId}:${actor.callId}`,cached=this.store.setting<{messages:{message:string}[];status:string}>(key);
@@ -1663,7 +1663,7 @@ export class Broker {
         const body=this.deliveryBody(m);if(body===undefined)continue;
         const message={message_id:m.id,from:modelPeerName(this.store.peer(m.from)),message:body,...(m.replyExpected?{reply_expected:true}:{}),...(m.inReplyTo?{in_reply_to:m.inReplyTo}:{}),...(m.via?{via:m.via}:{})};
         const size=Buffer.byteLength(JSON.stringify(message))+(messages.length?1:0);
-                                                   
+
         if(messages.length&&bytes+size>RECEIVE_BATCH_BYTES)break;
         if(!this.store.claim(m.id))continue;
         messages.push(message);bytes+=size;this.store.transition(m.id,'unknown','取件结果已生成，等待宿主工具完成证据');
@@ -1677,7 +1677,7 @@ export class Broker {
     try{return this.references.message(message);}
     catch(error){
       if(!(error instanceof BridgeError)||error.code!=='ref_missing')throw error;
-                                   
+
       this.store.transition(message.id,'expired',undefined,describeError(error));return undefined;
     }
   }
@@ -1698,7 +1698,7 @@ export class Broker {
     const absent=new Set<string>(),repairKey='codexHistoryRepair:'+peer.id;
     if(!this.store.restartUnsettled(peer.id)){if(this.store.setting(repairKey))this.store.setSetting(repairKey,null);return absent;}
     const attempts=this.codexDirect.status(peer.id)?.attempts??[],cursor=attempts.flatMap(attempt=>attempt.historyCursor?[attempt.historyCursor]:[]).sort((a,b)=>a.offset-b.offset)[0];
-                                              
+
     const scan=this.store.setting<{sessionId:string;path:string;checkpoint:HistoryCheckpoint}>(repairKey);
     let resume=scan?.sessionId===peer.sessionId&&scan.path===thread.path?scan.checkpoint:undefined;
     let history:Awaited<ReturnType<typeof readCodexHistory>>;
@@ -1711,7 +1711,7 @@ export class Broker {
     }while(!history.complete);
     const receipts=[...history.receipts,...(thread.turns??[]).flatMap(turn=>(turn.items??[]).flatMap((item:any)=>codexContextReceipts(item,turn.id)))];
     for(const receipt of receipts)this.observeCodexContext(peer,receipt,'重启前只读历史');
-                                            
+
     for(const message of this.store.reconcilable(peer.id))if((!cursor||attempts.some(attempt=>attempt.id===message.id&&attempt.historyCursor))&&!receipts.some(receipt=>receipt.messageId===message.id))absent.add(message.id);
     return absent;
   }
@@ -1736,7 +1736,7 @@ export class Broker {
     try{
       await withCodexRestartTiming({kind:'identity_migration',brokerGeneration:this.runtime?.generation},timing=>this.store.event('codex.restart.timing',timing),async()=>{
         traceCodexRestartTarget(peer,endpoint);timeCodexRestart('guard',()=>guard(false));
-                                                              
+
         const result=await this.adapters.codex.restart(peer,endpoint,stage=>timeCodexRestart('guard',()=>guard(stage!=='prepare')),{identityMigration:true,requesterSession:codexRequester(this.store,peer),verifyDelivery});
         traceCodexRestartReplacement(undefined,result.pid);
         timeCodexRestart('broker_post_ack',()=>{
@@ -1763,7 +1763,7 @@ export class Broker {
     if(this.producersPaused)return Promise.resolve();
     if(this.pumping){this.pumpRequested=true;return this.pumping;}
     if(!this.store.faults.ready('pump'))return Promise.resolve();
-                                            
+
     const drain=async()=>{
       try{do{this.pumpRequested=false;await this.pumpOnce();}while(this.pumpRequested&&!this.producersPaused);this.store.faults.recovered('pump');}
       catch(error){this.pumpRequested=false;this.pumpFailed('pump',error);}
@@ -1780,7 +1780,7 @@ export class Broker {
   }
   private async pumpStage(stage:string,work:()=>unknown|Promise<unknown>):Promise<boolean>{
     const result=await this.store.faults.run(stage,work);
-                                                      
+
     if(this.startupActive)await yieldToIo();
     return result;
   }
@@ -1825,18 +1825,18 @@ export class Broker {
       await this.pumpStage('turn_health',()=>this.runtimeHealth.checkTurnHealth());
       if(this.producersPaused)return;
       if(Date.now()-this.lastMaintenance>({...DEFAULT_RETENTION,...this.config.retention}).maintenanceIntervalMs)await this.pumpStage('maintenance',()=>this.maintain());
-                                             
+
       if(!foregroundReady||!windowsReady||!pendingReady||!identitiesReady)return;
       const byTarget=new Map<string,PendingMessageFacts[]>();for(const m of this.store.pendingFacts()){const list=byTarget.get(m.to)??[];list.push(m);byTarget.set(m.to,list);}
       for(const id of this.deliveryCandidates(byTarget.keys()))if(!byTarget.has(id))byTarget.set(id,[]);
-                                   
+
       for(const id of byTarget.keys())if(!recoveries.has(id))recoveries.set(id,this.memberLifecycle.schedulePairedRecovery(id,true));
       const deliveries=[...byTarget].map(([id,messages])=>this.pumpStage('delivery:'+id,async()=>{
         if(this.startupBlocked(id))return SKIPPED;
-                                               
+
         const recovering=this.memberLifecycle.recoveryWork(id);if(recovering&&this.memberLifecycle.isRestoring(id))return this.memberLifecycle.deferRecoveryDelivery(id,recovering);
         if(!await recoveries.get(id))return SKIPPED;
-                                                 
+
         const route=this.deliveryTarget(id,messages[0]?.id??null);if(!route)return SKIPPED;
         const {peer:target,endpoint}=route;
         try{
@@ -1874,7 +1874,7 @@ export class Broker {
               const result=await this.adapters.claude.deliver(target,endpoint,delivery,sender);
               if(result.state!=='expired')this.runtimeHealth.deliverySucceeded(target,endpoint);
               const current=this.store.message(message.id);
-                                                  
+
               if(current.state==='sending')this.store.transition(message.id,result.state==='expired'?'accepted':result.state,result.evidence);
               if(result.state==='expired'){this.memberLifecycle.delayRetry(id,1000);break;}
             }catch(error){
@@ -1926,7 +1926,7 @@ export class Broker {
     if(message.pairId===this.store.pairFor(peer.id)?.id&&receipt.turnId!=='persisted-history')
       this.memberLifecycle.codexRecycle.observeDeliveredTurn(peer,receipt.turnId,'received');
     const current=this.store.peer(peer.id);
-                                      
+
     if(!context||context.sessionId===current.sessionId&&context.epoch===this.store.bindings.current(peer.id)?.epoch)this.communicationTips.partnerReceived(current,message);
   }
   async reconcile(peerId?:string,exclude?:ReadonlySet<string>):Promise<boolean>{
@@ -1944,7 +1944,7 @@ export class Broker {
         let target:{endpoint:Endpoint;sessionId:string|null}|undefined;
         try{
           const peer=this.store.peer(id);if(peer.host!=='codex'||!this.enabled(id))return false;
-                                               
+
           const endpoint=this.store.endpoint(id)??this.store.endpoints(id).filter(e=>e.mode==='app-server'||e.daemon).sort((a,b)=>a.seenAt-b.seenAt).at(-1);
           if(endpoint?.mode!=='app-server'&&!endpoint?.daemon)return false;
           target={endpoint,sessionId:peer.sessionId};
@@ -1960,7 +1960,7 @@ export class Broker {
         }catch(error){
           if(this.stopped)return false;
           const code=(error as {code?:string})?.code,missingSocket=code==='ENOENT'&&(error as {syscall?:string}).syscall==='connect';
-                                                  
+
           if(target&&!target.endpoint.active&&(missingSocket||['ECONNREFUSED','ECONNRESET','EPIPE','ETIMEDOUT','ERR_STREAM_PREMATURE_CLOSE','proxy_closed','disconnected','timeout'].includes(code??''))){
             if(!this.reconcileOffline.has(id))this.store.event('reconcile.offline',{peerId:id,endpoint:target.endpoint.address,error:describeError(error)});
             this.reconcileOffline.set(id,{...target,retryAt:Date.now()+60000});this.store.faults.recovered('reconcile:'+id);
@@ -2041,7 +2041,7 @@ export class Broker {
       else if(view.wake&&Date.now()-view.wake.at>=30000)reason=view.wake.state==='queued'?'提醒已入队，尚未观察到主线程消费':'原生已接受提醒，尚未确认主线程继续';
       else if(view.needsWake&&retry?.anchor===view.batchId&&(retry.exhausted||retry.error))reason=retry.exhausted?'唤醒次数已用完，自动尝试已停止':'唤醒通道未通过核验：'+retry.error;
       else if(observation.state==='stale'||peer.state==='busy'&&observation.state!=='ended')reason=subagentObservationReason('stale');
-                                                
+
       else if(peer.state==='busy'&&observation.state==='ended'&&Date.now()-(observation.closedAt??Date.now())>=CODEX_WAKE_RETRY_MS)reason=subagentObservationReason('ended');
     }
     const hold=reason&&view?.batchId?{batchId:view.batchId,reason,...(observing?{observing:true as const}:{})}:null,previous=this.pairAnomalies.evidence(peer).subagentHold;
@@ -2077,7 +2077,7 @@ export class Broker {
           if(turnId)accepted(turnId);return turnId;
         })?undefined:false;
       }catch(error){
-                                                      
+
         const safe=error instanceof DeliveryError&&!error.uncertain&&['attach_failed','disconnected','timeout','daemon_identity_changed','-32601','method_not_found','unsupported'].includes(error.code);
         if(!safe||!guard()||peer.owner==='nxbridge'&&!endpoint.daemon&&!this.adapters.codex.hasSubscription(peer,endpoint))throw error;
         this.store.event('subagent.wake.fallback',{peerId:peer.id,batchId:batch,reason:error.code});
@@ -2235,7 +2235,7 @@ export class Broker {
     try{
       this.store.setSetting(resultKey,{...response,state:failed?'preparing':'interrupting'});
       const rpc=await this.adapters.codex.connect(endpoint.address);
-                                                 
+
       let fresh=this.runtimeHealth.modelRequestHealth(peer,endpoint,this.health.get(endpoint.address,peer.sessionId!));
       if(fresh?.state==='networkRetrying')await requireExternalTerminal(terminalOrigin);
       guard();
@@ -2267,7 +2267,7 @@ export class Broker {
       });
       queued=request;
       const current=this.store.updatePeer(peer.id,{state:'ready'});
-                                               
+
       this.codexDirect.nativeReady(current,endpoint,pair.id);
       releaseRestart();
       await this.signalCodexWake(current,endpoint);
@@ -2313,7 +2313,7 @@ export class Broker {
         const current=()=>!this.stopped&&this.enabled(peer.id)&&this.store.getPeer(peer.id)?.sessionId===peer.sessionId
           &&this.store.endpoints(peer.id).some(ep=>ep.epoch===endpoint.epoch&&ep.active&&ep.address===endpoint.address&&ep.pid===endpoint.pid&&ep.procStart===endpoint.procStart&&ep.runtimeId===endpoint.runtimeId);
         observations.push(this.pumpStage('subagent_observe:'+peer.id,async()=>{
-                                           
+
         if((!runtime||!codexRuntimeEndpoint(endpoint,runtime))&&endpoint.pid&&endpoint.procStart&&await ownedProcessState({pid:endpoint.pid,startedAt:endpoint.procStart})==='dead'){
           if(current()){this.store.deactivate(peer.id,endpoint.epoch);if(!this.store.endpoint(peer.id))this.store.updatePeer(peer.id,{state:'offline'});}
           return;
@@ -2358,7 +2358,7 @@ export class Broker {
       if(selected.pair!.paused)throw new BridgeError('pair_paused','当前配对已暂停，未执行自动重启。');
       if(this.store.peer(peer.id).state!=='ready')throw new BridgeError('session_busy','搭档尚未就绪，未执行重启。');
       if([selected.pair!.claude,peer.id].some(id=>this.store.bindings.current(id)?.transitioning||this.store.endpoint(id)?.pendingContext))throw new BridgeError('context_transition','配对窗口正在切换上下文，未执行重启。');
-                                            
+
       const unsettled=this.store.partnerRestartUnsettled(selected.pair!.id,peer.id,verifiedUnknown,checkDelivery);
       if(unsettled)throw new BridgeError('delivery_unsettled',`发往目标 Codex 的消息 ${unsettled.id} 仍为 ${unsettled.state}，未执行重启。`);
       checkDelivery=false;
@@ -2370,10 +2370,10 @@ export class Broker {
     const current=this.store.peer(peer.id);
     if(this.stopped||current.owner!=='nxbridge'||current.sessionId!==peer.sessionId)throw new BridgeError('session_changed','会话归属或身份已经变化，未执行重启。');
     if(pair&&this.store.pairFor(peer.id)?.id!==pair.id)throw new BridgeError('session_changed','目标配对已经切换或解除，未执行重启。');
-                                              
+
     const currentEndpoint=this.store.endpoint(peer.id)??(identityMigration?this.store.endpoints(peer.id).filter(value=>value.mode==='app-server').sort((a,b)=>b.seenAt-a.seenAt)[0]:undefined);
     if(!codexRuntimeEndpoint(currentEndpoint,endpoint,'route')||this.store.endpoints(peer.id).some(e=>e.active&&e.mode==='embedded'))throw new BridgeError('session_changed','目标端点已经变化或接入用户窗口，未执行重启。');
-                                                   
+
     if(identityMigration?['paused','needsHuman'].includes(current.state):selector?.preserve_pause?!codexOpenRestartEligible(current):!['ready','paused'].includes(current.state))throw new BridgeError('session_busy','目标未处于空闲状态，未执行重启；不会中断任务、问题或审批。');
     if(this.store.questions(true).some(q=>q.from===peer.id||q.to===peer.id))throw new BridgeError('question_pending','目标有挂起问题，未执行重启；请先回答或升级当前问题。');
     const unsettled=!selector?.partner&&(checkDelivery||!identityMigration&&!beforeReconcile)?this.store.restartUnsettled(peer.id,identityMigration?absent:undefined,{verifiedUnknown,checkUnknown:checkDelivery}):undefined;
@@ -2392,7 +2392,7 @@ export class Broker {
       ()=>this.restartCodexInner(selector,transport));
   }
   private async restartCodexInner(selector:RestartSelector,transport?:{endpoint:Endpoint;options:CodexRestartOptions}):Promise<unknown>{
-                                   
+
     let stopSubmitted=false;
     try{return await this.performCodexRestart(selector,transport,()=>{stopSubmitted=true;});}
     catch(error){
@@ -2418,11 +2418,11 @@ export class Broker {
         const absent=await this.verifyCodexRestartHistory(peer,thread,()=>guard(false));
         for(const message of unknown)if(absent.has(message.id))verifiedUnknown.set(message.id,{attempts:message.attempts,updatedAt:message.updatedAt});
       }
-                                                 
+
       guard(false);
       if(wake&&thread.id===peer.sessionId&&this.restartWakeCandidate(peer,endpoint,pair)&&this.codexWake.settleQuiesced(peer.id,wake))this.pairAnomalies.integration(peer,{pickup:null});
     };
-                                            
+
     await timeCodexRestart('refresh_children',()=>this.refreshCodexSubagents(peer,endpoint));guard(false,true);
     if(this.memberLifecycle.isRestarting(peer.id))throw new BridgeError('restart_in_progress','目标会话正在重启，请勿重复提交。');
     const releaseRestart=this.memberLifecycle.beginRestart(peer.id);
@@ -2430,7 +2430,7 @@ export class Broker {
       if(cleanup&&this.store.getPeer(peer.id)?.sessionId===peer.sessionId)this.store.faults.sync('mcp_cleanup_record:'+peer.id,()=>recordMcpCleanup(this.store,peer,cleanup.flatMap(receipt=>receipt.survivors)));
     };
     try{
-                                            
+
       await timeCodexRestart('wait_pump',()=>this.pumping);
       await timeCodexRestart('wait_preparation',()=>this.memberLifecycle.preparation(peer.id));guard(false,true);
       await timeCodexRestart('reconcile',()=>this.reconcile(peer.id));guard(false);wake=this.restartWakeCandidate(peer,endpoint,pair);
@@ -2467,7 +2467,7 @@ export class Broker {
     if(this.stopped)throw new BridgeError('stopping','协调器正在关闭，请等待新实例就绪。');
     const startup=this.startupActive&&this.startupServing&&STARTUP_SERVING_METHODS.has(method);
     if(this.startupActive&&!startup)throw new BridgeError('starting','协调器正在恢复，请稍后重试。');
-                                  
+
     const receipt=this.handoff==='draining'&&method==='hook.client.ack'&&(raw as {receipt?:string}|null)?.receipt;
     if(this.producersPaused&&!startup&&!(receipt&&this.hookReceipts.has(receipt)))throw new BridgeError(this.stopped?'stopping':'handoff_retry','协调器暂不接受新请求，请重连后重试。');
     return this.dispatchAdmitted(method,raw);
@@ -2500,7 +2500,7 @@ export class Broker {
       this.pairAnomalies.integration(peer,{hookError:detail});
     }
   }
-                                         
+
   private recordModCall(method:string,raw:unknown,error?:unknown):void{
     if(!raw||typeof raw!=='object')return;
     const input=raw as Record<string,unknown>,reported=modDiagnosticsSchema.safeParse(input.mod_diagnostics),questions=method==='register'?questionDiagnosticsSchema.safeParse(input.question_diagnostics):undefined;
@@ -2565,11 +2565,11 @@ export class Broker {
       case'launch.capture':{
         const capture=z.object({host,sessionId:text,nativePid:z.number().int().positive(),nativeGeneration:text,sourcePid:z.number().int().positive(),sourceGeneration:text,env:z.record(z.string(),z.string()),force:z.boolean().optional()}).parse(raw);
         const matches=this.store.peers().filter(p=>p.host===capture.host&&p.sessionId===capture.sessionId&&this.store.endpoints(p.id).some(e=>{const native=e.native??e;return native.pid===capture.nativePid&&native.procStart===capture.nativeGeneration;})),peer=matches.length===1?matches[0]:undefined;if(!peer||!this.enabled(peer.id)||!['root','fork'].includes(peer.kind))return{captured:false};
-                                                              
+
         const owned=peer.owner==='nxbridge'||ownedProcesses(this.home).records.some(record=>ownedRecordMatchesGeneration(record,{pid:capture.nativePid,startedAt:capture.nativeGeneration}))||nativeOwnershipRecords(this.home).some(record=>record.native?.pid===capture.nativePid&&record.native.startedAt===capture.nativeGeneration);
         const endpoint=this.store.endpoint(peer.id);if(endpoint?.daemon){const observation=await captureDaemonLaunch(this.home,peer,endpoint);this.memberLifecycle.launchInputsChanged(peer.id);if(observation)queueMicrotask(()=>void this.pump());return{captured:!!observation,kind:'daemon'};}
         const result=await this.captureLaunch(this.home,capture,peer,endpoint?.pid,{owned});
-                                                 
+
         const current=this.store.endpoint(peer.id);
         if(this.enabled(peer.id)&&endpoint&&current?.epoch===endpoint.epoch&&current.bindingEpoch===endpoint.bindingEpoch&&this.store.peer(peer.id).sessionId===peer.sessionId)this.store.saveEndpoint({...current,configHome:result.configHome,...(result.profile?{launchProfileId:result.profile.id}:{})});
         if(!result.cached){this.memberLifecycle.launchInputsChanged(peer.id);this.store.event('launch.capture',{peerId:peer.id,owned:result.owned,profile:result.profile?profileMetadata(result.profile):null});queueMicrotask(()=>void this.pump());}
@@ -2603,7 +2603,7 @@ export class Broker {
       }
       case'mcp.register':{
         const {context_key,...registration}=mcpRegisterSchema.parse(raw),input:RegisterInput={...registration,...(context_key?{hookContextKey:context_key}:{})};
-                                                 
+
         if(input.host==='codex'){
           const child=this.store.peers().find(peer=>peer.host==='codex'&&peer.sessionId===input.sessionId&&peer.kind==='subagent');
           if(child){input.kind='subagent';input.parentId=child.parentId??undefined;}
@@ -2620,20 +2620,20 @@ export class Broker {
         }
         const sameSession=this.store.peers().filter(p=>p.host===input.host&&p.sessionId===input.sessionId);
         await this.restoreOwnedCodexIngress(input,sameSession);
-                                                                    
+
         if(input.host==='codex'&&input.endpoint.mode==='embedded'&&input.endpoint.processKind===undefined&&sameSession.some(p=>!this.store.bindings.current(p.id)&&this.store.endpoints(p.id).some(e=>{const native=e.native??e;return e.active&&e.mode==='app-server'&&native.pid===input.endpoint.pid&&native.procStart===input.endpoint.procStart&&native.pid&&native.procStart;})))input.endpoint.processKind='app-server';
         const window=registrationWindow(input),bound=window?this.store.bindings.get(windowKey(window)):undefined;
         const matches=sameSession.filter(p=>input.endpoint.processKind!=='app-server'||!this.store.bindings.current(p.id)&&this.store.endpoints(p.id).some(e=>{const native=e.native??e;return native.pid===input.endpoint.pid&&native.procStart===input.endpoint.procStart;}));
         let existing=bound?.active?this.store.peer(bound.peerId):matches.length===1?matches[0]:undefined;
         if(!existing&&input.endpoint.processKind==='app-server'){
-                                                      
+
           const routes=sameSession.filter(p=>!this.store.bindings.current(p.id));
           if(routes.length===1&&this.store.endpoints(routes[0]!.id).some(e=>e.active&&e.mode==='app-server'&&!(e.native??e).pid))existing=routes[0];
           else if(routes.length)throw new BridgeError('ambiguous_context','无法将原生调用唯一关联到现有 App Server 路由，请重新加载插件并核对运行时。');
         }
         if(existing&&!window&&this.store.endpoints(existing.id).some(e=>e.mode==='app-server'&&e.active)){
           const endpoint=this.store.endpoint(existing.id)!;
-                                                                         
+
           if(input.host==='codex'&&input.endpoint.mode==='embedded'&&input.endpoint.pid&&input.endpoint.procStart)this.configurationWindows.set(existing.id,{epoch:endpoint.epoch,pid:input.endpoint.pid,procStart:input.endpoint.procStart});
           if(input.host==='codex'&&input.endpoint.mode==='embedded'&&input.endpoint.pid&&input.endpoint.procStart)this.store.saveEndpoint(observeCodexPermission({...endpoint,native:{pid:input.endpoint.pid,procStart:input.endpoint.procStart},...(input.endpoint.bridge?{bridge:input.endpoint.bridge}:{})},existing.sessionId,input.endpoint.codexPermission??{},'mcp'));
           if(input.replyContract===1)this.store.adoptReplyContract(existing.id,'mcp');
@@ -2784,7 +2784,7 @@ export class Broker {
       case'codex.foreground.prepare':{const p=z.object({endpoint:text,session_id:text,cwd:text,home:text}).strict().parse(raw);this.store.setSetting(codexForegroundEndKey(p.endpoint,p.session_id),null);await this.adapters.codex.resumeForeground(p.endpoint,p.home);return{ready:true};}
       case'codex.foreground.end':{
         const p=z.object({endpoint:text,session_id:text.optional(),foreground:processSchema}).strict().parse(raw);
-                                                   
+
         await this.codexForeground.end({endpoint:p.endpoint,sessionId:p.session_id,foreground:p.foreground});await Promise.all(this.codexSubscriptionChecks.values());
         return{closed:true};
       }
@@ -2811,7 +2811,7 @@ export class Broker {
               catch{                        }
               throw error;
             }
-                                              
+
             if(requestId)try{timeCodexRestart('request_result',()=>this.store.event('codex.restart.result',{requestId,response}));}
             catch{throw new DeliveryError('restart_result_unknown','重启已返回，但完成回执未能保存。',true);}
             return response;
@@ -2823,7 +2823,7 @@ export class Broker {
         if(peer.owner==='nxbridge'){
           if(this.memberLifecycle.isRestarting(peer.id))throw new BridgeError('restart_in_progress','目标会话正在重启，请勿重复提交。');
           const endpoint=this.store.endpoint(peer.id);this.requireRestartEndpoint(endpoint,p.expected_runtime);
-                                             
+
           await this.refreshCodexSubagents(peer,endpoint);
           this.restartGuard(peer,endpoint,pair,false,p,{beforeWakeVerification:true});
         }
@@ -2885,7 +2885,7 @@ export class Broker {
         return{incident:this.managedRecovery.get(peer.id),recovery:this.memberLifecycle.recoveryStatus(this.store.peer(peer.id)),...(message?{message}:{})};
       }
       case'codex.recover.result':{
-                                        
+
         const p=z.object({request_id:text}).strict().parse(raw),saved=this.store.setting<{request_id:string}>('codexRecovery:'+p.request_id);
         if(saved?.request_id!==p.request_id)throw new BridgeError('recovery_result_missing','找不到这次恢复请求的记录；没有重复中断，请用 nxbridge status 核对 Codex 状态。');
         return saved;
@@ -3028,7 +3028,7 @@ export class Broker {
     if(p.state==='offline'||p.state==='paused')this.questions.cancelPeer(peer.id);
     if(p.state==='offline'){
       this.configuration.cancel(p.actor);this.store.deactivate(peer.id);
-                                                 
+
     }
     const profile=runtimeProfile(peer,p),updated=this.store.updatePeer(peer.id,{state:peer.state==='paused'&&p.state!=='offline'?'paused':p.state,model:profile.model,effort:profile.effort});this.profiles.observed(updated,p);return updated;
   }
@@ -3043,14 +3043,14 @@ export class Broker {
     const next=(this.lifecycle.get(scope)??Promise.resolve()).catch(()=>{}).then(()=>{if(members.some(id=>this.memberLifecycle.isRetiring(id)))throw new BridgeError('peer_releasing','所选旧成员仍在回收，配对没有改变。');return work();}).finally(()=>{this.pairChanges--;for(const id of members){const current=this.changingMembers.get(id)!;if(--current.count===0)this.changingMembers.delete(id);}if(this.lifecycle.get(scope)===next)this.lifecycle.delete(scope);});
     this.lifecycle.set(scope,next);return next;
   }
-                                               
+
   private async clientHook(raw:unknown,host:Host='codex',mcp=false):Promise<unknown>{
     if(this.stopped)throw new BridgeError('stopping','协调器正在关闭。');
     const claude=host==='claude'?claudeHookClientSchema.parse(raw):undefined,mcpInput=mcp?mcpHookClientSchema.parse(raw):undefined,p=claude??mcpInput??hookClientSchema.parse(raw);
-                                                
+
     if(!path.isAbsolute(p.config_home)||process.platform==='win32'&&/^(?:\\\\|\/\/)/.test(p.config_home))throw new BridgeError('hook_identity_unavailable','此配置目录须由 hook 进程直接核验。');
     const event=z.string().parse(p.input.hook_event_name),sessionId=z.string().min(1).parse(p.input.session_id),home=this.home;
-                                                       
+
     let input:any={...p.input,session_id:sessionId,cwd:p.input.cwd??p.cwd};delete input.actor;delete input.context_key;delete input.nxbridge_timing;
     const deadline=performance.now()+Math.max(1,(host==='codex'&&['SessionEnd','Interrupt'].includes(event)?2300:9000)-Math.max(0,Date.now()-p.started_at));
     const began=performance.now();
@@ -3064,7 +3064,7 @@ export class Broker {
       const native=execution.runtime!;
       const known=this.store.peers().filter(peer=>peer.host==='codex'&&peer.sessionId===sessionId&&['root','fork'].includes(peer.kind)&&this.store.endpoints(peer.id).some(endpoint=>{const identity=endpoint.native??endpoint;return endpoint.active&&identity.pid===native.pid&&identity.procStart===native.procStart&&endpoint.configHome&&sameDirectory(endpoint.configHome,p.config_home);}));
       input=await codexHookContext(input,mcpInput.thread_id,known.length===1);
-                                                
+
       if(input.agent_id)return{output:{}};
     }
     execution.identityMs=performance.now()-began;
@@ -3078,7 +3078,7 @@ export class Broker {
   }
   private async hook(p:Record<string,unknown>):Promise<unknown>{
     const id=z.string().parse(p.session_id),event=z.string().parse(p.hook_event_name),actor:Actor=p.actor?actorSchema.parse(p.actor):{host:'codex',sessionId:id,callId:randomUUID()};
-                                                            
+
     if(!actor.memberId&&!actor.binding&&typeof p.context_key==='string'){
       const key=p.context_key,candidates=this.store.peers().filter(peer=>peer.host===actor.host&&peer.sessionId===id&&this.store.endpoints(peer.id).some(endpoint=>{
         const native=endpoint.native??endpoint;return endpoint.active&&!!native.pid&&!!native.procStart&&hookContextMatches(key,id,{pid:native.pid,procStart:native.procStart});
@@ -3087,7 +3087,7 @@ export class Broker {
       if(candidates.length===1)actor.memberId=candidates[0]!.id;
     }
     const peer=this.store.resolve(actor);
-                                                   
+
     if(peer&&this.enabled(peer.id)&&typeof p.context_key==='string'&&!p.agent_id&&!p.agent_transcript_path&&!actor.via&&['root','fork'].includes(peer.kind)&&actor.host==='codex'&&actor.sessionId===id){
       const key='hookContext:'+p.context_key;
       if(this.store.setting(key)===undefined){
@@ -3127,7 +3127,7 @@ export class Broker {
         if(match[1]==='pending')reason='待确认的配置变更：\n'+JSON.stringify(this.configuration.pending(session),null,2);
         else{const result=this.configuration.confirm(session,match[2]!) as {notice:string};reason=result.notice;}
       }catch(error){reason=describeError(error);}
-                                                                   
+
       return{decision:'block',reason};
     }
     const tool=p.tool_input as Record<string,unknown>|undefined;
@@ -3165,7 +3165,7 @@ export class Broker {
       const pair=this.store.pairFor(peer.id);
       const discard=()=>{this.store.event('wake.discarded',{peerId:peer.id,sessionId:id});return{continue:false};};
       if(!this.subagentContextAllowed(peer,true))return discard();
-                                                 
+
       if(this.subagentCompletions.available(peer))this.store.updatePeer(peer.id,{state:'busy'});
       if(!completionNotice&&!this.store.pendingCount(peer.id)){
         const notices=await this.runtimeHealth.prepareNotices(actor,undefined,true,true,true);
@@ -3220,7 +3220,7 @@ export class Broker {
       if(endpoint){const observed=observeCodexPermission(endpoint,peer.sessionId,{approval:codexHookApproval(permission)},'native-hook');this.store.saveEndpoint(observed);this.store.updatePeer(peer.id,{permission:daemonPermission(observed.codexPermission??{})});}
     }
     await this.runtimeHealth.refreshCodexPermission(peer,p.transcript_path);
-                                       
+
     if(event==='PostToolUse'&&typeof p.tool_name==='string'&&(p.tool_name.endsWith('receive_messages')||/^(?:mcp__(?:claude|plugin_nxbridge_(?:claude|codex))__|claude\.)?read_messages$/.test(p.tool_name))){
       for(const id of receivedIds(p.tool_response))try{const m=this.store.message(id);if(m.to===peer.id&&['unknown','runtimeQueued'].includes(m.state)){this.store.transition(m.id,'contextObserved','宿主 PostToolUse 确认取件输出进入上下文');this.communicationTips.partnerReceived(peer,m);}}catch{}
     }

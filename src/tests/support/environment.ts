@@ -1,4 +1,4 @@
-                                  
+
 export function overrideEnvironment(values:NodeJS.ProcessEnv):()=>void{
   const previous=Object.fromEntries(Object.keys(values).map(key=>[key,process.env[key]]));
   Object.assign(process.env,values);

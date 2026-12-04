@@ -3,7 +3,7 @@ import {promisify} from 'node:util';
 import {psEnvironment} from '../process/posix/posix-process.js';
 
 const execute=promisify(execFile);
-                                        
+
 export function macosEvidenceIdentity(text:string):{pid:number;startedAt:string;image:string}|undefined{
   const row=/^\s*(\d+)\s+\d+\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d+:\d+:\d+\s+\d{4})\s+\S+\s+\S+\s+(.+?)\s*$/.exec(text);
   return row?{pid:Number(row[1]),startedAt:row[2]!.replace(/\s+/g,' '),image:row[3]!}:undefined;

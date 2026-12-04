@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 export interface FileReference { path:string; start?:number; end?:number }
 export type DeliveryMessage = Message & { hint?:string;notice?:boolean;noticeSource?:string;beforeSubmit?:(deadline?:number)=>Promise<boolean>;senderSnapshot?:()=>Peer };
 
-                                  
+
 export function parseFileReferences(body:string,cwd=process.cwd()):FileReference[]{
   const found=new Map<string,FileReference>();
   const add=(raw:string)=>{
@@ -20,7 +20,7 @@ export function parseFileReferences(body:string,cwd=process.cwd()):FileReference
       filename=filename.slice(0,range.index);
     }
     if(/^(?:v?\d+\.)+\d+$/i.test(filename)||/[#?*|=<>\r\n]/.test(filename)||/:(?![\\/])/.test(filename))return;
-                                        
+
     if(filename.includes(':')&&!/^[a-z]:[\\/][^:]+$/i.test(filename))return;
     const normalized=filename.replaceAll('\\','/').replace(/^(?:\.\/)+/,'');
     if(!normalized||/^(?:\.{1,2}|\/|~\/?)$/.test(normalized))return;
@@ -50,6 +50,6 @@ export function parseFileReferences(body:string,cwd=process.cwd()):FileReference
 
 export function fileHintFields(body:string,cwd=process.cwd()):{hint?:string}{
   const count=parseFileReferences(body,cwd).length;
-                                             
+
   return count<2?{}:{hint:`nxbridge: ${count} file refs; if reading: one parallel call, mind encoding`};
 }

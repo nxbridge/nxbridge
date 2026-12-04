@@ -19,7 +19,7 @@ export async function probeSocket(address:string,timeout=600):Promise<boolean>{
 }
 export async function probeAppServer(address:string,token?:string,timeout=750):Promise<boolean|undefined>{
   if(address.startsWith('unix://')){
-                                                         
+
     if(process.platform==='win32')return undefined;
     return probeSocket(address.slice(7),timeout);
   }
@@ -46,7 +46,7 @@ export async function probePeerRuntime(peer:Peer,endpoint:Endpoint|undefined,hom
   const native=endpoint.native??(endpoint.pid?{pid:endpoint.pid,procStart:endpoint.procStart??''}:undefined);
   if(native)identities.push({label:'native host',...native});
   if(endpoint.mode==='embedded'&&!endpoint.daemon&&endpoint.bridge)identities.push({label:'MCP bridge',...endpoint.bridge});
-                                                   
+
   if(home&&peer.host==='codex'){
     try{ownedRuntime=runtimeFor(home,{endpoint:endpoint.address})?.value;if(ownedRuntime?.pid)identities.push({label:'owned App Server',pid:ownedRuntime.pid,procStart:ownedRuntime.procStart??''});}catch{unknown.push('owned runtime evidence unreadable');}
   }
@@ -77,7 +77,7 @@ export async function probePeerRuntime(peer:Peer,endpoint:Endpoint|undefined,hom
     if(valid&&!await probeSocket(endpoint.address,remainingTime(deadline,600)))reasons.push('Claude inbox endpoint unreachable');
   }
   if(endpoint.mode==='app-server'&&results.every(result=>result==='alive')){
-                                                
+
     if(home&&peer.host==='codex')await assertManagedRuntimeEndpoint(home,endpoint.address,ownedRuntime?.pid&&ownedRuntime.procStart?{pid:ownedRuntime.pid,procStart:ownedRuntime.procStart}:undefined);
     const reachable=await(appServerProbe?appServerProbe():probeAppServer(endpoint.address,undefined,remainingTime(deadline,750)));
     if(reachable===false)reasons.push('App Server endpoint unreachable');else if(reachable===undefined)unknown.push('App Server endpoint reachability unverified');

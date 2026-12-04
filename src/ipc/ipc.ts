@@ -31,7 +31,7 @@ import { CLI_PATH } from '../shared/package-location.js';
 
 export type ServiceOrigin=Pick<ProcessIdentity,'pid'|'startedAt'|'name'>[];
 let originQuery:Promise<ServiceOrigin>|undefined;
-                                             
+
 export function serviceOrigin(timeout=10000):Promise<ServiceOrigin>{
   return originQuery??=processAncestors(process.pid,16,timeout).then(chain=>chain.map(({pid,startedAt,name})=>({pid,startedAt,name})),error=>{originQuery=undefined;throw error;});
 }
@@ -63,7 +63,7 @@ export async function connectLocalRpc(address:string,token:string,timeout:number
     socket.once('error',error=>{clearTimeout(timer);reject(error);});
   });
   const rpc=new RpcClient(message=>socket.write(JSON.stringify({...message,token})+'\n'),()=>socket.destroy());
-                                           
+
   lines(socket,line=>{try{rpc.receive(JSON.parse(line));}catch{socket.destroy();}},maxLine);
   socket.on('close',()=>rpc.disconnected());socket.on('error',()=>rpc.disconnected());
   return rpc;
@@ -96,7 +96,7 @@ export async function ensureBroker(home=bridgeHome(),options:BrokerStartOptions=
 async function ensureBrokerNow(home:string,options:BrokerStartOptions):Promise<RpcClient>{
   const budget=(limit:number)=>remainingTime(options.deadline,limit);
   if(!installationEnabled(home))throw new BridgeError('uninstalled','nxbridge 已卸载；运行 setup 后重新启用。');
-                                               
+
   for(let attempt=0;attempt<40;attempt++){
     try{return await pingBroker(home,2000,options.deadline);}
     catch(error){const code=(error as {code?:string}).code;if(code==='ipc_token_invalid')throw error;if(code!=='stopping')break;if(attempt===39)throw error;await delay(budget(50));}
@@ -106,7 +106,7 @@ async function ensureBrokerNow(home:string,options:BrokerStartOptions):Promise<R
   const logfile=path.join(home,'run','broker.log');
   const retention={...DEFAULT_RETENTION,...loadConfig(home).retention};
   rotateLog(logfile,retention.logMaxBytes,retention.logBackups);
-                                             
+
   const awaitStarter=async():Promise<RpcClient|undefined>=>{
     const deadline=Date.now()+WINDOWS_BACKGROUND_TIMEOUT_MS+WINDOWS_BACKGROUND_EXIT_TIMEOUT_MS+BROKER_READY_ATTEMPTS*BROKER_READY_POLL_MS;
     for(let poll=1;Date.now()<deadline;poll++){
@@ -114,16 +114,16 @@ async function ensureBrokerNow(home:string,options:BrokerStartOptions):Promise<R
       if(!installationEnabled(home))throw new BridgeError('uninstalled','nxbridge 已卸载；运行 setup 后重新启用。');
       requireBackgroundRetry(home);
       try{return await pingBroker(home,500,options.deadline);}catch{}
-                                              
+
       if(poll%7===0&&!await startupHeldElsewhere(home,budget(1500)))return;
     }
     throw new BridgeError('broker_start_pending','其他调用方的协调器启动尚未确认，本次未重复启动。');
   };
-                                                 
+
   if(!options.reserved&&await startupHeldElsewhere(home,budget(1500))){const ready=await awaitStarter();if(ready)return ready;}
   const origin=await serviceOrigin(budget(10000));
   if(process.platform==='win32')requireBackgroundRetry(home,options.bootstrap,backgroundRetryContext(origin));
-                                       
+
   if(!installationEnabled(home))throw new BridgeError('uninstalled','nxbridge 已卸载；运行 setup 后重新启用。');
   await prepareProcessRegistry(home);
   if(!installationEnabled(home))throw new BridgeError('uninstalled','nxbridge 已卸载；运行 setup 后重新启用。');
@@ -135,12 +135,12 @@ async function ensureBrokerNow(home:string,options:BrokerStartOptions):Promise<R
     catch(error){
       if(!(error instanceof BridgeError&&error.code==='restart_in_progress'))throw error;
       const ready=await awaitStarter();if(ready)return ready;
-                                   
+
       releaseStartup=await reserveBrokerStartup(home,caller);
     }
   }
   try{
-                                        
+
   try{return await pingBroker(home,500,options.deadline);}catch{}
   budget(2000);
   const runtime=installedEntry(home);
@@ -156,7 +156,7 @@ async function ensureBrokerNow(home:string,options:BrokerStartOptions):Promise<R
     }catch(error){recordBackgroundState(home,describeError(error),backgroundRetryContext(origin));throw error;}
   }else{
   const fd=openSync(logfile,'a',0o600);
-                                     
+
   const child=spawn(runtime.node,['--no-warnings',runtime.entry,'service-launch'],{cwd:home,env:environment.env,detached:true,windowsHide:true,stdio:['ignore',fd,fd]});
   if(child.pid)atomicJson(path.join(home,'run','launch-broker.json'),{pid:child.pid,spawnedAt:Date.now(),environment:environment.report},{durability:'buffered'});
   child.unref();closeSync(fd);
@@ -175,7 +175,7 @@ async function ensureBrokerNow(home:string,options:BrokerStartOptions):Promise<R
 }
 
 export async function detachService():Promise<void> {
-                                                    
+
   const raw=process.env[CUSTODY_ENV];
   const startupToken=process.env.NXBRIDGE_BROKER_STARTUP_TOKEN;
   delete process.env[CUSTODY_ENV];delete process.env.NXBRIDGE_BROKER_STARTUP_TOKEN;
@@ -185,7 +185,7 @@ export async function detachService():Promise<void> {
   child.unref();await rememberOwnedChild(bridgeHome(),child,'broker');
 }
 
-                                               
+
 function brokerRequestTimeout(method:string,timeout?:number):number|undefined{return timeout??(method==='question.wait'?QUESTION_POLL_RPC_MS:['send','pair.selection.resolve','pair.selection.commit'].includes(method)?120000:undefined);}
 export async function brokerCall<T=any>(method:string,params:unknown={},options:{home?:string;start?:boolean;timeout?:number;mutation?:boolean;reserved?:boolean;deadline?:number;connectionDeadline?:number;custody?:CustodyDescriptor;writeAhead?:()=>void}={}):Promise<T>{
   const connectionDeadline=options.connectionDeadline===undefined?options.deadline:Math.min(options.connectionDeadline,options.deadline??Infinity);
@@ -194,7 +194,7 @@ export async function brokerCall<T=any>(method:string,params:unknown={},options:
   try{return await c.request<T>(method,params,{timeout:options.deadline===undefined?timeout:remainingTime(options.deadline,timeout??2000),mutation:options.mutation,writeAhead:options.writeAhead});}finally{c.close();}
 }
 
-                                           
+
 export class BrokerSession extends EventEmitter {
   private rpc?:RpcClient;
   private opening?:Promise<RpcClient>;
@@ -246,8 +246,8 @@ export function localRpcServer(secret:string,handler:(method:string,params:unkno
     const onListening=()=>{server.off('error',reject);resolve();};
     const pendingInstances=process.platform==='win32'?process.env.NODE_PENDING_PIPE_INSTANCES:undefined;
     if(pendingInstances===undefined){server.listen(address,onListening);return;}
-                                                           
-                                                      
+
+
     delete process.env.NODE_PENDING_PIPE_INSTANCES;
     try{server.listen({path:address,exclusive:true},onListening);}
     finally{process.env.NODE_PENDING_PIPE_INSTANCES=pendingInstances;}
@@ -261,7 +261,7 @@ export async function listenBroker(home:string,handler:(method:string,params:unk
   const server=localRpcServer(ipcToken(home),handler),listen=()=>server.listen(address);
   try{await listen();}catch(error){
     if((error as NodeJS.ErrnoException).code!=='EADDRINUSE')throw error;
-                                             
+
     let refused=false;
     for(let attempt=0;attempt<5;attempt++){
       try{const c=await connectBroker(home,500,address);try{await c.request('ping',{}, {timeout:500});}catch(e){if(!(e instanceof DeliveryError)||e.code!=='starting')throw e;}finally{c.close();}throw new BridgeError('already_running','协调器已运行。');}

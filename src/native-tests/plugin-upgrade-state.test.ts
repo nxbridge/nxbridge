@@ -44,7 +44,7 @@ test('实际旧版更新保留禁用状态与信任记录，两种更新路径�
   const hooks=()=>query(async client=>(await client.request('hooks/list',{cwds:[root]})).data.flatMap((value:any)=>value.hooks??[]).filter((value:any)=>value.pluginId==='nxbridge@nxbridge-local'));
   const edit=(keyPath:string,value:unknown)=>query(client=>client.request('config/batchWrite',{edits:[{keyPath,value,mergeStrategy:'replace'}],filePath:filename},{mutation:true}));
   const original=await hooks();assert.equal(original.length,9);
-                                        
+
   await edit('hooks.state',Object.fromEntries(original.map((hook:any,index:number)=>[hook.key,{enabled:index!==0,trusted_hash:hook.currentHash}])));
   const trusted=await hooks();assert.ok(trusted.every((hook:any)=>hook.trustStatus==='trusted'));assert.equal(trusted.filter((hook:any)=>!hook.enabled).length,1);
   const before=(parse(readFileSync(filename,'utf8')) as any).hooks.state;
@@ -71,7 +71,7 @@ test('实际旧版更新保留禁用状态与信任记录，两种更新路径�
   await query(client=>client.request('thread/start',{cwd:root,ephemeral:true}));await assertRetained('新原生线程启动');
   await query(async client=>{await client.request('plugin/list',{cwds:[root]});await delay(500);});await assertRetained('原生默认插件列表');
   await query(client=>client.request('plugin/list',{cwds:[root],forceRefetch:true}));await assertRetained('原生强制刷新插件列表');
-                                       
+
   const configBeforeRepair=readFileSync(filename),activeManifest=path.join(active,manifestPath);
   writeFileSync(activeManifest,readFileSync(activeManifest).subarray(0,9));
   for(const file of ['runtime.json','bridge.cjs'])unlinkSync(path.join(active,file));
@@ -105,7 +105,7 @@ test('实际旧版更新保留禁用状态与信任记录，两种更新路径�
   await edit('plugins."nxbridge@nxbridge-local".enabled',false);
   const currentCache=path.join(path.dirname(active),targetVersion),currentFiles=fileHashes(currentCache),configBeforeMissing=readFileSync(filename);
   assert.deepEqual(readdirSync(path.dirname(currentCache)),[targetVersion]);
-                                              
+
   renameSync(currentCache,path.join(root,'removed-active-cache'));
   assert.equal(await nativeInventory(),undefined);
   await update();
@@ -137,7 +137,7 @@ test('同版本只补钩子名称：原生显示九个名称，保留禁用和�
   const hooks=()=>query(async client=>(await client.request('hooks/list',{cwds:[root]})).data.flatMap((value:any)=>value.hooks??[]).filter((value:any)=>value.pluginId==='nxbridge@nxbridge-local'));
   const approve=(items:any[])=>query(client=>client.request('config/batchWrite',{edits:[{keyPath:'hooks.state',value:Object.fromEntries(items.map((hook:any,index:number)=>[hook.key,{enabled:index!==0,trusted_hash:hook.currentHash}])),mergeStrategy:'replace'}],filePath:filename},{mutation:true}));
   const original=await hooks();assert.equal(original.length,9);assert.ok(original.every((hook:any)=>hook.statusMessage==null));
-                                         
+
   await approve(original);assert.ok((await hooks()).every((hook:any)=>hook.trustStatus==='trusted'));
   const before=(parse(readFileSync(filename,'utf8')) as any).hooks.state;
   const update=()=>run(path.join(delivery,'nxbridge.mjs'),['update','--from',delivery,'--bin-dir',bin]);

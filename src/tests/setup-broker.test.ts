@@ -75,7 +75,7 @@ test('已开始服务但接班结果一直未结算时沿用固定预算，不�
   const broker=(async(_method,_params,options)=>{
     if(options?.reserved)launches++;
     else if(calls++===0)throw Object.assign(Error('尚未运行'),{code:'ENOENT'});
-                                
+
     offset+=60000;
     return{pid:process.pid,runtime:{generation:'successor',buildId:candidate.buildId},
       handoff:{protocol:CUSTODY_PROTOCOL,used:true,transferred:0,held:2,pending:true}};

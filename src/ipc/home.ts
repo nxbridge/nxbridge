@@ -48,8 +48,8 @@ export async function removeOwnedSocket(home:string,endpoint:string):Promise<voi
       codexSocketAlias(filename);
     }else if(!entry.isSocket())throw new BridgeError('socket_type_changed','socket 入口已被其他文件替换，保留文件。');
   }catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
-                                                                       
-                                              
+
+
   try{unlinkSync(filename);}catch(error){
     const code=(error as NodeJS.ErrnoException).code;
     if(code==='ENOENT')return;
@@ -58,7 +58,7 @@ export async function removeOwnedSocket(home:string,endpoint:string):Promise<voi
   }
 }
 
-                                                       
+
 export function removeDanglingCodexSockets(home:string):string[]{
   if(process.platform==='win32')return[];
   const directory=ownedSocketDirectory(home),removed:string[]=[];let names:string[];

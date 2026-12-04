@@ -7,7 +7,7 @@ const bundled = path.resolve(__dirname, '../../nxbridge.mjs');
 const runtime = fs.existsSync(filename) ? JSON.parse(fs.readFileSync(filename, 'utf8')) : { node: process.execPath, entry: fs.existsSync(bundled) ? bundled : path.resolve(__dirname, '../../dist/cli.js') };
 const args = process.argv.slice(2);
 if (args[0] === 'question-control') {
-                              
+
   if (runtime.home) process.env.NXBRIDGE_HOME = runtime.home;
   const current = runtime.launcher ? JSON.parse(fs.readFileSync(path.join(path.dirname(runtime.launcher), 'runtime.json'), 'utf8')) : runtime;
   import(pathToFileURL(path.join(path.dirname(current.entry), path.extname(current.entry) === '.mjs' ? 'question-control.mjs' : 'question-control.js')).href).catch(error => { process.stderr.write(String(error) + '\n'); process.exitCode = 1; });

@@ -33,7 +33,7 @@ export async function multiRuntimeFixture(t:TestContext,installed=false,routeCou
   t.after(async()=>{for(const resolve of held.values())resolve();holding.clear();try{await temp.cleanup();}finally{model.closeAllConnections();await new Promise<void>(r=>model.close(()=>r()));restoreEnvironment();}});
   const codex=resolveCli('codex',process.env.NXBRIDGE_TEST_CODEX_BINARY),config={...DEFAULT_CONFIG,implicit:'on-demand' as const,compatibilityWake:'strict' as const,codexCommand:[codex.command,...codex.prefix],codexHome:codexhome,claudeHome:claudehome};writeFileSync(path.join(home,'config.json'),JSON.stringify(config),'utf8');
   writeFileSync(path.join(codexhome,'config.toml'),stringify({model:'gpt-5.1-codex',model_provider:'multi_local',approval_policy:'never',sandbox_mode:'read-only',web_search:'disabled',features:{apps:false,remote_plugin:false},model_providers:{multi_local:{name:'多运行时本地验收',base_url:`http://127.0.0.1:${(model.address() as any).port}/v1`,wire_api:'responses',requires_openai_auth:false}}}),'utf8');
-                                                            
+
   const control=await configClient(config,home);try{await control.request('config/read',{});}finally{await control.close();}
   if(installed)assert.equal((await setupPublish(initialPublish) as any).installed,true);else(await ensureBroker(home)).close();
   const call=<T=any>(method:string,params:any={})=>brokerCall<T>(method,params,{home,timeout:60000}),status=()=>call('status');
@@ -64,7 +64,7 @@ export async function multiRuntimeFixture(t:TestContext,installed=false,routeCou
     const rpc=await connectAppServer(endpoints[i].address,config,undefined,home);
     try{
       const file=sessionFile(endpoints[i].configHome,targets[i].sessionId);assert.ok(file);
-                                                          
+
       const profile=await readSessionProfile(file,targets[i].sessionId),{args}=planCodexResume(targets[i].sessionId,profile,targets[i].cwd,{exact:true});
       const resumed=await rpc.request('thread/resume',args,{mutation:true});assert.equal(resumed.thread.id,targets[i].sessionId);
       return await holdModel(i,async()=>{

@@ -84,7 +84,7 @@ test('POSIX 隔离后台可保留已配置的 MCP，分离的工具仍在运行�
   const owner=await rememberOwnedChild(home,spawnPosixSupervisor(process.execPath,args,{stdio:'ignore',waitForNative:true,home}),'codex-runtime',{posixGroup:true},launchId);
   let tool:OwnedIdentity|undefined;
   t.after(async()=>{
-                                                
+
     try{if(tool)await stopOwnedProcess(tool);if(owner)await releaseOwnedProcess(owner);}
     finally{await temp.cleanup();}
   });
@@ -103,7 +103,7 @@ test('POSIX 隔离后台可保留已配置的 MCP，分离的工具仍在运行�
   await stopOwnedProcess(tool);
   await assertRuntimeWorkloadIdle({native,owners,infrastructure});
   assert.equal(await ownedProcessState(mcp),'alive');
-                          
+
   let inspected=false;
   await assertRuntimeWorkloadIdle({native,owners,infrastructure:async candidate=>{
     assert.equal(candidate.pid,mcp.pid);
@@ -182,7 +182,7 @@ test('已证明的 MCP 包装器及同容器后代可在空闲核验中保留，
   writeFileSync(wrapper,process.platform==='win32'?'@"'+process.execPath+'" "'+server+'" %*\r\n':'#!'+process.execPath+'\n'+readFileSync(server,'utf8'),'utf8');
   if(process.platform!=='win32')chmodSync(wrapper,0o755);
   const command=process.platform==='win32'?path.join(process.env.SystemRoot!,'System32','cmd.exe'):wrapper;
-                                                                    
+
   const literalArgs=process.platform==='darwin'?['plain']:['two words','','C:\\trailing\\','literal"quote','literal%PATH%','literal!value','literal^value','literal&value'],wrapperArgs=[mcpReady,...literalArgs];
   const mcpArgs=process.platform==='win32'?['/e:ON','/v:OFF','/d','/c','""'+wrapper+'" '+wrapperArgs.map(batchLiteral).join(' ')+'"']:wrapperArgs;
   const source=`const{spawn}=require('node:child_process'),fs=require('node:fs');const options={stdio:'ignore',windowsHide:true};const mcp=spawn(${JSON.stringify(command)},${JSON.stringify(mcpArgs)},{...options,windowsVerbatimArguments:process.platform==='win32'}),tool=spawn(process.execPath,['-e','setInterval(()=>{},2000)'],options);fs.writeFileSync(process.argv[1]+'.tmp',JSON.stringify({native:process.pid,mcp:mcp.pid,tool:tool.pid}));fs.renameSync(process.argv[1]+'.tmp',process.argv[1]);setInterval(()=>{},1000);`;
@@ -380,7 +380,7 @@ test('MCP 回收只对仍匹配原代次的活组长发送有界组信号，组�
     t.after(async()=>{try{for(const member of members)if(member.pid!==owner.identity.pid)await stopOwnedProcess(member);await releaseOwnedProcess(owner);await releaseOwnedProcess(native);}finally{await temp.cleanup();}});
     for(let count=0;count<100;count++){members=[owner.identity,...await processDescendants(owner.identity,owner)];if(members.length>1)break;await delay(20);}
     assert.ok(members.length>1);
-                                          
+
     const proof:McpGroupProof={native:native.identity,root:owner.identity,group:owner.identity.pid,session:owner.identity.pid,members};
     await stopOwnedProcess(native.identity);
     if(loseLeader)await stopOwnedProcess(owner.identity,{force:true});

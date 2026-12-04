@@ -47,7 +47,7 @@ test('新自有 Claude 使用原生绕过和会话接收设置，跨权限来信
   if(extra.claudeCommand)writeConfiguration(home,[{key:'hosts.claude.command',value:extra.claudeCommand},{key:'hosts.claude.home',value:claudehome},{key:'hosts.codex.home',value:codexhome},{key:'collaboration.compatibility_wake',value:'strict'}],'setup');
   writeFileSync(path.join(codexhome,'config.toml'),'web_search="disabled"\n[features]\napps=false\nremote_plugin=false\n','utf8');
   writeFileSync(path.join(claudehome,'.claude.json'),JSON.stringify({hasCompletedOnboarding:true,customApiKeyResponses:{approved:[env.ANTHROPIC_API_KEY.slice(-20)],rejected:[]},projects:{[root.replaceAll('\\','/')]:{hasTrustDialogAccepted:true}}}),'utf8');
-                                        
+
   const settings=JSON.stringify({skipDangerousModePermissionPrompt:true,permissions:{defaultMode:'default'},env:{ANTHROPIC_API_KEY:env.ANTHROPIC_API_KEY,ANTHROPIC_BASE_URL:env.ANTHROPIC_BASE_URL,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'}});writeFileSync(path.join(claudehome,'settings.json'),settings,'utf8');
   await setupPublish();const userSettings=readFileSync(path.join(claudehome,'settings.json'),'utf8'),native=await processIdentity(process.pid);
   const source=await brokerCall<any>('register',{host:'codex',sessionId:'autonomous-source',cwd:root,kind:'root',permission:'prompting',endpoint:{mode:'embedded',address:'',epoch:'source',pid:process.pid,procStart:native.startedAt}});

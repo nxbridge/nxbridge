@@ -13,7 +13,7 @@ import { processIdentity } from '../process/process.js';
 import {resolveCli} from '../process/host-command.js';
 import { NativeTerminal } from './terminal-fixture.js';
 
-                                               
+
 test('实际 Claude 原生升级表单：保留多题、描述与用户答案',{skip:process.platform!=='win32',timeout:170000},async t=>{
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),claudehome=path.join(root,'claude'),codexhome=path.join(root,'codex');
   for(const d of [home,claudehome,codexhome])mkdirSync(d,{recursive:true});
@@ -45,7 +45,7 @@ test('实际 Claude 原生升级表单：保留多题、描述与用户答案',{
   const offset=terminal.output.length;
   requestId=(await brokerCall<any>('question.create',{actor:{host:'codex',sessionId:x.sessionId,callId:'multi-form'},questions},{home})).request_id;
   await wait(()=>{const shown=stripVTControlCharacters(terminal!.output.slice(offset)).replace(/\s+/gu,'');return shown.includes('NATIVE_FORM_DESCRIPTION')&&shown.includes('Entertoselect');},'未绘制完整原生第一题');
-                                            
+
   const first=terminal.output.length;await terminal.prompt('');await wait(()=>stripVTControlCharacters(terminal!.output.slice(first)).replace(/\s+/gu,'').includes('保留第二题'),'未绘制原生第二题');
   await terminal.prompt('');await terminal.prompt('');
   await wait(async()=>{s=await status();return s.questions.find((q:any)=>q.id===requestId)?.status==='answered';},'原生多题答案未回填');

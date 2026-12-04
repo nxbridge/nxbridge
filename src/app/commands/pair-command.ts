@@ -23,7 +23,7 @@ export function resolvePairMember(inventory:Inventory,host:Host,selector:string)
   if(unique.length!==1)throw new BridgeError('ambiguous_context','找不到唯一匹配的窗口或成员。用 nxbridge pair 查看列表，按窗口编号、成员 ID 或会话 ID 指定；同一会话有多名成员时请用成员 ID。');return unique[0]!.id;
 }
 interface PairResult {status?:string;launch_precondition?:{code:string;message:string};message?:string}
-                                           
+
 export function startupPending(result:PairResult):string|undefined{
   if(result.status!=='launch_precondition')return;
   const reason=(result.launch_precondition?.message??result.message??'原因未知').trim().replace(/[。.]+$/,'');

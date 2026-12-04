@@ -22,7 +22,7 @@ import { listenBroker } from '../ipc/ipc.js';
 import { RECOVERY_DIGEST_LIMIT } from '../broker/recovery/recovery-digest.js';
 import { nativeDescendant } from '../process/process.js';
 
-                                                   
+
 test('安装版 Codex 本地压缩：真实窗口的最后五条通信直接恢复；再次压缩不回填旧消息',{timeout:90000},async t=>{
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),codexhome=path.join(root,'codex');mkdirSync(codexhome);await ensureHome(home);
   const requests:any[]=[],launchId=randomUUID(),recoveries:string[]=[];let phase='initial';

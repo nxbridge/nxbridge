@@ -8,7 +8,7 @@ export interface CodexSubagentContinuation {verified:boolean;read:ReadonlySet<st
 const HEADER_BYTES=64*1024,TAIL_BYTES=1024*1024;
 
 function transcriptFloor({dev,ino,size}:BigIntStats):CodexSubagentReadFloor{
-                                          
+
   return{dev:Number(dev),ino:Number(ino),offset:Number(size),exactIno:ino.toString()};
 }
 
@@ -47,7 +47,7 @@ function withTranscript<T>(file:unknown,sessionId:string,work:(fd:number,floor:C
   finally{if(fd!==undefined)closeSync(fd);}
 }
 
-                                    
+
 export function captureCodexSubagentReadFloor(file:unknown,sessionId:string):CodexSubagentReadFloor|undefined{
   return withTranscript(file,sessionId,(_fd,floor)=>floor);
 }
@@ -126,12 +126,12 @@ function modelActivity(row:any):{turnId:string;tool:boolean;sampled?:number}|und
   if(tool||item.type==='reasoning'||item.type==='message'&&item.role==='assistant')return{turnId,tool,sampled:sequence(row.metadata?.sampled_through_sequence)};
 }
 
-                                              
+
 export async function readCodexSampledSubagentCompletions(file:unknown,sessionId:string,parentTurnId:string,pending:readonly CodexSubagentReadCandidate[]):Promise<ReadonlySet<string>>{
   return parentTurnId&&pending.length?(await readContinuation(file,sessionId,pending,parentTurnId)).read:new Set();
 }
 
-                                
+
 export function readCodexSubagentContinuation(file:unknown,sessionId:string,pending:readonly CodexSubagentReadCandidate[]):Promise<CodexSubagentContinuation>{
   return readContinuation(file,sessionId,pending);
 }
@@ -153,7 +153,7 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
       const {bytesRead}=await fd.read(seam,0,seam.length,offset-seam.length);
       return bytesRead===seam.length?seam:undefined;
     };
-                                       
+
     const prior=cached&&cached.input===input&&transcriptIdentity(cached.descriptor)===transcriptIdentity(descriptor)
       &&descriptor.size>cached.descriptor.size&&size-cached.cursor.start<=SAMPLE_WINDOW_BYTES+1
       &&(await seamAt(cached.cursor.offset))?.equals(cached.seam)?cached.cursor:undefined;
@@ -183,7 +183,7 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
     let candidateIndex=0;
     const taintCandidatesBefore=(resumeOffset:number):void=>{
       for(let entry;(entry=candidateFloors[candidateIndex])&&entry[0]<resumeOffset;candidateIndex++){
-                                        
+
         if(entry[0]>=cursor.start)for(const candidate of entry[1])taintedAgents.add(candidate.agentId);
       }
       if(!intervals.size&&!taintedAgents.size)cursor.start=resumeOffset;
@@ -193,10 +193,10 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
       cursor.openTurnId=cursor.closedTurnId=cursor.lastProgressAt=undefined;
       cursor.queued=cursor.inferredOpen=false;cursor.mayInfer=canInfer;
     };
-                                          
+
     const evidenceGap=(resumeOffset:number):void=>{
       resetEvidence(true);
-                                             
+
       for(const author of intervals.keys())intervals.set(author,{ambiguous:true});
       taintCandidatesBefore(resumeOffset);
     };
@@ -247,7 +247,7 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
           &&(!candidate.agentPath||candidate.agentPath===event.path));
         const candidate=matches?.[0];
         const exact=matches?.every(match=>match.key===candidate?.key)?candidate:undefined;
-                                         
+
         const ambiguous=taintedAgents.has(event.agentId)||!!previous&&(previous.ambiguous||!previous.result);
         intervals.set(event.path,{ambiguous,afterSequence:previous?.result?.sequence,candidate:exact});
         return;
@@ -257,7 +257,7 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
         const interval=intervals.get(author);
         if(!interval)return;
         const text=row.payload.content[0].text as string,payload=text.slice(text.indexOf('\nPayload:\n')+'\nPayload:\n'.length);
-                                                    
+
         if(payload.startsWith('Agent errored:')||payload.startsWith('Agent interrupted by Guardian:')||['Agent shut down.','Agent was not found.'].includes(payload))return;
         if(interval.result||interval.ambiguous){
           interval.ambiguous=true;
@@ -286,7 +286,7 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
       if(!bytesRead)return empty();
       const buffer=tail.length?Buffer.concat([tail,chunk.subarray(0,bytesRead)]):chunk.subarray(0,bytesRead);
       let offset=0;
-                                     
+
       if(cursor.skippingLine){
         const newline=buffer.indexOf(10);
         cursor.skippingLine=newline<0;offset=cursor.skippingLine?buffer.length:newline+1;
@@ -317,7 +317,7 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
   finally{await fd.close();}
 }
 
-                                           
+
 export function readCodexSubagentCompletions(file:unknown,sessionId:string,parentTurnId:string,pending:readonly CodexSubagentReadCandidate[]):ReadonlySet<string>{
   if(!parentTurnId||!pending.length)return new Set();
   return withTranscript(file,sessionId,(fd,end)=>{
@@ -326,7 +326,7 @@ export function readCodexSubagentCompletions(file:unknown,sessionId:string,paren
     const start=Math.max(0,end.offset-TAIL_BYTES),buffer=readBytes(fd,start,end.offset-start);
     const matches=new Map<string,{historySequence?:number;read:boolean}>(),ambiguous=new Set<string>();
     let turn:string|undefined,queuedAgentMetadata=false;
-                                  
+
     let offset=start?buffer.indexOf(10)+1:0;
     if(start&&!offset)return new Set<string>();
     for(let next;(next=buffer.indexOf(10,offset))>=0;offset=next+1){
@@ -352,7 +352,7 @@ export function readCodexSubagentCompletions(file:unknown,sessionId:string,paren
       }else if(turn===parentTurnId&&payload.type==='message'&&payload.role==='assistant'&&!row.metadata?.compaction_output&&Array.isArray(payload.content)&&payload.content.some((entry:any)=>entry?.type==='output_text'&&typeof entry.text==='string'&&entry.text.trim())){
         const sampled=sequence(row.metadata?.sampled_through_sequence);
         for(const match of matches.values()){
-                                                    
+
           if(match.historySequence===undefined?sampled===undefined:sampled!==undefined&&sampled>=match.historySequence)match.read=true;
         }
       }

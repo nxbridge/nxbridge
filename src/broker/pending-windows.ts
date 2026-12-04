@@ -4,7 +4,7 @@ import { windowKey } from '../integration/hooks/session-bindings.js';
 import type { Endpoint, Peer, WindowIdentity } from '../types.js';
 
 export interface PendingCodexWindow {window:WindowIdentity;cwd:string;sessionId?:string;bridge:{pid:number;procStart:string}}
-                                         
+
 export function registerPendingCodex(store:Store,input:PendingCodexWindow):Peer{
   return store.transaction(()=>{
     const key=windowKey(input.window),bound=store.bindings.get(key),record=store.setting<{peerId:string;confirmed?:boolean}>('pendingCodex:'+key);

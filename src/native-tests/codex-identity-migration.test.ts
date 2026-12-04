@@ -50,7 +50,7 @@ test('旧 nxbridge 身份的真实后台：无订阅不触碰已加载线程，�
   await new Promise<void>(resolve=>model.listen(0,'127.0.0.1',resolve));
   t.after(async()=>{
     release();old?.close();await broker.stop();
-                                                      
+
     assert.deepEqual(await releaseNativeTestLaunches(home,record=>record.role==='codex-runtime'||record.proof.launchId===launchId),[]);
     model.closeAllConnections();await new Promise<void>(resolve=>model.close(()=>resolve()));store.close();await temp.cleanup();
   });
@@ -76,7 +76,7 @@ test('旧 nxbridge 身份的真实后台：无订阅不触碰已加载线程，�
   assert.ok(wrapper);
   const wait=async(check:()=>boolean|Promise<boolean>)=>{const end=Date.now()+25000;while(!await check()){if(Date.now()>end)assert.fail('迁移验收超时：'+JSON.stringify({requests:requests.length,errors,status:broker.status(),runtimes:managedRuntimes(home)}));await delay(80);}};
   await wait(async()=>{try{const rpc=await connectAppServer(address,config,token,home,{readOnly:true});rpc.close();return true;}catch{return false;}});
-                                         
+
   const options:any={closeTimeout:1000};
   if(token)options.headers={Authorization:'Bearer '+token};
   if(address.startsWith('unix://')){
@@ -106,7 +106,7 @@ test('旧 nxbridge 身份的真实后台：无订阅不触碰已加载线程，�
   const peer=store.adopt(placeholder.id,registration('codex',thread.id,{cwd:root,state:'busy',endpoint:{mode:'app-server',address,epoch:address,pid:native.pid,procStart:native.startedAt,configHome:codexHome}}));
   const partner=store.register(registration('claude','migration-source',{cwd:root})),pair=store.pair(partner.id,peer.id),message=store.accept(pair,partner,'迁移后只投递一次','upgrade');
   const stranded=store.accept(pair,partner,'旧任务已由其他请求处理，绝不重发','stranded');store.claim(stranded.id);store.transition(stranded.id,'runtimeQueued','升级前中断留下的排队状态');
-                                
+
   store.deactivate(peer.id);store.updatePeer(peer.id,{state:'offline'});
   store.saveEndpoint({peerId:peer.id,mode:'embedded',address:'',epoch:'embedded:'+native.pid+':'+native.startedAt+':'+thread.id,pid:native.pid,procStart:native.startedAt,processKind:'app-server',configHome:codexHome,seenAt:Date.now(),active:true});
   await broker.start();
@@ -143,7 +143,7 @@ test('旧 nxbridge 身份的真实后台：无订阅不触碰已加载线程，�
   assert.equal(store.endpoint(peer.id)!.codexPermission!.sandbox,'danger-full-access');
   await broker.dispatch('hook',{session_id:thread.id,hook_event_name:'PreToolUse',permission_mode:'bypassPermissions'});
   assert.equal(codexPermission(after),'bypass');assert.equal(store.peer(peer.id).permission,'bypass');
-                                          
+
   const observer=new CodexAdapter(config,home);let bareObservation=false;
   observer.on('register',r=>{if(r.sessionId===thread.id&&!r.endpoint.codexPermission){bareObservation=true;codex.emit('register',r,peer.id);}});
   try{
@@ -158,7 +158,7 @@ test('旧 nxbridge 身份的真实后台：无订阅不触碰已加载线程，�
   store.updatePeer(peer.id,{state:'paused'});
   await wait(async()=>{const current=(await fresh.request('thread/read',{threadId:thread.id,includeTurns:true})).thread;return current.status.type==='idle'&&current.turns?.at(-1)?.status==='completed';});
   await fresh.request('thread/unsubscribe',{threadId:thread.id});
-                                          
+
   await wait(async()=>!await codexThreadLoaded(fresh,thread.id));
   await assert.rejects(fresh.request('thread/read',{threadId:thread.id,includeTurns:false}),{code:'owned_subscription_waiting'});
   store.updatePeer(peer.id,{state:'offline'});

@@ -29,7 +29,7 @@ test('发布协调器通过真实独立启动传送凭据，封存进程和私�
   assert.equal(outcome.restarted,true,JSON.stringify({...outcome,error:String(outcome.error)}));
   assert.deepEqual(outcome.handoff,{supported:true,used:true,transferred:0,held:0});
   assert.notEqual(outcome.servingGeneration?.pid,before.pid);
-                             
+
   if(process.platform==='linux')assert.equal(readlinkSync('/proc/'+outcome.servingGeneration!.pid+'/cwd'),realpathSync(home));
   const elapsedMs=Math.round(performance.now()-began);
   assert.ok(elapsedMs<45000,'启动与认领必须落在一次固定交接窗口内。');

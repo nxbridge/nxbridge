@@ -23,7 +23,7 @@ export function recordBackgroundState(home:string,failure?:string,context?:strin
 }
 export function requireBackgroundRetry(home:string,explicit=false,context?:string):void{
   if(explicit)return;
-                                           
+
   const key=path.resolve(home),failed=failures.get(key);let failure:string|undefined;
   if(failed){if(performance.now()>=failed.until)failures.delete(key);else failure=failed.failure;}
   if(!failure&&context){

@@ -47,13 +47,13 @@ test('实际 Claude：跨配置目录在应用内恢复原搭档；重载插件�
   await turn('创建用于恢复的原生历史');await wait(async()=>(await status()).peers.some((peer:any)=>peer.host==='claude'&&peer.context),'Mod 未登记窗口');
   let s=await status();const provisional=s.peers.find((peer:any)=>peer.host==='claude'&&peer.context),original=provisional.sessionId;
   await terminal.prompt('/clear');await wait(async()=>(await status()).peers.find((peer:any)=>peer.id===provisional.id)?.sessionId!==original,'未建立新的原生上下文');
-                                      
+
   const old=await brokerCall<any>('register',{host:'claude',sessionId:original,cwd:root,name:'旧槽位原成员',kind:'root',endpoint:{mode:'claude-inbox',address:'retired-inbox',epoch:'retired-window',pid:2_000_000_000,procStart:'retired-generation',configHome:oldhome}},{home});
   const identity=await processIdentity(process.pid),counterpart=await brokerCall<any>('register',{host:'codex',sessionId:'reload-counterpart',cwd:root,name:'原 Codex 搭档',kind:'root',permission:'prompting',endpoint:{mode:'embedded',address:'',epoch:'counterpart',pid:process.pid,procStart:identity.startedAt}},{home});
   const pair=await brokerCall<any>('pair',{claude:old.id,codex:counterpart.id},{home}),actor={host:'codex',memberId:counterpart.id,sessionId:counterpart.sessionId,callId:'idle-receipt'};
   await terminal.prompt('/resume '+original);await wait(async()=>(await status()).endpoints.some((endpoint:any)=>endpoint.peerId===old.id&&endpoint.active&&endpoint.pid===terminal!.identity.pid&&endpoint.configHome===claudehome),'应用内恢复未接续原成员');phase++;await turn('恢复原会话后继续');
   s=await status();assert.equal(s.pair.id,pair.id);assert.ok(!s.peers.some((peer:any)=>peer.id===provisional.id));assert.ok(s.endpoints.some((endpoint:any)=>endpoint.peerId===old.id&&endpoint.active&&endpoint.configHome===claudehome));
-                                       
+
   const registerFile=path.join(marketplace,'plugins/claude/hooks/register.js'),reloadMarker=path.join(root,'reloaded-hook.json'),source=readFileSync(registerFile,'utf8');
   const receive=/(\w+)\("session.receive",async\((\w+),(\w+),(\w+)\)=>\{/.exec(source);assert.ok(receive,'发布入口缺少原生收信处理器');
   writeFileSync(registerFile,source.replace(receive[0],receive[0]+'await '+receive[2]+'.fs.write('+JSON.stringify(reloadMarker)+',"loaded");'),'utf8');
@@ -67,7 +67,7 @@ test('实际 Claude：跨配置目录在应用内恢复原搭档；重载插件�
   const queued=await brokerCall<any>('send',{actor:{...actor,callId:'queued-receipt'},message:'RELOAD_MIDTURN_INCOMING'},{home});release!();
   await wait(()=>observed(queued.message_id),'重载后的忙碌来信缺少入上下文回执');await wait(async()=>(await status()).peers.find((peer:any)=>peer.id===old.id)?.state==='ready','忙碌来信结束后未报告 ready');
   await wait(()=>requests.some(body=>JSON.stringify(body.messages).includes('RELOAD_MIDTURN_INCOMING')),'忙碌来信虽有原生回执，但尚未进入模型请求');
-                                                 
+
   await brokerCall('register',{host:'codex',sessionId:counterpart.sessionId,cwd:root,name:'原 Codex 搭档',kind:'root',permission:'bypass',endpoint:{mode:'embedded',address:'',epoch:'counterpart',pid:process.pid,procStart:identity.startedAt}},{home});
   const blocked=await brokerCall<any>('send',{actor:{...actor,callId:'approval-required'},message:'RELOAD_APPROVAL_BLOCKED'},{home});
   assert.equal(blocked.inbound_admission?.state,'approval_required');

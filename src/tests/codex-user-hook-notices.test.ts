@@ -92,7 +92,7 @@ test('用户代次静态巡检限频且不因旧窗口长期启动原生信任�
 
 test('用户窗口组显示登记时的配置目录写法',async t=>{
   const f=setup(t);
-                               
+
   const display=f.home+path.sep+'.';
   const alias=f.store.register(registration('codex','alias-home',{cwd:f.home,endpoint:{mode:'embedded',address:'',epoch:'alias-home',pid:2147483003,procStart:'alias-home',configHome:display}}));
   if(process.platform==='win32')f.rows[0]!.configHome=f.home.toLowerCase();

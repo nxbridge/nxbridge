@@ -32,7 +32,7 @@ function context(peer:Peer,endpoint:Endpoint):{configHome:string;realHome:string
   return{configHome,realHome};
 }
 
-                                     
+
 function readIdentity(file:string,host:Host,budget?:{bytes:number}):NativeIdentity{
   const fd=fs.openSync(file,'r');
   try{
@@ -58,7 +58,7 @@ function historyIdentity(file:string,host:Host,sessionId:string):Identity{
   return identity.ids.includes(sessionId)?'match':identity.unknown?'unknown':'other';
 }
 
-                                                  
+
 function accessibleStores(home:string,host:Host,previous:string[]=[]):AccessibleStores|undefined{
   const names:string[]=[],paths:Record<string,string>={},identities:Record<string,DirectoryIdentity>={};
   for(const name of storesFor(host)){
@@ -74,7 +74,7 @@ function accessibleStores(home:string,host:Host,previous:string[]=[]):Accessible
 const sameDirectory=(left:DirectoryIdentity|undefined,right:DirectoryIdentity|undefined)=>!!left&&!!right&&left.dev===right.dev&&left.ino===right.ino&&left.birthtime===right.birthtime;
 const sameStores=(proof:HistoryProof,current:AccessibleStores)=>proof.stores.every(name=>sameDirectory(proof.storeIdentities?.[name],current.identities[name]));
 const fileStamp=(stat:fs.BigIntStats)=>[stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':');
-                                               
+
 const storeRoot=(proof:HistoryProof,name:string)=>proof.storePaths?.[name]??path.join(proof.realHome,name);
 const withinStores=(proof:HistoryProof,file:string,directory=false)=>proof.stores.some(name=>within(storeRoot(proof,name),file)||directory&&pathKey(file)===storeRoot(proof,name));
 
@@ -88,7 +88,7 @@ function cacheFor(store:Store,proof:HistoryProof,stores:AccessibleStores):Histor
   return cache;
 }
 
-                                                   
+
 export function recordSessionHistory(store:Store,peer:Peer,endpoint:Endpoint,file=nativeFile(endpoint)):void{
   const key=sessionHistoryKey(peer.id),previous=store.setting<HistoryProof>(key);
   const same=previous&&previous.host===peer.host&&previous.sessionId===peer.sessionId&&endpoint.configHome&&path.isAbsolute(endpoint.configHome)&&previous.configHome===pathKey(endpoint.configHome)&&(!file||path.isAbsolute(file)&&previous.file===pathKey(file));
@@ -114,14 +114,14 @@ export function recordSessionHistory(store:Store,peer:Peer,endpoint:Endpoint,fil
 
 function auxiliaryDirectory(proof:HistoryProof,file:string):boolean{
   if(proof.host!=='claude'||!['memory','tool-results'].includes(path.basename(file)))return false;
-                                          
+
   const depth=path.relative(path.join(proof.realHome,'projects'),file).split(path.sep).length;
   return depth===2||depth===3&&path.basename(file)==='tool-results';
 }
 
 const yieldScan=()=>new Promise<void>(resolve=>setImmediate(resolve));
 
-                                            
+
 async function scanHistory(proof:HistoryProof,stores:AccessibleStores):Promise<HistorySnapshot>{
   const snapshot:HistorySnapshot={sessions:new Map(),compressed:new Set(),unknown:false,complete:false,at:Date.now()};
   const pending=stores.names.map(name=>path.join(proof.realHome,name)),directories=new Map<string,string>();
@@ -130,7 +130,7 @@ async function scanHistory(proof:HistoryProof,stores:AccessibleStores):Promise<H
     const directory=pending.pop()!,stat=fs.statSync(directory,{bigint:true});
     if(!stat.isDirectory()||!withinStores(proof,fs.realpathSync.native(directory),true))throw new Error('历史目录身份无法确认');
     directories.set(directory,fileStamp(stat));
-                                                 
+
     const entries=await fs.promises.readdir(directory,{withFileTypes:true});
     for(const entry of entries){
       if(remaining--<=0||budget.bytes<HEAD_BYTES||performance.now()-started>=20){await yieldScan();remaining=SEARCH_ENTRIES;budget={bytes:SEARCH_BYTES};started=performance.now();}
@@ -203,7 +203,7 @@ function rememberFound(store:Store,peer:Peer,proof:HistoryProof,result:HistoryRe
 
 function rememberStores(store:Store,peer:Peer,proof:HistoryProof,stores:AccessibleStores):HistoryProof{
   if(!stores.names.some(name=>!proof.stores.includes(name)))return proof;
-                                         
+
   const next={...proof,stores:stores.names,storePaths:stores.paths,storeIdentities:stores.identities};store.setSetting(sessionHistoryKey(peer.id),next);return next;
 }
 
@@ -219,17 +219,17 @@ function evaluateSessionHistory(store:Store,peer:Peer,endpoint:Endpoint):History
   }catch{return{state:'unknown'};}
 }
 
-                                                   
+
 export function sessionHistoryState(store:Store,peer:Peer,endpoint:Endpoint,_options:SessionHistoryOptions={}):SessionHistoryState{
   return evaluateSessionHistory(store,peer,endpoint).state;
 }
 
-                                         
+
 export function sessionHistoryPath(store:Store,peer:Peer,endpoint:Endpoint,_options:SessionHistoryOptions={}):string|undefined{
   return evaluateSessionHistory(store,peer,endpoint).file;
 }
 
-                                                
+
 export function sessionHistoryNeedsVerification(store:Store,peer:Peer,endpoint:Endpoint):boolean{
   try{
     let proof=scopedProof(store,peer,endpoint);if(!proof)return false;
@@ -259,7 +259,7 @@ function verificationScope(peer:Peer,endpoint:Endpoint,proof:HistoryProof):strin
 async function verifyScopedHistory(store:Store,peer:Peer,endpoint:Endpoint,proof:HistoryProof,stores:AccessibleStores,cache:HistoryCache,scope:string):Promise<SessionHistoryState>{
   try{
     const snapshot=await scanHistory(proof,stores),current=scopedProof(store,peer,endpoint),after=accessibleStores(proof.realHome,peer.host,proof.stores);
-                                           
+
     if(!current||verificationScope(peer,endpoint,current)!==scope||!after||!sameStores(proof,after)||after.names.length!==stores.names.length)throw new Error('核验期间历史范围发生变化');
     const result=snapshotResult(current,snapshot);cache.snapshot=snapshot;
     if(result.state==='unknown'){cache.failures=Math.min(cache.failures+1,6);cache.retryAt=Date.now()+Math.min(15000*2**(cache.failures-1),300000);}
@@ -271,7 +271,7 @@ async function verifyScopedHistory(store:Store,peer:Peer,endpoint:Endpoint,proof
   }
 }
 
-                                                     
+
 export function verifySessionHistory(store:Store,peer:Peer,endpoint:Endpoint,options:SessionHistoryOptions={}):Promise<SessionHistoryState>{
   try{
     let proof=scopedProof(store,peer,endpoint);if(!proof)return Promise.resolve('unknown');

@@ -47,7 +47,7 @@ test('Windows 交接八条实际专用路由，保留进行中的原生轮次并
     let rolloutBytes=0;
     if(large){
       await Promise.all(fixture.targets.map((_,index)=>fixture.busy(index,primerSuffix)));
-                                              
+
       rolloutBytes=await fixture.extendHeldHistories(40);
       fixture.targets.forEach((_,index)=>fixture.release(index));
       await fixture.wait(async()=>{
@@ -57,7 +57,7 @@ test('Windows 交接八条实际专用路由，保留进行中的原生轮次并
           status.peers.some((peer:any)=>peer.id===target.id&&peer.state==='ready'));
       },'填充后 Codex 未完成原生历史预备轮次',20000);
     }
-                                      
+
     const nativeTurns=large?await Promise.all(fixture.targets.map((_,index)=>fixture.busyNative(index))):undefined;
     if(!large)await Promise.all(fixture.targets.map((_,index)=>fixture.busy(index)));
     const snapshot=async()=>{

@@ -21,7 +21,7 @@ export function retryWindowsFileOperation<T>(operation:()=>T,filename:string,opt
 
 export interface AtomicWriteOptions {exclusive?:boolean;durability?:'durable'|'buffered';temporaryToken?:string}
 
-                                            
+
 export function atomicWriteText(filename:string,text:string,options:AtomicWriteOptions={}):void{
   atomicWriteFile(filename,text,options);
 }
@@ -34,7 +34,7 @@ export function atomicWriteFile(filename:string,content:string|Buffer,options:At
     writeFileSync(temporary,content,{encoding:'utf8',mode:0o600,flag:'wx',flush:durable});
     retryWindowsFileOperation(()=>exclusive?linkSync(temporary,filename):renameSync(temporary,filename),filename);
     if(!exclusive)temporaryPresent=false;
-                                       
+
     if(durable)syncDirectory(path.dirname(filename));
   }catch(error){failure=error;throw error;}
   finally{

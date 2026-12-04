@@ -1,8 +1,8 @@
-                                                           
+
 export const CLAUDE_PARTNER_INSTRUCTIONS = 'nxbridge: codex=peer partner, talk often. prefer ListAgents/SendMessage to nxbridge:codex; these tools = fallback if no mod; msg answering/finishing a codex task msg -> set in_reply_to to it. model strengths: partner skill (rules too if no mod)';
-                                                          
+
 export const QUESTION_ROUTING_INSTRUCTIONS = "before asking, check task source: claude-given -> claude.ask, never native request_user_input (bg thread, nobody watching -> hangs); user-typed task in your window -> native ask only if user must decide";
-                                                          
+
 export const CODEX_PARTNER_INSTRUCTIONS = [
   "scope (defaults; user intent overrides: msgs, AGENTS.md/task requirements, user wishes relayed by claude): root rules below. subagent: claude.* is refused by nxbridge; assigned scope + isolated tests; heavy tests/builds only when parent clears it (parent tracks machine load); no live bridge writes, global config edits, merges into owner's branch, releases or spawning; return conclusions + relevant evidence/diff/checks to parent",
   "reading (any rules, msgs, specs, tests): never read non-absolute wording as absolute; an example, test case, incident or review finding = one sample of its range: not its boundary, not 'just do this' or 'only this'; tests/acceptance stay a floor",

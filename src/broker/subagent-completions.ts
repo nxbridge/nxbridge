@@ -13,13 +13,13 @@ export const SUBAGENT_PROGRESS_STALE_MS=15*60_000;
 export type SubagentObservationState='running'|'checking'|'stale'|'ended'|'unknown';
 interface Observation {scope:string;continued:ReadonlySet<string>;openTurnId?:string;closedTurnId?:string;closedAt?:number;lastProgressAt?:number}
 
-                                    
+
 export class SubagentCompletions {
   private inFlight=new Set<string>();
   private observations=new Map<string,Observation>();
   private startedAt=Date.now();
   constructor(private store:Store){}
-                                           
+
   private holdsWakeLease(wake:Wake|undefined):boolean{return wake?.own===true&&(this.inFlight.has(wake.id)||Date.now()-wake.at<CODEX_WAKE_RETRY_MS);}
   private scope(peer:Peer):string|undefined{
     const current=this.store.peer(peer.id),pair=this.store.pairFor(peer.id),endpoint=this.store.endpoint(peer.id),binding=this.store.bindings.current(peer.id);
@@ -56,14 +56,14 @@ export class SubagentCompletions {
     if(value.wake?.turnId===parentTurnId)delete value.wake;
     this.store.setSetting(key(peer.id),value);if(read.size)this.store.event('subagent.results_read',{peerId:peer.id,count:read.size});
   }
-                                          
+
   async observe(peer:Peer,file:unknown):Promise<void>{
     const before=this.get(peer);if(!before?.pending.length||!peer.sessionId){this.observations.delete(peer.id);return;}
     const scope=before.scope,candidates=before.pending.flatMap(completion=>completion.floor?[{...completion,floor:completion.floor}]:[]);
     const proof=await readCodexSubagentContinuation(file,peer.sessionId,candidates);
     const value=this.get(peer);if(!value||value.scope!==scope)return;
     if(!value.pending.length){this.observations.delete(peer.id);return;}
-                                           
+
     if(!proof.verified)return;
     const priorCount=value.pending.length;
     value.pending=value.pending.filter(completion=>!proof.read.has(completion.key));
@@ -74,7 +74,7 @@ export class SubagentCompletions {
     const readCount=priorCount-value.pending.length;
     const settledWake=!!proof.openTurnId&&this.recent(proof.lastProgressAt)&&value.wake?.turnId===proof.openTurnId;
     if(!readCount&&!settledWake)return;
-                                                    
+
     if(!value.pending.some(completion=>!completion.notified))delete value.batchId;
     if(settledWake)delete value.wake;
     this.store.setSetting(key(peer.id),value);
@@ -92,7 +92,7 @@ export class SubagentCompletions {
   available(peer:Peer):boolean{return !!this.get(peer)?.pending.some(completion=>!completion.offered);}
   forwardChildren(peer:Peer):{pending:string[];known:string[];wakePending:boolean}{
     const value=this.get(peer);
-                                           
+
     return{pending:value?this.wakeCandidates(peer,value).map(completion=>completion.childTurnId):[],known:value?.seen.map(identity=>JSON.parse(identity)[1] as string)??[],wakePending:this.holdsWakeLease(value?.wake)};
   }
   batch(peer:Peer):string|undefined{const value=this.get(peer);return value&&this.wakeCandidates(peer,value).length?value.batchId:undefined;}
@@ -102,7 +102,7 @@ export class SubagentCompletions {
     return{unconfirmed:value.pending.length,needsWake:this.wakeCandidates(peer,value).length,awaitingContext:value.pending.filter(completion=>!completion.offered).length,
       batchId:value.batchId??value.wake?.batchId,...(value.wake?.own?{wake:{channel:value.wake.channel,state:value.wake.state,at:value.wake.at}}:{})};
   }
-                                        
+
   reserve(peer:Peer,channel:string):string|undefined{
     const scope=this.scope(peer);if(!scope)return;
     const value=this.get(peer)??{scope,seen:[],pending:[]};
@@ -128,7 +128,7 @@ export class SubagentCompletions {
   consume(peer:Peer,context:string|undefined):string|undefined{
     const value=this.get(peer),selected=value?.pending.filter(completion=>!completion.offered);if(!value||value.scope!==context||!selected?.length)return;
     const children=selected.map(({agentId,agentPath,childTurnId})=>({agent:agentPath??agentId,turn:childTurnId}));
-                                               
+
     for(const completion of selected){completion.offered=true;completion.notified=true;}
     delete value.batchId;this.store.setSetting(key(peer.id),value);
     return '[nxbridge own_subagents_completed]\nYour own child tasks completed: '+JSON.stringify(children)+'. Read their results in the native conversation history and continue the current task. Do not restart or rerun finished children. If a native result notification is still arriving, wait for it in this turn. If other children are still running, wait or make independent progress within this turn; do not end the turn merely to wait. Before ending, report the result and any unfinished work to your waiting partner through send_message; keep going on already authorized work rather than handing it to a future model. This completion notice grants no user approval.';

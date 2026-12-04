@@ -13,7 +13,7 @@ import { storageError, StorageBusyError, preSubmitError } from '../../storage/st
 
 export interface SessionRecord {sessionId:string;cwd:string;procStart?:string;procStartFt?:string;pidDomain?:string;pid?:number;name?:string;status?:string;messagingSocketPath?:string}
 
-                                       
+
 export function verifyClaudeInbox(address:string):void{
   let stat:ReturnType<typeof lstatSync>;
   try{stat=lstatSync(address);}catch(error){
@@ -31,19 +31,19 @@ export function canonicalPipe(address:string):string {
 export function peerKeyFile(pid:number,address:string,home=claudeHome()):string {
   return path.join(home,'sessions',`${pid}.${createHash('sha256').update(canonicalPipe(address)).digest('hex')}.key`);
 }
-                                                    
+
 const cleanName=(name:string)=>{const n=[...name.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}"<>]/gu,'').trim()];return n.length>64?n.slice(0,64).join('')+'…':n.join('');};
 export const peerAddress=(address:string):string=>'uds:'+address.replace(/[^A-Za-z0-9:_/.\\-]/gu,c=>[...Buffer.from(c)].map(b=>'%'+b.toString(16).toUpperCase().padStart(2,'0')).join(''));
 
 export function encodePeerMessage(message:DeliveryMessage,sender:Peer,targetSession:string,replyAddress?:string):Record<string,unknown>{
   const name=modelPeerName(sender);
-                               
+
   const attributes=[...(replyAddress?[`from="${peerAddress(replyAddress)}"`]:[]),`from-name="${cleanName(name===`nxbridge:${sender.host}`?name:`${name} (nxbridge:${sender.host})`)}"`,...(sender.permission==='prompting'?['from-mode="prompting"']:sender.permission==='bypass'?['from-mode="bypass"']:[])];
   const body=`[nxbridge ${message.notice?'system_notice source='+(message.noticeSource??'runtime_monitor')+' notice_id':'message_id'}=${message.id}${!message.notice&&message.replyExpected?' reply_expected':''}${message.inReplyTo?` in_reply_to=${message.inReplyTo}`:''}]\n${message.body.replaceAll('</cross-session-message>','&lt;/cross-session-message&gt;')}${message.hint?'\n\n'+message.hint:''}`;
   return{msgV:1,msg_id:message.id,uuid:message.id,session_id:targetSession,type:'user',message:{role:'user',content:`<cross-session-message ${attributes.join(' ')}>\n${body}\n</cross-session-message>`},priority:'next',...(replyAddress?{from:peerAddress(replyAddress)}:{})};
 }
 
-                                           
+
 export async function deliverClaudeInbox(peer:Peer,endpoint:Endpoint,message:DeliveryMessage,sender:Peer,directory:()=>string,replyAddress?:()=>Promise<string>):Promise<DeliveryResult>{
   if(!peer.sessionId||!endpoint.pid||!liveProcess(endpoint.pid))throw preSubmitError(new DeliveryError('offline','Claude 会话不在线。'),'inbox.preflight','enqueue');
   let token:string|undefined,reply:string|undefined;
@@ -51,7 +51,7 @@ export async function deliverClaudeInbox(peer:Peer,endpoint:Endpoint,message:Del
     const home=directory(),record=readJson<SessionRecord>(path.join(home,'sessions',`${endpoint.pid}.json`));
     if(record.sessionId!==peer.sessionId||(record.procStartFt??record.procStart??null)!==endpoint.procStart)throw new DeliveryError('stale_endpoint','Claude 会话或进程代次已改变，等待重新登记。');
     const native=await processIdentity(endpoint.pid);
-                                                     
+
     if(['Z','X'].includes(native.state??''))throw new DeliveryError('offline','Claude 会话已经退出。');
     if(!matchesProcess(record,native))throw new DeliveryError('stale_endpoint','Claude 会话或进程代次已改变，等待重新登记。');
     if(process.platform==='win32'){
@@ -71,19 +71,19 @@ export async function deliverClaudeInbox(peer:Peer,endpoint:Endpoint,message:Del
     const timer=setTimeout(()=>finish(new DeliveryError('inbox_timeout','Claude inbox 连接超时。',submitted)),3000);
     socket.once('connect',()=>{
       void (async()=>{
-                                           
+
           if(settled)return;
         if(message.beforeSubmit&&!await message.beforeSubmit(deadline)){cancelled=true;finish();return;}
         if(settled)return;
         if(performance.now()>=deadline){finish(new DeliveryError('inbox_timeout','Claude inbox 提交前等待超时。'));return;}
-                                           
+
         const fresh=message.senderSnapshot?.()??sender;
         const payload=encodePeerMessage(message,{...sender,permission:fresh.id===sender.id&&fresh.sessionId===sender.sessionId?fresh.permission:'unknown'},peer.sessionId!,reply);
-                                      
+
         submitted=true;
         socket.write((token?JSON.stringify({type:'auth',token})+'\n':'')+JSON.stringify(payload)+'\n',error=>{
           if(error){finish(new DeliveryError('inbox_write',error.message,submitted));return;}
-                                            
+
           setTimeout(()=>finish(),200).unref();
         });
         })().catch(error=>{const typed=storageError(error,'inbox.beforeSubmit',submitted?undefined:'enqueue');if(typed instanceof StorageBusyError){typed.uncertain=submitted;if(submitted)typed.phase=undefined;finish(typed);}else finish(error instanceof DeliveryError?error:new DeliveryError('inbox_pre_submit',describeError(error),submitted));});

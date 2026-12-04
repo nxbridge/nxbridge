@@ -28,7 +28,7 @@ export async function runService(home=bridgeHome()):Promise<void>{
   const descriptor=custodyEnv?parseCustodyDescriptor(custodyEnv):undefined;
   const trace=descriptor&&process.platform==='win32'?brokerStartupDiagnostics(home,descriptor.buildId,descriptor.expected):undefined;
   try{
-                                            
+
   delete process.env.NXBRIDGE_BROKER_STARTUP_TOKEN;delete process.env[CUSTODY_ENV];
   const environmentWork=()=>neutralEnvironmentAsync({NXBRIDGE_HOME:home,NXBRIDGE_SERVICE_ORIGIN:process.env.NXBRIDGE_SERVICE_ORIGIN});
   const environment=await(trace?trace.measure('persistent_environment',environmentWork):environmentWork());
@@ -41,11 +41,11 @@ export async function runService(home=bridgeHome()):Promise<void>{
   let custodyResult={...emptyCustodyResult(),held:incoming?.offered??0};
   let holder:CustodyHolder|undefined,sealing:Promise<ParkedCustody>|undefined,stopping:Promise<string[]>|undefined;
   let irreversible=false,ready=false,fullyStarted=false,closing=false;
-                                           
+
   let server:Awaited<ReturnType<typeof listenBroker>>|undefined;
   trace?.mark('listen','begin');
   try{const listening=await withBrokerStartup(home,origin,async()=>server=await listenBroker(home,async(method,params)=>{
-                                                                
+
     if(!broker||!ready||!fullyStarted&&!STARTUP_SERVING_METHODS.has(method))throw new BridgeError('starting','协调器正在恢复，请稍后重试。');
     if(method==='broker.handoff.prepare'){
       if(closing||stopping||!holder)throw new BridgeError('stopping','协调器正在关闭。');
@@ -55,7 +55,7 @@ export async function runService(home=bridgeHome()):Promise<void>{
     if(method==='shutdown'){
       const options=z.object({releaseOwned:z.boolean().default(false),reason:z.enum(['shutdown','uninstall','test_cleanup','external_release']).default('shutdown'),requester:z.object({pid:z.number().int().positive(),command:z.string().max(256)}).optional(),startupToken:z.string().optional(),expectedBroker:z.object({pid:z.number().int().positive(),generation:z.string().optional()}).optional()}).parse(params??{});
       if(options.expectedBroker&&(options.expectedBroker.pid!==process.pid||options.expectedBroker.generation!==undefined&&options.expectedBroker.generation!==runtime?.record.generation))throw new BridgeError('broker_changed','协调器代次已改变，未停止新的协调器。');
-                                             
+
       if(options.reason!=='uninstall'||installationEnabled(home))await assertStartupReservation(home,options.startupToken);
       if(sealing)throw new BridgeError('handoff_busy','协调器正在交接。');
       if(stopping||closing)throw new BridgeError('stopping','协调器正在关闭。');
@@ -71,7 +71,7 @@ export async function runService(home=bridgeHome()):Promise<void>{
   }),startupToken);if(!listening)return;server=listening;}
   catch(error){
     trace?.mark('listen','failed');
-                                                   
+
     try{await server?.close();}catch(cleanup){process.stderr.write('协调器监听回收未完成：'+describeError(cleanup)+'\n');}
     if(error instanceof BridgeError&&error.code==='already_running')return;throw error;
   }
@@ -87,7 +87,7 @@ export async function runService(home=bridgeHome()):Promise<void>{
     await sealing?.catch(()=>{});
     try{if(!irreversible)await(stopping??broker?.stop());}
     finally{
-                                         
+
       closeStore();await boundServer.close();
       if(ownership)forgetOwnedProcess(ownership);if(runtime&&existsSync(runtime.file))unlinkSync(runtime.file);
     }

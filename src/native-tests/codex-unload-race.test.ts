@@ -88,7 +88,7 @@ test('最后订阅断开与原生零延迟卸载竞争时，完成唤醒没有�
   assert.deepEqual((await turns(guarded.threadId)).map((turn:any)=>[turn.id,turn.status]),[[guarded.turnId,'completed']]);
   assert.equal(requests,1,'无租约不得产生模型请求');
 
-                               
+
   const raw=await startHeld();let boundary:string|undefined,race:Promise<string>|undefined;
   const raceStart=(at:string)=>{
     boundary=at;

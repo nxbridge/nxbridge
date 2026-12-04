@@ -46,7 +46,7 @@ const filename=(record:Pick<OwnedProcessRecord,'home'|'id'>)=>{
 function currentRecord(record:OwnedProcessRecord):OwnedProcessRecord|undefined{
   try{return JSON.parse(readFileSync(filename(record),'utf8'));}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
 }
-                                  
+
 function sameStopAuthority(a:OwnedProcessRecord,b:OwnedProcessRecord):boolean{
   return a.id===b.id&&normalize(a.home)===normalize(b.home)&&a.identity.pid===b.identity.pid&&a.identity.startedAt===b.identity.startedAt&&
     a.windowsJob===b.windowsJob&&a.posixGroup===b.posixGroup&&a.windowsHolder?.pid===b.windowsHolder?.pid&&a.windowsHolder?.startedAt===b.windowsHolder?.startedAt;
@@ -73,36 +73,36 @@ async function persistOwnedProcess(home:string,input:Omit<OwnedProcessRecord,'ve
   await prepareProcessRegistry(home);
   const record:OwnedProcessRecord={...input,version:1,id,home:path.resolve(home),createdAt:Date.now(),bootTime:Date.now()-uptime()*1000,...(linuxBootId?{bootId:linuxBootId}:{}),...(process.env.NXBRIDGE_TEST_SCOPE?{scope:process.env.NXBRIDGE_TEST_SCOPE}:{})};
   if(record.posixGroup||record.windowsJob)record.completionFile??=filename(record)+'.done';
-                                           
+
   if(record.scope){const directory=path.join(processRegistryRoot(),'test-generations');stateDirectory(directory,0o700);atomicJson(path.join(directory,record.id+'.json'),record);}
-                                               
+
   atomicJson(filename(record),record);return record;
 }
-                                      
+
 export const recordSpawnedProcess=persistOwnedProcess;
 export function completeOwnedContainer(record:OwnedProcessRecord):void{
   if(!record.completionFile||existsSync(retiredCompletionFile(record)))return;
   try{writeFileSync(record.completionFile,'',{flag:'wx',encoding:'utf8'});}catch(error){
     const code=(error as NodeJS.ErrnoException).code;if(code==='EEXIST')return;if(code!=='ENOENT')throw error;
-                                            
+
     const file=retiredCompletionFile(record);stateDirectory(path.dirname(file),0o700);
     try{writeFileSync(file,'',{flag:'wx',encoding:'utf8'});}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
   }
 }
 const retiredCompletionFile=(record:Pick<OwnedProcessRecord,'id'>)=>path.join(processRegistryRoot(),'retired',record.id+'.done');
 export const ownedContainerComplete=(record:OwnedProcessRecord)=>!!record.completionFile&&(existsSync(record.completionFile)||existsSync(retiredCompletionFile(record)));
-                                        
+
 export async function ownedContainerRetirementReady(record:OwnedProcessRecord):Promise<boolean>{
   if(!ownedContainerComplete(record))return false;
   if(process.platform==='win32'&&record.windowsJob){
     try{return (await readWindowsJobMembers(record.windowsJob,record.identity)).length===0;}
-                                                 
+
     catch{return false;}
   }
   if(record.posixGroup&&!isCurrentLinuxBoot(record.bootId)&&!predatesLinuxBoot(record.bootId))return await ownedGroupState(record.identity)==='dead';
   return true;
 }
-                                     
+
 function predatesBoot(record:OwnedProcessRecord):boolean{
   if(process.platform==='linux'&&record.bootId&&linuxBootId)return record.bootId!==linuxBootId;
   const boot=Date.now()-uptime()*1000,tolerance=120000;
@@ -110,18 +110,18 @@ function predatesBoot(record:OwnedProcessRecord):boolean{
   const generation=record.identity.startedAt,started=process.platform==='win32'&&/^\d+$/.test(generation)?Number(BigInt(generation)/10000n-11644473600000n):process.platform==='darwin'?Date.parse(generation+' UTC'):record.createdAt;
   return Number.isFinite(started)&&started<boot-tolerance;
 }
-                                                          
+
 export function ownedRecordPredatesBoot(record:OwnedProcessRecord):boolean{return process.platform==='linux'?predatesLinuxBoot(record.bootId):predatesBoot(record);}
-                                                  
+
 export function ownedRecordMatchesGeneration(record:OwnedProcessRecord,identity:OwnedIdentity):boolean{
   return record.identity.pid===identity.pid&&record.identity.startedAt===identity.startedAt&&
     (process.platform!=='linux'||!ownedRecordPredatesBoot(record));
 }
 function unknownContainerState(record:OwnedProcessRecord):ProcessState{
-                                               
+
   return ownedContainerComplete(record)?'dead':'unknown';
 }
-                                             
+
 export async function declareOwnedNative(record:OwnedProcessRecord,identity:OwnedIdentity):Promise<void>{
   if(!record.windowsJob&&!record.posixControl)return;
   const current=currentRecord(record);
@@ -132,20 +132,20 @@ export async function declareOwnedNative(record:OwnedProcessRecord,identity:Owne
   }
   if(current.windowsJob)await watchWindowsJobNative(current.windowsJob,identity);
   else await declarePosixNative(current.posixControl!,current.identity,identity);
-                                             
+
   const latest=currentRecord(current);
   if(!latest||latest.releasedToUser||latest.identity.pid!==current.identity.pid||latest.identity.startedAt!==current.identity.startedAt||latest.windowsJob!==current.windowsJob||latest.posixControl!==current.posixControl||latest.native&&(latest.native.pid!==identity.pid||latest.native.startedAt!==identity.startedAt))throw new BridgeError('process_launch_unverified','交接确认期间容器归属已经改变，未覆盖当前记录。');
   const updated={...latest,native:{pid:identity.pid,startedAt:identity.startedAt}};atomicJson(filename(updated),updated);Object.assign(record,updated);
 }
 export async function rememberOwnedDescendants(home:string,parent:OwnedIdentity,launchId:string):Promise<void>{
-                                           
+
   if(process.platform!=='win32')return;
   const records=ownedProcesses(home).records,root=records.find(value=>value.identity.pid===parent.pid&&value.identity.startedAt===parent.startedAt&&value.windowsJob);
   if(!root?.windowsJob||ownedContainerComplete(root))return;
   let descendants:ProcessIdentity[];
   try{descendants=await readWindowsJobMembers(root.windowsJob,parent);}
   catch(error){
-                                              
+
     if((error as {stderr?:string}).stderr?.includes('job_holder_missing')&&ownedContainerComplete(root))return;
     throw error;
   }
@@ -158,7 +158,7 @@ export function ownedProcesses(home:string):{records:OwnedProcessRecord[];notes:
   try{names=readdirSync(directory);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
   for(const name of names.filter(value=>/^[a-f0-9-]{36}\.json$/.test(value))){
     let content:string;
-                                       
+
     try{content=readFileSync(path.join(directory,name),'utf8');}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw error;}
     try{
       const value=JSON.parse(content) as OwnedProcessRecord;
@@ -169,7 +169,7 @@ export function ownedProcesses(home:string):{records:OwnedProcessRecord[];notes:
   return{records,notes};
 }
 export function forgetOwnedProcess(record:OwnedProcessRecord,reason='record-retired'):void{
-                                              
+
   const retired=path.join(processRegistryRoot(),'retired'),file=path.join(retired,record.id+'.json');
   stateDirectory(retired,0o700);
   const receipt=retiredCompletionFile(record);
@@ -188,7 +188,7 @@ function moveCompletion(original:string,target:string):void{
     try{copyFileSync(original,target,constants.COPYFILE_EXCL);}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}unlinkSync(original);
   }
 }
-                                   
+
 export function migrateRetiredCompletions(home:string):void{
   const directory=path.join(processRegistryRoot(),'retired');let names:string[];
   try{names=readdirSync(directory);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
@@ -202,19 +202,19 @@ export function migrateRetiredCompletions(home:string):void{
 }
 const retirementChanged=()=>new BridgeError('process_record_changed','进程的停止权限已经改变，保留进程。');
 function retirementRecord(record:OwnedProcessRecord,beforeRetire?:()=>void):OwnedProcessRecord|undefined{
-                                  
+
   try{beforeRetire?.();}
   catch(error){if(!currentRecord(record))return;throw error;}
   const live=currentRecord(record);if(!live)return;
   if(live.releasedToUser&&(beforeRetire||!record.releasedToUser)||!sameStopAuthority(live,record))throw retirementChanged();
   return live;
 }
-                                 
+
 export function retireOwnedProcessRecord(record:OwnedProcessRecord,reason='dead-generation',beforeRetire?:()=>void):boolean{
   const live=retirementRecord(record,beforeRetire);if(!live)return false;
   forgetOwnedProcess(live,reason);return true;
 }
-                                            
+
 export async function retireDeadOwnedProcess(record:OwnedProcessRecord,reason='dead-generation',beforeSignal?:()=>void):Promise<boolean>{
   if(record.windowsHolder)await stopWindowsProcess(record.windowsHolder,3000,{beforeSignal:()=>{
     const live=retirementRecord(record,beforeSignal);if(!live)return false;
@@ -234,9 +234,9 @@ export async function ownedRecordState(record:OwnedProcessRecord):Promise<Proces
 }
 export async function releaseOwnedProcess(record:OwnedProcessRecord,beforeSignal?:()=>void):Promise<void>{
   const current=currentRecord(record);
-                                             
+
   if(!current)return;
-                                           
+
   if(!sameStopAuthority(current,record)){
     throw new BridgeError('process_record_changed',`进程归属记录已经变化或无法核验，未停止（${record.role}；停止权限已经改变）。`);
   }
@@ -282,13 +282,13 @@ export async function rememberOwnedChild(home:string,child:ChildProcess,role:Own
     const parent=await processIdentity(process.pid);identity=(await processAncestors(child.pid,1))[0];
     if(child.exitCode!==null||child.signalCode!==null)return;
     if(!identity)throw new BridgeError('process_identity_unknown','新启动的进程身份不可核验，未登记为可回收进程。');
-                                                  
+
     if(identity.parentPid!==parent.pid)throw new BridgeError('process_launch_unverified','新进程的直接父项不是本次调用，未登记为可回收进程。');
     record=await persistOwnedProcess(home,{role,identity,parent,proof:{kind:'spawn',launchId},...extra,...posixSupervisorMetadata(child)});
     if(record.posixGroup)configurePosixCompletion(record.completionFile!,child);
   }
   catch(error){
-                                    
+
     if(['process_identity_unknown','process_launch_unverified','process_missing'].includes((error as BridgeError).code)&&(child.exitCode!==null||child.signalCode!==null||identity&&await ownedProcessState(identity)==='dead'))return;
     throw error;
   }
@@ -296,6 +296,6 @@ export async function rememberOwnedChild(home:string,child:ChildProcess,role:Own
   if(child.exitCode!==null||child.signalCode!==null)done();else child.once('exit',done);return record;
 }
 export async function rememberOwnedHost(home:string,child:ChildProcess,_host:'codex'|'claude',role:OwnedProcessRole,launchId:string,configHome?:string):Promise<void>{
-                                   
+
   await rememberOwnedChild(home,child,role,{configHome},launchId);
 }

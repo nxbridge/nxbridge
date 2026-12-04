@@ -130,7 +130,7 @@ test('一组配对恢复未结束时事件重入不扫描，定时调度仍恢�
   const first=f.broker.pump();let tick:Promise<unknown>|undefined;
   try{
     await started;
-                                             
+
     await lifecycle(f.broker).recoveryWork(other.id);f.store.updatePeer(other.id,{state:'offline'});f.store.deactivate(other.id);
     const facts=t.mock.method(f.store,'pendingFacts'),before=facts.mock.callCount();assert.equal(f.broker.pump(),first);assert.equal(facts.mock.callCount(),before,'进行中的事件消息泵不能扫描待发消息');
     tick=Promise.all((f.broker as any).schedulePairedRecoveries().values());
@@ -238,7 +238,7 @@ test('notLoaded 清除订阅缓存，恢复合并并发，断线重连沿用原�
   }
   await assert.rejects(codex.release(store.peer(x.id),endpoint),{code:'owned_subscription_waiting'});
   status='notLoaded';
-                                      
+
   const restoreMember=async()=>{const pumping=broker.pump(),recovering=lifecycle(broker).recoveryWork(x.id);await Promise.all([pumping,recovering]);};
   await Promise.all([codex.attach(store.peer(x.id),endpoint),codex.attach(store.peer(x.id),endpoint)]);
   assert.equal(methods.filter(m=>m.method==='thread/resume').length,1);
@@ -255,7 +255,7 @@ test('notLoaded 清除订阅缓存，恢复合并并发，断线重连沿用原�
   assert.equal(methods.some(m=>m.method==='thread/start'||m.method==='turn/start'),false);
   assert.ok(methods.filter(m=>m.method==='thread/resume').every(m=>m.params.threadId==='same-thread'));
 
-                                             
+
   const ordinary=store.accept(pair,c,'等待原线程重新订阅','ordinary-after-restart');
   broker.subagentCompletions.record(store.peer(x.id),'child','child-turn',undefined,undefined);
   await broker.stop();

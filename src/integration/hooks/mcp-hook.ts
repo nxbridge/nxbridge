@@ -5,7 +5,7 @@ import { codexHome } from '../../shared/local-paths.js';
 export const CODEX_HOOK_TOOL='nxbridge_hook';
 const HOOK_BUDGET_MS=9000;
 
-                                          
+
 export class McpHook {
   private unhealthy=false;
   private recovery?:NodeJS.Timeout;
@@ -33,7 +33,7 @@ export class McpHook {
     const began=Date.now();
     try{return await this.bounded(async remaining=>{
       await this.connection.connect();
-                                             
+
       const timeout=remaining();
       const reply=await this.connection.request('hook.client.mcp',{hook_pid:process.pid,config_home:codexHome(),cwd:process.cwd(),started_at:began,elapsed_ms:Date.now()-began,thread_id:threadId,input},{timeout,mutation:true});
       remaining();if(typeof reply.receipt==='string')receipts.set(requestId,reply.receipt);

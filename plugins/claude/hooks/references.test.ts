@@ -7,7 +7,7 @@ test('原生 Mod 引擎在 agent.spawn 前展开正文，保留模型及父代�
   on('session.id', () => ({ value: 'native-ref' }));on('session.cwd', () => ({ value: '/test' }));
   on('process.run', ($, e) => {
     const input = JSON.parse(e.argv.at(-1)!);
-                                        
+
     if(input.operation==='control-open')return {value:{exitCode:0,stdout:'{}',stderr:''}};
     expect(input.operation).toBe('ref-expand');expect(input.text).toBe(spawn.prompt);
     return { value: { exitCode: 0, stdout: JSON.stringify({ text: '任务 完整中文正文' }), stderr: '' } };

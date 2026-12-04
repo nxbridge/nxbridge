@@ -8,12 +8,12 @@ export function modelPeerName(peer:Peer):string{
   return /^(?:nxbridge\s*[·:]\s*(?:codex|claude)\s*搭档|nxbridge-[0-9a-f-]{36})$/i.test(peer.name)?`nxbridge:${peer.host}`:peer.name;
 }
 
-                                 
+
 export function modelStatus(status:any):Record<string,unknown>{
   if(status.identityIssues?.length)status={...status,integrationIssues:[...(status.integrationIssues??[]),...status.identityIssues]};
   const visible=(p:any)=>p?{...p,...(p.native_issue?.kind==='tool_failed'?{native_issue:undefined}:{}),...(p.health?.nativeIssue?.kind==='tool_failed'?{health:{...p.health,nativeIssue:undefined}}:{})}:p;
   status={...status,self:visible(status.self),partner:visible(status.partner)};
-                                              
+
   status={...status,incidents:status.incidents?.map((incident:any)=>{
     if(!['claude_inbox_missing','codex_socket_target_missing','reply_socket_conflict'].includes(incident.code))return incident;
     const {userText:_userText,action,...facts}=incident,self=incident.peerId===status.self?.id;

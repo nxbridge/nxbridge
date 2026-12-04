@@ -8,7 +8,7 @@ import { deterministicLaunchFailure, type LaunchPark } from '../../hosts/launch-
 import { codexRecycleFenced, type CodexRecycleOperation, type CodexRecycleDecision } from './codex-recycle.js';
 import { RECOVER_PARTNER_DESCRIPTION, RECYCLE_CLEANUP_USER_STEP, RECYCLE_OLD_UNKNOWN_USER_STEP } from '../stuck-session-text.js';
 
-                                     
+
 export interface RecoveryNotice {
   incident_id:string;partner:string;happened:string;nxbridge_did:string;
   ai_action?:string;user_step?:string;msgs:{held:number;uncertain:number};wake:boolean;
@@ -28,7 +28,7 @@ export interface ManagedIncident {
   noticeId:string;wakeAdmitted?:boolean;noticeAdmitted?:boolean;notice?:RecoveryNotice;
   userAuthorization?:{id:string;unused:boolean};
   recycle?:CodexRecycleOperation;
-                                      
+
   recyclePublication?:CodexRecycleDecision;
 }
 export const managedRecoveryKey=(peerId:string)=>'managedRecovery:'+peerId;
@@ -38,16 +38,16 @@ const preconditions=new Set(['launch_proxy_unavailable','launch_probe_unavailabl
 export function recoveryPrecondition(error:unknown):boolean{
   if(deterministicLaunchFailure(error))return true;
   if(preconditions.has((error as {code?:string})?.code??''))return true;
-                                   
+
   return /(?:workspace|directory|project).{0,60}(?:not trusted|untrusted)|no rollout found|session.{0,30}not found|failed to (?:load|parse).{0,30}config/i.test(describeError(error));
 }
-                                                                        
+
 export function recoveryUserStep(peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIncident):string|undefined{
   if(incident.state==='exhausted')return `如需手动恢复，在独立终端运行 nxbridge open ${peer.host} --member ${incident.peerId}`;
   if(incident.state!=='blocked'&&incident.state!=='unknown')return;
   const sid=incident.sessionId,home=incident.configHome?'配置目录 '+incident.configHome:'原来的配置目录',
     entry=incident.proof.executable?`原来的 ${peer.host} 入口（${incident.proof.executable}）`:`原来的 ${peer.host} 启动方式`;
-                                   
+
   if(incident.state==='unknown')return `运行 nxbridge status 核对上次启动结果；确认之前不要再次启动或恢复会话 ${sid}`;
   switch(incident.preconditionCode){
     case 'codex_recycle_old_holder':
@@ -68,7 +68,7 @@ export function recoveryUserStep(peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIn
     }
     case 'owned_profile_unverified':case 'restart_profile_unverified':
       return '告诉 Claude，由它帮你查原来的设置并决定怎么处理';
-                                                              
+
     case 'bootstrap_required':
       return(peer.host==='codex'?'Claude 会先试着运行一次；不行的话，':'')+'在 Claude/Codex 之外的普通 PowerShell 里运行 nxbridge bootstrap';
     case 'bootstrap_policy_unsupported':
@@ -124,22 +124,22 @@ export function recoveryUserStep(peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIn
 export const recoverPartnerSchema=z.object({action:z.enum(['preview','retry','result','recycle']).default('preview'),incident_id:z.string().min(1).max(128).optional(),evidence_revision:z.string().min(1).max(128).optional(),reason:z.string().trim().min(1).max(800).optional()}).strict();
 export const RECOVER_PARTNER_TOOL={name:'recover_partner',description:RECOVER_PARTNER_DESCRIPTION,inputSchema:{type:'object' as const,properties:{action:{type:'string',enum:['preview','retry','result','recycle']},incident_id:{type:'string'},evidence_revision:{type:'string'},reason:{type:'string'}},additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}};
 
-                                     
+
 export class ManagedRecovery {
   private stable=new Map<string,{at:number;wall:number;last:number}>();
   private reconciled=new Set<string>();
   private clocks=new Map<string,{wall:number;mono:number}>();
   constructor(private storage:HealthStorage,private now=Date.now,private monotonic=()=>performance.now()){}
   get(peerId:string):ManagedIncident|undefined{return this.storage.setting(managedRecoveryKey(peerId));}
-                                            
+
   authorize(peerId:string,requestId:string):RecoveryAuthorization|undefined{
     const value=this.get(peerId);
     if(!value||blocksOrdinary(value)||value.userAuthorization?.id===requestId&&!value.userAuthorization.unused)return;
-                                       
+
     return {peerId,sessionId:value.sessionId,configHome:value.configHome,...(value.state==='closed'?{}:{incidentId:value.id}),requestId};
   }
   private save(value:ManagedIncident):void{value.updatedAt=this.now();this.storage.setSetting(managedRecoveryKey(value.peerId),value);}
-                                          
+
   updateRecycle(value:ManagedIncident,expected:CodexRecycleOperation|undefined,next:CodexRecycleOperation|undefined,commit?:(incident:ManagedIncident)=>void):ManagedIncident{
     return this.storage.transaction(()=>{
       const current=this.get(value.peerId);
@@ -147,9 +147,9 @@ export class ManagedRecovery {
         throw new BridgeError('incident_changed','回收核验期间，当前会话或恢复阶段已经改变。');
       current.recycle=next;
       if(next?.phase==='awaiting_partner'&&next.basis.decision.noticePosted)current.recyclePublication=next.basis.decision;
-                                          
+
       else if(expected?.phase==='awaiting_partner'&&expected.basis.decision.noticePosted)current.recyclePublication=expected.basis.decision;
-                                                 
+
       if(next?.observationGap?.lapsedRevision)delete current.recyclePublication;
       if(next?.phase==='held'||next?.phase==='awaiting_partner'){
         current.state='blocked';current.preconditionCode=next.phase==='held'?next.code:'codex_recycle_confirmation';current.precondition=next.phase==='held'?next.reason:undefined;
@@ -180,11 +180,11 @@ export class ManagedRecovery {
     if(!peer.sessionId)throw new BridgeError('session_missing','恢复需要原会话 ID。');
     return this.storage.transaction(()=>{
       const previous=this.get(peer.id),home=normalizedHome(proof.configHome??endpoint?.configHome??previous?.configHome??'');
-                                               
+
       if(previous&&codexRecycleFenced(previous))return previous;
       if(previous&&previous.sessionId===peer.sessionId&&previous.configHome===home&&previous.state!=='closed'
         &&(!previous.recycle||previous.pairId===pair.id)){
-                                                 
+
         if(!previous.recycle)previous.pairId=pair.id;
         this.reconcile(previous);return previous;
       }
@@ -203,7 +203,7 @@ export class ManagedRecovery {
   blocked(value:ManagedIncident,error:unknown,park?:LaunchPark):void{const current=this.get(value.peerId);if(!current||current.id!==value.id||blocksOrdinary(current))return;Object.assign(value,current);const last=value.attempts.at(-1);if(last?.state==='claimed')last.state=error instanceof DeliveryError&&error.uncertain?'unknown':'failed';value.state='blocked';value.precondition=describeError(error).slice(0,1200);value.preconditionCode=String((error as {code?:string})?.code??'precondition_failed');value.error=value.precondition;value.launchPark=park;value.nextAt=park?Number.MAX_SAFE_INTEGER:this.now()+30000;this.stable.delete(value.peerId);this.save(value);}
   rearm(value:ManagedIncident):void{if(blocksOrdinary(this.get(value.peerId)))return;delete value.launchPark;delete value.precondition;delete value.preconditionCode;delete value.error;value.nextAt=0;if(value.state==='blocked')value.state='pending';this.save(value);}
   due(value:ManagedIncident):boolean{if(blocksOrdinary(value)||value.launchPark||value.preconditionCode==='claude_release_unresolved')return false;const wall=this.now(),mono=this.monotonic(),prior=this.clocks.get(value.id);this.clocks.set(value.id,{wall,mono});if(prior&&Math.abs((wall-prior.wall)-(mono-prior.mono))>10000&&value.nextAt>wall+120000){value.nextAt=wall+120000;this.save(value);}return value.state!=='closed'&&value.state!=='recovering'&&!(value.state==='exhausted'&&value.attempts.filter(row=>!row.extra&&!row.user).length>=3)&&value.nextAt<=wall;}
-                                           
+
   absent(value:ManagedIncident):void{const current=this.get(value.peerId);if(!current||current.id!==value.id||blocksOrdinary(current))return;if(current.attempts.at(-1)?.state==='unknown'){current.attempts.at(-1)!.state='failed';current.state='pending';this.save(current);Object.assign(value,current);}}
   private capKey(value:ManagedIncident):string{return'recoveryLaunches:'+JSON.stringify([process.platform,value.host,value.configHome,value.sessionId]);}
   claim(value:ManagedIncident,extraReason?:string,authorization?:RecoveryAuthorization):Attempt{
@@ -230,7 +230,7 @@ export class ManagedRecovery {
       current.attempts.push(attempt);current.state='recovering';delete current.precondition;delete current.error;
       this.storage.setSetting(key,[...history,this.now()]);this.save(current);Object.assign(value,current);return attempt;
     });
-                              
+
     if(result instanceof BridgeError)throw result;
     return result;
   }

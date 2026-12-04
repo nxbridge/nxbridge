@@ -5,7 +5,7 @@ import type { Host } from '../types.js';
 
 const pending=new Map<string,Promise<void>>();
 
-                                       
+
 export async function acquireHostControl(command:string):Promise<()=>void>{
   let key=path.resolve(command);try{key=realpathSync.native(key);}catch{                  }
   if(process.platform==='win32')key=key.toLowerCase();

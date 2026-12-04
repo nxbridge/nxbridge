@@ -46,7 +46,7 @@ test('命名空间设置丢失或排除 claude 时提示修复，兼容全局启
     writeFileSync(path.join(codex,'config.toml'),stringify({plugins:{'nxbridge@nxbridge-local':{enabled:true}},marketplaces:{'nxbridge-local':{source:'本地市场'}},features}));
     assert.equal(inspectCodexRegistration(home).state,expected);
   }
-                                           
+
   writeFileSync(state,JSON.stringify(setup));
   writeFileSync(path.join(codex,'config.toml'),stringify({plugins:{'nxbridge@nxbridge-local':{enabled:true}},marketplaces:{'nxbridge-local':{source:'本地市场'}}}));
   assert.equal(inspectCodexRegistration(home).state,'current');

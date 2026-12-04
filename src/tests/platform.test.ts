@@ -58,7 +58,7 @@ test('Windows 目录权限和进程查询不执行 PATH 中的同名程序', { s
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;
   });
-                                   
+
   for (const name of ['whoami.exe', 'icacls.exe', 'powershell.exe']) {
     writeFileSync(path.join(directory, name), 'nxbridge PATH 冲突回归测试', 'utf8');
   }
@@ -82,7 +82,7 @@ test('Windows 显式安装修复旧 H 子文件、长路径 socket 和本安装�
   const files=[path.join(home,'state.db'),path.join(home,'run','token'),path.join(own,'old-record.json'),path.join(socket,'old-socket.txt'),path.join(other,'other-record.json'),path.join(external,'keep.txt')];
   for(const file of files){mkdirSync(path.dirname(file),{recursive:true});writeFileSync(file,'隔离的旧版文件','utf8');}
   symlinkSync(external,path.join(home,'user-link'),'junction');
-                                                         
+
   const labelSource=String.raw`using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;

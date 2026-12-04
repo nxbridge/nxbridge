@@ -32,7 +32,7 @@ async function fixture(t:TestContext){
   });
   copyFileSync(process.execPath,executable);
   const spawned=child=spawn(executable,['-e',"process.title='claude';process.send('ready');process.disconnect();setInterval(()=>{},1000)"],{stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});
-                                      
+
   const exited=new Promise<void>(resolve=>spawned.once('exit',()=>resolve()));
   await once(spawned,'message');
   processProof=await rememberOwnedChild(home,child,'claude-native',{peerId:peer.id,sessionId,configHome:home});assert.ok(processProof);
@@ -54,7 +54,7 @@ async function assertExited(f:Awaited<ReturnType<typeof fixture>>){
 function identityQueries(t:TestContext,pid:number){
   const prototype=ChildProcess.prototype as unknown as {spawn:(options:any)=>unknown},original=prototype.spawn,count={value:0};
   t.mock.method(prototype,'spawn',function(this:ChildProcess,options:any){
-                                                 
+
     if(options.args?.[1]==='read-result'&&options.args[2]==='ancestors'&&options.args[3]===String(pid)&&options.args[4]==='1')count.value++;
     return Reflect.apply(original,this,[options]);
   });
@@ -112,7 +112,7 @@ for(const [epoch,label] of [['current','当前启动'],['previous','上次启动
       await captureNativeProcess(f.proof,f.agent);
       assert.deepEqual(ownedProcesses(f.home).records.map(record=>record.id).sort(),records.map(record=>record.id).sort());
     }finally{
-                                          
+
       atomicJson(file,f.processProof);
       for(const record of ownedProcesses(f.home).records)if(record.id!==f.processProof.id)forgetOwnedProcess(record);
     }

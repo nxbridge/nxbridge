@@ -22,7 +22,7 @@ const script=(execute:string)=>`import {hookCommand} from ${JSON.stringify(runne
 
 test('短事件总预算覆盖未关闭 stdin、异步模块加载和悬挂写后回执',{timeout:20000},async t=>{
   const stdin=await invoke(script('async()=>({})'),{}, {openStdin:true});assert.match(stdin.result.systemMessage,/timed out after 3s/);assert.ok(stdin.wall<3000,JSON.stringify(stdin));
-                                         
+
   const directory=temporary(t),entry=path.join(directory,'hook-entry.mjs');copyFileSync(path.join(PACKAGE_ROOT,'publish/hook-entry.mjs'),entry);
   writeFileSync(path.join(directory,'hook-control.mjs'),'await new Promise(()=>{});export async function hook(){}','utf8');
   const loading=await invoke(`process.argv=[process.execPath,${JSON.stringify(entry)},'hook','--host','codex'];await import(${JSON.stringify(pathToFileURL(entry).href)});`,{hook_event_name:'Interrupt'},{age:1800});
@@ -56,7 +56,7 @@ test('总预算到达时等待已经开始的异步输出，长上下文不会�
 
 test('退出保护器用 stderr 和退出码1，SessionStart 保留锚点，控制命令仍拦截',{timeout:20000},async()=>{
   const end=await invoke(script('async()=>new Promise(()=>{})'),{hook_event_name:'SessionEnd'},{age:2300,code:1});assert.equal(end.out,'');assert.match(end.err,/nxbridge hook timed out after 3s/);
-                                        
+
   const [start,control]=await Promise.all([
     invoke(script('async()=>new Promise(()=>{})'),{hook_event_name:'SessionStart'},{age:1800}),
     invoke(script('async()=>new Promise(()=>{})'),{hook_event_name:'UserPromptSubmit',prompt:'nxbridge off'},{age:1800}),

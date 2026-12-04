@@ -29,7 +29,7 @@ export function memberEnabled(store:Store,peer:Peer):boolean{
   const root=store.getPeer(peer.rootPeerId);return !!root&&root.enabled!==false;
 }
 
-                                          
+
 export function requireMemberEnabled(store:Store,peer:Peer):void{
   const current=store.getPeer(peer.id);
   if(current&&memberEnabled(store,current))return;

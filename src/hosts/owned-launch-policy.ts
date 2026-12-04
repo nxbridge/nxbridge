@@ -12,7 +12,7 @@ import type { HostLaunch } from './host-launch.js';
 import { nativeServiceTier } from './codex/codex-service-tier.js';
 import { codexThreadLoaded } from './codex/codex-restart.js';
 
-                                
+
 export function ownedCodexPolicy(source:PermissionClass):Record<string,unknown>{
   const automatic=source!=='bypass',approval=automatic?'on-request':'never',sandbox=automatic?'workspace-write':'danger-full-access',reviewer=automatic?'auto_review':'user';
   return{approvalPolicy:approval,sandbox,approvalsReviewer:reviewer,config:{approval_policy:approval,sandbox_mode:sandbox,approvals_reviewer:reviewer}};
@@ -26,13 +26,13 @@ export async function startOwnedCodex(rpc:RpcClient,cwd:string,source:Permission
     return result;
   };
   try{result=await start();}catch(error){
-                                           
+
     if(!submitted||!automatic||String((error as {code?:unknown}).code)!=='-32602'||/service[_ ]?tier/i.test(String(error)))throw error;
     automatic=false;result=await start();
   }
   try{
     if(automatic&&!(result.approvalsReviewer==='auto_review'&&result.approvalPolicy==='on-request')){
-                                                         
+
       await beforeLaunch?.();const abandoned=result.thread.id;result=undefined;
       await unloadFailedOwnedCodex(rpc,abandoned,'原生自动审核能力未采用');
       automatic=false;result=await start();
@@ -47,7 +47,7 @@ export async function startOwnedCodex(rpc:RpcClient,cwd:string,source:Permission
   }
 }
 
-                                   
+
 export async function unloadFailedOwnedCodex(rpc:RpcClient,threadId:unknown,error:unknown):Promise<void>{
   if(typeof threadId!=='string')return;
   try{
@@ -66,12 +66,12 @@ export function ownedClaudeArgs(source:PermissionClass,profile:ModelProfile={}):
 
 export function ownedClaudeInboxArgs(home:string):string[]{
   if(process.platform==='win32')return[];
-                                      
+
   const name=`ci-${randomBytes(8).toString('hex')}.sock`;
   return['--messaging-socket-path',path.join(persistentSocketDirectory(home,name),name)];
 }
 
-                                     
+
 export async function claudeInboxLaunchArgs(home:string,launch:HostLaunch,required=false):Promise<string[]>{
   const args=ownedClaudeInboxArgs(home);if(!args.length)return args;
   if(await probeClaudeInboxCapability(launch,args[1]!))return args;

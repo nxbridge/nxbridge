@@ -89,7 +89,7 @@ test('多个客户端竞争启动同一协调器时只保留一个实例，正�
   });
   const responses=await Promise.all(Array.from({length:4},()=>brokerCall('ping',{}, {home})));
   pid=responses[0].pid;assert.equal(new Set(responses.map(r=>r.pid)).size,1);
-                                  
+
   await delay(300);
   const log=readFileSync(path.join(home,'run','broker.log'),'utf8');assert.doesNotMatch(log,/EADDRINUSE|already_running|ExperimentalWarning/);
 });
@@ -102,7 +102,7 @@ test('已有启动预约时等待完整 Windows 启动窗口，不提前报错�
   t.after(async()=>{clearTimeout(timer);if(starting)await(await starting).close();await release();await temporary.cleanup();});
   const connect=net.createConnection,address=ipcAddress(home);
   t.mock.method(net,'createConnection',(...args:any[])=>{
-                                          
+
     if(args[0]===address&&++probes===2)timer=setTimeout(()=>{
       starting=listenBroker(home,async method=>{assert.equal(method,'ping');return{pid:process.pid};});
     },10000);
@@ -198,7 +198,7 @@ for (const scenario of ['正常', '无关闭回执', '启动尚未完成'] as co
         const respond = () => { socket.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }), () => {}); };
         if (scenario === '启动尚未完成' && request.method === 'thread/read') { finishStartup = respond; return; }
         respond();
-                                           
+
         if (scenario === '无关闭回执' && request.method === 'thread/read') socket.pause();
       });
     });

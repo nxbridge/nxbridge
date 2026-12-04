@@ -5,7 +5,7 @@ import type { Peer } from '../../types.js';
 import { SILENCE_MS, nativeToolIssue, currentHealthIssue, type TurnHealth } from './turn-health.js';
 import type { SessionProfile } from '../../hosts/codex/codex-session-profile.js';
 
-                                       
+
 export const nativeHealthSchema=z.object({
   turnId:z.string().min(1).max(256),lastProgressAt:z.number().finite().nonnegative(),lastEventAt:z.number().finite().nonnegative(),
   state:z.enum(['running','networkRetrying','silent','waitingTool','needsHuman','ready','failed']),tools:z.array(z.string().max(256)).max(64),
@@ -17,7 +17,7 @@ export const nativeHealthSchema=z.object({
 });
 type NativeEvent='start'|'progress'|'tool_start'|'tool_end'|'human'|'ready'|'failed'|'paused';
 
-                                         
+
 export class ForegroundHealth {
   constructor(private store:Store){}
   reconcile(peer:Peer,profile:SessionProfile):'ready'|'paused'|undefined{
@@ -37,7 +37,7 @@ export class ForegroundHealth {
     const endpoint=this.store.endpoint(peer.id),binding=this.store.bindings.current(peer.id);
     if(!endpoint?.active||endpoint.mode==='app-server'||!['root','fork'].includes(peer.kind)||binding?.transitioning)return;
     const now=Date.now(),previous=this.get(peer);
-                                
+
     if(previous&&turnId&&previous.turnId!==turnId&&kind!=='start')return;
     const value:TurnHealth=kind==='start'||!previous?{turnId:turnId??randomUUID(),lastProgressAt:now,lastEventAt:now,state:'running',tools:[],source:'native-hook'}:{...previous,tools:[...previous.tools],lastEventAt:now};
     if(kind==='tool_start'&&toolId)value.tools=[...new Set([...value.tools,toolId])];

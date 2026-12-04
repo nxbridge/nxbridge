@@ -1,4 +1,4 @@
-                                   
+
 export interface TakeoverPermission {
   approval:unknown;
   reviewer:unknown;

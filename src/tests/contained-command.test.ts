@@ -65,7 +65,7 @@ test('命令超时整组回收包装器与后代，不停止旁边的同名进�
 
 test('调用方被强制终止后容器仍回收全部后代，正常退出也清理继承管道的后代',async t=>{
   const home=temporary(t),ready=path.join(home,'orphan.json'),script=path.join(home,'orphan.mjs'),module=new URL('../process/contained-command.js',import.meta.url).href;
-                                                          
+
   writeFileSync(script,`import{spawn}from'node:child_process';import{writeFileSync}from'node:fs';const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:process.platform==='win32',windowsHide:true,stdio:['ignore',1,2]});child.once('spawn',()=>writeFileSync(${JSON.stringify(ready)},JSON.stringify([process.pid,child.pid])));if(process.argv.includes('exit'))setTimeout(()=>process.exit(0),300);else setInterval(()=>{},1000);`,'utf8');
   const outer=spawn(process.execPath,['--input-type=module','-e',`import{spawnContainedCommand}from ${JSON.stringify(module)};const c=await spawnContainedCommand(process.execPath,${JSON.stringify([script])},{home:${JSON.stringify(home)},stdio:['pipe','pipe','pipe']});c.stdin.end();c.stdout.resume();c.stderr.resume();setInterval(()=>{},1000);`],{stdio:['ignore','ignore','pipe']});
   let errors='';outer.stderr!.on('data',value=>errors+=value);const closed=once(outer,'close');

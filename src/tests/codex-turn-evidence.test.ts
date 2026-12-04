@@ -85,7 +85,7 @@ test('大文件冷读有界，增量只处理新增完整行且轮换不沿用�
   const f=fixture(t);
   const padding=JSON.stringify(row(1,{type:'function_call_output',output:'x'.repeat(128*1024)}))+'\n';
   appendFileSync(f.file,padding.repeat(72),'utf8');
-                                
+
   f.append(end(3,'outside'),start(4,'inside'),answer(5,'inside'));
   let first=await f.read(),bytes=first.bytesRead;
   for(let i=0;i<20&&!first.caughtUp;i++){first=await f.read();bytes+=first.bytesRead;}

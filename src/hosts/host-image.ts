@@ -24,7 +24,7 @@ function samePath(a:string,b:string):boolean{
   return normalize(a)===normalize(b);
 }
 
-                                        
+
 function nativeImage(file:string):{format:'windows'|'macos';architecture?:string}|undefined{
   let fd:number|undefined;
   try{
@@ -63,14 +63,14 @@ function desktopFile(root:string,realRoot:string,relative:string,layout:DesktopL
   try{
     const current=path.join(root,relative),stat=statSync(current);if(!stat.isFile())return;
     if(layout==='macos'&&(stat.size===0||process.platform!=='win32'&&(stat.mode&0o111)===0))return;
-                                         
+
     if(!samePath(realpathSync(current),path.join(realRoot,relative)))return;
     const native=nativeImage(current);if(layout==='macos'&&native?.format!=='macos')return;
     return{image:path.normalize(current),architecture:native?.architecture,stamp:[stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs]};
   }catch{return;}
 }
 
-                                                    
+
 export function desktopHostImages(image:string,host:Host):DesktopHostImages|undefined{
   const location=desktopLocation(image,host);if(!location)return;
   const {root,version,layout}=location;
@@ -81,7 +81,7 @@ export function desktopHostImages(image:string,host:Host):DesktopHostImages|unde
       try{
         const versionDirectory=path.join(root,selected);
         if(layout==='windows'){
-                                                    
+
           if(!statSync(path.join(versionDirectory,'.verified')).isFile())continue;
           const candidate=desktopFile(root,realRoot,selected+'/claude.exe',layout);if(candidate)candidates.push(candidate);
         }else for(const hash of readdirSync(versionDirectory).filter(value=>/^[a-fA-F0-9]+$/.test(value)).sort()){
@@ -103,7 +103,7 @@ function desktopProbeFailure(exe:string,cause:unknown):BridgeError{
   return Object.assign(new BridgeError('launch_probe_unavailable',`暂时没能运行 ${exe} 核验版本（${detail}），所以没有启动，稍后会自动重试。一直不行的话，运行 nxbridge doctor 查看。`),{cause});
 }
 
-                                              
+
 export async function verifyHostImage(candidates:DesktopHostImages,probe:ImageProbe):Promise<VerifiedHostImage>{
   const ambiguous=()=>new BridgeError('launch_image_ambiguous',`Claude 桌面端 ${candidates.version} 目录下有 ${candidates.images.length} 份程序，但报出的版本或架构不一致，没法判断该用哪一份，所以没有启动。通常是桌面端更新还没收尾：等它完成（必要时完全退出再打开一次 Claude 桌面端），目录变化后会自动重试；也可以在系统终端运行 nxbridge config set hosts.claude.binary <程序完整路径>，指定要用的那一份。`);
   if(candidates.images.length>1&&!candidates.architecture)throw ambiguous();
@@ -118,14 +118,14 @@ export async function verifyHostImage(candidates:DesktopHostImages,probe:ImagePr
   return{image:candidates.images[0]!,version};
 }
 
-                                             
+
 export function relaunchHostImage(image:string,host:Host,platform=process.platform):string{
   if(platform!=='win32')return updatedHostEntry(image,host)??image;
   const basename=path.win32.basename(image),prefix=host+'.exe.old.';
   return basename.toLowerCase().startsWith(prefix)&&/^\d+$/.test(basename.slice(prefix.length))?path.win32.join(path.win32.dirname(image),host+'.exe'):updatedHostEntry(image,host)??image;
 }
 
-                                           
+
 export function updatedHostEntry(image:string,host:Host):string|undefined{
   const normalized=image.replaceAll('\\','/'),brew=/^(.*)\/(Cellar|Caskroom)\/(codex|claude-code)\/([^/]+)\/(.+)$/.exec(normalized);
   let base:string,candidates:string[],allowed:(relative:string)=>boolean;
@@ -150,7 +150,7 @@ export function updatedHostEntry(image:string,host:Host):string|undefined{
       }
     }catch{                              }
     allowed=relative=>versionedEntry(relative,'extensions/'+id+'-',suffix);
-                                   
+
     if(candidates.filter(existsSync).length!==1)return;
   }else if(brew&&(brew[3]==='codex'?host==='codex':host==='claude')){
     base=brew[1]!;
@@ -164,7 +164,7 @@ export function updatedHostEntry(image:string,host:Host):string|undefined{
     const prefix='.local/share/claude/versions/';
     candidates=[base+'/.local/bin/claude'];allowed=relative=>relative.startsWith(prefix)&&/^\d+\.\d+\.\d+(?:[-+.][\w.-]+)?$/.test(relative.slice(prefix.length));
   }
-                                      
+
   if(!path.isAbsolute(normalized))return;
   let realBase:string;
   try{realBase=realpathSync.native(base+'/');}catch{return;}

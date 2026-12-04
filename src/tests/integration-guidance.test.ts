@@ -24,7 +24,7 @@ test('原生集成故障在普通及 Mod 状态提供用户会话、非默认配
   assert.equal(Object.hasOwn((f.broker.status(actor) as any).integrationIssues.find((row:any)=>row.code==='hooks_trust_required'),'config_home'),false);
   f.store.saveEndpoint({...f.store.endpoint(f.x.id)!,epoch:'another-window',configHome:home});
   const ambiguous=(f.broker as any).runtimeHealth.integrationIssues(f.x.id);assert.equal(ambiguous.find((row:any)=>row.code==='hooks_restart_required').session_id,'x');assert.equal(Object.hasOwn(ambiguous.find((row:any)=>row.code==='hooks_trust_required'),'config_home'),false);
-                                     
+
   assert.equal(Object.hasOwn(ambiguous.find((row:any)=>row.code==='hooks_restart_required'),'resume_command'),false);
 });
 

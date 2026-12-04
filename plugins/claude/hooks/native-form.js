@@ -2,7 +2,7 @@ import { modelMessage } from './errors.js';
 
 let pending;
 
-                                                            
+
 export async function nativeForm($, questions) {
   const first=questions[0];
   if(!first)throw Object.assign(new Error('native form has no questions'),{model_message:'native form returned no full answers'});

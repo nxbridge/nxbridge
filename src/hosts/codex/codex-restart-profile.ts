@@ -38,7 +38,7 @@ export function pendingRestartTakeoverEvidence(home:string,peerId:string,session
   return evidence;
 }
 
-                                
+
 export function prepareRestartProfile(home:string,runtime:ManagedRuntime,profile:SessionProfile,options:{recycle?:true}={}):()=>void{
   if(options.recycle)planCodexResume(profile.sessionId,profile,profile.settings.cwd??'',{exact:true});
   else requireExactRestartProfile(profile);
@@ -68,7 +68,7 @@ export async function pendingRestartVerification(home:string,peerId:string,sessi
   return{sessionId,profile,restartSourceId:previous.sourceId};
 }
 
-                                         
+
 export function completeRestartProfile(home:string,runtime:ManagedRuntime):void{
   const verification=runtime.sessionVerification;
   if(!runtime.peerId||!runtime.configHome||!verification?.restartSourceId)return;

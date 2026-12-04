@@ -52,7 +52,7 @@ export class ClaudeReplySockets {
       throw conflict(entry.address);
     }
 
-                                         
+
     entry.server?.listener.close();
     entry.server = undefined;
     if (!statSync(path.dirname(entry.address), { throwIfNoEntry: false })?.isDirectory()) throw unavailable(entry.address);
@@ -68,7 +68,7 @@ export class ClaudeReplySockets {
       await new Promise<void>((resolve, reject) => {
         server.on('error', reject);
         server.listen({ path: entry.address, exclusive: true }, resolve);
-                                                
+
         if (server.listening) {
           const bound = socketNode(entry.address);
           if (!bound) throw unavailable(entry.address);
@@ -84,7 +84,7 @@ export class ClaudeReplySockets {
 
       entry.server = { listener: server, node };
       entry.published = true;
-                                               
+
       this.timer ??= setInterval(() => {
         for (const value of this.listeners.values()) if (value.published) void this.ensure(value).catch(() => {});
       }, CHECK_INTERVAL).unref();
@@ -123,7 +123,7 @@ export class ClaudeReplySockets {
       const current = socketNode(address);
       if (!current || (bound && sameNode(current, bound))) { server.close(); return; }
     } catch {}
-                                              
+
     server.unref();
   }
 

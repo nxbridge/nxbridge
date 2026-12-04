@@ -34,7 +34,7 @@ test('原生 socket 消失时准确报告仍存活的代次，拒绝在提交前
   assert.equal(result.state,'blocked');assert.equal(result.nativeState,'alive');assert.equal(result.deliveryIssue,'claude_inbox_missing');
   const message={id:'unsent',pairId:'pair',from:peer.id,to:peer.id,body:'尚未提交的任务',inReplyTo:null,via:null,callId:'missing',state:'accepted',createdAt:Date.now(),updatedAt:Date.now(),evidence:null,error:null,attempts:0} satisfies Message;
   await assert.rejects(deliverClaudeInbox(peer,endpoint,message,peer,()=>home),{code:'claude_inbox_missing',uncertain:false});
-                                          
+
   await new Promise<void>(resolve=>server.close(()=>resolve()));
   writeFileSync(address,'保留替换文件','utf8');
   assert.equal((await probePeerRuntime(peer,endpoint)).deliveryIssue,undefined);
@@ -126,7 +126,7 @@ test('自有后台恢复失败沿用既有三次加一次预算，旧用户窗�
   const f=ownedFixture(t);f.claude.fail=new BridgeError('test_launch_failure','隔离启动失败');
   for(let i=0;i<4;i++){
     const current=f.broker.managedRecovery.get(f.peer.id);if(current){current.nextAt=0;f.store.setSetting('managedRecovery:'+f.peer.id,current);}
-                                      
+
     f.store.saveEndpoint({...f.endpoint,active:true,nativeHealth:health(),nativeBackground:{tasks:0,crons:0,observedAt:Date.now()}});f.store.updatePeer(f.peer.id,{state:'ready'});
     await lifecycle(f.broker).schedulePairedRecovery(f.peer.id,true);
   }

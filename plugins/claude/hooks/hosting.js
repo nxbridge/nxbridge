@@ -1,17 +1,17 @@
-                                                                    
+
 const named=h=>h?.name?`「${h.name}」`:'';
 const held=h=>h?.held_unsent?`，${h.held_unsent} 条消息在等`:'';
 const uncertain=h=>h?.uncertain?`；${h.uncertain} 条消息结果不明，不会自动重发`:'';
 const step=h=>h?.user_step?`（${h.user_step}）`:'';
-                                                                           
+
 const QUIET_HOLDS=new Set(['session_busy','subagent_active']);
-                                                    
+
 export const hostingHoldText=h=>h?.held_unsent&&h.delivery_hold?.status&&!QUIET_HOLDS.has(h.delivery_hold.code)?`${h.held_unsent} 条消息在等：${h.delivery_hold.status}`:undefined;
-                                                                                           
-                                                                  
+
+
 const PERMISSION_BAR_STATES=new Set(['pending','restore_pending','restoring']);
 export const permissionChangeText=member=>{const change=member?.permission_change;return change?.status_text&&PERMISSION_BAR_STATES.has(change.state)&&change.restore_available!==false?change.status_text:undefined;};
-                                                                    
+
 export const permissionRecheckText=member=>{const change=member?.permission_change;return change?.recheck_via_open&&change.status_text?change.status_text:undefined;};
 const POLICY_PART={filesystem:'文件',network:'网络',approval:'审批方式',reviewer:'审批人'};
 const BLOCK_REASON={
@@ -25,7 +25,7 @@ const BLOCK_REASON={
   restart_profile_changed:'会话记录里的会话设置（如协作模式、指令、模型服务或目录）和 nxbridge 记录的不一样',
   restart_profile_unverified:'原会话记录暂时没法完整核对',
 };
-                                      
+
 export function policyText(policy){
   if(!policy)return undefined;
   const unknown=policy.unknown??[],narrowed=policy.narrowed??[];
@@ -35,12 +35,12 @@ export function policyText(policy){
   const parts=[unknown.length?`读不到原来的${unknown.map(k=>POLICY_PART[k]??k).join('、')}设置，这部分按最严格处理`:'',narrowed.length?`${narrowed.length} 条权限规则没法原样恢复，已改成更严格的`:''].filter(Boolean);
   return parts.length?'后台 Codex 的权限比原会话更严：'+parts.join('；')+tail:undefined;
 }
-                                      
+
 export function hostingText(h){
   if(!h?.phase&&h?.verifying!==true)return undefined;
   const n=named(h);
   if(h.phase==='adopting')return `正在把 Codex 会话${n}转到后台（同一会话、同一配对）${held(h)}${uncertain(h)}`;
-                                                             
+
   if(h.phase==='verifying'||h.verifying===true&&h.phase!=='adopting')return `后台 Codex 会话${n}刚重新拉起，正在核对权限，核对完再投递${held(h)}${uncertain(h)}`;
   if(h.phase==='releasing')return `正在停止后台的 Codex 会话${n}，停稳后告诉你怎么在自己的窗口打开${held(h)}`;
   if(h.phase==='awaiting_window')return `后台已停，等你在自己的窗口打开 Codex 会话${n}${held(h)}${step(h)}${h.wake_capable===false?'；打开后要在窗口里有操作才会取消息':''}${uncertain(h)}`;
@@ -50,11 +50,11 @@ export function hostingText(h){
     return `Codex 会话${n}暂时转不过去：${BLOCK_REASON[h.reason]??'条件不满足'}${holder}${step(h)}；消息已保留${uncertain(h)}`;
   }
   if(h.phase==='background')return policyText(h.policy);
-                              
+
   if(h.phase==='foreground'&&h.preference==='bg'&&h.reason==='holder_active')return `已记下：关掉 Codex 窗口后，会话${named(h)}在后台接着跑`;
   return undefined;
 }
-                              
+
 export function hostingModel(h){
   if(!h?.phase)return '';
   const p=h.policy;

@@ -31,7 +31,7 @@ interface Hooks {
 interface Target {peer:Peer;endpoint:Endpoint;configHome:string}
 interface Attempt {peerId:string;sessionId:string;source:CodexRuntimeRoute;configHome:string;progress:string;held:boolean;requestId?:string;submitted?:boolean;readiness?:string;retryUsed?:boolean;blocked?:boolean;error?:string;code?:string;pausedBefore?:boolean;pausedByFailure?:boolean;quarantined?:boolean;blocker?:{pid:number;procStart:string;image?:string}}
 const attemptsKey='codexHookRestarts';
-                                        
+
 const manualRetryCodes=new Set(['runtime_workload_active','runtime_workload_unverified','hooks_readiness_unavailable']);
 const automaticRoute=(endpoint:Endpoint|undefined):endpoint is Endpoint&{runtimeId:string;pid:number;procStart:string}=>!!endpoint?.active&&endpoint.mode==='app-server'&&!endpoint.daemon&&!!endpoint.runtimeId&&!!endpoint.pid&&!!endpoint.procStart&&endpoint.processKind!=='foreground'&&!endpoint.nativeSession?.interactive;
 const validAttempt=(value:unknown):value is Attempt=>{
@@ -39,7 +39,7 @@ const validAttempt=(value:unknown):value is Attempt=>{
   return!!attempt&&typeof attempt.peerId==='string'&&typeof attempt.sessionId==='string'&&typeof attempt.held==='boolean'&&typeof attempt.progress==='string'&&typeof attempt.configHome==='string'&&attempt.source?.mode==='app-server'&&typeof attempt.source.address==='string'&&typeof attempt.source.epoch==='string';
 };
 
-                                          
+
 export class CodexHooks {
   private records:CodexHookRefreshRecord[]=[];
   private attempts:Map<string,Attempt>;
@@ -65,7 +65,7 @@ export class CodexHooks {
     if(readable){this.attempts=new Map(entries);this.invalidAttemptsFile=saved?.invalidFile;this.invalidAttemptsKey=saved?.invalidKey;}
     else{
       this.attempts=new Map();
-                                          
+
       for(const [key,attempt]of entries){
         const peer=store.getPeer(attempt.peerId);
         if(attempt.held&&peer?.owner==='nxbridge'&&peer.sessionId===attempt.sessionId)this.attempts.set(key,{...attempt,quarantined:true});
@@ -84,7 +84,7 @@ export class CodexHooks {
       this.invalidAttemptsFile=path.join(home,'nxbridge.db');this.attemptsUnavailable=true;
       this.saveAttempts();
     }
-                                                 
+
     let removed=false;
     for(const [key,attempt] of this.attempts)if(attempt.held&&(!attempt.requestId||attempt.submitted===false&&!store.restartRequest(attempt.requestId))){this.attempts.delete(key);removed=true;}
     if(removed)this.saveAttempts();
@@ -184,7 +184,7 @@ export class CodexHooks {
   requested(requestId:string):void{
     for(const attempt of this.attempts.values())if(attempt.requestId===requestId&&!attempt.submitted){attempt.submitted=true;this.saveAttempts();return;}
   }
-                                            
+
   verified(peer:Peer,runtimeId:string,profileMatched=true):void{
     if(!profileMatched)return;
     let changed=false;
@@ -200,7 +200,7 @@ export class CodexHooks {
     }
     if(changed){this.saveAttempts();this.hooks.changed(this.store.peer(peer.id));}
   }
-                                               
+
   completed(peer:Peer):void{
     let changed=false;
     for(const [key,attempt] of this.attempts)if(attempt.peerId===peer.id&&attempt.sessionId===peer.sessionId){if(attempt.held&&attempt.requestId)this.store.event('codex.hooks.verified',{requestId:attempt.requestId,peerId:peer.id,sessionId:peer.sessionId});this.attempts.delete(key);this.readinessRetries.delete(key);changed=true;}
@@ -249,7 +249,7 @@ export class CodexHooks {
     this.reloadRecords();
     const candidates=this.userCandidates(),before=JSON.stringify(this.users.windows()),signature=JSON.stringify(candidates);
     const userErrors:unknown[]=[];let userRefreshed=false;
-                                              
+
     if(!this.userRefresh||this.userRefresh.candidates!==signature||this.now()-this.userRefresh.at>=30_000){
       this.userRefresh={at:this.now(),candidates:signature};
       try{await this.users.refresh(candidates);userRefreshed=true;}
@@ -257,7 +257,7 @@ export class CodexHooks {
     }
     if(this.hooks.paused())return;
     const targets=this.targets(),checks=new Map<string,{configHome:string;cwd:string}>();
-                                                   
+
     for(const target of targets)if(existsSync(path.join(target.configHome,'plugins','cache','nxbridge-local','nxbridge')))
       checks.set(JSON.stringify([path.resolve(target.configHome),path.resolve(target.peer.cwd)]),{configHome:target.configHome,cwd:target.peer.cwd});
     for(const window of [...this.users.windows(),...this.users.liveWindows()])checks.set(JSON.stringify([path.resolve(window.configHome),path.resolve(window.cwd)]),{configHome:window.configHome,cwd:window.cwd});
@@ -281,7 +281,7 @@ export class CodexHooks {
   }
   schedule():void{
     if(this.work||this.hooks.paused()||!this.hooks.autoRefresh()||this.serviceOutdated())return;
-                                                      
+
     const work=Promise.resolve().then(async()=>{
       await this.hooks.afterPump();if(this.hooks.paused())return;
       this.reloadRecords();
@@ -313,14 +313,14 @@ export class CodexHooks {
         }
         if(this.hooks.paused())return;
         if(!readiness.ready){
-                                              
+
           this.attempts.set(key,{peerId:peer.id,sessionId:peer.sessionId!,source:codexRuntimeRoute(endpoint),configHome,progress:'native_work_pending',readiness:readinessProgress,held:false});this.saveAttempts();this.deferReadiness(key);
           continue;
         }
         const disk=this.trust.snapshot(configHome,peer.cwd);if(disk.trust!=='trusted')continue;
         const progress=JSON.stringify([this.hooks.progress(peer,endpoint),readiness.progress,disk.revision]);
         const identical=previous?.progress===progress&&!blockerEnded;
-                                            
+
         if(previous&&(previous.held||identical&&(!reevaluate||previous.retryUsed))){if(reevaluate)this.deferReadiness(key);continue;}
         const attempt:Attempt={peerId:peer.id,sessionId:peer.sessionId!,source:codexRuntimeRoute(endpoint),configHome,progress,readiness:readinessProgress,retryUsed:identical,held:true,submitted:false,pausedBefore:peer.state==='paused'};this.attempts.set(key,attempt);
         this.activeRuntime=endpoint.runtimeId;
@@ -330,7 +330,7 @@ export class CodexHooks {
           if(result.restarted!==true){attempt.error=result.text;this.readinessRetries.delete(key);this.saveAttempts();break;}
           this.readinessRetries.delete(key);
           attempt.held=false;this.saveAttempts();
-                                               
+
           this.reloadRecords();this.store.event('codex.hooks.refreshed',{peerId:peer.id,runtimeId:endpoint.runtimeId});
         }catch(error){
           if(!this.attempts.has(key))continue;

@@ -12,7 +12,7 @@ import {runCli} from '../process/host-command.js';
 import {processIdentity,processAncestors} from '../process/process.js';
 import {psEnvironment} from '../process/posix/posix-process.js';
 
-                                            
+
 export async function pairLegacyClaude(home:string,cwd:string,config:BridgeConfig,sourceId:string):Promise<void>{
   const store=new Store(path.join(home,'nxbridge.db')),adapter=new ClaudeAdapter(config,home),configHome=config.claudeHome!;
   try{
@@ -27,12 +27,12 @@ export async function pairLegacyClaude(home:string,cwd:string,config:BridgeConfi
       if(agent?.sessionId){
         try{ownership=await bindNativeLaunch(ownership,agent);}
         catch(error){
-                                               
+
           let observed,registered,osEvidence;
           try{const value=await processIdentity(agent.pid);observed={pid:value.pid,name:value.name,image:value.image,startedAt:value.startedAt,procStart:value.procStart,procStartFt:value.procStartFt};}catch(detail){observed={error:String(detail)};}
           try{const value=JSON.parse(readFileSync(path.join(configHome,'sessions',agent.pid+'.json'),'utf8'));registered={pid:value.pid,pidDomain:value.pidDomain,sessionId:value.sessionId,procStart:value.procStart,procStartFt:value.procStartFt};}catch(detail){registered={error:String(detail)};}
           if(process.platform==='darwin'){
-                                                
+
             try{
               const pids=(await processAncestors(agent.pid,3)).map(value=>value.pid).join(',');
               const read=(binary:string,args:string[])=>{try{return execFileSync(binary,args,{env:psEnvironment(),encoding:'utf8',timeout:3000,maxBuffer:128*1024});}catch(detail){return String(detail);}};

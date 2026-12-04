@@ -16,7 +16,7 @@ const scope=(peer:Peer,endpoint:Endpoint)=>JSON.stringify([peer.sessionId,endpoi
 const identity=(peer:Peer,endpoint:Endpoint,pairId:string|undefined)=>JSON.stringify([pairId,scope(peer,endpoint)]);
 const nativeRoute=(endpoint:Endpoint)=>JSON.stringify([endpoint.address,endpoint.bindingEpoch,endpoint.runtimeId,endpoint.native?.pid??endpoint.pid,endpoint.native?.procStart??endpoint.procStart]);
 
-                                          
+
 export class CodexDirectDelivery {
   private active=new Map<string,{scope:string;physicalRoute:string;readyDuringRead:boolean}>();
   constructor(private store:Store,private adapter:Pick<CodexAdapter,'injectionState'|'inject'|'continueInjected'>){}
@@ -56,7 +56,7 @@ export class CodexDirectDelivery {
       const previous=this.status(peer.id);
       if(previous&&previous.scope!==route){this.store.setSetting(key(peer.id),null);return;}
       const reservation:Reservation=previous??{scope:route,attempts:[]},save=()=>this.store.setSetting(key(peer.id),reservation);
-                                                 
+
       if(reservation.continuation&&reservation.continuation.notice!==false){
         const continuation=reservation.continuation,id=continuation.anchor.slice('nxbridge-'.length);let message=false;
         if(continuation.notice===undefined)try{message=this.store.message(id).to===peer.id;}catch(error){if(!(error instanceof BridgeError)||error.code!=='message_missing')throw error;}
@@ -64,7 +64,7 @@ export class CodexDirectDelivery {
       }
       if(!this.canCheck(reservation,route,endpoint,messages.length>0))return;
       const historyOptions=()=>{
-                                                      
+
         if(reservation.attempts.some(value=>!value.historyCursor))return{since:Math.min(...reservation.attempts.map(value=>value.at??0))};
         const cursors=reservation.attempts.flatMap(value=>value.historyCursor?[value.historyCursor]:[]).sort((a,b)=>a.offset-b.offset);return cursors.length?{cursor:cursors[0]}:{tail:true};
       };
@@ -79,7 +79,7 @@ export class CodexDirectDelivery {
       const latest=()=>state.thread.turns?.at(-1),idle=()=>codexThreadIdle(state.thread);
       const recordWait=()=>{
         if(idle()){if(reservation.wait){delete reservation.wait;save();this.store.event('codex.delivery.resumed',{peerId:peer.id});}return;}
-                                            
+
         if(running.readyDuringRead)delete reservation.checkedAt;
         const turn=state.thread.turns?.find(turn=>turn.status==='inProgress'),facts={native_status:state.thread.status?.type??'unknown',active_flags:state.thread.status?.activeFlags??[],...(turn?{turn_id:turn.id}:{})};
         if(reservation.wait?.route===physical&&reservation.wait.native_status===facts.native_status&&JSON.stringify(reservation.wait.active_flags)===JSON.stringify(facts.active_flags)&&reservation.wait.turn_id===facts.turn_id){
@@ -96,7 +96,7 @@ export class CodexDirectDelivery {
             reservation.attempts=reservation.attempts.filter(value=>value!==attempt);
             if((!attempt.notice||noticeCanContinue(attempt.id))&&(!reservation.continuation||reservation.continuation.attempts>=3&&!reservation.continuation.uncertain))reservation.continuation={anchor:attempt.callId,notice:attempt.notice===true,baseline:latest()?.id,attempts:0,at:0};save();observed(receipt);
           }else if(!attempt.notice&&attempt.historyCursor&&Date.now()-(attempt.at??Date.now())>=RECEIPT_GRACE_MS&&state.history.status==='supported'&&state.history.complete===true&&!state.history.calls.includes(attempt.callId)&&attempt.waitingTurn&&idle()&&state.thread.turns?.some(turn=>turn.id===attempt.waitingTurn&&['interrupted','completed','failed'].includes(turn.status))){
-                                                 
+
             this.store.transition(attempt.id,'accepted','原生轮次已结束且成对调用未进入持久历史，继续原编号投递');reservation.attempts=reservation.attempts.filter(value=>value!==attempt);save();
           }else{
             if(!attempt.notice&&Date.now()-(attempt.at??Date.now())>=RECEIPT_GRACE_MS&&this.store.message(attempt.id).state==='sending')this.store.transition(attempt.id,'unknown','注入已请求，尚无完整原生持久历史证明');
@@ -119,7 +119,7 @@ export class CodexDirectDelivery {
         if(reservation.attempts.some(value=>value.id===message.id)||!message.notice&&this.store.message(message.id).state!=='accepted')continue;
         const body=await output(message);if(body===undefined)continue;
         if(!guard()){if(message.notice)notSubmitted?.(message.id);continue;}
-                                        
+
         const attempt:Attempt={id:message.id,callId:'nxbridge-'+message.id,at:Date.now(),...(state.history.cursor?{historyCursor:state.history.cursor}:{}),...(message.notice?{notice:true}:{})};
         const claimed=this.store.transaction(()=>{if(!message.notice&&!this.store.claim(message.id))return false;reservation.attempts.push(attempt);save();return true;});if(!claimed)continue;
         submitted=true;try{await this.adapter.inject(peer,endpoint,attempt.callId,body);}

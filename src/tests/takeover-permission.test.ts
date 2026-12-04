@@ -284,7 +284,7 @@ test('启动过但前台登记失败的租约独立比较关窗权限，不能�
   await f.choices().prepareOpen(f.peer().id);
   const unclaimed=f.takeovers.begin(f.peer(),f.endpoint(),undefined,undefined,undefined,f.policy('never',20));
   f.reopenBroker();f.setCurrent(f.policy('on-request',30));
-                                   
+
   assert.deepEqual(await f.broker.dispatch('open.return',{peer_id:f.peer().id,session_id:unclaimed.sessionId,lease_id:unclaimed.id,
     foreground_ended:true}),{returned:true});
   await f.choices().synchronize(f.peer().id);
@@ -563,7 +563,7 @@ test('命名权限跨原生代次核验实际定义，更新的轮次上下文�
   }});
   writeFileSync(file,row('session_meta',{id})+applied('latest','on-request'),'utf8');
   const {evidence,profile}=await readTakeoverPolicy(file,id);
-                        
+
   appendFileSync(file,row('turn_context',{model:'latest',approval_policy:'never'}),'utf8');
   await assert.rejects(readTakeoverPolicy(file,id),{code:'policy_unverified'});
   appendFileSync(file,row('turn_context',{approval_policy:'on-request'}),'utf8');

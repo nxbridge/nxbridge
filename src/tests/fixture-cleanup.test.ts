@@ -33,7 +33,7 @@ test('Windows 夹具清理支持只读 Git 长路径，目录联接之外的文�
 
 test('Windows 删除夹具前结束仍占用工作目录的原生孙进程',{skip:process.platform!=='win32'},async t=>{
   const temp=temporaryDirectory(),home=path.join(temp.directory,'codex');t.after(temp.cleanup);mkdirSync(home);
-                                                
+
   const script=`const {spawn}=require('node:child_process');
 const holder=spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{cwd:process.argv[1],stdio:'ignore',windowsHide:true,detached:true});
 holder.once('spawn',()=>console.log(holder.pid));`;

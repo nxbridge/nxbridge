@@ -14,7 +14,7 @@ import { Broker, type Adapters } from '../broker/coordinator.js';
 import { hostingGate, codexForegroundEndKey } from '../broker/recovery/session-hosting.js';
 import { processIdentity } from '../process/process.js';
 
-                                     
+
 const runtimeIdentity=await processIdentity(process.pid);
 function fixture(...args:Parameters<typeof baseFixture>){const value=baseFixture(...args);for(const endpoint of value.store.endpoints(value.x.id))value.store.saveEndpoint({...endpoint,procStart:runtimeIdentity.startedAt});return value;}
 

@@ -8,7 +8,7 @@ export function codexEvidenceContext(sessionId:string|null,endpoint:Endpoint):st
   return JSON.stringify([sessionId,endpoint.bindingEpoch,endpoint.pid,endpoint.procStart]);
 }
 
-                                    
+
 export function observeCodexPermission(endpoint:Endpoint,sessionId:string|null,incoming:CodexPermissionEvidence,source:string,previous?:FieldObservation<CodexPermissionEvidence>,observedAt=Date.now()):Endpoint{
   previous??=endpoint.codexPermissionObservation??(endpoint.codexPermission?{value:endpoint.codexPermission,source:'prior-native-registration',context:codexEvidenceContext(sessionId,endpoint),observedAt:endpoint.seenAt}:undefined);
   const observation=mergeObservedFields(previous,incoming,{source,context:codexEvidenceContext(sessionId,endpoint),observedAt},[['approval','sandbox'],['approval','autoReview']]);
@@ -17,7 +17,7 @@ export function observeCodexPermission(endpoint:Endpoint,sessionId:string|null,i
   return next;
 }
 
-                                    
+
 export function classifyCodexPermission(evidence:CodexPermissionEvidence):PermissionClass{
   const sandbox=sandboxes[evidence.sandbox??'']??evidence.sandbox;
   if(sandbox==='danger-full-access'&&evidence.approval==='bypass')return'bypass';
@@ -29,7 +29,7 @@ export function codexHookApproval(mode:unknown):PermissionClass{
   return ['bypassPermissions','never'].includes(String(mode))?'bypass':['default','manual','plan','acceptEdits','dontAsk','auto','prompting','on-request','on-failure','untrusted'].includes(String(mode))?'prompting':'unknown';
 }
 
-                                                 
+
 export function codexProfileEvidence(profile:SessionProfile):CodexPermissionEvidence|undefined{
   if(!profile.verified||!profile.complete)return;
   const p=profile.settings,permission=p.permissionProfile;

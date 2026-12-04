@@ -27,10 +27,10 @@ import { cacheSnapshot, publishEnvironment, seedHistoricalHostConfig } from './p
 import { NativeTerminal } from './terminal-fixture.js';
 
 const execute=promisify(execFile),previousPublish=process.env.NXBRIDGE_TEST_PREVIOUS_PUBLISH,foreground=process.env.NXBRIDGE_TEST_CODEX_FOREGROUND==='1';
-                                                              
-                                                                                                        
-                                                                                                                                      
-                                                          
+
+
+
+
 const publicCache=process.env.NXBRIDGE_TEST_PUBLIC_CACHE_UPGRADE==='fixed';
 
 test('实际旧版 Codex 原线程升级后 MCP 连续，hooks 原生重审后同线程恢复',{skip:!previousPublish||foreground&&process.platform!=='win32',timeout:170000},async t=>{
@@ -68,7 +68,7 @@ test('实际旧版 Codex 原线程升级后 MCP 连续，hooks 原生重审后�
   const openControl=()=>{const config=loadConfig(home),launch=selectHostLaunch('codex',config,{home,cwd:root});return configClient(config,home,{...launch,env:{...launch.env,...overrides}});};
   const runTracedDoctor=async()=>{
     const trace=path.join(root,'doctor-codex.jsonl'),wrapper=path.join(root,'doctor-codex.cjs'),override=path.join(home,'config.toml');
-                                                     
+
     writeFileSync(wrapper,String.raw`
 const { spawn } = require('node:child_process');
 const { appendFileSync } = require('node:fs');
@@ -171,7 +171,7 @@ child.on('close', (code,signal)=>{process.exitCode=code??(signal?1:0);process.st
   const inspector=client??await configClient(loadConfig(home),home);let hooks:any[];try{
     const list=async()=>(await inspector.request('hooks/list',{cwds:[root]})).data.flatMap((value:any)=>value.hooks??[]).filter((value:any)=>value.pluginId==='nxbridge@nxbridge-local');
     hooks=await list();assert.equal(hooks.length,9);assert.ok(hooks.every(hook=>hook.trustStatus==='modified'&&existsSync(hook.sourcePath)),JSON.stringify(hooks));
-                                          
+
     if(terminal){const offset=terminal.output.length;await terminal.prompt('/hooks');await terminal.wait(()=>stripVTControlCharacters(terminal!.output.slice(offset)).includes('trust all'),'原生 hooks 重审界面未显示');terminal.send('t');await terminal.wait(async()=>{hooks=await list();return hooks.every(hook=>hook.trustStatus==='trusted');},'原生 hooks 批准未写入隔离配置');terminal.send('\x1b');}
     else await inspector.request('config/batchWrite',{edits:[{keyPath:'hooks.state',value:Object.fromEntries(hooks.map(hook=>[hook.key,{trusted_hash:hook.currentHash}])),mergeStrategy:'upsert'}],filePath:path.join(codexhome,'config.toml'),reloadUserConfig:true},{mutation:true});
     const observed=after.capabilities.hookObserved?.at??0;phase++;await turn();

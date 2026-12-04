@@ -12,7 +12,7 @@ import { FakeAdapter } from './fake-adapter.js';
 import { registration } from './registration.js';
 import { temporaryDirectory } from './temporary.js';
 
-                                           
+
 export function lifecycle(broker:Broker):BrokerLifecycleCoordinator{return (broker as unknown as {memberLifecycle:BrokerLifecycleCoordinator}).memberLifecycle;}
 
 export function fixture(t:TestContext,overrides:Partial<BridgeConfig>={},resources?:ResourceHealth){
