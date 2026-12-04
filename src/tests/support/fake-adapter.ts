@@ -1,7 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { DeliveryResult, Endpoint, Message, Peer, PermissionClass, RegisterInput } from '../../types.js';
 import { CodexAdapter, type CodexContextReceipt } from '../../hosts/codex/adapter.js';
-import type { OwnedCodexLaunchProof } from '../../hosts/codex/codex-owned-routes.js';
 import type {RuntimeAvailability} from '../../broker/health/contracts.js';
 import { registration } from './registration.js';
 
@@ -33,7 +32,7 @@ export class FakeAdapter extends EventEmitter{
   async continueInjected(peer:Peer,_endpoint:Endpoint){if(this.fail)throw this.fail;this.woken.push(peer);return'injection-turn-'+(++this.injectionTurn);}
   async probe(_peer:Peer):Promise<RuntimeAvailability>{return{state:'reachable',reasons:[],checked_at:Date.now()};}
   async connect(address:string){this.connected.push(address);return{request:async()=>({})};}
-  async routeExited(_peer:Peer,_endpoint:Endpoint,_launch?:OwnedCodexLaunchProof):Promise<boolean>{return false;}
+  async routeExited(_peer:Peer,_endpoint:Endpoint):Promise<boolean>{return false;}
   async interruptedHistory(){return undefined;}
   async attach(peer:Peer,endpoint:Endpoint){
     this.attached.push({peer,endpoint});if(this.attachFailure)throw this.attachFailure;

@@ -274,7 +274,7 @@ export class BrokerLifecycleCoordinator {
         };
         const previous=this.ownedCodexRoute(peer.id)?.endpoint??store.endpoints(peer.id).filter(e=>e.mode==='app-server'&&(hostingRecord(store,peer)?.phase!=='adopting'||runtimeFor(this.environment.home,{endpoint:e.address})?.value.peerId===peer.id)).sort((a,b)=>a.seenAt-b.seenAt).at(-1);
         if(previous){
-          if(await adapters.codex.routeExited(peer,previous,launch)){
+          if(await adapters.codex.routeExited(peer,previous)){
             const historyGuard=()=>{
               guard();const active=store.endpoint(peer.id),native=active?.native??active,prior=previous.native??previous;
               if(active&&(active.epoch!==previous.epoch||active.address!==previous.address||active.bindingEpoch!==previous.bindingEpoch||active.runtimeId!==previous.runtimeId||native?.pid!==prior.pid||native?.procStart!==prior.procStart))

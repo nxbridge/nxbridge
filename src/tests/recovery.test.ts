@@ -69,12 +69,12 @@ for(const reason of ['restart_incomplete','interrupted',undefined] as const)test
   assert.equal(f.store.peer(f.x.id).pauseReason,reason);assert.equal(f.store.endpoint(f.x.id)?.epoch,endpoint.epoch);
 });
 
-for(const stage of ['failed','removed','before-register','legacy','legacy-live','legacy-active','legacy-foreign','unproven','alive','restart-stopped','restart-other'] as const)test('同会话恢复只跳过已确认退出的历史运行时：'+stage,async t=>{
+for(const stage of ['failed','removed','before-register','legacy','legacy-live','legacy-active','legacy-foreign','unproven','alive','identity-missing','no-runtime-id','restart-stopped','restart-other'] as const)test('同会话恢复只跳过已确认退出的历史运行时：'+stage,async t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),peer=f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'offline'});
-  t.mock.method(f.codex,'routeExited',(...[target,address,launch]:Parameters<FakeAdapter['routeExited']>)=>exitedOwnedCodexRoute(f.broker.home,{peer:target,endpoint:address},launch));
+  t.mock.method(f.codex,'routeExited',(...[target,address]:Parameters<FakeAdapter['routeExited']>)=>exitedOwnedCodexRoute(f.broker.home,{peer:target,endpoint:address}));
   const legacy=stage.startsWith('legacy'),alive=stage==='alive'||stage==='legacy-live';
-  const identity=await processIdentity(process.pid),runtimeId=randomUUID(),native={pid:identity.pid,procStart:alive?identity.startedAt:identity.startedAt+'-retired'};
-  const old={...f.store.endpoint(peer.id)!,...native,runtimeId,configHome:f.broker.home,active:!legacy||stage==='legacy-active'};
+  const identity=await processIdentity(process.pid),runtimeId=randomUUID(),native={pid:identity.pid,procStart:stage==='identity-missing'?undefined:alive?identity.startedAt:identity.startedAt+'-retired'};
+  const old={...f.store.endpoint(peer.id)!,...native,procStart:native.procStart??null,runtimeId:stage==='no-runtime-id'?undefined:runtimeId,configHome:f.broker.home,active:!legacy||stage==='legacy-active'};
   f.store.saveEndpoint(old);
   const runtime={id:runtimeId,peerId:peer.id,sessionId:peer.sessionId!,owner:managedMarker(f.broker.home),kind:'owned' as const,state:'failed' as const,endpoint:old.address,configHome:old.configHome,...native,createdAt:1};
   const proof={sessionId:peer.sessionId,runtimeId,endpoint:old.address,configHome:old.configHome,...native};
@@ -103,7 +103,7 @@ for(const stage of ['failed','removed','before-register','legacy','legacy-live',
     return replacement.endpoint;
   });
   const manager=lifecycle(f.broker);
-  if(stage==='unproven'||alive||stage==='legacy-active'||stage==='legacy-foreign'||stage==='restart-other'){
+  if(alive||stage==='identity-missing'){
     await assert.rejects(manager.prepare(peer),{code:'owned_route_unverified'});
     assert.equal(ensure.mock.callCount(),0);assert.equal(attach.mock.callCount(),1);assert.equal(f.store.endpoint(peer.id)?.runtimeId,old.active?runtimeId:undefined);
   }else{

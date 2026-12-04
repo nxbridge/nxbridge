@@ -440,8 +440,13 @@ await server.connect(new StdioServerTransport());
   await broker.pump();
   assert.equal(runtimeFor(home,{id:failedReplacement.id})?.value.coldResumeUnconfirmed?.attempts,coldAttempts,'配置仍缺少原供应商时不消耗冷恢复次数');
 
+  assert.equal(await ownedProcessState({pid:endpoint.pid!,startedAt:endpoint.procStart!}),'dead');
+  store.saveEndpoint({...endpoint,active:false,seenAt:Date.now()});
+  store.setSetting('managedLaunchProof:'+peer.id,{sessionId:peer.sessionId,runtimeId:source.id,endpoint:source.endpoint,
+    pid:source.pid,procStart:source.procStart,configHome:source.configHome,executable:source.executable,profileId:source.profileId,version:source.version});
   const endpoints=store.endpoints.bind(store);
-  const missingSource=t.mock.method(store,'endpoints',(...args:Parameters<Store['endpoints']>)=>endpoints(...args).filter(endpoint=>endpoint.runtimeId!==source.id));
+  const missingSource=t.mock.method(store,'endpoints',(...args:Parameters<Store['endpoints']>)=>endpoints(...args).filter(saved=>
+    saved.runtimeId===endpoint.runtimeId||saved.active&&saved.runtimeId!==source.id));
   appendFileSync(durablePath,Buffer.alloc(2032));
   const damagedHistory=readFileSync(durablePath);
 
