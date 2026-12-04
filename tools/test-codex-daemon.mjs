@@ -25,15 +25,20 @@ try{
   for(const dir of [home,codexhome,claudehome])mkdirSync(dir,{recursive:true});
   Object.assign(process.env,{NXBRIDGE_HOME:home,CODEX_HOME:codexhome,CLAUDE_CONFIG_DIR:claudehome,OPENAI_API_KEY:'isolated-local-only'});
   stage({phase:'原生 daemon 隔离验收',platform:process.platform,root});
-  writeFileSync(path.join(home,'config.json'),JSON.stringify({...DEFAULT_CONFIG,codexHome:codexhome,claudeHome:claudehome,implicit:'never',compatibilityWake:'strict'}),'utf8');
+
+  const config={...DEFAULT_CONFIG,codexHome:codexhome,claudeHome:claudehome,...(process.env.NXBRIDGE_TEST_CODEX_BINARY?{codexBinary:process.env.NXBRIDGE_TEST_CODEX_BINARY}:{})};
+  writeFileSync(path.join(home,'config.json'),JSON.stringify({...config,implicit:'never',compatibilityWake:'strict'}),'utf8');
+  const codexVersion=(await runCli('codex',['--version'],{config,home})).trim().replace(/^codex-cli\s+/,'');
 
   const sourceCatalog=path.join(homedir(),'.codex','.tmp');
   for(const name of ['plugins','plugins.sha','app-server-remote-plugin-sync-v1'])if(existsSync(path.join(sourceCatalog,name))){mkdirSync(path.join(codexhome,'.tmp'),{recursive:true});cpSync(path.join(sourceCatalog,name),path.join(codexhome,'.tmp',name),{recursive:true});}
   if(process.platform==='linux'&&existsSync(path.join(homedir(),'.codex/packages/app-server-daemon/current'))){
 
     const source=realpathSync(path.join(homedir(),'.codex/packages/app-server-daemon/current')),packages=path.join(codexhome,'packages/app-server-daemon'),tag=path.basename(source);
-    const linkTree=(from,to)=>{mkdirSync(to,{recursive:true});for(const item of readdirSync(from,{withFileTypes:true})){const a=path.join(from,item.name),b=path.join(to,item.name);if(item.isDirectory())linkTree(a,b);else if(item.isSymbolicLink())symlinkSync(readlinkSync(a),b);else linkSync(a,b);}};
-    linkTree(source,path.join(packages,'releases',tag));symlinkSync(path.join('releases',tag),path.join(packages,'current'),'dir');
+    if(tag.startsWith(codexVersion+'-')){
+      const linkTree=(from,to)=>{mkdirSync(to,{recursive:true});for(const item of readdirSync(from,{withFileTypes:true})){const a=path.join(from,item.name),b=path.join(to,item.name);if(item.isDirectory())linkTree(a,b);else if(item.isSymbolicLink())symlinkSync(readlinkSync(a),b);else linkSync(a,b);}};
+      linkTree(source,path.join(packages,'releases',tag));symlinkSync(path.join('releases',tag),path.join(packages,'current'),'dir');
+    }
   }
   model=http.createServer(async(req,res)=>{try{
     const chunks=[];for await(const c of req)chunks.push(Buffer.from(c));let raw=Buffer.concat(chunks);
@@ -47,7 +52,17 @@ try{
       else if(tool.name===toolName||new RegExp('^(?:mcp__)?claude(?:__|[._])'+toolName+'$').test(tool.name))spec=tool;
     }
     if(probe&&!spec){
-      stage({phase:'隔离模型缺少 MCP 工具',probe,tools:body.tools.map(tool=>({name:tool.name,type:tool.type,keys:Object.keys(tool),description:tool.description?.slice(0,180),parameters:Object.keys(tool.parameters?.properties??{}),tools:tool.tools?.map(inner=>({name:inner.name,type:inner.type}))}))});
+      const diagnostic={phase:'隔离模型缺少 MCP 工具',probe,tools:body.tools.map(tool=>({name:tool.name,type:tool.type,keys:Object.keys(tool),description:tool.description?.slice(0,180),parameters:Object.keys(tool.parameters?.properties??{}),tools:tool.tools?.map(inner=>({name:inner.name,type:inner.type}))}))};
+
+      try{
+        const info=JSON.parse(await runCli('codex',['app-server','daemon','version'],{timeout:3000})),{connectAppServer}=await load('hosts/codex/adapter');
+        const observer=await connectAppServer('unix://'+info.socketPath,config,undefined,home,{readOnly:true});
+        try{
+          const loaded=await observer.request('thread/loaded/list',{limit:100},{timeout:3000});
+          diagnostic.nativeMcp=await Promise.all(loaded.data.map(async sessionId=>({sessionId,servers:(await observer.request('mcpServerStatus/list',{threadId:sessionId,limit:100},{timeout:3000})).data.map(server=>({name:server.name,status:server.runtimeStatus,error:server.toolsError,tools:Object.keys(server.tools??{})}))})));
+        }finally{await observer.close();}
+      }catch(error){diagnostic.nativeMcpError=String(error);}
+      stage(diagnostic);
       throw Error('缺少真实 MCP status 工具：'+JSON.stringify(body.tools.map(t=>t.name)));
     }
     const call=probe&&spec&&!body.input.some(i=>i.type==='function_call_output'&&i.call_id===callId);
@@ -70,9 +85,8 @@ try{
   const tracedBridge=path.join(marketplace,'plugins','codex','bridge.cjs');
   if(process.env.NXBRIDGE_DAEMON_HOOK_TRACE!=='0')writeFileSync(tracedBridge,`if(process.argv[2]==='hook'){const trace={at:Date.now(),pid:process.pid,ppid:process.ppid,input:'',stdout:'',stderr:''},read=process.stdin.read;process.stdin.read=function(...args){const value=read.apply(this,args);if(value)trace.input+=String(value);return value;};for(const key of ['stdout','stderr']){const stream=process[key],write=stream.write;stream.write=function(chunk,...args){trace[key]+=String(chunk);return write.call(this,chunk,...args);};}process.once('exit',code=>require('node:fs').appendFileSync(${JSON.stringify(hookOutputFile)},JSON.stringify({...trace,code,endedAt:Date.now()})+'\\n'));}\n`+readFileSync(tracedBridge,'utf8'),'utf8');
   await runCli('codex',['plugin','marketplace','add',marketplace,'--json']);await runCli('codex',['plugin','add','nxbridge@nxbridge-local','--json']);
-  const config={...DEFAULT_CONFIG,codexHome:codexhome,claudeHome:claudehome};
   const control=await configClient(config,home);try{const hooks=(await control.request('hooks/list',{cwds:[root]})).data.flatMap(row=>row.hooks??[]);await control.request('config/batchWrite',{edits:[{keyPath:'hooks.state',value:Object.fromEntries(hooks.map(h=>[h.key,{enabled:true,trusted_hash:h.currentHash}])),mergeStrategy:'replace'}],filePath:path.join(codexhome,'config.toml')},{mutation:true});stage({phase:'隔离 hook 已信任',hooks:hooks.length});}finally{await control.close();}
-  (await ensureBroker(home)).close();const exe=resolveCli('codex'),events=()=>existsSync(eventsFile)?readFileSync(eventsFile,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse):[],status=()=>brokerCall('status',{}, {home,start:false});
+  (await ensureBroker(home)).close();const exe=resolveCli('codex',config.codexBinary),events=()=>existsSync(eventsFile)?readFileSync(eventsFile,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse):[],status=()=>brokerCall('status',{}, {home,start:false});
   const start=async(noDaemon,cwd=root,resume)=>{
     stage({phase:noDaemon?'启动 embedded 对照':'启动默认 daemon'});if(!noDaemon)daemonLaunchAttempted=true;
     const value=await startTerminal(root,home,exe.command,[...exe.prefix,'--no-alt-screen',...(noDaemon?['--no-daemon']:[]),...(resume?['resume',resume]:[])],cwd,{...process.env,TERM:'xterm-256color',COLORTERM:'truecolor'});
@@ -86,6 +100,7 @@ try{
   terminal=await start(false);await turn('MCP_PROBE_1 默认 daemon 模式隔离复现');
   const pidfile=path.join(codexhome,'app-server-daemon','daemon.pid');result.daemonPidfile=existsSync(pidfile)?JSON.parse(readFileSync(pidfile,'utf8')):null;
   result.daemonInfo=JSON.parse(await runCli('codex',['app-server','daemon','version']));
+  assert.equal(result.daemonInfo.cliVersion,codexVersion);assert.equal(result.daemonInfo.appServerVersion,codexVersion);
   const hostPid=result.daemonPidfile?.pid??events()[0]?.ppid;
   if(hostPid)result.daemonCommand=await rememberDaemon(hostPid);
   result.daemonStatus=await status();result.daemonHooks=events();result.daemonTui=terminal.identity;result.daemonTerminal=stripVTControlCharacters(terminal.output).slice(-3500);stage({phase:'默认模式完成',daemon:result.daemonPidfile,peers:result.daemonStatus.peers.map(p=>({id:p.id,sessionId:p.sessionId})),hooks:result.daemonHooks.map(e=>({event:e.input.hook_event_name,session:e.input.session_id,ppid:e.ppid}))});
