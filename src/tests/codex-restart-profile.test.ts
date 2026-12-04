@@ -14,6 +14,7 @@ import { managedMarker } from '../install/installation.js';
 import type { RpcClient } from '../ipc/rpc.js';
 import { processIdentity } from '../process/process.js';
 import { rememberOwnedChild, releaseOwnedProcess } from '../process/owned-processes.js';
+import { BridgeError } from '../shared/errors.js';
 import type {Endpoint,Peer} from '../types.js';
 import { temporary } from './support/temporary.js';
 
@@ -330,6 +331,26 @@ test('实时快照的 null 投影不覆盖同次落盘档位；已加载的中�
   calls.length=0;const restored=await verifyResumedSession(rpc,sessionId,original);assert.equal(restored.profile.settings.serviceTier,'opaque-tier-a');
   assert.deepEqual(calls.map(call=>call.method),['thread/resume']);assert.equal(calls[0]?.params.serviceTier,'opaque-tier-a');
   assert.ok(restored.profile.appliedServiceTier!.offset>original.offset);
+});
+
+test('旧版实时快照被配置拒绝时只诊断原因，诊断成功也不能用磁盘设置继续重启',async t=>{
+  for(const kind of ['diagnosis_failed','diagnosis_passed','other_error'] as const){
+    const home=temporary(t),sessionId=randomUUID(),file=path.join(home,'snapshot.jsonl');
+    writeFileSync(file,row('session_meta',{id:sessionId})+update(sessionId,persisted));
+    const before=fs.readFileSync(file),original=new BridgeError(kind==='other_error'?'timeout':'-32600','原生快照拒绝');
+    let requests=0,probes=0;
+    const rpc={request:async()=>{requests++;throw original;}} as unknown as RpcClient;
+    const verifyResume=async(profile:SessionProfile)=>{
+      probes++;assert.equal(profile.sessionId,sessionId);assert.equal(profile.settings.model,settings.model);
+      if(kind==='diagnosis_failed')throw new BridgeError('restart_provider_unavailable','原供应商缺失');
+    };
+    await assert.rejects(snapshotLiveSession(rpc,sessionId,file,verifyResume),error=>{
+      if(kind==='diagnosis_failed')assert.equal((error as BridgeError).code,'restart_provider_unavailable');
+      else assert.equal(error,original);
+      return true;
+    });
+    assert.equal(requests,1);assert.equal(probes,kind==='other_error'?0:1);assert.deepEqual(fs.readFileSync(file),before);
+  }
 });
 
 test('旧宿主未回报当前审批策略时无法安全生成档位证明，不提交空设置或改用默认策略',async t=>{

@@ -417,7 +417,7 @@ await server.connect(new StdioServerTransport());
   try{
 
     await assert.rejects(broker.dispatch('codex.restart',{}),{
-      code:named?'restart_provider_unavailable':/^restart_(config|provider)_unavailable$/,
+      code:named?'restart_provider_unavailable':/^(?:invalid_config|restart_(?:config|provider)_unavailable)$/,
     });
     assert.equal(await ownedProcessState(sourceIdentity),'alive');
     assert.equal(store.peer(peer.id).sessionId,peer.sessionId);

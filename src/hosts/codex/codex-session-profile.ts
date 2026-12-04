@@ -321,10 +321,17 @@ export async function readLiveServiceTier(rpc:RpcClient,id:string,loaded:any,cur
 }
 
 
-export async function snapshotLiveSession(rpc:RpcClient,id:string,file:string):Promise<SessionProfile>{
+export async function snapshotLiveSession(rpc:RpcClient,id:string,file:string,verifyResume?:(profile:SessionProfile)=>Promise<void>):Promise<SessionProfile>{
   const previous=await readSessionProfile(file,id);
   const {args}=planCodexResume(id,previous,previous.settings.cwd??'',{exact:true});
-  const live=await timeCodexRestart('native_snapshot_resume',()=>rpc.request('thread/resume',args,{mutation:true}));
+  let live:any;
+  try{live=await timeCodexRestart('native_snapshot_resume',()=>rpc.request('thread/resume',args,{mutation:true}));}
+  catch(error){
+
+    if(error instanceof BridgeError&&error.code==='-32600'&&verifyResume)
+      await timeCodexRestart('resume_prerequisites',()=>verifyResume(previous));
+    throw error;
+  }
   if(live.thread?.id!==id)throw new BridgeError('session_changed','实时快照返回了其他线程。');
   if(live.approvalPolicy===undefined)throw new BridgeError('profile_unavailable','原生未回报当前审批策略，无法安全保存重启快照；未停止原运行时。');
   const profile=await persistedAfter(rpc,id,file,previous.offset,{approvalPolicy:live.approvalPolicy});

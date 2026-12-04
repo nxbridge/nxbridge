@@ -154,7 +154,7 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
   }
   let profile:SessionProfile;
   try{
-    profile=options.profile??acquired??await timeCodexRestart('profile_snapshot',()=>codexThreadIdle(live.thread)?snapshotLiveSession(rpc,id,live.thread.path!):readSessionProfile(live.thread.path,id));
+    profile=options.profile??acquired??await timeCodexRestart('profile_snapshot',()=>codexThreadIdle(live.thread)?snapshotLiveSession(rpc,id,live.thread.path!,options.verifyResume):readSessionProfile(live.thread.path,id));
     if(!profile.verified||!profile.complete)throw new BridgeError('profile_unavailable','无法核验原会话完整持久设置，未停止原运行时。');
     if(options.restoring)planCodexResume(id,profile,peer.cwd,{exact:true});
   }catch(error){
