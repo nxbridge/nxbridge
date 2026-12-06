@@ -7,7 +7,7 @@ import {readMcpCleanup,refreshMcpCleanup} from './mcp-cleanup.js';
 import {Store} from '../../storage/store.js';
 import {brokerRecoveryNotice} from '../broker-outage.js';
 import {BridgeError,DeliveryError,describeError} from '../../shared/errors.js';
-import {partnerOf,type Actor,type BridgeConfig,type Endpoint,type Peer,type Pair} from '../../types.js';
+import {pairMemberIds,partnerOf,type Actor,type BridgeConfig,type Endpoint,type Peer,type Pair} from '../../types.js';
 import {codexHome} from '../../shared/local-paths.js';
 import {sameDirectory} from '../../shared/files.js';
 import {Questions} from '../../integration/mcp/questions.js';
@@ -211,8 +211,8 @@ export class BrokerHealthCoordinator {
       const stages=[...new Set(store.faults.status().filter(value=>value.degraded).map(value=>value.stage.split(':')[0]!))].sort(),key='brokerDegraded:'+pair.id;
       let degraded=store.setting<{id:string}>(key);
       if(stages.length){if(!degraded){degraded={id:randomUUID()};store.setSetting(key,degraded);}}
-      else if(degraded){for(const id of [pair.claude,pair.codex])this.services.deliveryHealth.cancel(pair.id,id,degraded.id);store.setSetting(key,null);degraded=undefined;}
-      for(const id of [pair.claude,pair.codex]){
+      else if(degraded){for(const id of pairMemberIds(pair))this.services.deliveryHealth.cancel(pair.id,id,degraded.id);store.setSetting(key,null);degraded=undefined;}
+      for(const id of pairMemberIds(pair)){
         const peer=store.peer(id);
         if(degraded)this.services.deliveryHealth.enqueue(pair.id,id,{id:degraded.id,source:'broker_degraded',kind:'broker_degraded',wake:false,state:'pending',scope:this.noticeScope(pair,peer),message:'nxbridge coordinator is reachable but degraded in '+stages.join(', ')+'. Run nxbridge doctor once to inspect the failed stage and broker log; report the cause and next step. Do not replay messages or retry in a loop.'});
         if(peer.host==='codex'){this.hooks.refreshHookTrust(peer);this.checkMcpCleanup(peer);}

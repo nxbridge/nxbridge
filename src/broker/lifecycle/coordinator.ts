@@ -1,5 +1,5 @@
 import type {Store} from '../../storage/store.js';
-import {partnerOf,type BridgeConfig,type Endpoint,type Peer,type RegisterInput} from '../../types.js';
+import {pairMemberIds,partnerOf,type BridgeConfig,type Endpoint,type Peer,type RegisterInput} from '../../types.js';
 import type {Adapters} from '../coordinator.js';
 import type {DeletedSessions} from '../deleted-sessions.js';
 import type {PartnerProfileCoordination} from '../profiles/coordination.js';
@@ -505,7 +505,7 @@ export class BrokerLifecycleCoordinator {
     const {store}=this.environment;
     if(this.fastObserving)return this.fastObserving;
     const work=(async()=>{
-      for(const pair of store.pairs())for(const id of [pair.claude,pair.codex]){
+      for(const pair of store.pairs())for(const id of pairMemberIds(pair)){
         if(this.hooks.stopped())return;
         await this.pumpStage('managed_exit:'+id,async()=>{
         const peer=store.peer(id);if(!this.enabled(id)||!peer.sessionId||!['root','fork'].includes(peer.kind))return;
@@ -1016,7 +1016,7 @@ export class BrokerLifecycleCoordinator {
 
     this.environment.store.faults.sync('member_recovery_schedule',()=>{
       const accepted=targets?undefined:new Set(this.environment.store.pendingRecipients());
-      for(const pair of this.environment.store.pairs())for(const id of [pair.claude,pair.codex])
+      for(const pair of this.environment.store.pairs())for(const id of pairMemberIds(pair))
         recoveries.set(id,this.schedulePairedRecovery(id,targets?.has(id)??this.hooks.queuedDelivery(id,accepted?.has(id))));
       for(const id of this.environment.store.ongoingCodexRecycles())if(!recoveries.has(id))recoveries.set(id,this.schedulePairedRecovery(id,false));
     });

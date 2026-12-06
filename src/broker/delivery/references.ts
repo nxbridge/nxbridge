@@ -1,5 +1,5 @@
 import {BridgeError} from '../../shared/errors.js';
-import {type Message,type Peer} from '../../types.js';
+import {pairMemberIds,type Message,type Peer} from '../../types.js';
 import type { Store } from '../../storage/store.js';
 import {markdownInline,markdownProse,trimTrailingPunctuation} from './markdown-spans.js';
 
@@ -69,7 +69,7 @@ export class References {
     }else{
       const pair=this.store.pairFor(peer.id);let source:Message|undefined;
       try{source=this.store.message(id);}catch(error){if(!(error instanceof BridgeError)||error.code!=='message_missing')throw error;}
-      if(pair&&source&&source.pairId===pair.id&&(pair.claude===peer.id||pair.codex===peer.id))return this.message(source);
+      if(pair&&source&&source.pairId===pair.id&&pairMemberIds(pair).includes(peer.id))return this.message(source);
     }
     throw new BridgeError('ref_missing','nxref 不存在，或不属于当前会话及配对。');
   }

@@ -117,6 +117,21 @@ export interface Pair {
   createdAt: number;
 }
 
+export type MemberId = string;
+export type RoomView = readonly MemberId[];
+
+
+export function pairMemberIds(pair:Pair):MemberId[] {return [pair.claude,pair.codex];}
+
+
+export function resolveRoomRecipient(members:RoomView,senderId:MemberId,recipientId?:MemberId):MemberId|undefined {
+  if(recipientId!==undefined)return recipientId!==senderId&&members.includes(senderId)&&members.includes(recipientId)?recipientId:undefined;
+  if(members.length!==2)return undefined;
+  const [first,second]=members;
+  if(first===second)return undefined;
+  return senderId===first?second:senderId===second?first:undefined;
+}
+
 export interface Message {
   id: string;
   pairId: string;

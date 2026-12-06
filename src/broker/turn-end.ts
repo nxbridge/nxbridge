@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {partnerOf,type Endpoint,type Host,type Pair,type Peer} from '../types.js';
+import {pairMemberIds,partnerOf,type Endpoint,type Host,type Pair,type Peer} from '../types.js';
 import type {Store} from '../storage/store.js';
 import {catchUpCodexTurnEvidence,readCodexTurnEvidence} from '../hosts/codex/codex-turn-evidence.js';
 import type {CodexTurnCause,CodexTurnOrigin} from '../hosts/codex/codex-turn-origin.js';
@@ -52,14 +52,14 @@ export class TurnEndCoordinator {
     this.budget=new CompletionWakeBudget(store,limit);
     this.notices.bindForegroundEdge(id=>this.foregroundEdge(this.store.peer(id)));
     if(!store.setting('turnEndUpgrade:1'))store.transaction(()=>{
-      for(const pair of store.pairs())for(const id of [pair.claude,pair.codex])notices.cancelSource(pair.id,id,'codex_final');
+      for(const pair of store.pairs())for(const id of pairMemberIds(pair))notices.cancelSource(pair.id,id,'codex_final');
       store.retireFinalForwarding();
       store.setSetting('turnEndUpgrade:1',true);
     });
   }
   private members(peer:Peer):Members|undefined {
     const pair=this.store.pairFor(peer.id);if(!pair)return;
-    const members=[this.store.peer(pair.claude),this.store.peer(pair.codex)];
+    const members=pairMemberIds(pair).map(id=>this.store.peer(id));
     const background=members.find(member=>member.owner==='nxbridge'),foreground=members.find(member=>member.owner==='user');
     if(!background||!foreground||!members.every(member=>['root','fork'].includes(member.kind)))return;
     return{pair,background,foreground};
@@ -312,7 +312,7 @@ export class TurnEndCoordinator {
   refresh(pair:Pair):void {
     const role=this.role(this.store.peer(pair.codex));
     if(!role){
-      for(const id of [pair.claude,pair.codex]){
+      for(const id of pairMemberIds(pair)){
         const background=this.store.peer(id),fact=this.fact(background);
         const foreground=this.store.peer(partnerOf(pair,id));
         if(fact?.noticeId){

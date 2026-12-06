@@ -6,7 +6,7 @@ import type { TurnHealth } from '../health/turn-health.js';
 import { SILENCE_MS } from '../health/turn-health.js';
 import { providerBlocked, modelRequestText } from '../../hosts/codex/codex-model-request.js';
 import type { SyncReminder } from '../delivery/communication-tips.js';
-import {partnerOf,type Endpoint,type Pair,type Peer} from '../../types.js';
+import {pairMemberIds,partnerOf,type Endpoint,type Pair,type Peer} from '../../types.js';
 import { MOD_REVISION } from '../../mod-revision.js';
 import { resourceEvidence, type ResourceHealth } from '../health/resource-health.js';
 import { HEALTH_UNVERIFIED_MS } from '../health/notice-policy.js';
@@ -202,7 +202,7 @@ const DEPENDENCY_MS=5*60_000,QUIET_MS=15*60_000,DELIVERY_STUCK_MS=3*60_000;
 export class PairAnomalies {
   constructor(private store:Store,private notices:DeliveryHealth,private version:string,private resources?:ResourceHealth,private home?:string,private deliveryHold?:(peer:Peer)=>CodexDeliveryHold|undefined,private hookIssues?:(peer:Peer)=>PairIssue[]){}
   async reconcileAtStartup():Promise<void>{
-    for(const pair of this.store.pairs())for(const id of [pair.claude,pair.codex])await this.store.faults.run('startup_integration:'+id,()=>{
+    for(const pair of this.store.pairs())for(const id of pairMemberIds(pair))await this.store.faults.run('startup_integration:'+id,()=>{
       const peer=this.store.getPeer(id);
       if(peer&&memberEnabled(this.store,peer))this.integration(this.store.peer(id),{});
     });

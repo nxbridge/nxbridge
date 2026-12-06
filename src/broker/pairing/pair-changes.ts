@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Store } from '../../storage/store.js';
-import { partnerOf, type Actor, type Pair, type Peer } from '../../types.js';
+import { pairMemberIds, partnerOf, type Actor, type Pair, type Peer } from '../../types.js';
 import type {HealthStorage,RuntimeNotice} from '../health/contracts.js';
 
 export interface PairChange extends RuntimeNotice {
@@ -18,7 +18,7 @@ export function settleChangedPair(store:Store,pair:Pair,initiator?:string):{canc
     if(safe)store.transition(message.id,'expired','partner_changed: 搭档已改变，此消息未投递；没有自动转发给新搭档。');
     else if(message.state==='sending')store.transition(message.id,'unknown','partner_changed: 旧搭档可能已收到，必须核对原生历史，不得自动重发。');
   }
-  for(const id of [pair.claude,pair.codex]){
+  for(const id of pairMemberIds(pair)){
     if(id===initiator)continue;
     const peer=store.peer(id),partner=store.peer(partnerOf(pair,id)),binding=store.bindings.current(id),cancelledIds=cancelled.get(id)??[],uncertainIds=uncertain.get(id)??[];
     const notice:PairChange={id:randomUUID(),pair_id:pair.id,session_id:peer.sessionId,...(binding?{binding:{key:binding.key,epoch:binding.epoch}}:{}),at:Date.now(),state:'pending',source:'pair_changed',wake:false,cancelled_message_ids:cancelledIds,uncertain_message_ids:uncertainIds,

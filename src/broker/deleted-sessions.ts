@@ -7,7 +7,7 @@ import { References } from './delivery/references.js';
 import { sessionHistoryState, recordSessionHistory, verifySessionHistory, sessionHistoryNeedsVerification } from './recovery/session-history.js';
 import { hostingRecord } from './recovery/session-hosting.js';
 import {BridgeError,DeliveryError,describeError} from '../shared/errors.js';
-import {otherHost,partnerOf,type BridgeConfig,type Endpoint,type Pair,type Peer} from '../types.js';
+import {pairMemberIds,otherHost,partnerOf,type BridgeConfig,type Endpoint,type Pair,type Peer} from '../types.js';
 import { recoveryPrecondition } from './recovery/managed-recovery.js';
 import { probeProcesses } from '../process/process.js';
 import {bridgeHome} from '../shared/local-paths.js';
@@ -107,7 +107,7 @@ export class DeletedSessions {
     return memberEnabled(this.store,peer)&&['root','fork'].includes(peer.kind)&&!['paused','needsHuman','starting'].includes(peer.state)&&!this.deps.busy(peer);
   }
   private scope(pair:Pair):string{
-    return JSON.stringify([this.store.pairById(pair.id),...[pair.claude,pair.codex].map(id=>{
+    return JSON.stringify([this.store.pairById(pair.id),...pairMemberIds(pair).map(id=>{
       const p=this.store.peer(id),binding=this.store.bindings.current(id);return[p.id,p.sessionId,p.owner,p.enabled,p.state,this.store.endpoints(id).map(endpointScope),binding?.key,binding?.epoch,binding?.transitioning];
     })]);
   }
@@ -128,7 +128,7 @@ export class DeletedSessions {
     }catch(error){this.store.event('session.replacement.reconcile_failed',{memberId:source.id,error:describeError(error)});}
     for(const pair of this.store.pairs())try{
       if(pair.paused)continue;
-      const members=[this.store.peer(pair.claude),this.store.peer(pair.codex)];
+      const members=pairMemberIds(pair).map(id=>this.store.peer(id));
       if(members.some(peer=>!memberEnabled(this.store,peer)||!['root','fork'].includes(peer.kind)))continue;
       for(const peer of members){
         const survivor=members.find(member=>member.id!==peer.id)!;
@@ -154,7 +154,7 @@ export class DeletedSessions {
             const loss=pairLoss(this.store,this.store.peer(survivor.id));
             if(loss)this.store.setSetting(pairLossKey(survivor.id),{...loss,deleted_member_id:peer.id,held_message_ids:this.store.messagesFor(pair.id).filter(message=>message.from===peer.id&&message.to===survivor.id&&message.state==='held'&&message.attempts===0).map(message=>message.id)});
             this.store.setSetting(pairLossKey(peer.id),null);
-            for(const id of [pair.claude,pair.codex])this.deps.cancel(id);
+            for(const id of pairMemberIds(pair))this.deps.cancel(id);
             this.store.deactivate(peer.id);const binding=this.store.bindings.current(peer.id);if(binding)this.store.bindings.save({...binding,active:false});
             this.store.updatePeer(peer.id,{state:'offline'});
             this.store.setSetting(proofKey(peer.id),null);

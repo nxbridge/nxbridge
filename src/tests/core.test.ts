@@ -11,9 +11,11 @@ test('双向独立发信、宿主调用幂等与关联回复',async t=>{
   store.pair(c.id,x.id);
   const a=broker.send({actor:{host:'claude',sessionId:'c',callId:'c1'},message:'接口更新'}) as any;
   assert.deepEqual(Object.keys(a),['message_id']);
+  assert.equal(store.message(a.message_id).to,x.id);
   const again=broker.send({actor:{host:'claude',sessionId:'c',callId:'c1'},message:'接口更新'}) as any;
   assert.equal(a.message_id,again.message_id);
   const b=broker.send({actor:{host:'codex',sessionId:'x',callId:'x1'},message:'测试已更新',in_reply_to:a.message_id}) as any;
+  assert.equal(store.message(b.message_id).to,c.id);
   assert.equal(store.message(a.message_id).state,'responded');
   await broker.pump();
   assert.equal(claude.delivered[0]?.id,b.message_id);

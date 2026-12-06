@@ -10,7 +10,7 @@ import { normalizedHome } from '../../integration/hooks/session-bindings.js';
 import {codexHome} from '../../shared/local-paths.js';
 import {runCli} from '../../process/host-command.js';
 import {BridgeError,DeliveryError,describeError} from '../../shared/errors.js';
-import {HEALTH_WAKE_NOTICE,type BridgeConfig,type Peer,type RegisterInput,type CodexPermissionEvidence} from '../../types.js';
+import {pairMemberIds,HEALTH_WAKE_NOTICE,type BridgeConfig,type Peer,type RegisterInput,type CodexPermissionEvidence} from '../../types.js';
 import { daemonContextChanged, daemonWakeAuthorized, observeDaemonContext } from './daemon-wake.js';
 import { classifyCodexPermission, codexEvidenceContext, persistedCodexPermission, observeCodexPermission } from './codex-permission.js';
 import type { RpcClient } from '../../ipc/rpc.js';
@@ -72,7 +72,7 @@ export class CodexDaemons {
   constructor(private store:Store,private config:BridgeConfig,private home:string,private register:(input:RegisterInput)=>Promise<Peer>){}
   private wakeScope(peer:Peer,endpoint:Endpoint):string|undefined{
     const current=this.store.peer(peer.id),active=this.store.endpoint(peer.id),pair=this.store.pairFor(peer.id),binding=this.store.bindings.current(peer.id);
-    if(this.closed||!pair||pair.paused||!daemonWakeAuthorized(this.store,pair)||daemonContextChanged(this.store,current,active)||[pair.claude,pair.codex].some(id=>this.store.peer(id).enabled===false)||current.state!=='ready'||current.sessionId!==peer.sessionId||!['root','fork'].includes(current.kind)||!endpoint.daemon||!endpoint.configHome||!endpoint.pid||!endpoint.procStart||!active?.active||active.pendingContext||!binding?.active||binding.transitioning)return;
+    if(this.closed||!pair||pair.paused||!daemonWakeAuthorized(this.store,pair)||daemonContextChanged(this.store,current,active)||pairMemberIds(pair).some(id=>this.store.peer(id).enabled===false)||current.state!=='ready'||current.sessionId!==peer.sessionId||!['root','fork'].includes(current.kind)||!endpoint.daemon||!endpoint.configHome||!endpoint.pid||!endpoint.procStart||!active?.active||active.pendingContext||!binding?.active||binding.transitioning)return;
     const route=wakeRoute(endpoint);
     if(route===wakeRoute(active))return JSON.stringify([pair.id,peer.sessionId,route]);
   }
@@ -173,7 +173,7 @@ export class CodexDaemons {
       if(!peer)continue;
       const pair=this.store.pairFor(peer.id);
       this.store.transaction(()=>{
-        if(this.endPeer(peer,endpoint)&&pair)this.store.setSetting('daemonContinuity:'+peer.id,{pairId:pair.id,sessionId:peer.sessionId,configHome:normalizedHome(configHome),generation:endpoint.procStart,losses:[pair.claude,pair.codex].map(id=>this.store.setting<{id:string}>('pairLoss:'+id)?.id)});
+        if(this.endPeer(peer,endpoint)&&pair)this.store.setSetting('daemonContinuity:'+peer.id,{pairId:pair.id,sessionId:peer.sessionId,configHome:normalizedHome(configHome),generation:endpoint.procStart,losses:pairMemberIds(pair).map(id=>this.store.setting<{id:string}>('pairLoss:'+id)?.id)});
       });
     }
   }
@@ -345,7 +345,7 @@ export class CodexDaemons {
         try{await captureDaemonLaunch(this.home,peer,input.endpoint);}catch(error){this.store.event('launch.daemon.capture.failed',{peerId:peer.id,code:(error as BridgeError).code??'capture_failed'});}
         if(continuity&&continuity.sessionId===thread.id&&continuity.configHome===normalizedHome(domain.configHome)&&continuity.generation!==domain.procStart){
           const pair=this.store.pairById(continuity.pairId);
-          if(pair?.archived&&[pair.claude,pair.codex].every((id,index)=>!this.store.pairFor(id)&&this.store.setting<{id:string}>('pairLoss:'+id)?.id===continuity.losses[index]))this.store.restorePair(pair.id);
+          if(pair?.archived&&pairMemberIds(pair).every((id,index)=>!this.store.pairFor(id)&&this.store.setting<{id:string}>('pairLoss:'+id)?.id===continuity.losses[index]))this.store.restorePair(pair.id);
           this.store.setSetting(key,null);
         }
       }

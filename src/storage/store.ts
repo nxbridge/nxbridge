@@ -8,7 +8,7 @@ import { pairLossKey, recordPairLoss, type PairLossCause } from '../broker/pairi
 import {BridgeError} from '../shared/errors.js';
 import type {CodexNativeWorkBlocker} from '../shared/codex-native-work.js';
 import {DEFAULT_RETENTION} from '../config/defaults.js';
-import {partnerOf,type Actor,type ContextChangeReason,type ContextRotation,type RetentionConfig,type DeliveryState,type Endpoint,type Host,type Message,type Pair,type Peer,type RegisterInput} from '../types.js';
+import {pairMemberIds,partnerOf,resolveRoomRecipient,type Actor,type ContextChangeReason,type ContextRotation,type RetentionConfig,type DeliveryState,type Endpoint,type Host,type Message,type Pair,type Peer,type RegisterInput} from '../types.js';
 import { pruneHistory } from './retention.js';
 import {sameDirectory} from '../shared/files.js';
 import { liveProcess } from '../process/process.js';
@@ -388,21 +388,23 @@ export class Store {
       for(const p of old)statement(this.db,'UPDATE pairs SET archived=1,archived_at=? WHERE id=?').run(Date.now(),p.id);
       const pair:Pair={id:randomUUID(),claude,codex,paused:false,archived:false,createdAt:Date.now()};
       statement(this.db,'INSERT INTO pairs(id,claude,codex,created_at) VALUES(?,?,?,?)').run(pair.id,claude,codex,pair.createdAt);
-      for(const id of [claude,codex])this.setSetting(pairLossKey(id),null);
+      const members=pairMemberIds(pair);
+      for(const id of members)this.setSetting(pairLossKey(id),null);
       this.selections.invalidate(claude);this.selections.invalidate(codex);
-      this.event('pair.created',pair,[pair.claude,pair.codex]);return pair;
+      this.event('pair.created',pair,members);return pair;
     });
   }
-  setPaused(paused: boolean,selector?:string): void { const pair=this.currentPair(selector);if(!pair)throw new BridgeError('unpaired','当前没有配对。');statement(this.db,'UPDATE pairs SET paused=? WHERE id=?').run(Number(paused),pair.id);this.event(paused?'pair.paused':'pair.resumed',{pairId:pair.id},[pair.claude,pair.codex]); }
-  unpair(selector?:string,cause?:PairLossCause): Pair | undefined { return this.transaction(()=>{const pair=this.currentPair(selector);if(pair&&cause&&[pair.claude,pair.codex].some(id=>this.peer(id).enabled===false))return pair;if(pair){statement(this.db,'UPDATE pairs SET archived=1,archived_at=? WHERE id=?').run(Date.now(),pair.id);if(cause)recordPairLoss(this,pair,cause);else for(const id of [pair.claude,pair.codex]){this.setSetting(pairLossKey(id),null);this.setSetting('cooperationUnpaired:'+id,true);}this.event('pair.archived',{pairId:pair.id,...(cause?{cause}:{})},[pair.claude,pair.codex]);}return pair;}); }
+  setPaused(paused: boolean,selector?:string): void { const pair=this.currentPair(selector);if(!pair)throw new BridgeError('unpaired','当前没有配对。');statement(this.db,'UPDATE pairs SET paused=? WHERE id=?').run(Number(paused),pair.id);this.event(paused?'pair.paused':'pair.resumed',{pairId:pair.id},pairMemberIds(pair)); }
+  unpair(selector?:string,cause?:PairLossCause): Pair | undefined { return this.transaction(()=>{const pair=this.currentPair(selector);if(pair&&cause&&pairMemberIds(pair).some(id=>this.peer(id).enabled===false))return pair;if(pair){statement(this.db,'UPDATE pairs SET archived=1,archived_at=? WHERE id=?').run(Date.now(),pair.id);if(cause)recordPairLoss(this,pair,cause);else for(const id of pairMemberIds(pair)){this.setSetting(pairLossKey(id),null);this.setSetting('cooperationUnpaired:'+id,true);}this.event('pair.archived',{pairId:pair.id,...(cause?{cause}:{})},pairMemberIds(pair));}return pair;}); }
   restorePair(id:string):Pair{
     return this.transaction(()=>{
       const pair=this.pairById(id);if(!pair)throw new BridgeError('pair_restore_unavailable','原配对不存在。');
       if(!pair.archived)return pair;
-      if(this.pairFor(pair.claude)||this.pairFor(pair.codex))throw new BridgeError('pair_exists','原成员已有其他搭档，不能恢复旧配对。');
+      const members=pairMemberIds(pair);
+      if(members.some(id=>this.pairFor(id)))throw new BridgeError('pair_exists','原成员已有其他搭档，不能恢复旧配对。');
       statement(this.db,'UPDATE pairs SET archived=0,archived_at=NULL WHERE id=?').run(id);
-      for(const member of [pair.claude,pair.codex]){this.setSetting(pairLossKey(member),null);this.selections.invalidate(member);}
-      this.event('pair.restored',{pairId:id},[pair.claude,pair.codex]);return{...pair,archived:false};
+      for(const member of members){this.setSetting(pairLossKey(member),null);this.selections.invalidate(member);}
+      this.event('pair.restored',{pairId:id},members);return{...pair,archived:false};
     });
   }
   candidates(host: Host,cwd: string): Peer[] {return this.peers().filter(p=>p.enabled!==false&&p.host===host&&(p.sessionId||this.endpoint(p.id)?.pendingContext)&&!this.pairFor(p.id)&&['root','fork'].includes(p.kind)&&['ready','busy','needsHuman','paused'].includes(p.state)&&!this.bindings.current(p.id)?.transitioning&&sameDirectory(p.cwd,cwd));}
@@ -427,7 +429,7 @@ export class Store {
       const previous=statement(this.db,'SELECT '+messageFields+' FROM messages WHERE sender=? AND call_id=?').get(sender.id,callId);
       if(previous){const m=messageFrom(previous);if(m.pairId!==pair.id||m.body!==body||m.inReplyTo!==(inReplyTo??null)||!!m.replyExpected!==replyExpected)throw new BridgeError('idempotency_conflict','同一次工具调用不能改变配对、消息正文或回复约定。');return m;}
       if(!body.trim()||Buffer.byteLength(body)>256*1024)throw new BridgeError('invalid_message','消息不能为空，且不能超过 256 KiB；长内容请使用摘要和文件引用。');
-      const to=pair.claude===sender.id?pair.codex:pair.codex===sender.id?pair.claude:null;
+      const to=resolveRoomRecipient(pairMemberIds(pair),sender.id);
       if(!to)throw new BridgeError('unpaired','当前会话不是已配对成员。');
       if(this.pairFor(sender.id)?.id!==pair.id)throw new BridgeError('unpaired','原配对已解除，不能向旧搭档发送。');
       if(inReplyTo){const original=this.message(inReplyTo);if(original.pairId!==pair.id||original.from!==to||original.to!==sender.id)throw new BridgeError('invalid_reply','回复关联必须指向当前搭档发来的消息。');}
