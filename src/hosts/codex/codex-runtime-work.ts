@@ -11,7 +11,8 @@ import {catalogCodexThreads,codexEvidenceTimeout,codexTurnSummaryPage,readCodexT
 import {codexParent,codexSubagent} from './codex-lineage.js';
 import {timeCodexRestart} from './codex-restart-timing.js';
 import {codexThreadIdle,codexThreadState} from './codex-thread-state.js';
-import {currentRollout,parseCodexRolloutRecord,rolloutHeader,rolloutReads,RolloutFrames,scanRollout} from './codex-rollout.js';
+import {currentRollout,observeRolloutHeader,parseCodexRolloutRecord,rolloutReads,RolloutFrames,scanRollout} from './codex-rollout.js';
+import {settleFileRead} from '../../shared/file-observation.js';
 
 export type CodexChildWorkMethod='thread/queue/list'|'thread/backgroundTerminals/list';
 export interface CodexChildWorkPage {data:unknown[];nextCursor?:string|null}
@@ -264,28 +265,61 @@ export async function codexHookRestartReadiness(rpc:RpcClient,id:string,options?
   }
 }
 
+const missingDurableHistory=()=>new BridgeError('history_not_persisted','目标没有可核验的完整持久历史，未执行重启。');
+
 export async function durable(thread:CodexThread,deadline?:number):Promise<void>{
   const last=thread.turns?.at(-1);
-  const missing=()=>new BridgeError('history_not_persisted','目标没有可核验的完整持久历史，未执行重启。');
-  if(!last||!['completed','failed','interrupted'].includes(last.status)||!thread.path)throw missing();
+  if(!last||!['completed','failed','interrupted'].includes(last.status)||!thread.path)throw missingDurableHistory();
+  const file=thread.path,sessionId=thread.id,turnId=last.id;
 
   const expires=deadline===undefined?Infinity:performance.now()+codexEvidenceTimeout(deadline,10000);
-  const fd=await open(thread.path,'r').catch(()=>undefined);if(!fd)throw missing();
+  const first=await readDurableProof(file,sessionId,turnId,expires);if(!first)return;
+
+  const until=Math.min(expires,performance.now()+250);if(performance.now()>=until)throw first;
+  let failure=first;
+  try{
+    const error=await settleFileRead(async()=>{
+      const value=await readDurableProof(file,sessionId,turnId,until);if(value)failure=value;return value;
+    },error=>error!==undefined,until);
+    if(error)throw error;
+  }catch(error){
+
+    if(error instanceof BridgeError&&error.code==='timeout'&&until<expires&&performance.now()<expires)throw failure;
+    throw error;
+  }
+}
+
+
+async function readDurableProof(file:string,sessionId:string,turnId:string,expires:number):Promise<BridgeError|undefined>{
+  const fd=await open(file,'r').catch(()=>undefined);if(!fd)throw missingDurableHistory();
   try{
     const read=rolloutReads(fd),stat=await fd.stat({bigint:true}),size=Number(stat.size);
-    if(!stat.isFile()||!Number.isSafeInteger(size))throw missing();
+    if(!stat.isFile()||!Number.isSafeInteger(size))throw missingDurableHistory();
     const checkTime=()=>{if(performance.now()>=expires)throw new BridgeError('timeout','读取 Codex 已保存的会话记录超时，这次没有重启。');};
-    const header=await rolloutHeader(read,size,thread.id,expires);
-    checkTime();if(!header)throw missing();
-    if((await read(size-1,1))[0]!==10)throw missing();
-    const frames=new RolloutFrames(header.end);let found=false;
-    await scanRollout(read,frames,size,frame=>{
-      if(frame.kind!=='line')return;
+    const observation=await observeRolloutHeader(read,size,sessionId,expires),{header}=observation;
+    checkTime();if(!header){if(observation.pending)return missingDurableHistory();throw missingDurableHistory();}
+    if((await read(size-1,1))[0]!==10)return missingDurableHistory();
+    let found=false;
+    const scan=(start:number,tail=false)=>scanRollout(read,new RolloutFrames(start,undefined,tail),size,frame=>{
+      if(frame.kind!=='line'||tail&&!frame.bytes.includes(turnId))return;
       const record=parseCodexRolloutRecord(frame.bytes);
-      if(record?.type==='event_msg'&&['task_complete','turn_complete','turn_aborted'].includes(record.payload?.type)&&record.payload.turn_id===last.id){found=true;return false;}
+      if(record?.type==='event_msg'&&['task_complete','turn_complete','turn_aborted'].includes(record.payload?.type)&&record.payload.turn_id===turnId){found=true;return false;}
     },expires);
-    checkTime();currentRollout(thread.path,stat);
+
+    const tailStart=Math.max(header.end,size-16*1024*1024);
+    if(tailStart>header.end){
+      try{await scan(tailStart,true);}catch(error){
+
+        if(!(error instanceof BridgeError)||error.code!=='history_invalid_utf8')throw error;
+      }
+      checkTime();
+    }
+    if(!found)await scan(header.end);
+    checkTime();currentRollout(file,stat);
     if(found)return;
+  }catch(error){
+    if(error instanceof BridgeError&&error.code==='history_changed')return error;
+    throw error;
   }finally{await fd.close();}
-  throw new BridgeError('history_not_persisted','末轮结束记录尚未落盘，未执行重启；请稍后重试。');
+  return new BridgeError('history_not_persisted','末轮结束记录尚未落盘，未执行重启；请稍后重试。');
 }

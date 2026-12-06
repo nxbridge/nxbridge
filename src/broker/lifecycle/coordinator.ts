@@ -22,7 +22,7 @@ import {probeProcesses,liveProcess} from '../../process/process.js';
 import {hasCodexSocketPath} from '../health/probe.js';
 import {runtimeFor} from '../../hosts/managed-runtimes.js';
 import {partnerConfigHome} from '../pairing/pair-restore.js';
-import {launchInputFingerprint,parkLaunchFailure} from '../../hosts/launch-park.js';
+import {launchInputFingerprint,parkLaunchFailure,launchReadFailureNeedsRecheck} from '../../hosts/launch-park.js';
 import {retryableRestartConfigFailure} from '../../hosts/launch-failure.js';
 import {nativeProfileEffort} from '../../integration/mod/mod-protocol.js';
 import {memberEnabled,requireMemberEnabled} from '../member-control.js';
@@ -402,7 +402,7 @@ export class BrokerLifecycleCoordinator {
     const hosting=hostingRecord(store,peer);
     const previousIncident=this.services.managedRecovery.get(peer.id),park=hosting?.launchPark??previousIncident?.launchPark;
     if(park){
-      const retryable=retryableRestartConfigFailure(park.code);
+      const retryable=retryableRestartConfigFailure(park.code)||launchReadFailureNeedsRecheck(park.code);
       if(!retryable){
         if((this.parkChecks.get(peer.id)??0)>performance.now())return false;
         this.parkChecks.set(peer.id,performance.now()+30000);
@@ -535,7 +535,7 @@ export class BrokerLifecycleCoordinator {
     const adopted=store.setting<{at:number;sessionId:string}>('managedAdopted:'+peer.id);if(adopted?.sessionId===peer.sessionId&&Date.now()-adopted.at<60000)return{incident_id:'adopted:'+peer.id,state:'ready',attempts_used:0,attempts_max:3,held:0,uncertain:0,adopted:true};
     const value=this.services.managedRecovery.get(peer.id);if(!value||value.sessionId!==peer.sessionId||value.state==='closed')return undefined;
     const pair=store.pairFor(peer.id),counts=pair?store.deliveryCounts(value.pairId,pair[otherHost(peer.host)]):undefined;
-    const userStep=value.state==='exhausted'||value.recycle?.phase==='held'||value.recycle?.phase==='handback'?recoveryUserStep(peer,value):value.notice?.user_step;
+    const userStep=recoveryUserStep(peer,value);
     return{incident_id:value.id,state:value.state==='pending'?'recovering':value.state,attempts_used:value.attempts.filter(row=>!row.extra&&!row.user).length,attempts_max:3,extra_used:value.attempts.some(row=>row.extra),next_at:value.nextAt||undefined,precondition:value.preconditionCode,user_step:userStep,held:(counts?.held??0)+(counts?.accepted??0),uncertain:(counts?.unknown??0)+(counts?.sending??0)+(counts?.runtimeQueued??0),
       ...(value.state==='exhausted'&&value.error?{error:value.error}:{}),
       ...(value.recycle?{recycle:this.codexRecycle.summary(peer,value)}:{})};

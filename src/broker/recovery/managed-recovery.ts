@@ -119,7 +119,11 @@ export function recoveryUserStep(peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIn
     case 'claude_inbox_delivery_unsettled':
       return '运行 nxbridge status 核对原消息的接收情况；结果不明的发送不会自动重放';
     case 'session_busy':case 'runtime_workload_active':
+    case 'owned_subscription_waiting':case 'owned_subscription_waiting_idle':case 'takeover_unverified':
+    case 'restart_profile_pending_tail':case 'history_read_unverified':case 'claude_session_unverified':
       return;
+    case 'owned_cold_resume_unconfirmed':
+      return incident.precondition??'运行 nxbridge doctor 查看详情';
     case 'codex_socket_idle_unverified':case 'runtime_workload_unverified':
       return peer.host==='codex'&&process.platform!=='win32'&&incident.proof.pid?`等后台 Codex 手上的工作做完、它启动的程序也都结束后，在终端运行 \`kill ${incident.proof.pid}\` 结束原来的后台 Codex。nxbridge 确认它退出后会自动接着原会话继续，消息都还在。旧进程还在时不要另开这个会话`:'运行 nxbridge doctor 查看原运行时的进程核验结果';
     case 'owner_unverified':
@@ -127,7 +131,7 @@ export function recoveryUserStep(peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIn
     case 'delivery_unsettled':
       return '运行 nxbridge status 核对原消息的接收情况；结果不明的发送不会自动重放';
     default:
-      return '运行 nxbridge status 查看原因';
+      return '运行 nxbridge doctor 查看详情';
   }
 }
 export const recoverPartnerSchema=z.object({action:z.enum(['preview','retry','result','recycle']).default('preview'),incident_id:z.string().min(1).max(128).optional(),evidence_revision:z.string().min(1).max(128).optional(),reason:z.string().trim().min(1).max(800).optional()}).strict();
@@ -251,7 +255,11 @@ export class ManagedRecovery {
       if(manual)current.preconditionCode='claude_release_unresolved';
       this.save(current,value);return;
     }
-    current.state='blocked';current.precondition=describeError(error).slice(0,1200);current.preconditionCode=String((error as {code?:string})?.code??'precondition_failed');
+    const detail=error as {code?:string;recycleEvidence?:string}|null,code=String(detail?.code??'precondition_failed');
+
+    const preconditionCode=code==='owned_subscription_waiting'?(detail?.recycleEvidence==='loaded_unleased'?'owned_subscription_waiting_idle':
+      detail?.recycleEvidence==='cold_exhausted'?'owned_cold_resume_unconfirmed':code):code;
+    current.state='blocked';current.precondition=describeError(error).slice(0,1200);current.preconditionCode=preconditionCode;
     current.error=current.precondition;current.launchPark=park;current.nextAt=park?Number.MAX_SAFE_INTEGER:this.now()+30000;
     this.stable.delete(value.peerId);this.save(current,value);
   }

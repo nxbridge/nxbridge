@@ -5,6 +5,42 @@ import { writeFileSync } from 'node:fs';
 import { McpHook } from '../integration/hooks/mcp-hook.js';
 import { codexHookContext } from '../hosts/codex/codex-hook-context.js';
 import { temporary } from './support/temporary.js';
+import { DeliveryError } from '../shared/errors.js';
+
+test('协调器启动时只重试明确未提交的 hook，成功后按原回执确认',async t=>{
+  let submissions=0;
+  const connection={connect:async()=>{},request:async()=>{if(++submissions===1)throw new DeliveryError('starting','协调器正在恢复',false);return{output:{ok:true},receipt:'receipt'};}};
+  const hook=new McpHook(connection as any,1000),receipts=new Map<string|number,string>();t.after(()=>hook.close());
+  assert.deepEqual(await hook.run({session_id:'root',hook_event_name:'PostToolUse'},{threadId:'root'},1,receipts),{ok:true});
+  assert.equal(submissions,2);assert.equal(receipts.get(1),'receipt');
+});
+
+test('协调器持续启动时有界等待后返回空结果，后续新 hook 仍可提交',async t=>{
+  let starting=true,submissions=0;
+  const connection={connect:async()=>{},request:async()=>{submissions++;if(starting)throw new DeliveryError('starting','协调器正在恢复',false);return{output:{ok:true}};}};
+  const hook=new McpHook(connection as any,1000),receipts=new Map<string|number,string>(),input={session_id:'root',hook_event_name:'PostToolUse'};t.after(()=>hook.close());
+  assert.deepEqual(await hook.run(input,{threadId:'root'},1,receipts),{});assert.equal(submissions,3);assert.equal(receipts.size,0);
+  starting=false;assert.deepEqual(await hook.run(input,{threadId:'root'},2,receipts),{ok:true});assert.equal(submissions,4);
+});
+
+test('启动响应不确定时原样报错，剩余预算不够时不排入迟到的重试',async t=>{
+  let submissions=0;
+  const connection={connect:async()=>{},request:async()=>{submissions++;throw new DeliveryError('starting','结果不明',true);}};
+  const hook=new McpHook(connection as any,1000),receipts=new Map<string|number,string>(),input={session_id:'root',hook_event_name:'PostToolUse'};t.after(()=>hook.close());
+  await assert.rejects(hook.run(input,{threadId:'root'},1,receipts),{code:'starting',uncertain:true});assert.equal(submissions,1);
+  connection.request=async()=>{submissions++;throw new DeliveryError('starting','明确未提交',false);};
+  const short=new McpHook(connection as any,50);t.after(()=>short.close());
+  assert.deepEqual(await short.run(input,{threadId:'root'},2,receipts),{});
+  await new Promise(resolve=>setTimeout(resolve,120));assert.equal(submissions,2);assert.equal(receipts.size,0);
+});
+
+test('启动重试等待期间原生取消，不再提交后续请求',async t=>{
+  let submissions=0;
+  const cancelled=new AbortController(),connection={connect:async()=>{},request:async()=>{submissions++;setTimeout(()=>cancelled.abort(),10).unref();throw new DeliveryError('starting','明确未提交',false);}};
+  const hook=new McpHook(connection as any,1000),receipts=new Map<string|number,string>();t.after(()=>hook.close());
+  await assert.rejects(hook.run({session_id:'root',hook_event_name:'PostToolUse'},{threadId:'root'},1,receipts,cancelled.signal),{code:'cancelled'});
+  await new Promise(resolve=>setTimeout(resolve,120));assert.equal(submissions,1);assert.equal(receipts.size,0);
+});
 
 test('MCP hook 每次核验当前 rollout，fork 独立且子代理不继承根身份',async t=>{
   const transcript=path.join(temporary(t),'rollout.jsonl'),input={session_id:'thread',hook_event_name:'PostToolUse',transcript_path:transcript};

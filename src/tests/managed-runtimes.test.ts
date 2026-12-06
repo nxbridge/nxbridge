@@ -166,7 +166,7 @@ test('退休的原生代次不制造活动预约歧义；无关损坏归属保�
 test('握手前失败仍回收本次创建的完整容器，并允许下次重新启动',{timeout:60000},async t=>{
   if(!await requireIndependentWindows(t))return;
   const home=temporary(t);await ensureHome(home);const script=path.join(home,'failed-start.cjs'),output=path.join(home,'created.json');
-  writeFileSync(script,`const{spawn}=require('node:child_process'),fs=require('node:fs');if(process.argv.includes('--help')){process.stdout.write('fixture app-server');}else{const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});fs.writeFileSync(${JSON.stringify(output)},JSON.stringify({wrapper:process.pid,child:child.pid,launchEnvironment:{path:process.env.PATH,pathExt:process.env.PATHEXT}}));setInterval(()=>{},1000);}`,'utf8');
+  writeFileSync(script,`const{spawn}=require('node:child_process'),fs=require('node:fs');if(process.argv.includes('--help')){process.stdout.write('fixture app-server');}else{const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});fs.writeFileSync(${JSON.stringify(output+'.tmp')},JSON.stringify({wrapper:process.pid,child:child.pid,launchEnvironment:{path:process.env.PATH,pathExt:process.env.PATHEXT}}));fs.renameSync(${JSON.stringify(output+'.tmp')},${JSON.stringify(output)});setInterval(()=>{},1000);}`,'utf8');
   const adapter=new CodexAdapter({...DEFAULT_CONFIG,codexCommand:[process.execPath,script],codexHome:home},home);t.after(async()=>{adapter.close();assert.deepEqual(await releaseRecordedProcesses(home,()=>true),[]);});
   let attempts=0,lastId:string|undefined,identities:Awaited<ReturnType<typeof processIdentity>>[]=[],container:OwnedProcessRecord|undefined;
 
@@ -213,7 +213,7 @@ test('没有启动证明的失败预约保持未知；只有已确认没有进�
 for(const cut of ['预约后','监督进程创建后','归属登记后'] as const)test(`POSIX 创建者在${cut}被杀，下一实例核验未启动并重新创建`,{skip:process.platform==='win32',timeout:30000},async t=>{
   const home=temporary(t);await ensureHome(home);
   const script=path.join(home,'fake-codex.cjs'),started=path.join(home,'native-started'),supervisor=path.join(home,'supervisor');
-  writeFileSync(script,`const fs=require('node:fs');if(process.argv.includes('--help'))process.stdout.write('fixture app-server');else{fs.writeFileSync(${JSON.stringify(started)},process.env.NXBRIDGE_OWNED_LAUNCH);setInterval(()=>{},1000);}`,'utf8');
+  writeFileSync(script,`const fs=require('node:fs');if(process.argv.includes('--help'))process.stdout.write('fixture app-server');else{fs.writeFileSync(${JSON.stringify(started+'.tmp')},process.env.NXBRIDGE_OWNED_LAUNCH);fs.renameSync(${JSON.stringify(started+'.tmp')},${JSON.stringify(started)});setInterval(()=>{},1000);}`,'utf8');
   const config={...DEFAULT_CONFIG,codexCommand:[process.execPath,script],codexHome:home};
   const ownerSource=`
 import {ChildProcess} from 'node:child_process';
@@ -271,7 +271,7 @@ await adapter.ensureEndpointInner(home,'interrupted',undefined,home,undefined,un
 
 test('协调器在声明前退出，下一实例回收仅剩辅助进程的原容器再解除启动预约',{skip:process.platform==='win32',timeout:30000},async t=>{
   const home=temporary(t);await ensureHome(home);const ready=path.join(home,'undeclared.json'),stop=path.join(home,'owner-exit'),saved=record(home,'undeclared');
-  const source="const{spawn}=require('node:child_process');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});child.once('spawn',()=>{require('node:fs').writeFileSync(process.argv[1],JSON.stringify({pid:child.pid}));process.exit(0);});";
+  const source="const{spawn}=require('node:child_process'),fs=require('node:fs'),file=process.argv[1];const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});child.once('spawn',()=>{fs.writeFileSync(file+'.tmp',JSON.stringify({pid:child.pid}));fs.renameSync(file+'.tmp',file);process.exit(0);});";
   const module=(name:string)=>JSON.stringify(new URL('../'+name+'.js',import.meta.url).href),ownerSource=`import{spawnPosixSupervisor}from ${module('process/posix/posix-supervisor')};import{rememberOwnedChild}from ${module('process/owned-processes')};import{saveManagedRuntime}from ${module('hosts/managed-runtimes')};import{existsSync}from'node:fs';const saved=${JSON.stringify(saved)},home=${JSON.stringify(home)},child=spawnPosixSupervisor(process.execPath,['-e',${JSON.stringify(source)},${JSON.stringify(ready)}],{stdio:'ignore',waitForNative:true,home});const proof=await rememberOwnedChild(home,child,'codex-runtime',{peerId:saved.peerId,posixGroup:true},saved.id);saved.wrapperPid=proof.identity.pid;saved.wrapperProcStart=proof.identity.startedAt;saveManagedRuntime(home,saved);setInterval(()=>{if(existsSync(${JSON.stringify(stop)}))process.exit(0);},20);`;
   const owner=spawn(process.execPath,['--input-type=module','-e',ownerSource],{stdio:'ignore'}),closed=once(owner,'close');
   t.after(async()=>{if(owner.exitCode===null&&owner.signalCode===null)owner.kill();await closed;assert.deepEqual(await releaseRecordedProcesses(home,()=>true),[]);});

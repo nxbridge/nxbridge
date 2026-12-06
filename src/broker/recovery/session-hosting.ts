@@ -2,7 +2,7 @@ import type { Store } from '../../storage/store.js';
 import {BridgeError,describeError} from '../../shared/errors.js';
 import {type Endpoint,type Peer,type BridgeConfig} from '../../types.js';
 import type { SessionPolicy } from '../../hosts/codex/codex-session-profile.js';
-import { readSessionProfile, sessionFile } from '../../hosts/codex/codex-session-profile.js';
+import { assertSessionProfileAvailable, readSessionProfile, settleSessionProfile, sessionFile } from '../../hosts/codex/codex-session-profile.js';
 import { timeCodexRestart, traceCodexRestartTarget, withCodexRestartTiming } from '../../hosts/codex/codex-restart-timing.js';
 import {sameDirectory} from '../../shared/files.js';
 import { prepareOwnedLaunch } from '../../hosts/host-launch.js';
@@ -158,7 +158,8 @@ export class SessionTransfers {
         this.human(current);
         this.store.transaction(()=>{guard();const binding=this.store.bindings.current(peer.id);if(binding)this.store.bindings.save({...binding,active:false});this.store.deactivate(peer.id);this.store.updatePeer(peer.id,{owner:'nxbridge',state:'offline'});writeHosting(this.store,this.store.peer(peer.id),{background:true,released:false,phase:'adopting',verified:false},home);const proof=this.store.setting<any>('managedLaunchProof:'+peer.id);this.store.setSetting('managedLaunchProof:'+peer.id,{...(proof?.sessionId===id?proof:{}),sessionId:id,configHome:home,adopted:true});});
         peer=this.store.peer(peer.id);owner=peer.owner;topology=holderTopology(this.store,peer);
-        const file=sessionFile(home,id),profile=await readSessionProfile(file,id);guard();
+        const profile=await settleSessionProfile(()=>readSessionProfile(sessionFile(home,id),id),performance.now()+5000);guard();
+        if(profile.readFailure!=='missing')assertSessionProfileAvailable(profile);
         if(!profile.verified)throw new BridgeError('session_not_found','原配置目录中没有可核验的同 ID 持久历史；未创建新会话。');
         if(profile.settings.cwd&&!sameDirectory(profile.settings.cwd,peer.cwd)||!profile.settings.cwd&&profile.meta.cwd&&!sameDirectory(profile.meta.cwd,peer.cwd))throw new BridgeError('cwd_mismatch',`原生会话目录为 ${profile.settings.cwd??profile.meta.cwd}，成员目录为 ${peer.cwd}；请先在原窗口选择。`);
         await this.assertNoExternalHolder(peer);guard();

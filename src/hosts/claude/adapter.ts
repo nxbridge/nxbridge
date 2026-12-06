@@ -5,6 +5,7 @@ import {type BridgeConfig,type DeliveryResult,type Endpoint,type Peer,type Regis
 import {bridgeHome} from '../../shared/local-paths.js';
 import {delay} from '../../shared/time.js';
 import {readJson,sameDirectory} from '../../shared/files.js';
+import {readJsonAfterWrite} from '../../shared/file-observation.js';
 import {runCli} from '../../process/host-command.js';
 import { prepareOwnedLaunch, recordHostLaunch, selectHostLaunch } from '../host-launch.js';
 import { selectSessionLaunch } from '../session-launch.js';
@@ -113,11 +114,11 @@ export class ClaudeAdapter extends EventEmitter {
   async corroborateRegistration(input:RegisterInput,proof:NativeOwnership):Promise<NativeOwnership|undefined>{
     if(!proof.handle||proof.releasedToUser||predatesLinuxBoot(proof.bootId)||!input.endpoint.pid||!input.endpoint.procStart)return;
     const key=JSON.stringify([proof.id,proof.peerId,proof.handle,proof.configHome,proof.phase,proof.native,input.sessionId,input.endpoint.pid,input.endpoint.procStart]),cached=this.registrationProbes.get(key);if(cached&&cached.until>Date.now())return cached.work;
-    let timer:ReturnType<typeof setTimeout>|undefined;
+    let timer:ReturnType<typeof setTimeout>|undefined;const deadline=performance.now()+1500;
     const probe=(async()=>{
       const matches=(await this.list(input.sessionId,proof.configHome,1000)).filter(agent=>agent.kind==='background'&&agent.id===proof.handle&&agent.sessionId===input.sessionId&&agent.pid===input.endpoint.pid);
       if(matches.length!==1)return;
-      const captured=await(proof.phase==='intent'?bindNativeLaunch:captureNativeProcess)(proof,matches[0]);
+      const captured=await(proof.phase==='intent'?bindNativeLaunch:captureNativeProcess)(proof,matches[0],undefined,deadline);
       return captured.native?.startedAt===input.endpoint.procStart?captured:undefined;
     })();
 
@@ -141,7 +142,13 @@ export class ClaudeAdapter extends EventEmitter {
     if(!live.length)return undefined;
     const agent=live[0],captured:{record?:SessionRecord}={};
     if(binding?.phase==='bound'&&!binding.releasedToUser)await captureNativeProcess(binding,agent,record=>{captured.record=record;});
-    else{const record=readJson<SessionRecord>(path.join(directory,'sessions',`${agent.pid}.json`));if(record.sessionId!==sessionId||!matchesProcess(record,await processIdentity(agent.pid)))return undefined;captured.record=record;}
+    else{
+      let record:SessionRecord;
+      try{record=await readJsonAfterWrite(path.join(directory,'sessions',`${agent.pid}.json`),performance.now()+250,{missing:true});}
+      catch{throw new BridgeError('claude_session_unverified','Claude 原生会话登记暂时无法核验，保留当前后台和启动记录。');}
+      if(!record||typeof record.sessionId!=='string')throw new BridgeError('claude_session_unverified','Claude 原生会话登记暂时无法核验，保留当前后台和启动记录。');
+      if(record.sessionId!==sessionId||!matchesProcess(record,await processIdentity(agent.pid)))return undefined;captured.record=record;
+    }
     const record=captured.record;if(!record?.messagingSocketPath)return undefined;
     const registration=claudeRegistration({record,pid:agent.pid},record.messagingSocketPath);registration.endpoint.configHome=directory;
     return{...registration,state:agent.status==='waiting'?'needsHuman':agent.status==='busy'?'busy':'ready'};

@@ -1,9 +1,9 @@
 import {fstatSync,openSync,closeSync,type BigIntStats} from 'node:fs';
-import {currentRollout,matchesRolloutPosition,matchesRolloutSeam,parseCodexRolloutRecord,readRolloutSeam,rolloutChanged,rolloutHeader,rolloutPosition,rolloutReads,rolloutRecordPrefix,rolloutSeamDigest,RolloutFrames,sameRollout,sameRolloutVersion,scanRollout,settleRollout,type RolloutPosition,type RolloutRead,type RolloutSeam} from './codex-rollout.js';
+import {currentRollout,matchesRolloutPosition,matchesRolloutSeam,observeRolloutHeader,parseCodexRolloutRecord,readRolloutSeam,rolloutChanged,rolloutPosition,rolloutReads,rolloutRecordPrefix,rolloutSeamDigest,RolloutFrames,sameRollout,sameRolloutVersion,scanRollout,settleRollout,type RolloutPosition,type RolloutRead,type RolloutSeam} from './codex-rollout.js';
 
 export interface HistoryReceipt {messageId:string;turnId:string;itemId:string;callId:string}
 export type HistoryCursor=RolloutPosition;
-export interface HistoryEvidence {status:'supported'|'unsupported'|'unavailable';receipts:HistoryReceipt[];calls:string[];complete?:boolean;reason?:string;cursor?:HistoryCursor;bytesRead?:number;checkpoint?:HistoryCheckpoint}
+export interface HistoryEvidence {status:'supported'|'unsupported'|'unavailable';receipts:HistoryReceipt[];calls:string[];complete?:boolean;pending?:true;reason?:string;cursor?:HistoryCursor;bytesRead?:number;checkpoint?:HistoryCheckpoint}
 interface Call {count:number;receive:boolean;turnId:string}
 interface Output {count:number;ids:string[];itemId:string;afterCall:boolean}
 export interface HistoryCheckpoint {cursor:HistoryCursor;turnId:string;calls:[string,Call][];outputs:[string,Output][]}
@@ -16,7 +16,8 @@ const CATCH_UP_BATCHES=4,CATCH_UP_MS=1500;
 const caches=new Map<string,Cache>(),pending=new Map<string,{stat:BigIntStats;work:Promise<HistoryEvidence>}>();
 const messageReadNames=new Set(['receive_messages','read_messages','mcp__claude__receive_messages','mcp__claude__read_messages']);
 const staleCursor=():HistoryEvidence=>({status:'unavailable',receipts:[],calls:[],complete:false,reason:'持久历史已轮换、截断或无法确认旧游标的文件编号，旧游标不能证明提交结果'});
-const unreadable=(error:unknown):HistoryEvidence=>({status:'unavailable',receipts:[],calls:[],reason:'原生持久历史不可读取：'+(error as NodeJS.ErrnoException).code});
+const unreadable=(error:unknown):HistoryEvidence=>({status:'unavailable',receipts:[],calls:[],reason:'原生持久历史不可读取：'+(error as NodeJS.ErrnoException).code,
+  ...((error as NodeJS.ErrnoException).code==='history_changed'?{pending:true as const}:{})});
 
 
 async function seekSince(read:RolloutRead,cache:Cache,since:number,started:number):Promise<number>{
@@ -147,8 +148,9 @@ async function read(filename:string,sessionId:string,key:string,options:ReadOpti
     }
     const snapshotSeam=cache?.seam?.end===size?cache.seam:await readRolloutSeam(read,size);
     if(!cache){
-      const header=await rolloutHeader(read,size,sessionId);
-      if(!header)return{status:'unsupported',receipts:[],calls:[],complete:false,reason:'持久历史首条身份不完整或与目标不符'};
+      const observation=await observeRolloutHeader(read,size,sessionId),{header}=observation;
+      if(!header)return{status:observation.pending?'unavailable':'unsupported',receipts:[],calls:[],complete:false,...(observation.pending?{pending:true as const}:{}),
+        reason:observation.pending?'原生持久历史首条身份尚未完整写入，这次不能作为回执证明':'持久历史首条身份不完整或与目标不符'};
       let offset=header.end,skip=false;
       if(cursor){
         if(cursor.offset<header.end||(await read(cursor.offset-1,1))[0]!==10||cursor.seam!==undefined&&cursor.seam!==rolloutSeamDigest(await readRolloutSeam(read,cursor.offset)))return staleCursor();
@@ -187,6 +189,7 @@ async function read(filename:string,sessionId:string,key:string,options:ReadOpti
     for(const [callId,value] of cache.outputs){const call=cache.calls.get(callId);if(!call?.receive||call.count!==1||value.count!==1||!value.afterCall)continue;for(const messageId of value.ids)receipts.push({messageId,callId,turnId:call.turnId,itemId:value.itemId});}
 
     return cache.result={status:'supported',receipts,calls:[...new Set([...cache.calls.keys(),...cache.outputs.keys()])],...extra,
+      ...(!cache.damaged&&(frames.partial||current.size!==stat.size)?{pending:true as const}:{}),
       ...(cache.damaged?{reason:'原生持久历史有损坏行，无法据此证明消息未提交'}:options.checkpoint&&extra.cursor&&!extra.complete?{checkpoint:{cursor:extra.cursor,turnId:cache.turnId,calls:[...cache.calls],outputs:[...cache.outputs]}}:{})};
   }catch(error){caches.delete(key);return unreadable(error);}
   finally{closeSync(fd);}

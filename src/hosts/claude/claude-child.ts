@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import {atomicJson,readJson} from '../../shared/files.js';
+import {readJsonAfterWrite} from '../../shared/file-observation.js';
 import {bridgeHome} from '../../shared/local-paths.js';
 import {delay} from '../../shared/time.js';
 import {remainingTime} from '../../shared/time-budget.js';
@@ -62,12 +63,22 @@ function currentChildState(record:ClaudeChildRecord):ClaudeChildRecord{
     worker:undefined,wrapper:undefined,native:undefined,foreground:undefined,registration:undefined,health:undefined,human:undefined};
 }
 export function claudeChild(home:string,id:string):ClaudeChildRecord|undefined{
-  try{const value=readJson<ClaudeChildRecord>(claudeChildFile(home,id));return value.version===1&&value.peerId===id?currentChildState(value):undefined;}catch{return;}
+  return readChildRecord(home,claudeChildFile(home,id),id);
+}
+const unverifiedChildRecord=()=>new BridgeError('claude_child_unverified','托管 Claude 的运行记录无法核验，原有进程和记录已保留，未另起后台。');
+function readChildRecord(home:string,file:string,peerId?:string):ClaudeChildRecord|undefined{
+  let value:ClaudeChildRecord;
+  try{value=readJson<ClaudeChildRecord>(file);}
+  catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw unverifiedChildRecord();}
+
+  if(value?.version!==1||typeof value.peerId!=='string'||peerId!==undefined&&value.peerId!==peerId||file!==claudeChildFile(home,value.peerId))throw unverifiedChildRecord();
+  return currentChildState(value);
 }
 export function findClaudeChild(home:string,sessionId:string):ClaudeChildRecord|undefined{
-  if(!existsSync(path.join(home,'run')))return;
-  const records=readdirSync(path.join(home,'run')).filter(n=>/^claude-child-[a-f0-9]+\.json$/.test(n)).flatMap(n=>{try{return[readJson<ClaudeChildRecord>(path.join(home,'run',n))];}catch{return[];}}).filter(v=>v.version===1&&v.sessionId===sessionId);
-  if(records.length>1)throw new BridgeError('ambiguous_endpoint','同一 Claude 会话有多个托管记录，未启动新进程。');return records[0]&&currentChildState(records[0]);
+  const directory=path.join(home,'run');let names:string[];
+  try{names=readdirSync(directory);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw unverifiedChildRecord();}
+  const records=names.filter(n=>/^claude-child-[a-f0-9]+\.json$/.test(n)).flatMap(n=>{const record=readChildRecord(home,path.join(directory,n));return record?.sessionId===sessionId?[record]:[];});
+  if(records.length>1)throw new BridgeError('ambiguous_endpoint','同一 Claude 会话有多个托管记录，未启动新进程。');return records[0];
 }
 export function claudeHistoryExists(configHome:string,sessionId:string):boolean{
   const projects=path.join(configHome,'projects');if(!/^[a-f0-9-]{36}$/i.test(sessionId)||!existsSync(projects))return false;
@@ -205,7 +216,7 @@ export async function runClaudeWorker(peerId:string):Promise<void>{
   const home=bridgeHome(),file=claudeChildFile(home,peerId);let record=claudeChild(home,peerId);
   if(!record||record.phase!=='starting')throw new BridgeError('claude_worker_record','缺少有效的托管 Claude 启动记录。');
   const state=record,health=new ClaudeStreamHealth(),pending=new Map<string,{resolve:(value?:unknown)=>void;reject:(e:Error)=>void;timer:NodeJS.Timeout}>();
-  let stopping=false,closed=false,inputBroken=false,checking=false,dirty=false,finished=false,child:ReturnType<typeof spawnSelectedHost>|undefined,timer:NodeJS.Timeout|undefined,server:Awaited<ReturnType<typeof listenWorkerSocket>>|undefined,runtime:Awaited<ReturnType<typeof registerRuntimeProcess>>|undefined,ownership:OwnedProcessRecord|undefined;
+  let stopping=false,closed=false,inputBroken=false,checking=false,dirty=false,finished=false,child:ReturnType<typeof spawnSelectedHost>|undefined,timer:NodeJS.Timeout|undefined,server:Awaited<ReturnType<typeof listenWorkerSocket>>|undefined,runtime:Awaited<ReturnType<typeof registerRuntimeProcess>>|undefined,ownership:OwnedProcessRecord|undefined,stoppingWork:Promise<ClaudeChildRecord>|undefined;
   const snapshot=()=>{if(!state.hasSession&&state.configHome&&claudeHistoryExists(state.configHome,state.sessionId)){state.hasSession=true;dirty=true;}state.health=health.get();state.human=health.human;state.updatedAt=Date.now();};
 
   const save=()=>{snapshot();atomicJson(file,state);dirty=false;};
@@ -238,8 +249,9 @@ export async function runClaudeWorker(peerId:string):Promise<void>{
       state.modelProfile={...state.modelProfile,...profile};save();return await readProfile(profile);
     }catch(error){throw profileChangeFailure(error,true,accepted);}
   };
-  const stop=async(handoffId?:string,idle?:IdleStop)=>{
-    if(stopping)throw new BridgeError('claude_child_stopping','托管 Claude 正在退出。');stopping=true;
+  const stop=(handoffId?:string,idle?:IdleStop):Promise<ClaudeChildRecord>=>{
+    if(stopping)return Promise.reject(new BridgeError('claude_child_stopping','托管 Claude 正在退出。'));stopping=true;
+    const work=(async()=>{
     try{
       if(idle){
         const current=health.get();
@@ -251,6 +263,8 @@ export async function runClaudeWorker(peerId:string):Promise<void>{
       await stopProcess(home,state,state.native);await stopProcess(home,state,state.wrapper);
       save();setTimeout(()=>void finish(),30);return state;
     }catch(error){stopping=false;state.error=describeError(error);save();throw error;}
+    })();
+    stoppingWork=work.finally(()=>{stoppingWork=undefined;});return stoppingWork;
   };
   const finish=async()=>{if(finished)return;finished=true;stopping=true;if(state.phase==='failed')process.exitCode=1;clearInterval(timer);for(const p of pending.values()){clearTimeout(p.timer);p.reject(new BridgeError('claude_child_offline','托管 Claude 已退出。'));}pending.clear();try{await server?.close();if(runtime)try{unlinkSync(runtime.file);}catch{}}finally{supervisor.stop();}};
   const supervisor=await supervisePosixGroup(async()=>{try{await stop();}catch(error){state.error=describeError(error);save();}finally{await finish();}});
@@ -274,8 +288,10 @@ export async function runClaudeWorker(peerId:string):Promise<void>{
     child.on('close',(code,signal)=>{closed=true;if(fail(`Claude 子进程已退出（${signal??code??'unknown'}）；只会恢复同一会话，不重放消息。`))void finish();});
     await new Promise<void>((resolve,reject)=>{child!.once('spawn',resolve);child!.once('error',reject);});state.wrapper=await processIdentity(child.pid!);save();
     await rememberOwnedChild(home,child,'claude-child',{peerId,sessionId:state.sessionId,configHome:launch.configHome});
-    const end=Date.now()+18000;let pendingIdentity:unknown;
-    while(!closed&&Date.now()<end){
+    const deadline=performance.now()+18000;let pendingIdentity:unknown;
+    while(!closed&&performance.now()<deadline){
+      if(stoppingWork)await stoppingWork.catch(()=>{});
+      if(stopping||closed||performance.now()>=deadline)break;
       try{
         let native:ProcessIdentity;
         try{native=await nativeDescendant(state.worker.pid,'claude',0,undefined,ownership);}
@@ -287,8 +303,14 @@ export async function runClaudeWorker(peerId:string):Promise<void>{
         catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;throw new BridgeError('claude_identity_pending',describeError(error));}
         const configHome=env.find(v=>v.startsWith('CLAUDE_CONFIG_DIR='))?.slice('CLAUDE_CONFIG_DIR='.length)??launch.configHome;
         state.configHome=configHome;save();let official:{sessionId:string;cwd:string;pid?:number;procStart?:string;messagingSocketPath?:string};
-        try{official=readJson(path.join(configHome,'sessions',native.pid+'.json'));}
-        catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;throw new BridgeError('claude_identity_pending',describeError(error));}
+
+        try{official=await readJsonAfterWrite(path.join(configHome,'sessions',native.pid+'.json'),Math.min(deadline,performance.now()+150),{missing:true});}
+        catch(error){if(!(error instanceof SyntaxError)&&(error as NodeJS.ErrnoException).code!=='ENOENT')throw error;throw new BridgeError('claude_identity_pending','等待原生 Claude 发布完整的会话登记。');}
+
+        if(stopping||closed)continue;
+        if(!await alive(native))throw new BridgeError('claude_identity_pending','等待原生 Claude 身份。');
+        if(stopping||closed)continue;
+        if(performance.now()>=deadline)break;
         if(official.sessionId!==state.sessionId)throw new BridgeError('session_changed','原生 Claude 发布了不同的会话 ID，未认领后台。');
         if(!matchesProcess(official,native)||!official.messagingSocketPath)throw new BridgeError('claude_identity_pending','等待原生 Claude 身份。');
         state.phase='active';state.registration={host:'claude',sessionId:state.sessionId,cwd:official.cwd,name:'后台 Claude（托管子进程）',kind:'root',state:'ready',endpoint:{mode:'claude-inbox',address:official.messagingSocketPath,pid:native.pid,procStart:native.startedAt,configHome,epoch:`${native.pid}:${native.startedAt}:${official.messagingSocketPath}`}};
@@ -300,6 +322,8 @@ export async function runClaudeWorker(peerId:string):Promise<void>{
         pendingIdentity=error;await delay(150);
       }
     }
+    if(stoppingWork)await stoppingWork.catch(()=>{});
+    if(stopping&&state.phase!=='failed')return;
     if(state.phase!=='active')throw new BridgeError('claude_child_failed',state.error??('启动命令没有发布可核验的同一 Claude 会话和 inbox；请核对信任与插件状态。'+(pendingIdentity?' 原因：'+describeError(pendingIdentity):'')));
 
     timer=setInterval(()=>{

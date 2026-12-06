@@ -30,7 +30,7 @@ test('Windows 独立入口在归属提交后才运行，参数无损且助手编
   if(!await requireIndependentWindows(t))return;
   const home=temporary(t);await ensureHome(home);
   const output=path.join(home,'arguments.json'),args=['','中文 空格','a"b','C:\\a b\\'];
-  const record=await launchIndependentWindows({home,executable:process.execPath,args:['-e','require("node:fs").writeFileSync(process.argv[1],JSON.stringify(process.argv.slice(2)));setInterval(()=>{},1000)',output,...args],cwd:home,env:{...process.env},logfile:path.join(home,'run','native.log'),role:'codex-runtime',launchId:randomUUID(),peerId:'isolated'});
+  const record=await launchIndependentWindows({home,executable:process.execPath,args:['-e','const fs=require("node:fs"),file=process.argv[1];fs.writeFileSync(file+".tmp",JSON.stringify(process.argv.slice(2)));fs.renameSync(file+".tmp",file);setInterval(()=>{},1000)',output,...args],cwd:home,env:{...process.env},logfile:path.join(home,'run','native.log'),role:'codex-runtime',launchId:randomUUID(),peerId:'isolated'});
   t.after(async()=>{await releaseOwnedProcess(record);});
   assert.equal(await ownedProcessState(record.identity),'alive');
   assert.equal(ownedProcesses(home).records.some(value=>value.id===record.id),true);
@@ -50,7 +50,7 @@ test('Windows 独立启动失败保留诊断且不留下编译目录或受管入
 test('Windows 协调器只回收自身代次，不连带终止共享 supervisor 的会话',{skip:process.platform!=='win32',timeout:30000},async t=>{
   if(!await requireIndependentWindows(t))return;
   const home=temporary(t);await ensureHome(home);const ready=path.join(home,'shared.json');
-  const script="const{spawn}=require('node:child_process'),fs=require('node:fs');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true,detached:true});fs.writeFileSync(process.argv[1],JSON.stringify({pid:child.pid}));setInterval(()=>{},1000);";
+  const script="const{spawn}=require('node:child_process'),fs=require('node:fs'),file=process.argv[1];const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true,detached:true});fs.writeFileSync(file+'.tmp',JSON.stringify({pid:child.pid}));fs.renameSync(file+'.tmp',file);setInterval(()=>{},1000);";
   const root=await launchIndependentWindows({home,executable:process.execPath,args:['-e',script,ready],cwd:home,env:process.env,logfile:path.join(home,'run','broker.log'),role:'broker',launchId:randomUUID()});
   let shared:OwnedProcessRecord|undefined;
   t.after(async()=>{await releaseOwnedProcess(root);if(shared)await releaseOwnedProcess(shared);});

@@ -50,9 +50,11 @@ test('nxbridge 自己的后台会话没接上时，不再说成要等用户在�
 });
 
 test('原会话记录暂时核对不全时只说证据不够，不请用户改设置', () => {
-  const step = TAKEOVER_VERIFY_STEPS.restart_profile_unverified;
-  assert.match(step, /暂时没法完整核对/);
-  assert.doesNotMatch(step, /改回|--reset/);
+  for (const code of ['restart_profile_unverified','restart_profile_pending_tail','history_read_unverified'] as const) {
+    const step = TAKEOVER_VERIFY_STEPS[code];
+    assert.match(step, /暂时没法完整核对/);
+    assert.doesNotMatch(step, /改回|--reset/);
+  }
 });
 
 const pendingText='权限改动待你决定：你在接手窗口里改了后台 Codex 的审批方式 on-request → never，现在按新设置运行；要改回原来的，跟 AI 说一声';

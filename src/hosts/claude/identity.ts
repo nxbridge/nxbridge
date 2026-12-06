@@ -1,13 +1,13 @@
-import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {BridgeError} from '../../shared/errors.js';
 import {claudeHome} from '../../shared/local-paths.js';
-import {readJson} from '../../shared/files.js';
+import {readJsonAfterWrite} from '../../shared/file-observation.js';
 import {processAncestors,matchesProcess,type ProcessIdentity} from '../../process/process.js';
 import {readWindowsHookIdentity} from '../../process/windows/windows-hook-identity.js';
 import type {RegisterInput} from '../../types.js';
 import type {SessionRecord} from './claude-inbox.js';
 export async function claudeIdentity(expected?:string,options:{pid?:number;home?:string;skipOrigin?:boolean;timeout?:number;readNative?:()=>ReturnType<typeof readWindowsHookIdentity>}={}):Promise<{record:SessionRecord;pid:number;native:ProcessIdentity}>{
+  const deadline=performance.now()+(options.timeout??10000);
   const origin=options.pid??(options.skipOrigin?process.pid:process.ppid);
   const native=process.platform==='win32'?await(options.readNative?.()??readWindowsHookIdentity(origin,undefined,'claude',options.timeout,options.skipOrigin)):undefined;
   const ancestors:ProcessIdentity[]=native?[{pid:native.pid,parentPid:native.parentPid,name:'claude.exe',image:native.image,launchImage:native.launchImage,startedAt:native.procStart,procStart:native.procStartTicks,procStartFt:native.procStart}]:(
@@ -16,12 +16,13 @@ export async function claudeIdentity(expected?:string,options:{pid?:number;home?
   for(const info of ancestors){
     const pid=info.pid;
     const filename=path.join(options.home??claudeHome(),'sessions',`${pid}.json`);
-    if(existsSync(filename)){
-      const record=readJson<SessionRecord>(filename);
-      if(!matchesProcess(record,info))throw new BridgeError('stale_session','Claude 会话登记与操作系统进程代次不符。');
-      if(expected&&record.sessionId!==expected)throw new BridgeError('session_changed','Claude 会话已经切换，请使用当前会话 ID 重新登记。');
-      if(record.sessionId)return{record,pid,native:info};
-    }
+    let record:SessionRecord;
+    try{record=await readJsonAfterWrite<SessionRecord>(filename,deadline,{missing:/^claude(?:\.exe)?$/i.test(info.name)});}
+    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw new BridgeError('claude_session_unverified','Claude 原生会话登记暂时无法核验，未采用旧上下文。');}
+    if(!record||typeof record.sessionId!=='string')throw new BridgeError('claude_session_unverified','Claude 原生会话登记暂时无法核验，未采用旧上下文。');
+    if(!matchesProcess(record,info))throw new BridgeError('stale_session','Claude 会话登记与操作系统进程代次不符。');
+    if(expected&&record.sessionId!==expected)throw new BridgeError('session_changed','Claude 会话已经切换，请使用当前会话 ID 重新登记。');
+    if(record.sessionId)return{record,pid,native:info};
   }
   throw new BridgeError('claude_identity_missing','无法从官方会话登记核验当前 Claude 进程。');
 }

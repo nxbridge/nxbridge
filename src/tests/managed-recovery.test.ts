@@ -12,6 +12,31 @@ import { beginNativeLaunch, saveNativeOwnership, nativeOwnership } from '../proc
 import type {ClaudeChildLaunchCause} from '../hosts/claude/claude-child.js';
 import type {Endpoint,Peer} from '../types.js';
 
+test('订阅等待展示区分空闲与冷恢复未确认，旧通知不能覆盖当前操作提示',t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),engine=f.broker.managedRecovery,members=lifecycle(f.broker);
+  const peer=f.store.updatePeer(f.x.id,{owner:'nxbridge'}),incident=engine.observe(peer,pair);
+  const reason='原来的进程和消息都保留着，请由 Claude 核对恢复记录';
+  for(const [evidence,expected] of [[undefined,'owned_subscription_waiting'],['loaded_unleased','owned_subscription_waiting_idle'],['cold_exhausted','owned_cold_resume_unconfirmed']] as const){
+    engine.blocked(incident,Object.assign(new RuntimeRecoveryHold('owned_subscription_waiting',reason),{recycleEvidence:evidence}));
+    assert.equal(engine.get(peer.id)?.preconditionCode,expected);assert.equal(engine.get(peer.id)?.attempts.length,0);
+    const value=engine.get(peer.id)!;
+    value.notice={incident_id:value.id,partner:peer.name,happened:'连接待核验',nxbridge_did:reason,user_step:'运行 nxbridge status 查看原因',msgs:{held:0,uncertain:0},wake:false};
+    f.store.setSetting(managedRecoveryKey(peer.id),value);
+    const status=members.recoveryStatus(peer)!;
+    assert.equal(status.precondition,expected);assert.equal(status.user_step,evidence==='cold_exhausted'?reason:undefined);
+  }
+  engine.blocked(incident,new RuntimeRecoveryHold('takeover_unverified','等待窗口归属核验'));
+  assert.equal(members.recoveryStatus(peer)?.user_step,undefined);
+  for(const code of ['restart_profile_pending_tail','history_read_unverified','claude_session_unverified']){
+    engine.blocked(incident,new RuntimeRecoveryHold(code,'等待原记录完整发布'));
+    assert.equal(members.recoveryStatus(peer)?.precondition,code);
+    assert.equal(members.recoveryStatus(peer)?.user_step,undefined);
+    assert.equal(engine.get(peer.id)?.attempts.length,0);
+  }
+  engine.blocked(incident,new BridgeError('precondition_failed','未知的启动条件'));
+  assert.equal(members.recoveryStatus(peer)?.user_step,'运行 nxbridge doctor 查看详情');
+});
+
 test('过期的恢复快照不能重置新的前置条件或结算新启动',t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),engine=f.broker.managedRecovery;
   const incident=engine.observe(f.x,pair);
@@ -209,7 +234,7 @@ test('恢复步骤直接对用户说当前这一步，只写用到的目录、�
     [['restart_provider_unavailable','restart_provider_conflict','restart_config_unavailable','restart_config_probe_unavailable'],/改好配置或 Codex 入口后.*自动按原会话恢复.*不打算改的话，运行 nxbridge unpair --member [0-9a-f-]+ 解除这个配对/],
     [['foreground_active','claude_foreground_active'],/回到正在接手这个会话的窗口/],
     [['claude_background_unavailable','claude_bypass_consent_required','claude_bypass_disabled','claude_inbound_restricted','claude_policy_unverified'],/确认后台运行、审批和收信设置/],
-    [['session_changed','future_precondition'],/^运行 nxbridge status 查看原因$/]
+    [['session_changed','future_precondition'],/^运行 nxbridge doctor 查看详情$/]
   ];
   for(const host of ['claude','codex'] as const){
     const peer={...(host==='claude'?f.c:f.x),cwd:`Q:/原工程/${host} workspace`},

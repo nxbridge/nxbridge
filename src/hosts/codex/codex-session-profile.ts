@@ -3,8 +3,8 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {BridgeError,RuntimeRecoveryHold,describeError} from '../../shared/errors.js';
 import { sameDirectory } from '../../shared/files.js';
+import {settleFileRead} from '../../shared/file-observation.js';
 import type { RpcClient } from '../../ipc/rpc.js';
-import {delay} from '../../shared/time.js';
 import {CodexServiceTierError,nativeServiceTier,observedServiceTier} from './codex-service-tier.js';
 import type {TakeoverModelSettings,TakeoverPermission} from '../takeover-permission.js';
 import { timeCodexRestart } from './codex-restart-timing.js';
@@ -17,6 +17,7 @@ export interface SessionPolicy {
 export interface SessionProfile {
   sessionId:string;file?:string;offset:number;settingsOffset?:number;complete:boolean;verified:boolean;meta:Record<string,any>;settings:Record<string,any>;
   pendingTail?:true;
+  readFailure?:'missing'|'changed'|'unavailable';
   invalidUtf8?:true;
   recoveredHistory?:{fragments:number;bytes:number};
   live?:Record<string,any>;livePermissionConfig?:Record<string,unknown>;
@@ -63,11 +64,12 @@ export function readSessionProfile(file:unknown,sessionId:string,options:ReadPro
   return timeCodexRestart('profile_read',()=>readSessionProfileInner(file,sessionId,options));
 }
 async function readSessionProfileInner(file:unknown,sessionId:string,options:ReadProfileOptions):Promise<SessionProfile>{
+  if(file===undefined)return{...emptyProfile(sessionId),complete:false,readFailure:'missing'};
   if(typeof file!=='string'||!file)return emptyProfile(sessionId);
   const key=JSON.stringify([file,sessionId,!!options.trackWork,!!options.abandonedTail]);
   let fd:number|undefined,stat:BigIntStats;
   try{fd=openSync(file,'r');stat=fstatSync(fd,{bigint:true});}
-  catch{if(fd!==undefined)closeSync(fd);return{...emptyProfile(sessionId),file};}
+  catch(error){if(fd!==undefined)closeSync(fd);return{...emptyProfile(sessionId),file,complete:false,readFailure:(error as NodeJS.ErrnoException).code==='ENOENT'?'missing':'unavailable'};}
   const pending=pendingProfiles.get(key);
   if(pending){
     closeSync(fd);
@@ -85,7 +87,7 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
   const empty=()=>emptyProfile(sessionId);
   try{
     const size=Number(stat.size),previous=caches.get(key),read=rolloutReads(fd);
-    if(!stat.isFile()||!Number.isSafeInteger(size))return{...empty(),file};
+    if(!stat.isFile()||!Number.isSafeInteger(size))return{...empty(),file,complete:false,readFailure:'unavailable'};
     if(previous&&sameRolloutVersion(previous.stat,stat)){
       currentRollout(file,stat);return previous.invalid?{...empty(),file,complete:previous.profile.complete}:previous.profile;
     }
@@ -214,11 +216,12 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
   }catch(error){
     caches.delete(key);
 
-    if(abandonedTail&&error instanceof BridgeError&&error.code==='history_invalid_utf8'){
+    if(error instanceof BridgeError&&error.code==='history_invalid_utf8'){
       try{currentRollout(file,stat);return{...empty(),file,invalidUtf8:true};}
-      catch{                        }
+      catch{return{...empty(),file,complete:false,readFailure:'changed'};}
     }
-    return{...empty(),file};
+    const code=(error as {code?:string}).code;
+    return{...empty(),file,complete:false,readFailure:code==='ENOENT'?'missing':code==='history_changed'?'changed':'unavailable'};
   }finally{closeSync(fd);}
 }
 
@@ -325,12 +328,24 @@ async function persistedAfter(rpc:RpcClient,id:string,file:string,offset:number,
   return timeCodexRestart('settings_persisted',()=>readAppliedSessionSettings(file,id,offset));
 }
 
+const persistedProfile=(profile:SessionProfile,offset?:number)=>profile.verified&&profile.complete&&(offset===undefined||(profile.settingsOffset??0)>offset);
+export const sessionProfilePending=(profile:SessionProfile)=>profile.pendingTail===true||profile.readFailure==='missing'||profile.readFailure==='changed';
+
+export function assertSessionProfileAvailable(profile:SessionProfile):void{
+  if(profile.readFailure)throw new RuntimeRecoveryHold('history_read_unverified','原会话记录暂时无法完整读取，原进程和消息已保留，稍后重新核验。');
+  if(profile.pendingTail)throw new RuntimeRecoveryHold('restart_profile_pending_tail','原会话历史正在写入下一条记录，等待下一次核验。');
+}
+export function settleSessionProfile(read:()=>Promise<SessionProfile>,deadline:number,offset?:number):Promise<SessionProfile>{
+  return settleFileRead(read,current=>!persistedProfile(current,offset)&&(sessionProfilePending(current)||offset!==undefined&&current.verified),deadline);
+}
+async function waitForSessionProfile(file:unknown,id:string,offset?:number):Promise<SessionProfile>{
+
+  return settleSessionProfile(()=>readSessionProfile(file,id),performance.now()+5000,offset);
+}
 export async function readAppliedSessionSettings(file:unknown,id:string,offset?:number):Promise<SessionProfile>{
-  const deadline=Date.now()+5000;
-  do{const current=await readSessionProfile(file,id);if(current.verified&&current.complete&&(offset===undefined||(current.settingsOffset??0)>offset))return current;
-    if(offset===undefined||typeof file!=='string')break;
-    await delay(25);
-  }while(Date.now()<deadline);
+  const current=await waitForSessionProfile(file,id,offset);
+  assertSessionProfileAvailable(current);
+  if(persistedProfile(current,offset))return current;
   throw new BridgeError('policy_verification_failed','宿主设置尚未完整落盘，已暂停投递；请稍后重试。');
 }
 
@@ -342,7 +357,7 @@ export async function readLiveServiceTier(rpc:RpcClient,id:string,loaded:any,cur
   if(loaded.approvalPolicy===undefined)throw new BridgeError('profile_unverified','原生未回报当前审批策略，无法在保持原设置的前提下核验服务档位。');
   const file=current?.file??loaded.thread?.path;
   if(typeof file!=='string'||!file)return{serviceTier:null,profile:current};
-  const previous=current??await readSessionProfile(file,id);
+  const previous=current&&persistedProfile(current)?current:await waitForSessionProfile(file,id);assertSessionProfileAvailable(previous);
   await guard?.();
 
   const profile=await persistedAfter(rpc,id,file,previous.offset,{approvalPolicy:loaded.approvalPolicy});
@@ -353,7 +368,7 @@ export async function readLiveServiceTier(rpc:RpcClient,id:string,loaded:any,cur
 
 
 export async function snapshotLiveSession(rpc:RpcClient,id:string,file:string,verifyResume?:(profile:SessionProfile)=>Promise<void>):Promise<SessionProfile>{
-  const previous=await readSessionProfile(file,id);
+  const previous=await waitForSessionProfile(file,id);
   const {args}=planCodexResume(id,previous,previous.settings.cwd??'',{exact:true});
   let live:any;
   try{live=await timeCodexRestart('native_snapshot_resume',()=>rpc.request('thread/resume',args,{mutation:true}));}
@@ -391,17 +406,16 @@ export function requireExactRestartProfile(profile:SessionProfile):void{
 
 
 export async function verifyRestartProfileCurrent(profile:SessionProfile,options:{exact?:boolean;current?:SessionProfile}={}):Promise<void>{
-  const current=options.current??await readSessionProfile(profile.file,profile.sessionId);
+  const current=options.current??await waitForSessionProfile(profile.file,profile.sessionId);
   assertRestartProfileCurrent(profile,current,options);
 }
 
 export function assertRestartProfileCurrent(profile:SessionProfile,current:SessionProfile,options:{exact?:boolean}={}):void{
+  assertSessionProfileAvailable(current);
   if(current.sessionId!==profile.sessionId||profile.file&&(!current.file||!sameDirectory(profile.file,current.file)))
     throw new BridgeError('restart_profile_unverified','当前历史与原重启档案的会话或文件不符，已保留消息。');
-  if(!current.verified&&current.pendingTail)throw new BridgeError('restart_profile_pending_tail','原会话历史正在写入首条记录，等待下一次核验。');
   const regressed=(current.settingsOffset??0)<(profile.settingsOffset??0);
   if(!current.verified||!current.complete||regressed){
-    if(current.pendingTail&&!regressed)throw new BridgeError('restart_profile_pending_tail','原会话历史正在写入下一条记录，等待下一次核验。');
     throw new BridgeError('restart_profile_unverified','原会话历史暂时无法完整核验，已保留消息，稍后再核对。');
   }
   if((options.exact||(current.settingsOffset??0)>(profile.settingsOffset??0))&&(
@@ -411,7 +425,6 @@ export function assertRestartProfileCurrent(profile:SessionProfile,current:Sessi
       ||(options.exact?['model','modelProvider','reasoningEffort','cwd','approvalPolicy','approvalsReviewer','runtimeWorkspaceRoots','collaborationMode','disabledPluginIds']:
         ['model','modelProvider','reasoningEffort','cwd','approvalPolicy','approvalsReviewer','runtimeWorkspaceRoots']).some(key=>!isDeepStrictEqual(current.settings[key],profile.settings[key]))))
     throw new BridgeError('restart_profile_changed','原会话在自动重启快照后写入了不同的设置，已保留消息，等待确认原会话设置。');
-  if(current.pendingTail)throw new BridgeError('restart_profile_pending_tail','原会话历史正在写入下一条记录，等待下一次核验。');
 }
 
 
@@ -420,7 +433,7 @@ export async function verifyResumedSession(rpc:RpcClient,id:string,original:Sess
   const resumed=await timeCodexRestart('native_resume',()=>rpc.request('thread/resume',args,{mutation:true,beforeSend:guard}));
   if(resumed.thread?.id!==id)throw new BridgeError('session_changed','恢复结果的线程 ID 与原会话不符，未投递。');
   const file=original.file??resumed.thread?.path;
-  const current=await readSessionProfile(file,id);guard?.();
+  const current=await waitForSessionProfile(file,id);guard?.();assertSessionProfileAvailable(current);
   observedResumedTier(resumed,current,original);
   const exact=original.settings.permissionProfile&&samePermission(current.settings.permissionProfile,original.settings.permissionProfile);
   if(!current.verified||!current.complete||!exact&&!samePermission(current.settings.permissionProfile,plan.permission))throw new BridgeError('policy_verification_failed','上次权限核验被中断，当前权限与原始或严格恢复方案不符，消息继续保留。');
@@ -433,6 +446,7 @@ export async function verifyResumedSession(rpc:RpcClient,id:string,original:Sess
 
 
 export function planCodexResume(id:string,original:SessionProfile,cwd:string,options:{exact?:boolean}={}){
+  assertSessionProfileAvailable(original);
   if(original.verified&&!original.complete)throw new BridgeError('policy_verification_failed','原会话权限记录尚未写完，未恢复或投递。');
   const plan=permissionPlan(original),saved=original.settings,effort=typeof saved.reasoningEffort==='string'?{model_reasoning_effort:saved.reasoningEffort}:{},config={...('config' in plan.options?plan.options.config:{}),...effort};
   const args:Record<string,unknown>={threadId:id,excludeTurns:true,...plan.options,config,cwd:saved.cwd??cwd,approvalPolicy:plan.policy.approval,approvalsReviewer:plan.policy.reviewer};
@@ -537,7 +551,7 @@ export async function verifyCodexResumeAck(original:SessionProfile,ack:any,optio
 
 
 export async function resumeSession(rpc:RpcClient,id:string,options:{file?:string;home?:string;cwd:string;profile?:SessionProfile;verify?:boolean;beforeResume?:()=>void;writeAheadResume?:()=>void;onResponse?:()=>void;onResumed?:(thread:any)=>void;guard?:()=>void}):Promise<{resumed:any;policy:SessionPolicy;profile:SessionProfile}>{
-  const original=options.profile??await readSessionProfile(options.file??(options.home?sessionFile(options.home,id):undefined),id),saved=original.settings;
+  const original=options.profile??await settleSessionProfile(()=>readSessionProfile(options.file??(options.home?sessionFile(options.home,id):undefined),id),performance.now()+5000),saved=original.settings;
   const {args,plan}=planCodexResume(id,original,options.cwd,{exact:!!options.beforeResume});
   let resumed:any;
   try{resumed=await timeCodexRestart('native_resume',()=>rpc.request('thread/resume',args,{timeout:30000,mutation:!!options.beforeResume,beforeSend:options.beforeResume,writeAhead:options.writeAheadResume,onResponse:options.onResponse}));}
@@ -546,7 +560,7 @@ export async function resumeSession(rpc:RpcClient,id:string,options:{file?:strin
   options.onResumed?.(resumed.thread);
   for(const key of ['model','modelProvider','reasoningEffort','cwd','approvalPolicy','approvalsReviewer','runtimeWorkspaceRoots'])if(saved[key]!==undefined&&!isDeepStrictEqual(resumed[key],saved[key]))throw new BridgeError('policy_verification_failed','宿主未保留原会话的 '+key+'，已暂停投递。');
   const file=options.file??resumed.thread.path??original.file;
-  let current=await readSessionProfile(file,id);current=await verifyResumedTier(rpc,id,original,resumed,current,file,options.guard);
+  let current=await waitForSessionProfile(file,id);assertSessionProfileAvailable(current);current=await verifyResumedTier(rpc,id,original,resumed,current,file,options.guard);
   if(options.verify===false)return{resumed,policy:plan.policy,profile:original};
   if(typeof file!=='string'||!file)throw new BridgeError('policy_verification_failed','无法读取原生权限生效证据，已暂停投递。');
   const candidate=original.live?.activePermissionProfile?.id?undefined:sandboxCandidate(original);
@@ -568,7 +582,7 @@ export async function resumeSession(rpc:RpcClient,id:string,options:{file?:strin
 
     options.guard?.();
     const repaired=await rpc.request('thread/resume',args,{timeout:30000,mutation:!!options.beforeResume});if(repaired.thread?.id!==id)throw new BridgeError('session_changed','重新核对时 Codex 会话已经变了，消息没有送出。');
-    current=await readSessionProfile(file,id);options.guard?.();current=await persistedAfter(rpc,id,file,current.offset,{approvalPolicy:plan.policy.approval});
+    current=await waitForSessionProfile(file,id);options.guard?.();assertSessionProfileAvailable(current);current=await persistedAfter(rpc,id,file,current.offset,{approvalPolicy:plan.policy.approval});
     current=await verifyResumedTier(rpc,id,original,repaired,current,file,options.guard);
   }
   if(!samePermission(current.settings.permissionProfile,plan.permission)||current.settings.approvalPolicy!==undefined&&!isDeepStrictEqual(current.settings.approvalPolicy,plan.policy.approval)||current.settings.approvalsReviewer!==undefined&&!isDeepStrictEqual(current.settings.approvalsReviewer,plan.policy.reviewer))throw new BridgeError('policy_verification_failed','无法核验不放宽权限的恢复结果，已暂停投递。');

@@ -111,7 +111,7 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
       const {formatGlobalStatus}=await import('../integration/mcp/presentation.js');
       const {bridgeHome}=await import('../shared/local-paths.js');
       const {inspectCodexRegistration}=await import('../hosts/codex/codex-registration.js');
-      const status={...await brokerCall('status'),codexRegistration:inspectCodexRegistration(bridgeHome())};
+      const status={...await brokerCall('status'),codexRegistration:await inspectCodexRegistration(bridgeHome())};
       if(args.includes('--json'))print(status);else process.stdout.write(formatGlobalStatus(status));
       break;
     }

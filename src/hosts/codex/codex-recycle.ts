@@ -21,7 +21,7 @@ import { codexParent, codexSubagent } from './codex-lineage.js';
 import { loadedCodexThreads } from './codex-restart.js';
 import { codexRestartSourceId, prepareRestartProfile } from './codex-restart-profile.js';
 import { timeCodexRestart } from './codex-restart-timing.js';
-import { builtinCodexPermission, normalizedPermission, planCodexResume, readSessionProfile, verifyRestartProfileCurrent, withPersistedCodexPermission, type SessionProfile } from './codex-session-profile.js';
+import { assertSessionProfileAvailable, builtinCodexPermission, normalizedPermission, planCodexResume, readSessionProfile, settleSessionProfile, verifyRestartProfileCurrent, withPersistedCodexPermission, type SessionProfile } from './codex-session-profile.js';
 
 export type CodexRecycleObservation =
   | { evidence:Extract<CodexRecycleEvidence,{kind:'available'}>; runtime:ManagedRuntime; profile:SessionProfile }
@@ -146,11 +146,11 @@ function originalRollout(runtime:ManagedRuntime,file:string|undefined):string|un
 }
 
 export function planExactCodexRecycle(profile:SessionProfile,cwd:string):Record<string,unknown> {
+  const {args}=planCodexResume(profile.sessionId,profile,cwd,{exact:true});
   const {settings,live}=profile;
   if(typeof settings.cwd!=='string'||!sameDirectory(settings.cwd,cwd)||typeof settings.modelProvider!=='string'
     ||!settings.modelProvider||!Array.isArray(settings.runtimeWorkspaceRoots)||!settings.runtimeWorkspaceRoots.every((root:unknown)=>typeof root==='string')
     ||!settings.permissionProfile)throw profileError();
-  const {args}=planCodexResume(profile.sessionId,profile,cwd,{exact:true});
 
   if(profile.activePermission&&profile.activePermission.id!==args.permissions)throw profileError();
   if(args.permissions&&(!live?.activePermissionProfile?.id||!builtinCodexPermission(String(args.permissions))
@@ -202,15 +202,15 @@ export async function collectCodexRecycleEvidence(options:CollectOptions):Promis
     const registry=loaded;
     if(!loaded.has(id)&&trigger!=='cold_exhausted')return {evidence:{kind:'natural'}};
     evidenceSource='rollout';
-    const savedFile=originalRollout(runtime,endpoint.nativeSession?.transcriptPath),savedRollout=savedFile?await readSessionProfile(savedFile,id,{trackWork:true}):undefined;
+    const savedFile=originalRollout(runtime,endpoint.nativeSession?.transcriptPath),savedRollout=savedFile?await settleSessionProfile(()=>readSessionProfile(savedFile,id,{trackWork:true}),performance.now()+5000):undefined;
 
-    if(savedRollout?.pendingTail)await verifyRestartProfileCurrent(savedRollout,{current:savedRollout});
+    if(savedRollout)assertSessionProfileAvailable(savedRollout);
     evidenceSource='catalog';
     const {threads,originalRootOmitted}=await readCodexRecycleScope(rpc,id,{registry:loaded,ownedRootRollout:savedRollout});
     evidenceSource='rollout';
     const root=threads.get(id)!,file=originalRollout(runtime,root.path)??savedFile;
     if(!file||savedFile&&!sameDirectory(savedFile,file)||!sameDirectory(root.cwd,peer.cwd))throw profileError();
-    const persisted=savedRollout??await readSessionProfile(file,id,{trackWork:true});
+    const persisted=savedRollout??await settleSessionProfile(()=>readSessionProfile(file,id,{trackWork:true}),performance.now()+5000);
     evidenceSource='profile';
     const profile=withPersistedCodexPermission(persisted);
     if(!profile.file||!sameDirectory(profile.file,file)||profile.sessionId!==id)throw profileError();

@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { readModelBody } from './model-http-fixture.js';
 import { stringify } from 'smol-toml';
 import { temporaryDirectory } from '../tests/support/temporary.js';
+import {readCompleteJsonl} from '../tests/support/jsonl.js';
 import { FakeAdapter } from '../tests/support/fake-adapter.js';
 import { registration } from '../tests/support/registration.js';
 import { Store } from '../storage/store.js';
@@ -59,7 +60,7 @@ test('实际 Codex 自动压缩恢复；超时 hook 的取件保留未知且不�
     const id='recovery-'+requests.length;res.writeHead(200,{'content-type':'text/event-stream'});for(const event of [{type:'response.created',response:{id,status:'in_progress',output:[]}},{type:'response.output_item.added',output_index:0,item},{type:'response.output_item.done',output_index:0,item},{type:'response.completed',response:{id,status:'completed',output:[item],usage:{input_tokens:high?5000:20,output_tokens:5,total_tokens:high?5005:25}}}])res.write('data: '+JSON.stringify(event)+'\n\n');res.end();
   }catch(error){errors.push(String(error));res.writeHead(500);res.end(String(error));}});
   await new Promise<void>(resolve=>model.listen(0,'127.0.0.1',resolve));let client:Awaited<ReturnType<typeof connectAppServer>>|undefined;
-  const events=()=>existsSync(eventfile)?readFileSync(eventfile,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line)):[];
+  const events=()=>readCompleteJsonl(eventfile);
   t.after(async()=>{try{
     if(!passed)t.diagnostic(JSON.stringify({usedStatus,summarySeen,rpcMethods,events:events(),notifications:notifications.filter(n=>/hook|mcp|error/i.test(n.method)||/mcp|error/i.test(JSON.stringify(n.params?.item))).slice(-12),requests:requests.map(r=>({outputs:r.input?.filter((i:any)=>i.type==='function_call_output'),last:r.input?.at(-1),tools:r.tools?.filter((v:any)=>/claude/.test(v.name)).map((v:any)=>({name:v.name,tools:v.tools?.map((t:any)=>t.name)}))})),errors}));
     client?.close();await server.close();await broker.stop();store.close();model.closeAllConnections();await new Promise<void>(resolve=>model.close(()=>resolve()));await temp.cleanup();

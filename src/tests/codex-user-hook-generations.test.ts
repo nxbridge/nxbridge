@@ -558,3 +558,26 @@ test('原生启动时间比较使用正确纪元、时钟粒度和上界',()=>{
   assert.equal(processStartTimeUpperBound('Sun Jan 5 00:00:00 2025','darwin'),base+1000);
   assert.equal(processStartTimeUpperBound('未知','linux',{bootMs:base,ticksPerSecond:100}),undefined);
 });
+
+test('审批正文读取期间原生重写配置时按新版本复核，不把新审批归到旧时间',async t=>{
+  const f=fixture(t),approval=(hash:string)=>`[hooks.state."${approvalKey}"]\ntrusted_hash = "sha256:${hash}"\n`;
+  const config=configAt(f.configHome,base+5_000,approval('原审批'));
+  const before=f.window(id+1,base+20_000),after=f.window(id+2,base+60_000),service=new CodexUserHookGenerations(f.home,f.io);
+  await service.refresh([before,after]);assert.deepEqual(service.windows(),[]);
+  configAt(f.configHome,base+10_000,'model = "其他变化"\n'+approval('原审批'));
+  const original=fs.readFileSync;let reads=0;
+  t.mock.method(fs,'readFileSync',function(...args:unknown[]){
+    if(typeof args[0]==='number'&&fs.fstatSync(args[0]).ino===statSync(config).ino){
+      reads++;
+      if(reads===1)configAt(f.configHome,base+50_000,approval('新审批'));
+    }
+    return Reflect.apply(original,fs,args);
+  });
+  syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
+  service.observeTrust(f.configHome,f.root,'trusted',[before,after]);
+  await service.refresh([before,after]);
+  assert.equal(reads,2,'第一次版本变化后仅重新读取一次稳定配置');
+  assert.deepEqual(service.windows().map(({pid,cause})=>[pid,cause]),[[before.pid,'trust_change']]);
+  service.observeTrust(f.configHome,f.root,'trusted',[before,after]);
+  assert.equal(reads,2,'稳定版本继续复用已有缓存');
+});

@@ -11,6 +11,7 @@ import {formatGlobalStatus} from '../integration/mcp/presentation.js';
 import {Store} from '../storage/store.js';
 import {delay} from '../shared/time.js';
 import {readFile} from 'node:fs/promises';
+import {parseCompleteJsonl} from '../tests/support/jsonl.js';
 import {ipcBudgetMs,latency,probeIpcWave,waveReport} from './ipc-probe.js';
 
 interface BrokerPing {
@@ -200,7 +201,7 @@ test('Windows 大历史空闲路由在热交接与普通重启后清除会话核
       let loop:{eventLoopP99Ms:number;eventLoopMaxMs:number}|undefined;
       if(phase==='warm'&&recovered.status==='fulfilled'){
         const log=await readFile(path.join(fixture.home,'run','broker-startup.log'),'utf8');
-        const stages=log.slice(0,log.lastIndexOf('\n')).split('\n').filter(Boolean).map(line=>JSON.parse(line));
+        const stages=parseCompleteJsonl(log);
         loop=stages.findLast(stage=>stage.pid===recovered.value.identity.pid&&stage.stage==='ready'&&stage.edge==='end');
       }
       t.diagnostic(JSON.stringify({phase,ipc,...(loop?{eventLoopP99Ms:loop.eventLoopP99Ms,eventLoopMaxMs:loop.eventLoopMaxMs}:{})}));

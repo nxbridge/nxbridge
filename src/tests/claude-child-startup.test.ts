@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdirSync,writeFileSync,existsSync} from 'node:fs';
+import fs,{mkdirSync,writeFileSync,existsSync,readFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {Store} from '../storage/store.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {atomicJson} from '../shared/files.js';
@@ -35,6 +36,35 @@ test('旧启动记录尚无 worker 身份时保留未知，不能把未填 PID �
   const f=await setup(t);atomicJson(claudeChildFile(f.home,f.peer.id),f.record);
   await assert.rejects(ensureClaudeChild(f.home,f.config,f.peer),{code:'claude_child_pending'});
   assert.deepEqual(claudeChild(f.home,f.peer.id),f.record);assert.equal(existsSync(f.marker),false);
+});
+
+test('托管记录只有缺失才代表不存在，坏 JSON、未知版本和读取失败均保留未知',async t=>{
+  const f=await setup(t),file=claudeChildFile(f.home,f.peer.id);
+  assert.equal(claudeChild(f.home,f.peer.id),undefined);assert.equal(findClaudeChild(f.home,f.peer.sessionId),undefined);
+  for(const content of ['{"private":"不能进入错误的内容',JSON.stringify({...f.record,version:2}),JSON.stringify({...f.record,peerId:'foreign-member'})]){
+    writeFileSync(file,content,'utf8');
+    for(const read of [()=>claudeChild(f.home,f.peer.id),()=>findClaudeChild(f.home,f.peer.sessionId)])
+      assert.throws(read,error=>{assert.equal((error as {code:string}).code,'claude_child_unverified');assert.ok(!(error as Error).message.includes('不能进入错误的内容'));return true;});
+    assert.equal(readFileSync(file,'utf8'),content);
+  }
+  atomicJson(file,f.record);
+  const read=fs.readFileSync;
+  t.mock.method(fs,'readFileSync',((name:fs.PathOrFileDescriptor,...options:any[])=>{
+    if(name===file)throw Object.assign(new Error('权限拒绝'),{code:'EACCES'});
+    return Reflect.apply(read,fs,[name,...options]);
+  }) as typeof read);syncBuiltinESMExports();
+  try{
+    assert.throws(()=>claudeChild(f.home,f.peer.id),{code:'claude_child_unverified'});
+    assert.throws(()=>findClaudeChild(f.home,f.peer.sessionId),{code:'claude_child_unverified'});
+  }finally{t.mock.restoreAll();syncBuiltinESMExports();}
+  assert.deepEqual(claudeChild(f.home,f.peer.id),f.record);
+});
+
+test('无法核验旧托管记录时阻止另起 worker，原文件和原生入口均不改动',linux,async t=>{
+  const f=await setup(t),file=claudeChildFile(f.home,f.peer.id),content='{"version":1,';writeFileSync(file,content,'utf8');
+  let launches=0;
+  await assert.rejects(ensureClaudeChild(f.home,f.config,f.peer,()=>{launches++;}),{code:'claude_child_unverified'});
+  assert.equal(launches,0);assert.equal(existsSync(f.marker),false);assert.equal(readFileSync(file,'utf8'),content);
 });
 
 test('旧 worker 已认领控制通道时恢复它的身份，不创建第二份或覆盖活动会话',linux,async t=>{

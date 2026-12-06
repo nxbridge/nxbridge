@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { stringify } from 'smol-toml';
 import { Broker, type Adapters } from '../broker/coordinator.js';
@@ -24,6 +24,7 @@ import { FakeAdapter } from '../tests/support/fake-adapter.js';
 import { releaseNativeTestLaunches } from '../tests/support/native-launch.js';
 import { registration } from '../tests/support/registration.js';
 import { temporaryDirectory } from '../tests/support/temporary.js';
+import {readCompleteJsonl} from '../tests/support/jsonl.js';
 import { HEALTH_WAKE_NOTICE } from '../types.js';
 import { readModelBody } from './model-http-fixture.js';
 
@@ -182,7 +183,7 @@ test('官方 Codex 原生专用后台按原会话续跑，父轮次最后一次�
     assert.ok(path.isAbsolute(file),'原生 hook 必须携带历史的绝对路径');
     const resolved=realpathSync.native(file),relative=path.relative(realpathSync.native(codexHome),resolved);
     assert.ok(relative&&!path.isAbsolute(relative)&&relative.split(path.sep)[0]!=='..','原生历史必须在隔离 Codex 配置目录内');
-    return readFileSync(resolved,'utf8').trim().split('\n').map(line=>JSON.parse(line));
+    return readCompleteJsonl(resolved);
   };
   const wait=async(check:()=>boolean|Promise<boolean>,why:string)=>{
     const deadline=Date.now()+25000;

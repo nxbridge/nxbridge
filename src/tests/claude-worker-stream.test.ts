@@ -1,7 +1,7 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import {lstatSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {lstatSync,mkdirSync,readFileSync,writeFileSync,unlinkSync} from 'node:fs';
 import childProcess from 'node:child_process';
 import {once} from 'node:events';
 import {syncBuiltinESMExports} from 'node:module';
@@ -31,7 +31,12 @@ else{
   process.title='claude';
   const home=process.env.CLAUDE_CONFIG_DIR,mode=path.join(home,'native-mode'),stat=fs.readFileSync('/proc/self/stat','utf8');
   fs.mkdirSync(path.join(home,'sessions'),{recursive:true});
-  fs.writeFileSync(path.join(home,'sessions',process.pid+'.json'),JSON.stringify({sessionId:value('--resume')??value('--session-id'),cwd:process.cwd(),pid:process.pid,procStart:stat.slice(stat.lastIndexOf(')')+2).split(' ')[19],messagingSocketPath:value('--messaging-socket-path')??path.join(home,'inbox.sock')}));
+  const registration=JSON.stringify({sessionId:value('--resume')??value('--session-id'),cwd:process.cwd(),pid:process.pid,procStart:stat.slice(stat.lastIndexOf(')')+2).split(' ')[19],messagingSocketPath:value('--messaging-socket-path')??path.join(home,'inbox.sock')});
+  const file=path.join(home,'sessions',process.pid+'.json'),hold=path.join(home,'hold-registration');
+  if(fs.existsSync(hold)){
+    fs.writeFileSync(file,registration.slice(0,-1));
+    const publishing=setInterval(()=>{if(!fs.existsSync(hold)){fs.writeFileSync(file,registration);clearInterval(publishing);}},10);
+  }else fs.writeFileSync(file,registration);
   const reply=id=>JSON.stringify({type:'control_response',response:{subtype:'success',request_id:id,response:{}}})+'\n';
   readline.createInterface({input:process.stdin}).on('line',line=>{
     const message=JSON.parse(line);if(message.type!=='control_request')return;
@@ -82,9 +87,45 @@ async function managedWorker(t:TestContext,wrapped=false){
   });
   return{home,configHome,peer,
     start:()=>ensureClaudeChild(home,config,peer),
+    holdRegistration:()=>writeFileSync(path.join(configHome,'hold-registration'),'pending','utf8'),
+    publishRegistration:()=>unlinkSync(path.join(configHome,'hold-registration')),
     next:(mode:string)=>writeFileSync(path.join(configHome,'native-mode'),mode,'utf8'),
     call:(method:'status'|'interrupt',record:ClaudeChildRecord)=>childCall<WorkerStatus>(home,record,method)};
 }
+
+test('原生登记先截断后补完时保留同一启动中的进程，完整后才采用',linux,async t=>{
+  const f=await managedWorker(t);f.holdRegistration();
+  const starting=f.start();let rejected:unknown;void starting.catch(error=>{rejected=error;});
+  await until(()=>!!claudeChild(f.home,f.peer.id)?.native,'worker 未观察到原生身份');
+  const before=claudeChild(f.home,f.peer.id)!;await delay(300);
+  assert.equal(rejected,undefined);assert.equal(await gone(before.native),false);assert.equal(claudeChild(f.home,f.peer.id)?.phase,'starting');
+  f.publishRegistration();const active=await starting;
+  assert.equal(active.phase,'active');assert.equal(active.worker?.startedAt,before.worker?.startedAt);assert.equal(active.native?.startedAt,before.native?.startedAt);
+  assert.equal((await stopClaudeChild(f.home,active)).phase,'released');
+});
+
+test('原生登记一直未写完时只等待原十八秒预算，随后明确失败并回收本次启动',linux,async t=>{
+  const f=await managedWorker(t);f.holdRegistration();
+  const starting=f.start().then(()=>undefined,error=>error as {code?:string});
+  await until(()=>!!claudeChild(f.home,f.peer.id)?.native,'worker 未观察到原生身份');
+  const before=claudeChild(f.home,f.peer.id)!,began=performance.now(),error=await starting;
+  assert.ok(error&&['claude_child_failed','claude_child_pending'].includes(error.code??''));
+  assert.ok(performance.now()-began>=15000,'一次半条登记不能直接终止原生进程');
+  await until(()=>claudeChild(f.home,f.peer.id)?.phase==='failed','登记超时后未发布明确失败',10000);
+  assert.ok(claudeChild(f.home,f.peer.id)?.error?.includes('完整的会话登记'));
+  await until(()=>gone(before.native),'超时失败后未回收本次原生进程');
+});
+
+test('等待原生登记时仍能接管停止，迟到读取不能覆盖 handoff 或拖住 worker',linux,async t=>{
+  const f=await managedWorker(t);f.holdRegistration();
+  const starting=f.start().then(()=>undefined,error=>error as {code?:string});
+  await until(()=>!!claudeChild(f.home,f.peer.id)?.native,'worker 未观察到原生身份');
+  const before=claudeChild(f.home,f.peer.id)!,handoff='startup-handoff';
+  assert.equal((await stopClaudeChild(f.home,before,handoff)).phase,'handoff');
+  assert.equal(await gone(before.worker),true);assert.equal(await gone(before.native),true);
+  const result=await starting;assert.equal(result?.code,'claude_child_pending');
+  const after=claudeChild(f.home,f.peer.id)!;assert.equal(after.phase,'handoff');assert.equal(after.handoffId,handoff);
+});
 
 test('原生关闭输入管道后控制写入只让本次请求失败，worker 继续服务并能停止原生进程',linux,async t=>{
   const f=await managedWorker(t),record=await f.start();

@@ -132,14 +132,19 @@ export async function prepareOwnedLaunch(launch:HostLaunch):Promise<HostLaunch>{
   return{...launch,env:{...launch.env,NXBRIDGE_OWNED_LAUNCH:launch.host+':'+randomUUID()}};
 }
 
+function readLaunchConfiguration<T>(filename:string,parse:(text:string)=>T):T{
+  const text=readFileSync(filename,'utf8');
+  try{return parse(text);}catch{return parse(readFileSync(filename,'utf8'));}
+}
+
 export function assertLaunchPreconditions(launch:HostLaunch):void{
   if(!existsSync(launch.executable.command))throw missingLaunch(launch.host,'exe',launch.executable.command);
   if(!existsSync(launch.cwd))throw missingLaunch(launch.host,'cwd',launch.cwd);
   if(launch.host==='codex'){
-    const file=path.join(launch.configHome,'config.toml');if(existsSync(file))try{parseToml(readFileSync(file,'utf8'));}catch{throw new BridgeError('invalid_config','Codex 配置无法解析，请在原配置目录修复后重试。');}
+    const file=path.join(launch.configHome,'config.toml');if(existsSync(file))try{readLaunchConfiguration(file,parseToml);}catch{throw new BridgeError('invalid_config','Codex 配置无法解析，请在原配置目录修复后重试。');}
   }else{
     const file=path.join(launch.configHome,'.claude.json');if(!existsSync(file))return;
-    let config:any;try{config=JSON.parse(readFileSync(file,'utf8'));}catch{throw new BridgeError('invalid_config','Claude 配置无法解析，请在原配置目录修复后重试。');}
+    let config:any;try{config=readLaunchConfiguration(file,JSON.parse);}catch{throw new BridgeError('invalid_config','Claude 配置无法解析，请在原配置目录修复后重试。');}
     if(!config.projects||typeof config.projects!=='object')return;
     const key=launch.cwd.replaceAll('\\','/'),project=config.projects[key]??config.projects[launch.cwd];
     if(project?.hasTrustDialogAccepted===false||config.hasCompletedOnboarding===true&&project?.hasTrustDialogAccepted!==true)throw new BridgeError('workspace_untrusted','Claude 尚未信任这个工程；请在此目录按平时的方式打开 Claude 并完成原生信任提示，原消息已保留。');

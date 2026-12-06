@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {mkdirSync,readFileSync,readdirSync,writeFileSync} from 'node:fs';
+import {mkdirSync,readdirSync,writeFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {stringify} from 'smol-toml';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
@@ -17,6 +17,7 @@ import {delay} from '../shared/time.js';
 import {overrideEnvironment} from '../tests/support/environment.js';
 import {releaseNativeTestLaunches} from '../tests/support/native-launch.js';
 import {temporaryDirectory} from '../tests/support/temporary.js';
+import {readCompleteJsonl} from '../tests/support/jsonl.js';
 import {readModelBody} from './model-http-fixture.js';
 
 test('官方 Codex 独立状态目录完整核验加载范围，旧版兼容且查询不触发模型',{timeout:65000},async t=>{
@@ -65,7 +66,7 @@ test('官方 Codex 独立状态目录完整核验加载范围，旧版兼容且�
   const ordinary=await catalogCodexThreads(rpc,new Set([thread.id]));
   assert.equal(ordinary.get(thread.id)?.id,thread.id);
 
-  const records=readFileSync(thread.path,'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  const records=readCompleteJsonl(thread.path);
   const childIds=[randomUUID(),randomUUID()];
   for(const [index,id] of childIds.entries()){
     const childPath=path.join(path.dirname(thread.path),path.basename(thread.path).replace(thread.id,id));

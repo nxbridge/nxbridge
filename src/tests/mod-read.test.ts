@@ -20,6 +20,7 @@ import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {type Actor} from '../types.js';
 import { ForegroundHealth } from '../broker/health/foreground-health.js';
 import type http from 'node:http';
+import {claudeChildFile} from '../hosts/claude/claude-child.js';
 
 async function window(home:string,configHome:string,pid:number){
   mkdirSync(path.join(configHome,'sessions'),{recursive:true});
@@ -359,6 +360,26 @@ test('Mod 快速读取与完整 status 的成员事实同源，状态栏读取�
   assert.equal(full.partner.partner_profile.permission_change,undefined,'权限改动放在成员顶层，与读取方一致');
   assert.deepEqual(fast.stuck_session_result,{id:'stuck-1',line:'卡住会话的处理结果'});assert.deepEqual(full.stuck_session_result,fast.stuck_session_result);
   assert.ok(Buffer.byteLength(JSON.stringify(fast))<32*1024);
+});
+
+test('一份托管记录无法核验时全局状态和 Mod 只标记该成员未知，其他成员继续可读',async t=>{
+  const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),configHome=path.join(temp.directory,'claude');await ensureHome(home);
+  const store=new Store(path.join(home,'nxbridge.db')),codex=new FakeAdapter(),claude=new FakeAdapter(),broker=new Broker(store,DEFAULT_CONFIG,{codex,claude} as unknown as Adapters,home);
+  t.after(async()=>{await broker.stop();store.close();await temp.cleanup();});
+  const a=await window(home,configHome,106);
+  const c=store.register(registration('claude',a.record.sessionId,{cwd:configHome,endpoint:{mode:'claude-inbox',address:'isolated-inbox',epoch:'endpoint-106',pid:106,procStart:a.record.procStart,configHome,questionSupport:true}}));
+  const x=store.register(registration('codex','other',{cwd:configHome}));store.pair(c.id,x.id);
+  const binding=store.bindings.current(c.id)!,actor={...a.actor,binding:{key:binding.key,epoch:binding.epoch}};
+  const transport=await broker.dispatch('mod.read.open',{actor,credential:a.credential}) as ModReadTransport;
+  writeFileSync(claudeChildFile(home,c.id),'{"private":"不能进入状态的原始内容','utf8');
+  const global=broker.status() as any,unavailable=global.peers.find((peer:any)=>peer.id===c.id),available=global.peers.find((peer:any)=>peer.id===x.id);
+  assert.equal(unavailable.state,'unknown');assert.equal(unavailable.diagnosticUnavailable,true);assert.equal(available.state,x.state);assert.equal(available.diagnosticUnavailable,undefined);
+  const response=await send(transport,request(transport,'status'));assert.equal(response.status,200);
+  const fast=await response.json() as any,full=broker.status(actor) as any;
+  for(const view of [fast,full]){assert.equal(view.self.state,'unknown');assert.equal(view.self.diagnosticUnavailable,true);assert.equal(view.partner.state,x.state);assert.equal(view.partner.diagnosticUnavailable,undefined);}
+  assert.equal(store.peer(c.id).state,c.state,'诊断未知不能改写已存成员状态');
+  assert.equal(JSON.stringify({global,fast,full}).includes('不能进入状态的原始内容'),false);
+  assert.ok(store.events(0,1000).some(event=>event.type==='pump.failed'&&(event.data as {stage:string}).stage==='member_facts:'+c.id));
 });
 
 test('Mod 本人输入票据：并发重开只换一次，换密钥即撤旧读取通道，读取通道打开时记下绑定代次，时钟回拨不放大等待',async t=>{

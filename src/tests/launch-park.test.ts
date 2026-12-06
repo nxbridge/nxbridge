@@ -10,6 +10,26 @@ import {fixture, lifecycle} from './support/broker-fixture.js';
 import { temporary } from './support/temporary.js';
 import {writeHosting,hostingRecord} from '../broker/recovery/session-hosting.js';
 
+for(const code of ['invalid_config','session_not_found','resume_not_found','rollout_not_found'])test('文件读取失败按原退避复核，不沿用无限暂停、不启动原生会话：'+code,async t=>{
+  t.mock.timers.enable({apis:['Date'],now:100000});
+  const f=fixture(t),home=f.broker.home,pair=f.store.pair(f.c.id,f.x.id),member=lifecycle(f.broker),engine=f.broker.managedRecovery;
+  const peer=f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'offline'}),error=new BridgeError(code,'原生文件暂时无法完整读取');
+  f.store.setSetting('managedLaunchProof:'+peer.id,{sessionId:peer.sessionId,configHome:home});f.store.deactivate(peer.id);
+  assert.equal(parkLaunchFailure(error,home,f.broker.config,peer,home),undefined);
+  const incident=engine.observe(peer,pair,undefined,{configHome:home});
+
+  engine.blocked(incident,error,{code,fingerprint:launchInputFingerprint(home,f.broker.config,peer,home),configHome:home});
+  let reads=0;t.mock.method(member,'prepare',async()=>{reads++;throw error;});
+  assert.equal(await member.recover(peer),false);assert.equal(reads,1);
+  const current=engine.get(peer.id)!;assert.equal(current.state,'blocked');assert.equal(current.preconditionCode,code);
+  assert.equal(current.launchPark,undefined);assert.equal(current.attempts.length,0);assert.equal(current.nextAt,Date.now()+30000);
+  const events=f.store.events(0,1000).length,step=member.recoveryStatus(peer)?.user_step;
+  t.mock.timers.tick(30001);assert.equal(await member.recover(peer),false);assert.equal(reads,2);
+  assert.equal(f.store.events(0,1000).length,events,'相同的失败不重复发布事件或通知');
+  assert.equal(member.recoveryStatus(peer)?.user_step,step);assert.equal(engine.get(peer.id)?.attempts.length,0);
+  assert.equal(f.codex.ensured,0);assert.equal(f.codex.created.length,0);assert.equal(f.codex.woken.length,0);
+});
+
 test('暂停只随原会话来源、配置和入口改变；其他窗口新记录不能重新启动旧会话',t=>{
   const home=temporary(t),exe=path.join(home,'codex'),peer={host:'codex' as const,sessionId:'original',cwd:home};writeFileSync(exe,'原入口','utf8');
   const record:LaunchProfile={id:'original',host:'codex',exe,version:'0.167.1',configHome:home,cwd:home,env:{},sourceSession:'original',sourcePid:1,sourceGeneration:'one',capturedAt:1,dropped:[]};saveUserProfile(home,record);

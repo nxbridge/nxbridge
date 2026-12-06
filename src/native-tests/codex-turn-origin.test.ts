@@ -13,6 +13,7 @@ import {readCodexTurnEvidence} from '../hosts/codex/codex-turn-evidence.js';
 import {queueCodexWake} from '../hosts/codex/queue-wake.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {temporaryDirectory} from '../tests/support/temporary.js';
+import {readCompleteJsonl} from '../tests/support/jsonl.js';
 import {overrideEnvironment} from '../tests/support/environment.js';
 import {delay} from '../shared/time.js';
 import {resolveCli} from '../process/host-command.js';
@@ -126,7 +127,7 @@ test('真实嵌入式终端在原进程内消费队列，并拒绝运行中的�
   const final=turns[1]?.final;
   assert.ok(final);
   await terminal.wait(()=>stripVTControlCharacters(terminal!.output).includes(final.text),'队列轮次的最终回复没有出现在原终端');
-  const userText=readFileSync(file!,'utf8').trimEnd().split('\n').map(line=>JSON.parse(line))
+  const userText=readCompleteJsonl(file!)
     .filter(row=>row.type==='response_item'&&row.payload?.role==='user')
     .flatMap(row=>row.payload.content).filter(part=>part?.type==='input_text'&&part.text===HEALTH_WAKE_NOTICE);
   assert.equal(userText.length,2,'键入与队列唤醒应具有完全相同的文本');

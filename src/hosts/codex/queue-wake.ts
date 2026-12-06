@@ -7,6 +7,7 @@ import { runCli } from '../../process/host-command.js';
 import { codexIsManagedDaemon, liveProcess, processIdentity } from '../../process/process.js';
 import { BridgeError, DeliveryError } from '../../shared/errors.js';
 import { readJson, sameDirectory } from '../../shared/files.js';
+import {readJsonAfterWrite} from '../../shared/file-observation.js';
 import { HEALTH_WAKE_NOTICE, WAKE_NOTICE, type BridgeConfig, type Endpoint, type Peer } from '../../types.js';
 import { sameHostImage, selectHostLaunch, type HostLaunch } from '../host-launch.js';
 import { profileState } from '../launch-profiles.js';
@@ -29,8 +30,16 @@ const unavailable=()=>new BridgeError('queue_route_unverified','无法核验 Cod
 const collision=()=>new BridgeError('queue_daemon_collision','嵌入式会话的共享 daemon 仍在运行或无法排除冲突，保留提醒等待原生取件。');
 const absent=(error:unknown)=>['ENOENT','ENOTDIR'].includes((error as NodeJS.ErrnoException).code??'');
 
+function daemonPidValue(value:unknown):number{
+  const pid=(value as {pid?:unknown}|null)?.pid;
+  if(typeof pid!=='number'||!Number.isSafeInteger(pid)||pid<=0)throw unavailable();return pid;
+}
 function readDaemonPid(filename:string):number|undefined{
-  try{const {pid}=readJson<{pid:number}>(filename);if(!Number.isSafeInteger(pid)||pid<=0)throw unavailable();return pid;}
+  try{return daemonPidValue(readJson(filename));}
+  catch(error){if(!absent(error))throw error;}
+}
+async function observeDaemonPid(filename:string,known=false):Promise<number|undefined>{
+  try{return daemonPidValue(await readJsonAfterWrite(filename,performance.now()+250,{missing:known}));}
   catch(error){if(!absent(error))throw error;}
 }
 
@@ -118,7 +127,7 @@ export async function queueCodexWake(home:string,config:BridgeConfig,peer:Peer,e
     if(!await io.socketVacant(socket,launch,home))throw collision();
 
     for(const file of daemonFiles){
-      const daemonPid=readDaemonPid(file);
+      const daemonPid=await observeDaemonPid(file);
       if(daemonPid&&io.live(daemonPid)&&await io.daemon(await io.identity(daemonPid)))throw collision();
     }
   };
@@ -126,7 +135,7 @@ export async function queueCodexWake(home:string,config:BridgeConfig,peer:Peer,e
   const embeddedLaunch=embedded?launchOriginal():undefined;
   if(embeddedLaunch)await verifyEmbedded(embeddedLaunch);
   else if(endpoint.daemon){
-    if(!daemonPidMatches()||!await io.daemon(start))throw unavailable();
+    if((await observeDaemonPid(daemonPidFile,true))!==pid||!await io.daemon(start))throw unavailable();
     if(process.platform==='win32'){
       const launch=launchOriginal(),status=JSON.parse(await io.run('codex',['app-server','daemon','version'],{home,config,launch,cwd:peer.cwd,timeout:5000}));
       if(status?.status!=='running'||typeof status.socketPath!=='string'||!sameDirectory(address.slice(7),status.socketPath))throw unavailable();
@@ -142,13 +151,14 @@ export async function queueCodexWake(home:string,config:BridgeConfig,peer:Peer,e
   let attempted=false,control:Awaited<ReturnType<typeof configClient>>|undefined;
   const authorize=async()=>{
     if(attempted)throw unavailable();
-    await original();
-    if(endpoint.daemon?!daemonPidMatches():!embedded&&privateRuntime().id!==runtimeId)throw unavailable();
+    if(endpoint.daemon?(await observeDaemonPid(daemonPidFile,true))!==pid:!embedded&&privateRuntime().id!==runtimeId)throw unavailable();
 
     const stamp=embedded?embeddedSnapshot():undefined;
     if(embeddedLaunch)await verifyEmbedded(embeddedLaunch);
+    await original();
     await options.beforeSubmit();
     if(options.completionNotice)params.input[0].text=message+'\n'+options.completionNotice();
+
     if(embedded){if(embeddedSnapshot()!==stamp)throw collision();}
     else if(endpoint.daemon?!daemonPidMatches():privateRuntime().id!==runtimeId)throw unavailable();
     attempted=true;

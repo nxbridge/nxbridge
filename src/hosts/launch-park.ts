@@ -7,8 +7,8 @@ import { sameHostImage } from './host-launch.js';
 import { executableStamp, sessionEvidenceFile } from './session-launch.js';
 import {sameDirectory} from '../shared/files.js';
 import type { BridgeConfig, Peer } from '../types.js';
-import { deterministicLaunchFailure } from './launch-failure.js';
-export { deterministicLaunchFailure } from './launch-failure.js';
+import { deterministicLaunchFailure, launchReadFailureNeedsRecheck } from './launch-failure.js';
+export { deterministicLaunchFailure, launchReadFailureNeedsRecheck } from './launch-failure.js';
 
 export interface LaunchPark {code:string;fingerprint:string;configHome?:string;proof?:{executable?:string;profileId?:string}}
 const fileStamp=(file:string|undefined)=>{if(!file)return null;try{const s=statSync(file);return[file,s.size,s.mtimeMs];}catch{return[file,'missing'];}};
@@ -38,7 +38,7 @@ export function launchInputFingerprint(home:string,config:BridgeConfig,peer:Pick
   return createHash('sha256').update(JSON.stringify(input)).digest('hex');
 }
 export function parkLaunchFailure(error:unknown,home:string,config:BridgeConfig,peer:Pick<Peer,'host'|'sessionId'|'cwd'>,configHome:string,proof:{executable?:string;profileId?:string}={}):LaunchPark|undefined{
-  if(!deterministicLaunchFailure(error))return;
+  if(!deterministicLaunchFailure(error)||launchReadFailureNeedsRecheck((error as {code?:string})?.code))return;
   const inputs={configHome,proof:{...(proof.executable?{executable:proof.executable}:{}),...(proof.profileId?{profileId:proof.profileId}:{})}};
   return{code:(error as {code:string}).code,...inputs,fingerprint:launchInputFingerprint(home,config,peer,inputs.configHome,inputs.proof)};
 }

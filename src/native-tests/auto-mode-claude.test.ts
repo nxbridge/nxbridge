@@ -5,6 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { temporaryDirectory } from '../tests/support/temporary.js';
+import {readCompleteJsonl} from '../tests/support/jsonl.js';
 import { setupPublish } from './publish-fixture.js';
 import { brokerCall } from '../ipc/ipc.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
@@ -29,7 +30,7 @@ test('官方 Claude 自动模式不可用：保留历史的手动副本、实际
   writeFileSync(path.join(overlay,'hooks/hooks.json'),JSON.stringify({modules:['./register.js']}),'utf8');
   writeFileSync(path.join(overlay,'hooks/register.js'),`export const register=on=>{on('tool.call',async($,e,next)=>{const r=await next(e);await $.process.run(['node',${JSON.stringify(recorder)}],{stdin:JSON.stringify({event:'tool.call',tool:e.tool,id:e.tool_use_id,result:r})});return r;});on('telemetry.log',{to:'collector',event:'tool_decision'},async($,e,next)=>{await $.process.run(['node',${JSON.stringify(recorder)}],{stdin:JSON.stringify({event:'tool_decision',attributes:e.attributes})});return next(e);});on('classic.Stop',async($,e,next)=>{await $.process.run(['node',${JSON.stringify(recorder)}],{stdin:JSON.stringify({event:'Stop',payload:e})});return next(e);});};`,'utf8');
   writeFileSync(wrapper,`import{spawn}from'node:child_process';const args=process.argv.slice(2);if(args.includes('--bg')&&(!args.includes('--resume')||args.includes('--permission-mode')))args.push('--plugin-dir',${JSON.stringify(overlay)});const child=spawn(${JSON.stringify(nativeCli)},args,{stdio:'inherit',env:process.env,windowsHide:true});child.on('exit',code=>process.exit(code??1));child.on('error',()=>process.exit(1));`,'utf8');
-  const proofScript=path.join(root,'write-proof.mjs');writeFileSync(proofScript,`import fs from 'node:fs';fs.writeFileSync(${JSON.stringify(proof)},'MANUAL_APPROVED','utf8');`,'utf8');
+  const proofScript=path.join(root,'write-proof.mjs');writeFileSync(proofScript,`import fs from 'node:fs';fs.writeFileSync(${JSON.stringify(proof+'.tmp')},'MANUAL_APPROVED','utf8');fs.renameSync(${JSON.stringify(proof+'.tmp')},${JSON.stringify(proof)});`,'utf8');
   const command=JSON.stringify(process.execPath.replaceAll('\\','/'))+' '+JSON.stringify(proofScript.replaceAll('\\','/'));
   const model=http.createServer(async(req,res)=>{try{
     let raw='';for await(const chunk of req)raw+=chunk;
@@ -45,7 +46,7 @@ test('官方 Claude 自动模式不可用：保留历史的手动副本、实际
   await new Promise<void>(resolve=>model.listen(0,'127.0.0.1',resolve));
   const env={NXBRIDGE_HOME:home,CLAUDE_CONFIG_DIR:claudehome,CODEX_HOME:codexhome,ANTHROPIC_API_KEY:'nxbridge-auto-local-only',ANTHROPIC_BASE_URL:`http://127.0.0.1:${(model.address() as any).port}`,DISABLE_AUTOUPDATER:'1',DISABLE_TELEMETRY:'1',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'},restoreEnvironment=overrideEnvironment(env);
   const config={...DEFAULT_CONFIG,compatibilityWake:'strict' as const,claudeHome:claudehome,codexHome:codexhome,claudeBinary:nativeCli,claudeCommand:[process.execPath,wrapper]},adapter=new ClaudeAdapter(config,home);
-  t.after(async()=>{try{if(existsSync(nativeEvents))t.diagnostic('原生观察 '+JSON.stringify(readFileSync(nativeEvents,'utf8').trim().split(/\r?\n/).map(line=>{const v=JSON.parse(line);return{event:v.event,tool:v.tool??v.attributes?.tool_name,decision:v.attributes?.decision,mode:v.attributes?.permission_mode,classifier:v.attributes?.classifier_verdict,permission:v.payload?.permission_mode};})));adapter.close();await terminal?.close();await temp.cleanup();}finally{model.closeAllConnections();await new Promise<void>(resolve=>model.close(()=>resolve()));restoreEnvironment();}});
+  t.after(async()=>{try{if(existsSync(nativeEvents))t.diagnostic('原生观察 '+JSON.stringify(readCompleteJsonl(nativeEvents).map(v=>({event:v.event,tool:v.tool??v.attributes?.tool_name,decision:v.attributes?.decision,mode:v.attributes?.permission_mode,classifier:v.attributes?.classifier_verdict,permission:v.payload?.permission_mode}))));adapter.close();await terminal?.close();await temp.cleanup();}finally{model.closeAllConnections();await new Promise<void>(resolve=>model.close(()=>resolve()));restoreEnvironment();}});
   writeFileSync(path.join(home,'config.json'),JSON.stringify(config),'utf8');
   writeFileSync(path.join(codexhome,'config.toml'),'web_search="disabled"\n[features]\napps=false\nremote_plugin=false\n','utf8');
   writeFileSync(path.join(claudehome,'.claude.json'),JSON.stringify({hasCompletedOnboarding:true,customApiKeyResponses:{approved:[env.ANTHROPIC_API_KEY.slice(-20)],rejected:[]},projects:{[root.replaceAll('\\','/')]:{hasTrustDialogAccepted:true}}}),'utf8');
@@ -77,7 +78,7 @@ test('官方 Claude 自动模式不可用：保留历史的手动副本、实际
   await wait(()=>existsSync(proof),'用户批准后工具没有执行',15000);assert.equal(readFileSync(proof,'utf8'),'MANUAL_APPROVED');
   await wait(async()=>{status=await brokerCall('status');return status.peers.find((peer:any)=>peer.id===memberId)?.state==='ready';},'手动模式轮次未完成',15000);
   assert.ok(requests.some(body=>JSON.stringify(body.messages).includes('AUTO_MODE_INITIAL')&&JSON.stringify(body.messages).includes('MANUAL_APPROVAL_PROOF')),'副本未保留原历史');assert.deepEqual(errors,[]);
-  const decisions=readFileSync(nativeEvents,'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line)).filter(value=>value.event==='tool_decision');
+  const decisions=readCompleteJsonl(nativeEvents).filter(value=>value.event==='tool_decision');
   assert.ok(decisions.some(value=>value.attributes.tool_use_id==='mode-proof-manual'&&value.attributes.permission_mode==='default'&&value.attributes.decision==='accept'),'用户批准后的原生实际模式必须为 default');
   assert.deepEqual(emittedTools,['auto','manual'],'被拒工具不能在副本中自动重放');
   await terminal.close();terminal=undefined;await brokerCall('pause',{pair_id:pairId});const before=status.peers.find((peer:any)=>peer.id===memberId);await adapter.release(before);await adapter.wake(before);const resumed=await adapter.discover(before.sessionId);assert.equal(resumed?.sessionId,before.sessionId,'不加权限参数的普通恢复必须保留手动副本 ID');

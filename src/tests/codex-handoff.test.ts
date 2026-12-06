@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
+import {appendFileSync,writeFileSync} from 'node:fs';
+import path from 'node:path';
 import {WebSocketServer} from 'ws';
 import {acquireCodexGroups,parkCodexGroups} from '../hosts/codex/codex-handoff.js';
 import {CodexAdapter,connectAppServer} from '../hosts/codex/adapter.js';
 import {CodexNativeRpc} from '../hosts/codex/codex-native-rpc.js';
+import {readSessionProfile,verifyRestartProfileCurrent} from '../hosts/codex/codex-session-profile.js';
 import {RpcClient} from '../ipc/rpc.js';
+import {BridgeError} from '../shared/errors.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import type {CustodyOffer} from '../broker/broker-custody.js';
 import {delay} from '../shared/time.js';
@@ -52,6 +56,36 @@ test('一个端点组失败会先关闭全部临时连接，独立成功组仍�
   assert.equal(trace.includes('promote:first'),false);
 });
 
+test('交接失败保留出错成员、阶段和错误码，恢复及结算错误都不带原始正文',async()=>{
+  for(const failedStage of ['route_resume','route_resolve'] as const){
+    const failures:unknown[]=[],secret='不能进入诊断的原始正文';
+    const result=await acquireCodexGroups({offers:[offer('member','group')],signal:new AbortController().signal,verify:async()=>true,
+      resolve:async(_ids,outcome)=>{if(outcome==='transferred'&&failedStage==='route_resolve')throw new BridgeError('custody_rejected',secret);}},
+      async()=>({acquire:async()=>{if(failedStage==='route_resume')throw new BridgeError('policy_verification_failed',secret);},validate:()=>{},promote:()=>{},close:async()=>{}}),
+      undefined,undefined,failure=>failures.push(failure));
+    assert.deepEqual(result,{promoted:[],transferred:0,held:1});
+    assert.deepEqual(failures,[{memberId:'member',stage:failedStage,code:failedStage==='route_resume'?'policy_verification_failed':'custody_rejected'}]);
+    assert.equal(JSON.stringify(failures).includes(secret),false);
+  }
+});
+
+test('准备档案失败通过原失败回调报告，整组不连接；旧交接行仍保留原回退',async()=>{
+  for(const diagnostic of [true,false]){
+    const first=offer('first','group'),missing={...offer('missing','group'),profile:undefined,...(diagnostic?{profileFailureCode:'restart_profile_pending_tail'}:{})},failures:unknown[]=[],settled:unknown[]=[];
+    const result=await acquireCodexGroups({offers:[first,missing],signal:new AbortController().signal,verify:async()=>assert.fail('缺少档案时不验证或连接原生端点'),
+      resolve:async(ids,outcome)=>{settled.push({ids,outcome});}},async()=>assert.fail('缺少档案时不建立原生连接'),undefined,undefined,failure=>failures.push(failure));
+    assert.deepEqual(result,{promoted:[],transferred:0,held:2});assert.deepEqual(settled,[{ids:['first','missing'],outcome:'held'}]);
+    assert.deepEqual(failures,[diagnostic?{memberId:'missing',stage:'profile_prepare',code:'restart_profile_pending_tail'}:{memberId:'first',stage:'route_verify',code:'handoff_native_unverified'}]);
+  }
+});
+
+test('诊断扩展不改变已有完整档案的采用条件',async()=>{
+  let promoted=false;
+  const result=await acquireCodexGroups({offers:[{...offer('member','group'),profileFailureCode:'old-diagnostic'}],signal:new AbortController().signal,verify:async()=>true,resolve:async()=>{}},
+    async()=>({acquire:async()=>{},validate:()=>{},promote:()=>{promoted=true;},close:async()=>{}}));
+  assert.deepEqual(result,{promoted:['member'],transferred:1,held:0});assert.equal(promoted,true);
+});
+
 test('一个组用完自身预算后先断开临时连接，成功组不被拖住，迟到恢复不能晋升',async()=>{
   const trace:string[]=[],controller=new AbortController();
   let release!:()=>void;
@@ -63,6 +97,23 @@ test('一个组用完自身预算后先断开临时连接，成功组不被拖�
   assert.deepEqual(result,{promoted:['fast'],transferred:1,held:1});
   assert.ok(trace.indexOf('close:slow')<trace.indexOf('held:slow'));assert.ok(trace.includes('promote:fast'));
   release();await delay(10);assert.equal(trace.includes('promote:slow'),false);
+});
+
+test('尾部核验跨过交接预算后仍不能发送恢复或采用迟到证明',async t=>{
+  const file=path.join(temporary(t),'growing.jsonl'),id='growing-thread',row=(type:string,payload:unknown)=>JSON.stringify({type,payload})+'\n';
+  writeFileSync(file,row('session_meta',{id})+row('turn_context',{model:'fixture',permission_profile:{type:'disabled'}}),'utf8');
+  const original=await readSessionProfile(file,id),tail=row('response_item',{type:'function_call_output',output:'追加中的原生结果'});
+  appendFileSync(file,tail.slice(0,-2),'utf8');
+  let proofFinished!:()=>void,resumes=0,promotions=0,closed=false;
+  const proofSettled=new Promise<void>(resolve=>{proofFinished=resolve;});
+  const result=await acquireCodexGroups({offers:[offer('member','group')],signal:new AbortController().signal,verify:async()=>true,resolve:async()=>{}},
+    async()=>({acquire:async(_offer,verify)=>{
+      try{await verifyRestartProfileCurrent(original,{exact:true});await verify();resumes++;}
+      finally{proofFinished();}
+    },validate:()=>{},promote:()=>{promotions++;},close:async()=>{closed=true;}}),undefined,30);
+  assert.deepEqual(result,{promoted:[],transferred:0,held:1});assert.equal(closed,true);
+  appendFileSync(file,tail.slice(-2),'utf8');await proofSettled;
+  assert.equal(resumes,0);assert.equal(promotions,0);
 });
 
 test('建立临时连接期间预算耗尽，迟到连接必须关闭且不能恢复任何线程',async()=>{

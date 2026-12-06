@@ -1,8 +1,8 @@
 import {isDeepStrictEqual} from 'node:util';
 import type {RpcClient} from '../../ipc/rpc.js';
 import {BridgeError} from '../../shared/errors.js';
-import {delay} from '../../shared/time.js';
-import {builtinCodexPermission,normalizedPermission,readSessionProfile,recordedTakeoverModelSettings,sandboxCandidate,withPersistedCodexPermission,type SessionProfile} from './codex-session-profile.js';
+import {settleFileRead} from '../../shared/file-observation.js';
+import {assertSessionProfileAvailable,builtinCodexPermission,normalizedPermission,readSessionProfile,recordedTakeoverModelSettings,sandboxCandidate,sessionProfilePending,withPersistedCodexPermission,type SessionProfile} from './codex-session-profile.js';
 import {sameTakeoverSandbox,sameTakeoverPermission,sameTakeoverScope,type AcceptedTakeoverPermission,type TakeoverPermissionEvidence,type TakeoverRestoreUnavailable} from '../takeover-permission.js';
 
 export const TAKEOVER_APPLIED_WAIT_MS=5000;
@@ -17,13 +17,12 @@ export function takeoverPolicyEvidence(profile:SessionProfile):TakeoverPermissio
 }
 
 export async function readTakeoverPolicy(file:string,sessionId:string,after?:number,wait=after===undefined?200:TAKEOVER_APPLIED_WAIT_MS):Promise<{evidence:TakeoverPermissionEvidence;profile:SessionProfile}>{
-  const deadline=Date.now()+wait;
-  do{
-    const profile=await readSessionProfile(file,sessionId),evidence=takeoverPolicyEvidence(profile);
-    if(evidence&&(after===undefined||evidence.offset>after))return{evidence,profile};
-    if(Date.now()>=deadline||after===undefined&&!profile.pendingTail)break;
-    await delay(25);
-  }while(true);
+  const current=await settleFileRead(async()=>{
+    const profile=await readSessionProfile(file,sessionId);return{profile,evidence:takeoverPolicyEvidence(profile)};
+  },({profile,evidence})=>!(evidence&&(after===undefined||evidence.offset>after))&&
+    (sessionProfilePending(profile)||after!==undefined&&profile.verified&&profile.readFailure!=='unavailable'),performance.now()+wait);
+  assertSessionProfileAvailable(current.profile);
+  if(current.evidence&&(after===undefined||current.evidence.offset>after))return{profile:current.profile,evidence:current.evidence};
   throw new BridgeError('policy_unverified','原会话缺少完整的权限生效记录。');
 }
 

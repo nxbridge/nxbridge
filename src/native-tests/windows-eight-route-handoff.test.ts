@@ -10,6 +10,7 @@ import {planCodexResume, readSessionProfile, sessionFile} from '../hosts/codex/c
 import {readCodexTurnEvidence} from '../hosts/codex/codex-turn-evidence.js';
 import {delay} from '../shared/time.js';
 import {readFile} from 'node:fs/promises';
+import {parseCompleteJsonl} from '../tests/support/jsonl.js';
 import path from 'node:path';
 
 interface ServingBroker {
@@ -112,8 +113,7 @@ test('Windows 交接八条实际专用路由，保留进行中的原生轮次并
     const serving=outcome.servingGeneration;
     if(outcome.restarted&&serving)await fixture.wait(async()=>{
       startupTrace=await readStartupTrace();
-      const complete=startupTrace?.slice(0,startupTrace.lastIndexOf('\n'))??'';
-      const stages=complete.split('\n').filter(Boolean).map(line=>JSON.parse(line) as StartupStage)
+      const stages=parseCompleteJsonl<StartupStage>(startupTrace??'')
         .filter(stage=>stage.edge==='end'&&stage.pid===serving.pid);
       listenStage=stages.find(stage=>stage.stage==='listen');
       servingStage=stages.find(stage=>stage.stage==='serving'&&stage.generation===serving.generation);

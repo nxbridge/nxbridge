@@ -43,8 +43,10 @@ export async function pruneDeadProcessRecords(home:string,options:{retention?:Pa
   }catch(error){if((error as BridgeError).code!=='runtime_ambiguous')throw error;}
   const childRoles=new Set(['claude-child','claude-worker','host-control']);
   for(const peerId of new Set(snapshot.records.filter(record=>childRoles.has(record.role)).flatMap(record=>record.peerId?[record.peerId]:[]))){
-    const generation=childGeneration(home,claudeChild(home,peerId));
-    for(const role of childRoles)bindings.set(role+':'+peerId,generation);
+    try{
+      const generation=childGeneration(home,claudeChild(home,peerId));
+      for(const role of childRoles)bindings.set(role+':'+peerId,generation);
+    }catch(error){notes.push('托管子进程代次无法核验，保留原证明 '+peerId+'：'+describeError(error));}
   }
   const currentGeneration=(record:OwnedProcessRecord)=>record.role==='claude-native'?nativeGeneration(nativeOwnership(home,record.peerId!)):
     record.role==='codex-runtime'?runtimeGeneration(home,runtimeFor(home,{peerId:record.peerId!})?.value):childRoles.has(record.role)?childGeneration(home,claudeChild(home,record.peerId!)):undefined;

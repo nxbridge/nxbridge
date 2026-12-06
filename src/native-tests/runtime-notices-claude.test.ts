@@ -20,6 +20,7 @@ import { stopOwnedProcess } from '../process/process-stop.js';
 import { reserveBrokerStartup } from '../broker/broker-startup.js';
 import { installedCacheDirectories } from '../install/installation.js';
 import {delay} from '../shared/time.js';
+import {readJsonAfterWrite} from '../shared/file-observation.js';
 import {resolveCli} from '../process/host-command.js';
 import {windowsPowerShell} from '../shared/windows-tools.js';
 import { pairLegacyClaude } from './legacy-claude-fixture.js';
@@ -96,7 +97,7 @@ function probeNativeNotices(original:string,eventsFile:string):string{
 test('官方 Claude：被动事实不启动空闲轮次、正常下一轮可见；搭档这一轮失败经原生队列真实叫醒一次；broker 离线及重启保持被动', {skip:!['win32','linux'].includes(process.platform),timeout:170000},async t=>{
   const temp=temporaryDirectory(),directory=temp.directory,home=path.join(directory,'bridge'),claudehome=path.join(directory,'claude'),codexhome=path.join(directory,'codex');
   for(const d of [home,claudehome,codexhome])mkdirSync(d,{recursive:true});
-  const requests:{body:any;at:number}[]=[],nativeEvents=path.join(directory,'native-events.json');let targetId='',sourceId='',pairId='';
+  const requests:{body:any;at:number}[]=[],nativeEvents=path.join(directory,'native-events.json');let targetId='',sourceId='',pairId='',observationDeadline=performance.now();
   const targets:ReturnType<typeof spawn>[]=[];let completed=false,phase='启动原生 Claude';
 
   const startedAt=Date.now(),mark=(name:string)=>{phase=name;process.stderr.write(`[runtime-notices +${Date.now()-startedAt}ms] ${name}
@@ -117,7 +118,7 @@ test('官方 Claude：被动事实不启动空闲轮次、正常下一轮可见�
   await new Promise<void>(resolve=>model.listen(0,'127.0.0.1',resolve));
   const env:NodeJS.ProcessEnv={NXBRIDGE_HOME:home,CLAUDE_CONFIG_DIR:claudehome,CODEX_HOME:codexhome,ANTHROPIC_API_KEY:'nxbridge-runtime-test-key',ANTHROPIC_BASE_URL:`http://127.0.0.1:${(model.address() as AddressInfo).port}`,DISABLE_AUTOUPDATER:'1',DISABLE_TELEMETRY:'1',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'},restoreEnvironment=overrideEnvironment(env);
   t.after(async()=>{
-    if(!completed){let status:any;try{status=await brokerCall('status',{}, {home,start:false,timeout:2000});}catch(error){status=String(error);}let notices:unknown;try{const db=new DatabaseSync(path.join(home,'nxbridge.db'),{readOnly:true});try{notices=db.prepare('SELECT key,value FROM settings WHERE key IN (?,?,?)').all('healthNoticeAdmission:'+sourceId,'turnHealthDelivery:'+status.pair?.id+':'+sourceId,'pairIssues:'+targetId).map(row=>({key:row.key,value:JSON.parse(row.value as string)}));}finally{db.close();}}catch(error){notices=String(error);}t.diagnostic(JSON.stringify({phase,nativeEvents:observedEvents(),requests:mainRequestsSummary(),notices,status:typeof status==='string'?status:{pair:status.pair,peers:status.peers?.map((p:any)=>({id:p.id,state:p.state,runtime:p.runtime})),endpoints:status.endpoints,messages:status.messages?.map((m:any)=>({id:m.id,from:m.from,state:m.state,attempts:m.attempts}))},log:existsSync(path.join(home,'run','broker.log'))?readFileSync(path.join(home,'run','broker.log'),'utf8').slice(-2500):''}));}
+    if(!completed){let status:any;try{status=await brokerCall('status',{}, {home,start:false,timeout:2000});}catch(error){status=String(error);}let notices:unknown;try{const db=new DatabaseSync(path.join(home,'nxbridge.db'),{readOnly:true});try{notices=db.prepare('SELECT key,value FROM settings WHERE key IN (?,?,?)').all('healthNoticeAdmission:'+sourceId,'turnHealthDelivery:'+status.pair?.id+':'+sourceId,'pairIssues:'+targetId).map(row=>({key:row.key,value:JSON.parse(row.value as string)}));}finally{db.close();}}catch(error){notices=String(error);}t.diagnostic(JSON.stringify({phase,nativeEvents:await observedEvents(performance.now()).catch(error=>({error:String(error)})),requests:mainRequestsSummary(),notices,status:typeof status==='string'?status:{pair:status.pair,peers:status.peers?.map((p:any)=>({id:p.id,state:p.state,runtime:p.runtime})),endpoints:status.endpoints,messages:status.messages?.map((m:any)=>({id:m.id,from:m.from,state:m.state,attempts:m.attempts}))},log:existsSync(path.join(home,'run','broker.log'))?readFileSync(path.join(home,'run','broker.log'),'utf8').slice(-2500):''}));}
     for(const child of targets)if(child.exitCode===null&&child.signalCode===null){const exit=once(child,'exit');child.kill();await exit;}
     await temp.cleanup();
     model.closeAllConnections();await new Promise<void>(resolve=>model.close(()=>resolve()));restoreEnvironment();
@@ -142,9 +143,9 @@ test('官方 Claude：被动事实不启动空闲轮次、正常下一轮可见�
   await pairLegacyClaude(home,directory,{...DEFAULT_CONFIG,compatibilityWake:'strict',claudeHome:claudehome},targetId);
   await brokerCall('send',{actor:{host:'codex',sessionId:'fixture',callId:'boot'},message:'请向搭档发一条持久队列探针，然后结束这一轮。'});
   const main=()=>requests.filter(r=>r.body.tools?.some((tool:any)=>tool.name==='ListAgents'));
-  function observedEvents():any[]{try{return JSON.parse(readFileSync(nativeEvents,'utf8'));}catch{return[];}}
+  function observedEvents(deadline=observationDeadline):Promise<any[]>{return readJsonAfterWrite<any[]>(nativeEvents,deadline,{missing:true});}
   function mainRequestsSummary(){return requests.map(r=>{const messages=JSON.stringify(r.body.messages),noticeAt=messages.lastIndexOf('system_notice source=runtime_monitor');return{at:r.at,main:r.body.tools?.some((tool:any)=>tool.name==='ListAgents'),notices:['nxbridge notice pickup ','system_notice source=runtime_monitor','system_notice source=pair_anomaly','NATIVE_CODEX_TERMINAL_FAILED','native host exited','reachable again','broker endpoint unavailable','bridge restarted'].filter(text=>messages.includes(text)),...(noticeAt>=0?{latestNotice:messages.slice(noticeAt,noticeAt+650)}:{})};});}
-  const waitUntil=async(predicate:()=>Promise<boolean>|boolean,timeout=30000)=>{const end=Date.now()+timeout;while(!await predicate()){assert.ok(Date.now()<end,phase+'：原生运行时通知等待超时');await delay(150);}};
+  const waitUntil=async(predicate:()=>Promise<boolean>|boolean,timeout=30000)=>{const end=performance.now()+timeout;observationDeadline=end;while(!await predicate()){assert.ok(performance.now()<end,phase+'：原生运行时通知等待超时');await delay(150);}};
 
 
   const advanceNoticeCadence=()=>{
@@ -158,15 +159,15 @@ test('官方 Claude：被动事实不启动空闲轮次、正常下一轮可见�
   };
   await waitUntil(async()=>{const status=await brokerCall('status');const c=status.peers.find((p:any)=>p.id===status.pair?.claude);sourceId=c?.id??'';pairId=status.pair?.id??'';return c?.state==='ready'&&status.messages.some((m:any)=>m.from===sourceId&&m.state==='accepted');},60000);
   mark('等待原生初始化和首轮完全结束');
-  await waitUntil(async()=>new Set(observedEvents().filter(e=>e.event==='clock-tick').map(e=>e.clock)).size===2&&observedEvents().some(e=>e.event==='turn.complete'&&!e.agentId)&&(await brokerCall('status')).peers.find((p:any)=>p.id===sourceId)?.state==='ready');
+  await waitUntil(async()=>{const events=await observedEvents();return new Set(events.filter(e=>e.event==='clock-tick').map(e=>e.clock)).size===2&&events.some(e=>e.event==='turn.complete'&&!e.agentId)&&(await brokerCall('status')).peers.find((p:any)=>p.id===sourceId)?.state==='ready';});
   assert.notEqual((await brokerCall('status')).peers.find((p:any)=>p.id===sourceId)?.permission,'unknown','原生 classic 事件必须提供已观察的权限模式，不从测试配置推断');
   assert.ok(main().some(r=>JSON.stringify(r.body.messages).includes('nxbridge tip (auto length check, not judgment')),'真实 Claude 请求未收到长报告提示');
-  const preparedSince=(text:string,at:number)=>observedEvents().some(e=>e.event==='control-result'&&e.operation==='monitor-prepare'&&e.at>=at&&e.exitCode===0&&e.result?.includes(text));
+  const preparedSince=async(text:string,at:number)=>(await observedEvents()).some(e=>e.event==='control-result'&&e.operation==='monitor-prepare'&&e.at>=at&&e.exitCode===0&&e.result?.includes(text));
   const naturalTurn=async(text:string)=>{
-    const before=main().length,turns=observedEvents().filter(e=>e.event==='turn.complete'&&!e.agentId).length;
+    const before=main().length,turns=(await observedEvents()).filter(e=>e.event==='turn.complete'&&!e.agentId).length;
     const status=await brokerCall('status'),source=status.peers.find((p:any)=>p.id===targetId),receiver=status.peers.find((p:any)=>p.id===sourceId),endpoint=status.endpoints.find((e:any)=>e.peerId===sourceId&&e.active),adapter=new ClaudeAdapter(DEFAULT_CONFIG),id='natural-'+Date.now();
     try{await adapter.deliver(receiver,endpoint,{...status.messages[0],id,from:source.id,to:receiver.id,body:text,notice:false},source);}finally{adapter.close();}
-    await waitUntil(async()=>main().length>before&&observedEvents().filter(e=>e.event==='turn.complete'&&!e.agentId).length>turns&&(await brokerCall('status')).peers.find((p:any)=>p.id===sourceId)?.state==='ready');
+    await waitUntil(async()=>main().length>before&&(await observedEvents()).filter(e=>e.event==='turn.complete'&&!e.agentId).length>turns&&(await brokerCall('status')).peers.find((p:any)=>p.id===sourceId)?.state==='ready');
     return main().slice(before);
   };
 
@@ -179,8 +180,8 @@ test('官方 Claude：被动事实不启动空闲轮次、正常下一轮可见�
       db.exec('COMMIT');
     }finally{if(db.isTransaction)db.exec('ROLLBACK');db.close();}
   };
-  const monitorsSince=(at:number)=>observedEvents().filter(e=>e.event==='monitor'&&e.at>=at);
-  const controlsSince=(operations:string[],at:number)=>observedEvents().filter(e=>e.event==='control-result'&&operations.includes(e.operation)&&e.at>=at);
+  const monitorsSince=async(at:number)=>(await observedEvents()).filter(e=>e.event==='monitor'&&e.at>=at);
+  const controlsSince=async(operations:string[],at:number)=>(await observedEvents()).filter(e=>e.event==='control-result'&&operations.includes(e.operation)&&e.at>=at);
   mark('搭档这一轮失败：真实 Claude 经原生队列被叫醒一次');
   const failedTurn='NATIVE_CODEX_TERMINAL_FAILED',failedAt=Date.now(),wakeBaseline=main().length,messagesBefore=(await brokerCall('status')).messages.length;
   const fixture=targets.at(-1)!,fixtureIdentity=await processIdentity(fixture.pid!);
@@ -192,16 +193,16 @@ test('官方 Claude：被动事实不启动空闲轮次、正常下一轮可见�
   mark('告知推进到第 3 档，等插件留下');
   const heldAt=Date.now();
   rewind((_db,update)=>update('pairIssues:'+targetId,value=>({...value,issues:value.issues.map((issue:any)=>issue.kind==='delivery_accepted'?{...issue,firstSeenAt:Date.now()-181000}:issue)})));
-  await waitUntil(()=>monitorsSince(heldAt).some(e=>(e.health?.notices??[]).some((n:any)=>n.tier===3&&n.wake===false)));await delay(300);
-  assert.equal(controlsSince(['monitor-enqueue','monitor-prepare'],heldAt).length,0,'告知留在插件里：不领取、不唤醒');assert.equal(main().length,wakeBaseline);
+  await waitUntil(async()=>(await monitorsSince(heldAt)).some(e=>(e.health?.notices??[]).some((n:any)=>n.tier===3&&n.wake===false)));await delay(300);
+  assert.equal((await controlsSince(['monitor-enqueue','monitor-prepare'],heldAt)).length,0,'告知留在插件里：不领取、不唤醒');assert.equal(main().length,wakeBaseline);
   mark('失败已观测，推进 30 秒起点');
   rewind((_db,update)=>update('pairIssues:'+targetId,value=>({...value,issues:value.issues.map((issue:any)=>issue.kind==='turn_failed'?{...issue,firstSeenAt:Date.now()-31000}:issue)})));
   await waitUntil(()=>main().slice(wakeBaseline).some(r=>JSON.stringify(r.body.messages).includes(failedTurn)),60000);
   mark('叫醒轮次已发出，等待结束');
-  await waitUntil(async()=>observedEvents().some(e=>e.event==='turn.complete'&&!e.agentId&&e.at>=failedAt)&&(await brokerCall('status')).peers.find((p:any)=>p.id===sourceId)?.state==='ready');
+  await waitUntil(async()=>(await observedEvents()).some(e=>e.event==='turn.complete'&&!e.agentId&&e.at>=failedAt)&&(await brokerCall('status')).peers.find((p:any)=>p.id===sourceId)?.state==='ready');
   const woken=JSON.stringify(main().slice(wakeBaseline).map(r=>r.body.messages));
   assert.match(woken,/system_notice source=pair_anomaly/);assert.match(woken,/will not resume this work by itself/);assert.match(woken,/native error: exceeded retry limit, last status: 429/);
-  assert.equal(controlsSince(['monitor-enqueue'],failedAt).filter(e=>e.exitCode===0).length,1,'终态失败经原生唤醒队列叫醒一次');
+  assert.equal((await controlsSince(['monitor-enqueue'],failedAt)).filter(e=>e.exitCode===0).length,1,'终态失败经原生唤醒队列叫醒一次');
 
   const first=main().slice(wakeBaseline).find(r=>JSON.stringify(r.body.messages).includes(failedTurn));
   assert.match(JSON.stringify(first?.body.messages),/remain accepted for 2\+ min/,'告知随同一次唤醒附上');
@@ -222,14 +223,14 @@ test('官方 Claude：被动事实不启动空闲轮次、正常下一轮可见�
 
   const rewoundAt=Date.now();
   rewind((db,update)=>{const at=Date.now()-300001;update(incidentKey,value=>({...value,since:at}));assert.ok(db.prepare("UPDATE messages SET created_at=? WHERE sender=? AND recipient=? AND state='accepted'").run(at,sourceId,targetId).changes>=1,'缺少仍在等待的消息');});
-  assert.equal(monitorsSince(killedAt).filter(e=>e.at<rewoundAt).some(e=>(e.health?.notices??[]).length>0),false,'第 1 档不进入模型通知');
-  await waitUntil(()=>monitorsSince(rewoundAt).some(e=>(e.health?.notices??[]).some((n:any)=>n.tier===3&&n.wake===false)));await delay(500);
+  assert.equal((await monitorsSince(killedAt)).filter(e=>e.at<rewoundAt).some(e=>(e.health?.notices??[]).length>0),false,'第 1 档不进入模型通知');
+  await waitUntil(async()=>(await monitorsSince(rewoundAt)).some(e=>(e.health?.notices??[]).some((n:any)=>n.tier===3&&n.wake===false)));await delay(500);
   mark('插件已收到第 3 档被动事实，开始正常下一轮');
   assert.equal(main().length,baseline,'被动事实不能启动模型轮次');
-  assert.equal(controlsSince(['monitor-enqueue'],killedAt).length,0,'被动事实不得使用原生唤醒队列');
-  assert.equal(preparedSince('native host exited',killedAt),false,'被动事实留到下一个安全边界才取正文');
+  assert.equal((await controlsSince(['monitor-enqueue'],killedAt)).length,0,'被动事实不得使用原生唤醒队列');
+  assert.equal(await preparedSince('native host exited',killedAt),false,'被动事实留到下一个安全边界才取正文');
   assert.ok((await naturalTurn('继续原来的隔离验收任务')).some(r=>JSON.stringify(r.body.messages).includes('native host exited')),'正常下一轮必须看到被动附入的故障事实');
-  assert.ok(preparedSince('native host exited',killedAt),'正文在下一轮的提交边界取出');
+  assert.ok(await preparedSince('native host exited',killedAt),'正文在下一轮的提交边界取出');
   mark('停止原生 MCP 并冻结 broker 重启');
   const beforeCrash=await brokerCall('status'),bridge=beforeCrash.endpoints.find((e:any)=>e.peerId===sourceId&&e.active)?.bridge;
   assert.ok(bridge?.pid,'原生 Claude MCP 未登记自身 PID');assert.equal((await processIdentity(bridge.pid)).startedAt,bridge.procStart);
@@ -242,25 +243,25 @@ test('官方 Claude：被动事实不启动空闲轮次、正常下一轮可见�
   try{
     mark('broker 离线期间保持被动');await stopOwnedProcess({pid:broker.pid,startedAt:broker.runtime.generation});
 
-    await waitUntil(()=>monitorsSince(brokerKilledAt).some(e=>e.health!==undefined));await delay(500);
+    await waitUntil(async()=>(await monitorsSince(brokerKilledAt)).some(e=>e.health!==undefined));await delay(500);
     assert.equal(main().length,offlineBaseline,'broker 离线监测不得启动模型');
-    assert.equal(controlsSince(['monitor-enqueue','monitor-prepare'],brokerKilledAt).length,0,'离线不足两分钟不领取通知');
+    assert.equal((await controlsSince(['monitor-enqueue','monitor-prepare'],brokerKilledAt)).length,0,'离线不足两分钟不领取通知');
   }finally{await releaseStartup();}
   const restartReleasedAt=Date.now();
 
   mark('等待 broker 重启后保持被动');
   await waitUntil(async()=>{try{await brokerCall('ping',{}, {start:false,timeout:1000});return true;}catch{return false;}},45000);
-  mark('broker 已恢复，等待一次插件监测');const restartedAt=Date.now();await waitUntil(()=>monitorsSince(restartedAt).some(e=>e.health!==undefined),30000);await delay(500);
+  mark('broker 已恢复，等待一次插件监测');const restartedAt=Date.now();await waitUntil(async()=>(await monitorsSince(restartedAt)).some(e=>e.health!==undefined),30000);await delay(500);
   assert.equal(main().length,offlineBaseline,'重启事实不得启动模型');
-  assert.equal(controlsSince(['monitor-enqueue','monitor-prepare'],brokerKilledAt).length,0,'重启事实只在查询时可见（第 2 档），不推送');
+  assert.equal((await controlsSince(['monitor-enqueue','monitor-prepare'],brokerKilledAt)).length,0,'重启事实只在查询时可见（第 2 档），不推送');
   assert.ok((setting(incidentKey)?.notices??[]).some((n:any)=>n.kind==='bridge_restart'&&n.state==='pending'&&n.message.includes('bridge restarted')),'重启事实保留为查询时可见的第 2 档');
   const launchFile=path.join(home,'run','launch-broker.json'),launch=existsSync(launchFile)?JSON.parse(readFileSync(launchFile,'utf8')):undefined;
-  t.diagnostic(JSON.stringify({brokerRestart:{noticeAfterReleaseMs:Date.now()-restartReleasedAt,launchAfterReleaseMs:launch?.spawnedAt?launch.spawnedAt-restartReleasedAt:null,clockTicks:observedEvents().filter(e=>e.event==='clock-tick'&&e.at>=restartReleasedAt).map(e=>({clock:e.clock,afterReleaseMs:e.at-restartReleasedAt}))}}));
+  t.diagnostic(JSON.stringify({brokerRestart:{noticeAfterReleaseMs:Date.now()-restartReleasedAt,launchAfterReleaseMs:launch?.spawnedAt?launch.spawnedAt-restartReleasedAt:null,clockTicks:(await observedEvents()).filter(e=>e.event==='clock-tick'&&e.at>=restartReleasedAt).map(e=>({clock:e.clock,afterReleaseMs:e.at-restartReleasedAt}))}}));
   const status=await brokerCall('status'),outgoing=status.messages.filter((m:any)=>m.from===sourceId);assert.ok(outgoing.length);assert.ok(outgoing.every((m:any)=>m.state==='accepted'&&m.attempts===0));
   assert.equal(status.messages.some((m:any)=>/runtime monitor/.test(m.body)),false);assert.ok(main().every(r=>!(r.body.messages??[]).some((m:any)=>JSON.stringify(m).includes('claude.status()'))));
   assert.equal(main().some(r=>JSON.stringify(r.body.messages).includes('nxbridge notice pickup ')),false,'取件协议不能泄露到模型请求');
-  assert.equal(controlsSince(['monitor-enqueue'],failedAt).length,1,'整个会话只有终态失败使用原生唤醒队列，且只用一次');
-  assert.equal(['reachable again','bridge restarted','broker endpoint unavailable'].some(text=>preparedSince(text,0)),false,'恢复、重启和短暂离线事实不推送给模型');
+  assert.equal((await controlsSince(['monitor-enqueue'],failedAt)).length,1,'整个会话只有终态失败使用原生唤醒队列，且只用一次');
+  assert.equal((await Promise.all(['reachable again','bridge restarted','broker endpoint unavailable'].map(text=>preparedSince(text,0)))).some(Boolean),false,'恢复、重启和短暂离线事实不推送给模型');
   t.diagnostic('实际 Claude Mod：终态失败经原生队列叫醒一次；被动事实不启动轮次、下一轮附入可见；broker 离线与重启保持被动；信息通知自动模型轮次为 0，真实付费模型调用为 0。');
   completed=true;
 });

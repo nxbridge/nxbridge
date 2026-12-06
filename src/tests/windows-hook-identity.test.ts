@@ -142,7 +142,7 @@ for(const host of ['codex','claude'] as const)test('Windows 原生 '+host+' 助�
 test('Windows 持久 Job 只列出本次成员，根退出后仍回收后代且不影响旁边进程',{skip:process.platform!=='win32',timeout:30000},async t=>{
   if(!await requireIndependentWindows(t))return;
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),ready=path.join(temp.directory,'ready.json');mkdirSync(path.join(home,'run'),{recursive:true});
-  const source="const{spawn}=require('node:child_process');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true,detached:true});child.once('spawn',()=>require('node:fs').writeFileSync(process.argv[1],JSON.stringify({pid:child.pid})));setInterval(()=>{},1000);";
+  const source="const{spawn}=require('node:child_process'),fs=require('node:fs'),file=process.argv[1];const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true,detached:true});child.once('spawn',()=>{fs.writeFileSync(file+'.tmp',JSON.stringify({pid:child.pid}));fs.renameSync(file+'.tmp',file);});setInterval(()=>{},1000);";
   const root=await launchIndependentWindows({home,executable:process.execPath,args:['-e',source,ready],cwd:home,env:{...process.env},logfile:path.join(home,'run','root.log'),role:'codex-runtime',launchId:randomUUID()});
   const unrelated=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:'ignore'}),otherClosed=once(unrelated,'close');
   t.after(async()=>{try{await releaseOwnedProcess(root);}finally{if(unrelated.exitCode===null&&unrelated.signalCode===null)unrelated.kill();await otherClosed;await temp.cleanup();}});
@@ -205,7 +205,7 @@ test('Windows 持有器在连接等待请求时可自然结束并保留准确的
 test('Windows 包装器提前退出后交接真实宿主句柄，宿主退出会回收 Job 后代和持有进程',{skip:process.platform!=='win32',timeout:30000},async t=>{
   if(!await requireIndependentWindows(t))return;
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),ready=path.join(temp.directory,'native.json'),stop=path.join(temp.directory,'native-exit');mkdirSync(path.join(home,'run'),{recursive:true});
-  const native="const{spawn}=require('node:child_process'),fs=require('node:fs');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true,detached:true});fs.writeFileSync(process.argv[1],JSON.stringify({native:process.pid,child:child.pid}));setInterval(()=>{if(fs.existsSync(process.argv[2]))process.exit(0);},25);";
+  const native="const{spawn}=require('node:child_process'),fs=require('node:fs'),file=process.argv[1];const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true,detached:true});fs.writeFileSync(file+'.tmp',JSON.stringify({native:process.pid,child:child.pid}));fs.renameSync(file+'.tmp',file);setInterval(()=>{if(fs.existsSync(process.argv[2]))process.exit(0);},25);";
   const wrapper="const{spawn}=require('node:child_process');const child=spawn(process.execPath,['-e',"+JSON.stringify(native)+",...process.argv.slice(1)],{stdio:'ignore',windowsHide:true,detached:true});child.unref();";
   const root=await launchIndependentWindows({home,executable:process.execPath,args:['-e',wrapper,ready,stop],cwd:home,env:process.env,logfile:path.join(home,'run','root.log'),role:'codex-runtime',launchId:randomUUID()});
   t.after(async()=>{await releaseOwnedProcess(root);await temp.cleanup();});

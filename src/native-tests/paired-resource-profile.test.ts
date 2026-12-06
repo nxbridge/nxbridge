@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { readModelBody } from './model-http-fixture.js';
 import { stringify } from 'smol-toml';
 import { temporaryDirectory } from '../tests/support/temporary.js';
+import {readCompleteJsonl} from '../tests/support/jsonl.js';
 import { preparePlugins } from '../install/setup.js';
 import { brokerCall } from '../ipc/ipc.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
@@ -64,7 +65,7 @@ test('实际双端配对 Mod 空闲资源：单变体 60 秒外部 OS 测量', {
   await codex.prompt('初始化空闲资源测量');await codex.wait(()=>codex!.output.includes('PAIRED_PROFILE_READY'),'Codex 初始化未完成',30000);
   const status=()=>brokerCall<any>('status',{}, {home,start:false}),initial=await status(),cp=initial.peers.find((peer:any)=>peer.host==='claude'&&peer.context),xp=initial.peers.find((peer:any)=>peer.host==='codex'&&peer.context);assert.ok(cp);assert.ok(xp);
   const pair=await brokerCall<any>('pair',{claude:cp.id,codex:xp.id},{home,start:false});await delay(3000);
-  const rows=()=>readdirSync(metrics).filter(file=>file.endsWith('.jsonl')).flatMap(file=>readFileSync(path.join(metrics,file),'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line)));
+  const rows=()=>readdirSync(metrics).filter(file=>file.endsWith('.jsonl')).flatMap(file=>readCompleteJsonl(path.join(metrics,file)));
   const beforeRows=rows(),exited=new Set(beforeRows.filter(row=>row.type==='exit').map(row=>row.pid)),live=beforeRows.filter(row=>row.type==='boot'&&!exited.has(row.pid)&&(row.args.includes('service')||row.args.includes('mcp'))),pids=[...live.map(row=>row.pid),claude.identity.pid,codex.identity.pid];
   const snapshot=async()=>{
     const script='$rows=@();foreach($profileId in @('+pids.join(',')+')){$p=Get-Process -Id $profileId -ErrorAction Stop;$rows+=@{pid=$p.Id;generation=$p.StartTime.ToFileTimeUtc().ToString();privateBytes=$p.PrivateMemorySize64;workingSetBytes=$p.WorkingSet64;cpuMs=$p.TotalProcessorTime.TotalMilliseconds}};ConvertTo-Json -InputObject @($rows) -Compress';

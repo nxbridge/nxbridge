@@ -180,6 +180,18 @@ const PRECONDITION_TEXT = {
   launch_provenance_missing: '找不到原来的启动记录', original_home_changed: '原来的配置目录已经变了',
   bootstrap_policy_unsupported: '这个 Codex 版本不支持 nxbridge 启动时用的严格权限，为免权限变宽先不启动',
   policy_verification_failed: '恢复后的权限和原会话对不上', policy_unknown_unstartable: '读不到原来的权限，而最严格的权限下 Codex 起不来',
+  owned_cold_resume_unconfirmed: '上次重新接回原会话没能确认成功',
+  claude_child_unverified: '托管 Claude 的运行记录核对不了',
+};
+
+const AUTO_WAIT_TEXT = {
+  owned_subscription_waiting_idle: who => `后台 ${who} 和 nxbridge 的连接还没接上：它正忙着原来的工作，空闲后会自动接上`,
+  owned_subscription_waiting: who => `后台 ${who} 和 nxbridge 的连接还没接上，会自动重新接上`,
+  takeover_unverified: who => `后台 ${who} 的会话正开在一个没法确认是 nxbridge 打开的窗口里，那个窗口关掉后会自动接回`,
+
+  restart_profile_pending_tail: who => `后台 ${who} 的会话记录正在写入，写完后会自动再核对`,
+  history_read_unverified: who => `后台 ${who} 的会话记录暂时读不全，原进程还在，稍后会自动再核对`,
+  claude_session_unverified: who => `后台 ${who} 的会话登记暂时核对不了，原进程还在，稍后会自动再核对`,
 };
 const recoveryText = (r, who) => {
   if (!r?.state) return undefined;
@@ -191,8 +203,9 @@ const recoveryText = (r, who) => {
     ? `已把你打开的 ${who} 窗口接回原配对，同一会话继续；关掉这个窗口后自动交还后台（可用 /nxbridge pair 换绑或解除）${uncertain}`
     : `后台 ${who} 已按原会话自动恢复，不用手动 resume${r.held ? `，${r.held} 条待送消息会继续投递` : ''}${uncertain}`;
   if (r.state === 'recovering') return `后台 ${who} 掉线了，正在按原会话自动恢复${r.attempts_used ? `（第 ${r.attempts_used}/${r.attempts_max} 次）` : ''}${held}${uncertain}`;
+  if (r.state === 'blocked' && AUTO_WAIT_TEXT[r.precondition]) return `${AUTO_WAIT_TEXT[r.precondition](who)}，消息已保留${uncertain}`;
   if (r.state === 'blocked') return `后台 ${who} 掉线了，暂时无法自动恢复：${PRECONDITION_TEXT[r.precondition] ?? '启动条件不满足'}${step}；条件满足后会自动接着恢复，消息已保留${uncertain}`;
-  if (r.state === 'exhausted') return `后台 ${who} 自动恢复${r.attempts_used ? ' ' + r.attempts_used + ' 次' : ''}都没成功，消息已保留：${r.user_step ? r.user_step : '运行 nxbridge status 查看原因'}${r.extra_used ? '' : '（Claude 也可能写明理由再试一次）'}${uncertain}`;
+  if (r.state === 'exhausted') return `后台 ${who} 自动恢复${r.attempts_used ? ' ' + r.attempts_used + ' 次' : ''}都没成功，消息已保留：${r.user_step ? r.user_step : '运行 nxbridge doctor 查看详情'}${r.extra_used ? '' : '（Claude 也可能写明理由再试一次）'}${uncertain}`;
   if (r.state === 'unknown') return `后台 ${who} 掉线了，上一次恢复结果不明，正在核对；核对清楚前不会再启动，避免同一会话同时运行两份（运行 nxbridge status 查看）${uncertain}`;
   return undefined;
 };

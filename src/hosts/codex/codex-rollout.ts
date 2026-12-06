@@ -4,6 +4,7 @@ import {closeSync,fstatSync,openSync,read as readAt,readSync,statSync,type BigIn
 import {open,type FileHandle} from 'node:fs/promises';
 import {setImmediate as yieldToIo} from 'node:timers/promises';
 import {BridgeError} from '../../shared/errors.js';
+import {settleFileRead} from '../../shared/file-observation.js';
 
 const CHUNK=64*1024,SEAM_BYTES=128;
 export const ROLLOUT_HEADER_BYTES=2*1024*1024,ROLLOUT_LINE_BYTES=4*1024*1024;
@@ -194,51 +195,65 @@ function headerAcceptor(sessionId:string|undefined,accept:(header:RolloutHeader)
   };
 }
 export async function rolloutHeader(read:RolloutRead,size:number,sessionId?:string,deadline=Infinity):Promise<RolloutHeader|undefined>{
+  return(await observeRolloutHeader(read,size,sessionId,deadline)).header;
+}
+export async function observeRolloutHeader(read:RolloutRead,size:number,sessionId?:string,deadline=Infinity):Promise<{header?:RolloutHeader;pending:boolean}>{
   let header:RolloutHeader|undefined;
-  await scanRollout(read,new RolloutFrames(0,ROLLOUT_HEADER_BYTES),Math.min(size,ROLLOUT_HEADER_BYTES+1),headerAcceptor(sessionId,value=>{header=value;}),deadline);
-  return header;
+  const frames=new RolloutFrames(0,ROLLOUT_HEADER_BYTES);
+  await scanRollout(read,frames,Math.min(size,ROLLOUT_HEADER_BYTES+1),headerAcceptor(sessionId,value=>{header=value;}),deadline);
+  return{header,pending:!header&&size<=ROLLOUT_HEADER_BYTES&&(size===0||frames.partial&&frames.offset===size)};
 }
 
 export function withRolloutSync<T>(file:unknown,sessionId:string,work:(fd:number,snapshot:BigIntStats,header:RolloutHeader,seam:RolloutSeam)=>T,
   {allowAppend=false}:{allowAppend?:boolean}={}):T|undefined{
   if(typeof file!=='string'||!file||!sessionId)return;
-  let fd:number|undefined;
-  try{
-    fd=openSync(file,'r');const snapshot=fstatSync(fd,{bigint:true}),size=Number(snapshot.size);
-    if(!snapshot.isFile()||!Number.isSafeInteger(size))return;
-    const seam=readRolloutSeamSync(fd,size);
-    let header:RolloutHeader|undefined;const frames=new RolloutFrames(0,ROLLOUT_HEADER_BYTES),accept=headerAcceptor(sessionId,value=>{header=value;});
-    let stopped=false;
-    while(!stopped&&frames.offset<Math.min(size,ROLLOUT_HEADER_BYTES+1)){
-      const length=Math.min(CHUNK,size-frames.offset,ROLLOUT_HEADER_BYTES+1-frames.offset),bytes=readRolloutBytesSync(fd,frames.offset,length);
-      if(bytes.length!==length)return;
-      frames.push(bytes,frame=>{const result=accept(frame);stopped=result===false;return result;});
-    }
-    if(!header)return;
-    const result=work(fd,snapshot,header,seam),current=currentRollout(file,snapshot,allowAppend);
-    if(current.size!==snapshot.size){
-      if(!readRolloutSeamSync(fd,size).bytes.equals(seam.bytes))throw rolloutChanged();
-      currentRollout(file,current,true);
-    }
-    return result;
-  }catch{return;}finally{if(fd!==undefined)closeSync(fd);}
+  for(let attempt=0;attempt<2;attempt++){
+    let fd:number|undefined;
+    try{
+      fd=openSync(file,'r');const snapshot=fstatSync(fd,{bigint:true}),size=Number(snapshot.size);
+      if(!snapshot.isFile()||!Number.isSafeInteger(size))return;
+      const seam=readRolloutSeamSync(fd,size);
+      let header:RolloutHeader|undefined;const frames=new RolloutFrames(0,ROLLOUT_HEADER_BYTES),accept=headerAcceptor(sessionId,value=>{header=value;});
+      let stopped=false;
+      while(!stopped&&frames.offset<Math.min(size,ROLLOUT_HEADER_BYTES+1)){
+        const length=Math.min(CHUNK,size-frames.offset,ROLLOUT_HEADER_BYTES+1-frames.offset),bytes=readRolloutBytesSync(fd,frames.offset,length);
+        if(bytes.length!==length)throw rolloutChanged();
+        frames.push(bytes,frame=>{const result=accept(frame);stopped=result===false;return result;});
+      }
+      if(!header){if(size<=ROLLOUT_HEADER_BYTES&&(size===0||frames.partial&&frames.offset===size))continue;return;}
+      const result=work(fd,snapshot,header,seam),current=currentRollout(file,snapshot,allowAppend);
+      if(current.size!==snapshot.size){
+        if(!readRolloutSeamSync(fd,size).bytes.equals(seam.bytes))throw rolloutChanged();
+        currentRollout(file,current,true);
+      }
+      return result;
+    }catch(error){
+      if(!(error instanceof BridgeError)||error.code!=='history_changed')return;
+    }finally{if(fd!==undefined)closeSync(fd);}
+  }
 }
 
 
-export async function readCodexRolloutHeader(file:string,sessionId?:string):Promise<RolloutHeader|undefined>{
-  const fd=await open(file,'r').catch(()=>undefined);if(!fd)return;
+export async function readCodexRolloutHeader(file:string,sessionId?:string,deadline=Infinity):Promise<RolloutHeader|undefined>{
+  const first=await readRolloutHeader(file,sessionId,deadline);if(!first.pending)return first.header;
+  const until=Math.min(deadline,performance.now()+250);if(performance.now()>=until)return;
+  return(await settleFileRead(()=>readRolloutHeader(file,sessionId,until),value=>value.pending,until)).header;
+}
+
+async function readRolloutHeader(file:string,sessionId:string|undefined,deadline:number):Promise<{header?:RolloutHeader;pending:boolean}>{
+  const fd=await open(file,'r').catch(()=>undefined);if(!fd)return{pending:false};
   try{
     const snapshot=await fd.stat({bigint:true}),size=Number(snapshot.size);
-    if(!snapshot.isFile()||!Number.isSafeInteger(size))return;
-    const read=rolloutReads(fd),header=await rolloutHeader(read,size,sessionId);
+    if(!snapshot.isFile()||!Number.isSafeInteger(size))return{pending:false};
+    const read=rolloutReads(fd),observation=await observeRolloutHeader(read,size,sessionId,deadline),{header}=observation;
     const current=currentRollout(file,snapshot,true);
     if(header&&current.size!==snapshot.size){
 
       const latestSize=Number(current.size),seam=await readRolloutSeam(read,latestSize);
-      const latest=await rolloutHeader(read,latestSize,sessionId);
+      const latest=await observeRolloutHeader(read,latestSize,sessionId,deadline);
       await settleRollout(file,current,read,seam);
       return latest;
     }
-    return header;
-  }catch{return;}finally{await fd.close();}
+    return observation;
+  }catch(error){return{pending:error instanceof BridgeError&&error.code==='history_changed'};}finally{await fd.close();}
 }

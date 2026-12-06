@@ -1,5 +1,5 @@
 import {existsSync} from 'node:fs';
-import { planCodexResume, readSessionProfile, resumeSession, snapshotLiveSession, verifyRestartProfileCurrent, type SessionPolicy, type SessionProfile } from './codex-session-profile.js';
+import { assertSessionProfileAvailable, planCodexResume, readSessionProfile, resumeSession, settleSessionProfile, snapshotLiveSession, verifyRestartProfileCurrent, type SessionPolicy, type SessionProfile } from './codex-session-profile.js';
 import {BridgeError,RuntimeRecoveryHold,describeError} from '../../shared/errors.js';
 import {type Endpoint,type Peer} from '../../types.js';
 import {readJson} from '../../shared/files.js';
@@ -154,7 +154,8 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
   }
   let profile:SessionProfile;
   try{
-    profile=options.profile??acquired??await timeCodexRestart('profile_snapshot',()=>codexThreadIdle(live.thread)?snapshotLiveSession(rpc,id,live.thread.path!,options.verifyResume):readSessionProfile(live.thread.path,id));
+    profile=options.profile??acquired??await timeCodexRestart('profile_snapshot',()=>codexThreadIdle(live.thread)?snapshotLiveSession(rpc,id,live.thread.path!,options.verifyResume):settleSessionProfile(()=>readSessionProfile(live.thread.path,id),performance.now()+5000));
+    assertSessionProfileAvailable(profile);
     if(!profile.verified||!profile.complete)throw new BridgeError('profile_unavailable','无法核验原会话完整持久设置，未停止原运行时。');
     if(options.restoring)planCodexResume(id,profile,peer.cwd,{exact:true});
   }catch(error){

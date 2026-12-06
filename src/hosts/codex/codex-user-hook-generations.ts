@@ -148,33 +148,40 @@ function regularFileMtime(file:string):number|undefined{
 
 function approvalProvenance(configHome:string,now:number,cache?:ApprovalCache):ApprovalProvenance|undefined{
   const file=path.join(configHome,'config.toml');
-  let handle:number|undefined;
-  let stamp:string|undefined;
-  try{
-    const entry=lstatSync(file,{throwIfNoEntry:false});
-    if(!entry?.isFile()||entry.mtimeMs<=0||entry.mtimeMs>now){cache?.delete(configHome);return;}
-    const identity=(stat:typeof entry)=>`${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
-    stamp=identity(entry);
-    const previous=cache?.get(configHome);
-    if(previous?.stamp===stamp)return previous.value;
-    handle=openSync(file,'r');
-    if(identity(fstatSync(handle))!==stamp)return;
-    const config=parse(readFileSync(handle,'utf8')) as {hooks?:{state?:Record<string,{trusted_hash?:string;trusted_content_hash?:string}>}};
-    const entries:ApprovalEntries={};
-    for(const [key,state] of Object.entries(config.hooks?.state??{})){
-      if(!key.startsWith('nxbridge@nxbridge-local:')||typeof state?.trusted_hash!=='string'||!state.trusted_hash)continue;
-      const hash=state.trusted_hash.includes('/')||typeof state.trusted_content_hash!=='string'?
-        state.trusted_hash:state.trusted_hash+'/'+state.trusted_content_hash;
-      entries[key]=hash;
-    }
-    const value={at:entry.mtimeMs,entries};
-    cache?.set(configHome,{stamp,value});
-    return value;
-  }catch(error){
+  for(let attempt=0;attempt<2;attempt++){
+    let handle:number|undefined;
+    let stamp:string|undefined;
+    try{
+      const entry=lstatSync(file,{throwIfNoEntry:false});
+      if(!entry?.isFile()||entry.mtimeMs<=0||entry.mtimeMs>now){cache?.delete(configHome);return;}
+      const identity=(stat:typeof entry)=>`${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
+      stamp=identity(entry);
+      const previous=cache?.get(configHome);
+      if(previous?.stamp===stamp)return previous.value;
+      handle=openSync(file,'r');
+      if(identity(fstatSync(handle))!==stamp){cache?.delete(configHome);continue;}
+      const text=readFileSync(handle,'utf8');
 
-    if(stamp&&error instanceof Error&&!(error as NodeJS.ErrnoException).code)cache?.set(configHome,{stamp});
+      if(identity(fstatSync(handle))!==stamp||identity(lstatSync(file))!==stamp){cache?.delete(configHome);continue;}
+      const config=parse(text) as {hooks?:{state?:Record<string,{trusted_hash?:string;trusted_content_hash?:string}>}};
+      const entries:ApprovalEntries={};
+      for(const [key,state] of Object.entries(config.hooks?.state??{})){
+        if(!key.startsWith('nxbridge@nxbridge-local:')||typeof state?.trusted_hash!=='string'||!state.trusted_hash)continue;
+        const hash=state.trusted_hash.includes('/')||typeof state.trusted_content_hash!=='string'?
+          state.trusted_hash:state.trusted_hash+'/'+state.trusted_content_hash;
+        entries[key]=hash;
+      }
+      const value={at:entry.mtimeMs,entries};
+      cache?.set(configHome,{stamp,value});
+      return value;
+    }catch(error){
+      if(attempt===0&&stamp&&error instanceof Error&&(!(error as NodeJS.ErrnoException).code||(error as NodeJS.ErrnoException).code==='ENOENT')){cache?.delete(configHome);continue;}
+
+      if(stamp&&error instanceof Error&&!(error as NodeJS.ErrnoException).code)cache?.set(configHome,{stamp});
+      return;
+    }
+    finally{if(handle!==undefined)closeSync(handle);}
   }
-  finally{if(handle!==undefined)closeSync(handle);}
 }
 
 function legacyProvenance(caches:readonly string[],now:number,approval?:ApprovalProvenance):LegacyProvenance|null{

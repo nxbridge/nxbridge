@@ -98,6 +98,19 @@ test('托管 Claude 的已绑定原生代次替代旧 worker、child 和控制�
   assert.deepEqual(ownedProcesses(home).records.map(record=>record.id),[current.id]);assert.equal(liveProcess(process.pid),true);
 });
 
+test('一个托管文件无法核验时保留该成员的证明，独立的失效代次照常清理',async t=>{
+  const temp=temporaryDirectory(),home=temp.directory,identity=await processIdentity(process.pid),peerId=randomUUID();
+  t.after(async()=>{for(const record of ownedProcesses(home).records)forgetOwnedProcess(record);await temp.cleanup();});
+  const retained=await recordOwnedProcess(home,{role:'claude-worker',identity:{...identity,startedAt:differentGeneration(identity.startedAt)},peerId,proof:{kind:'spawn'}});
+  await recordOwnedProcess(home,{role:'proxy',identity:{...identity,startedAt:differentGeneration(identity.startedAt,2)},proof:{kind:'spawn'}});
+  const filename=claudeChildFile(home,peerId);mkdirSync(path.dirname(filename),{recursive:true});
+
+  writeFileSync(filename,'{','utf8');
+  const result=await pruneDeadProcessRecords(home,{referencedPeers:new Set([peerId])});
+  assert.equal(result.owned,1);assert.ok(result.notes.some(note=>note.includes(peerId)&&note.includes('保留原证明')));
+  assert.deepEqual(ownedProcesses(home).records.map(record=>record.id),[retained.id]);assert.equal(existsSync(filename),true);
+});
+
 test('Linux 缺少启动代号的旧托管文件不能授权退休已配对成员的进程证明',{skip:process.platform!=='linux'},async t=>{
   const temp=temporaryDirectory(),home=temp.directory,identity=await processIdentity(process.pid),peerId=randomUUID(),sessionId=randomUUID();
   t.after(async()=>{for(const record of ownedProcesses(home).records)forgetOwnedProcess(record);await temp.cleanup();});

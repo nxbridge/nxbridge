@@ -8,7 +8,7 @@ import path from 'node:path';
 import { codexRestartSourceId, completeRestartProfile, exitedRestartProfileSource, pendingCodexRestartSource, pendingRestartVerification, prepareRestartProfile, stoppedCodexRestartSource } from '../hosts/codex/codex-restart-profile.js';
 import { CodexAdapter } from '../hosts/codex/adapter.js';
 import { DEFAULT_CONFIG } from '../config/defaults.js';
-import { readSessionProfile, resumeSession, snapshotLiveSession, verifyResumedSession, requireExactRestartProfile, readLiveServiceTier, verifyRestartProfileCurrent, planCodexResume, sandboxCandidate, type SessionProfile } from '../hosts/codex/codex-session-profile.js';
+import { readSessionProfile, resumeSession, snapshotLiveSession, verifyResumedSession, requireExactRestartProfile, readLiveServiceTier, verifyRestartProfileCurrent, verifyCodexResumeAck, readAppliedSessionSettings, planCodexResume, sandboxCandidate, type SessionProfile } from '../hosts/codex/codex-session-profile.js';
 import {ROLLOUT_HEADER_BYTES} from '../hosts/codex/codex-rollout.js';
 import { removeManagedRuntime, runtimeFor, saveManagedRuntime, type ManagedRuntime } from '../hosts/managed-runtimes.js';
 import { managedMarker } from '../install/installation.js';
@@ -68,6 +68,39 @@ test('并发读取只推进完整记录，坏行不覆盖设置，活写入者�
   assert.equal(corrupted.settingsOffset,complete.settingsOffset);
   assert.deepEqual(corrupted.recoveredHistory,{fragments:1,bytes:Buffer.byteLength(broken)});
   await assert.rejects(verifyRestartProfileCurrent(complete,{current:corrupted}),{code:'restart_profile_pending_tail'});
+});
+
+test('交接核验等待原线程补完普通输出，不误丢原配置，也不重发原生恢复',async t=>{
+  const directory=temporary(t),id='handoff-tail',file=path.join(directory,'history.jsonl');
+  const saved={...persisted,permission_profile:{type:'disabled'},model_provider_id:'fixture',cwd:directory,runtime_workspace_roots:[directory],active_permission_profile:null};
+  writeFileSync(file,row('session_meta',{id})+update(id,saved),'utf8');
+  const original=await readSessionProfile(file,id),ack={thread:{id,path:file,status:{type:'active'}},model:settings.model,modelProvider:'fixture',reasoningEffort:settings.reasoningEffort,
+    serviceTier:'priority',approvalPolicy:settings.approvalPolicy,approvalsReviewer:settings.approvalsReviewer,cwd:directory,runtimeWorkspaceRoots:[directory],activePermissionProfile:null};
+  const output=row('response_item',{type:'function_call_output',call_id:'active-tool',output:'正在追加的原生输出'});
+  const finishTail=()=>{appendFileSync(file,output.slice(0,-2),'utf8');return setTimeout(()=>appendFileSync(file,output.slice(-2),'utf8'),60);};
+  let timer=finishTail();t.after(()=>clearTimeout(timer));
+  assert.equal((await readSessionProfile(file,id)).pendingTail,true);
+  await verifyRestartProfileCurrent(original,{exact:true});
+  timer=finishTail();
+  await verifyCodexResumeAck(original,ack,{cwd:directory});
+  appendFileSync(file,update(id,{...saved,model:'changed-model'}),'utf8');
+  await assert.rejects(verifyRestartProfileCurrent(original,{exact:true}),{code:'restart_profile_changed'});
+  await assert.rejects(verifyCodexResumeAck(original,ack,{cwd:directory}),{code:'restart_profile_changed'});
+});
+
+test('持久设置读取不等待错误身份或坏档案，半条历史仍受五秒预算约束',async t=>{
+  const directory=temporary(t),id='proof-budget',file=path.join(directory,'history.jsonl');
+  writeFileSync(file,row('session_meta',{id:'foreign'})+update(id,persisted),'utf8');
+  await assert.rejects(readAppliedSessionSettings(file,id),{code:'policy_verification_failed'});
+  writeFileSync(file,'not-json\n','utf8');
+  await assert.rejects(readAppliedSessionSettings(file,id),{code:'policy_verification_failed'});
+  writeFileSync(file,row('session_meta',{id})+update(id,persisted),'utf8');
+  const original=await readSessionProfile(file,id);
+  appendFileSync(file,'{"type":"response_item","payload":','utf8');
+  const began=performance.now();
+  await assert.rejects(verifyRestartProfileCurrent(original,{exact:true}),{code:'restart_profile_pending_tail'});
+  assert.ok(performance.now()-began>=4900);
+  assert.ok(performance.now()-began<7000,'半条历史不能无限等待');
 });
 
 test('只在原写入者退出后读取无换行尾部；追加黏连坏行不冒充权限生效',async t=>{

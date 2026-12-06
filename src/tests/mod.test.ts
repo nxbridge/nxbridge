@@ -1449,7 +1449,17 @@ test('Mod 托管后台掉线自动恢复：状态栏按阶段说明进度和一�
   assert.equal(await show({...base,state:'blocked',attempts_used:0,precondition:'workspace_untrusted',user_step:'codex -C /work/sub2api'}),'后台 Codex 掉线了，暂时无法自动恢复：项目目录还没被信任（codex -C /work/sub2api）；条件满足后会自动接着恢复，消息已保留');
   assert.match(await show({...base,state:'blocked',precondition:'future_code'}) as string,/暂时无法自动恢复：启动条件不满足；/);
   assert.match(await show({...base,state:'blocked',precondition:'session_conflict'}) as string,/暂时无法自动恢复：同一会话正开在你的窗口里，需要先选用哪一个；/);
-  assert.equal(await show({...base,state:'exhausted',attempts_used:3,uncertain:1}),'后台 Codex 自动恢复 3 次都没成功，消息已保留：运行 nxbridge status 查看原因（Claude 也可能写明理由再试一次）；1 条消息结果不明，不会自动重发');
+
+  assert.equal(await show({...base,state:'blocked',precondition:'owned_subscription_waiting_idle'}),'后台 Codex 和 nxbridge 的连接还没接上：它正忙着原来的工作，空闲后会自动接上，消息已保留');
+  assert.equal(await show({...base,state:'blocked',precondition:'owned_subscription_waiting',uncertain:1}),'后台 Codex 和 nxbridge 的连接还没接上，会自动重新接上，消息已保留；1 条消息结果不明，不会自动重发');
+  assert.match(await show({...base,state:'blocked',precondition:'takeover_unverified'}) as string,/^后台 Codex 的会话正开在一个没法确认是 nxbridge 打开的窗口里，那个窗口关掉后会自动接回，消息已保留$/);
+
+  assert.equal(await show({...base,state:'blocked',precondition:'restart_profile_pending_tail'}),'后台 Codex 的会话记录正在写入，写完后会自动再核对，消息已保留');
+  assert.equal(await show({...base,state:'blocked',precondition:'history_read_unverified',user_step:'不应显示'}),'后台 Codex 的会话记录暂时读不全，原进程还在，稍后会自动再核对，消息已保留');
+  assert.match(await show({...base,state:'blocked',precondition:'claude_session_unverified'}) as string,/会话登记暂时核对不了，原进程还在，稍后会自动再核对，消息已保留$/);
+  assert.match(await show({...base,state:'blocked',precondition:'claude_child_unverified',user_step:'运行 nxbridge doctor 查看详情'}) as string,/暂时无法自动恢复：托管 Claude 的运行记录核对不了（运行 nxbridge doctor 查看详情）/);
+  assert.equal(await show({...base,state:'blocked',precondition:'owned_cold_resume_unconfirmed',user_step:'运行 nxbridge doctor 查看详情'}),'后台 Codex 掉线了，暂时无法自动恢复：上次重新接回原会话没能确认成功（运行 nxbridge doctor 查看详情）；条件满足后会自动接着恢复，消息已保留');
+  assert.equal(await show({...base,state:'exhausted',attempts_used:3,uncertain:1}),'后台 Codex 自动恢复 3 次都没成功，消息已保留：运行 nxbridge doctor 查看详情（Claude 也可能写明理由再试一次）；1 条消息结果不明，不会自动重发');
   assert.equal(await show({...base,state:'exhausted',attempts_used:3,extra_used:true,user_step:'运行 nxbridge open codex'}),'后台 Codex 自动恢复 3 次都没成功，消息已保留：运行 nxbridge open codex');
   assert.match(await show({...base,state:'unknown'}) as string,/上一次恢复结果不明，正在核对；核对清楚前不会再启动，避免同一会话同时运行两份/);
   assert.equal(await show({...base,state:'ready',held:1}),'后台 Codex 已按原会话自动恢复，不用手动 resume，1 条待送消息会继续投递');

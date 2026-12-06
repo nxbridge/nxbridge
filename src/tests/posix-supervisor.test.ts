@@ -55,7 +55,7 @@ for(const waitForNative of [false,true])test('POSIX 原生进程退出早于归�
 
 test('POSIX 启动归属尚未提交时丢失所有者，监督进程主动回收已启动的子进程',options,async t=>{
   const fixture=temporaryDirectory(),home=fixture.directory,ready=path.join(home,'started.json');
-  const script="require('node:fs').writeFileSync(process.argv[1],JSON.stringify({pid:process.pid}));setInterval(()=>{},1000);";
+  const script="const fs=require('node:fs'),file=process.argv[1];fs.writeFileSync(file+'.tmp',JSON.stringify({pid:process.pid}));fs.renameSync(file+'.tmp',file);setInterval(()=>{},1000);";
   const supervisor=spawnPosixSupervisor(process.execPath,['-e',script,ready],{stdio:'ignore',waitForNative:true,home}),closed=once(supervisor,'close');
 
   const proof=await recordOwnedProcess(home,{role:'host-control',identity:await processIdentity(supervisor.pid!),parent:await processIdentity(process.pid),posixGroup:true,proof:{kind:'spawn'}});
@@ -68,7 +68,7 @@ test('POSIX 启动归属尚未提交时丢失所有者，监督进程主动回�
 
 test('POSIX 包装器先退出时保留已声明宿主，宿主退出后回收忽略 TERM 的后代',options,async t=>{
   const fixture=temporaryDirectory(),home=fixture.directory,ready=path.join(home,'native.json'),stop=path.join(home,'native-exit');
-  const native="const{spawn}=require('node:child_process'),fs=require('node:fs');const child=spawn(process.execPath,['-e',\"process.on('SIGTERM',()=>{});setInterval(()=>{},1000);\"],{stdio:'ignore'});child.once('spawn',()=>fs.writeFileSync(process.argv[1],JSON.stringify({native:process.pid,child:child.pid})));setInterval(()=>{if(fs.existsSync(process.argv[2]))process.exit(0);},25);";
+  const native="const{spawn}=require('node:child_process'),fs=require('node:fs'),file=process.argv[1];const child=spawn(process.execPath,['-e',\"process.on('SIGTERM',()=>{});setInterval(()=>{},1000);\"],{stdio:'ignore'});child.once('spawn',()=>{fs.writeFileSync(file+'.tmp',JSON.stringify({native:process.pid,child:child.pid}));fs.renameSync(file+'.tmp',file);});setInterval(()=>{if(fs.existsSync(process.argv[2]))process.exit(0);},25);";
   const wrapper="const{spawn}=require('node:child_process');const child=spawn(process.execPath,['-e',"+JSON.stringify(native)+",...process.argv.slice(1)],{stdio:'ignore'});child.unref();";
   const supervisor=spawnPosixSupervisor(process.execPath,['-e',wrapper,ready,stop],{stdio:'ignore',waitForNative:true,home}),closed=once(supervisor,'close'),proof=await rememberOwnedChild(home,supervisor,'host-control',{posixGroup:true});
   t.after(async()=>{if(proof)await releaseOwnedProcess(proof);await fixture.cleanup();});
@@ -84,7 +84,7 @@ test('POSIX 包装器先退出时保留已声明宿主，宿主退出后回收�
 
 test('POSIX 启动通道断开后其他进程可重复交接，错误代次或外部宿主不能替换容器身份',options,async t=>{
   const fixture=temporaryDirectory(),home=fixture.directory,ready=path.join(home,'native.json'),stop=path.join(home,'native-exit');
-  const native="const fs=require('node:fs');fs.writeFileSync(process.argv[1],JSON.stringify({pid:process.pid}));setInterval(()=>{if(fs.existsSync(process.argv[2]))process.exit(0);},25);";
+  const native="const fs=require('node:fs'),file=process.argv[1];fs.writeFileSync(file+'.tmp',JSON.stringify({pid:process.pid}));fs.renameSync(file+'.tmp',file);setInterval(()=>{if(fs.existsSync(process.argv[2]))process.exit(0);},25);";
   const wrapper="const{spawn}=require('node:child_process');const child=spawn(process.execPath,['-e',"+JSON.stringify(native)+",...process.argv.slice(1)],{stdio:'ignore'});child.unref();";
   const supervisor=spawnPosixSupervisor(process.execPath,['-e',wrapper,ready,stop],{stdio:'ignore',waitForNative:true,home}),closed=once(supervisor,'close'),proof=await rememberOwnedChild(home,supervisor,'codex-runtime',{posixGroup:true});assert.ok(proof);
   t.after(async()=>{await releaseOwnedProcess(proof);await fixture.cleanup();});
@@ -108,7 +108,7 @@ test('POSIX 启动通道断开后其他进程可重复交接，错误代次或�
 
 test('POSIX 监督进程被强制结束后，只保留未知组，不能按数字组号杀死未登记后代',options,async t=>{
   const fixture=temporaryDirectory(),home=fixture.directory,evidence=path.join(home,'独立测试凭据'),ready=path.join(home,'ready.json');mkdirSync(evidence);
-  const script="const{spawn}=require('node:child_process'),{writeFileSync}=require('node:fs');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});child.once('spawn',()=>writeFileSync(process.argv[1],JSON.stringify({native:process.pid,child:child.pid})));setInterval(()=>{},1000);";
+  const script="const{spawn}=require('node:child_process'),{writeFileSync,renameSync}=require('node:fs'),file=process.argv[1];const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});child.once('spawn',()=>{writeFileSync(file+'.tmp',JSON.stringify({native:process.pid,child:child.pid}));renameSync(file+'.tmp',file);});setInterval(()=>{},1000);";
   const supervisor=spawnPosixSupervisor(process.execPath,['-e',script,ready],{stdio:'ignore',waitForNative:true,home}),root=await rememberOwnedChild(home,supervisor,'host-control',{posixGroup:true});
   const proofs:OwnedProcessRecord[]=[];
   t.after(async()=>{for(const proof of proofs.reverse())await releaseOwnedProcess(proof);if(root)await releaseOwnedProcess(root);await fixture.cleanup();});

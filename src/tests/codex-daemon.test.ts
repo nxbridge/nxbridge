@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import fs,{ mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import { CodexDaemons, daemonPermission, daemonRegistration, type DaemonDomain } from '../hosts/codex/codex-daemon.js';
 import { processIdentity } from '../process/process.js';
 import { normalizedHome, windowKey } from '../integration/hooks/session-bindings.js';
@@ -259,6 +260,66 @@ test('持续连接扫描复用已核验原生代次，断线或调用代次变�
   rpc.closed=true;
 
   await assert.rejects(f.client.scan(f.domain.configHome,f.domain,true),error=>['daemon_identity_changed',...(process.platform==='win32'?['process_identity_unknown']:[])].includes((error as {code:string}).code));
+});
+
+test('PID 文件缺失或形状损坏不能关闭已核验的活连接及线程租约',async t=>{
+  const f=await setup(t),root=thread('pid-publication');await f.client.applySnapshot(f.domain,[root]);
+  const peer=f.store.find('codex',root.id)!,binding=f.store.bindings.current(peer.id),pidFile=path.join(f.domain.configHome,'app-server-daemon','daemon.pid');
+  const rpc={closed:false,close(){this.closed=true;},request:async()=>assert.fail('PID 尚未核验时不得读取原生线程')};
+  const connection={...f.domain,rpc,at:0,revision:0,threads:[root]};
+  (f.client as any).clients.set(normalizedHome(f.domain.configHome),connection);
+  for(const content of ['{}','null','{"pid":0}']){
+    writeFileSync(pidFile,content,'utf8');
+    await assert.rejects(f.client.scan(f.domain.configHome,f.domain,true),{code:'daemon_pid_unverified'});
+    assert.equal(rpc.closed,false);assert.deepEqual(f.store.bindings.current(peer.id),binding);
+  }
+  unlinkSync(pidFile);
+  await assert.rejects(f.client.scan(f.domain.configHome,f.domain,true),{code:'daemon_pid_unverified'});
+  assert.equal(rpc.closed,false);assert.equal((f.client as any).clients.get(normalizedHome(f.domain.configHome)),connection);
+  assert.deepEqual(f.store.bindings.current(peer.id),binding);
+});
+
+test('PID 原地重写只在解析失败后短暂重读，完成后沿用原物理连接',async t=>{
+  const f=await setup(t),root=thread('pid-rewrite'),pidFile=path.join(f.domain.configHome,'app-server-daemon','daemon.pid'),calls:string[]=[];
+  const rpc={closed:false,close(){this.closed=true;},request:async(method:string)=>{calls.push(method);return method==='thread/loaded/list'?{data:[root.id]}:{thread:root};}};
+  const connection={...f.domain,rpc,at:0,revision:0,threads:[]};
+  (f.client as any).clients.set(normalizedHome(f.domain.configHome),connection);
+  writeFileSync(pidFile,'{"pid":','utf8');
+  const publishing=setTimeout(()=>writeFileSync(pidFile,JSON.stringify({pid:f.domain.pid}),'utf8'),10);t.after(()=>clearTimeout(publishing));
+  assert.equal(await f.client.scan(f.domain.configHome,f.domain,true),connection);
+  assert.equal(rpc.closed,false);assert.deepEqual(calls,['thread/loaded/list','thread/read']);
+});
+
+test('新连接等待核验期间 PID、代次变化或断连不替换旧路由，稳定后才提交交接',async t=>{
+  const f=await setup(t),native=await processIdentity(f.domain.pid),key=normalizedHome(f.domain.configHome),file=path.join(key,'app-server-daemon','daemon.pid');
+  const clients=(f.client as any).clients as Map<string,unknown>;
+  const next=()=>({...f.domain,configHome:key,address:'unix://provisional',rpc:{closed:false,close(){this.closed=true;}},at:0,revision:0,threads:[]});
+  let candidate=next(),change:'pid'|'transport'|undefined,changed=false;
+  const oldRpc={closed:false,close(){assert.equal(clients.get(key),candidate,'先发布已核验的新路由，旧连接回调不能看到半次交接');this.closed=true;}};
+  const previous={...f.domain,configHome:key,rpc:oldRpc,at:0,revision:0,threads:[]};clients.set(key,previous);
+  const original=fs.readFileSync;
+  t.mock.method(fs,'readFileSync',function(...args:unknown[]){
+    const result=Reflect.apply(original,fs,args);
+    if(change&&!changed&&typeof args[0]==='string'&&normalizedHome(args[0])===normalizedHome(file)){
+      changed=true;
+      if(change==='pid')writeFileSync(file,JSON.stringify({pid:f.domain.pid+1}),'utf8');
+      else candidate.rpc.close();
+    }
+    return result;
+  });
+  syncBuiltinESMExports();t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
+  for(const defect of ['pid','generation','transport'] as const){
+    writeFileSync(file,JSON.stringify({pid:f.domain.pid}),'utf8');candidate=next();change=defect==='generation'?undefined:defect;changed=false;
+    const captured=defect==='generation'?{...native,startedAt:native.startedAt+'-previous'}:native;candidate.procStart=captured.startedAt;
+    await assert.rejects((f.client as any).activateConnection(previous,candidate,captured),{code:'daemon_identity_changed'});
+    assert.equal(changed,defect!=='generation');assert.equal(clients.get(key),previous);assert.equal(oldRpc.closed,false);assert.equal(candidate.rpc.closed,true);
+  }
+  writeFileSync(file,JSON.stringify({pid:f.domain.pid}),'utf8');change=undefined;candidate=next();
+  assert.equal(await (f.client as any).activateConnection(previous,candidate,native),candidate);
+  assert.equal(oldRpc.closed,true);assert.equal(candidate.rpc.closed,false);
+  f.client.close();candidate=next();
+  assert.equal(await (f.client as any).activateConnection(undefined,candidate,native),undefined);
+  assert.equal(candidate.rpc.closed,true);assert.equal(clients.size,0);
 });
 
 test('原生子线程保留父链与根租约，不成为独立候选',async t=>{

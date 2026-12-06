@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, unlinkSync } from 'node:fs';
+import { readdirSync, unlinkSync } from 'node:fs';
 import {atomicJson,readJson} from '../shared/files.js';
+import {readJsonAfterWrite} from '../shared/file-observation.js';
 import { claudeBackgroundHost, matchesProcess, processAncestors, processIdentity, type ProcessIdentity } from './process.js';
 import { ownedProcessState } from './process-stop.js';
 import { currentLinuxBootId, ownedProcesses, ownedRecordMatchesGeneration, predatesLinuxBoot, prepareProcessRegistry, processRegistryDirectory, recordOwnedProcess } from './owned-processes.js';
@@ -20,9 +21,12 @@ export interface NativeOwnership {
 export async function nativeSupervisorAvailable(configHome:string):Promise<boolean>{
   return !!await nativeSupervisorIdentity(configHome);
 }
-async function nativeSupervisorIdentity(configHome:string):Promise<ProcessIdentity|undefined>{
-  const filename=path.join(configHome,'daemon.status.json');if(!existsSync(filename))return;
-  const value=readJson<{supervisorPid?:number;supervisorProcStart?:string;pid?:number;procStart?:string}>(filename),pid=value.supervisorPid??value.pid,generation=value.supervisorProcStart??value.procStart;
+async function nativeSupervisorIdentity(configHome:string,deadline=performance.now()+250):Promise<ProcessIdentity|undefined>{
+  const filename=path.join(configHome,'daemon.status.json');
+  let value:{supervisorPid?:number;supervisorProcStart?:string;pid?:number;procStart?:string};
+  try{value=await readJsonAfterWrite(filename,deadline);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw new BridgeError('claude_session_unverified','Claude 原生管理器登记暂时无法核验，保留当前后台。');}
+  if(!value||typeof value!=='object')throw new BridgeError('claude_session_unverified','Claude 原生管理器登记暂时无法核验，保留当前后台。');
+  const pid=value.supervisorPid??value.pid,generation=value.supervisorProcStart??value.procStart;
   if(!pid||!generation)return;
   try{const identity=await processIdentity(pid);return matchesProcess({procStart:generation},identity)?identity:undefined;}catch(error){if((error as BridgeError).code==='process_missing')return;throw error;}
 }
@@ -82,21 +86,27 @@ export function failNativeLaunch(intent:NativeOwnership,error:unknown,neverSpawn
   saveNativeOwnership({...intent,phase:'failed',failure:String(error).slice(0,1200)});return true;
 }
 type NativeSessionObserver=(record:SessionRecord,identity:ProcessIdentity)=>void;
-export async function bindNativeLaunch(intent:NativeOwnership,agent:{id?:string;sessionId?:string;pid?:number;kind?:string},observe?:NativeSessionObserver):Promise<NativeOwnership>{
+export async function bindNativeLaunch(intent:NativeOwnership,agent:{id?:string;sessionId?:string;pid?:number;kind?:string},observe?:NativeSessionObserver,deadline=performance.now()+250):Promise<NativeOwnership>{
   if(agent.kind!=='background'||!intent.handle||!agent.id||!agent.sessionId||intent.handle!==agent.id||intent.sessionId&&intent.sessionId!==agent.sessionId)throw new BridgeError('claude_launch_unverified','Claude 后台会话列表与本次启动结果不符，未认领其他会话。');
   const current=nativeOwnership(intent.home,intent.peerId);if(predatesLinuxBoot(intent.bootId)||current?.id!==intent.id||current.releasedToUser)throw new BridgeError('process_record_changed','后台启动记录已经变化或已交给用户窗口。');
   const bound={...intent,phase:'bound' as const,handle:agent.id,sessionId:agent.sessionId};saveNativeOwnership(bound);
-  return captureNativeProcess(bound,agent,observe);
+  return captureNativeProcess(bound,agent,observe,deadline);
 }
-export async function captureNativeProcess(binding:NativeOwnership,agent:{id?:string;sessionId?:string;pid?:number;kind?:string},observe?:NativeSessionObserver):Promise<NativeOwnership>{
+export async function captureNativeProcess(binding:NativeOwnership,agent:{id?:string;sessionId?:string;pid?:number;kind?:string},observe?:NativeSessionObserver,deadline=performance.now()+250):Promise<NativeOwnership>{
   const initial=nativeOwnership(binding.home,binding.peerId);
   if(agent.kind!=='background'||binding.phase!=='bound'||binding.handle!==agent.id||binding.sessionId!==agent.sessionId||predatesLinuxBoot(binding.bootId)||binding.releasedToUser||initial?.id!==binding.id||initial.releasedToUser)throw new BridgeError('claude_launch_unverified','当前后台进程不是本次启动的，或已交给用户窗口；未认领或停止。');
   if(!agent.pid)return binding;
-  const identity=await processIdentity(agent.pid),official=readJson<SessionRecord>(path.join(binding.configHome,'sessions',agent.pid+'.json'));
+  const identity=await processIdentity(agent.pid),sessionFile=path.join(binding.configHome,'sessions',agent.pid+'.json');
+  const readOfficial=async()=>{
+    try{return await readJsonAfterWrite<SessionRecord>(sessionFile,deadline,{missing:true});}
+    catch{throw new BridgeError('claude_session_unverified','Claude 原生会话登记暂时无法核验，原启动记录和进程已保留。');}
+  };
+  const official=await readOfficial();
+  if(!official||typeof official.sessionId!=='string')throw new BridgeError('claude_session_unverified','Claude 原生会话登记暂时无法核验，原启动记录和进程已保留。');
   if(!/^claude(?:\.exe)?$/i.test(identity.name)||official.sessionId!==binding.sessionId||!matchesProcess(official,identity))throw new BridgeError('claude_launch_unverified','Claude 会话登记与启动结果或进程代次不符。');
   const host=await claudeBackgroundHost(identity);
   const replaced=!!binding.native&&(binding.native.pid!==identity.pid||binding.native.startedAt!==identity.startedAt);
-  const supervisor=!binding.supervisor||replaced?await nativeSupervisorIdentity(binding.configHome):undefined;
+  const supervisor=!binding.supervisor||replaced?await nativeSupervisorIdentity(binding.configHome,deadline):undefined;
 
   const ancestry=host&&supervisor?await processAncestors(host.pid,2):[];
   const linked=!!host&&!!supervisor&&ancestry[0]?.startedAt===host.startedAt&&ancestry[1]?.pid===supervisor.pid&&ancestry[1].startedAt===supervisor.startedAt;
@@ -107,11 +117,14 @@ export async function captureNativeProcess(binding:NativeOwnership,agent:{id?:st
     if(await ownedProcessState(binding.native!)!=='dead'||!ownedHost&&!ownedSupervisor)throw new BridgeError('process_record_changed','同一 Claude 会话已换成未登记的新进程，未认领用户窗口。');
   }
   const captured=(candidate:ProcessIdentity)=>ownedProcesses(binding.home).records.some(value=>value.peerId===binding.peerId&&ownedRecordMatchesGeneration(value,candidate));
+  const beforeCapture=nativeOwnership(binding.home,binding.peerId);
+  if(beforeCapture?.id!==binding.id||beforeCapture.releasedToUser)throw new BridgeError('process_record_changed','后台归属在登记等待期间已改变，未认领后继或用户窗口。');
   const remember=(candidate:ProcessIdentity)=>recordOwnedProcess(binding.home,{role:'claude-native',identity:candidate,peerId:binding.peerId,sessionId:binding.sessionId,configHome:binding.configHome,handle:binding.handle,proof:{kind:'native-session',launchId:binding.id}});
   if(!captured(identity))await remember(identity);
   if(host&&!captured(host))await remember(host);
 
-  const current=readJson<SessionRecord>(path.join(binding.configHome,'sessions',agent.pid+'.json'));
+  const current=await readOfficial();
+  if(!current||typeof current.sessionId!=='string')throw new BridgeError('claude_session_unverified','Claude 原生会话登记暂时无法核验，原启动记录和进程已保留。');
   if(current.sessionId!==binding.sessionId||!matchesProcess(current,identity))throw new BridgeError('claude_launch_unverified','Claude 会话在归属核验期间已切换或换代。');
   const ownership=nativeOwnership(binding.home,binding.peerId);
   if(ownership?.id!==binding.id||ownership.releasedToUser)throw new BridgeError('process_record_changed','后台归属在核验期间已改变，未覆盖后继启动或用户接管记录。');

@@ -51,7 +51,7 @@ import { catalogCodexThreads, observeCodexThreadIdentity, readCodexThread, readC
 import { classifyCodexPermission, codexRuntimeEvidence } from './codex-permission.js';
 import { startOwnedCodex, unloadFailedOwnedCodex } from '../owned-launch-policy.js';
 import type { PermissionClass } from '../../types.js';
-import { materializeCodexResumeSettings, resumeSession, readSessionProfile, sessionFile, planTakenOverCodexResume, verifyCodexResumeAck, verifyResumedSession, verifyRestartProfileCurrent, readAppliedSessionSettings, persistedServiceTier, withPersistedCodexPermission, type SessionProfile, type SessionPolicy } from './codex-session-profile.js';
+import { assertSessionProfileAvailable, materializeCodexResumeSettings, resumeSession, readSessionProfile, settleSessionProfile, sessionFile, planTakenOverCodexResume, verifyCodexResumeAck, verifyResumedSession, verifyRestartProfileCurrent, readAppliedSessionSettings, persistedServiceTier, withPersistedCodexPermission, type SessionProfile, type SessionPolicy } from './codex-session-profile.js';
 import {verifyCodexResumePrerequisites} from './codex-resume-prerequisites.js';
 import { CodexOwnedRoutes, exitedOwnedCodexRoute, ownedCodexLease, type OwnedCodexRoute } from './codex-owned-routes.js';
 import { CodexNativeRpc, codexStartedTurn, submitCodexMutation } from './codex-native-rpc.js';
@@ -357,12 +357,17 @@ export class CodexAdapter extends EventEmitter {
       if(signal.aborted||!this.ownedRoutes.permits(route,rpc))return;
       offer.configHome=runtime.configHome;
       try{
-        const known=sessionFile(runtime.configHome!,offer.sessionId),file=route.endpoint.nativeSession?.transcriptPath??known;
-        if(!file||!known||!sameDirectory(known,file))throw handoffUnavailable();
-        const profile=withPersistedCodexPermission(await readSessionProfile(file,offer.sessionId));
+        const profile=withPersistedCodexPermission(await settleSessionProfile(()=>{
+          const known=sessionFile(runtime.configHome!,offer.sessionId),file=route.endpoint.nativeSession?.transcriptPath??known;
+          if(file&&known&&!sameDirectory(known,file))throw handoffUnavailable();
+          return readSessionProfile(known?file:undefined,offer.sessionId);
+        },performance.now()+5000));
         planExactCodexRecycle(profile,route.peer.cwd);
         if(!signal.aborted&&this.ownedRoutes.permits(route,rpc))offer.profile=profile;
-      }catch{                                    }
+      }catch(error){
+
+        offer.profileFailureCode=error instanceof BridgeError?error.code:'handoff_failed';
+      }
       return{offer,route,rpc};
     }));
     if(!signal.aborted)this.handoffPrepared=results.filter(row=>row!==undefined);
@@ -380,7 +385,7 @@ export class CodexAdapter extends EventEmitter {
     return parkCodexGroups(parked,rpc=>{rpc.close();codexTransports.get(rpc)?.terminate();});
   }
   async acquireHandoff(custody:CustodyAcquisition,measure?:<T>(stage:string,work:()=>Promise<T>,memberId?:string)=>Promise<T>){
-    return acquireCodexGroups(custody,(offers,signal)=>this.openHandoffGroup(offers,signal),measure);
+    return acquireCodexGroups(custody,(offers,signal)=>this.openHandoffGroup(offers,signal),measure,undefined,failure=>this.emit('handoffFailed',failure));
   }
   private async openHandoffGroup(offers:readonly CustodyOffer[],signal:AbortSignal):Promise<ProvisionalCodexGroup>{
     const first=offers[0]!,address=first.address;
@@ -826,7 +831,7 @@ export class CodexAdapter extends EventEmitter {
               throw new BridgeError('original_home_changed','替代 Codex 进程使用了不同的配置目录，未加载原会话。');
             }
             const original=fromArchive?.profile??(saved?await acceptedTakeoverProfile(saved.profile,accepted):
-              withPersistedCodexPermission(recovered??await readSessionProfile(endpoint.nativeSession?.transcriptPath??sessionFile(runtime.configHome??endpoint.configHome??detectedHome??'',id),id)));
+              withPersistedCodexPermission(recovered??await settleSessionProfile(()=>readSessionProfile(endpoint.nativeSession?.transcriptPath??sessionFile(runtime.configHome??endpoint.configHome??detectedHome??'',id),id),performance.now()+5000)));
             if(cold&&saved?.restartSourceId)await verifyRestartProfileCurrent(original,{current:recovered});
             if(cold&&verification){
               const prepared=await this.prepareRuntimeLaunch(peer.cwd,peer.id,id,runtime.configHome??endpoint.configHome,undefined,runtime);
@@ -920,7 +925,7 @@ export class CodexAdapter extends EventEmitter {
       guard=()=>{currentRoute();leaseGuard();};
       const saved=runtime.sessionVerification?.profile;
       const original=saved?await acceptedTakeoverProfile(saved,this.acceptedTakeoverPermission(peer.id)):
-        withPersistedCodexPermission(await readSessionProfile(endpoint.nativeSession?.transcriptPath??sessionFile(runtime.configHome??endpoint.configHome??'',id),id));
+        withPersistedCodexPermission(await settleSessionProfile(()=>readSessionProfile(endpoint.nativeSession?.transcriptPath??sessionFile(runtime.configHome??endpoint.configHome??'',id),id),performance.now()+5000));
       const latest=saved?await readAppliedSessionSettings(original.file,id):original;
       const {args,profile}=planTakenOverCodexResume(id,original,latest,peer.cwd);
 
@@ -1215,7 +1220,7 @@ export class CodexAdapter extends EventEmitter {
     const file=endpoint.nativeSession?.transcriptPath??sessionFile(runtime.configHome??endpoint.configHome??'',id);
     const savedProfile=current.value.sessionVerification;
     if(savedProfile&&savedProfile.sessionId!==id)throw hold();
-    const profile=savedProfile?await acceptedTakeoverProfile(savedProfile.profile,this.acceptedTakeoverPermission(peer.id)):withPersistedCodexPermission(await readSessionProfile(file,id));
+    const profile=savedProfile?await acceptedTakeoverProfile(savedProfile.profile,this.acceptedTakeoverPermission(peer.id)):withPersistedCodexPermission(await settleSessionProfile(()=>readSessionProfile(file,id),performance.now()+5000));
     let reloaded=false,acknowledged=false;
     rpc.on('notification',(message:RpcMessage)=>{
       if(message.method==='thread/started'&&message.params?.thread?.id===id||message.params?.threadId===id&&message.method==='thread/status/changed'&&message.params.status?.type!=='notLoaded')reloaded=true;
@@ -1762,6 +1767,7 @@ export class CodexAdapter extends EventEmitter {
   }
   private async snapshotTakeoverThread(control:Awaited<ReturnType<CodexAdapter['idleTakeoverThread']>>,profile:SessionProfile,guard:()=>void,submitting?:()=>void):Promise<TakeoverPermissionEvidence>{
     const {rpc,id,thread,route,beforeSend}=control;
+    assertSessionProfileAvailable(profile);
     if(typeof thread.model!=='string'||!thread.model)throw new BridgeError('policy_unverified','原生未回报当前生效模型。');
     if(!profile.verified||!profile.complete)throw new BridgeError('policy_unverified','原会话证据尚未完整落盘。');
 
@@ -1777,14 +1783,14 @@ export class CodexAdapter extends EventEmitter {
         const file=runtime.configHome&&sessionFile(runtime.configHome,id);
         if(!file||!sameDirectory(file,thread.path))throw new BridgeError('policy_unverified','新历史路径不属于原托管会话。');
       }
-      return this.snapshotTakeoverThread(control,await readSessionProfile(thread.path,id),guard,submitting);
+      return this.snapshotTakeoverThread(control,await settleSessionProfile(()=>readSessionProfile(thread.path,id),performance.now()+5000),guard,submitting);
     });
   }
   async restoreTakeoverPermission(peer:Peer,endpoint:Endpoint,original:TakeoverPermissionEvidence,closed:TakeoverPermissionEvidence,guard:()=>void,submitting:(intent:TakeoverRestoreIntent)=>void):Promise<TakeoverPermissionEvidence>{
     return this.threadOperation(peer,endpoint,async()=>{
       const control=await this.idleTakeoverThread(peer,endpoint,guard),{rpc,id,thread,route,beforeSend}=control;
       if(!sameDirectory(thread.path,closed.file))throw new BridgeError('policy_changed','原会话历史已改变。');
-      const profile=await readSessionProfile(thread.path,id);
+      const profile=await settleSessionProfile(()=>readSessionProfile(thread.path,id),performance.now()+5000);
       let current=takeoverPolicyEvidence(profile);
       const model=current?.modelSettings;
       if(!model||thread.model!==model.model||(thread.reasoningEffort??null)!==model.reasoningEffort

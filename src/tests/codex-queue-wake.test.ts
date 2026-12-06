@@ -99,6 +99,21 @@ test('共享 daemon 必须使用已登记的控制 socket 及精确线程编号'
   await assert.rejects(f.request(send,()=>{writeFileSync(pidFile,JSON.stringify({pid:f.native.pid+1}),'utf8');},endpoint),{code:'queue_route_unverified'});
 });
 
+test('共享队列在预约前等 PID 发布，预约后的半写入必须拒收而不迟发',async t=>{
+  const home=temporary(t),address='unix://'+path.join(home,'publishing.sock'),f=fixture(t,address),endpoint={...f.endpoint,mode:'embedded' as const,daemon:{address}};
+  const file=path.join(f.configHome,'app-server-daemon','daemon.pid');mkdirSync(path.dirname(file));
+  f.io.run=async()=>JSON.stringify({status:'running',socketPath:address.slice(7)});
+  writeFileSync(file,'{"pid":','utf8');
+  const publishing=setTimeout(()=>writeFileSync(file,JSON.stringify({pid:endpoint.pid}),'utf8'),10);t.after(()=>clearTimeout(publishing));
+  let submitted=0;
+  const send=async(params:CodexQueueParams,authorize:()=>Promise<void>)=>{await authorize();submitted++;return confirmation(params);};
+  await f.request(send,undefined,endpoint);assert.equal(submitted,1);
+  await assert.rejects(f.request(send,()=>writeFileSync(file,'{"pid":','utf8'),endpoint),error=>error instanceof SyntaxError&&(error as SyntaxError&{uncertain?:boolean}).uncertain===false);
+  assert.equal(submitted,1);
+  writeFileSync(file,'{"pid":0}','utf8');
+  await assert.rejects(f.request(send,undefined,endpoint),{code:'queue_route_unverified'});assert.equal(submitted,1);
+});
+
 test('嵌入式入队仅调用原生队列接口，复用原启动记录并回收控制进程',async t=>{
   const f=fixture(t),profileId=randomUUID(),wire:RpcMessage[]=[],order:string[]=[];
   const endpoint:Endpoint={...f.endpoint,mode:'embedded',address:'',runtimeId:undefined},peer:Peer={...f.peer,owner:'user'};

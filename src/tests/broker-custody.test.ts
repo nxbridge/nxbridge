@@ -353,6 +353,24 @@ test('慢路由认领不挡住查询和既有配对排队，控制与 hook 不�
   }finally{resume.open();await start;}
 });
 
+test('认领期间的交接失败写入既有故障事件与阶段记录，不带原始错误正文',async t=>{
+  const f=fixture(t),entered=barrier(),resume=barrier();
+  f.codex.acquireHandoff=async()=>{
+    f.codex.emit('handoffFailed',{memberId:f.x.id,stage:'route_resume',code:'policy_verification_failed'});
+    entered.open();await resume.wait;return{promoted:[],transferred:0,held:1};
+  };
+  const start=f.broker.start({offers:[],signal:new AbortController().signal,verify:async()=>false,resolve:async()=>{}});
+  await entered.wait;
+  try{
+    const stage='handoff_route_resume:'+f.x.id,fault=f.store.faults.status().find(value=>value.stage===stage);
+    assert.equal(fault?.count,1);
+    const events=f.store.events(0,1000).filter(event=>event.type==='pump.failed'&&(event.data as {stage?:string}).stage===stage);
+    assert.equal(events.length,1);
+    assert.equal((events[0]!.data as {code:string}).code,'policy_verification_failed');
+    assert.equal(fault?.error,'原生订阅交接未完成，原任务已保留（policy_verification_failed）。');
+  }finally{resume.open();await start;}
+});
+
 test('补证期间 hook 立即回退，稍后的原生历史结算回执；早到消息在补证结束前不提交',async t=>{
   const f=fixture(t),entered=barrier(),resume=barrier();
   f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'ready'});

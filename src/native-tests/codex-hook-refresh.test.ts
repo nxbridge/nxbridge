@@ -30,6 +30,7 @@ import {delay} from '../shared/time.js';
 import {Store} from '../storage/store.js';
 import {overrideEnvironment} from '../tests/support/environment.js';
 import {FakeAdapter} from '../tests/support/fake-adapter.js';
+import {readCompleteJsonl} from '../tests/support/jsonl.js';
 import {releaseNativeTestLaunches} from '../tests/support/native-launch.js';
 import {registration} from '../tests/support/registration.js';
 import {temporaryDirectory} from '../tests/support/temporary.js';
@@ -158,7 +159,7 @@ test('原生 Codex 插件更新先提示信任，再自动恢复同一后台会�
   db.updatePeer(peer.id,{state:'paused',pauseReason:'interrupted'});
   const message=await call<{message_id:string}>('send',{actor:{host:'claude',sessionId:partner.sessionId,callId:'queued-before-hooks-refresh'},message:'刷新期间继续保留这条来信'});
   const queued=db.message(message.message_id);assert.equal(queued.state,'accepted');assert.equal(queued.attempts,0);
-  const observedMcp=()=>existsSync(mcpLog)?readFileSync(mcpLog,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line) as {role:string;pid:number;parentPid:number}):[];
+  const observedMcp=()=>readCompleteJsonl<{role:string;pid:number;parentPid:number}>(mcpLog);
   const wrapperNodes:ReturnType<typeof observedMcp>=[],wrappers:ProcessIdentity[]=[];
   for(const value of observedMcp().filter(value=>value.role==='wrapper')){
     const chain=await processAncestors(value.pid,4).catch(()=>[]),index=chain.findIndex(parent=>parent.pid===previous.pid&&parent.startedAt===previous.procStart);

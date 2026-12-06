@@ -1,3 +1,3 @@
 export {z} from 'zod';
 export {default} from 'ws';
-export {parse,stringify} from 'smol-toml';
+export {parse,stringify,TomlError} from 'smol-toml';

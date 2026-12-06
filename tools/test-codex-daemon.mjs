@@ -12,6 +12,7 @@ import {homedir} from 'node:os';
 const {workspace,directory:root,wakeProbeOnly=false}=JSON.parse(readFileSync(process.argv[2],'utf8'));
 const load=name=>import(pathToFileURL(path.join(workspace,'dist',name+'.js'))),require=createRequire(path.join(workspace,'package.json')),{stringify}=require('smol-toml');
 const {preparePlugins}=await load('install/setup'),{DEFAULT_CONFIG}=await load('config/defaults'),{brokerCall,ensureBroker}=await load('ipc/ipc'),{configClient}=await load('hosts/codex/stdio-codex'),{startTerminal,codexComposerReady}=await load('native-tests/portable-terminal-fixture'),{resolveCli,runCli}=await load('process/host-command'),{delay}=await load('shared/time'),{processIdentity,codexArguments,codexAppServerArguments}=await load('process/process'),{recordOwnedProcess}=await load('process/owned-processes');
+const {readCompleteJsonl}=await load('tests/support/jsonl'),{readJsonAfterWrite}=await load('shared/file-observation');
 const home=path.join(root,'bridge'),codexhome=path.join(root,'codex'),claudehome=path.join(root,'claude'),eventsFile=path.join(root,'hooks.jsonl'),hookOutputFile=path.join(root,'hook-output.jsonl'),resultFile=path.join(root,'result.json');
 const stage=value=>appendFileSync(path.join(root,'stages.jsonl'),JSON.stringify({at:new Date().toISOString(),...value})+'\n','utf8');
 let terminal,secondTerminal,client,model,daemonIdentity,modelFailure,daemonLaunchAttempted=false;const result={},requests=[],requestHeaders=[],acceptance=true;
@@ -86,19 +87,21 @@ try{
   if(process.env.NXBRIDGE_DAEMON_HOOK_TRACE!=='0')writeFileSync(tracedBridge,`if(process.argv[2]==='hook'){const trace={at:Date.now(),pid:process.pid,ppid:process.ppid,input:'',stdout:'',stderr:''},read=process.stdin.read;process.stdin.read=function(...args){const value=read.apply(this,args);if(value)trace.input+=String(value);return value;};for(const key of ['stdout','stderr']){const stream=process[key],write=stream.write;stream.write=function(chunk,...args){trace[key]+=String(chunk);return write.call(this,chunk,...args);};}process.once('exit',code=>require('node:fs').appendFileSync(${JSON.stringify(hookOutputFile)},JSON.stringify({...trace,code,endedAt:Date.now()})+'\\n'));}\n`+readFileSync(tracedBridge,'utf8'),'utf8');
   await runCli('codex',['plugin','marketplace','add',marketplace,'--json']);await runCli('codex',['plugin','add','nxbridge@nxbridge-local','--json']);
   const control=await configClient(config,home);try{const hooks=(await control.request('hooks/list',{cwds:[root]})).data.flatMap(row=>row.hooks??[]);await control.request('config/batchWrite',{edits:[{keyPath:'hooks.state',value:Object.fromEntries(hooks.map(h=>[h.key,{enabled:true,trusted_hash:h.currentHash}])),mergeStrategy:'replace'}],filePath:path.join(codexhome,'config.toml')},{mutation:true});stage({phase:'隔离 hook 已信任',hooks:hooks.length});}finally{await control.close();}
-  (await ensureBroker(home)).close();const exe=resolveCli('codex',config.codexBinary),events=()=>existsSync(eventsFile)?readFileSync(eventsFile,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse):[],status=()=>brokerCall('status',{}, {home,start:false});
+  (await ensureBroker(home)).close();const exe=resolveCli('codex',config.codexBinary),events=()=>readCompleteJsonl(eventsFile),status=()=>brokerCall('status',{}, {home,start:false});
+  let observationDeadline=performance.now();
   const start=async(noDaemon,cwd=root,resume)=>{
     stage({phase:noDaemon?'启动 embedded 对照':'启动默认 daemon'});if(!noDaemon)daemonLaunchAttempted=true;
     const value=await startTerminal(root,home,exe.command,[...exe.prefix,'--no-alt-screen',...(noDaemon?['--no-daemon']:[]),...(resume?['resume',resume]:[])],cwd,{...process.env,TERM:'xterm-256color',COLORTERM:'truecolor'});
-    await value.wait(()=>stripVTControlCharacters(value.output).includes('gpt-5.1-codex low'),'原生 TUI 尚未完成加载',20000);
+    observationDeadline=performance.now()+20000;
+    await value.wait(()=>stripVTControlCharacters(value.output).includes('gpt-5.1-codex low'),'原生 TUI 尚未完成加载',Math.max(0,observationDeadline-performance.now()));
 
     const pidfile=path.join(codexhome,'app-server-daemon','daemon.pid');
-    if(!noDaemon&&existsSync(pidfile))await rememberDaemon(JSON.parse(readFileSync(pidfile,'utf8')).pid);
+    if(!noDaemon&&existsSync(pidfile))await rememberDaemon((await readJsonAfterWrite(pidfile,observationDeadline,{missing:true})).pid);
     return value;
   };
-  const turn=async(text)=>{const offset=terminal.output.length,count=requests.length,stops=events().filter(e=>e.input.hook_event_name==='Stop').length;await terminal.prompt(text);await terminal.wait(()=>{if(modelFailure)throw modelFailure;return requests.length>count&&events().filter(e=>e.input.hook_event_name==='Stop').length>stops&&stripVTControlCharacters(terminal.output.slice(offset)).includes('DAEMON_LOCAL_DONE_');},'本地模型轮次未完成',35000);await delay(400);};
+  const turn=async(text)=>{const offset=terminal.output.length,count=requests.length,stops=events().filter(e=>e.input.hook_event_name==='Stop').length;await terminal.prompt(text);observationDeadline=performance.now()+35000;await terminal.wait(()=>{if(modelFailure)throw modelFailure;return requests.length>count&&events().filter(e=>e.input.hook_event_name==='Stop').length>stops&&stripVTControlCharacters(terminal.output.slice(offset)).includes('DAEMON_LOCAL_DONE_');},'本地模型轮次未完成',Math.max(0,observationDeadline-performance.now()));await delay(400);};
   terminal=await start(false);await turn('MCP_PROBE_1 默认 daemon 模式隔离复现');
-  const pidfile=path.join(codexhome,'app-server-daemon','daemon.pid');result.daemonPidfile=existsSync(pidfile)?JSON.parse(readFileSync(pidfile,'utf8')):null;
+  const pidfile=path.join(codexhome,'app-server-daemon','daemon.pid');result.daemonPidfile=existsSync(pidfile)?await readJsonAfterWrite(pidfile,observationDeadline,{missing:true}):null;
   result.daemonInfo=JSON.parse(await runCli('codex',['app-server','daemon','version']));
   assert.equal(result.daemonInfo.cliVersion,codexVersion);assert.equal(result.daemonInfo.appServerVersion,codexVersion);
   const hostPid=result.daemonPidfile?.pid??events()[0]?.ppid;
@@ -189,8 +192,8 @@ try{
     const passiveRequests=requests.length;await delay(6500);assert.equal(requests.length,passiveRequests,'信息类通知不能启动真实 daemon 模型轮次');
     await turn('DAEMON_PASSIVE_NEXT_NATURAL');
     const passiveVisible=requests.slice(passiveRequests).some(value=>JSON.stringify(value).includes(passiveMarker));
-    stage({phase:'被动通知 hook 回执',visible:passiveVisible,hookOutput:existsSync(hookOutputFile)?readFileSync(hookOutputFile,'utf8').trim().split('\n').map(JSON.parse):[]});
-    if(!passiveVisible){const debugStore=new Store(path.join(home,'nxbridge.db'));try{stage({phase:'被动通知诊断',record:debugStore.setting('turnHealthDelivery:'+pair.id+':'+rootPeer.id),admission:debugStore.setting('healthNoticeAdmission:'+rootPeer.id),lastHook:debugStore.setting('lastHook'),peers:debugStore.peers(),endpoints:debugStore.endpoints(),bindings:debugStore.db.prepare('SELECT * FROM window_bindings').all(),contexts:debugStore.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'hookContext:%'").all(),recentEvents:debugStore.events(0,1000).slice(-15),hooks:events(),hookOutput:existsSync(hookOutputFile)?readFileSync(hookOutputFile,'utf8').trim().split('\n').map(JSON.parse):[],inputKeys:requests.slice(passiveRequests).map(value=>Object.keys(value))});}finally{debugStore.close();}}
+    stage({phase:'被动通知 hook 回执',visible:passiveVisible,hookOutput:readCompleteJsonl(hookOutputFile)});
+    if(!passiveVisible){const debugStore=new Store(path.join(home,'nxbridge.db'));try{stage({phase:'被动通知诊断',record:debugStore.setting('turnHealthDelivery:'+pair.id+':'+rootPeer.id),admission:debugStore.setting('healthNoticeAdmission:'+rootPeer.id),lastHook:debugStore.setting('lastHook'),peers:debugStore.peers(),endpoints:debugStore.endpoints(),bindings:debugStore.db.prepare('SELECT * FROM window_bindings').all(),contexts:debugStore.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'hookContext:%'").all(),recentEvents:debugStore.events(0,1000).slice(-15),hooks:events(),hookOutput:readCompleteJsonl(hookOutputFile),inputKeys:requests.slice(passiveRequests).map(value=>Object.keys(value))});}finally{debugStore.close();}}
     assert.ok(passiveVisible,'下一次正常原生输入必须看到被动通知');
     await wait(async()=>(await client.request('thread/read',{threadId:firstId,includeTurns:false})).thread.status.type==='idle');
     stage({phase:'真实 daemon 信息通知零自动轮次，正常下一轮可见'});

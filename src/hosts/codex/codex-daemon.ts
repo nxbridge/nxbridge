@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import path from 'node:path';
 import {connectAppServer,type CodexThread,type CodexContextReceipt,type CodexInjectionReadOptions} from './adapter.js';
 import { readCodexHistory } from './codex-history.js';
@@ -20,6 +20,8 @@ import type { Endpoint, PermissionClass } from '../../types.js';
 import { codexParent, codexSubagent } from './codex-lineage.js';
 import { captureDaemonLaunch } from '../launch-profiles.js';
 import { selectHostLaunch } from '../host-launch.js';
+import {readJsonAfterWrite} from '../../shared/file-observation.js';
+import {readJson} from '../../shared/files.js';
 
 export interface DaemonDomain {configHome:string;pid:number;procStart:string;address:string}
 type Connection=DaemonDomain&{rpc:RpcClient;at:number;revision:number;threads:CodexThread[]};
@@ -30,6 +32,18 @@ const sameGeneration=(endpoint:Endpoint,domain:DaemonDomain)=>sameHome(endpoint,
 const wakeRoute=(endpoint:Endpoint)=>JSON.stringify([endpoint.epoch,endpoint.bindingEpoch,endpoint.address,endpoint.daemon?.address,endpoint.configHome?normalizedHome(endpoint.configHome):null,endpoint.pid,endpoint.procStart]);
 const WAKE_RECHECK_MS=5000;
 const SNAPSHOT_TIMEOUT_MS=30000;
+const incompleteDaemonPid=()=>new BridgeError('daemon_pid_unverified','共享 daemon 的 PID 文件尚未完整写入，暂不使用这次读取结果。');
+async function readDaemonPid(file:string,knownConnection:boolean):Promise<{pid:number;stamp:string}|undefined>{
+  try{
+    const value=await readJsonAfterWrite<{pid?:unknown}|null>(file,performance.now()+250,{missing:knownConnection});
+    if(typeof value?.pid!=='number'||!Number.isSafeInteger(value.pid)||value.pid<=0)throw new BridgeError('daemon_pid_unverified','共享 daemon 的 PID 文件内容无法核验，暂不使用这次读取结果。');
+    const stat=statSync(file);return{pid:value.pid,stamp:[stat.mtimeMs,stat.size,value.pid].join(':')};
+  }catch(error){
+    if(['ENOENT','ENOTDIR'].includes((error as NodeJS.ErrnoException).code??''))return;
+    if(error instanceof SyntaxError)throw incompleteDaemonPid();
+    throw error;
+  }
+}
 interface WakeCheck {scope:string;at:number;ready?:boolean}
 export function daemonPermission(evidence:CodexPermissionEvidence):PermissionClass{
   return classifyCodexPermission(evidence);
@@ -189,10 +203,15 @@ export class CodexDaemons {
   private async connectInner(configHome:string):Promise<Connection|undefined>{
     if(this.closed)return;
     let connection=this.clients.get(configHome);
-    const file=path.join(configHome,'app-server-daemon','daemon.pid');let pid:number|undefined,stamp='missing';
-    try{const value=JSON.parse(readFileSync(file,'utf8')),stat=statSync(file);pid=Number.isSafeInteger(value.pid)&&value.pid>0?value.pid:undefined;stamp=[stat.mtimeMs,stat.size,pid].join(':');}
-    catch(error){if(!['ENOENT','ENOTDIR'].includes((error as NodeJS.ErrnoException).code??''))throw error;}
-    if(!pid||!liveProcess(pid)||this.negative.get(configHome)===stamp){this.negative.set(configHome,stamp);if(connection){connection.rpc.close();this.clients.delete(configHome);}await this.endDead(configHome);return;}
+    const file=path.join(configHome,'app-server-daemon','daemon.pid'),observed=await readDaemonPid(file,!!connection&&!connection.rpc.closed);
+    if(this.closed)return;
+    connection=this.clients.get(configHome);
+    const pid=observed?.pid,stamp=observed?.stamp??'missing';
+    if(!pid||!liveProcess(pid)||this.negative.get(configHome)===stamp){
+
+      if(connection&&!connection.rpc.closed&&liveProcess(connection.pid))throw new BridgeError('daemon_pid_unverified','共享 daemon 的 PID 文件与现有连接暂时对不上，保留连接等待重新核验。');
+      this.negative.set(configHome,stamp);if(connection){connection.rpc.close();this.clients.delete(configHome);}await this.endDead(configHome);return;
+    }
 
 
     if(!connection||connection.pid!==pid||connection.rpc.closed){
@@ -206,12 +225,30 @@ export class CodexDaemons {
       launch.configHome=configHome;launch.env.CODEX_HOME=configHome;
       const value=JSON.parse(await runCli('codex',['app-server','daemon','version'],{launch,timeout:5000}));
       if(value.status!=='running'||typeof value.socketPath!=='string')return;
-      if(JSON.parse(readFileSync(file,'utf8')).pid!==pid||(await processIdentity(pid)).startedAt!==native.startedAt)throw new BridgeError('daemon_identity_changed','daemon 在连接核验期间改变，未登记旧路由。');
+      if((await readDaemonPid(file,true))?.pid!==pid||(await processIdentity(pid)).startedAt!==native.startedAt)throw new BridgeError('daemon_identity_changed','daemon 在连接核验期间改变，未登记旧路由。');
       const address='unix://'+value.socketPath,rpc=await connectAppServer(address,{...this.config,codexHome:configHome},undefined,this.home,{readOnly:true});
-      if(this.closed){rpc.close();return;}
-      connection?.rpc.close();connection={configHome,pid,procStart:native.startedAt,address,rpc,at:0,revision:0,threads:[]};this.clients.set(configHome,connection);this.negative.delete(configHome);
+      return this.activateConnection(connection,{configHome,pid,procStart:native.startedAt,address,rpc,at:0,revision:0,threads:[]},native);
     }
     return connection;
+  }
+
+  private async activateConnection(previous:Connection|undefined,next:Connection,native:Awaited<ReturnType<typeof processIdentity>>):Promise<Connection|undefined>{
+    try{
+      if(this.closed)return;
+      const file=path.join(next.configHome,'app-server-daemon','daemon.pid'),observed=await readDaemonPid(file,true);
+      if(this.closed)return;
+      const changed=()=>new BridgeError('daemon_identity_changed','新建的共享 daemon 连接或原生身份无法确认；保留原来的连接，未采用新路由。');
+      if(observed?.pid!==next.pid)throw changed();
+      const current=await processIdentity(next.pid);
+      if(this.closed)return;
+      let publishedPid:unknown;
+      try{publishedPid=readJson<{pid?:unknown}|null>(file)?.pid;}catch(error){if(error instanceof SyntaxError)throw incompleteDaemonPid();throw error;}
+      if(next.rpc.closed||current.startedAt!==native.startedAt||current.image!==native.image||publishedPid!==next.pid)throw changed();
+      this.clients.set(next.configHome,next);this.negative.delete(next.configHome);
+      previous?.rpc.close();return next;
+    }finally{
+      if(this.clients.get(next.configHome)!==next)next.rpc.close();
+    }
   }
   private async scanInner(configHome:string,fresh:boolean):Promise<Connection|undefined>{
     const connection=await this.connection(configHome);if(!connection)return;

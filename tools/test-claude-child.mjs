@@ -63,6 +63,7 @@ const {registerTestDirectory,cleanupTestProcesses}=await import(base+'process/te
 const marketplace=process.argv[3]?path.join(bridge,'marketplace'):await preparePlugins(bridge);
 const plugin=path.join(marketplace,'plugins','claude'),wrapper=directory+'/wrapper.mjs',nativeErrors=directory+'/native-stderr.log',nativeOutput=directory+'/native-stdout.log',nativeDebug=directory+'/native-debug.log';writeFileSync(wrapper,`import{spawn}from'node:child_process';import{appendFileSync}from'node:fs';const args=process.argv.slice(2);if(args[0]==='agents'||args.includes('--bg'))process.exit(2);const launch=args[0]==='plugin'||args.includes('--version')?args:[...args,'--plugin-dir',${JSON.stringify(plugin)},'--debug-file',${JSON.stringify(nativeDebug)}];const c=spawn(${JSON.stringify(claude.command)},[...${JSON.stringify(claude.prefix)},...launch],{stdio:args.includes('-p')?['inherit','pipe','pipe']:'inherit',env:process.env});c.stdout?.on('data',data=>{appendFileSync(${JSON.stringify(nativeOutput)},data);process.stdout.write(data);});c.stderr?.on('data',data=>appendFileSync(${JSON.stringify(nativeErrors)},data));for(const s of ['SIGTERM','SIGINT'])process.on(s,()=>c.kill(s));c.once('exit',(code)=>process.exit(code??1));`);
 const stopProofFile=directory+'/native-stop-proof.json',legacyInbox=home+'/.run/legacy.sock',legacyLaunch=directory+'/legacy-launch';let legacyControl;
+const proofWriter='const fs=require("node:fs"),file=process.argv[1],pending=file+"."+process.pid+".tmp";fs.writeFileSync(pending,process.argv[2],"utf8");fs.renameSync(pending,file);';
 if(stopProofOnly||migrationProof){
  const proofPlugin=directory+'/stop-proof',mcpConfig=directory+(migrationProof?'/.mcp.json':'/stop-proof-mcp.json');
  mkdirSync(proofPlugin+'/.claude-plugin',{recursive:true});mkdirSync(proofPlugin+'/hooks');
@@ -74,7 +75,7 @@ if(stopProofOnly||migrationProof){
    if(!e.agent_id&&!e.agent_transcript_path){
     const count=value=>Array.isArray(value)?value.length:null;
     const evidence={sessionId:e.session_id,tasks:count(e.background_tasks),crons:count(e.session_crons)};
-    await $.process.run([${JSON.stringify(node)},'-e','require("node:fs").writeFileSync(process.argv[1],process.argv[2],"utf8")',${JSON.stringify(stopProofFile)},JSON.stringify(evidence)]);
+    await $.process.run([${JSON.stringify(node)},'-e',${JSON.stringify(proofWriter)},${JSON.stringify(stopProofFile)},JSON.stringify(evidence)]);
    }
    return next(e);
   });
@@ -92,7 +93,7 @@ if(profileOnly){
  writeFileSync(proofPlugin+'/hooks/proof.js',`export function register(on){
  on('session.append',async($,e,next)=>{const result=await next(e);if(e.door==='command'&&JSON.stringify(result.message).includes('<local-command-stdout>'))try{
   const evidence={result,user:await $.settings.read({source:'user'}),merged:await $.settings.read({key:'effortLevel'})};
-  await $.process.run([${JSON.stringify(node)},'-e','require("node:fs").writeFileSync(process.argv[1],process.argv[2],"utf8")',${JSON.stringify(directory+'/effort-command-proof.json')},JSON.stringify(evidence)]);
+  await $.process.run([${JSON.stringify(node)},'-e',${JSON.stringify(proofWriter)},${JSON.stringify(directory+'/effort-command-proof.json')},JSON.stringify(evidence)]);
  }catch(error){await $.ui.status('NXBRIDGE_PROFILE_READ_PROOF_ERROR '+String(error));}return result;});}
  `);
  const source=readFileSync(wrapper,'utf8').replace("args[0]==='agents'","args.includes('agents')").replace("args[0]==='plugin'","args.includes('plugin')").replace("const args=process.argv.slice(2);","const args=process.argv.slice(2);if(!args.includes('--version')&&!args.includes('plugin')&&!args.includes('agents')){const i=args.indexOf('--settings');if(args.filter(v=>v==='--settings').length!==1||JSON.parse(args[i+1]??'{}').env?.NXBRIDGE_PROFILE_SENTINEL!=='preserved')process.exit(71);}").replace("'--debug-file',","'--plugin-dir',"+JSON.stringify(proofPlugin)+",'--debug-file',");writeFileSync(wrapper,source);

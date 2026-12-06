@@ -19,6 +19,7 @@ import {runCli} from '../process/host-command.js';
 import {delay} from '../shared/time.js';
 import {PACKAGE_ROOT} from '../shared/package-location.js';
 import { temporaryDirectory } from '../tests/support/temporary.js';
+import {readCompleteJsonl} from '../tests/support/jsonl.js';
 import { Store } from '../storage/store.js';
 import { managedRuntimes } from '../hosts/managed-runtimes.js';
 import { rememberOwnedChild } from '../process/owned-processes.js';
@@ -105,7 +106,7 @@ test(registrationDelay?'官方 Codex MCP 注册延迟：真实配置和发信不
     assert.equal(loadBridgeConfig(home).questionTimeoutMs,123,'延迟注册后安全配置仍应提交');
     const sent=toolOutputs.findLast((item:any)=>item.call_id==='registration-send');assert.doesNotMatch(JSON.stringify(sent),/等待确认超时|"isError":true/);
     assert.ok(sent.output.some((item:any)=>{try{return JSON.parse(item.text).code==='partner_missing';}catch{return false;}}),'隔离未配对会话应到达业务处理并返回准确的缺少搭档错误');
-    assert.ok(readFileSync(registrationLog,'utf8').split('\n').filter(Boolean).some(line=>JSON.parse(line).method==='send'),'延迟注册后必须到达真实 send 处理器');
+    assert.ok(readCompleteJsonl(registrationLog).some(entry=>entry.method==='send'),'延迟注册后必须到达真实 send 处理器');
     return;
   }
   const configuredTimeout=loadBridgeConfig(home).questionTimeoutMs;
@@ -118,7 +119,7 @@ test(registrationDelay?'官方 Codex MCP 注册延迟：真实配置和发信不
   hold=true;release=undefined;const active=await client.request('turn/start',{threadId:thread.id,input:[{type:'text',text:'队列测试'}]});await wait(()=>!!release);
   await client.request('turn/start',{threadId:thread.id,input:[],toolOutput:{namespace:'claude',name:'receive_messages',output:JSON.stringify({message:proposed.review})}});hold=false;release!();await wait(()=>completed.has(active.turn.id));assert.equal(loadBridgeConfig(home).implicit,'never');
   phase='child';await start(thread.id,{input:[{type:'text',text:'启动 V1 子代理核验确认隔离'}]});await wait(()=>bodies.some(body=>body.model==='gpt-6-sol'&&body.input?.some((item:any)=>['function_call_output','custom_tool_call_output'].includes(item.type)&&item.call_id==='child-command')));phase='final';assert.equal(loadBridgeConfig(home).implicit,'never');
-  const seen=readFileSync(hooklog,'utf8').trim().split('\n').map(line=>JSON.parse(line)),child=seen.find(item=>item.prompt==='nxbridge config confirm 0000000000000000');assert.ok(child?.agent_id,'V1 子代理必须有原生子代理标记');assert.notEqual(child.transcript_path,seen[0].transcript_path);
+  const seen=readCompleteJsonl(hooklog),child=seen.find(item=>item.prompt==='nxbridge config confirm 0000000000000000');assert.ok(child?.agent_id,'V1 子代理必须有原生子代理标记');assert.notEqual(child.transcript_path,seen[0].transcript_path);
   phase='forge';await start(thread.id,{input:[{type:'text',text:'核验模型自发 pending 不能获得确认码'}]});await wait(()=>feedback.some(text=>/nxbridge config confirm [a-f0-9]{16}/.test(text)));assert.equal(loadBridgeConfig(home).implicit,'never');
   const confirmation=/nxbridge config confirm [a-f0-9]{16}/.exec(feedback.at(-1)!)![0],token=confirmation.split(' ').at(-1)!;
   phase='inspect';await start(thread.id,{input:[{type:'text',text:'继续并检查原生等待结果'}]});phase='final';assert.ok(!JSON.stringify(bodies).includes(token),'自发命令、原生等待或后续上下文泄露了人类确认码');
@@ -134,7 +135,7 @@ test(registrationDelay?'官方 Codex MCP 注册延迟：真实配置和发信不
   const postTools=notes.filter(note=>note.method==='hook/completed'&&note.params.run.eventName==='postToolUse').map(note=>note.params.run);assert.ok(postTools.length);
   if(postTools.some(run=>run.status!=='completed')){
     const meta=JSON.parse(readFileSync(child.transcript_path,'utf8').split('\n')[0]!).payload,logfile=path.join(home,'run/broker.log');
-    const calls=existsSync(trace)?readFileSync(trace,'utf8').trim().split('\n').map(line=>JSON.parse(line)).filter(call=>call.params.name==='nxbridge_hook').map(call=>({threadId:call.params._meta.threadId,input:call.params.arguments,error:call.error})):[];
+    const calls=readCompleteJsonl(trace).filter(call=>call.params.name==='nxbridge_hook').map(call=>({threadId:call.params._meta.threadId,input:call.params.arguments,error:call.error}));
     t.diagnostic(JSON.stringify({child,meta:{id:meta.id,source:meta.source,parent_thread_id:meta.parent_thread_id,thread_source:meta.thread_source},calls,broker:existsSync(logfile)?readFileSync(logfile,'utf8').slice(-4000):undefined}));
   }
   assert.ok(postTools.every(run=>run.status==='completed'),JSON.stringify(postTools.filter(run=>run.status!=='completed')));

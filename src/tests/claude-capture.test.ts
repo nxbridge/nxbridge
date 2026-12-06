@@ -8,6 +8,7 @@ import { once } from 'node:events';
 import { Server } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { ClaudeAdapter } from '../hosts/claude/adapter.js';
+import {claudeIdentity} from '../hosts/claude/identity.js';
 import { acquireHostControl } from '../hosts/host-control.js';
 import { bindNativeLaunch, captureNativeProcess, forgetNativeOwnership, nativeOwnership, saveNativeOwnership, type NativeOwnership } from '../process/owned-native.js';
 import { currentLinuxBootId, forgetOwnedProcess, ownedProcesses, processRegistryDirectory, rememberOwnedChild, releaseOwnedProcess, recordOwnedProcess, type OwnedProcessRecord } from '../process/owned-processes.js';
@@ -87,6 +88,49 @@ test('原生 PID 先于后台列表到达时，不缓存瞬时缺失阻塞后续
   let queries=0;f.adapter.list=async()=>++queries===1?[]:[f.agent];
   assert.equal(await f.adapter.corroborateRegistration(input,f.proof),undefined);
   assert.equal((await f.adapter.corroborateRegistration(input,f.proof))?.native?.pid,f.identity.pid);assert.equal(queries,2);
+});
+
+for(const entry of ['identity','discover','capture'] as const)test('原生登记先截断后发布时等待完整事实，不丢弃同次后台：'+entry,async t=>{
+  const f=await fixture(t),read=fs.readFileSync;let reads=0,timer:ReturnType<typeof setTimeout>|undefined;
+  if(entry==='discover')forgetNativeOwnership(f.proof);
+  writeFileSync(f.file,'{"sessionId":','utf8');
+  t.mock.method(fs,'readFileSync',((file:Parameters<typeof fs.readFileSync>[0],...args:any[])=>{
+    if(file===f.file&&++reads===1)timer=setTimeout(()=>atomicJson(f.file,f.record),60);
+    return Reflect.apply(read,fs,[file,...args]);
+  }) as typeof read);syncBuiltinESMExports();
+  try{
+    if(entry==='identity'){
+      const result=await claudeIdentity(f.record.sessionId,{pid:f.identity.pid,home:f.home,timeout:2000,readNative:async()=>({
+        pid:f.identity.pid,parentPid:f.identity.parentPid??process.pid,image:f.identity.image??'',launchImage:f.identity.launchImage??f.identity.image??'',
+        procStart:f.identity.startedAt,procStartTicks:f.identity.procStart??'',commandLine:'',
+      })});
+      assert.equal(result.record.sessionId,f.record.sessionId);assert.equal(result.pid,f.identity.pid);
+    }else if(entry==='discover')assert.equal((await f.adapter.discover(f.record.sessionId))?.endpoint.pid,f.identity.pid);
+    else assert.equal((await captureNativeProcess(f.proof,f.agent)).native?.startedAt,f.identity.startedAt);
+    assert.ok(reads>=2);assert.equal(liveProcess(f.identity.pid),true);
+    if(entry!=='discover')assert.equal(nativeOwnership(f.home,f.peer.id)?.id,f.proof.id);
+  }finally{clearTimeout(timer);t.mock.restoreAll();syncBuiltinESMExports();}
+});
+
+test('登记一直不完整时保留原后台和启动绑定，不把读失败当成应另起副本',async t=>{
+  const f=await fixture(t);writeFileSync(f.file,'{"private":"不能进入诊断的正文','utf8');let observed=false;
+  await assert.rejects(captureNativeProcess(f.proof,f.agent,()=>{observed=true;},performance.now()+100),error=>{
+    assert.equal((error as {code:string}).code,'claude_session_unverified');assert.equal(String(error).includes('不能进入诊断的正文'),false);return true;
+  });
+  assert.equal(observed,false);assert.deepEqual(nativeOwnership(f.home,f.peer.id),f.proof);assert.equal(liveProcess(f.identity.pid),true);
+});
+
+test('登记补写等待期间已交给用户的后台不能再被认领',async t=>{
+  const f=await fixture(t),read=fs.readFileSync,released={...f.proof,releasedToUser:true};let timer:ReturnType<typeof setTimeout>|undefined,observed=false;
+  writeFileSync(f.file,'{"sessionId":','utf8');
+  t.mock.method(fs,'readFileSync',((file:Parameters<typeof fs.readFileSync>[0],...args:any[])=>{
+    if(file===f.file&&!timer)timer=setTimeout(()=>{saveNativeOwnership(released);atomicJson(f.file,f.record);},40);
+    return Reflect.apply(read,fs,[file,...args]);
+  }) as typeof read);syncBuiltinESMExports();
+  try{
+    await assert.rejects(captureNativeProcess(f.proof,f.agent,()=>{observed=true;}),{code:'process_record_changed'});
+    assert.equal(observed,false);assert.deepEqual(nativeOwnership(f.home,f.peer.id),released);assert.equal(liveProcess(f.identity.pid),true);
+  }finally{clearTimeout(timer);t.mock.restoreAll();syncBuiltinESMExports();}
 });
 
 for(const [epoch,label] of [['current','当前启动'],['previous','上次启动'],['legacy','未记录启动代号']] as const)

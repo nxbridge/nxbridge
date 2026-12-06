@@ -58,7 +58,7 @@ public sealed class NxTerminal:IDisposable {
   try {
    Extended startup=new Extended();startup.startup.cb=Marshal.SizeOf(typeof(Startup));startup.startup.flags=0x100;startup.startup.input=input;startup.startup.output=output;startup.startup.error=output;Info child;
    if(!CreateProcessW(exe,new StringBuilder(command),IntPtr.Zero,IntPtr.Zero,true,0,IntPtr.Zero,cwd,ref startup,out child))throw new Win32Exception(Marshal.GetLastWin32Error());
-   CloseHandle(child.thread);try{File.WriteAllText(ready,child.pid.ToString(),new UTF8Encoding(false));WaitForSingleObject(child.process,0xffffffff);}finally{CloseHandle(child.process);}
+   CloseHandle(child.thread);try{File.WriteAllText(ready+".tmp",child.pid.ToString(),new UTF8Encoding(false));File.Move(ready+".tmp",ready);WaitForSingleObject(child.process,0xffffffff);}finally{CloseHandle(child.process);}
   }finally{CloseHandle(input);CloseHandle(output);}
  }
  public void Send(string value){byte[] bytes=Convert.FromBase64String(value);input.Write(bytes,0,bytes.Length);input.Flush();}
@@ -75,7 +75,8 @@ $terminal=$null
 try {
  Add-Type -TypeDefinition $env:NXBRIDGE_TERMINAL_SOURCE -CompilerParameters $compiler
  $terminal=[NxTerminal]::new();$nativePid=$terminal.Start($env:NXBRIDGE_TERMINAL_EXE,$env:NXBRIDGE_TERMINAL_COMMAND,$env:NXBRIDGE_TERMINAL_CWD)
- [IO.File]::WriteAllText($env:NXBRIDGE_TERMINAL_READY,[string]$nativePid,[Text.UTF8Encoding]::new($false))
+ [IO.File]::WriteAllText($env:NXBRIDGE_TERMINAL_READY+'.tmp',[string]$nativePid,[Text.UTF8Encoding]::new($false))
+ [IO.File]::Move($env:NXBRIDGE_TERMINAL_READY+'.tmp',$env:NXBRIDGE_TERMINAL_READY)
  while($null -ne ($line=[Console]::ReadLine())){if($line -eq 'stop'){break};$terminal.Send($line)}
 } catch {[Console]::Error.WriteLine($_.Exception.ToString());exit 1}
 finally{if($terminal){$terminal.Dispose()};$files.Delete()}

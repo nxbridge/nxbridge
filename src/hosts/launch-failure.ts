@@ -4,6 +4,9 @@ const otherDeterministicFailures=new Set(['launch_provenance_missing','original_
 
 const retryableRestartConfigFailures=new Set(['restart_provider_unavailable','restart_provider_conflict','restart_config_unavailable','restart_config_probe_unavailable']);
 export const retryableRestartConfigFailure=(code:string|undefined)=>retryableRestartConfigFailures.has(code??'');
+
+const launchReadFailures=new Set(['invalid_config','session_not_found','resume_not_found','rollout_not_found']);
+export const launchReadFailureNeedsRecheck=(code:string|undefined)=>launchReadFailures.has(code??'');
 export const deterministicEntryFailure=(code:string|undefined)=>entryFailures.has(code??'');
 export function deterministicLaunchFailure(error:unknown):boolean{
   const code=(error as {code?:string})?.code;

@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
 import path from 'node:path';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { once } from 'node:events';
 import { readModelBody } from './model-http-fixture.js';
 import { temporaryDirectory } from '../tests/support/temporary.js';
+import {readCompleteJsonl} from '../tests/support/jsonl.js';
 import { releaseNativeTestLaunches, startNativeTestHost } from '../tests/support/native-launch.js';
 import {selectHostLaunch} from '../hosts/host-launch.js';
 import {delay} from '../shared/time.js';
@@ -68,7 +69,7 @@ test('隔离原生 Codex：流中及空闲转活动时成对注入不拆散工�
     await Promise.all([rpc.request('turn/start',{threadId:thread.id,input:[{type:'text',text:'隔离空闲转活动 '+index}]},{mutation:true}),inject('race-'+index)]);
     await wait(()=>events.filter(event=>event.method==='turn/completed').length>before,'竞态轮次未完成');
   }
-  const rows=readFileSync(thread.path,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)).filter(row=>row.type==='response_item').map(row=>row.payload);
+  const rows=readCompleteJsonl(thread.path).filter(row=>row.type==='response_item').map(row=>row.payload);
   const calls=new Set<string>(),outputs=new Set<string>();
   for(const item of rows){if(item.type==='function_call')calls.add(item.call_id);if(item.type==='function_call_output'){assert.ok(calls.has(item.call_id),'工具结果没有在前的调用：'+item.call_id);outputs.add(item.call_id);}}
   for(const id of ['stream',...Array.from({length:4},(_,i)=>'race-'+i)]){assert.ok(calls.has('nxbridge-'+id));assert.ok(outputs.has('nxbridge-'+id));}

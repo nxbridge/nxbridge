@@ -50,9 +50,9 @@ const eventually=async(check:()=>boolean)=>{
 };
 
 test('交接凭据仅可认领一次，整组回执释放物理连接并支持同连接重复确认',async t=>{
-  const release:string[]=[];let seals=0,closed=0;
+  const release:string[]=[],offers=rows.map((row,index)=>index===0?{...row,profileFailureCode:'restart_profile_pending_tail'}:row);let seals=0,closed=0;
   const f=await fixture(t,async({commit})=>{
-    seals++;commit();return{offers:rows,live:id=>rows.some(row=>row.id===id)&&!release.includes(id),release:id=>{release.push(id);},close:()=>{closed++;}};
+    seals++;commit();return{offers,live:id=>rows.some(row=>row.id===id)&&!release.includes(id),release:id=>{release.push(id);},close:()=>{closed++;}};
   });
   const address=custodyAddress(f.home,f.descriptor.updateId);
   if(process.platform!=='win32'){
@@ -68,6 +68,7 @@ test('交接凭据仅可认领一次，整组回执释放物理连接并支持�
   const {identity}=await stoppedChild(t);
   const acquisition=await SuccessorCustody.claim(f.home,f.descriptor,identity);
   assert.ok(acquisition);t.after(()=>acquisition.close());
+  assert.deepEqual(acquisition.offers,offers,'私有 RPC 保留可选诊断字段，旧行也无需补字段');
   assert.equal(await SuccessorCustody.claim(f.home,f.descriptor,identity),undefined);
   await assert.rejects(f.call('abort'),{code:'handoff_rejected'});
   assert.equal(await acquisition.verify('a'),true);
