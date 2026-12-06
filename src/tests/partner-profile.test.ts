@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { hostControlFailure } from '../hosts/host-control.js';
 import assert from 'node:assert/strict';
 import {fixture, lifecycle} from './support/broker-fixture.js';
 import { temporary } from './support/temporary.js';
@@ -379,6 +380,9 @@ test('只给原生明确拒绝的新搭档推荐模型附上换模型提示',t=>
   assert.equal(profiles.launchError(peer,tier),tier,'档位拒绝不得改写成推荐模型不可用');
   const network=Object.assign(Error('model gpt-6.2-sol is not available after network timeout'),{code:'timeout'});
   assert.equal(profiles.launchError(peer,network),network);
+  const secret='fixture-model-credential',control=hostControlFailure('codex',['--api-key',secret],{code:1,stderr:'model gpt-6.2-sol is not available '+secret});
+  const classified=profiles.launchError(peer,control) as Error&{code:string};
+  assert.equal(classified.code,'recommended_model_unavailable');assert.doesNotMatch(classified.message,/fixture-model-credential/);
   assert.equal(profiles.launchError({...peer,sessionId:'existing'},rejection),rejection);
   profiles.set(peer,{model:'gpt-6.2-sol'});assert.equal(profiles.launchError(peer,rejection),rejection);
 });

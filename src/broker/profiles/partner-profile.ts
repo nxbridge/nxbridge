@@ -5,6 +5,7 @@ import {type BridgeConfig,type ModelProfile,type Peer} from '../../types.js';
 import { captureFrozenProfile, freezesProfile, profileFields, resolveProfileDefaults, type ProfileField, type ProfileSources } from './frozen-profile.js';
 import { TAKEOVER_PERMISSION_TOOL_TEXT } from '../recovery/takeover-permission-copy.js';
 import { sameServiceTier, serviceTierNotice } from '../../hosts/codex/codex-service-tier.js';
+import { hostControlResult } from '../../shared/host-control-error.js';
 
 export const modelProfileSchema=z.object({model:z.string().trim().min(1).optional(),effort:z.union([z.string().trim().min(1),z.number().finite().nonnegative()]).optional()});
 export const codexProfileSchema=modelProfileSchema.extend({serviceTier:z.string().min(1).optional()});
@@ -43,14 +44,15 @@ export class PartnerProfiles {
   launchError(peer:Peer,error:unknown):unknown{
     const intent=this.intent(peer),model=intent?.requested.model;
     if(peer.sessionId||intent?.sources?.model!=='recommended'||!model)return error;
-    const failure=error as {code?:unknown;exitCode?:number;cause?:{stderr?:string}};
-    const text=String(failure.exitCode===1?failure.cause?.stderr??'':describeError(error)).trim();
+    const failure=error as {code?:unknown;exitCode?:number},native=hostControlResult(error);
+    const text=String(native?.code===1?native.stderr:describeError(error)).trim();
     if(peer.host==='codex'&&/service[_ -]?tier/i.test(text))return error;
     const explicit=['model_not_found','model_not_available','model_not_supported'].includes(String(failure.code));
     const nativeRejected=failure.exitCode===1||String(failure.code)==='-32602';
     const reason=text.split(/\r?\n/).find(line=>line.includes(model)&&/\b(?:unknown model|invalid model|unsupported model|model(?:\s+.*?)?\s+(?:is\s+)?(?:not found|not available|not supported|unavailable|does not exist))\b/i.test(line));
     if(!explicit&&!(nativeRejected&&reason))return error;
-    return new BridgeError('recommended_model_unavailable',`nxbridge 推荐的模型 ${model} 在当前模型服务里用不了（${(reason??text).slice(0,300)}）。可以让 AI 新建时指定别的模型，或在终端运行 nxbridge config set partners.${peer.host}.profile_source host 改用你自己的配置。`);
+    const detail=native?native.diagnostic(reason??text):reason??text;
+    return new BridgeError('recommended_model_unavailable',`nxbridge 推荐的模型 ${model} 在当前模型服务里用不了（${detail.slice(0,300)}）。可以让 AI 新建时指定别的模型，或在终端运行 nxbridge config set partners.${peer.host}.profile_source host 改用你自己的配置。`);
   }
   context(peer:Peer):string{const endpoint=this.store.endpoint(peer.id);return JSON.stringify([peer.sessionId,endpoint?.epoch,endpoint?.pid,endpoint?.procStart]);}
   clear(peer:Peer):void{this.store.setSetting(key(peer),null);}

@@ -8,6 +8,7 @@ import { Store } from '../storage/store.js';
 import { readSessionProfile, resumeSession, snapshotLiveSession, verifyCodexResumeAck, verifyRestartProfileCurrent, planTakenOverCodexResume } from '../hosts/codex/codex-session-profile.js';
 import { closeHostedWindow, hostingGate, hostingKey, hostingRecord, hostingStatus, SessionTransfers, writeHosting, profileVersionSupported } from '../broker/recovery/session-hosting.js';
 import {hostVersion} from '../hosts/host-version.js';
+import { hostControlFailure } from '../hosts/host-control.js';
 import { WindowRecovery } from '../broker/recovery/window-recovery.js';
 import { hostingArguments } from '../app/commands/hosting-command.js';
 import { managedCodexRegistration } from '../hosts/managed-registration.js';
@@ -693,8 +694,9 @@ for(const inbound of [true,false])test('中断权限核验的重启门禁按目�
 });
 
 test('启动权限不支持只认原生明确拒绝，不把超时、配置损坏或认证失败固化',()=>{
-  for(const stderr of ['unknown field permissions.nxbridge_bootstrap','unsupported permissions.nxbridge_bootstrap','nxbridge_bootstrap does not exist'])assert.equal(bootstrapPolicyRejected({cause:{code:1,stderr}}),true);
-  for(const error of [{cause:{code:'ETIMEDOUT',stderr:'unknown nxbridge_bootstrap'}},{cause:{code:1,signal:'SIGTERM',stderr:'invalid default_permissions'}},{cause:{code:1,stderr:'unknown field default_permissions'}},{cause:{code:1,stderr:'invalid config.toml line 5'}},{cause:{code:1,stderr:'TOML parse error: unexpected field default_permissions'}},{cause:{code:1,stderr:'authentication failed'}},new Error('command -c default_permissions failed')])assert.equal(bootstrapPolicyRejected(error),false);
+  for(const stderr of ['unknown field permissions.nxbridge_bootstrap','unsupported permissions.nxbridge_bootstrap','nxbridge_bootstrap does not exist'])assert.equal(bootstrapPolicyRejected(hostControlFailure('codex',[],{code:1,stderr})),true);
+  for(const native of [{code:'ETIMEDOUT',stderr:'unknown nxbridge_bootstrap'},{code:1,signal:'SIGTERM',stderr:'invalid default_permissions'},{code:1,stderr:'unknown field default_permissions'},{code:1,stderr:'invalid config.toml line 5'},{code:1,stderr:'TOML parse error: unexpected field default_permissions'},{code:1,stderr:'authentication failed'}])assert.equal(bootstrapPolicyRejected(hostControlFailure('codex',[],native)),false);
+  assert.equal(bootstrapPolicyRejected(new Error('command -c default_permissions failed')),false);
 });
 
 test('恢复已登记路由只读核对用户根会话与分叉，其余路由沿用订阅前核验',async t=>{

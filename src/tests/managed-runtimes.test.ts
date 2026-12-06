@@ -329,7 +329,7 @@ test('已退出的归档线程不再连接死端点；存活或身份不明的�
 test('包装器先退出时仍保留活跃容器，显式释放会回收其后代且不影响其他成员',{timeout:45000},async t=>{
   if(!await requireIndependentWindows(t))return;
   const home=temporary(t);await ensureHome(home);const output=path.join(home,'descendant.json'),exit=path.join(home,'exit-wrapper');
-  const args=['-e',`const{spawn}=require('node:child_process'),fs=require('node:fs');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true,detached:process.platform==='win32'});fs.writeFileSync(process.argv[1],JSON.stringify({pid:child.pid,wrapper:process.pid}));setInterval(()=>{if(fs.existsSync(process.argv[2]))process.exit(0);},25);`,output,exit],launchId=randomUUID();
+  const args=['-e',`const{spawn}=require('node:child_process'),fs=require('node:fs');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true,detached:process.platform==='win32'});fs.writeFileSync(process.argv[1]+'.tmp',JSON.stringify({pid:child.pid,wrapper:process.pid}));fs.renameSync(process.argv[1]+'.tmp',process.argv[1]);setInterval(()=>{if(fs.existsSync(process.argv[2]))process.exit(0);},25);`,output,exit],launchId=randomUUID();
   let wrapper:OwnedProcessRecord|undefined,supervisor:ReturnType<typeof spawnPosixSupervisor>|undefined;
   if(process.platform==='win32')wrapper=await launchIndependentWindows({home,executable:process.execPath,args,cwd:home,env:process.env,logfile:path.join(home,'wrapper.log'),role:'codex-runtime',peerId:'a',launchId});
   else{supervisor=spawnPosixSupervisor(process.execPath,args,{stdio:'ignore',waitForNative:true,home});await once(supervisor,'spawn');wrapper=await rememberOwnedChild(home,supervisor,'codex-runtime',{peerId:'a',posixGroup:true},launchId);}
@@ -356,7 +356,7 @@ test('包装器先退出时仍保留活跃容器，显式释放会回收其后�
 test('Linux 原生程序更新删除旧入口后，已登记的别名仍可核验同一运行代次',{skip:process.platform!=='linux'},async t=>{
   const home=temporary(t),binary=path.join(home,'alias'),ready=path.join(home,'ready'),runtime=record(home,'alias');
   copyFileSync(process.execPath,binary);
-  const script="require('node:fs').writeFileSync(process.argv[1],String(process.pid));setInterval(()=>{},1000);";
+  const script="const fs=require('node:fs');fs.writeFileSync(process.argv[1]+'.tmp',String(process.pid));fs.renameSync(process.argv[1]+'.tmp',process.argv[1]);setInterval(()=>{},1000);";
   const wrapper=spawnPosixSupervisor(binary,['-e',script,ready],{stdio:'ignore',waitForNative:true,home});
   const receipt=await rememberOwnedChild(home,wrapper,'codex-runtime',{peerId:runtime.peerId,posixGroup:true},runtime.id);
   assert.ok(receipt);t.after(()=>releaseOwnedProcess(receipt));

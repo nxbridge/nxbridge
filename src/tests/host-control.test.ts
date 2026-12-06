@@ -7,6 +7,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import {runCli} from '../process/host-command.js';
 import { configClient } from '../hosts/codex/stdio-codex.js';
 import { hostControlFailure } from '../hosts/host-control.js';
+import { hostControlResult } from '../shared/host-control-error.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import { codexInitializeResult } from './support/registration.js';
 import { temporary } from './support/temporary.js';
@@ -102,7 +103,9 @@ test('原生控制命令收到完整参数和环境，失败诊断与错误对�
     console.error('password='+process.argv.at(-1));process.exitCode=17;`,'utf8');
   const command=[process.execPath,script,'--settings',JSON.stringify({env:{CUSTOM:setting}})];
   await assert.rejects(runCli('codex',['--client-secret',flag],{config:{...DEFAULT_CONFIG,codexCommand:command,codexHome:home},home,env:{...process.env,FIXTURE_API_KEY:secret}}),error=>{
-    const view=inspect(error,{depth:8});
+    const view=inspect(error,{showHidden:true,depth:8})+JSON.stringify(error),native=hostControlResult(error);
+    assert.ok(native);assert.ok(native.stdout.includes(secret),'内部分类仍能读取未脱敏的原生输出');
+    assert.ok(native.stderr.includes(flag),'参数回显仍可用于内部分类');
     assert.equal((error as any).exitCode,17);assert.match(view,/收到原始输入|退出诊断/);assert.match(view,/server\.invalid/);
     assert.doesNotMatch(view,/fixture replay token|fixture-(?:pass|cookie|user|query|opaque)/);return true;
   });

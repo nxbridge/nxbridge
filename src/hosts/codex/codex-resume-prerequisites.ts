@@ -2,6 +2,7 @@ import path from 'node:path';
 import type { HostLaunch } from '../host-launch.js';
 import { DEFAULT_CONFIG } from '../../config/defaults.js';
 import { runCli } from '../../process/host-command.js';
+import { hostControlResult } from '../../shared/host-control-error.js';
 import { BridgeError } from '../../shared/errors.js';
 import { sameDirectory } from '../../shared/files.js';
 import { CODEX_RESTORE_BOOTSTRAP } from './codex-isolation.js';
@@ -49,7 +50,7 @@ export async function verifyCodexResumePrerequisites({ home, configHome, launch,
   } catch (error) {
 
     failed = true;
-    const native = object(object(error)?.cause);
+    const native = hostControlResult(error);
     if (native?.code === 2 && typeof native.stderr === 'string'
       && /^error: unexpected argument '--print-startup-config' found\b/m.test(native.stderr)) {
       throw new BridgeError('restart_config_probe_unsupported', `所选 Codex 入口不支持 app-server --print-startup-config（${location}）。请检查原来用的 Codex 入口。`);

@@ -1,10 +1,13 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { inspect } from 'node:util';
 import { verifyCodexResumePrerequisites } from '../hosts/codex/codex-resume-prerequisites.js';
 import type { HostLaunch } from '../hosts/host-launch.js';
 import type { SessionProfile } from '../hosts/codex/codex-session-profile.js';
 import { temporary } from './support/temporary.js';
+import { hostControlFailure } from '../hosts/host-control.js';
 
 function fixture(t: TestContext) {
   const home = temporary(t);
@@ -85,7 +88,7 @@ test('超时和不完整输出可重查，只有明确拒绝原生开关才报�
   const input = fixture(t);
   const stderr = "error: unexpected argument '--print-startup-config' found\nfixture-private-output";
   const fail = (code: number | string, output = '') => async () => {
-    throw new Error('fixture-private-output', { cause: { code, stderr: output, stdout: '' } });
+    throw hostControlFailure('codex', [], { code, stderr: output, stdout: '' });
   };
   for (const [run, code] of [
     [fail('ETIMEDOUT', stderr), 'restart_config_probe_unavailable'],
@@ -101,11 +104,24 @@ test('超时和不完整输出可重查，只有明确拒绝原生开关才报�
   }
 });
 
+test('真实控制命令的失败输出可识别缺失提供方，错误诊断不携带原生凭据', async t => {
+  const input = fixture(t), script = path.join(input.home, 'startup-probe.mjs'), secret = 'fixture-startup-credential';
+  mkdirSync(input.cwd);mkdirSync(input.configHome);
+  writeFileSync(script, `console.log(JSON.stringify({error:{message:'Model provider \`original-provider\` not found '+process.env.FIXTURE_API_KEY}}));process.exitCode=1;`, 'utf8');
+  input.launch.executable = { command: process.execPath, prefix: [script] };
+  input.launch.env = { ...process.env, CODEX_HOME: input.configHome, FIXTURE_API_KEY: secret };
+  await assert.rejects(verifyCodexResumePrerequisites(input), error => {
+    assert.equal((error as {code?:string}).code, 'restart_provider_unavailable');
+    assert.doesNotMatch(inspect(error, {showHidden:true, depth:8}) + JSON.stringify(error), /fixture-startup-credential/);
+    return true;
+  });
+});
+
 test('缺失提供方、配置错误或探测失败只报告清理后的诊断', async t => {
   const input = fixture(t);
   const secret = 'fixture-auth-value';
   const failed = (stdout: string) => async () => {
-    throw new Error(`命令失败 ${secret}`, { cause: { stdout, stderr: secret } });
+    throw hostControlFailure('codex', [], { stdout, stderr: secret });
   };
   for (const [stdout, code] of [
     [JSON.stringify({ error: { message: secret, data: { detail: 'Model provider `original-provider` not found' } } }), 'restart_provider_unavailable'],

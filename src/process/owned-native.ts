@@ -10,6 +10,7 @@ import {type Peer} from '../types.js';
 import type {SessionRecord} from '../hosts/claude/claude-inbox.js';
 import {stateDirectory} from '../storage/state-directory.js';
 import { sameHostImage } from '../hosts/host-launch.js';
+import { hostControlResult } from '../shared/host-control-error.js';
 
 export interface NativeOwnership {
   version:1;id:string;home:string;peerId:string;configHome:string;phase:'intent'|'bound'|'failed';createdAt:number;failure?:string;
@@ -73,11 +74,11 @@ export function nativeLaunchHandle(output:string):string{
 }
 
 export function failNativeLaunch(intent:NativeOwnership,error:unknown,neverSpawned=false):boolean{
-  const value=error as {exitCode?:number;signal?:string;cause?:{stdout?:string;killed?:boolean}};
+  const value=hostControlResult(error);
   if(predatesLinuxBoot(intent.bootId)||nativeOwnership(intent.home,intent.peerId)?.id!==intent.id)return false;
-  const handles=nativeLaunchHandles(String(value.cause?.stdout??''));
+  const handles=nativeLaunchHandles(value?.stdout??'');
   if(handles.length){if(handles.length===1)saveNativeOwnership({...intent,handle:handles[0]});return false;}
-  if(!neverSpawned&&(!value.exitCode||value.signal||value.cause?.killed))return false;
+  if(!neverSpawned&&(!value||typeof value.code!=='number'||value.code===0||value.signal||value.killed))return false;
   saveNativeOwnership({...intent,phase:'failed',failure:String(error).slice(0,1200)});return true;
 }
 type NativeSessionObserver=(record:SessionRecord,identity:ProcessIdentity)=>void;

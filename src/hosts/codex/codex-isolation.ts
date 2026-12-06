@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { HostLaunch } from '../host-launch.js';
+import { hostControlResult } from '../../shared/host-control-error.js';
 import {runCli} from '../../process/host-command.js';
 import { codexArguments, codexDedicatedEndpointArguments, processIdentity, type ProcessIdentity } from '../../process/process.js';
 import {BridgeError,describeError} from '../../shared/errors.js';
@@ -30,7 +31,7 @@ export function restoreBootstrapKey(launch:HostLaunch):string|undefined{
   return identity&&JSON.stringify([identity,launch.profile?.version]);
 }
 export function bootstrapPolicyRejected(error:unknown):boolean{
-  const native=((error as Error)?.cause??error) as {code?:unknown;signal?:unknown;stderr?:unknown};
+  const native=hostControlResult(error);
   const diagnostic=String(native?.stderr??'');
   return typeof native?.code==='number'&&native.code!==0&&!native.signal&&!/TOML parse|parse error|invalid TOML|unterminated/i.test(diagnostic)&&/\bnxbridge_bootstrap\b/i.test(diagnostic)&&/unknown|unexpected (?:argument|field|option)|unrecognized|unsupported|not found|does not exist|not supported|invalid (?:value|type|argument|permission profile)/i.test(diagnostic);
 }
