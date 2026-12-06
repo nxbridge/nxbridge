@@ -60,6 +60,16 @@ for(const submitted of [false,true])test('停止前拒绝凭证来自停止边�
   await assert.rejects(f.broker.dispatch('codex.restart.result',{request_id:requestId}),check);
 });
 
+test('自动停止的记账拒绝会在提交标记前返回，不丢掉调用方的同步钩子',async t=>{
+  const f=fixture(t);f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});
+  let requested=0;
+  (f.codex as any).restart=async(_peer:Peer,_endpoint:Endpoint,guard:()=>void,options:{onStopSubmitted:()=>void})=>{
+    guard();options.onStopSubmitted();requested++;
+  };
+  await assert.rejects((f.broker as any).restartCodex({peer_id:f.x.id},{endpoint:f.store.endpoint(f.x.id),options:{onStopSubmitted:()=>{throw new BridgeError('recovery_exhausted','隔离额度拒绝');}}}),{code:'recovery_exhausted',restartPhase:'before_stop'});
+  assert.equal(requested,0);
+});
+
 test('协调器代次不符的拒绝同样证明尚未提交停止并保留请求回执',async t=>{
   const f=fixture(t);f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});
   const request_id='changed-broker';

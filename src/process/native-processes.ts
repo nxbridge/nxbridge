@@ -1,11 +1,12 @@
 import path from 'node:path';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { ownedProcesses } from './owned-processes.js';
 import { codexIsManagedDaemon, probeProcesses, processIdentity } from './process.js';
 import { normalizedHome } from '../integration/hooks/session-bindings.js';
 import {BridgeError} from '../shared/errors.js';
 import {delay} from '../shared/time.js';
+import {readJsonAfterWrite} from '../shared/file-observation.js';
 import {storageError,StorageBusyError} from '../storage/storage-errors.js';
 import {type Endpoint,type SessionBinding} from '../types.js';
 
@@ -51,7 +52,7 @@ export async function knownNativeProcesses(home:string,host:'codex'|'claude',con
   for(const record of ownership.records)if((host==='codex'?['codex-runtime']:['claude-native','claude-child','claude-worker']).includes(record.role))add(record.identity.pid,record.identity.startedAt,record.configHome);
   if(host==='codex'&&configHome){
     let pid:number|undefined;
-    try{pid=JSON.parse(readFileSync(path.join(configHome,'app-server-daemon','daemon.pid'),'utf8')).pid;}
+    try{pid=(await readJsonAfterWrite<{pid:number}>(path.join(configHome,'app-server-daemon','daemon.pid'),performance.now()+250)).pid;}
     catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
     if(pid)try{const identity=await processIdentity(pid);if(await codexIsManagedDaemon(identity))add(pid,identity.startedAt,configHome);}
     catch(error){if((error as BridgeError).code!=='process_missing')throw error;}

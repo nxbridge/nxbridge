@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { BridgeError, describeError } from '../../shared/errors.js';
+import { BridgeError, describeError, sessionObservationPending } from '../../shared/errors.js';
 import type { ManagedIncident, ManagedRecovery } from './managed-recovery.js';
 import { evidenceUnverifiedReason, type AuthorityLoss, type SuspendReason } from '../stuck-session-text.js';
 
@@ -148,7 +148,7 @@ export function recycleEvidenceReadFailure(source:string,error:unknown):Extract<
   return {kind:'held',code:error instanceof BridgeError?error.code:recycleEvidenceHeldCode,
     reason:(error instanceof BridgeError?describeError(error):evidenceUnverifiedReason(source,describeError(error))).slice(0,1200)};
 }
-export const isCodexRecycleTransientObservation=(code:string)=>['timeout','rpc_backpressure','disconnected','restart_profile_pending_tail','history_read_unverified','process_census_incomplete'].includes(code);
+export const isCodexRecycleTransientObservation=(code:string)=>sessionObservationPending(code)||['timeout','rpc_backpressure','disconnected','process_census_incomplete'].includes(code);
 export const codexRecycleHasRequiredWork=(trigger:CodexRecycleTrigger,work:CodexRecycleWork,hasHeldInput:()=>boolean)=>
   trigger!=='loaded_unleased'||work.activeTurnIds.length>0&&hasHeldInput();
 

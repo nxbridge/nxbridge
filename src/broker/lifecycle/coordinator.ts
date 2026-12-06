@@ -9,7 +9,7 @@ import type {CodexDaemons} from '../../hosts/codex/codex-daemon.js';
 import type {TakeoverReturn,Takeovers} from '../recovery/takeover.js';
 import type {TakeoverPermissions} from '../recovery/takeover-permission.js';
 import {hostingRecord,writeHosting,closeHostedWindow,type SessionTransfers} from '../recovery/session-hosting.js';
-import {managedRecoveryKey,recoveryPrecondition,recoveryUserStep,type ManagedRecovery,type ManagedIncident,type RecoveryAuthorization} from '../recovery/managed-recovery.js';
+import {managedRecoveryKey,recoveryPrecondition,recoveryResultUncertain,recoveryUserStep,type ManagedRecovery,type ManagedIncident,type RecoveryAuthorization} from '../recovery/managed-recovery.js';
 import {returnLegacyTakeover} from '../recovery/legacy-takeover.js';
 import {type ManagedConflict,clearManagedConflict} from '../recovery/managed-conflicts.js';
 import {reconcileManagedCodexConflict} from '../../hosts/managed-registration.js';
@@ -26,7 +26,7 @@ import {launchInputFingerprint,parkLaunchFailure,launchReadFailureNeedsRecheck} 
 import {retryableRestartConfigFailure} from '../../hosts/launch-failure.js';
 import {nativeProfileEffort} from '../../integration/mod/mod-protocol.js';
 import {memberEnabled,requireMemberEnabled} from '../member-control.js';
-import {BridgeError,DeliveryError,RuntimeRecoveryHold,describeError} from '../../shared/errors.js';
+import {BridgeError,DeliveryError,RuntimeRecoveryHold,describeError,sessionObservationPending} from '../../shared/errors.js';
 import {sameDirectory} from '../../shared/files.js';
 import {delay} from '../../shared/time.js';
 import {randomUUID} from 'node:crypto';
@@ -255,7 +255,7 @@ export class BrokerLifecycleCoordinator {
 
           store.updatePeer(peer.id,{sessionId});
           for(let i=0;i<50;i++){
-            if(i===0||i%10===0){const discovered=await adapters.claude.discover(sessionId);if(discovered)store.adopt(peer.id,discovered);}
+            if(i===0||i%10===0){const discovered=await adapters.claude.discover(sessionId,peer.id);if(discovered)store.adopt(peer.id,discovered);}
             if(store.endpoint(peer.id))return;
             if(this.hooks.stopped())return;await delay(200);
           }
@@ -321,7 +321,7 @@ export class BrokerLifecycleCoordinator {
         }
       }else if(peer.owner==='nxbridge'){
         const saved=store.setting<ManagedIncident['proof']&{sessionId:string}>('managedLaunchProof:'+peer.id),interrupted=this.transportMigrations.get(peer.id),affinity={...(saved?.sessionId===peer.sessionId?saved:{}),configHome:partnerConfigHome(store,peer),...(interrupted?.sessionId===peer.sessionId&&interrupted.attempts&&['unknown','restarting'].includes(interrupted.state)?{modelProfile:interrupted.profile}:{})};
-        guard();await adapters.claude.wake(peer,undefined,undefined,beforeLaunch,affinity);guard();const registration=await adapters.claude.discover(peer.sessionId);
+        guard();await adapters.claude.wake(peer,undefined,undefined,beforeLaunch,affinity);guard();const registration=await adapters.claude.discover(peer.sessionId,peer.id);
         if(!registration)throw new BridgeError('plugin_unavailable','恢复的 Claude 尚未发布同一会话的 inbox。');
         store.adopt(peer.id,registration);
       }
@@ -344,7 +344,8 @@ export class BrokerLifecycleCoordinator {
         if(failure instanceof RuntimeRecoveryHold&&store.pairFor(peer.id)){
           if(!migration)this.codexRecycle.noteHold(peer,failure);
           const incident=this.recoveryIncident(peer);
-          this.services.managedRecovery.blocked(incident,failure);
+          if(sessionObservationPending(failure.code)&&['claimed','unknown'].includes(incident.attempts.at(-1)?.state??''))this.services.managedRecovery.settled(incident,failure,true);
+          else this.services.managedRecovery.blocked(incident,failure);
           this.publishRecovery(incident,peer,describeError(failure));
           throw failure;
         }
@@ -463,7 +464,7 @@ export class BrokerLifecycleCoordinator {
         if(recoveryPrecondition(error))this.services.managedRecovery.blocked(incident,error,parkLaunchFailure(error,this.environment.home,this.environment.config,peer,incident.configHome,incident.proof));
         else if(!['recovery_backoff','recovery_exhausted','recovery_rate_limited','recovery_not_exhausted'].includes((error as BridgeError).code)){
           const migration=this.transportMigrations.get(peer.id),interrupted=migration?.sessionId===peer.sessionId&&migration.attempts>0&&['unknown','restarting'].includes(migration.state);
-          this.services.managedRecovery.settled(incident,error,(!!incident.attempts.length||interrupted)&&['runtime_launch_unconfirmed','claude_start_pending','claude_child_pending','claude_release_pending','recovery_uncertain','process_identity_unknown','timeout'].includes((error as BridgeError).code));
+          this.services.managedRecovery.settled(incident,error,(!!incident.attempts.length||interrupted)&&recoveryResultUncertain(error));
         }
         this.publishRecovery(incident,peer,'recovery held: '+describeError(error));return false;
       }
@@ -869,14 +870,19 @@ export class BrokerLifecycleCoordinator {
       const current=store.peer(peer.id),currentPair=store.pairFor(peer.id);
       if(this.hooks.stopped()||current.owner!=='nxbridge'||current.sessionId!==peer.sessionId||currentPair?.id!==pair.id||currentPair.paused||!this.enabled(peer.id)||!this.enabled(pair.claude)||this.services.takeovers.get(peer.id)||this.retiring.has(peer.id)||store.setting('managedSessionConflict:'+peer.id))throw new BridgeError('session_changed','连接处理期间原会话、配对或归属已改变，未继续启动。');
     };
+    const beforeStop=()=>{
+      custody();const current=store.peer(peer.id),ep=store.endpoint(peer.id);
+      if(!ep||ep.epoch!==endpoint.epoch||current.state!=='ready'||store.restartUnsettled(peer.id)||store.questions(true).some(question=>question.from===peer.id||question.to===peer.id))throw new BridgeError('session_busy','原会话在停止前开始工作或连接已改变，已保留原进程。');
+    };
     this.restoringMembers.add(peer.id);
     try{
       await this.hooks.restartCodexTransport(peer,endpoint,{
         lostSocketRecovery:!migration,
-        beforeStop:()=>{
-          custody();const current=store.peer(peer.id),ep=store.endpoint(peer.id);
-          if(!ep||ep.epoch!==endpoint.epoch||current.state!=='ready'||store.restartUnsettled(peer.id)||store.questions(true).some(question=>question.from===peer.id||question.to===peer.id))throw new BridgeError('session_busy','原会话在停止前开始工作或连接已改变，已保留原进程。');
-          if(migration)this.transportMigrations.claim(migration,current,ep,pair.id);else engine.claim(incident!,extraReason);
+        beforeStop,
+        onStopSubmitted:()=>{
+
+          beforeStop();
+          if(migration)this.transportMigrations.claim(migration,store.peer(peer.id),store.endpoint(peer.id)!,pair.id);else engine.claim(incident!,extraReason);
         },
         beforeLaunch:async()=>{
           custody();await this.assertNoLiveSessionHolder(peer);custody();
@@ -890,7 +896,7 @@ export class BrokerLifecycleCoordinator {
     }catch(error){
       if(migration)this.transportMigrations.failed(migration,error);
       else{
-        if(incident!.attempts.length&&['restart_incomplete','timeout','runtime_launch_unconfirmed'].includes((error as BridgeError).code))engine.settled(incident!,error,true);
+        if(incident!.attempts.length&&(recoveryResultUncertain(error)||(error as BridgeError).code==='restart_incomplete'))engine.settled(incident!,error,true);
         else if(!['recovery_exhausted','recovery_rate_limited','recovery_uncertain','recovery_not_exhausted'].includes((error as BridgeError).code))engine.blocked(incident!,error);
         this.publishRecovery(incident!,store.peer(peer.id),'Codex socket recovery held: '+describeError(error));
       }
@@ -957,7 +963,7 @@ export class BrokerLifecycleCoordinator {
       if(migration){if((error as BridgeError).code==='claude_inbox_migration_unsupported')blocked((error as BridgeError).code,describeError(error));else this.transportMigrations.failed(migration,error);}
       else{
         if(!incident!.attempts.length||recoveryPrecondition(error)||['runtime_workload_active','runtime_workload_unverified','session_busy'].includes((error as BridgeError).code))engine.blocked(incident!,error);
-        else if(!['recovery_exhausted','recovery_rate_limited','recovery_uncertain'].includes((error as BridgeError).code))engine.settled(incident!,error,['timeout','claude_release_pending','claude_start_pending','claude_child_pending','runtime_launch_unconfirmed'].includes((error as BridgeError).code));
+        else if(!['recovery_exhausted','recovery_rate_limited','recovery_uncertain'].includes((error as BridgeError).code))engine.settled(incident!,error,recoveryResultUncertain(error));
         this.publishRecovery(incident!,store.peer(peer.id),'message connection recovery held: '+describeError(error));
       }
     }finally{releaseRestart();this.restoringMembers.delete(peer.id);}

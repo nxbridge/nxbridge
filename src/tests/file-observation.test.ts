@@ -12,6 +12,16 @@ test('完整文件观察只读取一次，不进入等待路径',async()=>{
   assert.equal(reads,1);
 });
 
+test('有界观察在读取前及两次补读之间响应取消和调用方围栏',async t=>{
+  const controller=new AbortController(),reason=Error('调用已取消');controller.abort(reason);let reads=0;
+  await assert.rejects(settleFileRead(()=>{reads++;return false;},()=>true,performance.now()+5000,{signal:controller.signal}),error=>error===reason);
+  assert.equal(reads,0);
+  let cancelled=false;const timer=setTimeout(()=>{cancelled=true;},40);t.after(()=>clearTimeout(timer));
+  const start=performance.now();
+  await assert.rejects(settleFileRead(()=>false,()=>true,performance.now()+5000,{guard:()=>{if(cancelled)throw reason;}}),error=>error===reason);
+  assert.ok(performance.now()-start<1500);
+});
+
 test('外部宿主的半截 JSON 补完后按同一文件重新确认',async t=>{
   const filename=path.join(temporary(t),'native.json');
 

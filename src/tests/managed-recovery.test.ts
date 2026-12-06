@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import { ManagedRecovery, managedRecoveryKey, recoveryUserStep, type ManagedIncident } from '../broker/recovery/managed-recovery.js';
 import {BridgeError,RuntimeRecoveryHold} from '../shared/errors.js';
 import {fixture, lifecycle} from './support/broker-fixture.js';
@@ -11,6 +12,71 @@ import { RECYCLE_CLEANUP_USER_STEP, RECYCLE_OLD_UNKNOWN_USER_STEP } from '../bro
 import { beginNativeLaunch, saveNativeOwnership, nativeOwnership } from '../process/owned-native.js';
 import type {ClaudeChildLaunchCause} from '../hosts/claude/claude-child.js';
 import type {Endpoint,Peer} from '../types.js';
+import {saveManagedRuntime} from '../hosts/managed-runtimes.js';
+import {managedMarker} from '../install/installation.js';
+import type {CodexRestartOptions} from '../hosts/codex/adapter.js';
+
+test('停止前的文件等待不花恢复额度，真正提交停止前同步保留预约',async t=>{
+  let now=Date.now();t.mock.method(Date,'now',()=>now);
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),peer=f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'ready'}),endpoint=f.store.endpoint(peer.id)!;
+  saveManagedRuntime(f.broker.home,{id:randomUUID(),owner:managedMarker(f.broker.home),peerId:peer.id,sessionId:peer.sessionId!,kind:'owned',state:'ready',endpoint:endpoint.address,createdAt:now});
+  const members=lifecycle(f.broker) as unknown as {
+    hooks:{restartCodexTransport(peer:Peer,endpoint:Endpoint,options:CodexRestartOptions):Promise<unknown>};
+    restartCodexTransport(peer:Peer,endpoint:Endpoint):Promise<void>;
+  };
+  let submitting=false,pendingCode='history_read_unverified';
+  t.mock.method(members.hooks,'restartCodexTransport',async(_peer:Peer,_endpoint:Endpoint,options:CodexRestartOptions)=>{
+    await options.beforeStop?.();
+    assert.equal(f.broker.managedRecovery.get(peer.id)?.attempts.length,0);
+    if(!submitting)throw new RuntimeRecoveryHold(pendingCode,'原记录尚未发布完整');
+    options.onStopSubmitted?.();
+    const saved=f.broker.managedRecovery.get(peer.id)!;
+    assert.equal(saved.pairId,pair.id);assert.equal(saved.state,'recovering');assert.equal(saved.attempts.at(-1)?.state,'claimed');
+    throw new BridgeError('timeout','隔离停止回执暂未确认');
+  });
+  for(const code of ['history_read_unverified','restart_profile_pending_tail']){
+    pendingCode=code;await members.restartCodexTransport(peer,endpoint);
+    const incident=f.broker.managedRecovery.get(peer.id)!;
+    assert.equal(incident.attempts.length,0);assert.equal(incident.preconditionCode,code);assert.equal(incident.state,'blocked');now+=31000;
+  }
+  submitting=true;await members.restartCodexTransport(peer,endpoint);
+  const incident=f.broker.managedRecovery.get(peer.id)!;
+  assert.equal(incident.state,'unknown');assert.equal(incident.attempts.length,1);assert.equal(incident.attempts[0]?.state,'unknown');
+  assert.equal(f.store.peer(peer.id).sessionId,peer.sessionId);assert.equal(f.codex.ensured,0);assert.equal(f.codex.created.length,0);
+});
+
+test('原生登记晚到时复核同一启动，反复等待不耗尽额度；确认退出后才允许下次启动',async t=>{
+  let now=Date.now();t.mock.method(Date,'now',()=>now);
+  const f=fixture(t);f.store.pair(f.c.id,f.x.id);f.store.deactivate(f.c.id);
+  const peer=f.store.updatePeer(f.c.id,{owner:'nxbridge',state:'offline'}),members=lifecycle(f.broker),engine=f.broker.managedRecovery;
+  let spawned=false,published=false,launches=0;
+  t.mock.method(f.claude,'wake',async(_peer:Peer,_endpoint:Endpoint|undefined,_signal:AbortSignal|undefined,beforeLaunch?:()=>Promise<void>)=>{
+    if(!spawned){await beforeLaunch?.();spawned=true;launches++;}
+    if(!published)throw new BridgeError('claude_session_unverified','原生登记还在写入');
+  });
+  const discover=f.claude.discover.bind(f.claude);
+  t.mock.method(f.claude,'discover',async(sessionId:string)=>{
+    const registration=await discover(sessionId);return registration&&{...registration,endpoint:{...registration.endpoint,configHome:f.broker.home}};
+  });
+  for(let check=0;check<4;check++){
+    assert.equal(await members.recover(f.store.peer(peer.id)),false);
+    const incident=engine.get(peer.id)!;
+    assert.equal(incident.state,'unknown');assert.equal(incident.attempts.length,1);assert.equal(incident.attempts[0]?.state,'unknown');
+    assert.match(members.recoveryStatus(f.store.peer(peer.id))?.user_step??'',/核对上次启动结果.*不要再次启动/);
+    assert.equal(launches,1);now+=121000;
+  }
+  published=true;assert.equal(await members.recover(f.store.peer(peer.id)),true);
+  const verified=engine.get(peer.id)!;
+  assert.equal(verified.state,'ready');assert.equal(verified.attempts.length,1);assert.equal(verified.attempts[0]?.state,'ready');assert.equal(launches,1);
+
+  spawned=false;published=false;f.store.deactivate(peer.id);f.store.updatePeer(peer.id,{state:'offline'});now+=121000;
+  assert.equal(await members.recover(f.store.peer(peer.id)),false);
+  assert.equal(launches,2);assert.equal(engine.get(peer.id)?.attempts.length,2);assert.equal(engine.get(peer.id)?.attempts[0]?.state,'ready');
+  spawned=false;now+=121000;
+  assert.equal(await members.recover(f.store.peer(peer.id)),false);
+  const replaced=engine.get(peer.id)!;
+  assert.equal(launches,3);assert.equal(replaced.state,'unknown');assert.equal(replaced.attempts[1]?.state,'failed');assert.equal(replaced.attempts[2]?.state,'unknown');
+});
 
 test('订阅等待展示区分空闲与冷恢复未确认，旧通知不能覆盖当前操作提示',t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),engine=f.broker.managedRecovery,members=lifecycle(f.broker);

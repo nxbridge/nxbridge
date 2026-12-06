@@ -1571,7 +1571,17 @@ export class Broker {
       const runtime=input.host==='codex'?runtimeFor(this.home,{peerId:managed.id})?.value:undefined;
       if(runtime)this.store.setSetting('managedLaunchProof:'+managed.id,{sessionId:managed.sessionId,runtimeId:runtime.id,configHome:runtime.configHome,executable:runtime.executable,profileId:runtime.profileId,version:runtime.version});
     }
-    const child=input.host==='claude'&&process.platform==='linux'?findClaudeChild(this.home,input.sessionId):undefined;
+    let child:ReturnType<typeof findClaudeChild>;
+    if(input.host==='claude'&&process.platform==='linux'){
+
+      const known=this.store.peersForSession('claude',input.sessionId).filter(peer=>{
+        const endpoint=this.store.endpoint(peer.id);
+        return !endpoint?.active||!endpoint.pid||!endpoint.procStart||!input.endpoint.pid||!input.endpoint.procStart||endpoint.pid===input.endpoint.pid&&endpoint.procStart===input.endpoint.procStart;
+      }).map(peer=>peer.id);
+      const launching=input.ownedLaunch&&this.store.getPeer(input.ownedLaunch.peerId);
+      if(launching?.host==='claude')known.push(launching.id);
+      child=findClaudeChild(this.home,input.sessionId,known);
+    }
     const owned=child?.native?.pid===input.endpoint.pid&&child.native.startedAt===input.endpoint.procStart?child:undefined;
     const peer=owned?this.store.adopt(owned.peerId,input):await this.takeovers.registration(input)??await this.windowRecovery.register(input,options),binding=this.store.bindings.current(peer.id)??(input.endpoint.daemon?peer.rootBinding:undefined);
     const autoEndpoint=this.store.endpoint(peer.id);if(autoEndpoint)observeClaudeAuto(this.store,peer,autoEndpoint);
@@ -2533,7 +2543,8 @@ export class Broker {
       };
       const stopGuard=(stage?:'prepare')=>timeCodexRestart('guard',()=>this.restartGuard(peer,endpoint,pair,true,selector,{verifiedUnknown,beforeWakeVerification:stage==='prepare'}));
       const result=await this.adapters.codex.restart(peer,endpoint,stopGuard,{...transport?.options,
-        onStopSubmitted:()=>{if(selector.hooks_refresh&&selector.request_id)this.codexHooks.stopping(selector.request_id);onStopSubmitted();},
+        profileReadGuard:()=>guard(false),
+        onStopSubmitted:()=>{transport?.options.onStopSubmitted?.();if(selector.hooks_refresh&&selector.request_id)this.codexHooks.stopping(selector.request_id);onStopSubmitted();},
         requesterSession:codexRequester(this.store,peer),verifyDelivery,...(precheck?{
           beforeCommit:async()=>{
             precheck.hold();

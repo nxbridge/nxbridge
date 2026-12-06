@@ -110,7 +110,9 @@ for(const partner of [false,true])test('旧未知来信只在完整核验后放�
   const before=f.store.message(stranded.id),fresh=f.store.accept(pair,f.c,'未尝试的新来信','fresh');
   assert.equal((await f.broker.dispatch('codex.restart.target',input) as any).peer_id,f.x.id);assert.deepEqual(f.store.message(stranded.id),before);
   let stopped=0;
-  (f.codex as any).restart=async(peer:Peer,endpoint:Endpoint,guard:()=>void,options:any)=>{
+  (f.codex as any).restart=async(peer:Peer,endpoint:Endpoint,guard:(stage?:'prepare')=>void,options:any)=>{
+    options.profileReadGuard();
+    assert.throws(()=>guard('prepare'),{code:'delivery_unsettled'},'自动恢复的原有准备门禁仍要求消息结清');
     assert.throws(guard,{code:'delivery_unsettled'});
     await options.verifyDelivery({id:'x',path:history,turns:[]});guard();stopped++;
     f.store.adopt(peer.id,registration('codex','x',{state:'ready',endpoint:{...endpoint,address:'unix://new',epoch:'new'}}));
@@ -131,9 +133,10 @@ for(const partner of [false,true])for(const mode of ['missing','partial','wrong-
   assert.equal((await f.broker.dispatch('codex.restart.target',input) as any).peer_id,f.x.id);
   let stopped=0;
   (f.codex as any).restart=async(_peer:Peer,_endpoint:Endpoint,guard:()=>void,options:any)=>{
+    options.profileReadGuard();
     if(mode!=='unverified')await options.verifyDelivery({id:'x',path:history,turns:[]});guard();stopped++;
   };
-  await assert.rejects(f.broker.dispatch('codex.restart',input),{code:'delivery_unsettled'});assert.equal(stopped,0);
+  await assert.rejects(f.broker.dispatch('codex.restart',input),{code:mode==='partial'?'history_read_unverified':'delivery_unsettled'});assert.equal(stopped,0);
   assert.deepEqual(f.store.message(stranded.id),before);assert.equal(f.codex.delivered.length,0);
 });
 

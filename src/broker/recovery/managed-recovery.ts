@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type {HealthStorage} from '../health/contracts.js';
 import type { Endpoint, Host, Pair, Peer } from '../../types.js';
-import {BridgeError,DeliveryError,describeError} from '../../shared/errors.js';
+import {BridgeError,DeliveryError,describeError,sessionObservationPending} from '../../shared/errors.js';
 import { normalizedHome } from '../../integration/hooks/session-bindings.js';
 import { deterministicLaunchFailure, type LaunchPark } from '../../hosts/launch-park.js';
 import { retryableRestartConfigFailure } from '../../hosts/launch-failure.js';
@@ -44,6 +44,10 @@ export function recoveryPrecondition(error:unknown):boolean{
 
   return /(?:workspace|directory|project).{0,60}(?:not trusted|untrusted)|no rollout found|session.{0,30}not found|failed to (?:load|parse).{0,30}config/i.test(describeError(error));
 }
+export function recoveryResultUncertain(error:unknown):boolean{
+  const code=(error as {code?:string}|null)?.code;
+  return sessionObservationPending(code)||['runtime_launch_unconfirmed','claude_start_pending','claude_child_pending','claude_release_pending','recovery_uncertain','process_identity_unknown','timeout'].includes(code??'');
+}
 
 export function recoveryUserStep(peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIncident):string|undefined{
   if(incident.state==='exhausted')return `如需手动恢复，在独立终端运行 nxbridge open ${peer.host} --member ${incident.peerId}`;
@@ -55,6 +59,7 @@ export function recoveryUserStep(peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIn
     if(incident.preconditionCode==='claude_release_unresolved')return `运行 nxbridge doctor 核对会话 ${sid} 的上次启动结果；确认之前不要再次启动。也可运行 nxbridge pair 选择其他搭档。`;
     return `运行 nxbridge status 核对上次启动结果；确认之前不要再次启动或恢复会话 ${sid}。不想等的话，${exitWaitingStep(unpairCommand(incident.peerId))}`;
   }
+  if(sessionObservationPending(incident.preconditionCode))return;
   switch(incident.preconditionCode){
     case 'codex_recycle_old_holder':
       return RECYCLE_CLEANUP_USER_STEP;
@@ -120,7 +125,6 @@ export function recoveryUserStep(peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIn
       return '运行 nxbridge status 核对原消息的接收情况；结果不明的发送不会自动重放';
     case 'session_busy':case 'runtime_workload_active':
     case 'owned_subscription_waiting':case 'owned_subscription_waiting_idle':case 'takeover_unverified':
-    case 'restart_profile_pending_tail':case 'history_read_unverified':case 'claude_session_unverified':
       return;
     case 'owned_cold_resume_unconfirmed':
       return incident.precondition??'运行 nxbridge doctor 查看详情';

@@ -1,6 +1,7 @@
 import {existsSync} from 'node:fs';
-import { assertSessionProfileAvailable, planCodexResume, readSessionProfile, resumeSession, settleSessionProfile, snapshotLiveSession, verifyRestartProfileCurrent, type SessionPolicy, type SessionProfile } from './codex-session-profile.js';
+import { assertSessionProfileAvailable, planCodexResume, resumeSession, waitForSessionProfile, snapshotLiveSession, verifyRestartProfileCurrent, type SessionPolicy, type SessionProfile, type SessionProfileReadOptions } from './codex-session-profile.js';
 import {BridgeError,RuntimeRecoveryHold,describeError} from '../../shared/errors.js';
+import {remainingTime} from '../../shared/time-budget.js';
 import {type Endpoint,type Peer} from '../../types.js';
 import {readJson} from '../../shared/files.js';
 import {removeOwnedSocket} from '../../ipc/home.js';
@@ -31,8 +32,9 @@ export interface RestartSelector extends TargetSelector {partner?:true;expected_
 export {assertCodexFamilyWork,assertCodexRuntimeScope,assertNoPendingCodexWork,codexHookRestartReadiness,codexThreadLoaded,confirmCodexThreadAbsent,forgetAbsentChildControls,loadedCodexThreads,probeCodexChildWork} from './codex-runtime-work.js';
 export type {CodexChildWorkControl,CodexChildWorkMethod,CodexChildWorkPage,CodexFamilyWorkOptions,CodexHookRestartReadiness} from './codex-runtime-work.js';
 interface Runtime {endpoint:string;pid:number;procStart?:string}
-interface CodexStopOptions {
-  peer:Peer;endpoint:Endpoint;home:string;connect:(address:string)=>Promise<RpcClient>;guard:()=>void;
+interface CodexStopOptions extends SessionProfileReadOptions {
+  peer:Peer;endpoint:Endpoint;home:string;connect:(address:string)=>Promise<RpcClient>;guard:(stage?:'prepare')=>void;
+  profileReadGuard?:()=>void;
   profile?:SessionProfile;inspect?:(address:string)=>Promise<RpcClient>;verifyDelivery?:(thread:any)=>Promise<void>;observeThread?:(thread:any)=>void;onStopped?:()=>void;onStopSubmitted?:()=>void;
   acquire?: (rpc:RpcClient,runtime:ManagedRuntime)=>Promise<SessionProfile>;
   borrowLostSocket?:(saved:ManagedRuntime,native:ProcessIdentity)=>Promise<RpcClient>;
@@ -152,9 +154,11 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
 
     live.thread=await family();await verify();await inspectWorkload!();await mcpWorkload!.recheck();guard();
   }
+
+  const profileRead={deadline:options.deadline,signal:options.signal,guard:options.profileReadGuard??(()=>guard('prepare'))};
   let profile:SessionProfile;
   try{
-    profile=options.profile??acquired??await timeCodexRestart('profile_snapshot',()=>codexThreadIdle(live.thread)?snapshotLiveSession(rpc,id,live.thread.path!,options.verifyResume):settleSessionProfile(()=>readSessionProfile(live.thread.path,id),performance.now()+5000));
+    profile=options.profile??acquired??await timeCodexRestart('profile_snapshot',()=>codexThreadIdle(live.thread)?snapshotLiveSession(rpc,id,live.thread.path!,options.verifyResume,profileRead):waitForSessionProfile(live.thread.path,id,undefined,profileRead));
     assertSessionProfileAvailable(profile);
     if(!profile.verified||!profile.complete)throw new BridgeError('profile_unavailable','无法核验原会话完整持久设置，未停止原运行时。');
     if(options.restoring)planCodexResume(id,profile,peer.cwd,{exact:true});
@@ -185,7 +189,7 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
     guard();
     const preserve=options.restoring||options.beforeStop||options.borrowLostSocket?prepareRestartProfile(home,saved,profile,{...(profile.live?{}:{recycle:true as const}),...(saved.kind==='legacy'&&options.acquire?{legacy:true as const}:{})}):undefined;
     if(options.beforeStop)await timeCodexRestart('before_stop',()=>options.beforeStop!());
-    if(options.restoring)await timeCodexRestart('profile_recheck',()=>verifyRestartProfileCurrent(profile));
+    if(options.restoring)await timeCodexRestart('profile_recheck',()=>verifyRestartProfileCurrent(profile,options));
     if(options.beforeStop||options.borrowLostSocket){
 
       await inspectWorkload?.();
@@ -193,6 +197,8 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
       await inspectRuntimeScope();await assertNoPendingCodexWork(rpc,id,{allowUnloaded:unloaded});
     }
     if(options.restoring||options.beforeStop)guard();
+    options.signal?.throwIfAborted();
+    if(options.deadline!==undefined)remainingTime(options.deadline,Infinity);
     if(rpc.closed)throw new BridgeError('disconnected','原生连接在停止前断开，未停止原会话。');
     preserve?.();
     options.onStopSubmitted?.();

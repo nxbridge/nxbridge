@@ -2,7 +2,7 @@ import {isDeepStrictEqual} from 'node:util';
 import type {RpcClient} from '../../ipc/rpc.js';
 import {BridgeError} from '../../shared/errors.js';
 import {settleFileRead} from '../../shared/file-observation.js';
-import {assertSessionProfileAvailable,builtinCodexPermission,normalizedPermission,readSessionProfile,recordedTakeoverModelSettings,sandboxCandidate,sessionProfilePending,withPersistedCodexPermission,type SessionProfile} from './codex-session-profile.js';
+import {assertSessionProfileAvailable,builtinCodexPermission,normalizedPermission,readSessionProfile,recordedTakeoverModelSettings,sandboxCandidate,sessionProfilePending,withPersistedCodexPermission,type SessionProfile,type SessionProfileReadOptions} from './codex-session-profile.js';
 import {sameTakeoverSandbox,sameTakeoverPermission,sameTakeoverScope,type AcceptedTakeoverPermission,type TakeoverPermissionEvidence,type TakeoverRestoreUnavailable} from '../takeover-permission.js';
 
 export const TAKEOVER_APPLIED_WAIT_MS=5000;
@@ -16,12 +16,12 @@ export function takeoverPolicyEvidence(profile:SessionProfile):TakeoverPermissio
     ...(!policy.active?{legacy:sandboxCandidate({...profile,settings:{...profile.settings,cwd:applied.cwd,permissionProfile:policy.sandbox,sandbox:applied.sandbox}})}:{})};
 }
 
-export async function readTakeoverPolicy(file:string,sessionId:string,after?:number,wait=after===undefined?200:TAKEOVER_APPLIED_WAIT_MS):Promise<{evidence:TakeoverPermissionEvidence;profile:SessionProfile}>{
+export async function readTakeoverPolicy(file:string,sessionId:string,after?:number,wait=after===undefined?200:TAKEOVER_APPLIED_WAIT_MS,options:SessionProfileReadOptions={}):Promise<{evidence:TakeoverPermissionEvidence;profile:SessionProfile}>{
   const current=await settleFileRead(async()=>{
-    const profile=await readSessionProfile(file,sessionId);return{profile,evidence:takeoverPolicyEvidence(profile)};
+    const profile=await readSessionProfile(file,sessionId,options);return{profile,evidence:takeoverPolicyEvidence(profile)};
   },({profile,evidence})=>!(evidence&&(after===undefined||evidence.offset>after))&&
-    (sessionProfilePending(profile)||after!==undefined&&profile.verified&&profile.readFailure!=='unavailable'),performance.now()+wait);
-  assertSessionProfileAvailable(current.profile);
+    (sessionProfilePending(profile)||after!==undefined&&profile.verified&&profile.readFailure!=='unavailable'),Math.min(options.deadline??Infinity,performance.now()+wait),options);
+  assertSessionProfileAvailable(current.profile,'policy_unverified');
   if(current.evidence&&(after===undefined||current.evidence.offset>after))return{profile:current.profile,evidence:current.evidence};
   throw new BridgeError('policy_unverified','原会话缺少完整的权限生效记录。');
 }

@@ -74,10 +74,18 @@ function readChildRecord(home:string,file:string,peerId?:string):ClaudeChildReco
   if(value?.version!==1||typeof value.peerId!=='string'||peerId!==undefined&&value.peerId!==peerId||file!==claudeChildFile(home,value.peerId))throw unverifiedChildRecord();
   return currentChildState(value);
 }
-export function findClaudeChild(home:string,sessionId:string):ClaudeChildRecord|undefined{
+export function findClaudeChild(home:string,sessionId:string,peerIds:readonly string[]=[]):ClaudeChildRecord|undefined{
+  const known=new Map(peerIds.map(id=>[claudeChildFile(home,id),id])),records:ClaudeChildRecord[]=[];
   const directory=path.join(home,'run');let names:string[];
-  try{names=readdirSync(directory);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw unverifiedChildRecord();}
-  const records=names.filter(n=>/^claude-child-[a-f0-9]+\.json$/.test(n)).flatMap(n=>{const record=readChildRecord(home,path.join(directory,n));return record?.sessionId===sessionId?[record]:[];});
+  try{names=readdirSync(directory);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')names=[];else throw unverifiedChildRecord();}
+
+  for(const [file,id] of known){const record=readChildRecord(home,file,id);if(record?.sessionId===sessionId)records.push(record);}
+  for(const name of names){
+    if(!/^claude-child-[a-f0-9]+\.json$/.test(name))continue;
+    const file=path.join(directory,name);if(known.has(file))continue;
+
+    try{const record=readChildRecord(home,file);if(record?.sessionId===sessionId)records.push(record);}catch{}
+  }
   if(records.length>1)throw new BridgeError('ambiguous_endpoint','同一 Claude 会话有多个托管记录，未启动新进程。');return records[0];
 }
 export function claudeHistoryExists(configHome:string,sessionId:string):boolean{

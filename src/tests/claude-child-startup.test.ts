@@ -43,7 +43,7 @@ test('托管记录只有缺失才代表不存在，坏 JSON、未知版本和读
   assert.equal(claudeChild(f.home,f.peer.id),undefined);assert.equal(findClaudeChild(f.home,f.peer.sessionId),undefined);
   for(const content of ['{"private":"不能进入错误的内容',JSON.stringify({...f.record,version:2}),JSON.stringify({...f.record,peerId:'foreign-member'})]){
     writeFileSync(file,content,'utf8');
-    for(const read of [()=>claudeChild(f.home,f.peer.id),()=>findClaudeChild(f.home,f.peer.sessionId)])
+    for(const read of [()=>claudeChild(f.home,f.peer.id),()=>findClaudeChild(f.home,f.peer.sessionId,[f.peer.id])])
       assert.throws(read,error=>{assert.equal((error as {code:string}).code,'claude_child_unverified');assert.ok(!(error as Error).message.includes('不能进入错误的内容'));return true;});
     assert.equal(readFileSync(file,'utf8'),content);
   }
@@ -55,7 +55,7 @@ test('托管记录只有缺失才代表不存在，坏 JSON、未知版本和读
   }) as typeof read);syncBuiltinESMExports();
   try{
     assert.throws(()=>claudeChild(f.home,f.peer.id),{code:'claude_child_unverified'});
-    assert.throws(()=>findClaudeChild(f.home,f.peer.sessionId),{code:'claude_child_unverified'});
+    assert.throws(()=>findClaudeChild(f.home,f.peer.sessionId,[f.peer.id]),{code:'claude_child_unverified'});
   }finally{t.mock.restoreAll();syncBuiltinESMExports();}
   assert.deepEqual(claudeChild(f.home,f.peer.id),f.record);
 });
@@ -118,7 +118,7 @@ test('Linux 上次启动的托管记录只保留恢复资料，复用的 PID 不
     registration:registration('claude',f.peer.sessionId)};
   const bootId=currentLinuxBootId();assert.ok(bootId);
   atomicJson(file,previous);
-  const recovered=findClaudeChild(f.home,f.peer.sessionId)!;
+  const recovered=findClaudeChild(f.home,f.peer.sessionId,[f.peer.id])!;
   assert.equal(recovered.phase,'stopped');assert.equal(recovered.native,undefined);assert.equal(recovered.registration,undefined);
   await assert.rejects(childCall(f.home,previous,'status'),{code:'claude_child_offline'});
   assert.equal((await stopClaudeChild(f.home,previous)).phase,'released');

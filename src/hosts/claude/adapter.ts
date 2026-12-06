@@ -133,8 +133,8 @@ export class ClaudeAdapter extends EventEmitter {
     if(matches.length!==1||!matches[0].id)throw new BridgeError('ambiguous_background','无法确认唯一的 Claude 原生后台 handle。');
     return matches[0].id;
   }
-  async discover(sessionId:string):Promise<RegisterInput|undefined>{
-    const child=findClaudeChild(this.home,sessionId);
+  async discover(sessionId:string,peerId?:string):Promise<RegisterInput|undefined>{
+    const child=findClaudeChild(this.home,sessionId,peerId?[peerId]:[]);
     if(child){if(child.phase!=='active'||!child.native||!liveProcess(child.native.pid)||(await processIdentity(child.native.pid)).startedAt!==child.native.startedAt)return;return child.registration?{...child.registration,state:child.human?'needsHuman':undefined}:undefined;}
     const binding=nativeOwnershipForSession(this.home,sessionId),directory=selectHostLaunch('claude',this.config,{home:this.home,sessionId,configHome:binding?.configHome}).configHome;
     const live=(await this.list(sessionId,directory)).filter(a=>a.sessionId===sessionId&&a.pid&&liveProcess(a.pid));
@@ -156,7 +156,7 @@ export class ClaudeAdapter extends EventEmitter {
   async wake(peer:Peer,_endpoint?:Endpoint,_signal?:AbortSignal,beforeLaunch?:(cause?:ClaudeChildLaunchCause)=>void|Promise<void>,affinity?:{configHome?:string;executable?:string;profileId?:string;modelProfile?:ModelProfile}):Promise<void>{
     this.requireMember(peer);
     requireClaudeBackground(this.home,this.config);
-    if(this.childMode()||peer.sessionId&&findClaudeChild(this.home,peer.sessionId)){
+    if(this.childMode()||peer.sessionId&&findClaudeChild(this.home,peer.sessionId,[peer.id])){
       const prepared=this.restartLaunches.get(peer.id);
       const baseline=affinity?.modelProfile;
       await ensureClaudeChild(this.home,this.config,peer,beforeLaunch,undefined,undefined,prepared?.sessionId===peer.sessionId?prepared.profile:baseline);
@@ -269,7 +269,7 @@ export class ClaudeAdapter extends EventEmitter {
   }
   async release(peer:Peer,beforeStop?:(agent:any)=>void|Promise<void>):Promise<void>{
     if(peer.owner!=='nxbridge')throw new BridgeError('process_owned_by_user','用户窗口不由 nxbridge 停止。');
-    const child=claudeChild(this.home,peer.id)??(peer.sessionId?findClaudeChild(this.home,peer.sessionId):undefined);if(child){
+    const child=claudeChild(this.home,peer.id)??(peer.sessionId?findClaudeChild(this.home,peer.sessionId,[peer.id]):undefined);if(child){
       if(beforeStop&&!predatesLinuxBoot(child.bootId)){
         const current=await childCall(this.home,child,'status'),health=current.health;
         if(current.sessionId!==peer.sessionId||current.phase!=='active'||current.human||!health||!['ready','failed'].includes(health.state)||health.tools.length||current.native?.pid!==child.native?.pid||current.native?.startedAt!==child.native?.startedAt)throw new BridgeError('session_busy','托管 Claude 仍在工作或身份无法核验，未自动停止。');

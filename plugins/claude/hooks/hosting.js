@@ -24,6 +24,8 @@ const BLOCK_REASON={
   takeover_profile_unverified:'模型设置和记录的不一样，又没法确认是在打开的窗口里改的',
   restart_profile_changed:'会话记录里的会话设置（如协作模式、指令、模型服务或目录）和 nxbridge 记录的不一样',
   restart_profile_unverified:'原会话记录暂时没法完整核对',
+
+  restart_profile_pending_tail:'原会话记录正在写入，写完后会自动再核对',history_read_unverified:'原会话记录暂时读不全，稍后会自动再核对',
 };
 
 export function policyText(policy){

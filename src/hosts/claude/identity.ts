@@ -17,7 +17,8 @@ export async function claudeIdentity(expected?:string,options:{pid?:number;home?
     const pid=info.pid;
     const filename=path.join(options.home??claudeHome(),'sessions',`${pid}.json`);
     let record:SessionRecord;
-    try{record=await readJsonAfterWrite<SessionRecord>(filename,deadline,{missing:/^claude(?:\.exe)?$/i.test(info.name)});}
+
+    try{record=await readJsonAfterWrite<SessionRecord>(filename,deadline);}
     catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw new BridgeError('claude_session_unverified','Claude 原生会话登记暂时无法核验，未采用旧上下文。');}
     if(!record||typeof record.sessionId!=='string')throw new BridgeError('claude_session_unverified','Claude 原生会话登记暂时无法核验，未采用旧上下文。');
     if(!matchesProcess(record,info))throw new BridgeError('stale_session','Claude 会话登记与操作系统进程代次不符。');

@@ -1,14 +1,19 @@
 import { readJson } from './files.js';
 import { delay } from './time.js';
 
+export interface FileReadOptions {signal?:AbortSignal;guard?:()=>void}
 
-export async function settleFileRead<T>(read:()=>T|Promise<T>,pending:(value:T)=>boolean,deadline:number):Promise<T>{
-  let current=await read();
+
+export async function settleFileRead<T>(read:()=>T|Promise<T>,pending:(value:T)=>boolean,deadline:number,options:FileReadOptions={}):Promise<T>{
+  const check=()=>{options.signal?.throwIfAborted();options.guard?.();};
+  const observe=async()=>{check();const value=await read();check();return value;};
+  let current=await observe();
   while(pending(current)){
     const left=deadline-performance.now();if(left<=0)break;
     await delay(Math.min(25,left));
+    check();
     if(performance.now()>=deadline)break;
-    current=await read();
+    current=await observe();
   }
   return current;
 }

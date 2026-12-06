@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import {mkdirSync,writeFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import { knownNativeProcesses } from '../process/native-processes.js';
 import { processIdentity } from '../process/process.js';
@@ -9,6 +10,21 @@ import { Store } from '../storage/store.js';
 import {ensureHome} from '../ipc/home.js';
 import { temporary,temporaryDirectory } from './support/temporary.js';
 import { registration } from './support/registration.js';
+
+test('原生 daemon PID 清单短暂截断时有界重读，缺失仍是空清单',async t=>{
+  const home=temporary(t),configHome=path.join(home,'codex'),directory=path.join(configHome,'app-server-daemon'),file=path.join(directory,'daemon.pid');
+  assert.deepEqual(await knownNativeProcesses(home,'codex',configHome),[]);
+  mkdirSync(directory,{recursive:true});writeFileSync(file,'{"pid":','utf8');
+  const timer=setTimeout(()=>writeFileSync(file,JSON.stringify({pid:2147483647}),'utf8'),40);t.after(()=>clearTimeout(timer));
+  assert.deepEqual(await knownNativeProcesses(home,'codex',configHome),[]);
+});
+
+test('损坏的 daemon PID 清单只占用短发布窗口，期满保留原解析拒绝',async t=>{
+  const home=temporary(t),configHome=path.join(home,'codex'),directory=path.join(configHome,'app-server-daemon');
+  mkdirSync(directory,{recursive:true});writeFileSync(path.join(directory,'daemon.pid'),'{','utf8');
+  const start=performance.now();await assert.rejects(knownNativeProcesses(home,'codex',configHome),SyntaxError);
+  assert.ok(performance.now()-start<1500);
+});
 
 test('已登记宿主查询只使用当前安装及指定配置目录，合并重复代次并排除死记录',async t=>{
   const fixture=temporaryDirectory(),second=temporaryDirectory(),home=fixture.directory,other=second.directory;await ensureHome(home);await ensureHome(other);

@@ -51,7 +51,7 @@ import { catalogCodexThreads, observeCodexThreadIdentity, readCodexThread, readC
 import { classifyCodexPermission, codexRuntimeEvidence } from './codex-permission.js';
 import { startOwnedCodex, unloadFailedOwnedCodex } from '../owned-launch-policy.js';
 import type { PermissionClass } from '../../types.js';
-import { assertSessionProfileAvailable, materializeCodexResumeSettings, resumeSession, readSessionProfile, settleSessionProfile, sessionFile, planTakenOverCodexResume, verifyCodexResumeAck, verifyResumedSession, verifyRestartProfileCurrent, readAppliedSessionSettings, persistedServiceTier, withPersistedCodexPermission, type SessionProfile, type SessionPolicy } from './codex-session-profile.js';
+import { assertSessionProfileAvailable, materializeCodexResumeSettings, resumeSession, readSessionProfile, settleSessionProfile, waitForSessionProfile, sessionFile, planTakenOverCodexResume, verifyCodexResumeAck, verifyResumedSession, verifyRestartProfileCurrent, readAppliedSessionSettings, persistedServiceTier, withPersistedCodexPermission, type SessionProfile, type SessionPolicy } from './codex-session-profile.js';
 import {verifyCodexResumePrerequisites} from './codex-resume-prerequisites.js';
 import { CodexOwnedRoutes, exitedOwnedCodexRoute, ownedCodexLease, type OwnedCodexRoute } from './codex-owned-routes.js';
 import { CodexNativeRpc, codexStartedTurn, submitCodexMutation } from './codex-native-rpc.js';
@@ -71,6 +71,7 @@ interface RecycleAdmission {input:RegisterInput;rpc:RpcClient;runtime:ManagedRun
 const recycleCommandKey=(launch:HostLaunch)=>createHash('sha256').update(JSON.stringify(launch.executable)).digest('hex');
 export interface CodexRestartOptions {
   identityMigration?:boolean;verificationRecovery?:boolean;lostSocketRecovery?:boolean;requesterSession?:string;
+  profileReadGuard?:()=>void;
   verifyDelivery?:(thread:CodexThread)=>Promise<void>;beforeStop?:()=>void|Promise<void>;beforeLaunch?:()=>void|Promise<void>;beforeCommit?:()=>Promise<void>;onStopSubmitted?:()=>void;
 }
 interface AppServerConnectionProof {runtimeId:string;image:string;socket:UnixSocketProof}
@@ -360,8 +361,8 @@ export class CodexAdapter extends EventEmitter {
         const profile=withPersistedCodexPermission(await settleSessionProfile(()=>{
           const known=sessionFile(runtime.configHome!,offer.sessionId),file=route.endpoint.nativeSession?.transcriptPath??known;
           if(file&&known&&!sameDirectory(known,file))throw handoffUnavailable();
-          return readSessionProfile(known?file:undefined,offer.sessionId);
-        },performance.now()+5000));
+          return readSessionProfile(known?file:undefined,offer.sessionId,{signal});
+        },performance.now()+5000,undefined,{signal}));
         planExactCodexRecycle(profile,route.peer.cwd);
         if(!signal.aborted&&this.ownedRoutes.permits(route,rpc))offer.profile=profile;
       }catch(error){
@@ -418,13 +419,13 @@ export class CodexAdapter extends EventEmitter {
     return{validate,close,acquire:async(offer,verify)=>{
       const {current}=route(offer),profile=offer.profile!;
       if(profile.sessionId!==offer.sessionId)throw handoffUnavailable();
-      await verifyRestartProfileCurrent(profile,{exact:true});
+      await verifyRestartProfileCurrent(profile,{exact:true,signal,guard:validate});
       const args=planExactCodexRecycle(profile,current.peer.cwd);
       await verify();
       let revision=0;
       const ack=await rpc.resumeForHandoff(args,{timeout:8000,beforeSend:validate,onResponse:()=>{revision=++this.nativeStateRevision;}});
       validate();
-      await verifyCodexResumeAck(profile,ack,{cwd:current.peer.cwd,guard:validate});
+      await verifyCodexResumeAck(profile,ack,{cwd:current.peer.cwd,guard:validate,signal});
       acknowledged.set(offer.id,{thread:ack.thread,revision});
     },promote:()=>{
       validate();
@@ -831,8 +832,8 @@ export class CodexAdapter extends EventEmitter {
               throw new BridgeError('original_home_changed','替代 Codex 进程使用了不同的配置目录，未加载原会话。');
             }
             const original=fromArchive?.profile??(saved?await acceptedTakeoverProfile(saved.profile,accepted):
-              withPersistedCodexPermission(recovered??await settleSessionProfile(()=>readSessionProfile(endpoint.nativeSession?.transcriptPath??sessionFile(runtime.configHome??endpoint.configHome??detectedHome??'',id),id),performance.now()+5000)));
-            if(cold&&saved?.restartSourceId)await verifyRestartProfileCurrent(original,{current:recovered});
+              withPersistedCodexPermission(recovered??await waitForSessionProfile(endpoint.nativeSession?.transcriptPath??sessionFile(runtime.configHome??endpoint.configHome??detectedHome??'',id),id,undefined,{guard:checkRuntime})));
+            if(cold&&saved?.restartSourceId)await verifyRestartProfileCurrent(original,{current:recovered,guard:checkRuntime});
             if(cold&&verification){
               const prepared=await this.prepareRuntimeLaunch(peer.cwd,peer.id,id,runtime.configHome??endpoint.configHome,undefined,runtime);
               await verifyCodexResumePrerequisites({home:this.home,configHome:prepared.launch.configHome,launch:prepared.launch,profile:original});
@@ -925,8 +926,8 @@ export class CodexAdapter extends EventEmitter {
       guard=()=>{currentRoute();leaseGuard();};
       const saved=runtime.sessionVerification?.profile;
       const original=saved?await acceptedTakeoverProfile(saved,this.acceptedTakeoverPermission(peer.id)):
-        withPersistedCodexPermission(await settleSessionProfile(()=>readSessionProfile(endpoint.nativeSession?.transcriptPath??sessionFile(runtime.configHome??endpoint.configHome??'',id),id),performance.now()+5000));
-      const latest=saved?await readAppliedSessionSettings(original.file,id):original;
+        withPersistedCodexPermission(await waitForSessionProfile(endpoint.nativeSession?.transcriptPath??sessionFile(runtime.configHome??endpoint.configHome??'',id),id,undefined,{guard}));
+      const latest=saved?await readAppliedSessionSettings(original.file,id,undefined,{guard}):original;
       const {args,profile}=planTakenOverCodexResume(id,original,latest,peer.cwd);
 
       this.coldControls.set(guard,{rpc,id});
@@ -1220,7 +1221,7 @@ export class CodexAdapter extends EventEmitter {
     const file=endpoint.nativeSession?.transcriptPath??sessionFile(runtime.configHome??endpoint.configHome??'',id);
     const savedProfile=current.value.sessionVerification;
     if(savedProfile&&savedProfile.sessionId!==id)throw hold();
-    const profile=savedProfile?await acceptedTakeoverProfile(savedProfile.profile,this.acceptedTakeoverPermission(peer.id)):withPersistedCodexPermission(await settleSessionProfile(()=>readSessionProfile(file,id),performance.now()+5000));
+    const profile=savedProfile?await acceptedTakeoverProfile(savedProfile.profile,this.acceptedTakeoverPermission(peer.id)):withPersistedCodexPermission(await waitForSessionProfile(file,id,undefined,{guard:verify}));
     let reloaded=false,acknowledged=false;
     rpc.on('notification',(message:RpcMessage)=>{
       if(message.method==='thread/started'&&message.params?.thread?.id===id||message.params?.threadId===id&&message.method==='thread/status/changed'&&message.params.status?.type!=='notLoaded')reloaded=true;
@@ -1281,7 +1282,7 @@ export class CodexAdapter extends EventEmitter {
         if(!prepared.authenticatedLoopback)await socketDirectory(this.home);
         guard('prepare');
       }
-      return restartCodexRuntime({peer,endpoint,home:this.home,connect:address=>this.connect(address),...(interrupted?.sessionVerification?{profile:interrupted.sessionVerification.profile}:{}),verifyDelivery:options.verifyDelivery,beforeCommit:options.beforeCommit,onStopSubmitted:options.onStopSubmitted,onStopped:()=>this.emit('runtimeStopped',endpoint),verifyResume:async profile=>{
+      return restartCodexRuntime({peer,endpoint,home:this.home,connect:address=>this.connect(address),...(interrupted?.sessionVerification?{profile:interrupted.sessionVerification.profile}:{}),profileReadGuard:options.profileReadGuard,verifyDelivery:options.verifyDelivery,beforeCommit:options.beforeCommit,onStopSubmitted:options.onStopSubmitted,onStopped:()=>this.emit('runtimeStopped',endpoint),verifyResume:async profile=>{
         prepared??=await this.prepareRuntimeLaunch(peer.cwd,peer.id,peer.sessionId!,original?.configHome??endpoint.configHome,options.requesterSession,original);
         await verifyCodexResumePrerequisites({home:this.home,configHome:prepared.launch.configHome,launch:prepared.launch,profile});
       },...(options.identityMigration?{
@@ -1490,7 +1491,7 @@ export class CodexAdapter extends EventEmitter {
           ||!runtime.executable||!sameDirectory(runtime.executable,launch.executable)||runtime.launchMethod!==launch.method||runtime.launchCommandKey!==launch.commandKey
           ||runtime.profileId!==launch.profileId||hostVersion(runtime.version??'')!==launch.version)
           throw new BridgeError('codex_recycle_verify_unknown','无法核验替代后台的原生归属或原启动设置，已保留进程。');
-        await verifyRestartProfileCurrent(proof.profile,{exact:true});getNew(fresh);
+        await verifyRestartProfileCurrent(proof.profile,{exact:true,guard:()=>{getNew(fresh);}});
         return {host:'codex',sessionId:id,cwd:peer.cwd,name:peer.name,kind:peer.kind,state:'offline',endpoint:{mode:'app-server',
           address:fresh.endpoint,epoch:fresh.runtimeId,pid:fresh.pid,procStart:fresh.procStart,configHome:runtime.configHome,runtimeId:fresh.runtimeId}};
       },
@@ -1767,12 +1768,12 @@ export class CodexAdapter extends EventEmitter {
   }
   private async snapshotTakeoverThread(control:Awaited<ReturnType<CodexAdapter['idleTakeoverThread']>>,profile:SessionProfile,guard:()=>void,submitting?:()=>void):Promise<TakeoverPermissionEvidence>{
     const {rpc,id,thread,route,beforeSend}=control;
-    assertSessionProfileAvailable(profile);
+    assertSessionProfileAvailable(profile,'policy_unverified');
     if(typeof thread.model!=='string'||!thread.model)throw new BridgeError('policy_unverified','原生未回报当前生效模型。');
     if(!profile.verified||!profile.complete)throw new BridgeError('policy_unverified','原会话证据尚未完整落盘。');
 
     await rpc.request('thread/settings/update',{threadId:id,model:thread.model},{mutation:true,timeout:3000,beforeSend,writeAhead:submitting});
-    const {evidence}=await readTakeoverPolicy(thread.path,id,profile.offset);
+    const {evidence}=await readTakeoverPolicy(thread.path,id,profile.offset,undefined,{guard});
     guard();this.ownedRoutes.require(route,rpc);
     return evidence;
   }
@@ -1783,14 +1784,14 @@ export class CodexAdapter extends EventEmitter {
         const file=runtime.configHome&&sessionFile(runtime.configHome,id);
         if(!file||!sameDirectory(file,thread.path))throw new BridgeError('policy_unverified','新历史路径不属于原托管会话。');
       }
-      return this.snapshotTakeoverThread(control,await settleSessionProfile(()=>readSessionProfile(thread.path,id),performance.now()+5000),guard,submitting);
+      return this.snapshotTakeoverThread(control,await waitForSessionProfile(thread.path,id,undefined,{guard}),guard,submitting);
     });
   }
   async restoreTakeoverPermission(peer:Peer,endpoint:Endpoint,original:TakeoverPermissionEvidence,closed:TakeoverPermissionEvidence,guard:()=>void,submitting:(intent:TakeoverRestoreIntent)=>void):Promise<TakeoverPermissionEvidence>{
     return this.threadOperation(peer,endpoint,async()=>{
       const control=await this.idleTakeoverThread(peer,endpoint,guard),{rpc,id,thread,route,beforeSend}=control;
       if(!sameDirectory(thread.path,closed.file))throw new BridgeError('policy_changed','原会话历史已改变。');
-      const profile=await settleSessionProfile(()=>readSessionProfile(thread.path,id),performance.now()+5000);
+      const profile=await waitForSessionProfile(thread.path,id,undefined,{guard});
       let current=takeoverPolicyEvidence(profile);
       const model=current?.modelSettings;
       if(!model||thread.model!==model.model||(thread.reasoningEffort??null)!==model.reasoningEffort
@@ -1803,13 +1804,13 @@ export class CodexAdapter extends EventEmitter {
       if(sameTakeoverPermission(current.policy,original.policy))return current;
       if(!sameTakeoverPermission(current.policy,closed.policy))throw new BridgeError('policy_changed','权限已再次改变。');
       const settings=await takeoverRestoreArgs(rpc,original,current);
-      const latest=(await readTakeoverPolicy(thread.path,id)).evidence;
+      const latest=(await readTakeoverPolicy(thread.path,id,undefined,undefined,{guard})).evidence;
       if(!sameTakeoverScope(latest,current)||!sameTakeoverPermission(latest.policy,current.policy))throw new BridgeError('policy_changed','恢复提交前权限已再次改变。');
       if(latest.offset!==current.offset)throw new BridgeError('session_busy','后台设置刚改变，等待重新核对。');
       await rpc.request('thread/settings/update',{threadId:id,...settings},{mutation:true,timeout:5000,beforeSend,
         writeAhead:()=>submitting({before:current,at:Date.now()})});
       try{
-        const {evidence}=await readTakeoverPolicy(thread.path,id,current.offset);
+        const {evidence}=await readTakeoverPolicy(thread.path,id,current.offset,undefined,{guard});
         guard();this.ownedRoutes.require(route,rpc);
         return evidence;
       }catch{
@@ -1858,7 +1859,7 @@ export class CodexAdapter extends EventEmitter {
     if(!withTier)return profile;
     if(!codexThreadIdle(thread))throw new BridgeError('profile_unverified','无法在非空闲线程核对当前服务档位。');
     let saved:SessionProfile;
-    try{saved=await readAppliedSessionSettings(thread.path??endpoint.nativeSession?.transcriptPath,peer.sessionId!,offset);}
+    try{saved=await readAppliedSessionSettings(thread.path??endpoint.nativeSession?.transcriptPath,peer.sessionId!,offset,{guard});}
     catch(error){
 
       if((error as BridgeError).code!=='policy_verification_failed')throw error;

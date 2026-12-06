@@ -34,7 +34,7 @@ else{
   const registration=JSON.stringify({sessionId:value('--resume')??value('--session-id'),cwd:process.cwd(),pid:process.pid,procStart:stat.slice(stat.lastIndexOf(')')+2).split(' ')[19],messagingSocketPath:value('--messaging-socket-path')??path.join(home,'inbox.sock')});
   const file=path.join(home,'sessions',process.pid+'.json'),hold=path.join(home,'hold-registration');
   if(fs.existsSync(hold)){
-    fs.writeFileSync(file,registration.slice(0,-1));
+    fs.writeFileSync(file,fs.readFileSync(hold,'utf8')==='empty'?'':registration.slice(0,-1));
     const publishing=setInterval(()=>{if(!fs.existsSync(hold)){fs.writeFileSync(file,registration);clearInterval(publishing);}},10);
   }else fs.writeFileSync(file,registration);
   const reply=id=>JSON.stringify({type:'control_response',response:{subtype:'success',request_id:id,response:{}}})+'\n';
@@ -87,14 +87,14 @@ async function managedWorker(t:TestContext,wrapped=false){
   });
   return{home,configHome,peer,
     start:()=>ensureClaudeChild(home,config,peer),
-    holdRegistration:()=>writeFileSync(path.join(configHome,'hold-registration'),'pending','utf8'),
+    holdRegistration:(publication:'empty'|'partial'='partial')=>writeFileSync(path.join(configHome,'hold-registration'),publication,'utf8'),
     publishRegistration:()=>unlinkSync(path.join(configHome,'hold-registration')),
     next:(mode:string)=>writeFileSync(path.join(configHome,'native-mode'),mode,'utf8'),
     call:(method:'status'|'interrupt',record:ClaudeChildRecord)=>childCall<WorkerStatus>(home,record,method)};
 }
 
-test('原生登记先截断后补完时保留同一启动中的进程，完整后才采用',linux,async t=>{
-  const f=await managedWorker(t);f.holdRegistration();
+for(const publication of ['empty','partial'] as const)test('原生登记先截断后补完时保留同一启动中的进程，完整后才采用：'+publication,linux,async t=>{
+  const f=await managedWorker(t);f.holdRegistration(publication);
   const starting=f.start();let rejected:unknown;void starting.catch(error=>{rejected=error;});
   await until(()=>!!claudeChild(f.home,f.peer.id)?.native,'worker 未观察到原生身份');
   const before=claudeChild(f.home,f.peer.id)!;await delay(300);
@@ -117,7 +117,7 @@ test('原生登记一直未写完时只等待原十八秒预算，随后明确�
 });
 
 test('等待原生登记时仍能接管停止，迟到读取不能覆盖 handoff 或拖住 worker',linux,async t=>{
-  const f=await managedWorker(t);f.holdRegistration();
+  const f=await managedWorker(t);f.holdRegistration('empty');
   const starting=f.start().then(()=>undefined,error=>error as {code?:string});
   await until(()=>!!claudeChild(f.home,f.peer.id)?.native,'worker 未观察到原生身份');
   const before=claudeChild(f.home,f.peer.id)!,handoff='startup-handoff';

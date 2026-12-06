@@ -105,7 +105,7 @@ test('搭档命令从预检到停止保留原生调用方及配对围栏，拒�
     if(failure)throw new BridgeError(failure,'拒绝原因');return{text:'原会话恢复'};
   });t.after(()=>server.close());
   assert.match((await restartCommand({native,partner:true},home)).text,/^原会话恢复/);
-  for(const code of ['session_busy','subagent_active','shared_runtime']){failure=code;await assert.rejects(restartCommand({native,partner:true},home),(error:any)=>{assert.equal(error.code,code);assert.match(error.message,code!=='shared_runtime'?/空闲后再尝试一次.*不要轮询/:/停止自动重试.*告知用户/);return true;});}
+  for(const code of ['session_busy','subagent_active','history_read_unverified','restart_profile_pending_tail','shared_runtime','profile_unavailable','restart_profile_unverified']){failure=code;await assert.rejects(restartCommand({native,partner:true},home),(error:any)=>{assert.equal(error.code,code);assert.match(error.message,['shared_runtime','profile_unavailable','restart_profile_unverified'].includes(code)?/停止自动重试.*告知用户/:/空闲后再尝试一次.*不要轮询/);return true;});}
 });
 
 test('显式按请求 ID 查询仅访问只读结果，区分执行中、确定完成与断档',async t=>{

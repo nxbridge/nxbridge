@@ -440,3 +440,16 @@ test('旧宿主未回报当前审批策略时无法安全生成档位证明，�
   const snapshotRpc={request:async(method:string)=>{assert.equal(method,'thread/resume');return{thread:{id:sessionId,path:file},serviceTier:null};}} as unknown as RpcClient;
   await assert.rejects(snapshotLiveSession(snapshotRpc,sessionId,file),{code:'profile_unavailable'});
 });
+
+test('停止前快照的设置补读共享调用方期限，不能再取得独立的五秒预算',async t=>{
+  const home=temporary(t),id=randomUUID(),file=path.join(home,'bounded-snapshot.jsonl'),calls:string[]=[];
+  writeFileSync(file,row('session_meta',{id})+update(id,persisted),'utf8');
+  const rpc={request:async(method:string)=>{
+    calls.push(method);
+    if(method==='thread/settings/update')appendFileSync(file,'{','utf8');
+    return{thread:{id,path:file},...settings};
+  }} as unknown as RpcClient;
+  const start=performance.now();
+  await assert.rejects(snapshotLiveSession(rpc,id,file,undefined,{deadline:performance.now()+100}),{code:'timeout'});
+  assert.ok(performance.now()-start<1500);assert.deepEqual(calls,['thread/resume','thread/settings/update']);
+});

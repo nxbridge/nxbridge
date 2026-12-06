@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {brokerCall,serviceOrigin} from '../../ipc/ipc.js';
 import {bridgeHome} from '../../shared/local-paths.js';
 import {delay} from '../../shared/time.js';
-import {BridgeError,DeliveryError,describeError} from '../../shared/errors.js';
+import {BridgeError,DeliveryError,describeError,sessionObservationPending} from '../../shared/errors.js';
 import type {RestartSelector} from './codex-restart.js';
 import {restartPendingText,restartRequestIdText,restartUnknownText} from './codex-restart-text.js';
 
@@ -31,7 +31,7 @@ export async function readCodexRestartResult(requestId:string,home=bridgeHome())
 export async function restartCodexClient(params:RestartSelector,home=bridgeHome(),onRequest?:(requestId:string)=>void):Promise<RestartResult>{
   try{return await performRestart(params,home,onRequest);}catch(error){
     if(!params.partner)throw error;
-    const code=(error as {code?:string}).code??'restart_failed',retry=['session_busy','subagent_active','question_pending','delivery_unsettled','context_transition','stale_context','pair_paused','history_not_persisted','restart_in_progress'].includes(code),message=describeError(error)+(retry?' 完成待处理工作并确认空闲后再尝试一次；不要轮询重启。':' 停止自动重试，将原因告知用户。');
+    const code=(error as {code?:string}).code??'restart_failed',retry=sessionObservationPending(code)||['session_busy','subagent_active','question_pending','delivery_unsettled','context_transition','stale_context','pair_paused','history_not_persisted','restart_in_progress'].includes(code),message=describeError(error)+(retry?' 完成待处理工作并确认空闲后再尝试一次；不要轮询重启。':' 停止自动重试，将原因告知用户。');
     if(error instanceof DeliveryError)throw new DeliveryError(code,message,error.uncertain);
     throw new BridgeError(code,message);
   }

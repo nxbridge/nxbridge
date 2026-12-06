@@ -1455,8 +1455,8 @@ test('Mod 托管后台掉线自动恢复：状态栏按阶段说明进度和一�
   assert.match(await show({...base,state:'blocked',precondition:'takeover_unverified'}) as string,/^后台 Codex 的会话正开在一个没法确认是 nxbridge 打开的窗口里，那个窗口关掉后会自动接回，消息已保留$/);
 
   assert.equal(await show({...base,state:'blocked',precondition:'restart_profile_pending_tail'}),'后台 Codex 的会话记录正在写入，写完后会自动再核对，消息已保留');
-  assert.equal(await show({...base,state:'blocked',precondition:'history_read_unverified',user_step:'不应显示'}),'后台 Codex 的会话记录暂时读不全，原进程还在，稍后会自动再核对，消息已保留');
-  assert.match(await show({...base,state:'blocked',precondition:'claude_session_unverified'}) as string,/会话登记暂时核对不了，原进程还在，稍后会自动再核对，消息已保留$/);
+  assert.equal(await show({...base,state:'blocked',precondition:'history_read_unverified',user_step:'不应显示'}),'后台 Codex 的会话记录暂时读不全，稍后会自动再核对，消息已保留');
+  assert.match(await show({...base,state:'blocked',precondition:'claude_session_unverified'}) as string,/会话登记暂时核对不了，稍后会自动再核对，消息已保留$/);
   assert.match(await show({...base,state:'blocked',precondition:'claude_child_unverified',user_step:'运行 nxbridge doctor 查看详情'}) as string,/暂时无法自动恢复：托管 Claude 的运行记录核对不了（运行 nxbridge doctor 查看详情）/);
   assert.equal(await show({...base,state:'blocked',precondition:'owned_cold_resume_unconfirmed',user_step:'运行 nxbridge doctor 查看详情'}),'后台 Codex 掉线了，暂时无法自动恢复：上次重新接回原会话没能确认成功（运行 nxbridge doctor 查看详情）；条件满足后会自动接着恢复，消息已保留');
   assert.equal(await show({...base,state:'exhausted',attempts_used:3,uncertain:1}),'后台 Codex 自动恢复 3 次都没成功，消息已保留：运行 nxbridge doctor 查看详情（Claude 也可能写明理由再试一次）；1 条消息结果不明，不会自动重发');
@@ -1570,6 +1570,8 @@ test('Mod 会话托管转移：窗口关闭时配对保留，四选一由用户�
   assert.equal(await show({...hosting,preference:'bg',phase:'verifying',held_unsent:1}),'后台 Codex 会话「长期会话」刚重新拉起，正在核对权限，核对完再投递，1 条消息在等');
   assert.equal(await show({...hosting,preference:'bg',phase:'background',verifying:true,held_unsent:0}),'后台 Codex 会话「长期会话」刚重新拉起，正在核对权限，核对完再投递');
   assert.equal(await show({...hosting,phase:'blocked',reason:'policy_verification_failed'}),'Codex 会话「长期会话」暂时转不过去：恢复后的权限核对没通过；消息已保留');
+  assert.equal(await show({...hosting,phase:'blocked',reason:'history_read_unverified'}),'Codex 会话「长期会话」暂时转不过去：原会话记录暂时读不全，稍后会自动再核对；消息已保留');
+  assert.match(await show({...hosting,phase:'blocked',reason:'restart_profile_pending_tail'}) as string,/暂时转不过去：原会话记录正在写入，写完后会自动再核对/);
   assert.equal(await show({...hosting,phase:'blocked',reason:'future_code',holder:{mode:'app-server',pid:42}}),'Codex 会话「长期会话」暂时转不过去：条件不满足（占着它的是 app-server 42）；消息已保留');
   assert.equal(await show({...hosting,preference:'bg',phase:'background',held_unsent:0,policy:{source:'conservative',unknown:['filesystem','network']}}),'读不到这个会话原来的权限，后台先不给文件和网络权限；要放宽请按 Codex 正常方式设置');
   assert.equal(await show({...hosting,preference:'bg',phase:'background',held_unsent:0,policy:{source:'persisted',unknown:[],narrowed:[{rule:'a'},{rule:'b'}]}}),'后台 Codex 的权限比原会话更严：2 条权限规则没法原样恢复，已改成更严格的；要放宽请按 Codex 正常方式设置');

@@ -107,12 +107,13 @@ test('尾部核验跨过交接预算后仍不能发送恢复或采用迟到证�
   let proofFinished!:()=>void,resumes=0,promotions=0,closed=false;
   const proofSettled=new Promise<void>(resolve=>{proofFinished=resolve;});
   const result=await acquireCodexGroups({offers:[offer('member','group')],signal:new AbortController().signal,verify:async()=>true,resolve:async()=>{}},
-    async()=>({acquire:async(_offer,verify)=>{
-      try{await verifyRestartProfileCurrent(original,{exact:true});await verify();resumes++;}
+    async(_offers,signal)=>({acquire:async(_offer,verify)=>{
+      try{await verifyRestartProfileCurrent(original,{exact:true,signal});await verify();resumes++;}
       finally{proofFinished();}
     },validate:()=>{},promote:()=>{promotions++;},close:async()=>{closed=true;}}),undefined,30);
   assert.deepEqual(result,{promoted:[],transferred:0,held:1});assert.equal(closed,true);
-  appendFileSync(file,tail.slice(-2),'utf8');await proofSettled;
+  const start=performance.now();await proofSettled;assert.ok(performance.now()-start<1500);
+  appendFileSync(file,tail.slice(-2),'utf8');
   assert.equal(resumes,0);assert.equal(promotions,0);
 });
 

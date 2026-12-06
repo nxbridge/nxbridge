@@ -190,8 +190,8 @@ const AUTO_WAIT_TEXT = {
   takeover_unverified: who => `后台 ${who} 的会话正开在一个没法确认是 nxbridge 打开的窗口里，那个窗口关掉后会自动接回`,
 
   restart_profile_pending_tail: who => `后台 ${who} 的会话记录正在写入，写完后会自动再核对`,
-  history_read_unverified: who => `后台 ${who} 的会话记录暂时读不全，原进程还在，稍后会自动再核对`,
-  claude_session_unverified: who => `后台 ${who} 的会话登记暂时核对不了，原进程还在，稍后会自动再核对`,
+  history_read_unverified: who => `后台 ${who} 的会话记录暂时读不全，稍后会自动再核对`,
+  claude_session_unverified: who => `后台 ${who} 的会话登记暂时核对不了，稍后会自动再核对`,
 };
 const recoveryText = (r, who) => {
   if (!r?.state) return undefined;

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, copyFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { RpcClient } from '../ipc/rpc.js';
 import { Store } from '../storage/store.js';
 import { readSessionProfile, resumeSession, snapshotLiveSession, verifyCodexResumeAck, verifyRestartProfileCurrent, planTakenOverCodexResume } from '../hosts/codex/codex-session-profile.js';
@@ -28,6 +28,24 @@ import { processIdentity } from '../process/process.js';
 import { Takeovers } from '../broker/recovery/takeover.js';
 
 const row=(type:string,payload:unknown)=>JSON.stringify({type,payload})+'\n';
+
+test('接手的历史不存在时立即报告原会话缺失，不启动后台或等待文件凭空出现',async t=>{
+  const home=temporary(t),store=new Store(':memory:');t.after(()=>store.close());
+  const c=store.register(registration('claude','c')),x=store.register(registration('codex','x'));store.pair(c.id,x.id);
+  const transfers=new SessionTransfers(store,DEFAULT_CONFIG,home,{holder:async()=> 'dead',prepare:async()=>assert.fail('历史缺失不能启动后台'),stop:async()=>{},enabled:()=>{}});
+  const start=performance.now();await assert.rejects(transfers.adopt(x,{home}),{code:'session_not_found'});
+  assert.ok(performance.now()-start<1500);assert.equal(hostingRecord(store,store.peer(x.id))?.reason,'session_not_found');
+});
+
+test('接手等待空历史发布时，用户改为等待窗口会及时取消补读并保留原会话',async t=>{
+  const home=temporary(t),store=new Store(':memory:');t.after(()=>store.close());mkdirSync(path.join(home,'sessions'));
+  const c=store.register(registration('claude','c')),x=store.register(registration('codex','x'));store.pair(c.id,x.id);writeFileSync(path.join(home,'sessions','x.jsonl'),'','utf8');
+  let entered:()=>void=()=>{};const reading=new Promise<void>(resolve=>{entered=resolve;});
+  const transfers=new SessionTransfers(store,DEFAULT_CONFIG,home,{holder:async()=> 'dead',prepare:async()=>assert.fail('取消后不能启动后台'),stop:async()=>{},enabled:peer=>{if(peer.owner==='nxbridge'&&hostingRecord(store,peer)?.phase==='adopting')entered();}});
+  const adopting=assert.rejects(transfers.adopt(x,{home}),{code:'session_changed'});await reading;
+  const start=performance.now();await transfers.wait(store.peer(x.id));await adopting;
+  assert.ok(performance.now()-start<1500);assert.equal(store.peer(x.id).owner,'user');assert.equal(store.peer(x.id).sessionId,'x');
+});
 
 test('后台托管对账只读取待接管成员的归属，原生读取后重核代次',async t=>{
   const {store,x,c}=fixture(t),home=temporary(t),runtimeId=randomUUID();
