@@ -17,7 +17,7 @@ import { readMcpCleanup } from '../health/mcp-cleanup.js';
 import { diagnosisAdvice, partnerRestartAdvice } from '../../app/commands/agent-command.js';
 import { daemonDelivery } from '../delivery/delivery-guidance.js';
 import { mergeObservedFields, type FieldObservation } from '../../storage/observed-fields.js';
-import { modStaleNotice, MOD_STALE_NOTICE_MS } from '../../integration/mod/mod-reload.js';
+import { modStaleNotice } from '../../integration/mod/mod-reload.js';
 import {memberEnabled} from '../member-control.js';
 import type {CodexDeliveryHold} from '../delivery/codex-delivery-gate.js';
 import {codexRuntimeEndpoint,codexRuntimeRoute,type CodexRuntimeRoute} from '../../hosts/codex/codex-lineage.js';
@@ -73,8 +73,6 @@ export interface PairObservation {
   pickup?:{exhausted?:boolean;attempts:number;error?:string;anchor?:string;scope?:string};
 }
 const grace=120000;
-
-export const MOD_STALE_GRACE_MS=MOD_STALE_NOTICE_MS;
 const claudeReload='only the affected Claude window may call its reload_plugins tool once at a safe turn end; if that tool is unavailable or next status is still stale, tell user to run native /reload-plugins there; Codex cannot reload another window; no retry loop';
 export function pairIssues(value:PairObservation):PairIssue[]{
   const {peer,endpoint,now,health,integration}=value,issues:PairIssue[]=[],add=(kind:string,message:string,factKey?:string,terminal?:boolean)=>issues.push({kind,message,...(factKey!==undefined?{factKey}:{}),...(terminal?{terminal}:{})});

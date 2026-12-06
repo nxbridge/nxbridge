@@ -6,7 +6,7 @@ import path from 'node:path';
 import { DEFAULT_CONFIG } from '../config/defaults.js';
 import { queueCodexWake, windowsQueueSocketVacant, type CodexQueueOptions, type CodexQueueParams } from '../hosts/codex/queue-wake.js';
 import { selectHostLaunch } from '../hosts/host-launch.js';
-import { saveUserProfile } from '../hosts/launch-profiles.js';
+import { saveUserProfile } from './support/launch-profile.js';
 import { saveManagedRuntime, type ManagedRuntime } from '../hosts/managed-runtimes.js';
 import { managedMarker } from '../install/installation.js';
 import { RpcClient, type RpcMessage } from '../ipc/rpc.js';

@@ -17,7 +17,7 @@ import {selectHostLaunch} from '../hosts/host-launch.js';
 import {launchIndependentWindows} from '../process/windows/windows-background.js';
 import {spawnPosixSupervisor} from '../process/posix/posix-supervisor.js';
 import { managedRuntimes } from '../hosts/managed-runtimes.js';
-import { loadedCodexThreads } from '../hosts/codex/codex-restart.js';
+import { loadedCodexThreads } from '../hosts/codex/codex-runtime-work.js';
 import { BridgeError } from '../shared/errors.js';
 import { prepareProcessRegistry, rememberOwnedChild } from '../process/owned-processes.js';
 import { releaseNativeTestLaunches } from '../tests/support/native-launch.js';

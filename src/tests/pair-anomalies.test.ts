@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pairIssues, MOD_STALE_GRACE_MS, type PairObservation } from '../broker/pairing/pair-anomalies.js';
+import { pairIssues, type PairObservation } from '../broker/pairing/pair-anomalies.js';
+import { MOD_STALE_NOTICE_MS } from '../integration/mod/mod-reload.js';
 import { SILENCE_MS } from '../broker/health/turn-health.js';
 import { fixture } from './support/broker-fixture.js';
 import { registration } from './support/registration.js';
@@ -67,7 +68,7 @@ test('原生 hooks 证据按成员和上下文计数，恢复清除问题；旧 
   f.broker.pairAnomalies.evidence(f.c);f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,questionSupport:true});t.mock.timers.tick(120001);
   f.broker.pairAnomalies.integration(f.c,{mod:true,modVersion:'0.1.0'});f.broker.pairAnomalies.observe(pair,f.store.peer(f.c.id));assert.ok(f.broker.pairAnomalies.issues(f.c.id).some(issue=>issue.kind==='mod_stale'));
   assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false,'短暂版本变化先等待稳定，避免重载期间误报');
-  t.mock.timers.tick(MOD_STALE_GRACE_MS);f.broker.pairAnomalies.integration(f.c,{mod:true});f.broker.pairAnomalies.observe(pair,f.store.peer(f.c.id));
+  t.mock.timers.tick(MOD_STALE_NOTICE_MS);f.broker.pairAnomalies.integration(f.c,{mod:true});f.broker.pairAnomalies.observe(pair,f.store.peer(f.c.id));
   assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),true,'旧 Mod 的原窗口也能通过 monitor 收到自身异常');
   assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.x.id),false,'原窗口的 Mod 可用时只在该窗口处理，避免对端重复转述');
   f.broker.pairAnomalies.observe(pair,f.c);assert.equal(f.store.events(0,1000).filter(event=>event.type==='health.pair.alert'&&(event.data as any).kind==='mod_stale').length,1,'受影响窗口只通知一次');

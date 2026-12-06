@@ -1,7 +1,7 @@
 import { RpcClient, type RpcMessage, type RpcRequestOptions } from '../../ipc/rpc.js';
 import { BridgeError, DeliveryError, RuntimeRecoveryHold, describeError } from '../../shared/errors.js';
 import { preSubmitError } from '../../storage/storage-errors.js';
-import { loadedCodexThreads } from './codex-restart.js';
+import { loadedCodexThreads } from './codex-runtime-work.js';
 
 interface Waiting {nextAt:number;checking:boolean;wedged:boolean;pending:Set<object>}
 

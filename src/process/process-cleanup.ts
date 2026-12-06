@@ -54,9 +54,6 @@ export async function retireUnconfirmedContainers(home:string,options:{peerId?:s
 }
 
 
-export async function releaseOwnedOffline(home:string,config:BridgeConfig):Promise<string[]>{
-  return(await releaseOwnedOfflineStatus(home,config)).notes;
-}
 export async function releaseOwnedOfflineStatus(home:string,config:BridgeConfig,options:{purge?:boolean}={}):Promise<{notes:string[];pending:boolean}>{
   const notes:string[]=[],information:string[]=[],filename=path.join(home,'nxbridge.db');let store:Store|undefined;
   if(existsSync(filename))try{store=new Store(filename);}catch(error){notes.push('配对账本无法读取，保留原文件；仅按可核验的外部归属处理：'+describeError(error));}

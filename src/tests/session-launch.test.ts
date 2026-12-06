@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import { temporary } from './support/temporary.js';
-import {saveUserProfile,profileState,captureDaemonLaunch,captureUserLaunch,recordManagedSessionLaunch,type LaunchProfile} from '../hosts/launch-profiles.js';
+import {profileState,captureDaemonLaunch,captureUserLaunch,recordManagedSessionLaunch,type LaunchProfile} from '../hosts/launch-profiles.js';
+import { saveUserProfile } from './support/launch-profile.js';
 import {selectSessionLaunch,selectNewSessionLaunch} from '../hosts/session-launch.js';
 import {setPreferredProfiles} from '../hosts/launch-profiles.js';
 

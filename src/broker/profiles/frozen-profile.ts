@@ -33,9 +33,6 @@ function saveState(home:string,state:FrozenProfileState):void{
   stateDirectory(home,0o700);
   atomicWriteText(filename(home),JSON.stringify(state,null,2)+'\n');
 }
-export function frozenProfiles(home:string,config:BridgeConfig):Partial<Record<Host,FrozenProfile>>{
-  return frozenProfileStatus(home,config).profiles;
-}
 export function frozenProfileStatus(home:string,config:BridgeConfig):{profiles:Partial<Record<Host,FrozenProfile>>;warnings:string[]}{
   const active=hosts.filter(host=>freezesProfile(config,host));
   if(!active.length)return{profiles:{},warnings:[]};

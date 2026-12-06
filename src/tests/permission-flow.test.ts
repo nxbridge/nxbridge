@@ -7,7 +7,8 @@ import { classifyCodexPermission, codexMetadataEvidence } from '../hosts/codex/c
 import { codexPermission } from '../hosts/codex/adapter.js';
 import { permissionGuidance } from '../integration/mcp/permission-guidance.js';
 import { nativeDeliveryWait } from '../broker/delivery/delivery-guidance.js';
-import { pairIssues, MOD_STALE_GRACE_MS } from '../broker/pairing/pair-anomalies.js';
+import { pairIssues } from '../broker/pairing/pair-anomalies.js';
+import { MOD_STALE_NOTICE_MS } from '../integration/mod/mod-reload.js';
 import { MOD_REVISION } from '../mod-revision.js';
 import { VERSION } from '../version.js';
 import { processIdentity } from '../process/process.js';
@@ -104,7 +105,7 @@ test('Mod 异常只由本窗口处理；缺失或最近回执失败才给对端�
   broker.pairAnomalies.integration(c,{mod:true,modVersion:'0.1.0',modRevision:'0'.repeat(16)});t.mock.timers.tick(120001);
   const detect=()=>broker.pairAnomalies.observe(pair,store.peer(c.id));
   broker.pairAnomalies.integration(c,{mod:true});detect();assert.equal(broker.deliveryHealth.hasPending(pair.id,x.id),false);
-  t.mock.timers.tick(MOD_STALE_GRACE_MS);broker.pairAnomalies.integration(c,{mod:true});detect();assert.equal(broker.deliveryHealth.hasPending(pair.id,c.id),true);
+  t.mock.timers.tick(MOD_STALE_NOTICE_MS);broker.pairAnomalies.integration(c,{mod:true});detect();assert.equal(broker.deliveryHealth.hasPending(pair.id,c.id),true);
   const diagnostic={consecutive:1,last_error:{at:Date.now(),op:'state',code:'receipt_failed'}};
   await broker.dispatch('register',{...input,mod_operation:'state',mod_diagnostics:diagnostic});detect();
   const fallback=broker.deliveryHealth.peek(pair.id,x.id)[0]!;assert.match(fallback.message,/do not relay this to Claude/);assert.equal(broker.deliveryHealth.hasPending(pair.id,c.id),true);

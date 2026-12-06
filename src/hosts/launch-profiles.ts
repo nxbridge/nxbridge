@@ -18,20 +18,17 @@ const execute=promisify(execFile);
 export interface LaunchProfile {id:string;host:Host;exe:string;version:string;configHome:string;cwd:string;env:Record<string,string>;sourceSession:string;sourcePid:number;sourceGeneration:string;capturedAt:number;dropped:string[];kind?:'daemon'|'managed'}
 export interface ProfileState {version:1;profiles:LaunchProfile[];observations?:(LaunchProfile&{owned?:boolean})[];preferred:Partial<Record<Host,string>>}
 export interface LaunchCapture {host:Host;sessionId:string;nativePid:number;nativeGeneration:string;sourcePid:number;sourceGeneration:string;env:Record<string,string>;force?:boolean}
-const filename=(home:string)=>path.join(home,'launch-profiles.json');
-export function profileState(home:string):ProfileState{return existsSync(filename(home))?readJson<ProfileState>(filename(home)):{version:1,profiles:[],preferred:{}};}
+export const launchProfilesFile=(home:string)=>path.join(home,'launch-profiles.json');
+export function profileState(home:string):ProfileState{return existsSync(launchProfilesFile(home))?readJson<ProfileState>(launchProfilesFile(home)):{version:1,profiles:[],preferred:{}};}
 export function profileMetadata(profile:LaunchProfile){
   const {env,version,...metadata}=profile;
 
   return{...metadata,version:commandDiagnostics([],env).text(version),variableCount:Object.keys(env).length};
 }
 export function setPreferredProfiles(home:string,preferred:ProfileState['preferred']):void{
-  const state=profileState(home);if(JSON.stringify(state.preferred)===JSON.stringify(preferred))return;state.preferred=preferred;atomicJson(filename(home),state);
+  const state=profileState(home);if(JSON.stringify(state.preferred)===JSON.stringify(preferred))return;state.preferred=preferred;atomicJson(launchProfilesFile(home),state);
 }
-export function saveUserProfile(home:string,profile:LaunchProfile):LaunchProfile{
-  const state=profileState(home);updateUserProfile(state,profile);atomicJson(filename(home),state);return profile;
-}
-function updateUserProfile(state:ProfileState,profile:LaunchProfile):void{
+export function updateUserProfile(state:ProfileState,profile:LaunchProfile):void{
   const old=state.profiles.find(value=>value.host===profile.host&&sameDirectory(value.exe,profile.exe)&&sameDirectory(value.configHome,profile.configHome)&&sameDirectory(value.cwd,profile.cwd));
   if(old)profile.id=old.id;state.profiles=state.profiles.filter(value=>value.id!==profile.id);state.profiles.push(profile);
 }
@@ -84,7 +81,7 @@ export async function captureUserLaunch(home:string,capture:LaunchCapture,peer:P
   if(owned)state.profiles=state.profiles.filter(item=>item.host!==capture.host||item.sourceSession!==capture.sessionId);
   else updateUserProfile(state,value);
   state.observations=[...(state.observations??[]).filter(item=>item.host!==capture.host||item.sourceSession!==capture.sessionId),{...value,owned}];
-  atomicJson(filename(home),state);
+  atomicJson(launchProfilesFile(home),state);
   if(owned)return{configHome,owned:true};
   return{configHome,profile:value,owned:false};
 }
@@ -100,7 +97,7 @@ export function recordManagedSessionLaunch(home:string,sessionId:string,cwd:stri
   const state=profileState(home),previous=state.observations?.find(value=>value.host==='codex'&&value.sourceSession===sessionId);
   if(previous?.kind==='managed'&&previous.sourcePid===runtime.pid&&previous.sourceGeneration===runtime.procStart&&previous.exe===runtime.executable&&sameDirectory(previous.configHome,runtime.configHome))return;
   const value:LaunchProfile={id:randomUUID(),host:'codex',kind:'managed',exe:runtime.executable,version:runtime.version??'版本未知',configHome:runtime.configHome,cwd,env:{},sourceSession:sessionId,sourcePid:runtime.pid,sourceGeneration:runtime.procStart,capturedAt:Date.now(),dropped:[]};
-  state.observations=[...(state.observations??[]).filter(item=>item.host!=='codex'||item.sourceSession!==sessionId),{...value,owned:true}];atomicJson(filename(home),state);
+  state.observations=[...(state.observations??[]).filter(item=>item.host!=='codex'||item.sourceSession!==sessionId),{...value,owned:true}];atomicJson(launchProfilesFile(home),state);
 }
 
 
@@ -114,5 +111,5 @@ export async function captureDaemonLaunch(home:string,peer:Pick<Peer,'sessionId'
   const version=existing?.version??await(dependencies.version??(async file=>{const release=await acquireHostControl(file);try{return(await execute(file,['--version'],{env:neutralEnvironment().env,windowsHide:true,timeout:8000})).stdout.trim();}finally{release();}}))(exe);
   if((await identity(endpoint.pid)).startedAt!==endpoint.procStart)throw new BridgeError('launch_capture_unverified','共享 daemon 在记录期间改变，未记录旧入口。');
   const value:LaunchProfile={id:randomUUID(),host:'codex',kind:'daemon',exe,version,configHome:endpoint.configHome,cwd:peer.cwd,env:{},sourceSession:peer.sessionId,sourcePid:native.pid,sourceGeneration:native.startedAt,capturedAt:Date.now(),dropped:[]};
-  const current=profileState(home);current.observations=[...(current.observations??[]).filter(item=>item.host!=='codex'||item.sourceSession!==peer.sessionId),{...value,owned:true}];atomicJson(filename(home),current);return value;
+  const current=profileState(home);current.observations=[...(current.observations??[]).filter(item=>item.host!=='codex'||item.sourceSession!==peer.sessionId),{...value,owned:true}];atomicJson(launchProfilesFile(home),current);return value;
 }

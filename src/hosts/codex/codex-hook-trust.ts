@@ -4,7 +4,6 @@ import { configClient } from './stdio-codex.js';
 import { selectHostLaunch } from '../host-launch.js';
 import type { BridgeConfig, Peer } from '../../types.js';
 import { trustRequiredAdvice } from './codex-hook-text.js';
-export { configHookTrustMessage, hookRefreshMessage, userWindowReloadText, type HookRefreshState } from './codex-hook-text.js';
 
 export type HookTrust='trusted'|'required'|'unknown';
 export type HookTrustIssue='hooks_trust_required'|'hooks_restart_required';

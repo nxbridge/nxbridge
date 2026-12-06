@@ -10,7 +10,7 @@ import { persistentSocketDirectory } from '../process/posix/persistent-socket-di
 import { probeClaudeInboxCapability } from './claude/claude-inbox-capability.js';
 import type { HostLaunch } from './host-launch.js';
 import { nativeServiceTier } from './codex/codex-service-tier.js';
-import { codexThreadLoaded } from './codex/codex-restart.js';
+import { codexThreadLoaded } from './codex/codex-runtime-work.js';
 
 
 export function ownedCodexPolicy(source:PermissionClass):Record<string,unknown>{

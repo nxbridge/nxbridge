@@ -9,7 +9,7 @@ import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {DeliveryError} from '../shared/errors.js';
 import {type Endpoint,type ModelProfile,type Peer} from '../types.js';
 import { Store } from '../storage/store.js';
-import { frozenProfiles } from '../broker/profiles/frozen-profile.js';
+import { frozenProfileStatus } from '../broker/profiles/frozen-profile.js';
 import { ownedCodexPolicy, startOwnedCodex } from '../hosts/owned-launch-policy.js';
 import type { RpcClient } from '../ipc/rpc.js';
 import { CodexAdapter } from '../hosts/codex/adapter.js';
@@ -256,8 +256,8 @@ test('新建默认配置只解析一次；冻结仅采集新后台的同事件�
   const x=store.placeholder('codex',home);profiles.initialize(x);config.partnerProfiles.codex.model='later';profiles.initialize(x);
   assert.deepEqual(profiles.requested(x),{model:'first'});
   store.adopt(x.id,registration('codex','created',{model:'first',effort:'low'}));
-  profiles.observed(store.peer(x.id),{effort:'low'});assert.deepEqual(frozenProfiles(home,config),{});
-  profiles.observed(store.peer(x.id),{model:'first',effort:'low'});assert.equal(frozenProfiles(home,config).codex?.model,'first');
+  profiles.observed(store.peer(x.id),{effort:'low'});assert.deepEqual(frozenProfileStatus(home,config).profiles,{});
+  profiles.observed(store.peer(x.id),{model:'first',effort:'low'});assert.equal(frozenProfileStatus(home,config).profiles.codex?.model,'first');
   const existing=store.register(registration('codex','existing',{model:'existing'}));profiles.initialize(existing);assert.deepEqual(profiles.requested(existing),{});
 });
 
@@ -476,10 +476,10 @@ test('显式创建字段不进入冻结记录；effort 单字段选择只冻结�
   const home=temporary(t),store=new Store(':memory:');t.after(()=>store.close());
   const config={...DEFAULT_CONFIG,partnerProfiles:{codex:{source:'frozen' as const}}},profiles=new PartnerProfiles(store,home,config);
   const create=(profile:ModelProfile,model:string,effort:string)=>{const peer=store.placeholder('codex',home);profiles.set(peer,profile);store.adopt(peer.id,registration('codex',randomUUID(),{model,effort}));profiles.observed(store.peer(peer.id),{model,effort});};
-  create({model:'explicit',effort:'high'},'explicit','high');assert.deepEqual(frozenProfiles(home,config),{});
-  create({effort:'max'},'host-model','max');assert.equal(frozenProfiles(home,config).codex?.model,'host-model');assert.equal(frozenProfiles(home,config).codex?.effort,undefined);
+  create({model:'explicit',effort:'high'},'explicit','high');assert.deepEqual(frozenProfileStatus(home,config).profiles,{});
+  create({effort:'max'},'host-model','max');assert.equal(frozenProfileStatus(home,config).profiles.codex?.model,'host-model');assert.equal(frozenProfileStatus(home,config).profiles.codex?.effort,undefined);
   const peer=store.placeholder('codex',home);profiles.initialize(peer);store.adopt(peer.id,registration('codex','capture-default',{model:'host-model',effort:'low'}));profiles.observed(store.peer(peer.id),{model:'host-model',effort:'low'});
-  assert.equal(frozenProfiles(home,config).codex?.effort,'low');
+  assert.equal(frozenProfileStatus(home,config).profiles.codex?.effort,'low');
 });
 
 test('明确指定创建设置时替换已启动预备成员，回收旧后台且原草稿只发送一次',async t=>{

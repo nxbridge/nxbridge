@@ -130,11 +130,6 @@ export async function declarePosixNative(address:string,root:{pid:number;started
     socket.once('close',()=>finish(new BridgeError('launch_owner_unverified','监督进程在确认宿主前断开，保留启动证据。')));
   });
 }
-export async function watchPosixNative(child:ChildProcess,identity:{pid:number;startedAt:string}):Promise<void>{
-  const value=metadata.get(child);if(!value)throw new BridgeError('launch_owner_unverified','原监督进程没有可重连的交接通道。');
-  const {processIdentity}=await import('../process.js');await declarePosixNative(value.posixControl,await processIdentity(child.pid!),identity);
-}
-
 
 export function spawnPosixSupervisor(command:string,args:string[],options:SpawnOptions&({waitForNative?:false;home?:never;startGated?:never}|{waitForNative:boolean;home:string;startGated?:boolean})={}):ChildProcess{
   const source=                                 embeddedSource("javascript", `

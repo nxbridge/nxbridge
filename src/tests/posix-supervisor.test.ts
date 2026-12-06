@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { mkdirSync, readFileSync, existsSync, lstatSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import { spawnPosixSupervisor, posixSupervisorExit, watchPosixNative } from '../process/posix/posix-supervisor.js';
+import { spawnPosixSupervisor, posixSupervisorExit, posixSupervisorMetadata, declarePosixNative } from '../process/posix/posix-supervisor.js';
 import { processIdentity } from '../process/process.js';
 import { ownedProcessState } from '../process/process-stop.js';
 import { rememberOwnedChild, recordOwnedProcess, releaseOwnedProcess, ownedRecordState, declareOwnedNative, ownedProcesses, processRegistryDirectory, type OwnedProcessRecord } from '../process/owned-processes.js';
@@ -73,7 +73,9 @@ test('POSIX 包装器先退出时保留已声明宿主，宿主退出后回收�
   const supervisor=spawnPosixSupervisor(process.execPath,['-e',wrapper,ready,stop],{stdio:'ignore',waitForNative:true,home}),closed=once(supervisor,'close'),proof=await rememberOwnedChild(home,supervisor,'host-control',{posixGroup:true});
   t.after(async()=>{if(proof)await releaseOwnedProcess(proof);await fixture.cleanup();});
   for(let i=0;!existsSync(ready)&&i<100;i++)await delay(20);
-  const pids=JSON.parse(readFileSync(ready,'utf8')),identity=await processIdentity(pids.native),descendant=await processIdentity(pids.child);await watchPosixNative(supervisor,identity);
+  const pids=JSON.parse(readFileSync(ready,'utf8')),identity=await processIdentity(pids.native),descendant=await processIdentity(pids.child);
+  const {posixControl}=posixSupervisorMetadata(supervisor);assert.ok(posixControl);
+  await declarePosixNative(posixControl,await processIdentity(supervisor.pid!),identity);
   await delay(300);assert.equal(await ownedRecordState(proof!),'alive');assert.equal(await ownedProcessState(identity),'alive');
   writeFileSync(stop,'退出','utf8');await closed;
 

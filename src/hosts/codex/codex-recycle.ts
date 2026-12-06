@@ -18,7 +18,7 @@ import { codexServerVersion } from './codex-client-identity.js';
 import { hostVersion } from '../host-version.js';
 import { verifyCodexNativeGeneration, verifyDedicatedCodex } from './codex-isolation.js';
 import { codexParent, codexSubagent } from './codex-lineage.js';
-import { loadedCodexThreads } from './codex-restart.js';
+import { loadedCodexThreads } from './codex-runtime-work.js';
 import { codexRestartSourceId, prepareRestartProfile } from './codex-restart-profile.js';
 import { timeCodexRestart } from './codex-restart-timing.js';
 import { assertSessionProfileAvailable, builtinCodexPermission, normalizedPermission, planCodexResume, readSessionProfile, settleSessionProfile, verifyRestartProfileCurrent, withPersistedCodexPermission, type SessionProfile } from './codex-session-profile.js';

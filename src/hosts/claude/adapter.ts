@@ -13,7 +13,6 @@ import {liveProcess,processIdentity,matchesProcess} from '../../process/process.
 import type { DeliveryMessage } from '../../broker/delivery/file-references.js';
 import { deliverClaudeInbox, type SessionRecord } from './claude-inbox.js';
 import { ClaudeReplySockets } from './claude-reply-sockets.js';
-export { canonicalPipe, peerKeyFile, peerAddress, encodePeerMessage, type SessionRecord } from './claude-inbox.js';
 import { claudeBackground, claudeBackgroundMode, requireClaudeBackground, CLAUDE_UNRESOLVED_LAUNCH_NOTICE } from './claude-capability.js';
 import { claudeChild, childCall, ensureClaudeChild, findClaudeChild, stopClaudeChild, type ClaudeChildLaunchCause } from './claude-child.js';
 import {probePeerRuntime} from '../../broker/health/probe.js';

@@ -16,7 +16,7 @@ import {ownedProcesses} from '../process/owned-processes.js';
 import {ownedProcessState} from '../process/process-stop.js';
 import {managedRuntimes,runtimeFor} from '../hosts/managed-runtimes.js';
 import {readSessionProfile} from '../hosts/codex/codex-session-profile.js';
-import {loadedCodexThreads} from '../hosts/codex/codex-restart.js';
+import {loadedCodexThreads} from '../hosts/codex/codex-runtime-work.js';
 import type {RpcMessage} from '../ipc/rpc.js';
 import { FakeAdapter } from '../tests/support/fake-adapter.js';
 import { lifecycle } from '../tests/support/broker-fixture.js';

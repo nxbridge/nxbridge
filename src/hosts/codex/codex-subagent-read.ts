@@ -88,16 +88,7 @@ function modelActivity(row:any):{turnId:string;tool:boolean;sampled?:number}|und
 }
 
 
-export async function readCodexSampledSubagentCompletions(file:unknown,sessionId:string,parentTurnId:string,pending:readonly CodexSubagentReadCandidate[]):Promise<ReadonlySet<string>>{
-  return parentTurnId&&pending.length?(await readContinuation(file,sessionId,pending,parentTurnId)).read:new Set();
-}
-
-
-export function readCodexSubagentContinuation(file:unknown,sessionId:string,pending:readonly CodexSubagentReadCandidate[]):Promise<CodexSubagentContinuation>{
-  return readContinuation(file,sessionId,pending);
-}
-
-async function readContinuation(file:unknown,sessionId:string,pending:readonly CodexSubagentReadCandidate[],expectedTurn?:string):Promise<CodexSubagentContinuation>{
+export async function readCodexSubagentContinuation(file:unknown,sessionId:string,pending:readonly CodexSubagentReadCandidate[]):Promise<CodexSubagentContinuation>{
   const empty=():CodexSubagentContinuation=>({verified:false,read:new Set(),continued:new Set()});
   if(typeof file!=='string'||!file||!sessionId)return empty();
   const fd=await open(file,'r').catch(()=>undefined);
@@ -105,7 +96,7 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
   try{
     const descriptor=await fd.stat({bigint:true}),size=Number(descriptor.size),readAt=rolloutReads(fd);
     if(!descriptor.isFile()||!Number.isSafeInteger(size))return empty();
-    const cacheKey=JSON.stringify([file,sessionId,expectedTurn]);
+    const cacheKey=JSON.stringify([file,sessionId]);
     const input=JSON.stringify(pending.map(({key,agentId,childTurnId,agentPath,floor})=>[key,agentId,childTurnId,agentPath,floor]));
     const cached=continuationCache.get(cacheKey);
     if(cached&&cached.input===input&&sameRolloutVersion(cached.descriptor,descriptor))
@@ -169,7 +160,7 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
       if(tool)for(const [key,result] of waitingForTool){
         if(result.turnId===turnId){continued.add(key);waitingForTool.delete(key);}
       }
-      if(sampled!==undefined&&(!expectedTurn||turnId===expectedTurn))for(const [key,result] of unsampled){
+      if(sampled!==undefined)for(const [key,result] of unsampled){
         if(result.turnId===turnId&&sampled>=result.sequence){read.add(key);unsampled.delete(key);}
       }
     };

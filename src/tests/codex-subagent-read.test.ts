@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
-import { captureCodexSubagentReadFloor, readCodexSampledSubagentCompletions, readCodexSubagentCompletions, readCodexSubagentContinuation, type CodexSubagentReadCandidate } from '../hosts/codex/codex-subagent-read.js';
+import { captureCodexSubagentReadFloor, readCodexSubagentCompletions, readCodexSubagentContinuation, type CodexSubagentReadCandidate } from '../hosts/codex/codex-subagent-read.js';
 import {readCodexRolloutHeader,withRolloutSync} from '../hosts/codex/codex-rollout.js';
 import { temporary } from './support/temporary.js';
 
@@ -32,8 +32,8 @@ function fixture(t:TestContext){
     return{key:childTurnId,agentId,childTurnId,floor,...(withPath?{agentPath}:{})};
   };
   const read=(...pending:CodexSubagentReadCandidate[])=>[...readCodexSubagentCompletions(file,sessionId,parentTurn,pending)];
-  const readSampled=async(...pending:CodexSubagentReadCandidate[])=>[...await readCodexSampledSubagentCompletions(file,sessionId,parentTurn,pending)];
   const continuation=(...pending:CodexSubagentReadCandidate[])=>readCodexSubagentContinuation(file,sessionId,pending);
+  const readSampled=async(...pending:CodexSubagentReadCandidate[])=>[...(await continuation(...pending)).read];
   return{file,append,completion,read,readSampled,continuation};
 }
 
@@ -283,8 +283,10 @@ test('会话身份读取允许持续追加，原位重写则不能沿用旧快�
   assert.equal(withRolloutSync(f.file,sessionId,(_fd,_stat,header)=>{
     f.append(event('token_count'));return header.meta.id;
   },{allowAppend:true}),sessionId);
+  let rewrites=0;
   assert.equal(withRolloutSync(f.file,sessionId,(_fd,_stat,header)=>{
-    writeFileSync(f.file,JSON.stringify(meta)+'\n'+JSON.stringify({type:'response_item',payload:{output:'改'.repeat(100)}})+'\n');
+
+    writeFileSync(f.file,JSON.stringify(meta)+'\n'+JSON.stringify({type:'response_item',payload:{output:'改'.repeat(100*++rewrites)}})+'\n');
     return header.meta.id;
   },{allowAppend:true}),undefined);
   let appends=0;

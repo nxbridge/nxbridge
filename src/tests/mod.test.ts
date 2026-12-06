@@ -1637,7 +1637,7 @@ test('Mod 只凭原生审核结论记下“自动模式不可用”的事实和�
 });
 
 test('Mod 按官方优先级计算跨会话接收设置：managed 优先，project/local 只能更严格，无法识别的取值至少扣下',async()=>{
-  const {effectiveInbound}=await import(pathToFileURL(path.join(PACKAGE_ROOT,'plugins/claude/hooks/mod-control.js')).href);
+  const {inboundDecision}=await import(pathToFileURL(path.join(PACKAGE_ROOT,'plugins/claude/hooks/mod-control.js')).href),effectiveInbound=(values:Record<string,unknown>)=>inboundDecision(values).policy;
   assert.equal(effectiveInbound({}),'default');
   assert.equal(effectiveInbound({user:'accept'}),'accept');
   assert.equal(effectiveInbound({user:'accept',project:'hold'}),'hold');

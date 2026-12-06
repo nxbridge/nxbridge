@@ -16,7 +16,7 @@ import { ownedProcesses, processRegistryDirectory, processRegistryRoot, recordOw
 import { spawnPosixSupervisor } from '../process/posix/posix-supervisor.js';
 import { uptime } from 'node:os';
 import { Store } from '../storage/store.js';
-import { pruneProcessOwnership, releaseOwnedOffline } from '../process/process-cleanup.js';
+import { pruneProcessOwnership, releaseOwnedOfflineStatus } from '../process/process-cleanup.js';
 import { migrateLegacyOwnership } from '../process/legacy-owned.js';
 import {atomicJson} from '../shared/files.js';
 import { managedMarker } from '../install/installation.js';
@@ -178,7 +178,7 @@ test('当前调用进程不可被释放；没有启动父链的进程不能登�
 test('broker 不在线时只释放持久证明中的进程，清除空的外部归属目录',async t=>{
   const {home,identity,parent}=await scope(t);
   await recordOwnedProcess(home,{role:'host-control',identity,parent,proof:{kind:'spawn'}});
-  assert.deepEqual(await releaseOwnedOffline(home,DEFAULT_CONFIG),[]);
+  assert.deepEqual((await releaseOwnedOfflineStatus(home,DEFAULT_CONFIG)).notes,[]);
   assert.equal(await ownedProcessState(identity),'dead');
   const cleanup=await pruneProcessOwnership(home,true);assert.deepEqual(cleanup.notes,[]);assert.equal(cleanup.removed,true);assert.equal(existsSync(cleanup.directory),false);
 });
@@ -186,7 +186,7 @@ test('broker 不在线时只释放持久证明中的进程，清除空的外部�
 test('离线卸载同样释放已有启动证明的隔离 supervisor',async t=>{
   const {home,identity,parent}=await scope(t);
   await recordOwnedProcess(home,{role:'test-daemon',identity,parent,proof:{kind:'spawn'}});
-  assert.deepEqual(await releaseOwnedOffline(home,DEFAULT_CONFIG),[]);
+  assert.deepEqual((await releaseOwnedOfflineStatus(home,DEFAULT_CONFIG)).notes,[]);
   assert.equal(await ownedProcessState(identity),'dead');assert.equal(ownedProcesses(home).records.length,0);
 });
 
@@ -207,7 +207,7 @@ test('主账本无法打开时仍核验外部归属并释放自有进程，保�
   await recordOwnedProcess(home,{role:'host-control',identity,parent,proof:{kind:'spawn'}});
   const database=path.join(home,'nxbridge.db');rmSync(database);mkdirSync(database);
   const proof=ownedProcesses(home);assert.equal(proof.records.length,1);assert.deepEqual(proof.notes,[]);
-  const notes=await releaseOwnedOffline(home,DEFAULT_CONFIG);
+  const notes=(await releaseOwnedOfflineStatus(home,DEFAULT_CONFIG)).notes;
   assert.equal(await ownedProcessState(identity),'dead');assert.ok(existsSync(database));assert.match(notes.join('；'),/账本无法读取/);
 });
 

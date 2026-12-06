@@ -10,7 +10,7 @@ import { readModelBody } from './model-http-fixture.js';
 import WebSocket from 'ws';
 import { stringify } from 'smol-toml';
 import { CodexAdapter, codexPermission, connectAppServer } from '../hosts/codex/adapter.js';
-import { codexThreadLoaded } from '../hosts/codex/codex-restart.js';
+import { codexThreadLoaded } from '../hosts/codex/codex-runtime-work.js';
 import { Broker, type Adapters } from '../broker/coordinator.js';
 import { Store } from '../storage/store.js';
 import { RpcClient } from '../ipc/rpc.js';

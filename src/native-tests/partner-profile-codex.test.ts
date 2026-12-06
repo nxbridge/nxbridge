@@ -19,7 +19,7 @@ import {sameDirectory} from '../shared/files.js';
 import { runtimeFor } from '../hosts/managed-runtimes.js';
 import { releaseRecordedProcesses } from '../process/owned-processes.js';
 import { readSessionProfile, normalizedPermission } from '../hosts/codex/codex-session-profile.js';
-import { frozenProfiles } from '../broker/profiles/frozen-profile.js';
+import { frozenProfileStatus } from '../broker/profiles/frozen-profile.js';
 import { FakeAdapter } from '../tests/support/fake-adapter.js';
 import { registration } from '../tests/support/registration.js';
 import { temporaryDirectory } from '../tests/support/temporary.js';
@@ -100,7 +100,7 @@ test('真实自有 Codex：显式选择、切换及重启保留服务档位，�
   assert.equal(first.value.model,defaults.model);assert.equal(first.value.reasoningEffort,defaults.effort);
   assert.equal(first.value.serviceTier,'flex');
   assert.equal(first.value.modelProvider,provider);assert.equal(sameDirectory(first.value.cwd,root),true);
-  const baseline=invariants(first.value),capture=frozenProfiles(home,config).codex!;
+  const baseline=invariants(first.value),capture=frozenProfileStatus(home,config).profiles.codex!;
   assert.equal(capture.model,defaults.model);assert.equal(capture.effort,defaults.effort);
   assert.equal(readFileSync(nativeFile,'utf8'),initialNative);
   const firstTurn=await run(primary.peerId,'PROFILE_DEFAULT_TURN',defaults,'flex');
@@ -113,7 +113,7 @@ test('真实自有 Codex：显式选择、切换及重启保留服务档位，�
   await assertNativeTier(hot.value,selected.serviceTier);
   assert.deepEqual(invariants(hot.value),baseline,'切换模型不得更换会话、提供方、目录或权限');
   const editedTurn=await run(primary.peerId,'PROFILE_CHANGED_TURN',selected);
-  assert.deepEqual(frozenProfiles(home,config).codex,capture,'成员选择不能改写首次冻结的宿主默认值');
+  assert.deepEqual(frozenProfileStatus(home,config).profiles.codex,capture,'成员选择不能改写首次冻结的宿主默认值');
   const oldRuntime=runtimeFor(home,{peerId:primary.peerId})!.value;
   const driftedNative=nativeConfig({model:'gpt-6-sol',effort:'high'});writeFileSync(nativeFile,driftedNative,'utf8');
 
@@ -149,7 +149,7 @@ test('真实自有 Codex：显式选择、切换及重启保留服务档位，�
   const explicitView=await broker!.dispatch('partner.profile',{host:'codex',peer_id:explicit.peerId,action:'get'}) as any;
   assert.deepEqual(explicitView.requested,picked);assert.deepEqual(explicitView.effective,picked);assert.equal(explicitView.source,'explicit');
   await run(explicit.peerId,'PROFILE_PICKED_TURN',picked);
-  assert.deepEqual(frozenProfiles(home,config).codex,capture);assert.equal(readFileSync(nativeFile,'utf8'),driftedNative);assert.deepEqual(errors,[]);
+  assert.deepEqual(frozenProfileStatus(home,config).profiles.codex,capture);assert.equal(readFileSync(nativeFile,'utf8'),driftedNative);assert.deepEqual(errors,[]);
   config.partnerProfiles!.codex={source:'recommended'};
   const recommended=await create('recommended'),recommendation={model:'gpt-6.2-sol',effort:'xhigh',serviceTier:'standard'};
   assert.equal((await native(recommended.peerId)).value.serviceTier,'default');

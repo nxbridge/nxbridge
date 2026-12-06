@@ -12,7 +12,7 @@ import {CodexAdapter,connectAppServer} from '../hosts/codex/adapter.js';
 import {runtimeFor,saveManagedRuntime} from '../hosts/managed-runtimes.js';
 import {writeHosting} from '../broker/recovery/session-hosting.js';
 import {readSessionProfile,planCodexResume,verifyCodexResumeAck} from '../hosts/codex/codex-session-profile.js';
-import {codexThreadLoaded} from '../hosts/codex/codex-restart.js';
+import {codexThreadLoaded} from '../hosts/codex/codex-runtime-work.js';
 import {BridgeError} from '../shared/errors.js';
 import type {RpcMessage} from '../ipc/rpc.js';
 import {CodexNativeRpc} from '../hosts/codex/codex-native-rpc.js';

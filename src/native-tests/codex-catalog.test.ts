@@ -10,7 +10,7 @@ import {DEFAULT_CONFIG} from '../config/defaults.js';
 import type {CodexThread} from '../hosts/codex/adapter.js';
 import {catalogCodexThreads} from '../hosts/codex/codex-evidence.js';
 import {readCodexRecycleScope} from '../hosts/codex/codex-recycle.js';
-import {assertCodexRuntimeScope} from '../hosts/codex/codex-restart.js';
+import {assertCodexRuntimeScope} from '../hosts/codex/codex-runtime-work.js';
 import {configClient} from '../hosts/codex/stdio-codex.js';
 import {sameDirectory} from '../shared/files.js';
 import {delay} from '../shared/time.js';
