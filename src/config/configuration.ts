@@ -9,6 +9,7 @@ import {type BridgeConfig,type Host} from '../types.js';
 import { CONFIG_FIELDS, configurationField, configValue, legacyDocument, normalizeConfiguration, withConfigValue } from './config-schema.js';
 import { configLocation, parseConfiguration } from '../storage/toml-document.js';
 import { freezesProfile, frozenProfileStatus, resolveProfileDefaults, syncFrozenProfiles } from '../broker/profiles/frozen-profile.js';
+import { redactCommand, redactDiagnosticText } from '../shared/diagnostic-redaction.js';
 
 export interface ConfigurationDocument {
   filename:string;userFile:string;source:'toml'|'legacy-json'|'default';text:string;userText:string;
@@ -101,16 +102,7 @@ export function configurationStatus(home:string){
   })};
 }
 export function redactConfigValue(key:string,value:unknown):unknown{
-  if(!key.endsWith('.command')||!Array.isArray(value))return value??null;
-  return redactCommand(value);
-}
-export function redactCommand(value:string[]):string[]{
-  let redact=false;
-  return value.map((argument:string)=>{
-    if(redact){redact=false;return'[已隐藏]';}
-    if(/^--?(?:api[-_]?key|auth(?:orization)?(?:[-_]?token)?|access[-_]?token|bearer[-_]?token|token|password|secret)(?:=|$)/i.test(argument)){
-      if(argument.includes('='))return argument.split('=')[0]+'=[已隐藏]';redact=true;
-    }
-    return argument;
-  });
+  if(key.endsWith('.command')&&Array.isArray(value))return redactCommand(value);
+  if(key==='hosts.codex.endpoint'&&typeof value==='string')return redactDiagnosticText(value);
+  return value??null;
 }

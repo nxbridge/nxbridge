@@ -148,7 +148,7 @@ test('官方 Codex 原生专用后台按原会话续跑，父轮次最后一次�
   });
 
   const placeholder=store.placeholder('codex',cwd),input=await adapter.create(placeholder,undefined,undefined,'bypass');
-  const root=store.adopt(placeholder.id,input),address=input.endpoint.address,sessionId=input.sessionId;
+  const root=store.adopt(placeholder.id,input),sessionId=input.sessionId;
   const runtime=managedRuntimes(home).find(record=>record.value.peerId===placeholder.id)?.value;
   assert.ok(runtime?.pid&&runtime.procStart);
   const self=await processIdentity(process.pid);

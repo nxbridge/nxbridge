@@ -17,6 +17,7 @@ export interface SessionPolicy {
 export interface SessionProfile {
   sessionId:string;file?:string;offset:number;settingsOffset?:number;complete:boolean;verified:boolean;meta:Record<string,any>;settings:Record<string,any>;
   pendingTail?:true;
+  invalidUtf8?:true;
   recoveredHistory?:{fragments:number;bytes:number};
   live?:Record<string,any>;livePermissionConfig?:Record<string,unknown>;
   activePermission?:{id:string;extends?:string}|null;
@@ -91,7 +92,8 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
 
     const append=!abandonedTail&&previous&&sameRollout(previous.stat,stat)&&stat.size>previous.stat.size&&await matchesRolloutSeam(read,previous.seam);
     const cache=append?structuredClone(previous.profile):{...empty(),file};
-    const frames=append?previous.frames.clone():new RolloutFrames(0),seam=await readRolloutSeam(read,size);
+    let frames=append?previous.frames.clone():new RolloutFrames(0);
+    const seam=await readRolloutSeam(read,size);
     let invalid=append?previous.invalid:false;
     const accept=(row:Record<string,any>|null|undefined,length:number)=>{
       if(row===undefined)return;
@@ -174,7 +176,6 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
     };
     const settle=(frame:RolloutFrame)=>{
       cache.offset=frame.end;
-      if(!cache.verified&&frame.end>ROLLOUT_HEADER_BYTES+1){invalid=true;return false as const;}
       if(frame.kind==='line')accept(parseCodexRolloutRecord(frame.bytes),frame.bytes.length);
       else if(frame.kind==='oversize'){
         if(frame.nul)accept(null,frame.end-frame.start-1);
@@ -197,6 +198,11 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
       if(!cache.verified&&invalid)return false as const;
     };
     if(!cache.verified&&frames.offset<Math.min(size,ROLLOUT_HEADER_BYTES+1))await scanRollout(read,frames,Math.min(size,ROLLOUT_HEADER_BYTES+1),settle);
+    if(!cache.verified&&frames.offset===ROLLOUT_HEADER_BYTES+1){
+
+      invalid=true;
+      frames=new RolloutFrames(frames.offset);
+    }
     if(cache.verified)await scanRollout(read,frames,size,settle);
     if(abandonedTail&&frames.partial&&frames.offset===size)frames.finish(settle);
     const current=abandonedTail?currentRollout(file,stat):await settleRollout(file,stat,read,seam);
@@ -205,7 +211,15 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
     caches.delete(key);caches.set(key,{profile:cache,stat,invalid,frames,seam});while(caches.size>24)caches.delete(caches.keys().next().value!);
     if(invalid)return{...empty(),file,complete:cache.complete};
     return cache;
-  }catch{caches.delete(key);return{...empty(),file};}finally{closeSync(fd);}
+  }catch(error){
+    caches.delete(key);
+
+    if(abandonedTail&&error instanceof BridgeError&&error.code==='history_invalid_utf8'){
+      try{currentRollout(file,stat);return{...empty(),file,invalidUtf8:true};}
+      catch{                        }
+    }
+    return{...empty(),file};
+  }finally{closeSync(fd);}
 }
 
 function takeoverContextChanged(applied:NonNullable<SessionProfile['appliedTakeoverPermission']>,value:Record<string,any>):boolean{

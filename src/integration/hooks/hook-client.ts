@@ -2,29 +2,24 @@ import net from 'node:net';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { bridgeHome, codexHome, claudeHome, ipcAddress } from '../../shared/local-paths.js';
-import {ipcAuthToken} from '../../ipc/token.js';
+import {ipcToken} from '../../ipc/token.js';
 import { disabledMember } from '../../broker/member-state.js';
 import {BridgeError} from '../../shared/errors.js';
 import {isEmbeddedWake,type Host} from '../../types.js';
-import {IpcClientAuth,IPC_AUTH_LINE,ipcAuthScope,ipcAuthFailure} from '../../ipc/auth.js';
 import {lineSplitter} from '../../shared/line-splitter.js';
 
 
 async function request(home:string,method:string,params:unknown,timeout:number):Promise<any>{
-  let token:string;try{token=ipcAuthToken(home);}catch(error){throw Object.assign(error as Error,{hookUnsubmitted:true});}
+  let token:string;try{token=ipcToken(home);}catch(error){throw Object.assign(error as Error,{hookUnsubmitted:true});}
   return new Promise((resolve,reject)=>{
-    const socket=net.createConnection(ipcAddress(home)),auth=new IpcClientAuth(token,ipcAuthScope(ipcAddress(home)));let submitted=false,done=false;
-    const finish=(error?:unknown,result?:unknown,verifiedReply=false)=>{if(done)return;done=true;clearTimeout(timer);socket.destroy();if(error){if(submitted&&!verifiedReply&&(error as BridgeError).code==='ipc_auth_failed')error=ipcAuthFailure(true);reject(Object.assign(error as Error,submitted?(verifiedReply?{}:{uncertain:true,phase:'enqueue'}):{hookUnsubmitted:true}));}else resolve(result);};
+    const socket=net.createConnection(ipcAddress(home));let submitted=false,done=false;
+    const finish=(error?:unknown,result?:unknown,verifiedReply=false)=>{if(done)return;done=true;clearTimeout(timer);socket.destroy();if(error)reject(Object.assign(error as Error,submitted?(verifiedReply?{}:{uncertain:true,phase:'enqueue'}):{hookUnsubmitted:true}));else resolve(result);};
     const timer=setTimeout(()=>finish(new BridgeError('timeout','hook 客户端等待协调器超时，结果尚未确认。')),Math.max(1,timeout));
-    socket.setEncoding('utf8');socket.once('connect',()=>{socket.write(auth.hello()+'\n');});
+    socket.setEncoding('utf8');socket.once('connect',()=>{const body=JSON.stringify({jsonrpc:'2.0',id:1,method,params,token});submitted=true;socket.write(body+'\n');});
     socket.on('error',error=>finish(error));socket.on('close',()=>finish(new BridgeError('disconnected','hook 客户端连接已断开，结果尚未确认。')));
-    socket.on('data',lineSplitter(()=>auth.ready?16*1024*1024+1024:IPC_AUTH_LINE,{line:line=>{
+    socket.on('data',lineSplitter(4*1024*1024,{line:line=>{
       try{
-        const frame=auth.receive(line);if(frame.reply)socket.write(frame.reply+'\n');
-        if(auth.ready&&!submitted){const body=auth.encode(JSON.stringify({jsonrpc:'2.0',id:1,method,params}));submitted=true;socket.write(body+'\n');}
-        if(frame.payload===undefined)return;
-        if(frame.payload.length>4*1024*1024)throw new BridgeError('response_too_large','hook 响应超过限制。');
-        const reply=JSON.parse(frame.payload);if(reply.id!==1)throw new Error('hook 响应编号无效');if(reply.error)finish(Object.assign(new BridgeError(String(reply.error.code),String(reply.error.message)),reply.error.data??{}),undefined,true);else finish(undefined,reply.result);
+        const reply=JSON.parse(line);if(reply?.id!==1)throw new Error('hook 响应编号无效');if(reply.error)finish(Object.assign(new BridgeError(String(reply.error.code),String(reply.error.message)),reply.error.data??{}),undefined,true);else finish(undefined,reply.result);
       }catch(error){finish(error);}
     },overflow:()=>finish(new BridgeError('response_too_large','hook 响应超过限制。')),stopped:()=>done}));
   });

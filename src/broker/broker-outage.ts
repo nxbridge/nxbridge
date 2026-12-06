@@ -1,6 +1,6 @@
 import {embeddedSource} from "../shared/embedded-source.js";
 import { createRequire } from 'node:module';
-import { existsSync } from 'node:fs';
+import { existsSync,statSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -23,6 +23,12 @@ const file=(home:string)=>path.join(home,'run','broker-outage.db');
 const same=(a:OutageClaimant|undefined,b:OutageClaimant)=>!!a&&a.host===b.host&&a.peerId===b.peerId&&a.sessionId===b.sessionId&&a.pid===b.pid&&a.procStart===b.procStart;
 const scope=(value:OutageClaimant)=>JSON.stringify([value.host,value.peerId,value.sessionId,value.pid,value.procStart]);
 const failures=new Map<string,string>();
+const closedLedgers=new Map<string,string>();
+function ledgerVersion(home:string):string|undefined{
+
+  try{const stat=statSync(file(home),{bigint:true});return [stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':');}
+  catch{return;}
+}
 export function brokerOutageDiagnostic(home:string):string|undefined{return failures.get(home);}
 
 
@@ -43,7 +49,7 @@ function transaction<T>(home:string,work:(value:Outage|undefined)=>{value?:Outag
     failures.delete(home);return result;
   }catch(error){
     const code=(error as {errcode?:number;code?:string}).errcode;
-    if(code!==undefined&&[5,6].includes(code&255))return;
+    if(code!==undefined&&[5,6].includes(code&255)){failures.set(home,'broker outage ledger busy; automatic recovery claim unknown');return;}
     const detail='broker outage ledger unavailable; automatic recovery claim unknown: '+String((error as {code?:string}).code??(error as Error).message);
     if(failures.get(home)!==detail){failures.set(home,detail);try{process.stderr.write(detail+'\n');}catch{                 }}
     return;
@@ -78,7 +84,12 @@ function reachable(value:Outage,now:number,healthy=true):void{
 
 export function observeBrokerReachable(home:string,now=Date.now(),healthy=true):void{
   if(!existsSync(file(home)))return;
-  transaction(home,value=>{if(value)reachable(value,now,healthy);return{value,result:undefined};});
+  const before=ledgerVersion(home);
+  if(before&&closedLedgers.get(home)===before&&!failures.has(home))return;
+  const closed=transaction(home,value=>{if(value)reachable(value,now,healthy);return{value,result:value?.closedAt!==undefined};});
+
+  if(closed&&before&&ledgerVersion(home)===before)closedLedgers.set(home,before);
+  else closedLedgers.delete(home);
 }
 function release(value:Outage,now:number,exclude=true):void{
   if(!value.claim)return;

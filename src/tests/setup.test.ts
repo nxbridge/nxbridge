@@ -232,7 +232,10 @@ for(const enabled of [true,false,undefined])test(`跨版本更新：Codex 启用
   assert.equal(result.updates.find((update:any)=>update.host==='codex').mode,enabled===true?'official-update':'file-sync-fallback');
   if(enabled!==true)assert.ok(result.notes.some((note:string)=>note.includes('原生清单版本可能仍显示旧版')));
   for(const cache of installedCacheDirectories(f.codex,'codex'))assert.equal(readJson<any>(path.join(cache,'.codex-plugin','plugin.json')).version,VERSION);
-  assert.equal(readJson<any>(path.join(previous,'.codex-plugin','plugin.json')).version,VERSION);
+  assert.equal(readJson<any>(path.join(f.cache('codex'),'.codex-plugin','plugin.json')).version,VERSION);
+
+  if(enabled===true)assert.equal(existsSync(previous),false);
+  else assert.equal(readJson<any>(path.join(previous,'.codex-plugin','plugin.json')).version,VERSION);
   assert.equal(readFileSync(path.join(f.codex,'config.toml'),'utf8'),configuration);
 });
 

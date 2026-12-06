@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {BridgeError} from '../shared/errors.js';
 import {DEFAULT_CONFIG,DEFAULT_RETENTION} from './defaults.js';
 import {type BridgeConfig} from '../types.js';
+import {LOG_MAX_BYTES_CEILING} from '../storage/logs.js';
 
 export interface ConfigField {key:string;internal:string;schema:z.ZodType;expected:string;safe:boolean;immutable?:boolean}
 const positive=z.number().int().positive().max(Number.MAX_SAFE_INTEGER),duration=positive.max(2147483647),nonempty=z.string().min(1);
@@ -14,7 +15,7 @@ export const CONFIG_FIELDS:ConfigField[]=[
   field('collaboration.subagent_send','subagentSend',z.enum(['allow-verified','deny']),'allow-verified 或 deny'),
   field('collaboration.sync_tip_minutes','syncTipMinutes',z.number().int().nonnegative().max(2147483647),'0～2147483647 的整数分钟，0 关闭',true),
   field('collaboration.context_tip_tokens','contextTipTokens',z.array(positive).max(16).refine(values=>values.every((value,index)=>index===0||value>values[index-1]!)),'最多 16 个严格递增的正整数 token 阈值，空数组关闭上下文提醒',true),
-  field('collaboration.idle_notice_minutes','idleNoticeMinutes',z.number().int().nonnegative().max(2147483647),'0～2147483647 的整数分钟，0 关闭',true),
+  field('collaboration.idle_notice_minutes','idleNoticeMinutes',z.number().int().nonnegative().max(2147483647),'0～2147483647 的整数分钟，0 关闭，小于 5 按 5 计',true),
   field('collaboration.completion_wake_limit','completionWakeLimit',z.number().int().nonnegative().max(2147483647),'0～2147483647 的整数，0 关闭自动完成干预'),
   field('questions.timeout_ms','questionTimeoutMs',duration,'1～2147483647 的整数毫秒',true),
   field('hosts.claude.sdk_user_prompt','claudeSdkUserPrompt',z.boolean(),'true 或 false（默认 false）'),
@@ -30,7 +31,7 @@ export const CONFIG_FIELDS:ConfigField[]=[
   field('hosts.codex.endpoint','codexEndpoint',nonempty,'非空端点地址'),
   field('hosts.codex.auth_token_env','codexAuthTokenEnv',z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),'保存凭据的环境变量名'),
 
-  ...Object.keys(DEFAULT_RETENTION).map(key=>field('retention.'+key.replace(/[A-Z]/g,value=>'_'+value.toLowerCase()),'retention.'+key,key==='logBackups'?positive.max(10):key==='maintenanceIntervalMs'?duration:positive,key==='logBackups'?'1～10 的整数':'正整数')),
+  ...Object.keys(DEFAULT_RETENTION).map(key=>field('retention.'+key.replace(/[A-Z]/g,value=>'_'+value.toLowerCase()),'retention.'+key,key==='logBackups'?z.number().int().nonnegative().max(10):key==='maintenanceIntervalMs'?duration:positive,key==='logBackups'?'0～10 的整数，0 不保留旧日志':key==='logMaxBytes'?`正整数（超过 ${LOG_MAX_BYTES_CEILING/1024/1024} MiB 按 ${LOG_MAX_BYTES_CEILING/1024/1024} MiB 计）`:'正整数')),
 ];
 export const configValue=(value:unknown,key:string):unknown=>key.split('.').reduce<unknown>((parent,part)=>parent&&typeof parent==='object'&&!Array.isArray(parent)&&Object.hasOwn(parent,part)?(parent as Record<string,unknown>)[part]:undefined,value);
 export function withConfigValue(document:Record<string,unknown>,key:string,value:unknown):Record<string,unknown>{

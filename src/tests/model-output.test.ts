@@ -5,6 +5,7 @@ import { registration } from './support/registration.js';
 import {BridgeError,DeliveryError} from '../shared/errors.js';
 import { runtimeProfile } from '../broker/profiles/runtime-profile.js';
 import { modelError, modelPeerName } from '../integration/mcp/model-output.js';
+import { errorLine } from '../integration/mcp/model-error.js';
 import { threadRegistration } from '../hosts/codex/adapter.js';
 import { formatStatus, formatQuestion } from '../integration/mcp/presentation.js';
 
@@ -58,4 +59,11 @@ test('模型错误只翻译内部文案，保留 uncertain 和自定义名称',t
   assert.equal(modelPeerName(c),c.name);assert.equal(modelPeerName({...c,name:'nxbridge · claude 搭档'}),'nxbridge:claude');
   assert.equal(modelPeerName({...c,name:'nxbridge-01234567-89ab-cdef-0123-456789abcdef'}),'nxbridge:claude');
   assert.equal(modelPeerName({...c,name:'用户定制名称'}),'用户定制名称');
+});
+test('各入口共用的错误行保留重试与开关字段，人类原文和模型提示分开',()=>{
+  const busy=JSON.parse(errorLine(Object.assign(new BridgeError('storage_busy','存储正忙'),{uncertain:false,phase:'prepare',operation:'send',sqliteCode:5})));
+  assert.deepEqual(busy,{code:'storage_busy',message:'存储正忙',model_message:busy.model_message,uncertain:false,phase:'prepare',operation:'send',sqliteCode:5});
+  assert.doesNotMatch(busy.model_message,/\p{Script=Han}/u);
+  const off=JSON.parse(errorLine(Object.assign(new BridgeError('member_disabled','已关闭'),{enable_command:'nxbridge on codex --member m'}),false));
+  assert.equal(off.enable_command,'nxbridge on codex --member m');assert.equal(off.message,'已关闭');assert.equal('model_message' in off,false);
 });

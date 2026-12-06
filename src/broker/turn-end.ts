@@ -192,7 +192,12 @@ export class TurnEndCoordinator {
     return false;
   }
   human(peer:Peer,id:string,at=Date.now()):void {
-    if(this.members(peer)?.foreground.id===peer.id)this.budget.human(peer.id,{id:peer.sessionId+':'+id,at});
+    const members=this.members(peer);if(members?.foreground.id!==peer.id)return;
+    const live=[members.foreground,members.background].flatMap(member=>{
+      const value=this.store.setting<Intervention>(segmentKey(member.id)),endpoint=this.store.endpoint(member.id);
+      return value&&endpoint&&value.authority===peer.id&&value.sessionId===member.sessionId&&value.scope===turnNativeScope(member,endpoint)?[value]:[];
+    });
+    this.budget.human(peer.id,{id:peer.sessionId+':'+id,at},live);
   }
   sent(peer:Peer):void {
     const endpoint=this.store.endpoint(peer.id),segment=this.store.setting<Intervention>(segmentKey(peer.id));
@@ -201,6 +206,8 @@ export class TurnEndCoordinator {
   private segment(peer:Peer,role:Role,id:string,kind:Intervention['kind'],turnId?:string,stats?:TurnEndStats):Intervention|undefined {
     const endpoint=peer.id===role.background.id?role.source:role.target;
     const scope=turnNativeScope(peer,endpoint),reserved=this.budget.admit(role.foreground.id,id,scope);if(!reserved)return;
+    const previous=this.store.setting<Intervention>(segmentKey(peer.id));
+    if(previous&&(previous.id!==id||previous.scope!==scope||previous.authority!==role.foreground.id))this.budget.retire(previous.authority,previous.id,previous.scope);
     const value:Intervention={version:1,id,authority:role.foreground.id,scope,sessionId:peer.sessionId!,actions:stats?.actions??0,sent:false,kind,
       backgroundId:role.background.id,backgroundTurnId:this.fact(role.background)?.turnId,...(turnId?{turnId}:{})};
     if(turnId)this.budget.started(value.authority,id,scope,turnId);
@@ -209,7 +216,11 @@ export class TurnEndCoordinator {
   private settle(peer:Peer,turnId:string,stats:TurnEndStats|undefined,receipts?:{id:string;inert:boolean}[]):void {
     this.store.transaction(()=>{
       const endpoint=this.store.endpoint(peer.id),value=this.store.setting<Intervention>(segmentKey(peer.id));
-      if(!endpoint||!value||value.sessionId!==peer.sessionId||value.scope!==turnNativeScope(peer,endpoint)||value.turnId&&value.turnId!==turnId)return;
+      if(!value)return;
+      if(!endpoint||value.sessionId!==peer.sessionId||value.scope!==turnNativeScope(peer,endpoint)){
+        this.budget.retire(value.authority,value.id,value.scope);this.store.setSetting(segmentKey(peer.id),null);return;
+      }
+      if(value.turnId&&value.turnId!==turnId)return;
       const receipt=receipts?.find(entry=>entry.id===value.id);
 
       if(!value.turnId&&!receipt)return;

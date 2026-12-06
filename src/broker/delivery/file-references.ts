@@ -2,7 +2,7 @@ import type { Message, Peer } from '../../types.js';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { homedir } from 'node:os';
-import {markdownInline,markdownProse} from './markdown-spans.js';
+import {markdownInline,markdownProse,trimTrailingPunctuation} from './markdown-spans.js';
 
 export interface FileReference { path:string; start?:number; end?:number }
 export type DeliveryMessage = Message & { hint?:string;notice?:boolean;noticeSource?:string;beforeSubmit?:(deadline?:number)=>Promise<boolean>;senderSnapshot?:()=>Peer };
@@ -24,7 +24,7 @@ export function parseFileReferences(body:string,cwd=process.cwd(),io:FileReferen
   const windows=io.platform==='win32',filesystem=windows?path.win32:path.posix;
   const found=new Map<string,FileReference>(),probes=new Map<string,boolean>();
   const add=(raw:string)=>{
-    let filename=raw.trim().replace(/[.,;!?，；。！？]+$/u,'');
+    let filename=trimTrailingPunctuation(raw.trim(),'.,;!?，；。！？');
     if(!filename||/^[a-z][a-z\d+.-]*:\/\//i.test(filename)||/^(?:www\.|mailto:)/i.test(filename))return;
     const address=filename.indexOf('@',1),dot=filename.lastIndexOf('.');
     if(address!==-1&&dot>address+1&&dot<filename.length-1&&!/[/\\\s]/.test(filename))return;
@@ -64,7 +64,7 @@ export function parseFileReferences(body:string,cwd=process.cwd(),io:FileReferen
   }
   parts.push(rest.slice(offset));
   const bare=parts.join(' ').replace(/\b(?:[a-z][a-z\d+.-]*:\/\/|www\.)[^\s<>]+/gi,' ');
-  for(const token of bare.match(/[^\s`<>"'()[\]{},;，；。！？]+/gu)??[])add(token);
+  for(const token of bare.match(/[^\s`<>"'“”‘’「」『』()[\]{},;，；。：！？、]+/gu)??[])add(token);
   return [...found.values()];
 }
 

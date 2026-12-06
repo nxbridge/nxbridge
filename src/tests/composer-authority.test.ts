@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 import {modComposerLaunch,readModReadReceipt,bindModReadReceipt} from '../integration/mod/mod-read-receipt.js';
 import {fixture} from './support/broker-fixture.js';
 import {composerAuthority} from './support/composer.js';
-import type {ProcessIdentity} from '../process/process.js';
+import {processIdentity,type ProcessIdentity} from '../process/process.js';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {atomicJson,readJson} from '../shared/files.js';
 import {mod} from '../integration/mod/mod-control.js';
 import {managedMarker} from '../install/installation.js';
 import {temporary} from './support/temporary.js';
+import {MOD_REVISION} from '../mod-revision.js';
+import {registration} from './support/registration.js';
 
 test('人工能力只签给 Mod 控制入口及当前原生直属父进程',async()=>{
   const native={pid:101,parentPid:1,name:'claude',startedAt:'native'},identity={pid:native.pid,native},args=['node','bridge.cjs','mod','-'];
@@ -39,6 +41,7 @@ test('不同 Node 的桥接只接受安装记录中的单跳 Mod 入口',async t
 
 test('伪造 composer 来源不能开启、改配置或配对；原生票据仍受秘密与上下文代次限制',async t=>{
   const f=fixture(t),actor={host:'claude' as const,sessionId:f.c.sessionId!,callId:'human'};
+  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,modRevision:MOD_REVISION});
   const calls=[['member.switch',{target:'self',enabled:true,user_requested:true}],['config.human',{args:['status']}],['pair.code.commit',{code:'1234'}]] as const;
   for(const [method,input] of calls)await assert.rejects(f.broker.dispatch(method,{actor,...input,origin:'composer'}),{code:'composer_unverified'});
   const authority=await composerAuthority(f.broker,actor);
@@ -49,6 +52,31 @@ test('伪造 composer 来源不能开启、改配置或配对；原生票据仍�
   const next=await composerAuthority(f.broker,actor);
   assert.throws(()=>readModReadReceipt(f.broker.home,authority.composer_credential),{code:'mod_read_unavailable'});
   await assert.rejects(f.broker.dispatch('member.switch',{...next,composer_credential:{...next.composer_credential,secret:'0'.repeat(64)},target:'self',enabled:true,user_requested:true,origin:'composer'}),{code:'composer_unverified'});
+});
+
+test('没有登记 Mod 修订的窗口仍要求本人输入票据，不能借旧版兼容路径绕过',async t=>{
+  const f=fixture(t),actor={host:'claude' as const,sessionId:f.c.sessionId!,callId:'without-mod'};
+  for(const [method,input] of [['member.switch',{target:'self',enabled:true,user_requested:true}],['config.human',{args:['list']}],['pair.code.commit',{code:'1234'}]] as const)
+    await assert.rejects(f.broker.dispatch(method,{actor,...input,origin:'composer'}),{code:'composer_unverified'});
+});
+
+test('已登记的旧 Mod 无需新票据即可开启、配置和配对；当前修订忽略调用方声称的旧版本',async t=>{
+  const f=fixture(t),oldRevision='0'.repeat(16);
+  const native=await processIdentity(process.pid);
+  const source=f.store.register(registration('codex',f.x.sessionId!,{endpoint:{...f.store.endpoint(f.x.id)!,mode:'embedded',procStart:native.startedAt,configHome:f.broker.home}}));
+  const target=f.store.register(registration('claude','old-mod',{endpoint:{...f.store.endpoint(f.c.id)!,epoch:'old-mod',procStart:native.startedAt,modRevision:oldRevision}}));
+  const actor={host:'claude' as const,sessionId:target.sessionId!,memberId:target.id,callId:'old-human'};
+  const configured=await f.broker.dispatch('config.human',{actor,origin:'composer',args:['list']}) as any;
+  assert.ok(Array.isArray(configured.entries));
+  const sourceBinding=f.store.bindings.current(source.id)!,targetBinding=f.store.bindings.current(target.id)!;
+  const ticket=await f.broker.dispatch('pair.code',{actor:{host:'codex',sessionId:source.sessionId!,memberId:source.id,callId:'old-pair',binding:{key:sourceBinding.key,epoch:sourceBinding.epoch}}}) as {pairing_code:string};
+  await f.broker.dispatch('pair.code.commit',{actor:{...actor,binding:{key:targetBinding.key,epoch:targetBinding.epoch}},origin:'composer',code:ticket.pairing_code});
+  assert.ok(f.store.pairFor(target.id));
+  await f.broker.dispatch('member.switch',{actor,target:'self',enabled:false,user_requested:true});
+  await f.broker.dispatch('member.switch',{actor,target:'self',enabled:true,user_requested:true,origin:'composer'});
+  assert.equal(f.store.peer(target.id).enabled,true);
+  f.store.saveEndpoint({...f.store.endpoint(target.id)!,modRevision:MOD_REVISION});
+  await assert.rejects(f.broker.dispatch('member.switch',{actor,target:'self',enabled:true,user_requested:true,origin:'composer',composer_credential:{revision:oldRevision}}),{code:'composer_unverified'});
 });
 
 test('没有人工能力的普通输入继续执行，但不能补充唤醒额度',async t=>{

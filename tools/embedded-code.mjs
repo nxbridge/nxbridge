@@ -67,7 +67,8 @@ export function compactCode(language,text){
 const templatePart=value=>JSON.stringify(value).slice(1,-1).replaceAll('`','\\`').replaceAll('${','\\${');
 const segments=(node,raw)=>{
   if(ts.isStringLiteral(node))return{parts:[node.text],expressions:[]};
-  const value=literal=>(raw?literal.rawText??literal.text:literal.text).replaceAll('\r\n','\n');
+
+  const value=literal=>raw?(literal.rawText??literal.text).replaceAll('\r\n','\n'):literal.text;
   if(ts.isNoSubstitutionTemplateLiteral(node))return{parts:[value(node)],expressions:[]};
   if(ts.isTemplateExpression(node))return{parts:[value(node.head),...node.templateSpans.map(span=>value(span.literal))],expressions:node.templateSpans.map(span=>span.expression)};
   throw Error('标记只能用于字符串或模板表达式。');

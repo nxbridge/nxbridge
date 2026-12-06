@@ -13,6 +13,15 @@ const cx={host:'codex' as const,sessionId:'x',callId:'ref'},cc={host:'claude' as
 const code=(expected:string)=>(error:unknown)=>error instanceof BridgeError&&error.code===expected;
 const wrap=(key:string,body:string)=>`[nxref ${key}]\n${body}\n[/nxref]`;
 
+test('代码中的引号不闭合外部引号；长标点串后接字符仍可线性处理',{timeout:3000},t=>{
+  const {broker,x}=fixture(t);broker.references.capture(x,'child','结果');
+  const quoted='"example `"` with nxref:agent:child"';
+  assert.equal(broker.references.expand(x,quoted),quoted);
+  assert.equal(broker.references.expand(x,quoted+' nxref:agent:child'),quoted+' '+wrap('agent:child','结果'));
+  const malformed='nxref:msg:'+'.'.repeat(100000)+'x';
+  assert.equal(broker.references.expand(x,malformed),malformed);
+});
+
 test('nxref 消息和子代理递归展开，账本保留原文，重试沿用接收快照',async t=>{
   const {store,broker,c,x,codex}=fixture(t);store.pair(c.id,x.id);
   await broker.dispatch('ref.capture',{actor:cc,agent_id:'child',text:'长正文'});

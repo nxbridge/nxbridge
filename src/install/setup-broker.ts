@@ -4,16 +4,12 @@ import {createRequire} from 'node:module';
 import path from 'node:path';
 import {custodyCall} from '../broker/custody-client.js';
 import {CUSTODY_MANIFEST_ENTRY,CUSTODY_PROTOCOL,custodyDeadlines,emptyCustodyResult,parseCustodyDescriptor,sameGeneration,type CustodyDescriptor,type CustodyGeneration,type CustodyResult} from '../broker/custody-protocol.js';
-import {brokerCall,installationEnabled} from '../ipc/ipc.js';
-import {connectLegacyMigrationRpc,unverifiedLegacyBroker} from '../ipc/legacy-upgrade.js';
-import {ipcToken} from '../ipc/token.js';
-import {ipcAddress} from '../shared/local-paths.js';
-import {verifyBackgroundContext} from '../hosts/background-preflight.js';
+import type {brokerCall} from '../ipc/ipc.js';
 import {processIdentity,probeProcesses} from '../process/process.js';
 import {BridgeError} from '../shared/errors.js';
 import {delay} from '../shared/time.js';
 import {remainingTime} from '../shared/time-budget.js';
-import {activeRuntime,authenticatedRuntime,legacyBrokerRuntime,type LegacyRuntimeProcess,type RuntimeManifest} from './runtime-install.js';
+import type {RuntimeManifest} from './runtime-install.js';
 
 
 
@@ -48,7 +44,7 @@ async function waitForLegacyQuestions(home:string,reservation:StartupReservation
   }finally{read?.close();}
 }
 
-export async function updateBroker(home:string,{buildId,files}:RuntimeManifest,broker:typeof brokerCall,backgroundPreflight?:()=>Promise<void>,progress?:(message:string)=>void,legacyOnly=false):Promise<BrokerUpdate>{
+export async function updateBroker(home:string,{buildId,files}:RuntimeManifest,broker:typeof brokerCall,backgroundPreflight?:()=>Promise<void>,progress?:(message:string)=>void):Promise<BrokerUpdate>{
   const result:BrokerUpdate={restarted:false,servingGeneration:null,handoff:{supported:null,...emptyCustodyResult()}};
   const began=performance.now();
   let phase='preflight';
@@ -57,42 +53,16 @@ export async function updateBroker(home:string,{buildId,files}:RuntimeManifest,b
     progress?.('协调器更新进度 '+JSON.stringify({phase,at:new Date().toISOString(),elapsedMs:Math.round(performance.now()-began),buildId,...details}));
   };
   let reservation:StartupReservation|undefined,descriptor:CustodyDescriptor|undefined;
-  let legacy:LegacyRuntimeProcess|undefined;
   let started=false;
-  const call=async<T>(method:string,params:unknown,options:NonNullable<Parameters<typeof brokerCall>[2]>):Promise<T>=>{
-    const active={...options,autoUpgrade:false};
-    try{return await broker<T>(method,params,active);}
-    catch(error){
-      if((error as {code?:string}).code!=='ipc_upgrade_required'||options.start!==false||!['ping','broker.handoff.prepare','shutdown'].includes(method))throw error;
-    }
-    const deadline=options.deadline??performance.now()+(options.timeout??10000);
-    legacy??=await legacyBrokerRuntime(home,deadline);
-    if(!legacy)throw unverifiedLegacyBroker();
-    const rpc=await connectLegacyMigrationRpc(home,ipcAddress(home),ipcToken(home),legacy,remainingTime(deadline,5000));
-    try{
-      const result=await rpc.request<T>(method,params,{mutation:options.mutation,timeout:remainingTime(deadline,options.timeout??2000)});
-      if(method==='ping'){
-        const ping=result as Ping;
-        if(ping.pid!==legacy.pid||ping.runtime?.generation!==legacy.startedAt||ping.runtime?.buildId!==legacy.buildId)throw unverifiedLegacyBroker();
-      }
-      return result;
-    }finally{rpc.close();}
-  };
-  const read=()=>call<Ping>('ping',{}, {home,start:false});
+  const read=()=>broker<Ping>('ping',{}, {home,start:false});
   const recordServing=(value:Ping)=>{result.servingGeneration=generation(value);result.windowsIndependent=value.runtime?.windowsIndependent;};
   try{
     checkpoint('preflight',{updaterPid:process.pid});
-    if(!legacyOnly)await backgroundPreflight?.();
+    await backgroundPreflight?.();
     const updater=await processIdentity(process.pid);
     reservation=await reserveBrokerStartup(home,updater);
     checkpoint('reserved',{updaterPid:updater.pid,updaterGeneration:updater.startedAt});
     const before=await read().catch(error=>{if(!absent(error))throw error;});
-
-    if(legacyOnly){
-      if(before&&!legacy){recordServing(before);return result;}
-      await backgroundPreflight?.();
-      if(activeRuntime(home)?.buildId!==buildId)throw new BridgeError('legacy_upgrade_candidate_changed','准备接班时安装的运行时版本已经改变，请重试。');
-    }
     let launch:CustodyDescriptor|undefined,deadline:number|undefined;
     if(before){
       recordServing(before);
@@ -102,7 +72,7 @@ export async function updateBroker(home:string,{buildId,files}:RuntimeManifest,b
         result.handoff.supported=true;
         if(!files[CUSTODY_MANIFEST_ENTRY])throw new BridgeError('handoff_candidate_unsupported','候选版本不支持协调器交接，已保留正在服务的协调器。');
         checkpoint('prepare',{old:result.servingGeneration});
-        descriptor=parseCustodyDescriptor(await call('broker.handoff.prepare',{protocol:CUSTODY_PROTOCOL,expected:old,updater,buildId,startupToken:reservation.token},{home,start:false,timeout:5000}));
+        descriptor=parseCustodyDescriptor(await broker('broker.handoff.prepare',{protocol:CUSTODY_PROTOCOL,expected:old,updater,buildId,startupToken:reservation.token},{home,start:false,timeout:5000}));
         if(!sameGeneration(descriptor.expected,old)||!sameGeneration(descriptor.updater,updater)||descriptor.buildId!==buildId)
           throw new BridgeError('handoff_descriptor_invalid','交接凭据与本次安装不匹配。');
         const cutover=custodyDeadlines(descriptor.expiresAt);
@@ -127,7 +97,7 @@ export async function updateBroker(home:string,{buildId,files}:RuntimeManifest,b
         result.handoff.supported=false;
         checkpoint('legacy_drain',{old:result.servingGeneration});
         await waitForLegacyQuestions(home,reservation,updater,progress);
-        await call('shutdown',{releaseOwned:false,startupToken:reservation.token,expectedBroker:{pid:old.pid,generation:old.startedAt}},{home,start:false,mutation:true,timeout:60000});
+        await broker('shutdown',{releaseOwned:false,startupToken:reservation.token,expectedBroker:{pid:old.pid,generation:old.startedAt}},{home,start:false,mutation:true,timeout:60000});
         const confirmation=performance.now()+15000;
         while(await probe(old,remainingTime(confirmation,1500))!=='dead')await delay(remainingTime(confirmation,200));
       }else throw new BridgeError('handoff_unsupported','无法确认当前协调器支持本次交接，更新等待确认。');
@@ -135,12 +105,12 @@ export async function updateBroker(home:string,{buildId,files}:RuntimeManifest,b
     await reservation.assertCurrent();
     started=true;
     checkpoint('wait_ready',{old:result.servingGeneration,offered:result.handoff.held,withCustody:!!launch});
-    let after=await call<Ping>('ping',{}, {home,reserved:true,custody:launch,deadline});
+    let after=await broker<Ping>('ping',{}, {home,reserved:true,custody:launch,deadline});
     const serving=generation(after),settledBy=deadline??performance.now()+30000;
 
     while(after.handoff?.pending){
       await delay(remainingTime(settledBy,100));
-      try{const options={home,start:false,autoUpgrade:false,timeout:remainingTime(settledBy,1500)};after=await broker<Ping>('ping',{},options);}
+      try{const options={home,start:false,timeout:remainingTime(settledBy,1500)};after=await broker<Ping>('ping',{},options);}
       catch(error){
 
         const code=(error as {code?:string}|null)?.code;
@@ -173,24 +143,3 @@ export async function updateBroker(home:string,{buildId,files}:RuntimeManifest,b
   }finally{await reservation?.();}
   return result;
 }
-
-export async function runLegacyUpgrade(home:string):Promise<void>{
-  if(!installationEnabled(home))return;
-  const {manifest}=authenticatedRuntime(home);
-  const progress=(message:string)=>process.stderr.write(message+'\n');
-  const result=await updateBroker(home,manifest,brokerCall,process.platform==='win32'?()=>verifyBackgroundContext(home):undefined,progress,true);
-  if(result.error&&(result.error as {code?:string}).code!=='restart_in_progress')throw result.error;
-}
-
-export async function waitForLegacyUpgrade(home:string,deadline=performance.now()+BROKER_STARTUP_WAIT_MS):Promise<void>{
-  while(performance.now()<deadline){
-    const options={home,start:false,autoUpgrade:false,timeout:remainingTime(deadline,1000)};
-    try{await brokerCall('ping',{},options);return;}
-    catch(error){
-      if(!['ipc_upgrade_required','ipc_peer_closed','broker_timeout','disconnected','ECONNREFUSED','ECONNRESET','ENOENT','EPIPE','starting','stopping','timeout'].includes((error as {code?:string}).code??''))throw error;
-    }
-    if(performance.now()<deadline)await delay(Math.min(150,Math.max(0,deadline-performance.now())));
-  }
-  throw new BridgeError('ipc_upgrade_pending','协调器接班尚未确认，本次请求尚未提交。请稍后重试；若仍无法连接，请查看 run/broker.log。');
-}
-const BROKER_STARTUP_WAIT_MS=120000;

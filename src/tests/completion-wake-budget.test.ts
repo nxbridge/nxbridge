@@ -65,6 +65,14 @@ test('确定提交前失败可沿用预约重试，结果未知和已开始的�
   budget.beforeSubmitFailed(peer,'retry',scope);assert.equal(budget.admit(peer,'retry',scope),undefined);
 });
 
+test('替换已证明未提交的预约时返还费用，并保留原编号的重试资格',()=>{
+  const {budget}=setup();assert.ok(budget.admit(peer,'unsent',scope));
+  assert.ok(budget.beforeSubmitFailed(peer,'unsent',scope));budget.retire(peer,'unsent',scope);
+  assert.equal(budget.status(peer).used,0);assert.equal(budget.status(peer).awaitingProof,0);
+  assert.ok(budget.canAdmit(peer,'unsent',scope));assert.ok(budget.admit(peer,'unsent',scope));
+  assert.equal(budget.status(peer).used,1);
+});
+
 test('已撤销的未提交提醒可用同一编号重新竞争额度，已进入原生轮次的退费不可重投',()=>{
   const f=setup(),budget=new CompletionWakeBudget(f.storage,1);
   assert.ok(budget.admit(peer,'same',scope));
@@ -94,6 +102,24 @@ test('只有新人工输入开启新额度，旧输入和旧轮次的迟到结�
   assert.ok(budget.human(peer,{id:'human-2',at:20}));
   assert.equal(budget.completed(peer,'old-notice',scope,'old-turn',true),false);
   assert.equal(budget.status(peer).remaining,COMPLETION_WAKE_LIMIT);
+});
+
+test('失效预约结束等待但不退费，人工补额仅保留仍有消费方的旧预约',t=>{
+  t.mock.timers.enable({apis:['Date'],now:100});
+  const {budget}=setup();
+  for(const id of ['orphan','live'])assert.ok(budget.admit(peer,id,scope));
+  budget.retire(peer,'orphan',scope);
+  assert.equal(budget.status(peer).used,2);assert.equal(budget.status(peer).awaitingProof,1);
+  t.mock.timers.tick(10);
+  assert.ok(budget.human(peer,{id:'fresh',at:110},[{id:'live',scope}]));
+  assert.equal(budget.status(peer).awaitingProof,1);
+  assert.ok(budget.started(peer,'live',scope,'turn'));
+  assert.equal(budget.completed(peer,'live',scope,'turn',true),false);
+  assert.equal(budget.status(peer).awaitingProof,0);assert.equal(budget.status(peer).used,0);
+  assert.ok(budget.admit(peer,'next-orphan',scope));t.mock.timers.tick(10);
+  assert.ok(budget.human(peer,{id:'next',at:120},[]));
+  assert.equal(budget.status(peer).awaitingProof,0);
+  assert.equal(budget.started(peer,'next-orphan',scope,'late'),false);
 });
 
 test('人工输入的确认迟到时，输入之后发生的干预仍计入这一批额度',t=>{

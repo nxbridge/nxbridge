@@ -65,15 +65,18 @@ public static class NxJobHolder {
  }
  internal static void Complete(string file,string name,uint holderPid,long generation){
   string staging=file+"."+Guid.NewGuid().ToString("N")+".part";
-  Directory.CreateDirectory(Path.GetDirectoryName(file));
+  FileStream stream;
+                                
+  try{stream=new FileStream(staging,FileMode.CreateNew,FileAccess.Write,FileShare.None);}
+  catch(DirectoryNotFoundException){return;}
   try{
-   using(var stream=new FileStream(staging,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+   using(stream){
     byte[] bytes=new UTF8Encoding(false).GetBytes("{\\"version\\":2,\\"job\\":"+NxHookIdentity.Json(name)+",\\"holderPid\\":"+holderPid+",\\"holderStartedAt\\":\\""+generation+"\\",\\"activeProcesses\\":0}\\n");
     stream.Write(bytes,0,bytes.Length);stream.Flush(true);
    }
                                       
    if(!MoveFileExW(staging,file,1|8))throw Error();
-  }finally{File.Delete(staging);}
+  }finally{try{File.Delete(staging);}catch(DirectoryNotFoundException){}}
  }
  [DllImport("kernel32.dll",SetLastError=true)] static extern bool CancelIoEx(Microsoft.Win32.SafeHandles.SafePipeHandle handle,IntPtr overlapped);
  [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle handle,out uint pid);
@@ -130,27 +133,6 @@ public static class NxJobHolder {
    if(result!="ok")throw new InvalidOperationException(result);
    Console.Write("\\"ok\\"");return 0;
   }
- }
- public static int BridgeVerifiedPipe(string[] args) {
-  const string prefix=@"\\\\.\\pipe\\";
-  if(!args[1].StartsWith(prefix,StringComparison.Ordinal)||args[1].Substring(prefix.Length).Contains("\\\\"))
-   throw new ArgumentException("invalid local upgrade pipe");
-  uint expected=UInt32.Parse(args[2]);long generation=Int64.Parse(args[3]);
-  IntPtr process=Identity(expected,generation);
-  if(process==IntPtr.Zero)throw new InvalidOperationException("legacy pipe owner exited");
-  try{
-   using(var pipe=new System.IO.Pipes.NamedPipeClientStream(".",args[1].Substring(prefix.Length),System.IO.Pipes.PipeDirection.InOut,System.IO.Pipes.PipeOptions.Asynchronous,System.Security.Principal.TokenImpersonationLevel.Anonymous)){
-                                   
-    pipe.Connect(Int32.Parse(args[4]));uint server;
-    if(!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out server))throw Error();
-    if(server!=expected||WaitForSingleObject(process,0)!=258)throw new InvalidOperationException("legacy pipe owner changed");
-    Console.WriteLine("NXBRIDGE_LEGACY_PIPE_READY");Console.Out.Flush();
-    Stream input=Console.OpenStandardInput(),output=Console.OpenStandardOutput();
-    var send=System.Threading.Tasks.Task.Run(()=>input.CopyTo(pipe));
-    var receive=System.Threading.Tasks.Task.Run(()=>pipe.CopyTo(output));
-    var tasks=new[]{send,receive};tasks[System.Threading.Tasks.Task.WaitAny(tasks)].Wait();return 0;
-   }
-  }finally{CloseHandle(process);}
  }
  public static int Run(string[] args) {
   string name=args[1];uint pid=UInt32.Parse(args[2]),parentPid=UInt32.Parse(args[4]);long generation=Int64.Parse(args[3]),parentGeneration=Int64.Parse(args[5]);bool handoff=args[6]=="handoff";
@@ -225,6 +207,7 @@ public static class NxJobHolder {
 
 export const windowsHookIdentitySource=                             embeddedSource("csharp", `
 using System;using System.IO;using System.Text;using System.Collections.Generic;using System.Runtime.InteropServices;
+[assembly:DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 public static class NxHookIdentity {
  [StructLayout(LayoutKind.Sequential)] struct Basic {public IntPtr reserved1,peb,reserved2a,reserved2b;public UIntPtr pid,parent;}
  [StructLayout(LayoutKind.Sequential)] struct Unicode {public ushort length,maximum;public IntPtr buffer;}
@@ -483,7 +466,6 @@ public static class NxHookIdentity {
    if(args.Length>0&&args[0]=="probe")return Probe(args);
    if(args.Length==4&&args[0]=="directory-acl"){NxDirectorySecurity.Protect(args[1],args[2]=="medium",args[3]=="recursive");return 0;}
    if(args.Length==2&&args[0]=="file-owners")return NxFileOwners.Run(args[1]);
-   if(args.Length==5&&args[0]=="bridge-verified-pipe")return NxJobHolder.BridgeVerifiedPipe(args);
    if(args.Length>0&&args[0]=="stop")return Stop(args);
    if(args.Length>0&&args[0]=="job-attach")return NxOwnedCommand.Attach(args);
    if(args.Length>0&&args[0]=="job-hold")return NxJobHolder.Run(args);
@@ -573,7 +555,11 @@ public static class NxOwnedCommand {
    List<string> images=new List<string>();int count=Marshal.ReadInt32(data,4);
    for(int index=0;index<count;index++){
     uint pid=(uint)Marshal.ReadIntPtr(data,8+index*IntPtr.Size).ToInt64();IntPtr process=OpenProcess(0x101000,false,pid);if(process==IntPtr.Zero)continue;
-    try{bool inside;if(!IsProcessInJob(process,job,out inside)||!inside||WaitForSingleObject(process,0)!=258)continue;string image=NxHookIdentity.Image(process);if(!SystemConsoleHost(image))images.Add(NxHookIdentity.Json(image.Substring(image.LastIndexOf('\\\\')+1)));}finally{CloseHandle(process);}
+    try{
+     bool inside;if(!IsProcessInJob(process,job,out inside)||!inside||WaitForSingleObject(process,0)!=258)continue;
+     string image;try{image=NxHookIdentity.Image(process);}catch(InvalidOperationException){if(WaitForSingleObject(process,0)==0)continue;throw;}
+     if(!SystemConsoleHost(image))images.Add(NxHookIdentity.Json(image.Substring(image.LastIndexOf('\\\\')+1)));
+    }finally{CloseHandle(process);}
    }
    return "["+String.Join(",",images.ToArray())+"]";
   }finally{Marshal.FreeHGlobal(data);}}
@@ -747,7 +733,10 @@ public sealed class NxBackground : IDisposable {
   public void Dispose() {
     try {
       if(info.process!=IntPtr.Zero&&!resumed&&WaitForSingleObject(info.process,0)!=0){
-        if(!TerminateProcess(info.process,1))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        if(!TerminateProcess(info.process,1)){
+          int error=Marshal.GetLastWin32Error();if(error!=5)throw new System.ComponentModel.Win32Exception(error);
+        }
+                                                            
         if(WaitForSingleObject(info.process,5000)!=0)throw new InvalidOperationException("suspended child exit unconfirmed");
       }
                                              
@@ -830,7 +819,8 @@ public static class NxDirectorySecurity {
    int result=NtCreateFile(out handle,access|ReadAttributes|0x100000,ref attributes,out status,IntPtr.Zero,0,7,1,0x00200020,IntPtr.Zero,0);
    if(result>=0)return handle;
    int error=(int)RtlNtStatusToDosError(result);
-   if(missingAllowed&&(error==2||error==3))return IntPtr.Zero;
+                                   
+   if(missingAllowed&&(error==2||error==3||(uint)result==0xC0000056u))return IntPtr.Zero;
    throw Error(error);
   }finally{Marshal.FreeHGlobal(text);Marshal.FreeHGlobal(unicode.data);}
  }

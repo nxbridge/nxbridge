@@ -2,6 +2,9 @@ import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {lstatSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import childProcess from 'node:child_process';
+import {once} from 'node:events';
+import {syncBuiltinESMExports} from 'node:module';
 import {Store} from '../storage/store.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {writeConfiguration} from '../config/configuration.js';
@@ -110,11 +113,24 @@ test('超过上限的原生输出行只丢弃该行，同一分块里紧随的�
   assert.equal((await stopClaudeChild(f.home,await f.call('status',record))).phase,'released');
 });
 
-test('原生进程先退出而包装器迟迟未退时，巡检不并发重复停止同一包装器',linux,async t=>{
+test('原生进程先退出时由巡检独占回收，拒绝并发接管并保留失败退出码',linux,async t=>{
+  const spawn=childProcess.spawn;let workerExit:ReturnType<typeof once>|undefined;
+  t.mock.method(childProcess,'spawn',(...args:any[])=>{
+    const child=Reflect.apply(spawn,childProcess,args) as ReturnType<typeof spawn>;
+    if(Array.isArray(args[1])&&args[1].includes('claude-worker'))workerExit=once(child,'close');
+    return child;
+  });syncBuiltinESMExports();
+  t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
   const f=await managedWorker(t,true),record=await f.start();
-  assert.ok(record.wrapper&&record.native&&record.wrapper.pid!==record.native.pid);
+  assert.ok(record.wrapper&&record.native&&record.wrapper.pid!==record.native.pid&&workerExit);
+  f.next('line:1000');await f.call('interrupt',record);
+  const {health}=await f.call('status',record);assert.ok(health);
   process.kill(record.native!.pid,'SIGKILL');
+  const signals=path.join(f.configHome,'wrapper-sigterm');
+  await until(()=>{try{return readFileSync(signals,'utf8')==='1';}catch{return false;}},'巡检未开始回收原生包装器');
+  await assert.rejects(childCall(f.home,record,'stop',{handoffId:'concurrent-stop',idle:{native:record.native,lastEventAt:health.lastEventAt}}),{code:'claude_child_stopping'});
   await until(()=>gone(record.worker),'worker 未在原生退出后结束',20000);
-  assert.equal(readFileSync(path.join(f.configHome,'wrapper-sigterm'),'utf8'),'1');
+  assert.deepEqual(await workerExit,[1,null]);
+  assert.equal(readFileSync(signals,'utf8'),'1');
   assert.equal(claudeChild(f.home,f.peer.id)?.phase,'failed');
 });

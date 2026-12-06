@@ -13,6 +13,20 @@ const alive=async()=>['alive' as const];
 function home(t:test.TestContext){const temp=temporaryDirectory();mkdirSync(path.join(temp.directory,'run'));t.after(temp.cleanup);return temp.directory;}
 async function prime(root:string,who:OutageClaimant,start=1000){for(const offset of [0,40000,80000])assert.equal(await brokerOutageNotice(root,who,{now:start+offset,admit:false},alive),undefined);}
 
+test('稳定恢复的心跳不反复开库，其他窗口写入的新故障立即使缓存失效',async t=>{
+  const root=home(t),who=actor('claude');await prime(root,who);
+  for(let now=122000;now<=242000;now+=30000)observeBrokerReachable(root,now);
+  const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite'),original=DatabaseSync.prototype.exec;
+  let reads=0;t.mock.method(DatabaseSync.prototype,'exec',function(this:import('node:sqlite').DatabaseSync,sql:string){if(sql.includes('BEGIN IMMEDIATE'))reads++;return original.call(this,sql);});
+  observeBrokerReachable(root,243000);const warm=reads;
+  for(let index=0;index<30;index++)observeBrokerReachable(root,244000+index);
+  assert.equal(reads,warm);
+  await brokerOutageNotice(root,who,{now:300000,admit:false},alive);
+  assert.equal(brokerOutageState(root)?.closedAt,undefined);
+  const before=reads;observeBrokerReachable(root,301000);
+  assert.ok(reads>before);assert.equal(brokerOutageState(root)?.healthySince,301000);
+});
+
 test('持续两分钟后所有窗口共用一次原子领取，原生 hook 和 Mod 不重复处理',async t=>{
   const root=home(t),first=actor('claude'),other=actor('codex');
   await prime(root,first);

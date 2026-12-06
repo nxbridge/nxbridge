@@ -67,6 +67,22 @@ test('未知项逻辑保留，带点的字面键不会冒充已知路径，诊�
   writeConfiguration(home,[{key:'questions.timeout_ms',value:20}],'terminal');const document=parse(readFileSync(managed,'utf8'),{integersAsBigInt:'asNeeded'});assert.equal(document['questions.timeout_ms'],'未知秘密');assert.equal(document.large,9223372036854775807n);assert.equal((document.custom as any).value,'附加秘密');assert.equal(loadConfig(home).questionTimeoutMs,20);
 });
 
+test('端点与启动参数脱敏只影响展示，用户覆盖和托管原值继续用于启动',t=>{
+  const home=temporary(t),user=path.join(home,'config.toml'),key='hosts.codex.endpoint';
+  const managed='wss://hide-managed:hide-pass@managed.invalid/rpc?Token=hide-query&region=east';
+  const endpoint='wss://hide-user:hide-user-pass@active.invalid/rpc?%61ccess_token=hide-active&region=west';
+  const command=['env','CUSTOM=hide-env','wrapper','-H','Authorization: Bearer hide-header','-HX-Api-Key: hide-inline',
+    '--header=Cookie: session=hide-cookie','--proxy','http://proxy:hide-proxy@proxy.invalid:8080',
+    '--client-secret=hide-client','--apikey=hide-compact','-c','http_headers={"X-Custom":"hide-config"}','-c','model=keep-model',
+    '--settings','{"env":{"NAME":"hide-settings"}}','--flag','keep-value'];
+  writeConfiguration(home,[{key,value:managed},{key:'hosts.codex.command',value:command}],'terminal');
+  writeFileSync(user,'[hosts.codex]\nendpoint='+JSON.stringify(endpoint)+'\n','utf8');
+  assert.equal(loadConfig(home).codexEndpoint,endpoint);assert.deepEqual(loadConfig(home).codexCommand,command);
+  const entries=configurationStatus(home).entries,display=JSON.stringify(entries);
+  assert.doesNotMatch(display,/hide-/);
+  for(const visible of ['active.invalid/rpc','managed.invalid/rpc','region=west','region=east','model=keep-model','keep-value'])assert.ok(display.includes(visible),visible);
+});
+
 test('非法值、未知键、批内无效项与版本修改在迁移前拒绝，旧 retention 形状保持严格验证',t=>{
   const home=temporary(t),legacy=path.join(home,'config.json'),raw='{"questionTimeoutMs":100}';writeFileSync(legacy,raw,'utf8');
   for(const edit of [{key:'questions.timeout_ms',value:0},{key:'questions.timeout_ms',value:2147483648},{key:'retention.log_backups',value:11},{key:'hosts.codex.command',value:[]},{key:'hosts.codex.home',value:4},{key:'questions.typo',value:1},{key:'schema_version',value:1}])assert.throws(()=>writeConfiguration(home,[{key:'retention.max_events',value:5},edit],'terminal'));

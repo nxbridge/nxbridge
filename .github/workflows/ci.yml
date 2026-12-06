@@ -100,9 +100,9 @@ jobs:
       - run: node tools/run-tests.mjs --test --test-concurrency=1 --test-timeout=180000 ${{ matrix.files }}
 
   advisory-unit:
-    name: advisory / unit (${{ matrix.os }}, Node ${{ matrix.node }})
+    name: ${{ matrix.os == 'windows-latest' && 'advisory / unit' || 'linux gate / unit' }} (${{ matrix.os }}, Node ${{ matrix.node }})
     needs: build
-    continue-on-error: true
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:

@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { RpcMessage } from '../../ipc/rpc.js';
 import type { ModelRequestStatus } from '../../hosts/codex/codex-model-request.js';
+import { redactDiagnosticText } from '../../shared/diagnostic-redaction.js';
+
+const nativeError=(value:unknown,limit:number)=>typeof value==='string'?redactDiagnosticText(value).slice(0,limit):undefined;
 
 export const SILENCE_MS=10*60*1000,RECENT_PROGRESS_MS=30000;
 export interface NativeHumanRequest {id:string;method:string;itemId?:string}
@@ -11,7 +14,8 @@ export function nativeToolIssue(item:any,turnId:string,at:number):NativeIssue|un
   if(!failed)return;
   const code=typeof item.error?.code==='string'?item.error.code.toLowerCase():'';
   const kind=code==='sandbox_denied'?'sandbox_denied':['permission_denied','approval_denied','user_denied','user_declined'].includes(code)||item.status==='declined'?'approval_denied':'tool_failed';
-  return{kind,turn_id:turnId,...(typeof item.id==='string'?{item_id:item.id}:{}),...(typeof item.type==='string'?{tool:item.type}:{}),...(typeof item.exitCode==='number'?{exit_code:item.exitCode}:{}),...(typeof item.error?.message==='string'?{message:item.error.message.slice(0,800)}:{}),at};
+  const message=nativeError(item.error?.message,800);
+  return{kind,turn_id:turnId,...(typeof item.id==='string'?{item_id:item.id}:{}),...(typeof item.type==='string'?{tool:item.type}:{}),...(typeof item.exitCode==='number'?{exit_code:item.exitCode}:{}),...(message===undefined?{}:{message}),at};
 }
 export function providerRetryInfo(config:any):Record<string,unknown>{
   const provider=config?.model_provider??'openai',value=config?.model_providers?.[provider]??{},request=value.request_max_retries??4,stream=value.stream_max_retries??5;
@@ -79,7 +83,7 @@ export class TurnHealthTracker {
     }
     if(method==='error'&&p.willRetry===true){
       const text=String(p.error?.message??p.message??'native retry'),match=/(?:reconnect|retry)\D*(\d+)\s*\/\s*(\d+)/i.exec(text);
-      value.retry={message:text.slice(0,1200),since:value.retry?.since??now,...(match?{attempt:Number(match[1]),max:Number(match[2])}:{})};return;
+      value.retry={message:redactDiagnosticText(text).slice(0,1200),since:value.retry?.since??now,...(match?{attempt:Number(match[1]),max:Number(match[2])}:{})};return;
     }
     if(method==='thread/status/changed'){
       if((p.status?.activeFlags??[]).some((flag:string)=>/approval|input/i.test(flag))){value.state='needsHuman';if(!value.humanRequests?.length)value.humanRequests=[{id:'native-status',method:'thread/status/changed',...(value.tools.length===1?{itemId:value.tools[0]}:{})}];}
@@ -87,7 +91,7 @@ export class TurnHealthTracker {
       else if(p.status?.type==='active'){delete value.humanRequests;if(value.state==='needsHuman')value.state='running';}
       return;
     }
-    if(method==='turn/completed'){value.state=p.turn?.status==='failed'?'failed':'ready';value.completion=p.turn?.status;value.error=p.turn?.error?.message?.slice(0,1200);value.observedProgressAt=now;delete value.retry;delete value.humanRequests;value.tools=[];return;}
+    if(method==='turn/completed'){value.state=p.turn?.status==='failed'?'failed':'ready';value.completion=p.turn?.status;value.error=nativeError(p.turn?.error?.message,1200);value.observedProgressAt=now;delete value.retry;delete value.humanRequests;value.tools=[];return;}
 
     if((method==='item/started'||method==='item/completed')&&!incoming(p.item)){
       if(tool(p.item)&&typeof p.item.id==='string')value.tools=method==='item/started'?[...new Set([...value.tools,p.item.id])]:value.tools.filter(id=>id!==p.item.id);
@@ -133,7 +137,7 @@ export class TurnHealthTracker {
     const issue=items.map((item:any)=>nativeToolIssue(item,turn.id,now)).filter(Boolean).at(-1);
     if(issue){if(!value.nativeIssue||value.nativeIssue.item_id!==issue.item_id||value.nativeIssue.kind!==issue.kind||value.nativeIssue.exit_code!==issue.exit_code)value.nativeIssue=issue;}else if(value.nativeIssue&&items.some((item:any)=>item.id===value.nativeIssue!.item_id&&item.status!=='inProgress'))delete value.nativeIssue;
     value.state=turn.status==='failed'?'failed':inactive?'ready':waiting?'needsHuman':turn.status!=='inProgress'?'ready':'running';
-    value.completion=inactive&&turn.status==='inProgress'?'inactive':turn.status;value.error=turn.error?.message?.slice(0,1200);
+    value.completion=inactive&&turn.status==='inProgress'?'inactive':turn.status;value.error=nativeError(turn.error?.message,1200);
     if(['ready','failed'].includes(value.state)){value.tools=[];delete value.retry;delete value.humanRequests;}
     return this.get(address,thread.id);
   }

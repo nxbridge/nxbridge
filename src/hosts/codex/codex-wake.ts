@@ -1,5 +1,6 @@
 import type { Store } from '../../storage/store.js';
 import {describeError} from '../../shared/errors.js';
+import {redactDiagnosticText} from '../../shared/diagnostic-redaction.js';
 
 export const CODEX_WAKE_RETRY_MS=30000,CODEX_WAKE_MAX_ATTEMPTS=3;
 interface WakeReservation {scope:string;anchor:string;attempts:number;at:number;error?:string;exhausted?:boolean;turnId?:string}
@@ -46,7 +47,7 @@ export class CodexWakeSignals {
         const accepted=(turnId:string)=>{if(this.status(peerId)?.at===reservation.at){reservation.turnId=turnId;this.store.setSetting('codexWake:'+peerId,reservation);}};
         if(await submit(accepted)===false&&this.status(peerId)?.at===reservation.at)this.store.setSetting('codexWake:'+peerId,previous??null);
       }
-      catch(error){if(this.status(peerId)?.at===reservation.at)this.store.setSetting('codexWake:'+peerId,{...reservation,error:describeError(error).slice(0,1200)});this.store.event('wake.unknown',{peerId,error:describeError(error).slice(0,1200)});}
+      catch(error){const detail=redactDiagnosticText(describeError(error)).slice(0,1200);if(this.status(peerId)?.at===reservation.at)this.store.setSetting('codexWake:'+peerId,{...reservation,error:detail});this.store.event('wake.unknown',{peerId,error:detail});}
     }finally{this.active.delete(peerId);}
   }
 }

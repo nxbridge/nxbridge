@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { DatabaseSync } from 'node:sqlite';
+import { statement } from '../storage/sql-statements.js';
 import { fixture } from './support/broker-fixture.js';
 import { IdleNotices } from '../broker/health/idle-notices.js';
 import { PairAnomalies } from '../broker/pairing/pair-anomalies.js';
@@ -62,4 +64,33 @@ test('队列元数据计数保留暂停、归档、收件人和状态过滤，�
   f.store.setPaused(false,pair.id);check();assert.equal(f.store.pendingCount(),31);
   f.store.unpair(pair.id);check();assert.equal(f.store.pendingCount(),0);
   t.diagnostic(JSON.stringify({queueRows:32,bodyBytes:Buffer.byteLength(body),iterations:50,fullBodyMs:fullMs,metadataCountMs:countMs,scope:'same paused/archive/state/recipient filters; isolated SQLite read cost only'}));
+});
+
+test('取件和对账只查待处理状态，按配对读取正文保持行号顺序',t=>{
+  const {store,c,x}=fixture(t),pair=store.pair(c.id,x.id),db=(store as any).db as DatabaseSync;
+  const first=store.accept(pair,c,'第一条','plan-1'),second=store.accept(pair,x,'第二条','plan-2'),third=store.accept(pair,c,'第三条','plan-3');
+  store.transition(first.id,'runtimeQueued');store.transition(second.id,'unknown');
+  const prepare=db.prepare.bind(db),observed:string[]=[];
+  t.mock.method(db,'prepare',(sql:string)=>{observed.push(sql);return prepare(sql);});
+  const plan=(operation:()=>unknown,args:string[]=[])=>{
+    observed.length=0;const value=operation(),sql=observed.find(text=>text.includes('FROM messages'));assert.ok(sql);
+    return {value,details:prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail).join('\n')};
+  };
+  const pending=plan(()=>store.pendingFacts()),recipients=plan(()=>store.pendingRecipients()),reconcile=plan(()=>store.reconcilable());
+  assert.deepEqual(pending.value,[{id:third.id,pairId:pair.id,to:x.id,attempts:0}]);
+  assert.deepEqual(recipients.value,[x.id]);assert.deepEqual(reconcile.value,[{id:first.id,to:x.id},{id:second.id,to:c.id}]);
+  for(const result of [pending,recipients,reconcile])assert.match(result.details,/SEARCH .*\(state=\?\)/);
+  const history=plan(()=>store.messagesFor(pair.id).map(message=>message.id),[pair.id]);
+  assert.deepEqual(history.value,[first.id,second.id,third.id]);assert.match(history.details,/SEARCH .*\(pair_id=\?\)/);
+  assert.doesNotMatch(history.details,/TEMP B-TREE FOR ORDER BY/);
+  const counts=plan(()=>store.deliveryCounts(pair.id,c.id),[pair.id,c.id]);
+  assert.match(counts.details,/COVERING INDEX .*\(pair_id=\? AND sender=\?\)/);
+  assert.doesNotMatch(counts.details,/TEMP B-TREE FOR GROUP BY/);
+});
+
+test('多种查询与维护交错后继续复用热语句',t=>{
+  const {store}=fixture(t),db=(store as any).db as DatabaseSync,sql='SELECT data FROM peers WHERE id=?',hot=statement(db,sql);
+  for(let index=0;index<140;index++)statement(db,'SELECT '+index);
+  store.maintain();
+  assert.equal(statement(db,sql),hot);
 });

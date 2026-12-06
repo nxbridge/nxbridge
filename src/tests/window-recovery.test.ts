@@ -155,6 +155,8 @@ for(const fromPartner of [false,true])test(`托管仍活时暂停路由，${from
   t.mock.method(takeovers,'sessionState',async()=> 'alive');
   const recovery=new WindowRecovery(store,async()=>['alive','alive'],async peer=>{assert.equal(peer.id,original.id);detached++;store.deactivate(peer.id);});(broker as any).windowRecovery=recovery;
   const fresh=await recovery.register(registration('codex','managed-live',{endpoint:{mode:'app-server',address:'unix://user',epoch:'user',pid:90103,procStart:'user',configHome:home}}));assert.notEqual(fresh.id,original.id);assert.equal(detached,1);
+  await recovery.register(registration('codex','managed-live',{endpoint:{mode:'app-server',address:'unix://user',epoch:'user',pid:90103,procStart:'user',configHome:home}}));
+  assert.equal(detached,1,'同一窗口的心跳不能重复拆除已经停用的旧观察通道');
   store.setSetting('modReload:'+fresh.id,{attemptedAt:1});
   const source=fromPartner?partner:fresh,sourceActor=fromPartner?actor(store,source.id):{host:'codex' as const,memberId:source.id,sessionId:source.sessionId!,callId:'pick'},selection=store.selections.create(source,sourceActor,{...DEFAULT_CONFIG,implicit:'never'}) as any;
   const candidate=selection.candidates.find((value:any)=>value.member_id===(fromPartner?fresh.id:partner.id));assert.ok(candidate?.continuation_of);

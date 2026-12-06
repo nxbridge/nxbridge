@@ -14,7 +14,7 @@ import {returnLegacyTakeover} from '../recovery/legacy-takeover.js';
 import {type ManagedConflict,clearManagedConflict} from '../recovery/managed-conflicts.js';
 import {reconcileManagedCodexConflict} from '../../hosts/managed-registration.js';
 import {claudeAutoHolds,claudeAutoKey,observeClaudeAuto,type ClaudeAutoFallback} from '../../hosts/claude/claude-auto-mode.js';
-import {claudeChild,childCall,childHandoff,claudeChildLaunchCause,type ClaudeChildRecord,type ClaudeChildLaunchCause} from '../../hosts/claude/claude-child.js';
+import {claudeChild,childHandoff,claudeChildLaunchCause,type ClaudeChildRecord,type ClaudeChildLaunchCause} from '../../hosts/claude/claude-child.js';
 import {CLAUDE_UNRESOLVED_LAUNCH_NOTICE} from '../../hosts/claude/claude-capability.js';
 import {nativeOwnership,nativeOwnershipRecords} from '../../process/owned-native.js';
 import {ownedProcesses} from '../../process/owned-processes.js';

@@ -47,7 +47,7 @@ export class SelectionResolver {
     const candidates=available.filter(peer=>peer.state!=='offline');
     const states=await Promise.all(candidates.map(peer=>this.ports.probeRuntime(peer,true)));
     for(let index=0;index<candidates.length;index++){
-      const peer=candidates[index]!,state=states[index]!;if(this.store.peer(peer.id).updatedAt!==peer.updatedAt)continue;
+      const peer=candidates[index]!,state=states[index]!;if(this.store.getPeer(peer.id)?.updatedAt!==peer.updatedAt)continue;
       if(state.nativeState==='dead'||!state.nativeState&&state.state==='blocked')this.store.updatePeer(peer.id,{state:'offline'});
       else if(!this.candidateAvailable(peer,state))excluded.set(peer.id,peer.updatedAt);
     }

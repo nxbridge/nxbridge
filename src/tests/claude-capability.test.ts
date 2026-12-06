@@ -15,10 +15,11 @@ import {atomicJson} from '../shared/files.js';
 import { claudeChildFile } from '../hosts/claude/claude-child.js';
 
 test('后台控制能力按启动命令和配置目录绑定，诊断不保存命令秘密，入口拒绝绕过包装器',async t=>{
-  const home=temporary(t),config={...DEFAULT_CONFIG,claudeCommand:[process.execPath,'--auth-token','测试秘密'],claudeHome:home};
+  const home=temporary(t),config={...DEFAULT_CONFIG,claudeCommand:[process.execPath,'--auth-token','测试秘密'],claudeHome:home},file=path.join(home,'claude-background-v2.json');
   const unavailable=await probeClaudeBackground(async()=>{throw Error('包装器不支持后台');});saveClaudeBackground(home,config,unavailable);
   assert.equal(claudeBackground(home,config)?.available,false);assert.ok(unavailable.notice);
-  assert.ok(!readFileSync(path.join(home,'claude-background.json'),'utf8').includes('测试秘密'));
+  assert.ok(!readFileSync(file,'utf8').includes('测试秘密'));
+  assert.equal(claudeBackground(home,{...config,claudeCommand:[process.execPath,'--auth-token','更新的秘密']}),undefined);
   assert.equal(claudeBackground(home,{...config,claudeCommand:[process.execPath,'另一个命令']}),undefined);
   assert.equal(claudeBackground(home,{...config,claudeHome:home+'/other'}),undefined);
   const previous=process.env.NXBRIDGE_HOME;process.env.NXBRIDGE_HOME=home;t.after(()=>{if(previous===undefined)delete process.env.NXBRIDGE_HOME;else process.env.NXBRIDGE_HOME=previous;});
@@ -28,6 +29,29 @@ test('后台控制能力按启动命令和配置目录绑定，诊断不保存�
     await assert.rejects(adapter.wake({sessionId:'old'} as any),{code:'claude_background_unavailable'});
   }else assert.doesNotThrow(()=>requireClaudeBackground(home,config));
   saveClaudeBackground(home,config,await probeClaudeBackground(async()=>'[]'));assert.equal(claudeBackground(home,config)?.available,true);
+});
+
+test('新旧协调器的能力记录独立保存，新版读取匹配配置的最新探测结果',t=>{
+  const home=temporary(t),oldFile=path.join(home,'claude-background.json'),newFile=path.join(home,'claude-background-v2.json');
+  const secret='fixture-settings-secret',token='fixture-legacy-token',settings=JSON.stringify({env:{CUSTOM:secret}});
+  const command=[process.execPath,'--auth-token',token,'--settings',settings],config={...DEFAULT_CONFIG,claudeCommand:command,claudeHome:home};
+  const legacy={version:1,command:[process.execPath,'--auth-token','[已隐藏]','--settings',settings],binary:null,configHome:home,available:false,checkedAt:10,error:`原生代理无法连接：Authorization: Bearer ${token}\n旧包装器回显：${secret}`};
+  atomicJson(oldFile,legacy);
+  const original=readFileSync(oldFile,'utf8');
+  const first=claudeBackground(home,config);
+  assert.equal(first?.available,false);assert.match(first?.error??'',/原生代理无法连接/);
+  assert.doesNotMatch(JSON.stringify(first),/fixture-(?:legacy-token|settings-secret)/);
+  saveClaudeBackground(home,config,{available:true,checkedAt:20});
+  assert.equal(readFileSync(oldFile,'utf8'),original);
+  const written=readFileSync(newFile,'utf8');
+  assert.equal(JSON.parse(written).version,2);assert.doesNotMatch(written,/fixture-(?:legacy-token|settings-secret)/);
+  assert.equal(claudeBackground(home,config)?.available,true);
+
+  atomicJson(oldFile,{...legacy,checkedAt:30,configHome:home+'/other'});
+  assert.equal(claudeBackground(home,config)?.checkedAt,20,'忽略与当前启动配置不符的更新');
+  atomicJson(oldFile,{...legacy,checkedAt:40});
+  assert.equal(claudeBackground(home,config)?.checkedAt,40,'旧版恢复服务后写入的新探测结果仍可见');
+  assert.equal(claudeBackground(home,config)?.available,false);
 });
 
 test('托管启动中、存活或确认失败的占位成员都不能被独立前台窗口抢占',async t=>{

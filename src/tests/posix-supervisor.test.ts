@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdirSync, readFileSync, existsSync, lstatSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import {pathToFileURL} from 'node:url';
 import { spawnPosixSupervisor, posixSupervisorExit, watchPosixNative } from '../process/posix/posix-supervisor.js';
 import { processIdentity } from '../process/process.js';
 import { ownedProcessState } from '../process/process-stop.js';
@@ -13,6 +14,18 @@ import {delay} from '../shared/time.js';
 import { temporaryDirectory } from './support/temporary.js';
 
 const options={skip:process.platform==='win32',timeout:20000};
+
+test('POSIX 监督退出回执的坏行、截断及超限均报告失败',options,async t=>{
+  const fixture=temporaryDirectory(),preload=path.join(fixture.directory,'supervisor-status.mjs');t.after(fixture.cleanup);
+  writeFileSync(preload,`import {Socket} from 'node:net';const socket=new Socket({fd:3});socket.on('error',()=>{});const frame=process.env.NXBRIDGE_TEST_STATUS_FRAME;await new Promise(resolve=>socket.end(frame==='oversize'?'x'.repeat(1024*1024+1):frame,resolve));process.exit(0);`,'utf8');
+  for(const frame of ['broken\n','{"code":0,"signal":null}','oversize']){
+    const child=spawnPosixSupervisor(process.execPath,['-e','process.exit(98)'],{stdio:'ignore',env:{...process.env,NODE_OPTIONS:'--import='+pathToFileURL(preload).href,NXBRIDGE_TEST_STATUS_FRAME:frame}});
+    const errors:unknown[]=[];child.on('error',error=>errors.push(error));
+    await new Promise(resolve=>child.once('close',resolve));
+    assert.deepEqual(errors.map(error=>(error as {code?:string}).code),['process_status_invalid']);
+    assert.deepEqual(posixSupervisorExit(child),{code:1,signal:null});
+  }
+});
 
 test('POSIX 原生命令启动失败仍提供原始系统错误',options,async t=>{
   const fixture=temporaryDirectory(),home=fixture.directory,child=spawnPosixSupervisor(path.join(home,'不存在的程序'),[],{stdio:'ignore'}),closed=new Promise(resolve=>child.once('close',resolve));

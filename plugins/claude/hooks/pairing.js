@@ -1,4 +1,4 @@
-import { call, captureContext } from './mod-control.js';
+import { call, captureContext, OFF_TEXT } from './mod-control.js';
 import { inputSource, attestedHuman, refuseHuman } from './human-origin.js';
 import { modelMessage } from './errors.js';
 import { nativeForm } from './native-form.js';
@@ -159,6 +159,7 @@ export async function pairingCommand($,e){
   if(!match)return{text:'用法：/nxbridge pair，或 /nxbridge pair 四位配对码。'};
   if(match[1]){
     const result=await call($,'pair-code-commit',{code:match[1],origin:'composer',agentId:e.agentId});
+    if(result?.disabled===true)return{text:OFF_TEXT};
     return{text:`已与 Codex 窗口「${result.requester_name}」配对。`+(result.message_id?'对方的消息已送出。':'')+(pairPermission(result.permission_guidance)?pairPermission(result.permission_guidance).user+'。':'')};
   }
   try{return{text:humanResult(await changePartner($,false))};}

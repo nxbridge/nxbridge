@@ -10,9 +10,7 @@ import {lineSplitter} from '../../shared/line-splitter.js';
 import {ensureHome} from '../../ipc/home.js';
 import {loadConfig} from '../../config/load.js';
 import { connectBroker, listenWorkerSocket } from '../../ipc/ipc.js';
-import { connectLegacyMigrationRpc } from '../../ipc/legacy-upgrade.js';
-import { ipcToken } from '../../ipc/token.js';
-import { installedEntry, legacyClaudeWorkerRuntime, registerRuntimeProcess } from '../../install/runtime-install.js';
+import { installedEntry, registerRuntimeProcess } from '../../install/runtime-install.js';
 import { neutralEnvironment } from '../../process/environment.js';
 import {prepareOwnedLaunch,recordHostLaunch,spawnSelectedHost} from '../host-launch.js';
 import { selectSessionLaunch } from '../session-launch.js';
@@ -100,28 +98,10 @@ async function waitDead(identities:(Pick<ProcessIdentity,'pid'|'startedAt'>|unde
   const end=Date.now()+timeout;while((await Promise.all(identities.map(alive))).some(Boolean)){if(Date.now()>end)return false;await delay(50);}return true;
 }
 type ChildMethod='status'|'interrupt'|'stop'|'profile'|'profile.get';
-const legacyChildMethods=new Set<ChildMethod>(['status','profile.get','interrupt','stop']);
-async function connectChild(home:string,record:ClaudeChildRecord,method:ChildMethod,deadline:number){
-  try{return await connectBroker(home,remainingTime(deadline,1000),record.address);}
-  catch(error){
-    if((error as {code?:string}).code!=='ipc_peer_closed'||process.platform!=='linux'||!legacyChildMethods.has(method))throw error;
-  }
-  const unverified=()=>new BridgeError('claude_worker_unverified','无法核验旧托管 Claude 的控制连接，原后台与会话已保留。');
-  const {address,peerId,sessionId,worker}=record;
-  if(!worker||path.basename(address)!==workerSocketName(peerId))throw unverified();
-  const expected=await legacyClaudeWorkerRuntime(home,{pid:worker.pid,startedAt:worker.startedAt,peerId,sessionId},deadline);
-  const current=claudeChild(home,peerId);
-
-  if(!expected||!current||current.address!==address||current.sessionId!==sessionId||current.launchId!==record.launchId||
-    current.worker?.pid!==worker.pid||current.worker.startedAt!==worker.startedAt||current.phase==='user')throw unverified();
-  try{return await connectLegacyMigrationRpc(home,address,ipcToken(home),expected,remainingTime(deadline,1000),'claude-worker');}
-  catch(error){if((error as {code?:string}).code==='legacy_broker_unverified')throw unverified();throw error;}
-}
-
 export async function childCall<T=ClaudeChildRecord>(home:string,record:ClaudeChildRecord,method:ChildMethod,params:unknown={},timeout=method==='profile'?10000:7000):Promise<T>{
   if(predatesLinuxBoot(record.bootId))throw new BridgeError('claude_child_offline','上次系统启动的托管 Claude 已离线。');
   const deadline=performance.now()+1000+timeout;
-  const rpc=await connectChild(home,record,method,deadline).catch(error=>{throw method==='profile'?profileChangeFailure(error,false):error;});
+  const rpc=await connectBroker(home,remainingTime(deadline,1000),record.address).catch(error=>{throw method==='profile'?profileChangeFailure(error,false):error;});
   try{return await rpc.request<T>(method,params,{timeout:remainingTime(deadline,timeout),mutation:!['status','profile.get'].includes(method)});}finally{rpc.close();}
 }
 export function childHandoff(home:string,id:string,phase:'user'|'stopped',handoffId:string,profile?:ModelProfile):void{
@@ -229,6 +209,10 @@ export async function runClaudeWorker(peerId:string):Promise<void>{
   const snapshot=()=>{if(!state.hasSession&&state.configHome&&claudeHistoryExists(state.configHome,state.sessionId)){state.hasSession=true;dirty=true;}state.health=health.get();state.human=health.human;state.updatedAt=Date.now();};
 
   const save=()=>{snapshot();atomicJson(file,state);dirty=false;};
+  const fail=(message:string):boolean=>{
+    if(stopping||state.phase!=='starting'&&state.phase!=='active')return false;
+    stopping=true;state.phase='failed';state.error=message;save();return true;
+  };
   const controlRequest=async(request:Record<string,unknown>):Promise<unknown>=>{
     if(!child?.stdin?.writable)throw profileChangeFailure(new BridgeError('claude_child_offline','托管 Claude 已离线。'),false);
     const requestId=randomUUID();return new Promise((resolve,reject)=>{const timeout=setTimeout(()=>{pending.delete(requestId);reject(new BridgeError(request.subtype==='interrupt'?'claude_interrupt_timeout':'claude_profile_timeout','Claude 尚未确认控制请求；未自动重试。'));},4000);pending.set(requestId,{resolve,reject,timer:timeout});child!.stdin!.write(JSON.stringify({type:'control_request',request_id:requestId,request})+'\n',error=>{if(error){clearTimeout(timeout);pending.delete(requestId);reject(error);}});});
@@ -268,7 +252,7 @@ export async function runClaudeWorker(peerId:string):Promise<void>{
       save();setTimeout(()=>void finish(),30);return state;
     }catch(error){stopping=false;state.error=describeError(error);save();throw error;}
   };
-  const finish=async()=>{if(finished)return;finished=true;stopping=true;clearInterval(timer);for(const p of pending.values()){clearTimeout(p.timer);p.reject(new BridgeError('claude_child_offline','托管 Claude 已退出。'));}pending.clear();try{await server?.close();if(runtime)try{unlinkSync(runtime.file);}catch{}}finally{supervisor.stop();}};
+  const finish=async()=>{if(finished)return;finished=true;stopping=true;if(state.phase==='failed')process.exitCode=1;clearInterval(timer);for(const p of pending.values()){clearTimeout(p.timer);p.reject(new BridgeError('claude_child_offline','托管 Claude 已退出。'));}pending.clear();try{await server?.close();if(runtime)try{unlinkSync(runtime.file);}catch{}}finally{supervisor.stop();}};
   const supervisor=await supervisePosixGroup(async()=>{try{await stop();}catch(error){state.error=describeError(error);save();}finally{await finish();}});
   try{
     server=await listenWorkerSocket(home,async(method,params:any)=>{if(method==='ping')return{pid:process.pid};if(method==='status'){snapshot();return state;}if(method==='profile.get')return readProfile();if(method==='profile')return setProfile(params);if(method==='interrupt'){await interrupt();save();return state;}if(method==='stop')return stop(typeof params?.handoffId==='string'?params.handoffId:undefined,params?.idle);throw new BridgeError('unknown_method','不支持的托管 Claude 控制命令。');},state.address);
@@ -286,8 +270,8 @@ export async function runClaudeWorker(peerId:string):Promise<void>{
       overflow:()=>{state.outputDropped={count:(state.outputDropped?.count??0)+1,at:Date.now()};dirty=true;},
     }));
 
-    child.stderr!.on('data',()=>{});child.on('error',error=>{state.error='Claude 启动失败：'+describeError(error);state.phase='failed';save();});
-    child.on('close',(code,signal)=>{closed=true;if(!stopping){state.phase='failed';state.error=`Claude 子进程已退出（${signal??code??'unknown'}）；只会恢复同一会话，不重放消息。`;save();void finish();}});
+    child.stderr!.on('data',()=>{});child.on('error',error=>{fail('Claude 启动失败：'+describeError(error));});
+    child.on('close',(code,signal)=>{closed=true;if(fail(`Claude 子进程已退出（${signal??code??'unknown'}）；只会恢复同一会话，不重放消息。`))void finish();});
     await new Promise<void>((resolve,reject)=>{child!.once('spawn',resolve);child!.once('error',reject);});state.wrapper=await processIdentity(child.pid!);save();
     await rememberOwnedChild(home,child,'claude-child',{peerId,sessionId:state.sessionId,configHome:launch.configHome});
     const end=Date.now()+18000;let pendingIdentity:unknown;
@@ -318,7 +302,20 @@ export async function runClaudeWorker(peerId:string):Promise<void>{
     }
     if(state.phase!=='active')throw new BridgeError('claude_child_failed',state.error??('启动命令没有发布可核验的同一 Claude 会话和 inbox；请核对信任与插件状态。'+(pendingIdentity?' 原因：'+describeError(pendingIdentity):'')));
 
-    timer=setInterval(()=>{if(stopping||checking)return;checking=true;void (async()=>{if(!await alive(state.native)){state.phase='failed';state.error='Claude 原生进程已退出；保留同一会话 ID。';await stopProcess(home,state,state.wrapper);save();await finish();return;}if(dirty)save();})().catch(error=>{state.error=describeError(error);save();}).finally(()=>{checking=false;});},500);
+    timer=setInterval(()=>{
+      if(stopping||checking||state.phase!=='active')return;
+      checking=true;
+      void(async()=>{
+        const nativeAlive=await alive(state.native);
+        if(stopping||state.phase!=='active')return;
+        if(!nativeAlive){
+          if(!fail('Claude 原生进程已退出；保留同一会话 ID。'))return;
+          try{await stopProcess(home,state,state.wrapper);}
+          catch(error){state.error+=' '+describeError(error);save();}
+          finally{await finish();}
+        }else if(dirty)save();
+      })().catch(error=>{if(!stopping&&state.phase==='active'){state.error=describeError(error);save();}}).finally(()=>{checking=false;});
+    },500);
   }catch(error){
 
     if(server){state.phase='failed';state.error=describeError(error);save();for(const identity of [state.native,state.wrapper])try{await stopProcess(home,state,identity);}catch(cleanup){process.stderr.write('托管启动失败后的回收未完成：'+describeError(cleanup)+'\n');}try{await finish();}catch(cleanup){process.stderr.write('托管 worker 关闭未完成：'+describeError(cleanup)+'\n');}}else supervisor.stop();throw error;

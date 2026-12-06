@@ -13,7 +13,6 @@ import { windowsPowerShell } from '../shared/windows-tools.js';
 import { withBrokerStartup } from '../broker/broker-startup.js';
 import { ensureHome, ownedSocketFile, removeOwnedSocket, socketDirectory } from '../ipc/home.js';
 import { connectBroker, listenBroker, listenServiceBroker } from '../ipc/ipc.js';
-import { LegacyAdmission, readLegacyAdmission } from '../ipc/legacy-admission.js';
 import { rememberOwnedChild } from '../process/owned-processes.js';
 import { overrideEnvironment } from './support/environment.js';
 import { temporaryDirectory } from './support/temporary.js';
@@ -184,7 +183,7 @@ test('长路径的新安装保持已启用的持久地址，不受旧临时目�
   }finally{await server.close();}
 });
 
-test('旧安装在过渡期内保留原地址，协调器实际退出后才迁到持久目录',posix,async t=>{
+test('旧安装始终保留原地址，目录丢失时等待原协调器退出后原地重建',posix,async t=>{
   const fixture=temporaryDirectory('/tmp'),userHome=fixture.directory,temporary=path.join(userHome,'temp');
   const home=path.join(userHome,'旧'.repeat(40)),run=path.join(home,'run'),legacy=legacyOwnedSocketDirectory(home,temporary);
   mkdirSync(temporary,{mode:0o700});mkdirSync(run,{recursive:true,mode:0o700});
@@ -195,13 +194,9 @@ test('旧安装在过渡期内保留原地址，协调器实际退出后才迁�
   await ensureHome(home);
   const start=()=>withBrokerStartup(home,[],()=>listenServiceBroker(home,async()=>({ready:true})));
   assert.equal(ipcAddress(home),path.join(legacy,'broker.sock'));
-  await assert.rejects(start(),{code:'socket_directory_conflict'});
-  assert.equal(existsSync(legacy),false);
-
-  mkdirSync(legacy,{mode:0o700});
   old=await start();
   assert.ok(old);
-  assert.equal(new LegacyAdmission(home,()=>Date.now()+2*86400000).closed,true);
+  assert.equal(lstatSync(legacy).mode&0o777,0o700);
   await assert.rejects(start(),{code:'already_running'});
   assert.equal(ipcAddress(home),path.join(legacy,'broker.sock'));
   await old.close();
@@ -217,32 +212,12 @@ test('旧安装在过渡期内保留原地址，协调器实际退出后才迁�
 
   replacement=await start();
   assert.ok(replacement);
-  assert.equal(path.dirname(path.dirname(ipcAddress(home))),userHome);
-  assert.equal(existsSync(legacy),false);
-  mkdirSync(legacy,{mode:0o700});
+  assert.equal(ipcAddress(home),path.join(legacy,'broker.sock'));
+  assert.equal(lstatSync(legacy).mode&0o777,0o700);
   const managed=path.join(legacy,'cx-0000000000000000.sock');
   assert.equal(ownedSocketFile(home,'unix://'+managed),managed);
-  assert.equal(path.dirname(path.dirname(ipcAddress(home))),userHome);
+  const restoreTemp=overrideEnvironment({TMPDIR:path.join(userHome,'another-temp')});
+  try{assert.equal(ipcAddress(home),path.join(legacy,'broker.sock'));}finally{restoreTemp();}
   const client=await connectBroker(home);
   try{assert.deepEqual(await client.request('ping',{}),{ready:true});}finally{client.close();}
-});
-
-test('旧目录丢失且原进程已退出时，仍沿用原有二十四小时到期规则',posix,async t=>{
-  const fixture=temporaryDirectory('/tmp'),userHome=fixture.directory,temporary=path.join(userHome,'temp');
-  const home=path.join(userHome,'旧'.repeat(40)),run=path.join(home,'run'),legacy=legacyOwnedSocketDirectory(home,temporary);
-  mkdirSync(temporary,{mode:0o700});mkdirSync(run,{recursive:true,mode:0o700});
-  writeFileSync(path.join(run,'token'),'a'.repeat(64),{mode:0o600});
-  const restore=overrideEnvironment({HOME:userHome,TMPDIR:temporary});
-  let server:Awaited<ReturnType<typeof listenServiceBroker>>|undefined;
-  t.after(async()=>{await server?.close();restore();await fixture.cleanup();});
-  await ensureHome(home);
-  const state=readLegacyAdmission(home)!;
-  assert.equal(state.closed,false);
-  const clock=t.mock.method(Date,'now',()=>state.lastSeen+86400000);
-  try{server=await withBrokerStartup(home,[],()=>listenServiceBroker(home,async()=>({ready:true})));}
-  finally{clock.mock.restore();}
-  assert.ok(server);
-  assert.equal(readLegacyAdmission(home)?.closed,true);
-  assert.equal(path.dirname(path.dirname(ipcAddress(home))),userHome);
-  assert.equal(existsSync(legacy),false);
 });

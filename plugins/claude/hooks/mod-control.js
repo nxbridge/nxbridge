@@ -1,6 +1,7 @@
 import { prepareRead, attachRead, closeRead, smallRead } from './mod-read.js';
 import { smallWrite } from './mod-write.js';
 import { stopDeadline } from './mod-deadline.js';
+import { processError } from './errors.js';
 let active,ending,modVersion,modRevision,diagnostics,carried,sessionFacts;
 
 export function noteReceiptFailure(op,error,consecutive){diagnostics={consecutive,last_error:{op,code:typeof error?.code==='string'?error.code:'unknown',at:Date.now()}};}
@@ -182,9 +183,8 @@ async function processCall($,operation,context,input,deadline){
 
   const result=await $.process.run(['node','--no-warnings',$.plugin.root+'/bridge.cjs','mod','-'],{...(timeoutMs!==undefined?{timeoutMs}:{}),stdin:data});
   if(result.exitCode!==0){
-    let detail;try{detail=JSON.parse(result.stderr.trim());}catch{}
 
-    throw Object.assign(new Error(detail?.message||result.stderr||'nxbridge call failed'),{code:detail?.code,model_message:detail?.model_message,uncertain:detail?detail.uncertain===true:true,...(typeof detail?.phase==='string'?{phase:detail.phase}:{})});
+    throw processError(result.stderr,'nxbridge call failed');
   }
   return JSON.parse(result.stdout);
 }
@@ -194,6 +194,8 @@ let selfOff=false;
 const lifecycleCalls=new WeakMap();
 const OFF_ALLOWED=new Set(['switch','status','status-human','monitor','control-open']);
 const OFF_RESULT={enabled:false,disabled:true,code:'member_disabled'};
+
+export const OFF_TEXT='本窗口的 nxbridge 已关闭（输入 /nxbridge on 打开）';
 export const isOff=()=>selfOff;
 export const markOff=value=>{selfOff=value;};
 

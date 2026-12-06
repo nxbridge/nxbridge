@@ -300,6 +300,22 @@ test('明确提交前失败沿用同一预约重试，结果未知不重投；�
   f.health.outcome(f.pair.id,f.c.id,second.id,'unknown');f.guard.refresh(f.pair);assert.deepEqual(f.pending(),[]);assert.equal(f.guard.budget.status(f.c.id).used,1);
 });
 
+for(const confirmed of [false,true])test('未提交通知被 Stop 替换时退款，原通知仍可重试：'+(confirmed?'Stop 已确认':'Stop 未确认'),t=>{
+  const f=setup(t);f.finish('background-before-stop');const notice=f.admit();
+  f.store.transaction(()=>f.guard.notSubmitted(f.fg(),f.health.outcome(f.pair.id,f.c.id,notice.id,'pending')));
+  f.guard.begin(f.fg(),'foreground');
+  const tip=f.guard.checkStop(f.fg(),{turn_id:'foreground',stop_hook_active:false,stats:f.stats(),background:{tasks:0,crons:0}});
+  assert.ok(tip.block);assert.equal(f.guard.budget.status(f.c.id).used,1,'只为新 Stop 保留额度，已证明未提交的通知已返还');
+  if(confirmed)assert.equal(f.guard.confirmStop(f.fg(),'foreground'),true);
+  f.guard.complete(f.fg(),{turnId:'foreground',completedAt:Date.now(),stats:f.stats({covered:false})});f.guard.refresh(f.pair);
+  assert.equal(f.guard.budget.status(f.c.id).used,1);
+  if(confirmed)assert.deepEqual(f.pending(),[]);
+  else{
+    assert.equal(f.guard.ready(f.pair),true);assert.deepEqual(f.pending().map(value=>value.id),[notice.id]);
+    assert.equal(f.admit().id,notice.id);assert.equal(f.guard.budget.status(f.c.id).used,2);
+  }
+});
+
 test('队列标记只允许当前事实在同一原生范围消费一次，重复 hook 只接受相同轮次',t=>{
   const f=setup(t);f.finish('queued');const notice=f.admit();
   assert.equal(f.guard.consumeQueued(f.fg(),notice.id,'native-fg'),true);assert.equal(f.guard.consumeQueued(f.fg(),notice.id,'native-fg'),true);

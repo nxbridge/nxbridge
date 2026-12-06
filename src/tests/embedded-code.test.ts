@@ -96,6 +96,16 @@ test('构建标记只修改指定表达式，保留提示词、模板转换和�
   await assert.rejects(compressOwnSource('bad.ts','/* @nxbridge-embed sql */ const value=1;'));
 });
 
+test('Windows 批处理压缩保留 CRLF、标签和模板插值',async()=>{
+  const {compressOwnSource}=await tooling();
+  const source='globalThis.result=/* @nxbridge-embed cmd */ `@echo off\\r\\nif exist "${file}" goto launch\\r\\n:launch\\r\\n`;';
+  const before={file:'测试.exe',result:''},after={...before};
+  runInNewContext(source,before);
+  runInNewContext((await compressOwnSource('sample.ts',source)).contents,after);
+  assert.equal(after.result,before.result);
+  assert.deepEqual(after.result.split('\r\n'),['@echo off','if exist "测试.exe" goto launch',':launch','']);
+});
+
 test('原生源码共享模块保留助手内容与开发版修订号',async()=>{
   const {originalIdentityRevision}=await tooling();
   assert.equal(originalIdentityRevision(PACKAGE_ROOT),createHash('sha256').update(windowsHookIdentitySource).digest('hex').slice(0,16));

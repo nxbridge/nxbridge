@@ -9,17 +9,15 @@ import {BridgeError} from '../shared/errors.js';
 import {ipcAddress,ownedSocketDirectories,persistentSocketLocation} from '../shared/local-paths.js';
 import {atomicWriteText} from '../storage/atomic-file.js';
 import {delay} from '../shared/time.js';
-import {ipcToken,ipcTokenFile,ipcAuthToken,ipcAuthTokenFile} from './token.js';
+import {ipcToken,ipcTokenFile} from './token.js';
 
 function invalidTokens(home:string):string[]{
-  return [[ipcToken,ipcTokenFile],[ipcAuthToken,ipcAuthTokenFile]].flatMap(([read,file])=>{
-    try{read!(home);return[];}catch(error){
+  try{ipcToken(home);return[];}catch(error){
       const code=(error as NodeJS.ErrnoException).code;
       if(code==='ENOENT')return[];
-      if(code==='ipc_token_invalid')return[file!(home)];
+      if(code==='ipc_token_invalid')return[ipcTokenFile(home)];
       throw error;
-    }
-  });
+  }
 }
 
 

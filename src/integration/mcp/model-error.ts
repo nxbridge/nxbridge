@@ -1,4 +1,4 @@
-import {BridgeError,DeliveryError} from '../../shared/errors.js';
+import {BridgeError,DeliveryError,describeError} from '../../shared/errors.js';
 import { storageError, type StoragePhase } from '../../storage/storage-errors.js';
 
 
@@ -62,4 +62,9 @@ export function modelError(error:unknown):{code:string;message:string;uncertain?
   const message=detail?.issues?'invalid args: '+detail.issues.map(i=>`${i.path.join('.')||'$'}: ${i.message.replace(/\s+/g,' ')}`).join('; '):['disconnected','timeout'].includes(code)?
     `${code==='disconnected'?'connection lost':'confirmation timeout'}; ${detail?.uncertain===true?'outcome unknown, may have applied; resend may duplicate':'no unconfirmed write; retry ok'}`:enable_command?`nxbridge is off for this member; nothing sent or started; pair + queued msgs kept; human re-enables in an independent terminal: ${enable_command}`:code==='process_identity_unknown'&&typeof detail.message==='string'?errors[code]+'; '+detail.message:errors[code]??MODEL_ERROR_FALLBACK;
   return{code,message,...(enable_command?{enable_command}:{}),...(code==='storage_busy'?{uncertain:detail.uncertain!==false}:error instanceof DeliveryError||typeof detail?.uncertain==='boolean'?{uncertain:detail.uncertain===true}:{}),...(detail.phase?{phase:detail.phase}:{}),...(detail.operation?{operation:detail.operation}:{}),...(detail.sqliteCode===undefined?{}:{sqliteCode:detail.sqliteCode})};
+}
+
+export function errorLine(error:unknown,withModelMessage=true):string{
+  const {code,message,...detail}=modelError(error);
+  return JSON.stringify({code,message:describeError(error),...(withModelMessage?{model_message:message}:{}),...detail})+'\n';
 }

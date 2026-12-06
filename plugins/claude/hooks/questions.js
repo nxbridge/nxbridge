@@ -1,4 +1,4 @@
-import { modelMessage } from './errors.js';
+import { modelMessage, processError } from './errors.js';
 import { call, captureContext, unpackContext } from './mod-control.js';
 import { nativeForm, isNativeForm } from './native-form.js';
 
@@ -46,8 +46,7 @@ async function control($, operation, payload = {}) {
   const context=payload.context??await captureContext($);
   const result = await $.process.run(['node', '--no-warnings', $.plugin.root + '/bridge.cjs', 'question-control'], { stdin: JSON.stringify(await input($, operation, {...payload,context})) });
   if (result.exitCode !== 0) {
-    let detail; try { detail = JSON.parse(result.stderr.trim()); } catch {}
-    throw Object.assign(new Error(detail?.message || result.stderr || 'question control failed'             ), { code: detail?.code, model_message: detail?.model_message, uncertain: detail ? detail.uncertain === true : true });
+    throw processError(result.stderr, 'question control failed'             );
   }
   return unpackContext(JSON.parse(result.stdout),context);
 }
@@ -99,6 +98,8 @@ export async function questionSubmit($, e, next) { await questionContext($);sour
 export async function questionCall($, e, next) {
     const context=await questionContext($);
     if (answerTool && e.tool === answerTool) {
+
+      if (e.agentId) return { deny: 'nxbridge answer_question: root session only' };
       const args = Object.fromEntries(['request_id', 'questions', 'annotations', 'action', 'answers', 'rationale'].filter(key => e[key] !== undefined).map(key => [key, e[key]]));
       let escalating = false, nativeAnswers, nativeAnnotations,formLease;
       try {

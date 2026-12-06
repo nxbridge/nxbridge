@@ -109,7 +109,7 @@ test('Linux 缺少启动代号的旧托管文件不能授权退休已配对成�
   assert.deepEqual(ownedProcesses(home).records.map(value=>value.id),[record.id]);assert.equal(liveProcess(process.pid),true);
 });
 
-test('周期维护只归档有完成凭据的旧容器，不向仍存活的持有器发送信号',async t=>{
+test('周期维护等待旧容器的持有器自然退出才归档完成凭据',async t=>{
   const temp=temporaryDirectory(),home=temp.directory,identity=await processIdentity(process.pid),peerId=randomUUID(),launchId=randomUUID();
   const holder=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true}),closed=once(holder,'close');
   t.after(async()=>{if(holder.exitCode===null&&holder.signalCode===null)holder.kill();await closed;for(const record of ownedProcesses(home).records){if(record.windowsJob||record.posixGroup)completeOwnedContainer(record);forgetOwnedProcess(record);}await temp.cleanup();});
@@ -121,7 +121,11 @@ test('周期维护只归档有完成凭据的旧容器，不向仍存活的持�
   const old=await recordOwnedProcess(home,input),nonComplete=await recordOwnedProcess(home,{...input,identity,windowsJob:undefined,windowsHolder:undefined,posixGroup:true,native:identity}),current=await recordOwnedProcess(home,{...input,proof:{kind:'spawn',launchId},native:identity});
   completeOwnedContainer(old);completeOwnedContainer(current);
   const result=await pruneDeadProcessRecords(home,{referencedPeers:new Set([peerId])});
-  assert.equal(result.owned,1);assert.deepEqual(result.notes,[]);assert.equal(liveProcess(holder.pid!),true);
+  assert.equal(result.owned,0);assert.deepEqual(result.notes,[]);assert.equal(liveProcess(holder.pid!),true);
+  assert.ok(ownedProcesses(home).records.some(value=>value.id===old.id),'持有器仍可能发布最终凭据，保留原记录');
+  holder.kill();await closed;
+  const retired=await pruneDeadProcessRecords(home,{referencedPeers:new Set([peerId])});
+  assert.equal(retired.owned,2);assert.deepEqual(retired.notes,[]);
   const remaining=ownedProcesses(home).records.map(record=>record.id);assert.equal(remaining.includes(old.id),false,'同一旧代次的结构化凭据仍可归档');assert.ok(remaining.includes(current.id));assert.ok(remaining.includes(nonComplete.id));
   assert.equal(ownedContainerComplete(old),true,'归档仍保留完成凭据');
 });
@@ -243,18 +247,31 @@ test('旧版和迟到的退休凭据按本 home 迁移，不让孤立 done 文�
   const result=await pruneProcessOwnership(home);assert.deepEqual(result.notes,[]);assert.equal(result.removed,true);
 });
 
-test('只在显式 purge 删除写在归属记录之前的空孤立完成凭据',async t=>{
+test('只在显式 purge 删除写在归属记录之前的孤立完成凭据',async t=>{
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge');t.after(temp.cleanup);await prepareProcessRegistry(home);
   const orphan=path.join(processRegistryDirectory(home),randomUUID()+'.json.done');writeFileSync(orphan,'','utf8');
+  const structured=process.platform==='win32'?path.join(processRegistryDirectory(home),randomUUID()+'.json.done'):undefined;
+  let released:Awaited<ReturnType<typeof recordOwnedProcess>>|undefined;
+  if(structured){
+    const holder=await processIdentity(process.pid);
+    atomicJson(structured,{version:2,job:'Global\\nxbridge-job-'+randomUUID().replaceAll('-',''),holderPid:holder.pid,holderStartedAt:holder.startedAt,activeProcesses:0});
+
+    released=await recordOwnedProcess(home,{identity:holder,role:'codex-runtime',proof:{kind:'spawn'},windowsJob:'Global\\nxbridge-job-'+randomUUID().replaceAll('-',''),
+      windowsHolder:{pid:holder.pid,startedAt:differentGeneration(holder.startedAt)},releasedToUser:true});
+    completeOwnedContainer(released);
+  }
   const normal=await pruneProcessOwnership(home);assert.equal(normal.removed,false);assert.equal(normal.orphanReceiptsRemoved,0);assert.equal(existsSync(orphan),true);
-  const purge=await pruneProcessOwnership(home,true);assert.equal(purge.removed,true);assert.deepEqual(purge.notes,[]);assert.equal(purge.orphanReceiptsRemoved,1);assert.equal(existsSync(orphan),false);
+  if(released)assert.equal(ownedProcesses(home).records.some(value=>value.id===released.id),false,'转交记录应在持有器已退出时正常归档');
+  if(structured)assert.equal(existsSync(structured),true);
+  const purge=await pruneProcessOwnership(home,true);assert.equal(purge.removed,true);assert.deepEqual(purge.notes,[]);assert.equal(purge.orphanReceiptsRemoved,structured?2:1);assert.equal(existsSync(orphan),false);
 });
 
 test('purge 保留已有归属的完成证明、损坏账本对应凭据及无法识别的文件',async t=>{
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),identity=await processIdentity(process.pid);t.after(temp.cleanup);
   const owned=await recordOwnedProcess(home,{role:'host-control',identity,proof:{kind:'spawn'},posixGroup:true});completeOwnedContainer(owned);
   const directory=processRegistryDirectory(home),brokenId=randomUUID(),broken=path.join(directory,brokenId+'.json'),referenced=broken+'.done',unknown=path.join(directory,'unknown.done'),content=path.join(directory,randomUUID()+'.json.done'),subdirectory=path.join(directory,randomUUID()+'.json.done'),orphan=path.join(directory,randomUUID()+'.json.done');
-  writeFileSync(broken,'{未完成的归属记录','utf8');writeFileSync(referenced,'','utf8');writeFileSync(unknown,'','utf8');writeFileSync(content,'未知文件内容','utf8');mkdirSync(subdirectory);writeFileSync(orphan,'','utf8');
+  writeFileSync(broken,'{未完成的归属记录','utf8');writeFileSync(referenced,'','utf8');writeFileSync(unknown,'','utf8');mkdirSync(subdirectory);writeFileSync(orphan,'','utf8');
+  atomicJson(content,{version:2,job:'Global\\nxbridge-job-'+randomUUID().replaceAll('-',''),holderPid:42,holderStartedAt:'134400000000000000',activeProcesses:1});
   try{
     const result=await pruneProcessOwnership(home,true);assert.equal(result.removed,false);assert.equal(result.orphanReceiptsRemoved,1);assert.equal(ownedContainerComplete(owned),true);assert.equal(existsSync(path.join(processRegistryRoot(),'retired',owned.id+'.done')),true);
     for(const file of [broken,referenced,unknown,content,subdirectory])assert.equal(existsSync(file),true);assert.equal(existsSync(orphan),false);

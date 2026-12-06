@@ -26,6 +26,11 @@ test('Windows 临时助手拒绝其他用户可修改的目录，单独创建当
   await inspect(unsafe,"$item=[IO.DirectoryInfo]::new($env:NXBRIDGE_TEST_DIRECTORY); $acl=$item.GetAccessControl(); $sid=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'); $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'Modify','ContainerInherit,ObjectInherit','None','Allow')); $item.SetAccessControl($acl)");
   await assert.rejects(windowsHookIdentityHelper(target),{code:'native_identity_unavailable',message:/untrusted writes/});
   assert.equal(windowsHelperStatus(target).prepared,false);
+  const home=path.join(path.dirname(unsafe),'cache-home'),cache=path.dirname(windowsHelperStatus(home).binary);
+  mkdirSync(cache,{recursive:true});
+  await inspect(cache,"$item=[IO.DirectoryInfo]::new($env:NXBRIDGE_TEST_DIRECTORY); $acl=$item.GetAccessControl(); $sid=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'); $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'CreateFiles','None','None','Allow')); $item.SetAccessControl($acl)");
+  await assert.rejects(windowsHookIdentityHelper(home),{code:'native_identity_unavailable',message:/untrusted writes/});
+  assert.equal(windowsHelperStatus(home).prepared,false);
   const saved={TEMP:process.env.TEMP,TMP:process.env.TMP};let scratch:string;
   try{process.env.TEMP=process.env.TMP=unsafe;scratch=realpathSync(await windowsTemporaryDirectory());}
   finally{
@@ -93,6 +98,44 @@ test('Windows 目录权限和进程查询不执行 PATH 中的同名程序', { s
   const identity = await processIdentity(process.pid);
   assert.equal(identity.pid, process.pid);
   assert.ok(identity.startedAt);
+});
+
+test('Windows 递归权限修复允许跳过仍有句柄的待删除子文件',{skip:process.platform!=='win32',timeout:30000},async t=>{
+  if(!await isElevated()){t.skip('需要提权验证递归完整性标签修复');return;}
+  const root=temporary(t),directory=path.join(root,'private'),file=path.join(directory,'pending'),worker=path.join(root,'repair.mjs');
+  mkdirSync(directory);writeFileSync(file,'待删除');
+  writeFileSync(worker,`import{privateDirectory}from${JSON.stringify(new URL('../process/permissions.js',import.meta.url).href)};await privateDirectory(process.argv[2],true,true);`,'utf8');
+  const source=                             embeddedSource("csharp", `
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class NxPendingFile {
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+ static extern SafeFileHandle CreateFileW(string path,uint access,uint sharing,System.IntPtr security,uint disposition,uint flags,System.IntPtr template);
+ [DllImport("kernel32.dll",SetLastError=true)]
+ static extern bool SetFileInformationByHandle(SafeFileHandle handle,int kind,ref int value,uint size);
+ public static SafeFileHandle Open(string path){
+  SafeFileHandle handle=CreateFileW(path,0x10000,7,System.IntPtr.Zero,3,0,System.IntPtr.Zero);
+  int deleteFile=1;
+  if(!handle.IsInvalid&&SetFileInformationByHandle(handle,4,ref deleteFile,4))return handle;
+  int error=Marshal.GetLastWin32Error();handle.Dispose();throw new Win32Exception(error);
+ }
+}
+`);
+  const script=                                 embeddedSource("powershell", `
+  $ErrorActionPreference='Stop'
+  Add-Type -TypeDefinition $env:NXBRIDGE_TEST_SOURCE
+  $handle=[NxPendingFile]::Open($env:NXBRIDGE_TEST_FILE)
+  try {
+    if([IO.Directory]::GetFileSystemEntries($env:NXBRIDGE_TEST_DIRECTORY) -notcontains $env:NXBRIDGE_TEST_FILE){throw 'Fixture does not expose a delete-pending directory entry.'}
+    & $env:NXBRIDGE_TEST_NODE $env:NXBRIDGE_TEST_WORKER $env:NXBRIDGE_TEST_DIRECTORY
+    if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+  }finally{$handle.Dispose()}
+  `);
+  await promisify(execFile)(windowsPowerShell(),['-NoLogo','-NoProfile','-NonInteractive','-Command',script],{
+    windowsHide:true,timeout:20000,env:{...process.env,NXBRIDGE_TEST_SOURCE:source,NXBRIDGE_TEST_FILE:file,NXBRIDGE_TEST_NODE:process.execPath,NXBRIDGE_TEST_WORKER:worker,NXBRIDGE_TEST_DIRECTORY:directory},
+  });
+  assert.equal(existsSync(file),false);
 });
 
 test('Windows 显式安装修复旧 H 子文件、长路径 socket 和本安装归属目录，保留子文件 DACL 与链接目标', {skip:process.platform!=='win32'},async t=>{

@@ -54,7 +54,7 @@ try {
     if (code !== 0) throw Error(`安装官方 Codex ${version} 失败（退出码 ${code}）。`);
     env.NXBRIDGE_TEST_CODEX_BINARY = path.join(directory, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
 
-    const bin = process.platform === 'win32' ? directory : path.join(directory, 'node_modules', '.bin');
+    const bin = path.join(directory, 'node_modules', '.bin');
     env.PATH = [bin, process.env.PATH].filter(Boolean).join(path.delimiter);
   }
   const binary = env.NXBRIDGE_TEST_CODEX_BINARY;

@@ -134,15 +134,19 @@ test('以失败结束、没有 hook 的轮次不算 hooks 失效：时间分支�
 
 test('服务拒绝请求本身（4xx，如模型要求更新版本的 Codex）：叫醒时说明通常会重复、请用户处理，最多再试一次、不反复重发',t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
-  const error=JSON.stringify({type:'error',status:400,error:{type:'invalid_request_error',message:"The 'gpt-6.1-sol' model requires a newer version of Codex. Please upgrade to the latest app or CLI and try again."}});
+
+  const error=JSON.stringify({type:'error',status:400,error:{message:"The 'gpt-6.1-sol' model requires a newer version of Codex. Authorization: Bearer fixture-provider-key",type:'invalid_request_error'}});
 
   for(const parsed of [false,true]){
     const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{state:'ready'});
     const modelRequest=parsed?{state:'failed' as const,kind:'http' as const,statusCode:400,at:Date.now(),source:'native-log' as const}:{state:'succeeded' as const,kind:'http' as const,statusCode:200,at:Date.now()-180000,source:'native-log' as const};
-    const health={turnId:'t400',lastProgressAt:Date.now()-60000,lastEventAt:Date.now(),state:'failed' as const,tools:[],completion:'failed',error,modelRequest};
+    const address=f.store.endpoint(f.x.id)!.address;
+    f.broker.health.observe(address,{method:'turn/completed',params:{threadId:f.x.sessionId,turn:{id:'t400',status:'failed',error:{message:error}}}});
+    const health={...f.broker.health.get(address,f.x.sessionId!)!,lastProgressAt:Date.now()-60000,modelRequest};
     f.broker.pairAnomalies.observe(pair,f.store.peer(f.x.id),health);t.mock.timers.tick(30000);f.broker.pairAnomalies.observe(pair,f.store.peer(f.x.id),health);
     const [notice]=f.broker.deliveryHealth.peek(pair.id,f.c.id);assert.equal(notice?.wake,true,String(parsed));
     assert.match(notice!.message,/provider refused the request \(400 invalid_request_error\)/);assert.match(notice!.message,/requires a newer version of Codex/);
+    assert.doesNotMatch(JSON.stringify([health,notice,f.store.events()]),/fixture-provider-key/);
     assert.match(notice!.message,/this usually repeats\. Tell the user the exact error[\s\S]*do not upgrade it yourself[\s\S]*at most one short resume msg[\s\S]*never loop resends/);assert.doesNotMatch(notice!.message,/send it one short resume msg|Quota\/auth/);
   }
 });

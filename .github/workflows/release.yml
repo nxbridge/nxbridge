@@ -35,18 +35,18 @@ jobs:
               echo "::error::No CI run on main for $GITHUB_SHA; push the commit to main before tagging."; exit 1
             fi
             if [ -n "$run" ]; then
-              jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '[.jobs[] | select(.name == "build" or (.name | startswith("mac gate")))]')
+              jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '[.jobs[] | select(.name == "build" or (.name | startswith("mac gate")) or (.name | startswith("linux gate")))]')
               total=$(jq length <<<"$jobs")
               finished=$(jq '[.[] | select(.status == "completed")] | length' <<<"$jobs")
               passed=$(jq '[.[] | select(.conclusion == "success")] | length' <<<"$jobs")
-              if [ "$total" -ge 3 ] && [ "$finished" = "$total" ]; then
+              if [ "$total" -ge 5 ] && [ "$finished" = "$total" ]; then
                 if [ "$passed" = "$total" ]; then echo "run=$run" >> "$GITHUB_OUTPUT"; exit 0; fi
-                echo "::error::The mac gate failed in CI run $run; re-run its failed jobs or fix main, then re-run this Release run."; exit 1
+                echo "::error::A required CI gate failed in run $run; re-run its failed jobs or fix main, then re-run this Release run."; exit 1
               fi
             fi
             sleep 30
           done
-          echo "::error::The mac gate of CI run $run did not finish in time; re-run this Release run after it passes."; exit 1
+          echo "::error::The required gates of CI run $run did not finish in time; re-run this Release run after they pass."; exit 1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: build

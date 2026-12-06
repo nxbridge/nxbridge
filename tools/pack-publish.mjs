@@ -12,6 +12,10 @@ const manifest=verifyPublish(source),top='nxbridge-'+manifest.version;
 
 const releases=path.join(root,'artifacts','releases'),archive=path.join(releases,'nxbridge-'+manifest.buildId+'.zip');
 const expected=[...Object.keys(manifest.files),'publish.json'].sort();
+const directories=new Set([top+'/']);
+for(const name of expected){
+  for(let directory=path.posix.dirname(name);directory!=='.';directory=path.posix.dirname(directory))directories.add(top+'/'+directory+'/');
+}
 const sevenZip=process.platform==='win32'?'C:/Program Files/7-Zip/7z.exe':'7z';
 
 const tar=process.platform==='win32'?path.join(process.env.SystemRoot??'C:/Windows','System32','tar.exe'):process.platform==='linux'?'bsdtar':'tar';
@@ -24,10 +28,6 @@ function check(file){
     throw Error('ZIP 条目必须位于 '+top+'/，且不能包含 ./ 或反斜杠');
   const files=entries.filter(name=>!name.endsWith('/')).map(name=>name.slice(top.length+1)).sort();
   if(JSON.stringify(files)!==JSON.stringify(expected))throw Error('ZIP 文件清单与发布清单不一致');
-  const directories=new Set([top+'/']);
-
-  const addDirectories=(directory,prefix)=>{for(const entry of fs.readdirSync(directory,{withFileTypes:true}))if(entry.isDirectory()){const relative=prefix+entry.name+'/';directories.add(relative);addDirectories(path.join(directory,entry.name),relative);}};
-  addDirectories(source,top+'/');
   const details=run(tar,['-tvf',file]).split(/\r?\n/).filter(Boolean);
   if(details.length!==entries.length)throw Error('ZIP 条目类型清单无法核验');
   for(const [index,name] of entries.entries()){
@@ -57,7 +57,12 @@ if(!process.argv.includes('--check')){
   if(fs.existsSync(archive)&&!process.argv.includes('--overwrite'))throw Error('发布包已经存在，显式传入 --overwrite 才可覆盖：'+archive);
   const stage=fs.mkdtempSync(path.join(os.tmpdir(),'nxbridge-stage-')),staged=path.join(stage,top),temporary=path.join(stage,'release.zip');
   try{
-    fs.cpSync(source,staged,{recursive:true});
+
+    for(const name of expected){
+      const destination=path.join(staged,name);
+      fs.mkdirSync(path.dirname(destination),{recursive:true});
+      fs.copyFileSync(path.join(source,name),destination);
+    }
     if(process.platform==='win32'){
       const compact=path.join(process.env.SystemRoot??'C:/Windows','System32','compact.exe');
       run(compact,['/u','/s','/q','/i'],{cwd:staged,stdio:'ignore'});

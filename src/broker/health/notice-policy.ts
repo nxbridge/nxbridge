@@ -89,8 +89,8 @@ export class HealthNoticePolicy {
     if(!retry&&notice.factKey!==undefined&&last?.factKey===notice.factKey)return false;
     if(notice.source==='takeover_permission_change'||notice.source==='takeover_permission_result')return true;
 
-    if(!retry&&(notice.kind==='explicit_recovery'||notice.source==='managed_recovery'&&notice.factKey
-      &&/^codex_recycle_(?:decision|result|held|acceptance_lapsed):/.test(notice.kind??'')))return true;
+    if(notice.kind==='explicit_recovery'||notice.source==='managed_recovery'&&notice.factKey
+      &&/^codex_recycle_(?:decision|result|held|acceptance_lapsed):/.test(notice.kind??''))return true;
     if(state?.lastAt!==undefined&&now-state.lastAt<HEALTH_NOTICE_INTERVAL_MS)return false;
     if(retry)return true;
 

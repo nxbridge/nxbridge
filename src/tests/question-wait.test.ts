@@ -7,6 +7,7 @@ import {brokerCall,listenBroker} from '../ipc/ipc.js';
 import {ensureHome} from '../ipc/home.js';
 import {temporary} from './support/temporary.js';
 import {delay} from '../shared/time.js';
+import {CUSTODY_LIMIT_MS} from '../broker/custody-protocol.js';
 
 test('旧协调器连续立即返回待回答时保留等待间隔',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});let calls=0;
@@ -21,10 +22,31 @@ test('同一只读等待跨排空和断连重连，保留到期时间',async()=>
   const result=await waitForQuestion(async deadline=>{
     if(++calls===1)return{status:'pending',expires_at};
     if(calls===2)throw new BridgeError('handoff_retry','重连');
-    if(calls===3){assert.ok(deadline&&deadline-performance.now()<2000);cutoff=deadline;throw new BridgeError('disconnected','断开');}
+    if(calls===3){assert.ok(deadline&&deadline-performance.now()<=CUSTODY_LIMIT_MS);cutoff=deadline;throw new BridgeError('disconnected','断开');}
     assert.equal(deadline,cutoff);return{status:'answered',expires_at};
   });
   assert.equal(result.status,'answered');assert.equal(calls,4);
+});
+
+test('问题已过期时遇到交接仍读取原问题的最终状态',async()=>{
+  let calls=0;
+  const value=await waitForQuestion(async deadline=>{
+    if(++calls===1)return{status:'pending',expires_at:new Date(0).toISOString()};
+    if(calls===2)throw new BridgeError('handoff_retry','交接中的协调器尚未返回到期状态');
+    assert.ok(deadline&&deadline>performance.now());return{status:'expired'};
+  });
+  assert.equal(value.status,'expired');assert.equal(calls,3);
+});
+
+test('先断线后确认交接时，仍用首次断线的交接窗口读到到期终态',async()=>{
+  const initial=performance.now(),expires_at=new Date(Date.now()+2000).toISOString();let calls=0;
+  const value=await waitForQuestion(async deadline=>{
+    if(++calls===1)return{status:'pending',expires_at};
+    if(calls===2)throw new BridgeError('disconnected','先断开');
+    if(calls===3){assert.ok(deadline&&deadline<initial+2500);throw new BridgeError('handoff_retry','确认交接');}
+    assert.ok(deadline&&deadline>initial+2500&&deadline<initial+CUSTODY_LIMIT_MS+1000);return{status:'expired'};
+  });
+  assert.equal(value.status,'expired');assert.equal(calls,4);
 });
 
 test('已到期或身份校验错误立即结束等待，不会再读',async()=>{

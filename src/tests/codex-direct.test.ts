@@ -34,6 +34,17 @@ test('完成通知注入前明确失败才释放预约，成功回执后绑定�
   assert.equal(f.codex.injected.length,1);assert.equal(f.codex.woken.length,1);
 });
 
+test('批次后项明确未提交时，先前已注入的消息仍立即核对并续跑',async t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),endpoint=f.store.endpoint(f.x.id)!;
+  const messages=['first','second'].map(id=>f.store.accept(pair,f.c,id,id)),inject=f.codex.inject.bind(f.codex);
+  let attempts=0;f.codex.inject=async(...args)=>{if(++attempts===2)throw new DeliveryError('before_second','第二项未提交');return inject(...args);};
+  const delivery=new CodexDirectDelivery(f.store,f.codex);
+  await assert.rejects(delivery.deliver(f.x,endpoint,messages,async m=>JSON.stringify({messages:[{message_id:m.id,message:m.body}]}),()=>true,
+    receipt=>f.store.transition(receipt.messageId,'contextObserved')),{code:'before_second'});
+  assert.equal(f.store.message(messages[0]!.id).state,'contextObserved');assert.equal(f.store.message(messages[1]!.id).state,'accepted');
+  assert.equal(f.codex.continuations.length,1);assert.equal(f.codex.injected.length,1);
+});
+
 test('真实 Codex 注入在订阅准备失败时保留消息，已发出注入后断线才标记未知',async t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),endpoint=f.store.endpoint(f.x.id)!,message=f.store.accept(pair,f.c,'投递仍待确认','wire-evidence');
   const adapter=new CodexAdapter(DEFAULT_CONFIG,temporary(t));t.after(()=>adapter.close());
@@ -191,6 +202,7 @@ test('耗尽且结果未知的通知续跑改为真实来信后仍先核验旧�
   const run=(messages:typeof message[])=>direct.deliver(f.x,endpoint,messages,async m=>JSON.stringify({messages:[{message_id:m.id,message:m.body}]}),()=>true,receipt=>f.store.transition(receipt.messageId,'contextObserved'));
   await run([message]);assert.equal(direct.status(f.x.id)?.continuation?.notice,false);assert.equal(direct.status(f.x.id)?.continuation?.attempts,0);
   assert.equal(direct.status(f.x.id)?.continuation?.uncertain,true);assert.equal(f.codex.continuations.length,0);
+  assert.equal(direct.ready(f.x,endpoint,pair.id,false),false,'结果未知期间不能因新来信重置 attempts 而反复读取历史');
   t.mock.timers.tick(30001);await run([]);
   assert.deepEqual(f.codex.continuations,[{peerId:f.x.id,cause:'partner'}]);assert.equal(direct.status(f.x.id)?.continuation,undefined);assert.equal(f.codex.injected.length,1);
 });

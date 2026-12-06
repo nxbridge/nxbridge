@@ -21,7 +21,7 @@ const differences=(expected,actual)=>[...new Set([...Object.keys(expected),...Ob
 if(!existsSync(path.join(committed,'publish.json'))){process.stdout.write('没有提交的 publish/，跳过发布产物核对。\n');process.exit(0);}
 const scratch=mkdtempSync(path.join(os.tmpdir(),'nxbridge-publish-check-')),fresh=path.join(scratch,'publish');
 try{
-  const build=spawnSync(process.execPath,[path.join(root,'tools','build-publish.mjs'),'--output',fresh],{cwd:root,encoding:'utf8'});
+  const build=spawnSync(process.execPath,[path.join(root,'tools','build-publish.mjs'),'--output',fresh,'--check'],{cwd:root,encoding:'utf8'});
   if(build.status!==0){process.stderr.write(build.stderr||build.stdout);throw Error('核对用的临时构建失败。');}
   const recorded=manifest(committed),rebuilt=manifest(fresh);
   const tampered=differences(recorded.files,hashes(committed)),stale=differences(rebuilt.files,recorded.files);

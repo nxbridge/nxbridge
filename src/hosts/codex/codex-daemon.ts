@@ -145,7 +145,7 @@ export class CodexDaemons {
     const origin=await this.turnOrigin?.(peer,typeof message==='function'?'notice':'children');
     if(!await beforeSubmit())return;
     if(this.wakeScope(peer,endpoint)!==scope)throw new DeliveryError('daemon_wake_unavailable','共享 daemon 唤醒授权或当前上下文已改变。');
-    const result=await rpc.request('turn/start',{threadId:peer.sessionId,input:[{type:'text',text:typeof message==='function'?message():message}],...origin},{mutation:true});
+    const result=await submitCodexMutation('turn/start',options=>rpc.request('turn/start',{threadId:peer.sessionId,input:[{type:'text',text:typeof message==='function'?message():message}],...origin},options));
     this.clearWakeCheck(peer.id,scope);
     if(typeof result?.turn?.id!=='string'||!result.turn.id)throw new DeliveryError('wake_result_unknown','原生唤醒没有返回可核验的轮次。',true);
     return result.turn.id;

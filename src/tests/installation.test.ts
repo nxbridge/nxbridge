@@ -131,5 +131,5 @@ test('通用目录、npm 前缀和 Homebrew 的优先次序独立于 PATH 次序
   assert.deepEqual(preferred.slice(0,3).map(value=>value.directory),["/Users/example1/.local/bin","/Users/example1/bin","/Users/example1/npm-global/bin"]);
   assert.ok(preferred.some(value=>value.directory==='/opt/homebrew/bin'));
   assert.equal(preferredBinDirectories("C:\\Users\\example1",{npm_config_prefix:'C:\\Program Files\\nodejs'},'win32').some(value=>value.directory==='C:\\Program Files\\nodejs'),false);
-  for(const value of ['/Users/u/.cargo/bin','/Users/u/.rustup/toolchains/x/bin','/Users/u/.pyenv/shims','/Users/u/.rbenv/shims','/Users/u/.asdf/shims','/Users/u/.nvm/versions/node/v24/bin','/Users/u/go/bin'])assert.equal(toolSpecificBin(value),true);
+  for(const value of ["/Users/example2/.cargo/bin","/Users/example2/.rustup/toolchains/x/bin","/Users/example2/.pyenv/shims","/Users/example2/.rbenv/shims","/Users/example2/.asdf/shims","/Users/example2/.nvm/versions/node/v24/bin","/Users/example2/go/bin"])assert.equal(toolSpecificBin(value),true);
 });

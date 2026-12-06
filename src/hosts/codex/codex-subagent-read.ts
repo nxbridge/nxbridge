@@ -1,6 +1,6 @@
 import {type BigIntStats} from 'node:fs';
 import {open} from 'node:fs/promises';
-import {currentRollout,matchesRolloutPosition,matchesRolloutSeam,parseCodexRolloutRecord,readRolloutBytesSync,readRolloutSeam,readRolloutSeamSync,rolloutHeader,rolloutPosition,rolloutReads,rolloutSeamDigest,RolloutFrames,sameRollout,sameRolloutVersion,scanRollout,withRolloutSync,type RolloutPosition,type RolloutSeam} from './codex-rollout.js';
+import {currentRollout,matchesRolloutPosition,matchesRolloutSeam,parseCodexRolloutRecord,readRolloutBytesSync,readRolloutSeam,readRolloutSeamSync,rolloutHeader,rolloutPosition,rolloutReads,rolloutSeamDigest,RolloutFrames,sameRollout,sameRolloutVersion,scanRollout,settleRollout,withRolloutSync,type RolloutFrame,type RolloutPosition,type RolloutSeam} from './codex-rollout.js';
 
 export type CodexSubagentReadFloor=RolloutPosition;
 export interface CodexSubagentReadCandidate {key:string;agentId:string;childTurnId:string;agentPath?:string;floor:CodexSubagentReadFloor}
@@ -10,7 +10,7 @@ const TAIL_BYTES=1024*1024;
 
 
 export function captureCodexSubagentReadFloor(file:unknown,sessionId:string):CodexSubagentReadFloor|undefined{
-  return withRolloutSync(file,sessionId,(fd,stat)=>rolloutPosition(stat,readRolloutSeamSync(fd,Number(stat.size))));
+  return withRolloutSync(file,sessionId,(_fd,stat,_header,seam)=>rolloutPosition(stat,seam),{allowAppend:true});
 }
 
 const sequence=(value:unknown):number|undefined=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0?value:undefined;
@@ -108,10 +108,12 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
     const cacheKey=JSON.stringify([file,sessionId,expectedTurn]);
     const input=JSON.stringify(pending.map(({key,agentId,childTurnId,agentPath,floor})=>[key,agentId,childTurnId,agentPath,floor]));
     const cached=continuationCache.get(cacheKey);
-    if(cached&&cached.input===input&&sameRolloutVersion(cached.descriptor,descriptor)){currentRollout(file,descriptor);return cached.proof;}
+    if(cached&&cached.input===input&&sameRolloutVersion(cached.descriptor,descriptor))
+      return currentRollout(file,descriptor,true).size===descriptor.size?cached.proof:empty();
+    const seam=await readRolloutSeam(readAt,size);
 
     const prior=cached&&cached.input===input&&sameRollout(cached.descriptor,descriptor)
-      &&descriptor.size>cached.descriptor.size&&size-cached.cursor.start<=SAMPLE_WINDOW_BYTES+1
+      &&descriptor.size>cached.descriptor.size&&size-cached.cursor.start<=SAMPLE_WINDOW_BYTES
       &&await matchesRolloutSeam(readAt,cached.seam)?cached:undefined;
     const candidates=new Map<number,CodexSubagentReadCandidate[]>();
     const headerEnd=prior?.headerEnd??(await rolloutHeader(readAt,size,sessionId))?.end;
@@ -171,7 +173,7 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
         if(result.turnId===turnId&&sampled>=result.sequence){read.add(key);unsampled.delete(key);}
       }
     };
-    const accept=(row:any,offset:number):void=>{
+    const accept=(row:any,{start,end}:RolloutFrame):void=>{
       const previousQueued=cursor.queued,at=typeof row.timestamp==='string'?Date.parse(row.timestamp):NaN;
       cursor.queued=codexQueuedAgentMetadata(row);
       if(row.type==='compacted'){unsampled.clear();waitingForTool.clear();return;}
@@ -179,7 +181,7 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
       if(eventPayload&&(eventPayload.thread_id===undefined||eventPayload.thread_id===sessionId)){
         const {type,turn_id}=eventPayload;
         if(type==='thread_rolled_back'){
-          resetEvidence(false);intervals.clear();taintedAgents.clear();cursor.start=offset+1;return;
+          resetEvidence(false);intervals.clear();taintedAgents.clear();cursor.start=end;return;
         }
         if(START_EVENTS.has(type)){
           if(cursor.openTurnId!==turn_id)continued.clear();
@@ -199,7 +201,7 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
       const event=nativeCompletedChild(row,sessionId);
       if(event){
         const previous=intervals.get(event.path);
-        const matches=candidates.get(offset)?.filter(candidate=>candidate.agentId===event.agentId&&candidate.childTurnId===event.turnId
+        const matches=candidates.get(start)?.filter(candidate=>candidate.agentId===event.agentId&&candidate.childTurnId===event.turnId
           &&(!candidate.agentPath||candidate.agentPath===event.path));
         const candidate=matches?.[0];
         const exact=matches?.every(match=>match.key===candidate?.key)?candidate:undefined;
@@ -240,17 +242,17 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
       if(frame.kind==='prefix'){taintCandidatesBefore(frame.end);return;}
       const row=frame.kind==='line'?parseCodexRolloutRecord(frame.bytes):null;
       if(row===undefined)return;
-      if(typeof row?.type==='string')accept(row,frame.start);
+      if(typeof row?.type==='string')accept(row,frame);
       else evidenceGap(frame.end);
     });
-    const seam=await readRolloutSeam(readAt,frames.offset);
-    currentRollout(file,descriptor);
+    const current=await settleRollout(file,descriptor,readAt,seam);
     const {openTurnId,closedTurnId,lastProgressAt}=cursor;
     const proof=frames.partial?empty():{verified:true,read,continued,...(openTurnId?{openTurnId}:{}),...(closedTurnId?{closedTurnId}:{}),
       ...(lastProgressAt===undefined?{}:{lastProgressAt})};
     continuationCache.delete(cacheKey);continuationCache.set(cacheKey,{descriptor,input,cursor,frames,seam,proof,headerEnd,digests});
     if(continuationCache.size>16)continuationCache.delete(continuationCache.keys().next().value!);
-    return proof;
+
+    return current.size===descriptor.size?proof:empty();
   }catch{return empty();}
   finally{await fd.close();}
 }

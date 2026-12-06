@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { configurationField, configValue, normalizeConfiguration } from './config-schema.js';
 import { commitConfiguration, configurationStatus, prepareConfiguration, redactConfigValue, type ConfigurationEdit, type PreparedConfiguration } from './configuration.js';
 import {BridgeError} from '../shared/errors.js';
+import {configurationText} from './config-text.js';
 import {type Host} from '../types.js';
 
 const key=z.string().min(1),edit=z.object({key,value:z.unknown().optional()}).strict();
@@ -75,7 +76,9 @@ export class InHostConfiguration {
     return this.commit(proposal.prepared,`${session.host}-user`);
   }
   human(session:ConfigurationSession,args:string[]):unknown{
-    return this.audit('human',session,()=>this.humanRequest(session,args));
+
+    const result=this.audit('human',session,()=>this.humanRequest(session,args)),text=configurationText(result,this.now());
+    return text&&result&&typeof result==='object'?{...result,text}:result;
   }
   private humanRequest(session:ConfigurationSession,args:string[]):unknown{
     const [action,key,input]=args;

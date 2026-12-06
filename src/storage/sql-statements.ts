@@ -3,6 +3,8 @@ import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { BridgeError } from '../shared/errors.js';
 
 const statements=new WeakMap<DatabaseSync,{cache:Map<string,StatementSync>;transaction:boolean}>();
+
+const MAX_STATEMENTS=256;
 function connectionState(db:DatabaseSync){
   let state=statements.get(db);
   if(!state){state={cache:new Map(),transaction:false};statements.set(db,state);}
@@ -21,7 +23,7 @@ export function statement(db:DatabaseSync,sql:string):StatementSync{
   const {cache,transaction}=connectionState(db);if(transaction)assertSqliteTransaction(db);
   const known=cache.get(sql);if(known)return known;
   const prepared=db.prepare(sql);
-  if(cache.size>=128)cache.delete(cache.keys().next().value!);
+  if(cache.size>=MAX_STATEMENTS)cache.delete(cache.keys().next().value!);
   cache.set(sql,prepared);return prepared;
 }
 

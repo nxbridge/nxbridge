@@ -119,7 +119,7 @@ test('配对通知档位：等待和重启中只进状态，被挡住或要 boot
 test('恢复命令：默认配置目录不加前缀；其他目录按平台带上 CODEX_HOME 并转义引号',()=>{
   assert.equal(codexResumeCommand('s1'),'codex resume s1');
   assert.equal(codexResumeCommand('s1',path.join(homedir(),'.codex')),'codex resume s1');
-  assert.equal(codexResumeCommand('s1',"C:\\Users\\o'k\\cx",'win32'),"$env:CODEX_HOME='C:\\Users\\o''k\\cx'; codex resume s1");
+  assert.equal(codexResumeCommand('s1',"C:\\Users\\example1'k\\cx",'win32'),"$env:CODEX_HOME='C:\\Users\\example1''k\\cx'; codex resume s1");
   assert.equal(codexResumeCommand('s1',"/srv/o'k",'linux'),"CODEX_HOME='/srv/o'\\''k' codex resume s1");
 });
 

@@ -12,6 +12,7 @@ import { acquireHostControl, hostControlFailure } from './host-control.js';
 import { managedRuntimes, type ManagedRuntime } from './managed-runtimes.js';
 import { relaunchHostImage } from './host-image.js';
 import {profileVersionSupported} from './host-version.js';
+import { commandDiagnostics } from '../shared/diagnostic-redaction.js';
 
 const execute=promisify(execFile);
 export interface LaunchProfile {id:string;host:Host;exe:string;version:string;configHome:string;cwd:string;env:Record<string,string>;sourceSession:string;sourcePid:number;sourceGeneration:string;capturedAt:number;dropped:string[];kind?:'daemon'|'managed'}
@@ -19,7 +20,11 @@ export interface ProfileState {version:1;profiles:LaunchProfile[];observations?:
 export interface LaunchCapture {host:Host;sessionId:string;nativePid:number;nativeGeneration:string;sourcePid:number;sourceGeneration:string;env:Record<string,string>;force?:boolean}
 const filename=(home:string)=>path.join(home,'launch-profiles.json');
 export function profileState(home:string):ProfileState{return existsSync(filename(home))?readJson<ProfileState>(filename(home)):{version:1,profiles:[],preferred:{}};}
-export function profileMetadata(profile:LaunchProfile){const {env,...metadata}=profile;return{...metadata,variableCount:Object.keys(env).length};}
+export function profileMetadata(profile:LaunchProfile){
+  const {env,version,...metadata}=profile;
+
+  return{...metadata,version:commandDiagnostics([],env).text(version),variableCount:Object.keys(env).length};
+}
 export function setPreferredProfiles(home:string,preferred:ProfileState['preferred']):void{
   const state=profileState(home);if(JSON.stringify(state.preferred)===JSON.stringify(preferred))return;state.preferred=preferred;atomicJson(filename(home),state);
 }
@@ -70,7 +75,7 @@ export async function captureUserLaunch(home:string,capture:LaunchCapture,peer:P
   const exe=native.launchImage??native.image;
   if(!exe||!path.isAbsolute(exe)||!existsSync(exe))throw new BridgeError('launch_image_missing','无法确认该窗口实际运行的程序路径，未记录启动环境。');
   const clean=cleanInstanceEnvironment(capture.env),existing=[...initial.profiles,...(initial.observations??[])].find(value=>value.host===capture.host&&value.sourcePid===native.pid&&value.sourceGeneration===native.startedAt);
-  const probeVersion=async()=>{const release=await acquireHostControl(exe!);try{return(await execute(exe!,['--version'],{env:clean.env,encoding:'utf8',windowsHide:true,timeout:10000})).stdout.trim();}catch(error){throw hostControlFailure(capture.host,['--version'],error);}finally{release();}};
+  const probeVersion=async()=>{const release=await acquireHostControl(exe!);try{return(await execute(exe!,['--version'],{env:clean.env,encoding:'utf8',windowsHide:true,timeout:10000})).stdout.trim();}catch(error){throw hostControlFailure(capture.host,['--version'],error,clean.env);}finally{release();}};
   const version=existing?.version??(dependencies.version?await dependencies.version(exe,clean.env):await probeVersion());
   const stable=owned&&runtime?.executable?runtime.executable:exe,kind=owned?(previous?.kind??(runtime?'managed':undefined)):undefined;
   const value:LaunchProfile={id:existing?.id??randomUUID(),host:capture.host,exe:stable,version,configHome,cwd:peer.cwd,env:kind?{}:clean.env as Record<string,string>,sourceSession:peer.sessionId!,sourcePid:native.pid,sourceGeneration:native.startedAt,capturedAt:Date.now(),dropped:clean.report.dropped,...(kind?{kind}:{})};

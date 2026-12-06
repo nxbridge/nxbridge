@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { globSync, openSync, readSync, closeSync, statSync, realpathSync } from 'node:fs';
-import { selectHostLaunch, sameHostImage, homeKey, commandKey, launchSource, launchStatus, launchMetadata, type HostLaunch, type HostLaunchOptions } from './host-launch.js';
+import { selectHostLaunch, sameHostImage, homeKey, commandKey, launchSource, launchStatus, launchMetadata, launchDiagnostics, type HostLaunch, type HostLaunchOptions } from './host-launch.js';
 import { profileState, type LaunchProfile } from './launch-profiles.js';
 import { profileVersionSupported } from './host-version.js';
 import { readSessionProfile, sessionFile } from './codex/codex-session-profile.js';
@@ -11,6 +11,7 @@ import {BridgeError} from '../shared/errors.js';
 import {type BridgeConfig,type Host} from '../types.js';
 import { deterministicEntryFailure } from './launch-failure.js';
 import { timeCodexRestart } from './codex/codex-restart-timing.js';
+import { redactDiagnosticText } from '../shared/diagnostic-redaction.js';
 
 export interface LaunchCandidate {executable:string;version?:string;source:string;reason?:string;code?:string}
 const failureText:Record<string,string>={launch_image_ambiguous:'同一版本有多份程序，报出的版本或架构不一致',launch_profile_missing:'程序或配置目录已不存在',launch_command_missing:'找不到配置的启动命令',launch_command_invalid:'启动命令格式无效',session_not_found:'找不到原会话历史',rollout_not_found:'找不到原会话历史',invalid_config:'原生配置无法解析',timeout:'版本核验超时',host_control_timeout:'入口正在执行其他控制命令',ENOENT:'找不到程序或原会话文件',EACCES:'当前账户无权读取或运行入口',EPERM:'当前账户无权读取或运行入口'};
@@ -53,7 +54,7 @@ export async function selectNewSessionLaunch(host:Host,config:BridgeConfig,optio
 }
 export async function verifiedLaunchStatus(home:string,config:BridgeConfig,cwd=process.cwd()){
   const status=launchStatus(home,config,cwd);
-  try{status.selections.codex=launchMetadata(await selectNewSessionLaunch('codex',config,{home,cwd}));}catch(error){status.selections.codex={error:error instanceof Error?error.message:String(error)};}
+  try{status.selections.codex=launchMetadata(await selectNewSessionLaunch('codex',config,{home,cwd}));}catch(error){status.selections.codex={error:redactDiagnosticText(error instanceof Error?error.message:String(error))};}
   return status;
 }
 
@@ -76,13 +77,14 @@ export async function selectSessionLaunch(host:Host,config:BridgeConfig,options:
       launch=selectHostLaunch(host,config,{...options,...candidate,record:candidate.record,profileId:candidate.record?.id,unobserved:!candidate.record,executable:candidate.executable??candidate.record?.exe},state);
       const key=JSON.stringify([launch.executable,candidate.record?.id]);if(seen.has(key))continue;seen.add(key);
       writer??=await timeCodexRestart('launch_writer_version',()=>sessionWriterVersion(host,options.configHome??config[homeKey(host)]??launch!.configHome,options.sessionId!));
-      const version=await timeCodexRestart('launch_binary_version',()=>(dependencies.version??versionOf)(launch!)),entry:LaunchCandidate={executable:launch.executable.command,version,source:candidate.source};checked.push(entry);
+      const version=await timeCodexRestart('launch_binary_version',()=>(dependencies.version??versionOf)(launch!));
+      const displayVersion=launchDiagnostics(launch).text(version),entry:LaunchCandidate={executable:launch.executable.command,version:displayVersion,source:candidate.source};checked.push(entry);
       if(writer&&!profileVersionSupported(version,writer)){
-        if(host==='claude'&&pinned)launch.notes.push('用户显式指定的 Claude '+version+' 早于会话写入版本 '+writer+'；继续使用指定入口，由原生恢复检查兼容性。');
+        if(host==='claude'&&pinned)launch.notes.push('用户显式指定的 Claude '+displayVersion+' 早于会话写入版本 '+writer+'；继续使用指定入口，由原生恢复检查兼容性。');
         else{entry.reason='早于会话写入版本 '+writer;entry.code='profile_version_unsupported';continue;}
       }
       launch.version=version;
-      if(candidate.source==='同配置目录的兼容记录')launch.notes.push('原会话没有独立启动记录，使用同配置目录中已核验兼容的 '+entry.executable+'（'+version+'）。');
+      if(candidate.source==='同配置目录的兼容记录')launch.notes.push('原会话没有独立启动记录，使用同配置目录中已核验兼容的 '+entry.executable+'（'+displayVersion+'）。');
       return launch;
     }catch(error){const code=(error as {code?:string}).code;if(code==='original_home_changed'||code&&/^(?:session_|rollout_|resume_)/.test(code))throw error;checked.push({executable:launch?.executable.command??candidate.executable??candidate.record?.exe??'显式配置',source:candidate.source,reason:code&&failureText[code]||'版本或入口无法核验',...(code?{code}:{})});}
   }

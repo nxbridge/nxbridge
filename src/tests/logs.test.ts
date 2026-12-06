@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs, { closeSync, existsSync, openSync, readFileSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { capLog } from '../storage/logs.js';
+import { capLog, LOG_MAX_BYTES_CEILING } from '../storage/logs.js';
 import { temporary } from './support/temporary.js';
 
 test('日志标明轮转窗口的丢失风险，截短后的追加仍通过原句柄写入', t => {
@@ -71,4 +71,12 @@ test('活动日志只轮转有界备份，原追加句柄继续写入当前文�
     assert.ok(readFileSync(backup, 'utf8').endsWith(generation + '\n'));
   }
   assert.equal(existsSync(file + '.3'), false);
+});
+
+test('配置的日志上限再大，轮换也按内存上限计，不会一次分配整份超大日志', t => {
+  const file = path.join(temporary(t), 'huge.log');
+  writeFileSync(file, Buffer.alloc(LOG_MAX_BYTES_CEILING + 1024, 0x61));
+  assert.equal(capLog(file, Number.MAX_SAFE_INTEGER, 1), true);
+  assert.ok(statSync(file).size <= LOG_MAX_BYTES_CEILING / 2 + 64);
+  assert.ok(statSync(file + '.1').size <= LOG_MAX_BYTES_CEILING + 64);
 });

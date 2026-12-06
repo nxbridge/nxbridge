@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {restartCodexClient as restartCommand,readCodexRestartResult as restartResultCommand} from '../hosts/codex/codex-restart-client.js';
 import { listenBroker, localRpcServer } from '../ipc/ipc.js';
 import {ensureHome} from '../ipc/home.js';
-import {ipcAuthToken} from '../ipc/token.js';
+import {ipcToken} from '../ipc/token.js';
 import {ipcAddress} from '../shared/local-paths.js';
 import { processIdentity } from '../process/process.js';
 import { temporary } from './support/temporary.js';
@@ -11,7 +11,7 @@ import {BridgeError} from '../shared/errors.js';
 
 for(const outcome of ['completed','failed','timeout'] as const)test(`单组重启回复断连后等待持久${outcome==='completed'?'完成':outcome==='failed'?'失败':'超时'}结果，不重复执行或重建协调器`,async t=>{
   const home=temporary(t);await ensureHome(home);let restartCalls=0,resultCalls=0,submittedId:string|undefined;
-  const server=localRpcServer(ipcAuthToken(home),async(method,params:any,socket)=>{
+  const server=localRpcServer(ipcToken(home),async(method,params:any,socket)=>{
     if(method==='ping')return{pid:process.pid,origin:[]};
     if(method==='codex.restart.target')return{owner:'nxbridge',session_id:'chosen',broker:{pid:process.pid,generation:'broker-generation',windowsIndependent:true}};
     if(method==='codex.restart'){

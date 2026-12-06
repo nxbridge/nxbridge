@@ -360,3 +360,21 @@ test('Mod 快速读取与完整 status 的成员事实同源，状态栏读取�
   assert.deepEqual(fast.stuck_session_result,{id:'stuck-1',line:'卡住会话的处理结果'});assert.deepEqual(full.stuck_session_result,fast.stuck_session_result);
   assert.ok(Buffer.byteLength(JSON.stringify(fast))<32*1024);
 });
+
+test('Mod 本人输入票据：并发重开只换一次，换密钥即撤旧读取通道，读取通道打开时记下绑定代次，时钟回拨不放大等待',async t=>{
+  const read=await import(pathToFileURL(path.join(PACKAGE_ROOT,'plugins/claude/hooks/mod-read.js')).href);
+  t.mock.timers.enable({apis:['Date'],now:1_000_000});
+  const sdk={env:{get:async()=>undefined}};let opens=0,release!:()=>void;
+  const gate=new Promise<void>(resolve=>release=resolve);
+  const open=async()=>{opens++;if(opens===2)await gate;return{credential:{id:'a'.repeat(64),secret:String(opens).repeat(64)},composer:true};};
+  const context={sessionId:'renew',binding:{key:'key',epoch:'E1'}};
+  await read.prepareRead(sdk,context,open);assert.equal(opens,1);
+  const transport={url:'http://127.0.0.1:1/mod-read',id:'b'.repeat(64),secret:'c'.repeat(64),bindingEpoch:'E1'};
+  read.attachRead(context,transport);
+  const state=await read.prepareRead(sdk,context,open);assert.equal(state.composerEpoch,'E1','打开读取通道时记下后台钉住的绑定代次');
+
+  const first=read.prepareRead(sdk,context,open,{renew:true,force:true}),second=read.prepareRead(sdk,context,open,{renew:true,force:true});
+  await new Promise(resolve=>setImmediate(resolve));release();await Promise.all([first,second]);
+  assert.equal(opens,2,'并发重开共用同一次重开');
+  assert.equal(state.credential.secret,'2'.repeat(64));assert.equal(state.transport,undefined,'同一编号换了密钥也算新票据，旧读取通道作废');
+});

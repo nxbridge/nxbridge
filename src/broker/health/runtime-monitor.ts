@@ -81,9 +81,8 @@ export async function collectRuntimeNotices(home:string,host:Host,sessionId:stri
   },native,timeout(3000))??[];
 }
 export async function acknowledgeRuntimeNotice(home:string,host:Host,sessionId:string,native:Native,id:string,state:'submitted'|'denied'|'unknown'|'not_submitted',error?:string,contextKey?:string,timeoutMs=3000):Promise<void>{
-  if(state==='not_submitted'&&!id.startsWith('background-completed:'))return;
   if(isBrokerOutageNotice(id)){
-    if(state==='denied'){const value=readHealthSnapshot(home,host,sessionId,contextKey,native);if(value&&sameNative(value,native)){if(host==='claude')assertClaudeSession(value.senderEndpoint?.configHome,sessionId,native);releaseBrokerOutageClaim(home,{host,peerId:value.sender.id,sessionId,...native},id);}}
+    if(state==='denied'||state==='not_submitted'){const value=readHealthSnapshot(home,host,sessionId,contextKey,native);if(value&&sameNative(value,native)){if(host==='claude')assertClaudeSession(value.senderEndpoint?.configHome,sessionId,native);releaseBrokerOutageClaim(home,{host,peerId:value.sender.id,sessionId,...native},id);}}
     return;
   }
   await retryStorageReceipt(remaining=>{

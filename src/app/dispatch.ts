@@ -2,7 +2,7 @@ import {BridgeError} from '../shared/errors.js';
 import {VERSION} from '../version.js';
 import type {Host} from '../types.js';
 import type {WrapperShell} from '../hosts/shell.js';
-import {HELP_BODY,RECOVERY_HELP} from './help.js';
+import {HELP_TEXT} from './help.js';
 const print=(value:unknown)=>process.stdout.write(JSON.stringify(value,null,2)+'\n');
 const pick=(args:string[],name:string):string|undefined=>{const i=args.indexOf(name);return i<0?undefined:args[i+1];};
 async function getHost(value:unknown):Promise<Host>{const {z}=await import('zod');return z.enum(['claude','codex']).parse(value);}
@@ -221,6 +221,6 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
       break;
     }
 
-    default:process.stderr.write(HELP_BODY+'\n'+RECOVERY_HELP+'\n');throw new BridgeError('unknown_command','未知命令：'+command+'。可用命令见上方说明。');
+    default:process.stderr.write(HELP_TEXT);throw new BridgeError('unknown_command','未知命令：'+command+'。可用命令见上方说明。');
   }
 }

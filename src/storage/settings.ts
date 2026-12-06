@@ -42,7 +42,7 @@ const ownedPrefixes=[
 ].map(family=>family+':');
 const isTombstone=(key:string)=>nullIsAbsent.has(key)||ownedPrefixes.some(prefix=>key.startsWith(prefix));
 
-const familyRange=(family:string):[string,string]=>[family+':',family+';'];
+export const familyRange=(family:string):[string,string]=>[family+':',family+';'];
 
 interface ReplacementReference{memberId:string;state?:unknown;creationPending?:unknown}
 export function replacementMayHaveStarted(value:Pick<ReplacementReference,'state'|'creationPending'>):boolean{

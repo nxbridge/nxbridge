@@ -112,17 +112,17 @@ child.on('exit',(code,signal)=>{process.exitCode=code??(signal?1:0);});}
   }
   const shadow=directories.slice(0,directories.findIndex(value=>key(value)===key(directory))).flatMap(value=>names.map(name=>path.join(value,name))).find(filename=>existsSync(filename)&&!ownsFile(filename,home));
   const notice=shadow?`PATH 中较早的 ${shadow} 会遮住本次安装的命令。请调整 PATH 顺序，或用完整命令 ${command} 运行。`:undefined;
-  const content=platform==='win32'?                          embeddedSource("cmd", `@echo off
-:: ${managedMarker(home)}
-setlocal
-set "NXBRIDGE_NODE=${node}"
-if exist "%NXBRIDGE_NODE%" goto launch
-set "NXBRIDGE_NODE="
-for /f "delims=" %%N in ('"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand ${discover}') do set "NXBRIDGE_NODE=%%N"
-if not defined NXBRIDGE_NODE exit /b 1
-:launch
-"%NXBRIDGE_NODE%" "%~dp0nxbridge.cjs" %*
-exit /b %errorlevel%
+  const content=platform==='win32'?                          embeddedSource("cmd", `@echo off\r
+:: ${managedMarker(home)}\r
+setlocal\r
+set "NXBRIDGE_NODE=${node}"\r
+if exist "%NXBRIDGE_NODE%" goto launch\r
+set "NXBRIDGE_NODE="\r
+for /f "delims=" %%N in ('"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand ${discover}') do set "NXBRIDGE_NODE=%%N"\r
+if not defined NXBRIDGE_NODE exit /b 1\r
+:launch\r
+"%NXBRIDGE_NODE%" "%~dp0nxbridge.cjs" %*\r
+exit /b %errorlevel%\r
 `)
     :                         embeddedSource("sh", `#!/bin/sh
 # ${managedMarker(home)}

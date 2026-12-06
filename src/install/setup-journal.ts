@@ -1,5 +1,5 @@
 import {embeddedSource} from "../shared/embedded-source.js";
-import { existsSync, readFileSync, mkdirSync, chmodSync, unlinkSync, lstatSync, readdirSync, renameSync, rmdirSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, chmodSync, unlinkSync, lstatSync, readdirSync, renameSync, rmdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';

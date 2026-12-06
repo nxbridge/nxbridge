@@ -10,6 +10,15 @@ import { fixture } from './support/broker-fixture.js';
 import { temporary } from './support/temporary.js';
 import {PACKAGE_ROOT} from '../shared/package-location.js';
 
+test('长标点串的非标点结尾不会阻塞文件引用解析',{timeout:3000},()=>{
+  assert.deepEqual(parseFileReferences('`src/main.ts'+'.'.repeat(100000)+'x`','/work',{platform:'linux',home:()=>"/home/example1",exists:()=>false}),[]);
+});
+
+test('中文引号、冒号和顿号隔开的裸文件引用分别识别',()=>{
+  const refs=parseFileReferences('请看：src/a.ts、src/b.ts，以及“src/c.ts”和「src/d.ts」。','/work',{platform:'linux',home:()=>"/home/example1",exists:()=>true});
+  assert.deepEqual(refs.map(ref=>ref.path),['src/a.ts','src/b.ts','src/c.ts','src/d.ts']);
+});
+
 test('引用保留行范围，兼容 Markdown、裸路径、目录与 Windows，按路径和范围去重',t=>{
   const cwd=temporary(t);
   for(const dir of ['src','plugins/claude','logs/2026','Program Files/应用'])mkdirSync(path.join(cwd,dir),{recursive:true});
@@ -63,7 +72,7 @@ test('Windows 文件提示只探测安全的本地路径，根相对路径使用
 });
 
 test('文件探测的次数按路径合并，超出预算仍保留已找到的引用',()=>{
-  const probes:string[]=[],io={platform:'linux' as const,home:()=>'/home/test',exists:(file:string)=>{probes.push(file);return file==='/project/known.ts';}};
+  const probes:string[]=[],io={platform:'linux' as const,home:()=>"/home/example1",exists:(file:string)=>{probes.push(file);return file==='/project/known.ts';}};
   const body='known.ts:1 ./known.ts#L1 known.ts:2 '+Array.from({length:400},(_,index)=>'missing-'+index+'.ts').join(' ');
   assert.deepEqual(parseFileReferences(body,'/project',io),[{path:'known.ts',start:1},{path:'known.ts',start:2}]);
   assert.equal(probes.length,256);assert.equal(new Set(probes).size,256);

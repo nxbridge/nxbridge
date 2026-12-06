@@ -1,5 +1,5 @@
 import { modelMessage } from './errors.js';
-import { call } from './mod-control.js';
+import { call, OFF_TEXT } from './mod-control.js';
 import { inputSource, attestedHuman, refuseHuman } from './human-origin.js';
 
 
@@ -19,5 +19,6 @@ export async function configurationCommand($,e){
   const source=await inputSource($,e);
   if(!attestedHuman(e,source))return refuseHuman($,'config',source,'配置命令必须由你本人在这个 Claude 窗口的输入框里提交。也可以在系统终端（Terminal.app、Windows Terminal 等，不是 Claude 里的终端面板）运行 nxbridge config。');
   const result=await call($,'config',{origin:'composer',args:e.args.trim().replace(/^config\s*/,''),agentId:e.agentId});
-  return{text:JSON.stringify(result,null,2)};
+  if(result?.disabled===true)return{text:OFF_TEXT};
+  return{text:typeof result?.text==='string'?result.text:JSON.stringify(result,null,2)};
 }

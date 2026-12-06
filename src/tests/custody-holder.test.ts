@@ -60,7 +60,8 @@ test('交接凭据仅可认领一次，整组回执释放物理连接并支持�
   }
   assert.ok(f.descriptor.expiresAt<=await startupReservationDeadline(f.home,f.reservation.token,f.request.updater));
   assert.ok(f.descriptor.expiresAt-Date.now()<=45000);
-  await assert.rejects(connectLocalRpc(address,'0'.repeat(64),1000),{code:'ipc_auth_failed'});
+  const denied=await connectLocalRpc(address,'0'.repeat(64),1000);
+  try{await assert.rejects(denied.request('status'),{code:'disconnected'});}finally{denied.close();}
   assert.equal(seals,0);
   assert.deepEqual(await f.call('seal'),{phase:'sealed',offered:3});
   await assert.rejects(f.call('seal'),{code:'handoff_rejected'});

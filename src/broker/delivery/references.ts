@@ -1,7 +1,7 @@
 import {BridgeError} from '../../shared/errors.js';
 import {type Message,type Peer} from '../../types.js';
 import type { Store } from '../../storage/store.js';
-import {markdownInline,markdownProse} from './markdown-spans.js';
+import {markdownInline,markdownProse,trimTrailingPunctuation} from './markdown-spans.js';
 
 const limit=256*1024;
 const agentId=/^\/?[\w-]+(?:\/[\w-]+)*$/;
@@ -11,7 +11,7 @@ function* referencesIn(text:string):Generator<Reference>{
     for(const match of text.slice(start,end).matchAll(/\bnxref:([^\s`<>"'“”‘’「」『』()[\]{},;，；。：！？、]*)/gu)){
       const at=start+match.index;
       if(/[\\/]/.test(text[at-1]??''))continue;
-      const token=match[1]!.replace(/[.!?:]+$/u,''),ref=/^(msg|agent):(.+)$/.exec(token);
+      const token=trimTrailingPunctuation(match[1]!,'.!?:'),ref=/^(msg|agent):(.+)$/.exec(token);
       if(!ref)continue;
       const kind=ref[1] as Reference['kind'],id=ref[2]!;
       if((kind==='agent'?agentId:/^[\w-]+$/).test(id))yield{start:at,end:at+'nxref:'.length+token.length,kind,id};

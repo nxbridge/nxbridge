@@ -3,7 +3,6 @@ import path from 'node:path';
 import {BridgeError} from '../shared/errors.js';
 
 export const ipcTokenFile=(home:string)=>path.join(home,'run','token');
-export const ipcAuthTokenFile=(home:string)=>path.join(home,'run','auth-token');
 
 function readToken(file:string):string{
   const token=readFileSync(file,'utf8').trim();
@@ -11,4 +10,3 @@ function readToken(file:string):string{
   return token;
 }
 export const ipcToken=(home:string)=>readToken(ipcTokenFile(home));
-export const ipcAuthToken=(home:string)=>readToken(ipcAuthTokenFile(home));

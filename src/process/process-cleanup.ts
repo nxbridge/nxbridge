@@ -1,10 +1,10 @@
 import path from 'node:path';
-import { existsSync, readdirSync, rmdirSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { Store } from '../storage/store.js';
 import { CodexAdapter } from '../hosts/codex/adapter.js';
 import { ClaudeAdapter } from '../hosts/claude/adapter.js';
 import { ownedProcessState } from './process-stop.js';
-import { forgetOwnedProcess, ownedProcesses, ownedRecordState, processRegistryDirectory, processRegistryRoot, releaseOwnedProcess, transferOwnedPeerToUser, retireDeadOwnedProcess, migrateRetiredCompletions } from './owned-processes.js';
+import { forgetOwnedProcess, ownedProcesses, ownedRecordState, processRegistryDirectory, processRegistryRoot, releaseOwnedProcess, transferOwnedPeerToUser, retireDeadOwnedProcess, migrateRetiredCompletions, purgeableOrphanCompletion } from './owned-processes.js';
 import { forgetNativeOwnership, nativeOwnershipRecords, saveNativeOwnership } from './owned-native.js';
 import { migrateLegacyOwnership } from './legacy-owned.js';
 import { managedRuntimes, managedRuntimeNativeState, removeManagedRuntime } from '../hosts/managed-runtimes.js';
@@ -120,7 +120,7 @@ export async function pruneProcessOwnership(home:string,purge=false):Promise<{di
       const match=/^([a-f0-9-]{36})\.json\.done$/.exec(entry.name);if(!match||!entry.isFile())continue;
       const file=path.join(directory,entry.name);
       if(existsSync(path.join(directory,match[1]+'.json'))||references.has(normalize(file)))continue;
-      try{if(statSync(file).size===0){unlinkSync(file);orphanReceiptsRemoved++;}}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')notes.push('孤立容器凭据清理未完成：'+describeError(error));}
+      try{if(purgeableOrphanCompletion(file)){unlinkSync(file);orphanReceiptsRemoved++;}}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')notes.push('孤立容器凭据清理未完成：'+describeError(error));}
     }
   }catch(error){notes.push('孤立容器凭据清理未完成：'+describeError(error));}
   if(!notes.length&&existsSync(directory)&&readdirSync(directory).length)notes.push('归属目录存在无法核验的文件，未删除。');

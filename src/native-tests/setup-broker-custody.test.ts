@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {existsSync,mkdirSync,readFileSync,readdirSync,readlinkSync,realpathSync} from 'node:fs';
 import path from 'node:path';
 import {managedMarker} from '../install/installation.js';
-import {IPC_AUTH_MANIFEST_ENTRY,pointerDetails,stageRuntime,verifyPublish} from '../install/runtime-install.js';
+import {pointerDetails,stageRuntime,verifyPublish} from '../install/runtime-install.js';
 import {updateBroker} from '../install/setup-broker.js';
 import {ensureHome} from '../ipc/home.js';
 import {brokerCall} from '../ipc/ipc.js';
@@ -49,17 +49,19 @@ test('发布协调器通过真实独立启动传送凭据，封存进程和私�
 });
 
 const predecessor=process.env.NXBRIDGE_TEST_PREVIOUS_PUBLISH;
-test('首条认证连接自动接班，真实旧版的后台 Codex 原生轮次与代次继续运行',{skip:!predecessor,timeout:170000},async t=>{
+test('新客户端先连接真实旧版，正常更新保留后台 Codex 原生轮次与代次',{skip:!predecessor,timeout:170000},async t=>{
   const source=path.join(PACKAGE_ROOT,'publish');
   const beforeManifest=verifyPublish(predecessor!);
-  assert.equal(beforeManifest.files[IPC_AUTH_MANIFEST_ENTRY],undefined,'前序必须是真实旧协议版本');
-  assert.ok(verifyPublish(source).files[IPC_AUTH_MANIFEST_ENTRY],'验收需要包含认证功能的新版发布目录');
   const fixture=await multiRuntimeFixture(t,true,1,predecessor);
   const before=await fixture.call('ping');
   assert.equal(before.runtime.buildId,beforeManifest.buildId);
-  await fixture.busy(0,'-跨协议接班');
+  await fixture.busy(0,'-旧版接班');
   const heldRequests=fixture.requests.length,candidate=await stageRuntime(fixture.home,source);
   atomicJson(path.join(fixture.home,'bin','runtime.json'),{owner:managedMarker(fixture.home),home:fixture.home,node:process.execPath,entry:candidate.entry,...pointerDetails(fixture.home,candidate)});
+  const compatible=await Promise.all(Array.from({length:4},()=>brokerCall('ping',{}, {home:fixture.home,timeout:5000})));
+  assert.ok(compatible.every(value=>value.pid===before.pid&&value.runtime.buildId===before.runtime.buildId),'新版客户端可以直接继续使用旧协调器，不自动停止或升级');
+  const updated=await updateBroker(fixture.home,candidate.manifest,brokerCall);
+  assert.equal(updated.restarted,true,JSON.stringify({...updated,error:String(updated.error)}));
   const concurrent=await Promise.all(Array.from({length:4},()=>brokerCall('ping',{}, {home:fixture.home,deadline:performance.now()+90000})));
   const after=concurrent[0]!;
   assert.notEqual(after.pid,before.pid);assert.equal(after.runtime.buildId,candidate.buildId);

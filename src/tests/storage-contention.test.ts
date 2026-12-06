@@ -39,6 +39,22 @@ test('结构已迁移且没有悬空记录时可以在其他进程持写锁期�
   finally{await release();}
 });
 
+test('旧版同版本账本补建索引，只进行索引迁移并保留历史',t=>{
+  const f=healthFixture(t),db=(f.store as any).db as DatabaseSync;
+  const saved=f.store.accept(f.pair,f.c,'既有消息','index-upgrade');
+  db.exec(`DROP INDEX messages_dispatch; DROP INDEX messages_pair_sender_state;
+    DROP INDEX messages_pair_recipient_state; DROP INDEX messages_pair_order;`);
+  db.prepare("INSERT INTO settings(key,value,updated_at) VALUES('index-upgrade-fixture','true',0)").run();
+  const next=new Store(f.filename);
+  try{
+    assert.equal(next.message(saved.id).body,saved.body);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version,5);
+    assert.equal(db.prepare("SELECT updated_at FROM settings WHERE key='index-upgrade-fixture'").get()?.updated_at,0);
+    const names=db.prepare("SELECT name FROM sqlite_schema WHERE type='index' AND name GLOB 'messages_*'").all().map(row=>row.name);
+    for(const name of ['messages_dispatch','messages_pair_sender_state','messages_pair_recipient_state','messages_pair_order','messages_pending'])assert.ok(names.includes(name),name);
+  }finally{next.close();}
+});
+
 test('保存点丢弃局部通知，已提交的通知故障不覆盖写入结果，SQLite 自行回滚保留触发错误',t=>{
   const f=healthFixture(t),sql=(f.store as any).db as DatabaseSync;
   const effects:string[]=[];

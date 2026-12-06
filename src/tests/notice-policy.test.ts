@@ -14,6 +14,14 @@ test('明确未提交可立即重排同一事实，不消费实际唤醒的冷�
   enqueue('duplicate');assert.equal(health.get(pair.id,f.c.id,'duplicate'),undefined);
 });
 
+test('迟到的未提交回执不能撤回已经确认的提交',t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),health=f.broker.deliveryHealth;
+  health.enqueue(pair.id,f.c.id,{id:'confirmed',kind:'explicit_recovery',factKey:'confirmed',message:'已确认的通知',state:'pending'});
+  assert.ok(health.prepare(pair.id,f.c.id,'confirmed'));health.outcome(pair.id,f.c.id,'confirmed','submitted');
+  assert.deepEqual(health.outcome(pair.id,f.c.id,'confirmed','pending'),[]);
+  assert.equal(health.noticeState(pair.id,f.c.id,'confirmed'),'submitted');assert.deepEqual(health.take(pair.id,f.c.id),[]);
+});
+
 test('同一事实的并发消费者只领取一批，未知提交跨实例继续去重',async t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),health=f.broker.deliveryHealth;
   for(const id of ['first','second'])health.enqueue(pair.id,f.c.id,{id,kind:'fault',factKey:'one-fact',message:'一份提醒',state:'pending'});

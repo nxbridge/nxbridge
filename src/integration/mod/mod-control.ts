@@ -37,9 +37,9 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   if(stop&&!stop.stop_hook_active&&(stop.deadline_at===undefined||stop.deadline_at<=Date.now()))return{};
   const home=execution?.home??bridgeHome(),configHome=execution?.configHome??claudeHome(),rawRequest=execution?.request??brokerCall;
   if(input.operation==='monitor'&&input.read_credential){
-    let receipt;try{receipt=readModReadReceipt(bridgeHome(),input.read_credential);}catch{                      }
-    if(receipt&&receipt.sessionId===input.sessionId&&disabledMember(bridgeHome(),{host:'claude',sessionId:receipt.sessionId,pid:receipt.native.pid,procStart:receipt.native.procStart,configHome:claudeHome()}))return offValue('monitor');
-    if(receipt&&receipt.sessionId===input.sessionId)return{notices:await collectRuntimeNotices(bridgeHome(),'claude',receipt.sessionId,receipt.native,undefined,input.mod_version,receipt.revision,{admit:false,...(input.binding?{binding:input.binding}:{})})};
+    let receipt;try{receipt=readModReadReceipt(home,input.read_credential);}catch{                      }
+    if(receipt&&receipt.sessionId===input.sessionId&&disabledMember(home,{host:'claude',sessionId:receipt.sessionId,pid:receipt.native.pid,procStart:receipt.native.procStart,configHome}))return offValue('monitor');
+    if(receipt&&receipt.sessionId===input.sessionId)return{notices:await collectRuntimeNotices(home,'claude',receipt.sessionId,receipt.native,undefined,input.mod_version,receipt.revision,{admit:false,...(input.binding?{binding:input.binding}:{})})};
   }
   const identity=execution?.identity??await claudeIdentity(z.string().parse(input.sessionId));
   if(input.operation==='control-open'){
@@ -74,18 +74,18 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   if(nativeSession)registration.endpoint.nativeSession=nativeSession;
   const native={pid:identity.pid,procStart:registration.endpoint.procStart!};
   const binding=modContextSchema.shape.binding.parse(input.binding);
-  if(input.operation==='monitor-enqueue')return queueRuntimeNotice(bridgeHome(),identity.record.sessionId,native,z.object({key:z.string(),epoch:z.string()}).parse(binding),z.string().min(1).parse(input.inbox),z.string().min(1).max(128).parse(input.notice_id),z.string().regex(/^[a-f0-9]{16}$/).parse(input.mod_revision),observation||decision?permission:undefined);
+  if(input.operation==='monitor-enqueue')return queueRuntimeNotice(home,identity.record.sessionId,native,z.object({key:z.string(),epoch:z.string()}).parse(binding),z.string().min(1).parse(input.inbox),z.string().min(1).max(128).parse(input.notice_id),z.string().regex(/^[a-f0-9]{16}$/).parse(input.mod_revision),observation||decision?permission:undefined);
 
   const passive=['register','prompt','state','observe','tip-agent','tip-sync','ref-capture','context-end','turn-stop-check','turn-completed'].includes(input.operation);
   const request=<T=any>(method:string,params:any,options:Parameters<typeof brokerCall>[2]={})=>rawRequest<T>(method,params,{...options,...(passive?{start:false,timeout:options?.timeout??2000}:{})});
 
   if(input.operation==='monitor'||input.operation==='monitor-prepare'){
     let deferred=false;
-    const notices=await collectRuntimeNotices(bridgeHome(),'claude',identity.record.sessionId,native,undefined,typeof input.mod_version==='string'?input.mod_version:undefined,registration.endpoint.modRevision,{admit:modMonitorAdmission(input),...(binding?{binding}:{}),...(input.operation==='monitor-prepare'?{noticeId:z.string().parse(input.notice_id),readyBoundary:input.ready_boundary===true,onDeferred:()=>{deferred=true;}}:{})});
+    const notices=await collectRuntimeNotices(home,'claude',identity.record.sessionId,native,undefined,typeof input.mod_version==='string'?input.mod_version:undefined,registration.endpoint.modRevision,{admit:modMonitorAdmission(input),...(binding?{binding}:{}),...(input.operation==='monitor-prepare'?{noticeId:z.string().parse(input.notice_id),readyBoundary:input.ready_boundary===true,onDeferred:()=>{deferred=true;}}:{})});
     return{notices,...(deferred?{deferred:true}:{})};
   }
   if(input.operation==='monitor-ack'){
-    await acknowledgeRuntimeNotice(bridgeHome(),'claude',identity.record.sessionId,native,z.string().parse(input.notice_id),z.enum(['submitted','denied','unknown','not_submitted']).parse(input.state),typeof input.error==='string'?input.error:undefined);return{recorded:true};
+    await acknowledgeRuntimeNotice(home,'claude',identity.record.sessionId,native,z.string().parse(input.notice_id),z.enum(['submitted','denied','unknown','not_submitted']).parse(input.state),typeof input.error==='string'?input.error:undefined);return{recorded:true};
   }
   registration.contextStart=input.operation==='context-start'||input.contextStart===true;
   if(binding)registration.expectedBinding=binding;

@@ -12,7 +12,7 @@ import {RuntimeRecoveryHold} from '../shared/errors.js';
 
 async function harness(options:{deferPrompts?:boolean;noticeTurnId?:string;noticeBody?:string;startNoticeBeforeReceipt?:boolean}={}){
   let lastSelection:any;const timeouts=new Map<string,number|undefined>();
-  const handlers:{event:string;filter:any;run:Function;recover?:Function}[]=[],checks:any[]=[],calls:any[]=[],nativeCalls:any[]=[],statuses:(string|undefined)[]=[],toasts:string[]=[],ticks:Function[]=[],prompts:any[]=[],appends:any[]=[];
+  const handlers:{event:string;filter:any;run:Function;recover?:Function}[]=[],checks:any[]=[],calls:any[]=[],nativeCalls:any[]=[],statuses:(string|undefined)[]=[],toasts:string[]=[],logs:string[]=[],ticks:Function[]=[],prompts:any[]=[],appends:any[]=[];
   const mod=await import(pathToFileURL(path.join(PACKAGE_ROOT,'plugins/claude/hooks/register.js')).href);
   const control=await import(pathToFileURL(path.join(PACKAGE_ROOT,'plugins/claude/hooks/mod-control.js')).href);
   mod.register((event:string,filter:unknown,run?:Function)=>{const handler={event,filter:run?filter:undefined,run:run??filter as Function,recover:undefined as Function|undefined};assert.ok(handler.filter||!handlers.some(h=>h.event===event&&!h.filter),'原生 Mod 不允许重复的通用事件钩子');handlers.push(handler);return{catch:(recover:Function)=>{handler.recover=recover;}};});
@@ -26,7 +26,7 @@ async function harness(options:{deferPrompts?:boolean;noticeTurnId?:string;notic
     fs:{read:async(file:string)=>{const files=responses.files as Record<string,string>|undefined;if(files&&file in files)return files[file];throw Error('missing '+file);}},agent:{list:async()=>[{id:'child'}]},
 
     prompt:{submit:async(input:any)=>{const pending={...input,skipHooks:true};if(options.deferPrompts){queuedPrompts.push(pending);return{};}return consumePrompt(pending);}},
-    tool:{check:async(args:any)=>{checks.push(args);const verdict=(responses as any)['tool-check'];if(verdict instanceof Error)throw verdict;return verdict??{decision:'ask'};},register:async(spec:{name:string})=>({tool:'mcp__nxbridge__'+spec.name}),call:async()=>{throw Error('原生表单必须使用 ui.ask');}},command:{register:async()=>{},run:async(input:any)=>{commandRuns.push(input);return input.command==='effort'?(responses['effort-current']??{text:''}):{text:'Reloaded'};}},ui:{status:(text:string|undefined)=>statuses.push(text),toast:(text:string)=>toasts.push(text),ask:async(question:string,options:any)=>{
+    tool:{check:async(args:any)=>{checks.push(args);const verdict=(responses as any)['tool-check'];if(verdict instanceof Error)throw verdict;return verdict??{decision:'ask'};},register:async(spec:{name:string})=>({tool:'mcp__nxbridge__'+spec.name}),call:async()=>{throw Error('原生表单必须使用 ui.ask');}},command:{register:async()=>{},run:async(input:any)=>{commandRuns.push(input);return input.command==='effort'?(responses['effort-current']??{text:''}):{text:'Reloaded'};}},ui:{status:(text:string|undefined)=>statuses.push(text),toast:(text:string)=>toasts.push(text),log:(text:string,options:{to?:string})=>{assert.equal(options?.to,'debug');logs.push(text);},ask:async(question:string,options:any)=>{
       const result=await run('tool.call',{tool:'AskUserQuestion',questions:[{question,header:options.header,options:options.options?.map((label:string)=>({label,description:''})),multiSelect:options.multiSelect===true}]},async(input:unknown)=>{nativeCalls.push(input);if(nativeResult instanceof Error)throw nativeResult;return typeof nativeResult==='function'?nativeResult(input):nativeResult;});
       if(uiFailure)throw uiFailure;
       if(result.deny)throw Error(result.deny);
@@ -59,7 +59,7 @@ async function harness(options:{deferPrompts?:boolean;noticeTurnId?:string;notic
   };
   const runningTicks=new Set<Function>();
 
-  return{snapshot:(operation='status')=>control.call($,operation),timeouts,checks,calls,nativeCalls,statuses,toasts,prompts,appends,commandRuns,flush:async()=>{for(const fn of deferred.splice(0))await fn();},consumePrompt:async()=>{assert.ok(queuedPrompts.length,'没有待消费的原生提示');return consumePrompt(queuedPrompts.shift());},session:(id:string)=>{sessionId=id;},tick:async()=>{for(const fn of ticks){if(runningTicks.has(fn))continue;runningTicks.add(fn);try{await fn();}finally{runningTicks.delete(fn);}}},run,fail:(detail?:unknown)=>{failure=detail?JSON.stringify(detail):'断连';},error:(operation:string,detail:unknown)=>{errors[operation]=JSON.stringify(detail);},nativeResult:(value:unknown)=>{nativeResult=value;},uiFailure:(value:Error)=>{uiFailure=value;},response:(operation:string,value:unknown)=>{responses[operation]=value;},waitResult:(value:unknown)=>{waitResult=value;}};
+  return{snapshot:(operation='status')=>control.call($,operation),timeouts,checks,calls,nativeCalls,statuses,toasts,logs,prompts,appends,commandRuns,flush:async()=>{for(const fn of deferred.splice(0))await fn();},consumePrompt:async()=>{assert.ok(queuedPrompts.length,'没有待消费的原生提示');return consumePrompt(queuedPrompts.shift());},session:(id:string)=>{sessionId=id;},tick:async()=>{for(const fn of ticks){if(runningTicks.has(fn))continue;runningTicks.add(fn);try{await fn();}finally{runningTicks.delete(fn);}}},run,fail:(detail?:unknown)=>{failure=detail?JSON.stringify(detail):'断连';},error:(operation:string,detail:unknown)=>{errors[operation]=JSON.stringify(detail);},nativeResult:(value:unknown)=>{nativeResult=value;},uiFailure:(value:Error)=>{uiFailure=value;},response:(operation:string,value:unknown)=>{responses[operation]=value;},waitResult:(value:unknown)=>{waitResult=value;}};
 }
 
 const stopEvent=(prompt_id:string,stop_hook_active=false)=>({session_id:'session',prompt_id,stop_hook_active,background_tasks:[],session_crons:[]});
@@ -294,6 +294,7 @@ test('Mod 空闲监测重报同一完成事实，收到重复确认前保留原�
   assert.equal(calls().length,1);assert.deepEqual(h.commandRuns,[]);
   h.response('monitor',()=>{throw Error('监测连接也暂时中断');});
   await h.tick();assert.equal(calls().length,1);assert.deepEqual(h.commandRuns,[]);
+  assert.match(h.logs.at(-1)!,/^nxbridge monitor loop: .*监测连接也暂时中断/);
   h.response('monitor',{notices:[]});
   await h.tick();assert.equal(calls().length,2);assert.deepEqual(h.commandRuns,[{command:'reload-plugins'}]);
   await h.tick();assert.equal(calls().length,2);assert.equal(h.prompts.length,0,'只重报事实，未唤醒模型');
@@ -1378,15 +1379,6 @@ test('Mod 上报加载时的插件版本，状态栏按集成问题给出用户�
   h.response('status',status([{code:'hooks_restart_required',peerId:'a',owner:'user'},{code:'hooks_restart_required',peerId:'b',owner:'nxbridge'}]));await h.tick();
   assert.match(h.statuses.at(-1)!,/nxbridge 后台的 Codex 会在空闲时自动按原会话重启.*自己开的/);
 
-  h.response('status',status([{code:'legacy_ipc_retired',peerId:'codex-peer',host:'codex',owner:'user',name:'旧窗口',resume_command:'codex resume 会话'}]));await h.tick();
-  assert.match(h.statuses.at(-1)!,/你开的 Codex 窗口「旧窗口」还在用升级前的旧组件，已和新版 nxbridge 断开：等它空闲后退出.*codex resume 会话/);
-  h.response('status',status([{code:'legacy_ipc_retired',peerId:'codex-peer',host:'codex',owner:'nxbridge'},{code:'hooks_refresh_pending',peerId:'codex-peer'}]));await h.tick();
-  assert.match(h.statuses.at(-1)!,/后台 Codex 还在用升级前的旧组件.*nxbridge restart codex --member codex-peer，按原会话重启它/);assert.doesNotMatch(h.statuses.at(-1)!,/你开的|自己开的|自动/);
-  h.response('status',status([{code:'legacy_ipc_retired',peerId:'claude-peer',host:'claude',owner:'user',name:'另一窗口'}]));await h.tick();
-  assert.match(h.statuses.at(-1)!,/你开的 Claude 窗口「另一窗口」里的 nxbridge 备用组件.*关闭后重新打开/);assert.doesNotMatch(h.statuses.at(-1)!,/codex resume|restart codex/);
-  h.response('status',status([{code:'legacy_ipc_retired',peerId:'bg-claude',host:'claude',owner:'nxbridge'}]));await h.tick();
-  assert.match(h.statuses.at(-1)!,/后台 Claude.*nxbridge open claude --member bg-claude.*\/resume/);
-
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'waiting_idle'}]));await h.tick();assert.match(h.statuses.at(-1)!,/后台 Codex 空闲后，nxbridge 会自动按原会话重启它/);assert.doesNotMatch(h.statuses.at(-1)!,/信任/);
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'held',exit_command:'nxbridge unpair --member codex-peer'}]));await h.tick();assert.match(h.statuses.at(-1)!,/暂时还不能按原来的设置恢复，已暂停投递；原因修好后会自动恢复，不想等可运行 nxbridge unpair --member codex-peer 解除配对（会作废还没发出的消息/);
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'held',retry_command:'nxbridge restart codex --member codex-peer'}]));await h.tick();assert.match(h.statuses.at(-1)!,/自动重启没能确认完成.*nxbridge restart codex --member codex-peer/);
@@ -2011,9 +2003,16 @@ test('Mod 状态命令只返回简短人类文本，共用模型兜底',async()=
   assert.equal(errors.modelMessage(Error('未映射错误')),MODEL_ERROR_FALLBACK);assert.equal(errors.referenceDeny('reason'),referenceDeny('reason'));
 });
 
+test('后台出错时 Mod 读 stderr 最后一个 JSON 行，前面的运行时警告不影响 code、phase 与 uncertain',async()=>{
+  const errors=await import(pathToFileURL(path.join(PACKAGE_ROOT,'plugins/claude/hooks/errors.js')).href);
+  const line=JSON.stringify({code:'storage_busy',message:'存储忙',model_message:'busy',uncertain:false,phase:'prepare'});
+  const parsed=errors.processError('(node:1) ExperimentalWarning: x\r\n'+line+'\r\n','failed');
+  assert.deepEqual({code:parsed.code,model_message:parsed.model_message,uncertain:parsed.uncertain,phase:parsed.phase,message:parsed.message},{code:'storage_busy',model_message:'busy',uncertain:false,phase:'prepare',message:'存储忙'});
+  const raw=errors.processError('崩溃了','failed');assert.equal(raw.message,'崩溃了');assert.equal(raw.uncertain,true);assert.equal(raw.code,undefined);
+});
 test('真实问答控制入口显式输出模型错误字段，Mod 保留原因而不读取人类 message',async()=>{
   const child=spawnSync(process.execPath,['--no-warnings',path.join(PACKAGE_ROOT,'dist','question-control.js')],{input:JSON.stringify({operation:'invalid'}),encoding:'utf8',windowsHide:true});
-  assert.equal(child.status,1);const detail=JSON.parse(child.stderr.trim());assert.equal(detail.code,'invalid_arguments');assert.equal(detail.model_message,detail.message);assert.match(detail.model_message,/operation:/);assert.doesNotMatch(detail.model_message,/\p{Script=Han}/u);
+  assert.equal(child.status,1);const detail=JSON.parse(child.stderr.trim());assert.equal(detail.code,'invalid_arguments');assert.equal(typeof detail.message,'string');assert.match(detail.model_message,/operation:/);assert.doesNotMatch(detail.model_message,/\p{Script=Han}/u);
   const h=await harness();await h.run('session.start',{});h.error('answer',{...detail,message:'不能将人类中文错误作为模型提示'});
   const result=await h.run('tool.call',{tool:'mcp__nxbridge__answer_question',request_id:'q',answers:{问题:'答案'},rationale:'理由',tool_use_id:'answer'});
   assert.ok(result.deny.endsWith(detail.model_message));assert.doesNotMatch(result.deny,/不能将人类中文错误/);
@@ -2503,15 +2502,19 @@ test('Mod 读不到状态时 reload_plugins 不说无需重载，本轮结束照
   }
 });
 
-test('Mod 在时子代理不能经插件备用 MCP 工具读取主会话搭档消息或改动配对，主会话照常可用',async()=>{
+test('Mod 在时子代理不能使用插件备用 MCP 的任何工具或代答搭档问题，主会话照常可用',async()=>{
   const h=await harness();await h.run('session.start',{});
-  for(const name of ['read_messages','receive_messages','checkpoint','set_enabled','config','choose_partner']){
+  const fallbackDeny='nxbridge fallback tools: root session only; subagent -> native SendMessage to nxbridge:codex (subagent policy applies)';
+
+  for(const name of ['send_message','status','read_messages','receive_messages','checkpoint','set_enabled','config','choose_partner','select_partner','partner_profile','recover_partner','future_tool']){
     let reached=0;const tool='mcp__plugin_nxbridge_codex__'+name;
-    assert.deepEqual(await h.run('tool.call',{tool,agentId:'child',tool_use_id:'child-'+name},async()=>{reached++;return{};}),{deny:'nxbridge '+name+': root session only'});
+    assert.deepEqual(await h.run('tool.call',{tool,agentId:'child',tool_use_id:'child-'+name},async()=>{reached++;return{};}),{deny:fallbackDeny},name);
     await h.run('tool.call',{tool,tool_use_id:'root-'+name},async()=>{reached++;return{};});
     assert.equal(reached,1,name);
   }
-  let sent=0;await h.run('tool.call',{tool:'mcp__plugin_nxbridge_codex__send_message',agentId:'child',tool_use_id:'child-send'},async()=>{sent++;return{};});assert.equal(sent,1,'发信与状态不在本次范围');
+  let answered=0;
+  assert.deepEqual(await h.run('tool.call',{tool:'mcp__nxbridge__answer_question',agentId:'child',request_id:'q',action:'ask_user',tool_use_id:'child-answer'},async()=>{answered++;return{};}),{deny:'nxbridge answer_question: root session only'});
+  assert.equal(answered,0);assert.equal(h.calls.some(c=>c.operation==='answer'),false,'子代理的代答不进入后台');assert.equal(h.nativeCalls.length,0,'不在主会话轮次上弹表单');
 });
 
 test('Mod 只在本人输入的命令和本人补额上附带本人输入凭据，缺少能力时重开一次票据且不反复重开',async()=>{
@@ -2542,4 +2545,14 @@ test('Mod 本人输入凭据被后台拒收时立即重开一次票据再试，�
   await h.run('command.run',{command:'nxbridge',args:'on',origin:{kind:'composer'}});
   const switches=h.calls.filter(c=>c.operation==='switch');
   assert.deepEqual(switches.slice(-2).map(c=>c.composer_credential),[credential,fresh]);assert.equal(opens,2);
+});
+
+test('Mod 本窗口关闭时配对码和配置命令说明已关闭，不再输出原始结果或「undefined」窗口名；配置命令用后台给的可读文字',async()=>{
+  const h=await harness();await h.run('session.start',{});
+  h.response('config',{entries:[],text:'nxbridge 配置（/cfg）：'});
+  assert.equal((await h.run('command.run',{command:'nxbridge',args:'config list',origin:{kind:'composer'}})).text,'nxbridge 配置（/cfg）：');
+  h.response('switch',{enabled:false,disabled:true,code:'member_disabled',message:'off'});
+  await h.run('command.run',{command:'nxbridge',args:'off',origin:{kind:'composer'}});
+  for(const args of ['pair 1234','config list'])
+    assert.equal((await h.run('command.run',{command:'nxbridge',args,origin:{kind:'composer'}})).text,'本窗口的 nxbridge 已关闭（输入 /nxbridge on 打开）',args);
 });

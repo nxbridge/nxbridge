@@ -2,7 +2,7 @@ import {type BigIntStats} from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 import {setImmediate as yieldToIo} from 'node:timers/promises';
 import { codexChildResult, codexQueuedAgentMetadata } from './codex-subagent-read.js';
-import {currentRollout,matchesRolloutSeam,parseCodexRolloutRecord,readRolloutSeam,rolloutHeader,rolloutReads,RolloutFrames,sameRollout,sameRolloutVersion,scanRollout,settleRollout,type RolloutSeam} from './codex-rollout.js';
+import {currentRollout,matchesRolloutSeam,parseCodexRolloutRecord,readRolloutSeam,rolloutHeader,rolloutReads,rolloutRecordPrefix,RolloutFrames,sameRollout,sameRolloutVersion,scanRollout,settleRollout,type RolloutFrame,type RolloutSeam} from './codex-rollout.js';
 
 interface Final {itemId:string;text:string;at:number}
 interface Injection {messageId:string;itemId:string;historySequence:number}
@@ -223,6 +223,16 @@ function accept(cursor:Cursor,line:Buffer,sessionId:string):void{
   }
 }
 
+function oversized(cursor:Cursor,frame:Extract<RolloutFrame,{kind:'oversize'}>):void{
+  if(frame.nul)return resetEvidence(cursor);
+  const {type,payload}=rolloutRecordPrefix(frame.head);
+
+  if(type==='response_item'&&(payload.type==='function_call_output'||payload.type==='custom_tool_call_output')
+    &&(cursor.active||!cursor.offeredCall||payload.call_id!==undefined&&payload.call_id!==cursor.offeredCall.id)){
+    cursor.queuedAgentMetadata=false;
+  }else resetEvidence(cursor);
+}
+
 const empty=(status:CodexTurnEvidence['status']):CodexTurnEvidence=>({status,caughtUp:false,turns:[],bytesRead:0});
 
 
@@ -271,7 +281,7 @@ async function read(file:string,sessionId:string,key:string,fd:FileHandle,stat:B
       snapshotSeam=await readRolloutSeam(read,limit);
       bytesRead=await scanRollout(read,frames,limit,frame=>{
         if(frame.kind==='line')accept(active,frame.bytes,sessionId);
-        else if(frame.kind==='oversize')resetEvidence(active);
+        else if(frame.kind==='oversize')oversized(active,frame);
       },performance.now()+SCAN_MS);
       cursor.seam=frames.offset===limit?snapshotSeam:await readRolloutSeam(read,frames.offset);
     }

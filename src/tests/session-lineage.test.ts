@@ -19,6 +19,15 @@ function actor(store:Store,peerId:string,callId='call'):Actor{
   return{host:peer.host,sessionId:peer.sessionId!,callId,binding:{key:binding.key,epoch:binding.epoch}};
 }
 
+test('会话索引只缩小候选，不能用与成员记录不符的身份接续会话',t=>{
+  const store=new Store(':memory:');t.after(()=>store.close());
+  const unrelated=store.register(registration('codex','original')),wanted=store.register(registration('codex','wanted'));
+  (store as any).db.prepare('UPDATE peers SET session_id=? WHERE id=?').run('wanted',unrelated.id);
+  assert.equal(store.find('codex','wanted')?.id,wanted.id);
+  assert.equal(store.register(registration('codex','wanted')).id,wanted.id);
+  assert.equal(store.getPeer(unrelated.id)?.sessionId,'original');
+});
+
 test('会话迁移保留旧配对、成员、消息及调用幂等，重复打开不再迁移',t=>{
   const temp=temporaryDirectory(),file=path.join(temp.directory,'legacy.db'),{DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
   const db=new DatabaseSync(file),c={...registration('claude','c'),id:'member-c',owner:'user',state:'ready',updatedAt:1},x={...c,id:'member-x',host:'codex',sessionId:'x'};

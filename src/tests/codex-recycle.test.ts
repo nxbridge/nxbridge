@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { HealthStorage } from '../broker/health/contracts.js';
 import { CodexRecycle, codexRecycleFenced, type CodexRecycleOperation, type CodexRecyclePorts, type CodexRecycleWork } from '../broker/recovery/codex-recycle.js';
-import { ManagedRecovery, recoveryUserStep, type ManagedIncident } from '../broker/recovery/managed-recovery.js';
+import { ManagedRecovery, recoveryUserStep } from '../broker/recovery/managed-recovery.js';
 import { BridgeError } from '../shared/errors.js';
 import type { Pair, Peer } from '../types.js';
 
@@ -267,7 +267,7 @@ test('预检发现进展变化时产生新确认，未消费停止机会',async(
 });
 
 test('停止请求持久化后协调器退出，仅沿用同一代次和停止期限',async()=>{
-  const f=fixture(),stop=f.ports.stop;
+  const f=fixture();
   let deadline:number|undefined;
   f.ports.stop=async(_old,end,_guard,markSignal)=>{deadline=end;markSignal();throw new Error('停止结果未知');};
   await f.run();const held=f.want('held');

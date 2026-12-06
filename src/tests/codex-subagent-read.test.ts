@@ -4,6 +4,7 @@ import { appendFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { captureCodexSubagentReadFloor, readCodexSampledSubagentCompletions, readCodexSubagentCompletions, readCodexSubagentContinuation, type CodexSubagentReadCandidate } from '../hosts/codex/codex-subagent-read.js';
+import {readCodexRolloutHeader,withRolloutSync} from '../hosts/codex/codex-rollout.js';
 import { temporary } from './support/temporary.js';
 
 const sessionId='parent-session',parentTurn='parent-turn',agentId='child-session',agentPath='/root/child';
@@ -266,16 +267,61 @@ test('最后一轮的推理和最终答复可证明采样但不能证明继续�
   assert.deepEqual(await f.continuation(pending),{verified:true,read:new Set([pending.key]),continued:new Set(),closedTurnId:parentTurn});
 });
 
-async function readPositions(t:TestContext,filename:string):Promise<number[]>{
+async function readPositions(t:TestContext,filename:string,beforeRead?:(position:number)=>void):Promise<number[]>{
   const file=await open(filename,'r');
   const type=Object.getPrototypeOf(file) as Pick<typeof file,'read'>;
   const read=type.read as (this:typeof file,buffer:Buffer,offset:number,length:number,position:number)=>Promise<unknown>;await file.close();
   const positions:number[]=[];
   t.mock.method(type,'read',function(this:typeof file,buffer:Buffer,offset:number,length:number,position:number){
-    positions.push(position);return read.call(this,buffer,offset,length,position);
+    positions.push(position);beforeRead?.(position);return read.call(this,buffer,offset,length,position);
   });
   return positions;
 }
+
+test('会话身份读取允许持续追加，原位重写则不能沿用旧快照',async t=>{
+  const f=fixture(t);
+  assert.equal(withRolloutSync(f.file,sessionId,(_fd,_stat,header)=>{
+    f.append(event('token_count'));return header.meta.id;
+  },{allowAppend:true}),sessionId);
+  assert.equal(withRolloutSync(f.file,sessionId,(_fd,_stat,header)=>{
+    writeFileSync(f.file,JSON.stringify(meta)+'\n'+JSON.stringify({type:'response_item',payload:{output:'改'.repeat(100)}})+'\n');
+    return header.meta.id;
+  },{allowAppend:true}),undefined);
+  let appends=0;
+  await readPositions(t,f.file,position=>{
+    if(position===0&&appends<2){appends++;f.append(event('token_count'));}
+    else if(position>0&&appends===2){appends++;f.append(event('token_count'));}
+  });
+  assert.equal((await readCodexRolloutHeader(f.file,sessionId))?.meta.id,sessionId);
+  assert.equal(appends,3);
+});
+
+test('扫描中追加的回滚先保留待确认项，下次只读取未扫过的后缀',async t=>{
+  const f=fixture(t),pending=f.completion();
+  f.append(nativeCompleted(pending.childTurnId),v2Meta,nativeResult(91),sampled(91,parentTurn,'function_call'));
+  const boundary=statSync(f.file).size;
+  let appended=false;
+  const positions=await readPositions(t,f.file,position=>{
+    if(position===0&&!appended){appended=true;f.append(event('thread_rolled_back'),event('task_started','new-parent'));}
+  });
+  assert.deepEqual(await f.continuation(pending),{verified:false,read:new Set(),continued:new Set()});
+  assert.ok(appended);positions.length=0;
+  assert.deepEqual(await f.continuation(pending),{verified:true,read:new Set(),continued:new Set(),openTurnId:'new-parent'});
+  assert.ok(positions.length>0&&positions.every(position=>position>=boundary-128));
+});
+
+test('回滚后从该记录末尾计算续读窗口，完整保留下一轮的开始',async t=>{
+  const f=fixture(t);
+  f.append(event('thread_rolled_back'));
+  const boundary=statSync(f.file).size;
+  f.append(event('task_started','new-parent'));
+  assert.equal((await f.continuation()).openTurnId,'new-parent');
+  const padding=Buffer.alloc(32*1024*1024-(statSync(f.file).size-boundary),32);
+  for(let i=0;i<padding.length;i+=65536)padding[i]=10;
+  padding[padding.length-1]=10;
+  appendFileSync(f.file,padding);
+  assert.equal((await f.continuation()).openTurnId,'new-parent');
+});
 
 test('新增完整记录增量读取，重复结果撤销已取得的继续工作证明',async t=>{
   const f=fixture(t),pending=f.completion(),positions=await readPositions(t,f.file);

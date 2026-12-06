@@ -10,10 +10,6 @@ import type { TestContext } from 'node:test';
 import { temporaryDirectory } from '../tests/support/temporary.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import { brokerCall,ensureBroker } from '../ipc/ipc.js';
-import {connectLegacyMigrationRpc} from '../ipc/legacy-upgrade.js';
-import {ipcToken} from '../ipc/token.js';
-import {ipcAddress} from '../shared/local-paths.js';
-import {activeRuntime,IPC_AUTH_MANIFEST_ENTRY,legacyBrokerRuntime,verifyPublish} from '../install/runtime-install.js';
 import {delay} from '../shared/time.js';
 import {resolveCli} from '../process/host-command.js';
 import { processIdentity } from '../process/process.js';
@@ -40,17 +36,7 @@ export async function multiRuntimeFixture(t:TestContext,installed=false,routeCou
 
   const control=await configClient(config,home);try{await control.request('config/read',{});}finally{await control.close();}
   if(installed)assert.equal((await setupPublish(initialPublish) as any).installed,true);else(await ensureBroker(home)).close();
-  const legacy=initialPublish&&!verifyPublish(initialPublish).files[IPC_AUTH_MANIFEST_ENTRY]&&await legacyBrokerRuntime(home,performance.now()+10000);
-  let oldConnection:ReturnType<typeof connectLegacyMigrationRpc>|undefined;
-  t.after(async()=>{(await oldConnection?.catch(()=>undefined))?.close();});
-  const call=async<T=any>(method:string,params:any={})=>{
-    if(legacy&&activeRuntime(home)?.buildId===legacy.buildId){
-
-      const connection=await(oldConnection??=connectLegacyMigrationRpc(home,ipcAddress(home),ipcToken(home),legacy,10000));
-      return connection.request<T>(method,params,{timeout:60000});
-    }
-    return brokerCall<T>(method,params,{home,timeout:60000});
-  },status=()=>call('status');
+  const call=<T=any>(method:string,params:any={})=>brokerCall<T>(method,params,{home,timeout:60000}),status=()=>call('status');
   const wait=async(check:()=>boolean|Promise<boolean>,reason:string,timeout=60000)=>{const end=Date.now()+timeout;while(!await check()){
     if(Date.now()>=end){let brokerLog='';try{brokerLog=readFileSync(path.join(home,'run','broker.log'),'utf8').slice(-10000);}catch{}
       assert.fail(reason+'；'+JSON.stringify({errors,status:await status(),events:await call('events'),requests:requests.map(request=>request.input),brokerLog}));}

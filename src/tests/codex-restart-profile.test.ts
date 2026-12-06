@@ -9,6 +9,7 @@ import { codexRestartSourceId, completeRestartProfile, exitedRestartProfileSourc
 import { CodexAdapter } from '../hosts/codex/adapter.js';
 import { DEFAULT_CONFIG } from '../config/defaults.js';
 import { readSessionProfile, resumeSession, snapshotLiveSession, verifyResumedSession, requireExactRestartProfile, readLiveServiceTier, verifyRestartProfileCurrent, planCodexResume, sandboxCandidate, type SessionProfile } from '../hosts/codex/codex-session-profile.js';
+import {ROLLOUT_HEADER_BYTES} from '../hosts/codex/codex-rollout.js';
 import { removeManagedRuntime, runtimeFor, saveManagedRuntime, type ManagedRuntime } from '../hosts/managed-runtimes.js';
 import { managedMarker } from '../install/installation.js';
 import type { RpcClient } from '../ipc/rpc.js';
@@ -103,6 +104,32 @@ test('写入已结束时接纳完整无换行对象；坏 UTF-8 不能变成有�
   assert.equal((await readSessionProfile(file,id)).pendingTail,true);
   assert.equal((await readSessionProfile(file,id,{abandonedTail:true})).verified,false);
   appendFileSync(file,'\n');assert.equal((await readSessionProfile(file,id)).verified,false);
+});
+
+test('已超出首条记录预算的文件不再等待追加，原位替换后重新核验身份',async t=>{
+  const file=path.join(temporary(t),'long-head.jsonl'),id='long-head',head=row('session_meta',{id,instructions:'x'.repeat(ROLLOUT_HEADER_BYTES)});
+  writeFileSync(file,head.slice(0,ROLLOUT_HEADER_BYTES));
+  assert.equal((await readSessionProfile(file,id)).pendingTail,true);
+  appendFileSync(file,head.slice(ROLLOUT_HEADER_BYTES,ROLLOUT_HEADER_BYTES+1));
+  for(const tail of ['',head.slice(ROLLOUT_HEADER_BYTES+1)+update(id,persisted)]){
+    appendFileSync(file,tail);
+    const profile=await readSessionProfile(file,id);
+    assert.equal(profile.verified,false);assert.equal(profile.pendingTail,undefined);
+  }
+  writeFileSync(file,row('session_meta',{id})+update(id,persisted));
+  assert.equal((await readSessionProfile(file,id)).verified,true);
+});
+
+test('原写入者退出后明确报告截断的 UTF-8，保留会话历史和消息',async t=>{
+  const home=temporary(t),sessions=path.join(home,'sessions'),id='truncated-utf8',file=path.join(sessions,id+'.jsonl');
+  mkdirSync(sessions);
+  const partial=Buffer.from(update(id,{...persisted,model:'新模型'}));
+  const bytes=Buffer.concat([Buffer.from(row('session_meta',{id})+update(id,persisted)),partial.subarray(0,partial.indexOf(Buffer.from('新'))+1)]);
+  writeFileSync(file,bytes);
+  assert.equal((await readSessionProfile(file,id)).pendingTail,true);
+  const adapter=new CodexAdapter({...DEFAULT_CONFIG,codexHome:home},home);t.after(()=>adapter.close());
+  await assert.rejects(adapter.interruptedHistory({owner:'nxbridge',id:'test-peer',sessionId:id} as Peer,{configHome:home},()=>{}),{code:'history_invalid_utf8'});
+  assert.deepEqual(fs.readFileSync(file),bytes);
 });
 
 test('轮换后大小和修改时间相同，精确文件编号仍使旧权限快照失效',async t=>{

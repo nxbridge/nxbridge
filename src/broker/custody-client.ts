@@ -1,6 +1,5 @@
-import {activeRuntime,legacyBrokerRuntime,ownsRuntime,runtimeManifest} from '../install/runtime-install.js';
+import {activeRuntime,ownsRuntime,runtimeManifest} from '../install/runtime-install.js';
 import {connectLocalRpc} from '../ipc/ipc.js';
-import {connectLegacyMigrationRpc} from '../ipc/legacy-upgrade.js';
 import type {RpcClient} from '../ipc/rpc.js';
 import {processIdentity,probeProcesses} from '../process/process.js';
 import {BridgeError} from '../shared/errors.js';
@@ -13,14 +12,7 @@ import {custodyAddress,custodyDeadlines,CUSTODY_MANIFEST_ENTRY,emptyCustodyResul
 
 async function connectCustody(home:string,descriptor:CustodyDescriptor,deadline:number):Promise<RpcClient>{
   const address=custodyAddress(home,descriptor.updateId);
-  try{return await connectLocalRpc(address,descriptor.ticket,remainingTime(deadline,2000),2*1024*1024);}
-  catch(error){
-    if((error as {code?:string}).code!=='ipc_peer_closed')throw error;
-
-    const legacy=await legacyBrokerRuntime(home,deadline);
-    if(!legacy||!sameGeneration(legacy,descriptor.expected))throw error;
-    return connectLegacyMigrationRpc(home,address,descriptor.ticket,descriptor.expected,remainingTime(deadline,5000));
-  }
+  return connectLocalRpc(address,descriptor.ticket,remainingTime(deadline,2000),2*1024*1024);
 }
 
 export async function custodyCall<T>(home:string,descriptor:CustodyDescriptor,method:'status'|'seal'|'abort',deadline:number,timeout=1500):Promise<T>{

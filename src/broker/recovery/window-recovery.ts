@@ -15,6 +15,10 @@ import {memberEnabled} from '../member-control.js';
 interface PendingWindow {peerId:string;input:RegisterInput;state:'unverified'|'choice';deadline:number;nextAt:number}
 interface WindowSource {peer:Peer;pairId?:string;endpoints:Endpoint[];binding?:string;hostingHome?:string}
 interface ManagedConflict {memberId:string;sessionId:string;pairId:string;input:RegisterInput;detached:boolean;reason?:string}
+function recoveryWindow(input:RegisterInput){
+  const endpoint=input.endpoint;
+  return registrationWindow(input)??(endpoint.mode==='app-server'&&endpoint.pid&&endpoint.procStart&&endpoint.configHome?{host:input.host,configHome:normalizedHome(endpoint.configHome),pid:endpoint.pid,procStart:endpoint.procStart}:undefined);
+}
 const stateKey='windowRecoveryPending';
 const proofWindowMs=60000,proofRetryMs=5000;
 const verifying=(value:PendingWindow|undefined)=>value?.state==='unverified'&&Date.now()<value.deadline;
@@ -119,7 +123,7 @@ export class WindowRecovery {
 
     if(this.managedRejoin&&!(input.host==='codex'&&options.managedCodexChecked)){try{const rejoined=await this.managedRejoin(input);if(rejoined)return rejoined;}catch(error){if(!(error instanceof BridgeError)||error.code!=='managed_proof_unverified')throw error;managedUnverified=true;}}
     if(input.kind==='subagent'||input.kind==='unknown')return this.store.register(input);
-    const endpoint=input.endpoint,window=registrationWindow(input)??(endpoint.mode==='app-server'&&endpoint.pid&&endpoint.procStart&&endpoint.configHome?{host:input.host,configHome:normalizedHome(endpoint.configHome),pid:endpoint.pid,procStart:endpoint.procStart}:undefined);if(!window)return this.store.register(input);
+    const endpoint=input.endpoint,window=recoveryWindow(input);if(!window)return this.store.register(input);
     const key=windowKey(window),known=this.store.bindings.get(key),provisional=this.store.setting<{peerId:string}>('pendingCodex:'+key);
     const exact=this.store.peers().find(peer=>peer.host===input.host&&peer.sessionId===input.sessionId&&this.store.endpoints(peer.id).some(ep=>ep.pid===window.pid&&ep.procStart===window.procStart&&ep.configHome&&normalizedHome(ep.configHome)===window.configHome&&ep.address===endpoint.address));
     const existing=known?.active?known.peerId:provisional?.peerId??exact?.id;
@@ -178,9 +182,11 @@ export class WindowRecovery {
       const peer=this.store.register(input);this.remember(peer,input,unknown||blocked?'unverified':'choice');
       if(!blocked)for(const old of candidates){
         this.checkSource(old);if(this.blockedSource(old.peer))continue;
-        const conflict:ManagedConflict={memberId:peer.id,sessionId:input.sessionId,pairId:old.pairId!,input,detached:false};
+        const previous=this.store.setting<ManagedConflict>('managedSessionConflict:'+old.peer.id),priorWindow=previous?.detached===true?recoveryWindow(previous.input):undefined;
+        const detached=previous?.detached===true&&previous.memberId===peer.id&&previous.sessionId===input.sessionId&&previous.pairId===old.pairId&&priorWindow!==undefined&&windowKey(priorWindow)===key;
+        const conflict:ManagedConflict={memberId:peer.id,sessionId:input.sessionId,pairId:old.pairId!,input,detached};
         this.store.setSetting('managedSessionConflict:'+old.peer.id,conflict);
-        await this.detach(old,conflict);
+        if(!detached)await this.detach(old,conflict);
       }
       return peer;
     }

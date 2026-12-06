@@ -65,7 +65,7 @@ for(const [entry,required] of [['mcp-entry.mjs',{claude:true,codex:true}],['mod-
 
 test('显式正式来源可替换手工未知构建，保留配对、未知投递、禁用状态且忽略旧 adopt 文件',async t=>{
   const f=fixture(t);await setup({home:f.home},f.services);
-  const old=activeRuntime(f.home)!,buildId='0.1.1-0badcafe0001',directory=path.join(f.home,'runtime',buildId);
+  const old=activeRuntime(f.home)!,buildId='0.1.1-9adde6a52f32',directory=path.join(f.home,'runtime',buildId);
   renameSync(old.directory,directory);
   for(const name of ['publish.json','.nxbridge-runtime.json']){
     const file=path.join(directory,name);atomicJson(file,{...readJson<any>(file),buildId});

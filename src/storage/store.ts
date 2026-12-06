@@ -15,7 +15,7 @@ import { liveProcess } from '../process/process.js';
 import type { PartnerQuestion } from '../integration/mcp/questions.js';
 import { runtimeProfile } from '../broker/profiles/runtime-profile.js';
 import {emptyDeliveryCounts,type DeliveryCounts} from '../broker/health/contracts.js';
-import { initializeSchema } from './schema.js';
+import { initializeSchema, RECONCILABLE_MESSAGE_STATES } from './schema.js';
 import { hookContextMatches, registrationWindow, SessionBindings, windowKey } from '../integration/hooks/session-bindings.js';
 import { PairSelections } from '../broker/pairing/pair-selection.js';
 import { memberEnabled } from '../broker/member-control.js';
@@ -23,7 +23,7 @@ import type { NativeApproval } from '../hosts/claude/claude-inbound.js';
 import { codexEvidenceContext, observeCodexPermission } from '../hosts/codex/codex-permission.js';
 import { forgetPeerRecovery, repairPeerRecovery } from '../broker/recovery/peer-recovery-state.js';
 import { FaultBoundary } from '../broker/fault-boundary.js';
-import { deleteSetting, retireForwardingSettings, writeSetting } from './settings.js';
+import { deleteSetting, familyRange, retireForwardingSettings, writeSetting } from './settings.js';
 
 type Row = Record<string, unknown>;
 export type MessageFacts=Pick<Message,'id'|'pairId'|'from'|'to'|'state'|'createdAt'|'updatedAt'|'inReplyTo'|'replyExpected'>;
@@ -167,14 +167,19 @@ export class Store {
   getPeer(id:string):Peer|undefined{const row=statement(this.db,'SELECT * FROM peers WHERE id=?').get(id);return row?this.readPeer(row):undefined;}
   hasPeer(id:string):boolean{return !!statement(this.db,'SELECT 1 FROM peers WHERE id=?').get(id);}
   peer(id: string): Peer { const peer=this.getPeer(id);if(!peer)throw new BridgeError('peer_missing','会话不存在。');return peer; }
-  peersForSession(host:Host,sessionId:string):Peer[]{return statement(this.db,'SELECT * FROM peers WHERE host=? AND session_id=?').all(host,sessionId).flatMap(row=>{const peer=this.readPeer(row);return peer?[peer]:[];});}
+  peersForSession(host:Host,sessionId:string):Peer[]{
+
+    return statement(this.db,'SELECT * FROM peers WHERE host=? AND session_id=? ORDER BY rowid').all(host,sessionId).flatMap(row=>{
+      const peer=this.readPeer(row);return peer?.host===host&&peer.sessionId===sessionId?[peer]:[];
+    });
+  }
   find(host: Host, sessionId: string, address?:string): Peer | undefined {
     const rows=this.peersForSession(host,sessionId).filter(peer=>!address||this.endpoints(peer.id).some(e=>e.address===address));
     if(rows.length>1)throw new BridgeError('ambiguous_context','同一会话在多个原生窗口中打开，请重新加载插件以核验当前窗口。');
     return rows[0];
   }
   resolve(actor: Actor): Peer | undefined {
-    const child=actor.via?this.peers().filter(p=>p.host===actor.host&&p.sessionId===actor.sessionId&&p.kind==='subagent').find(p=>!actor.binding||p.rootBinding?.key===actor.binding.key):undefined;
+    const child=actor.via?this.peersForSession(actor.host,actor.sessionId).find(p=>p.kind==='subagent'&&(!actor.binding||p.rootBinding?.key===actor.binding.key)):undefined;
     if(child?.rootBinding){
       const root=this.bindings.get(child.rootBinding.key);
       if(!root||root.epoch!==child.rootBinding.epoch||actor.binding&&actor.binding.epoch!==root.epoch)throw new BridgeError('stale_context','子代理所属的根对话已改变，旧回调不能发信。');
@@ -209,7 +214,7 @@ export class Store {
     const window=registrationWindow(input),binding=window?this.bindings.get(windowKey(window)):undefined;
     if(input.expectedBinding){
       const expected=this.bindings.get(input.expectedBinding.key),native=window??registrationWindow({...input,kind:'root'});
-      const parent=input.kind==='subagent'?this.peers().find(p=>p.sessionId===input.parentId&&p.host===input.host&&(p.id===expected?.peerId||p.rootBinding?.key===expected?.key&&p.rootBinding?.epoch===expected?.epoch)):undefined;
+      const parent=input.kind==='subagent'&&input.parentId!==undefined?this.peersForSession(input.host,input.parentId).find(p=>p.id===expected?.peerId||p.rootBinding?.key===expected?.key&&p.rootBinding?.epoch===expected?.epoch):undefined;
       if(!expected?.active||expected.host!==input.host||expected.epoch!==input.expectedBinding.epoch||!native||expected.key!==windowKey(native)||(input.kind==='subagent'?!parent:expected.sessionId!==input.sessionId))throw new BridgeError('stale_context','原操作所属上下文已经改变。');
     }
     if(binding?.active&&input.boundaryStartedAt!==undefined&&!this.bindings.acceptsBoundary(binding,input.sessionId,input.boundaryStartedAt))throw new BridgeError('stale_context','原生回调开始后对话已经切换，未更新新上下文。');
@@ -230,7 +235,14 @@ export class Store {
       previous=this.peer(reopen.peerId);
     }
     if(!previous){
-      const matches=this.peers().filter(p=>p.host===input.host&&p.sessionId===input.sessionId&&(input.endpoint.processKind!=='app-server'||!this.bindings.current(p.id)&&this.endpoints(p.id).some(e=>{const native=e.native??e;return native.pid===input.endpoint.pid&&native.procStart===input.endpoint.procStart;}))&&(input.endpoint.mode!=='app-server'||this.endpoints(p.id).some(e=>e.mode==='app-server'&&e.address===input.endpoint.address)));
+      const matches=this.peersForSession(input.host,input.sessionId).filter(p=>{
+        const appServer=input.endpoint.processKind==='app-server',matchAddress=input.endpoint.mode==='app-server';
+        if(!appServer&&!matchAddress)return true;
+        if(appServer&&this.bindings.current(p.id))return false;
+        const endpoints=this.endpoints(p.id);
+        return (!appServer||endpoints.some(e=>{const native=e.native??e;return native.pid===input.endpoint.pid&&native.procStart===input.endpoint.procStart;}))&&
+          (!matchAddress||endpoints.some(e=>e.mode==='app-server'&&e.address===input.endpoint.address));
+      });
 
       if(!window){if(matches.length>1)throw new BridgeError('ambiguous_context','会话对应多个窗口，需要重新加载插件。');previous=matches[0];}
       else if(matches.length===1&&!this.bindings.current(matches[0]!.id)&&this.endpoints(matches[0]!.id).some(e=>e.mode!=='app-server'&&e.pid===window.pid&&e.procStart===window.procStart))previous=matches[0];
@@ -240,7 +252,7 @@ export class Store {
     const peer:Peer={...previous,id:previous?.id ?? randomUUID(),host:input.host,sessionId:input.sessionId,cwd:input.cwd,name:input.name ?? previous?.name ?? input.host,kind:input.kind ?? previous?.kind ?? 'root',parentId:input.parentId ?? previous?.parentId ?? null,owner:previous?.owner ?? 'user',state:reopen?'ready':previous?.state==='paused'?'paused':input.state ?? (previous?.state==='offline'||firstEndpoint?'ready':previous?.state) ?? 'ready',permission:input.permission&&input.permission!=='unknown'?input.permission:previous?.permission??'unknown',...runtimeProfile(previous??{},input),updatedAt:Date.now()};
     if(peer.kind==='subagent'&&peer.parentId){
       const native=registrationWindow({...input,kind:'root'}),root=native?this.bindings.get(windowKey(native)):undefined;
-      const parents=this.peers().filter(p=>p.host===input.host&&p.sessionId===peer.parentId&&(root?p.id===root.peerId||p.rootBinding?.key===root.key:this.endpoints(p.id).some(e=>e.address===input.endpoint.address)));
+      const parents=this.peersForSession(input.host,peer.parentId).filter(p=>root?p.id===root.peerId||p.rootBinding?.key===root.key:this.endpoints(p.id).some(e=>e.address===input.endpoint.address));
       if(parents.length===1){const parent=parents[0]!,origin=parent.rootBinding??this.bindings.current(parent.id);peer.rootPeerId=parent.rootPeerId??parent.id;if(origin)peer.rootBinding={key:origin.key,epoch:origin.epoch};}
     }
     delete peer.launchFailure;
@@ -334,7 +346,7 @@ export class Store {
       const target=this.peer(id);
       if(target.host!==input.host)throw new BridgeError('invalid_adoption','接续成员的宿主不一致。');
       const window=registrationWindow(input),binding=window&&this.bindings.get(windowKey(window));
-      const existing=provisionalId?this.peer(provisionalId):binding?.active?this.peer(binding.peerId):this.peers().find(p=>p.id!==id&&p.host===input.host&&p.sessionId===input.sessionId&&!this.bindings.current(p.id)&&this.endpoints(p.id).some(e=>e.epoch===input.endpoint.epoch&&e.address===input.endpoint.address));
+      const existing=provisionalId?this.peer(provisionalId):binding?.active?this.peer(binding.peerId):this.peersForSession(input.host,input.sessionId).find(p=>p.id!==id&&!this.bindings.current(p.id)&&this.endpoints(p.id).some(e=>e.epoch===input.endpoint.epoch&&e.address===input.endpoint.address));
       if(existing && existing.id!==id){
         const sameNative=window?this.endpoints(existing.id).some(e=>e.pid===window.pid&&e.procStart===window.procStart&&e.configHome&&windowKey({...window,configHome:e.configHome})===windowKey(window)):input.endpoint.mode==='app-server'&&input.endpoint.pid&&input.endpoint.procStart&&input.endpoint.configHome&&!this.bindings.current(existing.id)&&existing.sessionId===input.sessionId&&this.endpoints(existing.id).some(e=>e.mode==='app-server'&&e.address===input.endpoint.address&&e.epoch===input.endpoint.epoch&&e.pid===input.endpoint.pid&&e.procStart===input.endpoint.procStart&&e.configHome&&sameDirectory(e.configHome,input.endpoint.configHome!));
         if(provisionalId&&(existing.host!==input.host||!sameNative))throw new BridgeError('context_changed','临时成员不属于本次核验的原生窗口。');
@@ -478,13 +490,16 @@ export class Store {
       FROM messages m LEFT JOIN settings s ON s.key='ref:message:'||m.id
       WHERE m.pair_id=? AND CASE WHEN s.key IS NULL THEN m.snapshot_required=0 WHEN json_valid(s.value) THEN json_type(s.value,'$')='text' END
       ORDER BY m.rowid DESC LIMIT 128`).all(pairId):[];
-    const prefix='ref:agent:'+peerId+':',agents=statement(this.db,'SELECT key,value FROM settings WHERE key>=? AND key<? ORDER BY updated_at DESC,rowid DESC LIMIT 128').all(prefix,prefix.slice(0,-1)+';');
+    const range=familyRange('ref:agent:'+peerId),prefix=range[0],agents=statement(this.db,'SELECT key,value FROM settings WHERE key>=? AND key<? ORDER BY updated_at DESC,rowid DESC LIMIT 128').all(...range);
     return[...messages.map(r=>({kind:'msg' as const,id:r.id as string,text:sqliteText(r.text)})),...agents.flatMap(r=>{const id=String(r.key).slice(prefix.length),text=this.decode<unknown>('agent_reference',String(r.key),String(r.value));return typeof text==='string'?[{kind:'agent' as const,id,text}]:[];})];
   }
   deliveryCounts(pairId:string,senderId:string):DeliveryCounts{
     const counts=emptyDeliveryCounts();
     for(const r of statement(this.db,'SELECT state,count(*) AS count FROM messages WHERE pair_id=? AND sender=? GROUP BY state').all(pairId,senderId))if(Object.hasOwn(counts,r.state as string))counts[r.state as keyof DeliveryCounts]=Number(r.count);
     return counts;
+  }
+  pairPendingCount(pairId:string):number{
+    return Number(statement(this.db,"SELECT count(*) AS count FROM messages WHERE pair_id=? AND state IN ('accepted','sending','runtimeQueued','held','unknown')").get(pairId)!.count);
   }
   deliveryAdmissionCounts(pairId:string,senderId:string):{held:number;expired:number;refused:number;unknown:number;latest_at?:number}{
     const counts={held:0,expired:0,refused:0,unknown:0},rows=statement(this.db,"SELECT state,count(*) AS count,max(updated_at) AS latest FROM messages WHERE pair_id=? AND sender=? AND state IN ('held','expired','refused','unknown') GROUP BY state").all(pairId,senderId);let latest:number|undefined;
@@ -497,7 +512,7 @@ export class Store {
     return times.length?Math.min(...times):undefined;
   }
   uncertain(): Message[] {return statement(this.db,'SELECT '+messageFields+" FROM messages WHERE state='unknown' ORDER BY rowid").all().map(messageFrom);}
-  reconcilable(peerId?:string):{id:string;to:string}[]{return statement(this.db,"SELECT id,recipient FROM messages WHERE state IN ('unknown','runtimeQueued')"+(peerId?' AND recipient=?':'')+' ORDER BY rowid').all(...(peerId?[peerId]:[])).map(r=>({id:r.id as string,to:r.recipient as string}));}
+  reconcilable(peerId?:string):{id:string;to:string}[]{return statement(this.db,'SELECT id,recipient FROM messages WHERE state IN '+RECONCILABLE_MESSAGE_STATES+(peerId?' AND recipient=?':'')+' ORDER BY rowid').all(...(peerId?[peerId]:[])).map(r=>({id:r.id as string,to:r.recipient as string}));}
   recoverEmbeddedReceipts():void{
     this.transaction(()=>{for(const row of statement(this.db,"SELECT id,sender,recipient FROM messages WHERE state='runtimeQueued' AND evidence=? AND recipient IN (SELECT id FROM peers WHERE host='codex')").all('宿主 PostToolUse 确认取件工具完成'))if(memberEnabled(this,this.peer(row.sender as string))&&memberEnabled(this,this.peer(row.recipient as string)))this.transition(row.id as string,'contextObserved','历史宿主 PostToolUse 回执确认取件输出进入上下文；修正旧版 queued 状态');});
   }

@@ -15,16 +15,17 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),outpu
 
 const output=outputFlag<0?path.join(root,'publish'):path.resolve(process.argv[outputFlag+1]??'');
 if(outputFlag>=0&&(!process.argv[outputFlag+1]||existsSync(output)))throw Error('--output 需要一个尚不存在的目录：'+output);
-synchronizeVersions(root);
-synchronizeModRevision(root);
-synchronizeIdentityRevision(root);
+const check=process.argv.includes('--check');
+synchronizeVersions(root,{check});
+synchronizeModRevision(root,{check});
+synchronizeIdentityRevision(root,{check});
 const documents=[['docs/user-guide.md','README.md'],['LICENSE','LICENSE']].map(([source,name])=>{
   const filename=path.join(root,source);if(!existsSync(filename))throw Error('发布构建缺少必需文件：'+source);
   return{name,text:readFileSync(filename,'utf8').replaceAll('\r\n','\n')};
 });
 
 rmSync(output,{recursive:true,force:true});mkdirSync(output);
-const common={tsconfig:path.join(root,'tsconfig.json'),bundle:true,minify:true,treeShaking:true,legalComments:'none',sourcemap:false,charset:'utf8',target:'node24',logLevel:'warning'};
+const common={absWorkingDir:root,tsconfig:path.join(root,'tsconfig.json'),bundle:true,minify:true,treeShaking:true,legalComments:'none',sourcemap:false,charset:'utf8',target:'node24',logLevel:'warning'};
 
 const wrapped={...common,lineLimit:120};
 const metadata=JSON.parse(readFileSync(path.join(root,'package.json'),'utf8'));
@@ -96,7 +97,6 @@ for(const meta of metafiles)for(const [file,item]of Object.entries(meta.outputs)
   }
 }
 async function copy(directory,target){
-  mkdirSync(target,{recursive:true});
   const entries=readdirSync(directory,{withFileTypes:true}),bundledInputs=new Set();
   if(entries.some(item=>item.isFile()&&item.name==='register.js')){
     const result=await build({...common,platform:'neutral',format:'esm',entryPoints:[path.join(directory,'register.js')],outfile:path.join(target,'register.js'),metafile:true});metafiles.push(result.metafile);
@@ -110,32 +110,34 @@ async function copy(directory,target){
     if(item.isDirectory()){await copy(source,destination);continue;}
 
     if(!item.isFile()||item.name==='runtime.json'||bundledInputs.has(source))continue;
+    mkdirSync(target,{recursive:true});
     if(/\.[cm]?js$/.test(item.name)){
       const result=await transform(readFileSync(source,'utf8'),{minify:true,legalComments:'none',sourcemap:false,charset:'utf8',target:'node24',loader:'js'});writeFileSync(destination,result.code,'utf8');
     }else if(item.name.endsWith('.json'))writeFileSync(destination,JSON.stringify(JSON.parse(readFileSync(source,'utf8')))+'\n','utf8');
-    else if(item.name.endsWith('.md'))writeFileSync(destination,readFileSync(source,'utf8').replace(/<!--[\s\S]*?-->/g,'').trim()+'\n','utf8');
+    else if(item.name.endsWith('.md'))writeFileSync(destination,readFileSync(source,'utf8').replaceAll('\r\n','\n').replace(/<!--[\s\S]*?-->/g,'').trim()+'\n','utf8');
     else throw Error('未声明的发布文件：'+source);
   }
 }
 await copy(path.join(root,'plugins'),path.join(output,'plugins'));
-writeFileSync(path.join(output,'nxbridge-collaboration.md'),readFileSync(path.join(root,'docs/collaboration.md'),'utf8').replace(/<!--[\s\S]*?-->/g,'').trim()+'\n','utf8');
+writeFileSync(path.join(output,'nxbridge-collaboration.md'),readFileSync(path.join(root,'docs/collaboration.md'),'utf8').replaceAll('\r\n','\n').replace(/<!--[\s\S]*?-->/g,'').trim()+'\n','utf8');
 for(const document of documents)writeFileSync(path.join(output,document.name),document.text,'utf8');
 mkdirSync(path.join(output,'tools'));
 writeFileSync(path.join(output,'tools','collect-macos-evidence.mjs'),"import '../macos-evidence.mjs';\n",'utf8');
-writeFileSync(path.join(output,'tools','macos-validation.md'),readFileSync(path.join(root,'tools','macos-validation.md'),'utf8'),'utf8');
+writeFileSync(path.join(output,'tools','macos-validation.md'),readFileSync(path.join(root,'tools','macos-validation.md'),'utf8').replaceAll('\r\n','\n'),'utf8');
 const notices=thirdPartyNotices(metafiles,root);writeFileSync(path.join(output,'THIRD-PARTY-NOTICES.md'),notices.text,'utf8');
 writeFileSync(path.join(output,'broker-custody-v1'),'1\n','utf8');
-writeFileSync(path.join(output,'broker-ipc-auth-v1'),'1\n','utf8');
-for(const dependency of notices.packages.filter(item=>item.review))process.stderr.write('第三方许可证需要人工审阅：'+dependency.name+'@'+dependency.version+' '+dependency.license+'\n');
-const files={};
+const review=notices.packages.filter(item=>item.review);
+if(review.length)throw Error('第三方许可证需要人工审阅，未生成发布清单：\n'+review.map(item=>item.name+'@'+item.version+' '+item.license).join('\n'));
+const files=Object.create(null);
 function hashes(directory,prefix=''){
-  for(const item of readdirSync(directory,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))){
+  for(const item of readdirSync(directory,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)){
     const filename=path.join(directory,item.name),relative=prefix+item.name;
     if(item.isDirectory())hashes(filename,relative+'/');else files[relative]=createHash('sha256').update(readFileSync(filename)).digest('hex');
   }
 }
 hashes(output);
-const version=metadata.version,dependencies=metadata.dependencies,buildId=version+'-'+createHash('sha256').update(JSON.stringify({files,dependencies})).digest('hex').slice(0,12);
+const version=metadata.version,dependencies=Object.fromEntries(Object.keys(metadata.dependencies).sort().map(name=>[name,metadata.dependencies[name]]));
+const buildId=version+'-'+createHash('sha256').update(JSON.stringify({files,dependencies})).digest('hex').slice(0,12);
 writeFileSync(path.join(output,'publish.json'),JSON.stringify({owner:'nxbridge-publish-v1',version,buildId,files,dependencies})+'\n','utf8');
 const size=directory=>existsSync(directory)?readdirSync(directory,{withFileTypes:true}).reduce((total,item)=>total+(item.isDirectory()?size(path.join(directory,item.name)):statSync(path.join(directory,item.name)).size),0):0;
 process.stdout.write(JSON.stringify({buildId,totalBytes:size(output),bundles:{'nxbridge.mjs':statSync(path.join(output,'nxbridge.mjs')).size,'question-control.mjs':statSync(path.join(output,'question-control.mjs')).size},dependencyBytes,licenses:notices.packages,oldDistAndNodeModulesBytes:size(path.join(root,'dist'))+size(path.join(root,'node_modules'))},null,2)+'\n');

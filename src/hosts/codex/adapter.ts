@@ -51,7 +51,7 @@ import { catalogCodexThreads, observeCodexThreadIdentity, readCodexThread, readC
 import { classifyCodexPermission, codexRuntimeEvidence } from './codex-permission.js';
 import { startOwnedCodex, unloadFailedOwnedCodex } from '../owned-launch-policy.js';
 import type { PermissionClass } from '../../types.js';
-import { materializeCodexResumeSettings, resumeSession, readSessionProfile, sessionFile, planCodexResume, planTakenOverCodexResume, verifyCodexResumeAck, verifyResumedSession, verifyRestartProfileCurrent, readAppliedSessionSettings, persistedServiceTier, withPersistedCodexPermission, type SessionProfile, type SessionPolicy } from './codex-session-profile.js';
+import { materializeCodexResumeSettings, resumeSession, readSessionProfile, sessionFile, planTakenOverCodexResume, verifyCodexResumeAck, verifyResumedSession, verifyRestartProfileCurrent, readAppliedSessionSettings, persistedServiceTier, withPersistedCodexPermission, type SessionProfile, type SessionPolicy } from './codex-session-profile.js';
 import {verifyCodexResumePrerequisites} from './codex-resume-prerequisites.js';
 import { CodexOwnedRoutes, exitedOwnedCodexRoute, ownedCodexLease, type OwnedCodexRoute } from './codex-owned-routes.js';
 import { CodexNativeRpc, codexStartedTurn, submitCodexMutation } from './codex-native-rpc.js';
@@ -103,7 +103,7 @@ export function codexContextReceipts(item:any,turnId:unknown):CodexContextReceip
 
 export function codexAgentPath(sessionId:string,agentId:string,transcript:string,parentTranscript:string):string|undefined{
 
-  const metadata=(filename:string,id:string)=>withRolloutSync(filename,id,(_fd,_snapshot,header)=>header.meta);
+  const metadata=(filename:string,id:string)=>withRolloutSync(filename,id,(_fd,_snapshot,header)=>header.meta,{allowAppend:true});
   const parent=metadata(parentTranscript,sessionId),meta=metadata(transcript,agentId);
   if(parent?.session_id!==sessionId||meta?.session_id!==sessionId)throw new BridgeError('unverified_parent','子代理及根元数据与 hook 身份不符。');
   return typeof meta.agent_path==='string'?meta.agent_path:undefined;
@@ -152,6 +152,7 @@ async function openAppServerTransport(endpoint:string,config:BridgeConfig,bearer
   signal?.addEventListener('abort',abort,{once:true});
 
   const rpc=new CodexNativeRpc(message=>socket.send(JSON.stringify(message)),()=>socket.close(),endpoint,undefined,()=>{
+    if(socket.readyState!==WebSocket.OPEN)throw new DeliveryError('disconnected','Codex 连接已开始关闭，未写入请求。');
     if(socket.bufferedAmount>4*1024*1024)throw new BridgeError('rpc_backpressure','Codex 那边的写入还在排队，稍后自动重试。');
   });
   codexTransports.set(rpc,{id:randomUUID(),closed:new Promise(resolve=>socket.once('close',()=>resolve())),terminate:abort,detachAbort});
@@ -247,7 +248,10 @@ export class CodexAdapter extends EventEmitter {
       guard();
     }
     const recovered=await readSessionProfile(file,id,{abandonedTail:true});guard();
-    if(!recovered.verified||!recovered.complete||nativeGenerations(runtimes())!==generations)
+    const sameWriters=nativeGenerations(runtimes())===generations;
+    if(sameWriters&&recovered.invalidUtf8)
+      throw new RuntimeRecoveryHold('history_invalid_utf8','原会话历史包含无效的 UTF-8 字节，Codex 无法读取；消息已保留。');
+    if(!sameWriters||!recovered.verified||!recovered.complete)
       throw new RuntimeRecoveryHold('history_writer_unverified','核验期间历史或后台进程发生变化，消息已保留。');
     return recovered;
   }
@@ -1094,8 +1098,7 @@ export class CodexAdapter extends EventEmitter {
       if(!await beforeSubmit()||changed())return;
       let result:any;
       let submitted=false;
-      try{result=await deliveryStep(()=>rpc.request('turn/start',{threadId:peer.sessionId,input:[{type:'text',text:HEALTH_WAKE_NOTICE}],...origin},{mutation:true,writeAhead:()=>{submitted=true;}}),signal,()=>submitted);}
-      catch(error){if(error instanceof DeliveryError)throw error;throw Object.assign(new DeliveryError('wake_result_unknown','未取得原生唤醒结果。',true),{cause:error});}
+      result=await submitCodexMutation('turn/start',options=>deliveryStep(()=>rpc.request('turn/start',{threadId:peer.sessionId,input:[{type:'text',text:HEALTH_WAKE_NOTICE}],...origin},{...options,writeAhead:()=>{options.writeAhead?.();submitted=true;}}),signal,()=>submitted));
       if(typeof result?.turn?.id!=='string'||!result.turn.id)throw new DeliveryError('wake_result_unknown','原生唤醒缺少轮次回执，结果未知。',true);
       return result.turn.id;
     });

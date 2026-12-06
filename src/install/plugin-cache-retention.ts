@@ -48,6 +48,7 @@ async function restoreRetainedCaches(home:string,dryRun=false):Promise<string[]>
   const savedRoot=backupRoot(home,value.root);
   const restored:string[]=[];
   if(value.phase!=='restored')for(const cache of value.caches){
+    let changed=false;
     const root=path.join(cache.hostHome,'plugins','cache','nxbridge-local','nxbridge');
     if(!sameDirectory(path.dirname(cache.directory),root)||!sameDirectory(path.dirname(cache.backup),savedRoot))fail(file,'缓存恢复位置与原安装记录不符');
     safeParent(cache.hostHome,cache.directory);safeParent(savedRoot,cache.backup);
@@ -55,6 +56,7 @@ async function restoreRetainedCaches(home:string,dryRun=false):Promise<string[]>
       const current=fileHashes(cache.directory);
       if(Object.entries(current).some(([file,hash])=>cache.files[file]!==hash))fail(cache.directory,'旧缓存位置已有不同内容，未覆盖');
       if(!isDeepStrictEqual(current,cache.files)){
+        changed=true;
         const contents=new Map<string,Buffer>();
         if(!isDeepStrictEqual(fileHashes(cache.backup,[],contents),cache.files))fail(cache.backup,'旧缓存副本已改变');
 
@@ -66,6 +68,7 @@ async function restoreRetainedCaches(home:string,dryRun=false):Promise<string[]>
         if(!isDeepStrictEqual(fileHashes(cache.directory),cache.files))fail(cache.directory,'补齐期间旧缓存发生变化');
       }
     }else{
+      changed=true;
 
       const stage=path.join(path.dirname(root),'.nxbridge-restore-'+randomUUID());
       try{
@@ -75,7 +78,7 @@ async function restoreRetainedCaches(home:string,dryRun=false):Promise<string[]>
         mkdirSync(root,{recursive:true});await retryWindowsFileOperationAsync(()=>rename(stage,cache.directory),cache.directory);await syncDirectoryAsync(root);
       }finally{await removeDirectory(stage);}
     }
-    restored.push(cache.directory);
+    if(changed)restored.push(cache.directory);
   }
 
   if(value.phase!=='restored')await atomicJsonAsync(file,{...value,phase:'restored'});
@@ -132,9 +135,9 @@ async function retainCodexCaches<T>(home:string,hostHomes:string[],targetVersion
     catch(readError){referenced=(readError as NodeJS.ErrnoException).code!=='ENOENT';}
     if(!referenced&&existsSync(root))await removeDirectory(backupRoot(home,root));throw error;
   }
-  let value:T;
-  try{value=await work();}finally{await restoreRetainedCaches(home);}
-  return{value,restored:directories,unretained};
+  let value:T,restored:string[];
+  try{value=await work();}finally{restored=await restoreRetainedCaches(home);}
+  return{value,restored,unretained};
 }
 
 

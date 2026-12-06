@@ -10,7 +10,6 @@ import {BridgeError,DeliveryError,describeError} from '../../shared/errors.js';
 import {otherHost,type Actor,type BridgeConfig,type Endpoint,type Peer,type Pair} from '../../types.js';
 import {codexHome} from '../../shared/local-paths.js';
 import {sameDirectory} from '../../shared/files.js';
-import {readLegacyAdmission} from '../../ipc/legacy-admission.js';
 import {Questions} from '../../integration/mcp/questions.js';
 import {runtimeProfile} from '../profiles/runtime-profile.js';
 import {type PartnerProfiles} from '../profiles/partner-profile.js';
@@ -298,17 +297,11 @@ export class BrokerHealthCoordinator {
 
   integrationIssues(peerId:string,includeMessage=false){
       const peer=this.environment.store.peer(peerId),owner=peer.owner,issues=this.services.pairAnomalies.issues(peerId);
-      const legacy=readLegacyAdmission(this.environment.home);
 
       const homes=this.environment.store.endpoints(peerId).filter(endpoint=>endpoint.active).map(endpoint=>endpoint.configHome??this.environment.config.codexHome??codexHome());
       const configHome=!homes.length?this.environment.config.codexHome??codexHome():homes.every(home=>sameDirectory(home,homes[0]!))?homes[0]:undefined;
-      if(peer.kind==='root'&&peer.state!=='offline'&&legacy?.closed&&legacy.clients.some(client=>client.host===peer.host&&client.sessionId===peer.sessionId&&(!client.peerId||client.peerId===peer.id))&&this.environment.store.endpoints(peer.id).some(endpoint=>endpoint.active)){
-        const action=peer.host==='codex'?(owner==='nxbridge'?`等它空闲后运行 nxbridge restart codex --member ${peer.id}`:`退出该 Codex 窗口后恢复原会话${configHome&&peer.sessionId?'（'+codexResumeCommand(peer.sessionId,configHome)+'）':''}`)
-          :owner==='nxbridge'?`运行 nxbridge open claude --member ${peer.id} 接到前台，关闭后用 /resume 重新打开`:'把该 Claude 窗口关闭后重新打开（/resume 可回到原会话）';
-        issues.push({kind:'legacy_ipc_retired',message:'该会话还在用升级前的旧版 nxbridge 组件，过渡期已结束，已与新版断开：'+action});
-      }
       return issues.map(issue=>({peerId,host:peer.host,code:issue.kind,...(includeMessage||issue.kind==='launch_failed'?{message:issue.message}:{}),
-        ...(['hooks_restart_required','legacy_ipc_retired','contract_inactive','subagent_completion_held'].includes(issue.kind)?{owner,...(owner==='user'&&peer.sessionId?{session_id:peer.sessionId,name:peer.name,...(peer.host==='codex'&&configHome?{resume_command:codexResumeCommand(peer.sessionId,configHome)}:{})}:{})}:{}),
+        ...(['hooks_restart_required','contract_inactive','subagent_completion_held'].includes(issue.kind)?{owner,...(owner==='user'&&peer.sessionId?{session_id:peer.sessionId,name:peer.name,...(peer.host==='codex'&&configHome?{resume_command:codexResumeCommand(peer.sessionId,configHome)}:{})}:{})}:{}),
         ...(issue.kind==='hooks_trust_required'&&configHome&&!sameDirectory(configHome,codexHome())?{config_home:configHome}:{}),
         ...(issue.kind==='launch_failed'?{retry_command:'nxbridge open '+peer.host+' --member '+peer.id}:{}),
         ...(issue.kind==='mcp_cleanup_incomplete'?{processes:(readMcpCleanup(this.environment.store,peer)?.survivors??[]).map(({pid,image})=>({pid,...(image?{image}:{})}))}:{})}));

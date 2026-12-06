@@ -28,24 +28,51 @@ export async function runService(home=bridgeHome()):Promise<void>{
   const custodyEnv=process.env[CUSTODY_ENV];
   const descriptor=custodyEnv?parseCustodyDescriptor(custodyEnv):undefined;
   const trace=descriptor&&process.platform==='win32'?brokerStartupDiagnostics(home,descriptor.buildId,descriptor.expected):undefined;
+  let broker:Broker|undefined,started:Promise<void>|undefined,server:Awaited<ReturnType<typeof listenServiceBroker>>|undefined;
+  let runtime:Awaited<ReturnType<typeof registerRuntimeProcess>>|undefined,store:Store|undefined,ownership:Awaited<ReturnType<typeof registerCurrentProcess>>|undefined;
+  let holder:CustodyHolder|undefined,sealing:Promise<ParkedCustody>|undefined,stopping:Promise<string[]>|undefined,closeWork:Promise<void>|undefined;
+  let irreversible=false,ready=false,fullyStarted=false,closing=false,starting=true;
+  const signals:NodeJS.Signals[]=process.platform==='win32'?['SIGINT','SIGTERM','SIGBREAK']:['SIGINT','SIGTERM'];
+  const closeStore=()=>{store?.close();store=undefined;};
+  const close=()=>closeWork??=(async()=>{
+    closing=true;
+    try{
+      holder?.close();
+      await started?.catch(()=>{});await sealing?.catch(()=>{});
+      try{if(!irreversible)await(stopping??broker?.stop());}
+      finally{
+
+        closeStore();await server?.close();
+        if(ownership)forgetOwnedProcess(ownership);if(runtime&&existsSync(runtime.file))unlinkSync(runtime.file);
+      }
+    }finally{for(const signal of signals)process.off(signal,terminate);}
+  })();
+  const reportClose=(error:unknown)=>{process.stderr.write('协调器关闭未完成：'+describeError(error)+'\n');process.exitCode=1;};
+  const terminate=()=>{
+    closing=true;
+
+    if(!starting)void close().catch(reportClose);
+  };
+  for(const signal of signals)process.on(signal,terminate);
   try{
 
   delete process.env.NXBRIDGE_BROKER_STARTUP_TOKEN;delete process.env[CUSTODY_ENV];
   const environmentWork=()=>neutralEnvironmentAsync({NXBRIDGE_HOME:home,NXBRIDGE_SERVICE_ORIGIN:process.env.NXBRIDGE_SERVICE_ORIGIN});
   const environment=await(trace?trace.measure('persistent_environment',environmentWork):environmentWork());
+  if(closing)return;
   for(const key of Object.keys(process.env))delete process.env[key];Object.assign(process.env,environment.env);
-  await ensureHome(home);let broker:Broker|undefined,shutdown:(()=>Promise<void>)|undefined,started:Promise<void>|undefined;
+  await ensureHome(home);
+  if(closing)return;
   const inherited=z.array(z.object({pid:z.number().int().positive(),startedAt:z.string(),name:z.string()})).safeParse(process.env.NXBRIDGE_SERVICE_ORIGIN?JSON.parse(process.env.NXBRIDGE_SERVICE_ORIGIN):undefined);
   const origin=inherited.success?inherited.data:await serviceOrigin();
+  if(closing)return;
   const validate=()=>validateCustodyStartup(home,descriptor!,startupToken,origin);
   const incoming=descriptor?await(trace?trace.measure('validate_custody',validate):validate()):undefined;
+  if(closing)return;
   let custodyResult={...emptyCustodyResult(),held:incoming?.offered??0};
-  let holder:CustodyHolder|undefined,sealing:Promise<ParkedCustody>|undefined,stopping:Promise<string[]>|undefined;
-  let irreversible=false,ready=false,fullyStarted=false,closing=false;
-
-  let server:Awaited<ReturnType<typeof listenServiceBroker>>|undefined;
   trace?.mark('listen','begin');
-  try{const listening=await withBrokerStartup(home,origin,async()=>server=await listenServiceBroker(home,async(method,params)=>{
+  try{const listening=await withBrokerStartup(home,origin,async()=>closing?undefined:server=await listenServiceBroker(home,async(method,params)=>{
+    if(closing)throw new BridgeError('stopping','协调器正在关闭。');
 
     if(!broker||!ready||!fullyStarted&&!STARTUP_SERVING_METHODS.has(method))throw new BridgeError('starting','协调器正在恢复，请稍后重试。');
     if(method==='broker.handoff.prepare'){
@@ -65,44 +92,26 @@ export async function runService(home=bridgeHome()):Promise<void>{
       const {startupToken:_token,...recordedOptions}=options;store!.event('shutdown.requested',recordedOptions);
       stopping=broker.stop(options.releaseOwned,options.reason==='uninstall'?null:{reason:options.reason==='external_release'?'external_release':'broker_shutdown',actor});
       try{return{stopping:true,notes:await stopping};}
-      finally{setTimeout(()=>{void shutdown?.().catch(error=>{process.stderr.write('协调器关闭未完成：'+describeError(error)+'\n');process.exitCode=1;});},20);}
+      finally{setTimeout(()=>void close().catch(reportClose),20);}
     }
     const result=await broker.dispatch(method,params);
     return method==='ping'?{...result as object,handoff:{protocol:CUSTODY_PROTOCOL,...custodyResult,...(!fullyStarted?{pending:true}:{})}}:result;
   }),startupToken);if(!listening)return;server=listening;}
   catch(error){
     trace?.mark('listen','failed');
-
-    try{await server?.close();}catch(cleanup){process.stderr.write('协调器监听回收未完成：'+describeError(cleanup)+'\n');}
     if(error instanceof BridgeError&&error.code==='already_running')return;throw error;
   }
-  if(!installationEnabled(home)){await server.close();return;}
+  if(closing||!installationEnabled(home))return;
   trace?.mark('listen','end');
   const boundServer=server;
-  let runtime:Awaited<ReturnType<typeof registerRuntimeProcess>>|undefined,store:Store|undefined,ownership:Awaited<ReturnType<typeof registerCurrentProcess>>|undefined;
-  let closeWork:Promise<void>|undefined;
-  const closeStore=()=>{store?.close();store=undefined;};
-  const close=()=>closeWork??=(async()=>{
-    closing=true;holder?.close();
-    await started?.catch(()=>{});
-    await sealing?.catch(()=>{});
-    try{if(!irreversible)await(stopping??broker?.stop());}
-    finally{
-
-      closeStore();await boundServer.close();
-      if(ownership)forgetOwnedProcess(ownership);if(runtime&&existsSync(runtime.file))unlinkSync(runtime.file);
-    }
-  })();
-  const terminate=()=>{void close().catch(error=>{process.stderr.write('协调器关闭未完成：'+describeError(error)+'\n');process.exitCode=1;});};
-  shutdown=close;
-  try{
     runtime=await registerRuntimeProcess(home);
     trace?.mark('register','end',undefined,runtime.record.generation);
-    if(!installationEnabled(home)){await close();return;}
+    if(closing||!installationEnabled(home))return;
     store=new Store(path.join(home,'nxbridge.db'));
     const configurationReload=new ConfigurationReload(home),config=loadConfig(home);
     const removedSockets=removeDanglingCodexSockets(home);if(removedSockets.length)store.event('socket.dangling.cleaned',{paths:removedSockets});
     ownership=await registerCurrentProcess(home,'broker');
+    if(closing)return;
     const windowsIndependent=process.platform!=='win32'||ownedProcesses(home).records.some(value=>value.role==='broker'&&value.windowsIndependent&&value.identity.pid===process.pid&&value.identity.startedAt===ownership!.identity.startedAt);
     const resources=new ResourceHealth(resourceSampler(home));
     broker=new Broker(store,config,{codex:new CodexAdapter(config,home,{pid:ownership.identity.pid,startedAt:ownership.identity.startedAt}),claude:new ClaudeAdapter(config,home)},home,origin,{entry:runtime.record.entry,generation:runtime.record.generation,buildId:runtime.record.buildId,windowsIndependent},resources,configurationReload);
@@ -119,11 +128,17 @@ export async function runService(home=bridgeHome()):Promise<void>{
     const claim=async()=>incoming?.claim?.();
     const acquisition=await(trace?trace.measure('claim',claim):claim());
     if(acquisition)custodyResult=acquisition.result;
-    try{started=broker.start(acquisition,trace,()=>{ready=true;});await started;}
+    try{
+      if(closing)return;
+      started=broker.start(acquisition,trace,()=>{ready=true;});await started;
+    }
     finally{if(acquisition){custodyResult=acquisition.result;acquisition.close();}}
+    if(closing)return;
     fullyStarted=true;
     trace?.mark('ready','end',undefined,runtime.record.generation);
-    process.once('SIGINT',terminate);process.once('SIGTERM',terminate);
-  }catch(error){trace?.mark('startup','failed');try{await close();}catch(cleanup){process.stderr.write('协调器启动失败后的回收未完成：'+describeError(cleanup)+'\n');}throw error;}
-  }finally{trace?.finish();}
+  }catch(error){trace?.mark('startup','failed');throw error;}
+  finally{
+    starting=false;trace?.finish();
+    if(closing||!fullyStarted)await close().catch(reportClose);
+  }
 }

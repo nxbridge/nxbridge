@@ -23,6 +23,7 @@ const identityHome=()=>identityHomes.getStore()??(process.env.NXBRIDGE_TEST_SCOP
 const stampFor=(binary:string)=>binary+'.sha256';
 const verified=new Map<string,string>();
 const preparing=new Map<string,Promise<string>>();
+const defaultHelperPreparationMs=10000;
 const revision=typeof __NXBRIDGE_IDENTITY_REVISION__==='string'?__NXBRIDGE_IDENTITY_REVISION__:WINDOWS_IDENTITY_REVISION;
 const helperBinary=(home:string)=>path.resolve(home,'run','hook-identity-'+revision,'identity.exe');
 export function windowsHelperStatus(home=identityHome()):{revision:string;binary:string;prepared:boolean}{
@@ -40,13 +41,17 @@ try{
   Import-Module ([IO.Path]::Combine($PSHOME,'Modules\\Microsoft.PowerShell.LocalAccounts')) -ErrorAction Stop
   $trusted+=@(Microsoft.PowerShell.LocalAccounts\\Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction Stop | ForEach-Object {$_.SID.Value})
 }catch{}
-function Assert-Trusted($item,$directory,$socketLeaf) {
+function Read-Attributes($item) {
+  try{return [IO.File]::GetAttributes($item.FullName)}
+  catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException]{return $null}
+}
+function Assert-Trusted($item,$directory,$privateContents) {
   if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw ('Native helper path is a reparse point: '+$item.FullName)}
   $acl=$item.GetAccessControl()
   if($trusted -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value){throw ('Native helper path has an untrusted owner: '+$item.FullName)}
   if($null -eq [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(),0).DiscretionaryAcl){throw ('Native helper path has a null DACL: '+$item.FullName)}
   $mask=if($directory){0x500D0150}else{0x500D0116}
-  if($socketLeaf){$mask=$mask -bor 6}
+  if($privateContents){$mask=$mask -bor 6}
   foreach($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
     if($rule.AccessControlType -eq 'Allow' -and ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0 -and ($rule.FileSystemRights -band $mask) -ne 0 -and $trusted -notcontains $rule.IdentityReference.Value){throw ('Native helper path permits untrusted writes: '+$item.FullName)}
   }
@@ -65,8 +70,8 @@ while($chain.Count -gt 0){
   $item=$chain.Pop()
   $socketLeaf=$socketMode -and $chain.Count -eq 0
   if($socketMode){
-    try{$attributes=[IO.File]::GetAttributes($item.FullName)}
-    catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException]{
+    $attributes=Read-Attributes $item
+    if($null -eq $attributes){
       if($socketMode -eq 'verify'){[Console]::WriteLine($false);return}
       $item.Create($acl);$item.Refresh();$attributes=[IO.File]::GetAttributes($item.FullName)
     }
@@ -77,11 +82,13 @@ while($chain.Count -gt 0){
 if($socketMode){[Console]::WriteLine($true);return}
 if(!$temporary){
   $cache=[IO.DirectoryInfo]::new($env:NXBRIDGE_NATIVE_CACHE)
-  if($cache.Exists){
-    Assert-Trusted $cache $true
+  $attributes=Read-Attributes $cache
+  if($null -ne $attributes){
+    if(($attributes -band [IO.FileAttributes]::Directory) -eq 0){throw ('Native helper cache is not a directory: '+$cache.FullName)}
+    Assert-Trusted $cache $true $true
     foreach($name in @('identity.exe','identity.exe.sha256')){
       $file=[IO.FileInfo]::new([IO.Path]::Combine($cache.FullName,$name))
-      if($file.Exists){Assert-Trusted $file $false}
+      if($null -ne (Read-Attributes $file)){Assert-Trusted $file $false}
     }
   }
 }
@@ -170,13 +177,14 @@ async function prepareHelper(binary:string,home:string,deadline:number,installin
   }
 }
 
-export async function windowsHookIdentityHelper(home=identityHome(),timeout=10000,installing=false):Promise<string>{
+export async function windowsHookIdentityHelper(home=identityHome(),timeout=defaultHelperPreparationMs,installing=false):Promise<string>{
   const deadline=performance.now()+timeout,binary=helperBinary(home);
   try{
     if(preparedWindowsHelper(home))return binary;
     let task=preparing.get(binary);
     if(!task){
-      task=prepareHelper(binary,home,deadline,installing).finally(()=>preparing.delete(binary));
+
+      task=prepareHelper(binary,home,performance.now()+Math.max(timeout,defaultHelperPreparationMs),installing).finally(()=>preparing.delete(binary));
       preparing.set(binary,task);
     }
     let timer:NodeJS.Timeout|undefined;

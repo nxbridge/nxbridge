@@ -9,11 +9,10 @@ import {privateDirectory} from '../process/permissions.js';
 import {sameDirectory} from '../shared/files.js';
 import {windowsPowerShell} from '../shared/windows-tools.js';
 import {windowsSocketDirectoryAccess} from '../process/windows/windows-hook-identity.js';
-import {bridgeHome,checkPrivateSocketDirectory,ownedSocketDirectories,ownedSocketSelection,persistentOwnedSocketDirectory,socketDirectoryRecordFile,type OwnedSocketSelection} from '../shared/local-paths.js';
+import {bridgeHome,checkPrivateSocketDirectory,ownedSocketDirectories,ownedSocketSelection,socketDirectoryRecordFile,type OwnedSocketSelection} from '../shared/local-paths.js';
 import {atomicWriteFileAsync} from '../storage/atomic-file.js';
 import {codexSocketAlias} from './unix-socket.js';
-import {ipcTokenFile,ipcAuthTokenFile} from './token.js';
-import {initializeLegacyAdmission} from './legacy-admission.js';
+import {ipcTokenFile} from './token.js';
 const execute=promisify(execFile);
 export async function ensureHome(home = bridgeHome(),repair=false): Promise<void> {
   await privateDirectory(home,repair,repair);
@@ -23,11 +22,8 @@ export async function ensureHome(home = bridgeHome(),repair=false): Promise<void
     const location=await pinSocketDirectory(home);
     if(location.kind!=='legacy'&&location.directory!==run)await prepareSocketDirectory(location,repair);
   }
-  const tokenPath=ipcTokenFile(home);
-  const upgrading=existsSync(tokenPath),authPath=ipcAuthTokenFile(home);
-  initializeLegacyAdmission(home,upgrading&&!existsSync(authPath));
-  for(const file of [tokenPath,authPath]){
-    if(existsSync(file))continue;
+  const file=ipcTokenFile(home);
+  if(!existsSync(file)){
     try { await atomicWriteFileAsync(file,randomBytes(32).toString('hex'),{exclusive:true}); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
   }
@@ -67,10 +63,8 @@ async function prepareSocketDirectory({kind,directory,pending}:OwnedSocketSelect
     if(repair)await privateDirectory(directory,true,true);
     return directory;
   }
-  if(kind){
-    if(!checkPrivateSocketDirectory(directory)&&kind==='legacy')
-      throw new BridgeError('socket_directory_conflict',`旧 Unix socket 目录已丢失，无法继续使用原连接位置：${directory}`);
-  }else if(process.platform!=='win32'&&existsSync(directory)){
+  if(kind)checkPrivateSocketDirectory(directory);
+  else if(process.platform!=='win32'&&existsSync(directory)){
     const stat=lstatSync(directory);
     if(!stat.isDirectory()||stat.isSymbolicLink()||stat.uid!==userInfo().uid)throw new BridgeError('socket_directory_conflict','Unix socket 目录不属于当前用户或不是实际目录，未修改。');
   }
@@ -79,13 +73,6 @@ async function prepareSocketDirectory({kind,directory,pending}:OwnedSocketSelect
 
 export async function socketDirectory(home = bridgeHome(),repair=false):Promise<string> {
   return prepareSocketDirectory(await pinSocketDirectory(home),repair);
-}
-
-
-export async function moveBrokerSocketDirectory(home:string,legacyDirectory:string):Promise<void>{
-  const directory=persistentOwnedSocketDirectory(home);
-  await prepareSocketDirectory({kind:'persistent',directory});
-  await atomicWriteFileAsync(socketDirectoryRecordFile(home),JSON.stringify({version:1,kind:'persistent',directory,legacyDirectory})+'\n');
 }
 
 export function ownedSocketFile(home:string,endpoint:string,includeUnpinnedWindows=false):string|undefined{

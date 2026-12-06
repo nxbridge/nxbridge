@@ -231,6 +231,8 @@ export class DeliveryHealth {
   outcome(pairId:string,senderId:string,id:string,state:RuntimeNotice['state'],error?:string):RuntimeNotice[]{
     return this.storage.transaction(()=>{
       const key=deliveryHealthKey(pairId,senderId),value=this.storage.setting<DeliveryIncident>(key),notice=value?.notices.find(n=>n.id===id);if(!notice)return[];
+
+      if(notice.state==='submitted'&&state!=='submitted')return[];
       if(notice.state==='denied'&&!notice.admitted)return[];
       const batch=notice.batchId?value!.notices.filter(n=>n.batchId===notice.batchId):[notice];
       this.policy.resolve(senderId,notice.batchId??id,state!=='pending');

@@ -6,7 +6,7 @@ test('原生 Mod 引擎在 agent.spawn 前展开正文，保留模型及父代�
   mock.env(on, { CLAUDE_CODE_MESSAGING_SOCKET: 'test-inbox' });
   on('session.id', () => ({ value: 'native-ref' }));on('session.cwd', () => ({ value: '/test' }));
   on('process.run', ($, e) => {
-    const input = JSON.parse(e.argv.at(-1)!);
+    const input = JSON.parse(e.init?.stdin ?? e.argv.at(-1)!);
 
     if(input.operation==='control-open')return {value:{exitCode:0,stdout:'{}',stderr:''}};
     expect(input.operation).toBe('ref-expand');expect(input.text).toBe(spawn.prompt);
@@ -24,7 +24,7 @@ test('原生 Mod 引擎继续已有子代理时拒绝引用改写，不让原始
   mock.env(on, { CLAUDE_CODE_MESSAGING_SOCKET: 'test-inbox' });
   on('session.id', () => ({ value: 'native-ref-resume' }));on('session.cwd', () => ({ value: '/test' }));
   on('process.run', ($, e) => {
-    const input=JSON.parse(e.argv.at(-1)!);
+    const input=JSON.parse(e.init?.stdin ?? e.argv.at(-1)!);
     if(input.operation==='control-open')return {value:{exitCode:0,stdout:'{}',stderr:''}};
     expect(input.operation).toBe('ref-expand');
     return {value:{exitCode:0,stdout:JSON.stringify({text:'任务 完整中文正文'}),stderr:''}};
@@ -39,7 +39,7 @@ test('原生 Mod 引擎继续已有子代理且不含引用时保持原样', asy
   mock.env(on, { CLAUDE_CODE_MESSAGING_SOCKET: 'test-inbox' });
   on('session.id', () => ({ value: 'native-ref-resume-plain' }));on('session.cwd', () => ({ value: '/test' }));
   on('process.run', ($, e) => {
-    const input=JSON.parse(e.argv.at(-1)!);
+    const input=JSON.parse(e.init?.stdin ?? e.argv.at(-1)!);
     if(input.operation==='control-open')return {value:{exitCode:0,stdout:'{}',stderr:''}};
     throw Error('不应请求引用展开');
   });
@@ -55,7 +55,7 @@ test('原生 Mod 引擎的 catch 将展开异常变为拒绝，不执行底层 s
   mock.env(on, { CLAUDE_CODE_MESSAGING_SOCKET: 'test-inbox' });
   on('session.id', () => ({ value: 'native-ref-failure' }));on('session.cwd', () => ({ value: '/test' }));
   on('process.run', ($, e) => {
-    const input=JSON.parse(e.argv.at(-1)!);
+    const input=JSON.parse(e.init?.stdin ?? e.argv.at(-1)!);
     if(input.operation==='control-open')return {value:{exitCode:0,stdout:'{}',stderr:''}};
     expect(input.operation).toBe('ref-expand');
     return {value:{exitCode:1,stdout:'',stderr:JSON.stringify({code:'ref_missing',message:'引用不存在',model_message:'nxref missing'})}};

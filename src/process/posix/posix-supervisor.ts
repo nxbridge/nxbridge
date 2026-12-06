@@ -1,7 +1,7 @@
 import {embeddedSource} from "../../shared/embedded-source.js";
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import {mkdtempSync,lstatSync,unlinkSync,rmdirSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {constants as osConstants,tmpdir} from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import {BridgeError} from '../../shared/errors.js';
@@ -49,7 +49,7 @@ export function supervise(onTerminate,completionFile,beforeExit,beforeComplete) 
    if(!completionFile)await beforeComplete?.(deadline-performance.now());
 
    if(completionFile)try{writeFileSync(completionFile,'',{flag:'wx',encoding:'utf8'});}catch(error){if(error.code!=='EEXIST')throw error;}
-   process.exit(0);
+   process.exit(process.exitCode??0);
   }).catch(error=>{process.stderr.write(String(error)+'\\n');kill();});
  };
  const terminate=()=>{if(stopping||requested)return;requested=true;Promise.resolve().then(()=>onTerminate?.()).finally(()=>stop()).catch(error=>process.stderr.write(String(error)+'\\n'));};
@@ -242,10 +242,30 @@ child.once('exit',async(code,signal)=>{
 
     child.once('exit',cleanup);child.once('close',cleanup);
   }
-  let buffer='';const status=child.stdio[3];
-  if(status&&'on' in status){
-    status.on('data',chunk=>{buffer+=chunk.toString('utf8');let end;while((end=buffer.indexOf('\n'))>=0){const value=JSON.parse(buffer.slice(0,end));exits.set(child,{code:value.code,signal:value.signal});buffer=buffer.slice(end+1);if(value.error)child.emit('error',Object.assign(Error(value.error.message),value.error));}});
-    status.on('error',()=>{});(status as typeof status&{unref?:()=>void}).unref?.();
+  const status=child.stdio[3] as net.Socket|undefined;
+  if(status){
+    let buffer='',received=false;
+    const reportError=(error:Error)=>{if(child.listenerCount('error'))child.emit('error',error);};
+    const invalid=()=>{
+      received=true;buffer='';exits.set(child,{code:1,signal:null});
+      reportError(new BridgeError('process_status_invalid','启动监督进程的退出回执无效或不完整。'));
+    };
+    status.setEncoding('utf8').on('data',(chunk:string)=>{
+      if(received)return;
+      const end=chunk.indexOf('\n'),length=end<0?chunk.length:end;
+      if(buffer.length+length>1024*1024){invalid();return;}
+      buffer+=end<0?chunk:chunk.slice(0,end);
+      if(end<0)return;
+      let value:any;try{value=JSON.parse(buffer);}catch{invalid();return;}
+      const {code,signal,error}=value??{};
+      if(!(Number.isInteger(code)&&code>=0&&signal===null||code===null&&typeof signal==='string'&&Object.hasOwn(osConstants.signals,signal))||
+        error!==undefined&&typeof error?.message!=='string'){invalid();return;}
+      received=true;buffer='';exits.set(child,{code,signal});
+      if(error)reportError(Object.assign(Error(error.message),error));
+    });
+
+    const ended=()=>{if(!received&&buffer)invalid();};
+    status.once('end',ended);status.once('close',ended);status.on('error',ended);status.unref();
   }
   return child;
 }

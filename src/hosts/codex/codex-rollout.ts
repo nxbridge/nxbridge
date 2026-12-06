@@ -68,7 +68,7 @@ export async function settleRollout(file:string,snapshot:BigIntStats,read:Rollou
   const current=currentRollout(file,snapshot,true);
   if(current.size!==snapshot.size){
     if(!await matchesRolloutSeam(read,seam))throw rolloutChanged();
-    currentRollout(file,current);
+    return currentRollout(file,current,true);
   }
   return current;
 }
@@ -199,12 +199,14 @@ export async function rolloutHeader(read:RolloutRead,size:number,sessionId?:stri
   return header;
 }
 
-export function withRolloutSync<T>(file:unknown,sessionId:string,work:(fd:number,snapshot:BigIntStats,header:RolloutHeader)=>T):T|undefined{
+export function withRolloutSync<T>(file:unknown,sessionId:string,work:(fd:number,snapshot:BigIntStats,header:RolloutHeader,seam:RolloutSeam)=>T,
+  {allowAppend=false}:{allowAppend?:boolean}={}):T|undefined{
   if(typeof file!=='string'||!file||!sessionId)return;
   let fd:number|undefined;
   try{
     fd=openSync(file,'r');const snapshot=fstatSync(fd,{bigint:true}),size=Number(snapshot.size);
     if(!snapshot.isFile()||!Number.isSafeInteger(size))return;
+    const seam=readRolloutSeamSync(fd,size);
     let header:RolloutHeader|undefined;const frames=new RolloutFrames(0,ROLLOUT_HEADER_BYTES),accept=headerAcceptor(sessionId,value=>{header=value;});
     let stopped=false;
     while(!stopped&&frames.offset<Math.min(size,ROLLOUT_HEADER_BYTES+1)){
@@ -213,7 +215,12 @@ export function withRolloutSync<T>(file:unknown,sessionId:string,work:(fd:number
       frames.push(bytes,frame=>{const result=accept(frame);stopped=result===false;return result;});
     }
     if(!header)return;
-    const result=work(fd,snapshot,header);currentRollout(file,snapshot);return result;
+    const result=work(fd,snapshot,header,seam),current=currentRollout(file,snapshot,allowAppend);
+    if(current.size!==snapshot.size){
+      if(!readRolloutSeamSync(fd,size).bytes.equals(seam.bytes))throw rolloutChanged();
+      currentRollout(file,current,true);
+    }
+    return result;
   }catch{return;}finally{if(fd!==undefined)closeSync(fd);}
 }
 
@@ -227,8 +234,9 @@ export async function readCodexRolloutHeader(file:string,sessionId?:string):Prom
     const current=currentRollout(file,snapshot,true);
     if(header&&current.size!==snapshot.size){
 
-      const latest=await rolloutHeader(read,Number(current.size),sessionId);
-      currentRollout(file,current);
+      const latestSize=Number(current.size),seam=await readRolloutSeam(read,latestSize);
+      const latest=await rolloutHeader(read,latestSize,sessionId);
+      await settleRollout(file,current,read,seam);
       return latest;
     }
     return header;

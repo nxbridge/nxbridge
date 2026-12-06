@@ -1,20 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import {rename,rm} from 'node:fs/promises';
 import path from 'node:path';
 import {atomicJson,readJson,sameDirectory} from '../shared/files.js';
 import {CLI_PATH,PACKAGE_ROOT} from '../shared/package-location.js';
 import { cacheBelongsTo, inside, managedMarker, matchesManagedMarker } from './installation.js';
-import { liveProcess, processIdentity, probeProcesses } from '../process/process.js';
-import { isCurrentLinuxBoot, ownedProcesses, ownedRecordPredatesBoot, processOwnershipEnvironment, type OwnedProcessRecord } from '../process/owned-processes.js';
-import { cleanInstanceEnvironment } from '../process/environment.js';
+import { liveProcess, processIdentity } from '../process/process.js';
 import {BridgeError} from '../shared/errors.js';
 import { resolveNodeRuntime } from './node-runtime.js';
 import { retryWindowsFileOperationAsync } from '../storage/atomic-file.js';
 import {stateDirectory} from '../storage/state-directory.js';
-import {remainingTime} from '../shared/time-budget.js';
 
 const execute=promisify(execFile),OWNER='nxbridge-publish-v1';
 const digest=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
@@ -24,10 +21,7 @@ export interface RuntimeCandidate extends RuntimeReference {manifest:RuntimeMani
 export interface RuntimePointer extends RuntimeReference {owner:string;node:string;home:string;source?:string;previous?:RuntimeReference}
 interface RuntimeProcess {owner:string;pid:number;generation:string;entry:string;buildId?:string}
 export interface InstallReceipt {owner:string;buildId:string;roots:{directory:string;files:Record<string,string>}[]}
-export const IPC_AUTH_MANIFEST_ENTRY='broker-ipc-auth-v1';
-export const LEGACY_IPC_UPGRADE_ENV='NXBRIDGE_LEGACY_IPC_UPGRADE';
 const runtimeProcessFile=(home:string,pid:number,generation:string)=>path.join(home,'run','runtime-'+pid+'-'+generation.replace(/[^\w-]/g,'_')+'.json');
-export interface LegacyRuntimeProcess {pid:number;startedAt:string;buildId:string}
 
 
 export function runtimeEntriesChanged(previous:RuntimeManifest|undefined,candidate:RuntimeCandidate,entries:string[]):boolean{
@@ -49,7 +43,7 @@ export function fileHashes(root:string,ignore:string[]=[],contents?:Map<string,B
   const files:Record<string,string>={};
   const walk=(directory:string,prefix:string)=>{
     if(!lstatSync(directory).isDirectory())throw new BridgeError('runtime_path','发布目录不能是链接或非普通目录：'+directory);
-    for(const item of readdirSync(directory,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))){
+    for(const item of readdirSync(directory,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)){
       const file=path.join(directory,item.name),relative=prefix+item.name;if(ignore.includes(relative))continue;
       if(item.isSymbolicLink())throw new BridgeError('runtime_path','发布文件不能通过链接引用目录外的内容：'+file);
       if(item.isDirectory())walk(file,relative+'/');else if(item.isFile()){const content=readFileSync(file);Object.defineProperty(files,relative,{value:digest(content),enumerable:true,writable:true,configurable:true});contents?.set(relative,content);}else throw new BridgeError('runtime_path','发布目录不能包含非普通文件：'+file);
@@ -87,7 +81,13 @@ export function verifyPublish(root:string,contents?:Map<string,Buffer>):RuntimeM
   if(!manifest)throw new BridgeError('publish_missing','没有找到构建好的 publish 目录。请在工程目录里先运行 npm run build:publish，或用 --from 指定一个 publish 目录。');
   if(!/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(manifest.version))throw new BridgeError('publish_invalid','发布版本号无效。');
   const files=fileHashes(root,['publish.json','.nxbridge-runtime.json'],contents);
-  if(JSON.stringify(files)!==JSON.stringify(manifest.files)||manifest.buildId!==manifest.version+'-'+digest(JSON.stringify({files,dependencies:manifest.dependencies})).slice(0,12))throw new BridgeError('runtime_drift','发布目录与构建清单不一致，未切换当前版本。');
+  const drift=()=>new BridgeError('runtime_drift','发布目录与构建清单不一致，未切换当前版本。');
+  const entries=Object.entries(files);
+  if(entries.length!==Object.keys(manifest.files).length||entries.some(([name,hash])=>!Object.hasOwn(manifest.files,name)||manifest.files[name]!==hash))throw drift();
+  const buildId=(files:RuntimeManifest['files'],dependencies:RuntimeManifest['dependencies'])=>manifest.version+'-'+digest(JSON.stringify({files,dependencies})).slice(0,12);
+  const dependencies=Object.fromEntries(Object.keys(manifest.dependencies??{}).sort().map(name=>[name,manifest.dependencies[name]!]));
+
+  if(manifest.buildId!==buildId(files,dependencies)&&manifest.buildId!==buildId(manifest.files,manifest.dependencies))throw drift();
   for(const name of ['nxbridge.mjs','question-control.mjs','plugins/claude/bridge.cjs','plugins/codex/bridge.cjs','nxbridge-collaboration.md'])if(!files[name])throw new BridgeError('publish_missing','发布目录缺少必要运行文件：'+name);
   if(Object.keys(files).some(file=>/(?:^|\/)(?:node_modules|tests|native-tests)(?:\/|$)|\.map$|\.d\.ts$/.test(file)))throw new BridgeError('publish_invalid','发布目录包含开发文件或未内联的依赖。');
   return manifest;
@@ -137,77 +137,6 @@ export async function registerRuntimeProcess(home:string):Promise<{file:string;r
   const file=runtimeProcessFile(home,process.pid,generation);atomicJson(file,record);return{file,record};
 }
 
-async function legacyOwnedRuntime(home:string,owned:OwnedProcessRecord,deadline:number):Promise<LegacyRuntimeProcess|undefined>{
-  const {pid,startedAt}=owned.identity;
-  if(owned.releasedToUser||process.platform==='linux'&&ownedRecordPredatesBoot(owned)||!liveProcess(pid))return;
-  try{
-    const record=readJson<RuntimeProcess>(runtimeProcessFile(home,pid,startedAt));
-    if(record.pid!==pid||record.generation!==startedAt||!record.buildId||!matchesManagedMarker(record.owner,home))return;
-    const directory=path.join(home,'runtime',record.buildId);
-    if(!ownsRuntime(home,directory)||!sameDirectory(record.entry,path.join(directory,'nxbridge.mjs')))return;
-    if(verifyPublish(directory).files[IPC_AUTH_MANIFEST_ENTRY])return;
-    const [state]=await probeProcesses([{pid,procStart:startedAt}],remainingTime(deadline,2000));
-    if(state==='alive')return {pid,startedAt,buildId:record.buildId};
-  }catch(error){if((error as {code?:string}).code==='timeout')throw error;}
-}
-
-
-export async function legacyBrokerRuntime(home:string,deadline:number):Promise<LegacyRuntimeProcess|undefined>{
-  let candidate:LegacyRuntimeProcess|undefined;
-  for(const owned of ownedProcesses(home).records)if(owned.role==='broker'){
-
-    if(candidate?.pid===owned.identity.pid&&candidate.startedAt===owned.identity.startedAt)continue;
-    const found=await legacyOwnedRuntime(home,owned,deadline);if(!found)continue;
-    if(candidate)return;
-    candidate=found;
-  }
-  return candidate;
-}
-
-
-export async function legacyClaudeWorkerRuntime(home:string,expected:{pid:number;startedAt:string;peerId:string;sessionId:string},deadline:number):Promise<LegacyRuntimeProcess|undefined>{
-  const owned=ownedProcesses(home).records.find(value=>value.role==='claude-worker'&&!value.releasedToUser&&
-    value.peerId===expected.peerId&&value.sessionId===expected.sessionId&&value.identity.pid===expected.pid&&
-    value.identity.startedAt===expected.startedAt&&isCurrentLinuxBoot(value.bootId));
-  if(owned)return legacyOwnedRuntime(home,owned,deadline);
-}
-
-export function authenticatedRuntime(home:string):{entry:string;manifest:RuntimeManifest}{
-  const current=activeRuntime(home);
-  if(current&&typeof current.directory==='string'&&typeof current.entry==='string'&&ownsRuntime(home,current.directory)&&sameDirectory(current.entry,path.join(current.directory,'nxbridge.mjs'))){
-    const manifest=verifyPublish(current.directory);
-    if(manifest.buildId===current.buildId&&manifest.files[IPC_AUTH_MANIFEST_ENTRY])return{entry:current.entry,manifest};
-  }
-  throw new BridgeError('legacy_upgrade_candidate_missing','当前安装缺少可核验的协调器升级版本。请运行 nxbridge update 重新准备运行时。');
-}
-
-const upgradeWorkers=new Map<string,ReturnType<typeof spawn>>();
-function startLegacyUpgradeWorker(home:string):void{
-  const key=process.platform==='win32'?path.resolve(home).toLowerCase():path.resolve(home);
-  if(upgradeWorkers.has(key))return;
-  const {entry}=authenticatedRuntime(home),logfile=path.join(home,'run','broker.log');
-  const log=openSync(logfile,'a',0o600);
-  try{
-    const env={...cleanInstanceEnvironment(process.env).env,...processOwnershipEnvironment(),NXBRIDGE_HOME:home,[LEGACY_IPC_UPGRADE_ENV]:'1'};
-    const child=spawn(process.execPath,['--no-warnings',entry,'service-launch'],{
-      env,cwd:home,windowsHide:true,detached:true,stdio:['ignore',log,log],
-    });
-    upgradeWorkers.set(key,child);child.unref();
-    const done=()=>{if(upgradeWorkers.get(key)===child)upgradeWorkers.delete(key);};
-    child.once('error',done);child.once('close',done);
-  }finally{closeSync(log);}
-}
-
-
-export async function upgradeLegacyBroker(home:string,deadline?:number,options:{wait?:boolean;worker?:boolean}={}):Promise<void>{
-  if(!options.worker){
-    startLegacyUpgradeWorker(home);
-    if(options.wait===false)return;
-  }
-  const {runLegacyUpgrade,waitForLegacyUpgrade}=await import('./setup-broker.js');
-  if(options.worker)await runLegacyUpgrade(home);
-  else await waitForLegacyUpgrade(home,deadline);
-}
 export async function pruneRuntimes(home:string,removeAll=false):Promise<{removed:string[];protected:string[];notes:string[]}>{
   const root=path.join(home,'runtime'),run=path.join(home,'run'),protectedDirs=new Set<string>(),notes:string[]=[],removed:string[]=[];
   if(!existsSync(root))return{removed,protected:[],notes};

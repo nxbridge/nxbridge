@@ -1,7 +1,7 @@
 import { questionSubmit, questionCall, questionStart, questionAppend, questionTurn, questionComplete, questionReset, turnSource, QUESTION_NOTE } from './questions.js';
-import { modelMessage, referenceDeny } from './errors.js';
+import { modelMessage, referenceDeny, debugLog } from './errors.js';
 import { configurationStart, configurationCall, configurationCommand } from './configuration.js';
-import { call, read, captureContext, markContextEnd, setModVersion, observePermission, noteReceiptFailure, observeInbound, observeProfile, beginEffortCommand, observeEffortAppend, scheduleProfileRead, ownedProfileContext, predictedHold, isOff, markContextStarted, publishFacts, observeDecision, observeInteractive } from './mod-control.js';
+import { call, read, OFF_TEXT, captureContext, markContextEnd, setModVersion, observePermission, noteReceiptFailure, observeInbound, observeProfile, beginEffortCommand, observeEffortAppend, scheduleProfileRead, ownedProfileContext, predictedHold, isOff, markContextStarted, publishFacts, observeDecision, observeInteractive } from './mod-control.js';
 import { observeAutoDecision, autoModeText } from './auto-mode.js';
 import { switchStart, switchCall, switchCommand, SWITCH_COMMAND } from './switch.js';
 import { pairingStart, pairingCall, partnerProfileCall, pairingCommand, choosePartner, lostReasonText, lostPartnerName, openPartnerCall, setPairingInteractive, pickInChat, pairingModelResult, noPairOptionsText } from './pairing.js';
@@ -36,17 +36,6 @@ const INTEGRATION_TEXT = {
     nxbridge: 'Codex 已信任新版 hooks，但这个后台 Codex 会话还在用旧版：nxbridge 会在它空闲时自动按原会话重启，不用你操作',
     user: issue => `Codex 已信任新版 hooks，但你开的这个 Codex 窗口${issueName(issue)}还在用旧版：等它空闲后退出，再${resumeStep(issue)}`,
     unknown: 'Codex 已信任新版 hooks，但该会话还在用旧版：nxbridge 后台的 Codex 会在空闲时自动按原会话重启；你自己开的 Codex 窗口请退出后恢复原会话',
-  },
-
-  legacy_ipc_retired: {
-
-    nxbridge: issue => !issue ? '有 nxbridge 后台会话还在用升级前的旧组件，已和新版断开：按 /nxbridge 里的命令处理'
-      : issue.host === 'claude' ? `后台 Claude 里的 nxbridge 备用组件还是升级前的旧版，已和新版断开：运行 nxbridge open claude --member ${issue.peerId} 接到前台，关闭后用 /resume 重新打开`
-      : '后台 Codex 还在用升级前的旧组件，已和新版 nxbridge 断开：等它空闲后在 Codex 之外的终端运行 '+(typeof issue.peerId === 'string' && issue.peerId ? `nxbridge restart codex --member ${issue.peerId}` : 'nxbridge restart codex（多个配对时加 --member，成员 ID 见 /nxbridge）')+'，按原会话重启它',
-    user: issue => !issue ? '你开的几个窗口还在用升级前的 nxbridge 旧组件，已和新版断开：逐个按 /nxbridge 里的说明处理'
-      : issue.host === 'claude' ? `你开的 Claude 窗口${issueName(issue)}里的 nxbridge 备用组件还是升级前的旧版，已和新版断开：把那个窗口关闭后重新打开（/resume 可回到原会话）`
-      : `你开的 Codex 窗口${issueName(issue)}还在用升级前的旧组件，已和新版 nxbridge 断开：等它空闲后退出，再${resumeStep(issue)}`,
-    unknown: '有会话还在用升级前的 nxbridge 旧组件，已和新版断开：你自己开的窗口关闭后恢复原会话；nxbridge 后台的按 /nxbridge 里的命令处理',
   },
 
 
@@ -408,8 +397,6 @@ const ROUTING_NOTE = [
   "continuity: after compact/resume keep latest partner tasks/decisions as faithfully as user prompts (goal, bar, remaining work, status proposed/implemented/verified, next step, approvals/revocations + full msg ids). long task: CURRENT file outside repo (register path: checkpoint tool) = latest state only, rewrite dont append (drop finished narrative, keep evidence refs next steps rely on, short); update at stage changes + at once on a new partner task/decision/approval; after compact read it + re-read msg ids from recovery facts / CURRENT via nxbridge read_messages before acting/stopping; ask for resend only if still missing. state/msgs unreadable -> hold only steps relying on lost approval/budget/ownership, rest goes on",].join('\n');
 
 
-
-async function rootOnlyFallback($,e,next){return e.agentId?{deny:'nxbridge '+e.tool.slice('mcp__plugin_nxbridge_codex__'.length)+': root session only'}:next(e);}
 export function register(on) {
   const turns=new Map();
   const humanTurns=new HumanTurns();
@@ -548,6 +535,9 @@ export function register(on) {
     return nativeFormCall($,e,next);
   }).catch(nativeFormFailure);
   on('tool.call',async($,e,next)=>{
+
+
+    if(e.agentId&&typeof e.tool==='string'&&e.tool.startsWith('mcp__plugin_nxbridge_codex__'))return{deny:'nxbridge fallback tools: root session only; subagent -> native SendMessage to nxbridge:codex (subagent policy applies)'};
     const health=await healthFor($,e,turns,agentProgress),turnId=health?.turnId,work=!/receive_messages$/.test(e.tool??'');
 
 
@@ -586,17 +576,6 @@ export function register(on) {
   on('tool.call', {tool:'mcp__nxbridge__recover_partner'}, recoveryCall);
   on('tool.call', {tool:'mcp__nxbridge__set_enabled'}, switchCall);
   on('tool.call', {tool:'mcp__nxbridge__reload_plugins'}, async ($, e, next) => reloadCall($, e, next, () => receiptCause(receiptState)));
-
-
-  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__read_messages'}, rootOnlyFallback);
-  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__receive_messages'}, rootOnlyFallback);
-  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__checkpoint'}, rootOnlyFallback);
-  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__recover_partner'}, rootOnlyFallback);
-  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__set_enabled'}, rootOnlyFallback);
-  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__config'}, rootOnlyFallback);
-  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__choose_partner'}, rootOnlyFallback);
-  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__select_partner'}, rootOnlyFallback);
-  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__partner_profile'}, rootOnlyFallback);
   on('session.compact', recoveryCompact);
   on('session.start', async ($, e, next) => {
     interactive=e.isInteractive===true;setPairingInteractive(interactive);
@@ -696,13 +675,13 @@ export function register(on) {
               reportNotice(notice.id,'unknown',String(cause));
             }
           }
-        }catch{}finally{monitoring=false;}
+        }catch(error){debugLog($,'monitor loop',error);}finally{monitoring=false;}
       });
       $.clock.every(15_000, async () => {
         if(checkingStatus)return;checkingStatus=true;
         try{
 
-        if(++inboundTicks>=8){inboundTicks=0;try{await observeInbound($);await observeProfile($);await observeDecision($);await publishFacts($,await captureContext($));}catch{}}
+        if(++inboundTicks>=8){inboundTicks=0;try{await observeInbound($);await observeProfile($);await observeDecision($);await publishFacts($,await captureContext($));}catch(error){debugLog($,'settings refresh',error);}}
         let status;
         try {
           const context=await captureContext($);
@@ -712,7 +691,7 @@ export function register(on) {
         const state = status?.paired ? status.partner?.state : undefined;
         strikes = !status || state === 'offline' ? strikes + 1 : 0;
 
-        if(status?.disabled===true){$.ui.status('本窗口的 nxbridge 已关闭（输入 /nxbridge on 打开）');return;}
+        if(status?.disabled===true){$.ui.status(OFF_TEXT);return;}
         const stuck=status?.stuck_session_result;
         if(stuck?.id&&stuck.id!==shownStuckSession&&typeof stuck.line==='string'&&stuck.line){
           $.ui.toast(stuck.line);shownStuckSession=stuck.id;

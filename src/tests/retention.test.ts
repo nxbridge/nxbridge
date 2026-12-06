@@ -147,9 +147,16 @@ test('混合取件缓存只要仍包含受保护的实际消息，就不受引�
   const mixed='receive:'+x.id+':mixed',finished='receive:'+x.id+':finished',missing='receive:'+x.id+':missing';
   store.setSetting(mixed,{messages:[{message_id:expired.id},{message_id:pending.id},{message_id:pending.id},{message_id:'absent'}]});
   store.setSetting(finished,{messages:[{message_id:expired.id}]});store.setSetting(missing,{messages:[{message_id:'absent'}]});
+  const db=(store as any).db as DatabaseSync,prepare=db.prepare.bind(db),queries:string[]=[];
+  t.mock.method(db,'prepare',(sql:string)=>{queries.push(sql);return prepare(sql);});
   store.maintain({historyMaxAgeMs:1,maxReferences:1,maxReferenceBytes:1},Date.now()+2000);
   assert.ok(store.setting(mixed));assert.equal(store.setting(finished),undefined);assert.equal(store.setting(missing),undefined);
   assert.equal(store.message(pending.id).body,'待处理正文');assert.throws(()=>store.message(expired.id),{code:'message_missing'});
+  for(const [fragment,args] of [['FROM settings s,json_each',['receive:','receive;']],['length(CAST(value AS BLOB))',['ref:','ref;','receive:','receive;']]] as const){
+    const sql=queries.find(text=>text.includes(fragment));assert.ok(sql);
+    const details=prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail).join('\n');
+    assert.match(details,/SEARCH (?:s|settings) USING INDEX .*\(key>\? AND key<\?\)/);
+  }
 });
 
 test('消息提示缓存按完整消息键保留，清除已过期、缺失、后缀或前缀大小写不同的孤儿键',t=>{
@@ -195,7 +202,8 @@ test('旧数据库迁移保留引用，配置只合并默认值，轮转保留�
   assert.equal(loadConfig(home).retention?.maxReferences,1024);assert.equal(loadConfig(home).retention?.logMaxBytes,8*1024*1024);
   writeFileSync(configFile,JSON.stringify({retention:{maxReferences:19,maxReferenceBytes:1024,logMaxBytes:2048}}),'utf8');
   const overridden=loadConfig(home).retention!;assert.equal(overridden.maxReferences,19);assert.equal(overridden.maxReferenceBytes,1024);assert.equal(overridden.logMaxBytes,2048);
-  writeFileSync(configFile,JSON.stringify({retention:{logBackups:0}}),'utf8');assert.throws(()=>loadConfig(home),/retention/);
+  writeFileSync(configFile,JSON.stringify({retention:{logBackups:0}}),'utf8');assert.equal(loadConfig(home).retention?.logBackups,0);
+  writeFileSync(configFile,JSON.stringify({retention:{logBackups:-1}}),'utf8');assert.throws(()=>loadConfig(home),/retention/);
   const log=path.join(home,'broker.log');
   for(const text of ['第一代','第二代','第三代']){writeFileSync(log,text,'utf8');assert.equal(rotateLog(log,1,2),true);}
   assert.equal(readFileSync(log+'.1','utf8'),'第三代');assert.equal(readFileSync(log+'.2','utf8'),'第二代');assert.equal(existsSync(log+'.3'),false);

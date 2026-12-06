@@ -218,3 +218,17 @@ test('协调器启动期间的配置改动在首轮热重载生效',async t=>{
   assert.equal(broker.config.implicit,'never');
   assert.equal(store.events().filter(event=>event.type==='configuration.reload.applied').length,1);
 });
+
+test('给人看的配置命令附可读文字：列表、待确认差异与确认行、保存结果；秘密不进入文字，模型结果不带文字',t=>{
+  const home=temporary(t),service=new InHostConfiguration(home),who=session('claude');
+  const list=service.human(who,['list']) as any;
+  assert.match(list.text,/^nxbridge 配置（/);assert.match(list.text,/\n- collaboration\.implicit = \S+（默认值/);assert.ok(Array.isArray(list.entries),'结构化字段保留');
+  assert.match((service.human(who,['set','collaboration.implicit','never']) as any).text,/^已修改：collaboration\.implicit。保存成功/);
+  assert.equal((service.human(who,['set','collaboration.implicit','never']) as any).text,'配置没有变化。');
+  const shown=service.model(who,{action:'set',key:'hosts.codex.command',value:['程序','--token','不能展示']}) as any;
+  assert.equal(shown.text,undefined,'模型拿到的结果不附文字');
+  const pending=service.human(who,['pending']) as any;
+  assert.match(pending.text,/^待确认的配置变更（还剩 10 分钟有效）：\n- hosts\.codex\.command：（未设置） → /);
+  assert.match(pending.text,/核对无误后，在本窗口输入下面这一行确认：\n\/nxbridge config confirm [a-f0-9]{16}$/);
+  assert.doesNotMatch(pending.text,/不能展示/);
+});

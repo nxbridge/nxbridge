@@ -1,6 +1,10 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
+
+const reviewedLicenses=new Set(['0BSD','Apache-2.0','BSD-2-Clause','BSD-3-Clause','CC0-1.0','ISC','MIT','Unlicense','Zlib']);
+const compare=(a,b)=>a<b?-1:a>b?1:0;
+
 export function thirdPartyNotices(metafiles,root){
   const packages=new Map();
   for(const metafile of metafiles)for(const output of Object.values(metafile.outputs))for(const [input,usage]of Object.entries(output.inputs)){
@@ -18,11 +22,11 @@ export function thirdPartyNotices(metafiles,root){
     const files=readdirSync(directory,{withFileTypes:true}).filter(item=>item.isFile()&&/^(?:licen[cs]e|copying|notice)(?:$|[._-])/i.test(item.name)).map(item=>item.name).sort();
     if(!files.some(name=>/^(?:licen[cs]e|copying)/i.test(name)))throw Error('已打包依赖缺少许可证全文：'+id);
     const rawLicense=typeof metadata.license==='string'?metadata.license:metadata.license?.type??(Array.isArray(metadata.licenses)?metadata.licenses.map(item=>typeof item==='string'?item:item.type).filter(Boolean).join(' OR '):undefined),license=rawLicense?.trim()||'UNKNOWN';
-    const texts=files.map(name=>({name,text:readFileSync(path.join(directory,name),'utf8').trimEnd()}));
+    const texts=files.map(name=>({name,text:readFileSync(path.join(directory,name),'utf8').replaceAll('\r\n','\n').trimEnd()}));
     if(!texts.some(file=>/^(?:licen[cs]e|copying)/i.test(file.name)&&file.text.trim()))throw Error('已打包依赖缺少许可证全文：'+id);
-    packages.set(id,{name:metadata.name,version:metadata.version,license,files:texts,review:/\b(?:AGPL|GPL|LGPL)(?:-|\b)/i.test(license)||!license||/UNKNOWN|UNLICENSED/i.test(license)});
+    packages.set(id,{name:metadata.name,version:metadata.version,license,files:texts,review:!reviewedLicenses.has(license)});
   }
-  const items=[...packages.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.version.localeCompare(b.version));
+  const items=[...packages.values()].sort((a,b)=>compare(a.name,b.name)||compare(a.version,b.version));
   const text='# 第三方依赖许可证与声明\n\n此文件由实际进入发布包的 esbuild 输入生成；保留各依赖的许可证原文。Node.js 内置模块和未打包的可选原生模块不属于此清单。\n\n'+items.map(item=>`## ${item.name} ${item.version}\n\n许可证标识：${item.license}${item.review?'（需要人工审阅）':''}\n\n`+item.files.map(file=>`### ${file.name}\n\n\`\`\`text\n${file.text}\n\`\`\`\n`).join('\n')).join('\n');
   return{text,packages:items.map(({files,...item})=>({...item,files:files.map(file=>file.name)}))};
 }

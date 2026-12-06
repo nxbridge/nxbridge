@@ -8,7 +8,7 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { temporary, temporaryAlias } from './support/temporary.js';
-import { activeRuntime, fileHashes, inspectRuntime, ownsRuntime, pointerDetails, pruneRuntimes, stageRuntime } from '../install/runtime-install.js';
+import { activeRuntime, fileHashes, inspectRuntime, ownsRuntime, pointerDetails, pruneRuntimes, stageRuntime, verifyPublish } from '../install/runtime-install.js';
 import { installShim, planShim } from '../install/installation.js';
 import {atomicJson,readJson} from '../shared/files.js';
 import {CLI_PATH,PACKAGE_ROOT} from '../shared/package-location.js';
@@ -27,6 +27,21 @@ function revision(directory:string,name:string){
   writeFileSync(path.join(source,'nxbridge-collaboration.md'),readFileSync(path.join(source,'nxbridge-collaboration.md'),'utf8')+'\n'+name+'\n','utf8');
   manifestFor(source);return source;
 }
+
+test('发布清单按文件名和摘要核验，保留旧版本的构建编号',t=>{
+  const source=revision(temporary(t),'manifest-order'),filename=path.join(source,'publish.json');
+  const canonical=manifestFor(source),files=Object.fromEntries(Object.entries(canonical.files).reverse());
+  const dependencies=Object.fromEntries(Object.entries(canonical.dependencies).reverse());
+  atomicJson(filename,{...canonical,files,dependencies});
+  assert.equal(verifyPublish(source).buildId,canonical.buildId);
+
+  const legacyId=canonical.version+'-'+createHash('sha256').update(JSON.stringify({files,dependencies})).digest('hex').slice(0,12);
+  assert.notEqual(canonical.buildId,legacyId);
+  atomicJson(filename,{...canonical,files,dependencies,buildId:legacyId});
+  assert.equal(verifyPublish(source).buildId,legacyId);
+  writeFileSync(path.join(source,'nxbridge-collaboration.md'),'实际内容改变','utf8');
+  assert.throws(()=>verifyPublish(source),{code:'runtime_drift'});
+});
 
 test('私有运行时不依赖源目录、npm 或 node_modules；校验漂移后拒绝覆盖',async t=>{
   const directory=temporary(t),home=path.join(directory,'中文 私有目录'),source=revision(directory,'source'),candidate=await stageRuntime(home,source);

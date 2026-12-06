@@ -37,8 +37,8 @@ test('并行初始化与重复使用共享同一个完整的私有 IPC 令牌',a
   }finally{await server.close();}
 });
 
-test('损坏的加密 IPC 令牌阻止启动和连接，原文件保留',async t=>{
-  const home=temporary(t),file=path.join(home,'run','auth-token');
+test('损坏的 IPC 令牌阻止启动和连接，原文件保留',async t=>{
+  const home=temporary(t),file=path.join(home,'run','token');
   await ensureHome(home);
   for(const content of [Buffer.alloc(0),Buffer.alloc(64),Buffer.from('deadbeef')]){
     writeFileSync(file,content);

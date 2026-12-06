@@ -14,8 +14,8 @@ const socketBytes=(directory:string,suffix:string,paths=path.posix)=>Buffer.byte
 const persistentSocketName=(root:string)=>'.nxb-'+createHash('sha256').update(root).digest('hex').slice(0,12);
 const legacySocketName=(home:string)=>'nxb-'+createHash('sha256').update(home+userInfo().username).digest('hex').slice(0,16);
 
-type SocketDirectoryRecord={version:1;kind:'legacy'|'persistent'|'windows';directory:string;legacyDirectory?:string;home?:string};
-export type OwnedSocketSelection={directory:string;kind?:SocketDirectoryRecord['kind'];legacyDirectory?:string;pending?:SocketDirectoryRecord;windowsAlternatives?:string[]};
+type SocketDirectoryRecord={version:1;kind:'legacy'|'persistent'|'windows';directory:string;home?:string};
+export type OwnedSocketSelection={directory:string;kind?:SocketDirectoryRecord['kind'];pending?:SocketDirectoryRecord;windowsAlternatives?:string[]};
 export const socketDirectoryRecordFile=(home:string)=>path.join(home,'run','socket-directory.json');
 export const persistentOwnedSocketDirectory=(home:string,userHome=homedir())=>persistentSocketLocation(home,ownedSocketSuffix,userHome,ownedSocketMaxBytes);
 
@@ -72,7 +72,7 @@ function readSocketDirectoryRecord(home:string,platform:NodeJS.Platform):SocketD
 
     if(record.kind!=='windows'||typeof record.home!=='string'||!path.win32.isAbsolute(record.home)||
       path.win32.resolve(record.home).toLowerCase()!==path.win32.resolve(home).toLowerCase()||
-      typeof record.directory!=='string'||path.win32.resolve(record.directory)!==record.directory||record.legacyDirectory!==undefined)throw invalid();
+      typeof record.directory!=='string'||path.win32.resolve(record.directory)!==record.directory)throw invalid();
     const name=legacySocketName(record.home);
     if(!socketDirectoryMatches(record.directory,name,path.win32)&&!(path.win32.basename(path.win32.dirname(record.directory))==='nxb'&&
       socketDirectoryMatches(record.directory,name.slice(4),path.win32)))throw invalid();
@@ -81,7 +81,6 @@ function readSocketDirectoryRecord(home:string,platform:NodeJS.Platform):SocketD
   if(record.kind!=='legacy'&&record.kind!=='persistent')throw invalid();
   const expected=record.kind==='legacy'?legacySocketName(home):persistentSocketName(path.posix.resolve(home));
   if(!socketDirectoryMatches(record.directory,expected))throw invalid();
-  if(record.legacyDirectory!==undefined&&(record.kind!=='persistent'||!socketDirectoryMatches(record.legacyDirectory,legacySocketName(home))))throw invalid();
   return record;
 }
 
@@ -103,7 +102,7 @@ export function ownedSocketSelection(home:string,temporary=tmpdir(),platform:Nod
   if(!record){
 
     const local=path.join(home,'run');
-    const prior=existsSync(path.join(local,'token'))||existsSync(path.join(local,'auth-token'))||
+    const prior=existsSync(path.join(local,'token'))||
       existsSync(path.join(home,'bin','runtime.json'))||existsSync(path.join(home,'setup-state.json'));
 
     if(prior)record=readSocketDirectoryRecord(home,platform);
@@ -114,7 +113,7 @@ export function ownedSocketSelection(home:string,temporary=tmpdir(),platform:Nod
       return{directory,kind,pending:{version:1,kind,directory}};
     }
   }
-  return{directory:record.directory,kind:record.kind,legacyDirectory:record.legacyDirectory};
+  return{directory:record.directory,kind:record.kind};
 }
 
 export function ownedSocketDirectory(home:string,temporary=tmpdir(),platform:NodeJS.Platform=process.platform,userHome=homedir()):string{
@@ -135,14 +134,9 @@ export function ownedSocketDirectories(home:string,includeUnpinnedWindows=false)
     if(socketBytes(legacy,ownedSocketSuffix,path.win32)<=ownedSocketMaxBytes&&legacy.toLowerCase()!==record?.directory.toLowerCase())directories.push(legacy);
     return directories;
   }
-  const selection=ownedSocketSelection(home),directories=[selection.directory];
+  const selection=ownedSocketSelection(home);
   if(selection.kind)checkPrivateSocketDirectory(selection.directory);
-  if(selection.legacyDirectory)try{
-    if(checkPrivateSocketDirectory(selection.legacyDirectory))directories.push(selection.legacyDirectory);
-  }catch(error){
-    if(!['socket_directory_conflict','EACCES','EPERM','ENOTDIR'].includes((error as {code?:string}).code??''))throw error;
-  }
-  return directories;
+  return[selection.directory];
 }
 export function ipcAddress(home:string):string{
   return process.platform==='win32'?`\\\\.\\pipe\\nxbridge-${createHash('sha256').update(home).digest('hex').slice(0,24)}`:path.join(ownedSocketDirectory(home),'broker.sock');

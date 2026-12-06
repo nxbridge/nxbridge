@@ -61,7 +61,11 @@ function markedTail(snapshot: Buffer, capacity: number): Buffer {
 }
 
 
+export const LOG_MAX_BYTES_CEILING = 64 * 1024 * 1024;
+
+
 export function capLog(filename: string, maxBytes: number, backups = 0): boolean {
+  maxBytes = Math.min(maxBytes, LOG_MAX_BYTES_CEILING);
   let fd: number | undefined;
   try {
     if (statSync(filename).size <= maxBytes) return false;

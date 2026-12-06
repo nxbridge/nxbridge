@@ -5,6 +5,17 @@ import { fixture } from './support/broker-fixture.js';
 import { registration } from './support/registration.js';
 import { formatGlobalStatus } from '../integration/mcp/presentation.js';
 
+test('全局状态的各配对待处理数不受最近一百条消息限制',t=>{
+  const {store,broker,c,x}=fixture(t),quiet=store.pair(c.id,x.id);
+  store.accept(quiet,c,'较早的待处理消息','quiet');
+  const other=store.register(registration('claude','active-c')),target=store.register(registration('codex','active-x')),busy=store.pair(other.id,target.id);
+  for(let index=0;index<101;index++)store.accept(busy,other,'后续消息',String(index));
+  const status=broker.status() as {pairs:{id:string;pending:number}[];messages:unknown[]};
+  assert.equal(status.messages.length,100);assert.equal(status.pairs.find(pair=>pair.id===quiet.id)!.pending,1);
+  assert.equal(status.pairs.find(pair=>pair.id===busy.id)!.pending,101);
+  assert.match(formatGlobalStatus(status),/待处理消息：1；/);
+});
+
 test('多组管理拒绝默认及未知目标，原生窗口和显式选择只作用于对应配对',async t=>{
   const {store,broker,c,x}=fixture(t),p1=store.pair(c.id,x.id);
   const c2=store.register(registration('claude','other-c',{cwd:path.resolve('/other')})),x2=store.register(registration('codex','other-x',{cwd:c2.cwd})),p2=store.pair(c2.id,x2.id);

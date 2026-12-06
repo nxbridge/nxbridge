@@ -30,6 +30,13 @@ test('官方 add 后保留旧缓存原字节；活宿主和未知状态阻止回
   assert.deepEqual((await pruneRetainedCodexCaches(f.home,directories,[f.fresh],[],async()=>[])).removed,[f.old]);assert.equal(existsSync(f.old),false);assert.ok(existsSync(f.fresh));
 });
 
+test('未改变缓存的安装不阻止本轮回收旧目录',async t=>{
+  const f=fixture(t),result=await withRetainedCodexCaches(f.home,[f.hostHome],'0.1.1',async()=>false);
+  assert.equal(result.value,false);assert.deepEqual(result.restored,[]);
+  const cleanup=await pruneRetainedCodexCaches(f.home,[f.old],[],result.restored,async()=>[]);
+  assert.deepEqual(cleanup.removed,[f.old]);assert.equal(existsSync(f.old),false);
+});
+
 test('官方 add 失败仍恢复原缓存；恢复冲突保留用户内容和副本，dry-run 不写入',async t=>{
   const f=fixture(t),before=fileHashes(f.old);
   await assert.rejects(withRetainedCodexCaches(f.home,[f.hostHome],'0.1.1',async()=>{rmSync(f.old,{recursive:true});throw Error('原生 add 失败');}),/原生 add 失败/);

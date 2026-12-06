@@ -64,7 +64,7 @@ async function runSelectedCli(host:Host,args:string[],selection:HostLaunch,optio
       const pending=execute(exe.command,argv,{...settings,windowsHide:true,encoding:'utf8'});
       pending.child.once('spawn',()=>options.onSpawn?.());pending.child.stdin?.end();
       return(await pending).stdout;
-    }catch(error){if(refusal)throw refusal.error;throw hostControlFailure(host,args,error);}
+    }catch(error){if(refusal)throw refusal.error;throw hostControlFailure(host,argv,error,settings.env);}
   }finally{try{await finishTestControl(control);}catch(error){process.stderr.write('隔离进程归属登记未完成：'+String(error)+'\n');}release();}
 }
 

@@ -98,14 +98,31 @@ export function completeOwnedContainer(record:OwnedProcessRecord):void{
   }
 }
 const retiredCompletionFile=(record:Pick<OwnedProcessRecord,'id'>)=>path.join(processRegistryRoot(),'retired',record.id+'.done');
+interface WindowsCompletion {job:string;holderPid:number;holderStartedAt:string}
+function readWindowsCompletion(file:string,size:number):WindowsCompletion|undefined{
+  if(size===0||size>1024)return;
+  try{
+    const value=JSON.parse(readFileSync(file,'utf8'));
+    if(value?.version===2&&value.activeProcesses===0&&typeof value.job==='string'&&value.job&&
+      Number.isSafeInteger(value.holderPid)&&value.holderPid>0&&value.holderPid<=0xffffffff&&
+      typeof value.holderStartedAt==='string'&&value.holderStartedAt)return value;
+  }catch(error){if(!(error instanceof SyntaxError))throw error;}
+}
 function windowsCompletionMatches(file:string,record:OwnedProcessRecord):boolean{
   if(!record.windowsHolder)return false;
   try{
-    const stat=lstatSync(file);if(!stat.isFile()||stat.size===0||stat.size>1024)return false;
-    const value=JSON.parse(readFileSync(file,'utf8'));
-    return value?.version===2&&value.job===record.windowsJob&&value.holderPid===record.windowsHolder.pid&&
-      value.holderStartedAt===record.windowsHolder.startedAt&&value.activeProcesses===0;
-  }catch(error){if(error instanceof SyntaxError||(error as NodeJS.ErrnoException).code==='ENOENT')return false;throw error;}
+    const stat=lstatSync(file);if(!stat.isFile())return false;
+    const value=readWindowsCompletion(file,stat.size);
+    return !!value&&value.job===record.windowsJob&&value.holderPid===record.windowsHolder.pid&&value.holderStartedAt===record.windowsHolder.startedAt;
+  }catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return false;throw error;}
+}
+
+export function purgeableOrphanCompletion(file:string):boolean{
+  const stat=lstatSync(file);if(!stat.isFile())return false;
+  if(stat.size===0)return true;
+  if(process.platform!=='win32')return false;
+  const value=readWindowsCompletion(file,stat.size);
+  return !!value&&/^Global\\nxbridge-job-[a-f0-9]{32}$/.test(value.job)&&/^[1-9]\d{0,18}$/.test(value.holderStartedAt);
 }
 export function ownedContainerComplete(record:OwnedProcessRecord):boolean{
   if(!record.completionFile)return false;
@@ -114,7 +131,11 @@ export function ownedContainerComplete(record:OwnedProcessRecord):boolean{
 }
 
 export async function ownedContainerRetirementReady(record:OwnedProcessRecord):Promise<boolean>{
-  if(record.windowsJob)return await ownedRecordState(record)==='dead';
+  if(record.windowsJob){
+
+    if(record.windowsHolder&&await ownedProcessState(record.windowsHolder)!=='dead')return false;
+    return await ownedRecordState(record)==='dead';
+  }
   if(!ownedContainerComplete(record))return false;
   if(record.posixGroup&&!isCurrentLinuxBoot(record.bootId)&&!predatesLinuxBoot(record.bootId))return await ownedGroupState(record.identity)==='dead';
   return true;
@@ -234,10 +255,14 @@ export function retireOwnedProcessRecord(record:OwnedProcessRecord,reason='dead-
 }
 
 export async function retireDeadOwnedProcess(record:OwnedProcessRecord,reason='dead-generation',beforeSignal?:()=>void):Promise<boolean>{
-  if(record.windowsHolder)await stopWindowsProcess(record.windowsHolder,3000,{beforeSignal:()=>{
-    const live=retirementRecord(record,beforeSignal);if(!live)return false;
-    if(live.releasedToUser)throw retirementChanged();
-  }});
+  if(record.windowsHolder){
+    if(record.releasedToUser){
+      if(await ownedProcessState(record.windowsHolder)!=='dead')return false;
+    }else await stopWindowsProcess(record.windowsHolder,3000,{beforeSignal:()=>{
+      const live=retirementRecord(record,beforeSignal);if(!live)return false;
+      if(live.releasedToUser)throw retirementChanged();
+    }});
+  }
   return retireOwnedProcessRecord(record,reason,beforeSignal);
 }
 export async function ownedRecordState(record:OwnedProcessRecord):Promise<ProcessState>{

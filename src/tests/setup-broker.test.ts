@@ -132,7 +132,7 @@ test('已知旧版有旧问题时延后更新，未知版不会停止或尝试�
     const home=temporary(t),steps:string[]=[];
     if(known)oldQuestions(home,Date.now()-1000).close();
     const serving=known?old:{...old,runtime:{...old.runtime,buildId:'0.1.1-111111111111'}};
-    const broker=(async(method,params,options)=>{
+    const broker=(async(method,_params,options)=>{
       assert.equal(options?.start,false);steps.push(method);
       assert.equal(method,'ping');return serving;
     }) as typeof brokerCall;
@@ -167,7 +167,7 @@ test('已知旧版按原到期时间等待活动问题，完成后立即接班',
 test('不支持交接的候选包和已拒绝的协商都不会退回旧版停止流程',async t=>{
   for(const compatible of [false,true]){
     const home=temporary(t),steps:string[]=[];
-    const broker=(async(method,params,options)=>{
+    const broker=(async(method,_params,options)=>{
       assert.equal(options?.start,false);steps.push(method);
       if(method==='broker.handoff.prepare')throw new BridgeError('handoff_rejected','模拟拒绝');
       assert.equal(method,'ping');return{...old,handoff:{protocol:CUSTODY_PROTOCOL}};

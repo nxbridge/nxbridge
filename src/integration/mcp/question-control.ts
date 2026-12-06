@@ -1,6 +1,6 @@
 import '../../sqlite-warning.js';
 import { z } from 'zod';
-import { modelError } from './model-error.js';
+import { errorLine } from './model-error.js';
 import { modContextSchema,modInput } from '../mod/mod-protocol.js';
 import {mod} from '../mod/mod-control.js';
 
@@ -10,4 +10,4 @@ async function main():Promise<void>{
   const value=await mod({...p,operation:'question-'+p.operation,turnId:p.turn_id,contextStart:p.contextStart??false});
   process.stdout.write(JSON.stringify(value)+'\n');
 }
-main().catch(error=>{const detail=modelError(error);process.stderr.write(JSON.stringify({...detail,model_message:detail.message})+'\n');process.exitCode=1;});
+main().catch(error=>{process.stderr.write(errorLine(error));process.exitCode=1;});

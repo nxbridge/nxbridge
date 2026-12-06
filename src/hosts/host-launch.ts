@@ -11,7 +11,7 @@ import { chooseUserProfile, profileAvailability, profileMetadata, profileState, 
 import { cleanInstanceEnvironment, foregroundEnvironment, environmentPath, configHomeFor, loopbackProxyNames, neutralEnvironment, persistentEnvironment, referencedAuthEnvironment, type EnvironmentReport } from '../process/environment.js';
 import {BridgeError} from '../shared/errors.js';
 import {type BridgeConfig,type Host} from '../types.js';
-import { redactCommand } from '../config/configuration.js';
+import { commandDiagnostics, redactDiagnosticText } from '../shared/diagnostic-redaction.js';
 import {claudeBackground} from './claude/claude-capability.js';
 import { claudeLaunchPrerequisite } from './claude/claude-autonomy.js';
 import { processOwnershipEnvironment } from '../process/owned-processes.js';
@@ -91,7 +91,7 @@ export function selectHostLaunch(host:Host,config:BridgeConfig,options:HostLaunc
   const original=options.executable??picked.profile?.exe,updatedFrom=original&&original!==executable.command&&!command&&!binary?original:undefined;
   const desktop=!command&&!binary&&(profile||updatedFrom)?desktopHostImages(original??executable.command,host):undefined;
   if(updatedFrom){
-    const oldVersion=picked.profile?.version??original;
+    const oldVersion=picked.profile?profileMetadata(picked.profile).version:original;
     notes.push(desktop&&!existsSync(updatedFrom)?`记录的 Claude 桌面端自带程序（${oldVersion}）已被桌面端更新删除，改用同一目录里的新版本 ${desktop.version}：${executable.command}；启动时会再核验版本。`:`记录的 ${host} 程序已被同一安装渠道的更新替换，改用 ${executable.command}；启动时会再核验版本。`);
   }
   if(desktop&&desktop.images.length>1)notes.push(`Claude 桌面端 ${desktop.version} 目录下有 ${desktop.images.length} 份程序，启动时会先核验它们的版本和架构一致，再固定选用其中一份。`);
@@ -100,9 +100,15 @@ export function selectHostLaunch(host:Host,config:BridgeConfig,options:HostLaunc
 }
 
 export function launchSource(executable:string,kind?:LaunchProfile['kind']):string{return /[\\/]ChatGPT\.app[\\/]/i.test(executable)?'ChatGPT 应用自带':/[\\/](?:Cellar|Caskroom|opt)[\\/]/.test(executable)?'Homebrew':kind==='daemon'||/[\\/]app-server-daemon[\\/]/.test(executable)?'daemon':kind==='managed'?'已核验托管入口':executable;}
-export function launchMetadata(launch:HostLaunch){return{host:launch.host,method:launch.method,executable:launch.executable.command,command:redactCommand([launch.executable.command,...launch.executable.prefix]),configHome:launch.configHome,cwd:launch.cwd,profile:launch.profile?profileMetadata(launch.profile):null,notes:launch.notes,environment:launch.environment,selectionReason:launch.selectionReason};}
+export function launchDiagnostics(launch:HostLaunch){
+  return commandDiagnostics([launch.executable.command,...launch.executable.prefix],{...launch.profile?.env,...launch.env});
+}
+export function launchMetadata(launch:HostLaunch){
+  const diagnostic=launchDiagnostics(launch);
+  return{host:launch.host,method:launch.method,executable:diagnostic.command[0]!,command:diagnostic.command,configHome:launch.configHome,cwd:launch.cwd,profile:launch.profile?profileMetadata(launch.profile):null,notes:launch.notes.map(diagnostic.text),environment:launch.environment,selectionReason:launch.selectionReason===undefined?undefined:diagnostic.text(launch.selectionReason)};
+}
 export function launchStatus(home:string,config:BridgeConfig,cwd=process.cwd()){
-  const state=profileState(home),selections=Object.fromEntries((['codex','claude'] as const).map(host=>{try{return[host,launchMetadata(selectHostLaunch(host,config,{cwd,home},state))];}catch(error){return[host,{error:error instanceof Error?error.message:String(error)}];}}));
+  const state=profileState(home),selections=Object.fromEntries((['codex','claude'] as const).map(host=>{try{return[host,launchMetadata(selectHostLaunch(host,config,{cwd,home},state))];}catch(error){return[host,{error:redactDiagnosticText(error instanceof Error?error.message:String(error))}];}}));
   const background=claudeBackground(home,config),claude=selections.claude;
   const metadata=(profile:LaunchProfile)=>({...profileMetadata(profile),availability:profileAvailability(profile)});
   const stale=[...state.profiles,...(state.observations??[])].some(value=>!profileAvailability(value).available);

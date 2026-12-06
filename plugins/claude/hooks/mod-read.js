@@ -14,14 +14,16 @@ export async function prepareRead($,context,open,{retry=true,renew=false,force=f
 
   if(state.opening&&state.openFailedAt!==undefined&&retry&&Date.now()-state.openFailedAt>=REOPEN_MS)state.opening=undefined;
 
-  if(renew&&state.opening&&(force||!(state.renewedAt>Date.now()-REOPEN_MS))){await state.opening;state.renewedAt=Date.now();state.opening=undefined;}
+
+  if(renew&&state.opening&&(force||!(state.renewedAt>Date.now()-REOPEN_MS))){const previous=state.opening;await previous;if(state.opening===previous){state.renewedAt=Date.now();state.opening=undefined;}}
   if(!state.opening){
     state.opening=(async()=>{
       try{
         state.proxy=await proxyEnvironment($);const value=await open();
         if(secret(value?.credential?.id)&&secret(value.credential.secret)){
 
-          if(state.credential&&state.credential.id!==value.credential.id)state.transport=undefined;
+
+          if(state.credential&&(state.credential.id!==value.credential.id||state.credential.secret!==value.credential.secret))state.transport=undefined;
           state.credential=value.credential;state.composer=value.composer===true;state.composerEpoch=undefined;
         }
         state.openFailedAt=undefined;
@@ -35,6 +37,8 @@ export function attachRead(context,transport){
   const state=states.get(context);
   if(!state?.credential||!secret(transport?.id)||!secret(transport.secret)||!/^http:\/\/127\.0\.0\.1:[0-9]+\/mod-read$/.test(transport.url)||transport.bindingEpoch!==context.binding?.epoch||!loopbackAllowed(state.proxy,transport.url))return;
   state.transport=transport;state.slots={};state.slotAt={};
+
+  if(state.composer&&state.composerEpoch===undefined)state.composerEpoch=transport.bindingEpoch;
 }
 export function closeRead(context){const state=states.get(context);if(state)state.transport=undefined;}
 export function writeTransport(context){const state=states.get(context),transport=state?.transport?.write;return secret(transport?.id)&&secret(transport.secret)&&/^http:\/\/127\.0\.0\.1:[0-9]+\/mod-write$/.test(transport.url)&&transport.bindingEpoch===context.binding?.epoch?transport:undefined;}
@@ -50,7 +54,8 @@ export async function smallRead($,context,operation,current){
 
   const inflight=state.slots[operation];
   if(inflight){
-    const waited=now-state.slotAt[operation];
+
+    const waited=Math.max(0,now-state.slotAt[operation]);
     if(waited<STALLED_MS){
       const stop=new AbortController();
       try{

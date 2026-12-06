@@ -2,6 +2,13 @@ interface Range {start:number;end:number}
 interface Inline extends Range {contentStart:number;contentEnd:number;kind:'code'|'quote'}
 
 
+export function trimTrailingPunctuation(text:string,punctuation:string):string{
+  let end=text.length;
+  while(end>0&&punctuation.includes(text[end-1]!))end--;
+  return text.slice(0,end);
+}
+
+
 export function* markdownProse(text:string):Iterable<Range>{
   let from=0,line=0,fence:{char:string;length:number;quotes:number}|undefined;
   while(line<text.length){
@@ -43,16 +50,30 @@ export function* markdownInline(text:string,{start,end}:Range,quotes=false):Iter
     while(list.next<list.positions.length&&list.positions[list.next]!<=after)list.next++;
     return list.positions[list.next];
   };
-  let escaped=false;
   for(let at=start;at<end;){
     const char=text[at]!;
     if(char==='`'){
       const first=at++;while(at<end&&text[at]==='`')at++;
 
-      record(at-first,first);escaped=false;continue;
+      record(at-first,first);continue;
     }
-    if(quotes&&!escaped&&(char==='"'||char==='”'||char==='」'||char==='』'||(char==="'"||char==='’')&&!afterWord(text,at+1)))record(char,at);
-    escaped=char==='\\'&&!escaped;at++;
+    at++;
+  }
+  if(quotes){
+
+    for(let at=start;at<end;){
+      const char=text[at]!;
+      if(char==='\\'&&escapable(text[at+1])){at+=2;continue;}
+      if(char==='`'){
+        const first=at++;while(at<end&&text[at]==='`')at++;
+        const length=at-first,close=nextMark(length,first);
+        if(close!==undefined)at=close+length;
+        continue;
+      }
+      if(char==='"'||char==='”'||char==='」'||char==='』'||(char==="'"||char==='’')&&!afterWord(text,at+1))record(char,at);
+      at++;
+    }
+    for(const list of marks.values())list.next=0;
   }
   for(let at=start;at<end;){
     const char=text[at]!;

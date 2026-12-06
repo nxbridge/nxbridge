@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { copyFileSync, renameSync, unlinkSync, mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, renameSync, unlinkSync, mkdirSync, existsSync, readFileSync, writeFileSync, rmdirSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { spawn,execFile } from 'node:child_process';
@@ -11,7 +11,7 @@ import path from 'node:path';
 import { temporaryDirectory } from './support/temporary.js';
 import { registration } from './support/registration.js';
 import { processIdentity, windowsArguments, codexArguments } from '../process/process.js';
-import { parseWindowsProcessSnapshot, readWindowsHookIdentity, readWindowsJobMembers, windowsHelperStatus, windowsHookIdentityHelper, withWindowsIdentityHome, watchWindowsJobNative } from '../process/windows/windows-hook-identity.js';
+import { assignGatedWindowsJob, parseWindowsProcessSnapshot, readWindowsHookIdentity, readWindowsJobMembers, windowsHelperStatus, windowsHookIdentityHelper, withWindowsIdentityHome, watchWindowsJobNative } from '../process/windows/windows-hook-identity.js';
 import { launchIndependentWindows } from '../process/windows/windows-background.js';
 import { requireIndependentWindows } from './support/windows-job.js';
 import { releaseOwnedProcess, ownedRecordState, completeOwnedContainer, ownedContainerRetirementReady, rememberOwnedDescendants, declareOwnedNative, ownedProcesses } from '../process/owned-processes.js';
@@ -236,6 +236,31 @@ test('Windows 程序别名的参数只取精确 PID 和代次，不替换成同�
   child.kill();
   await exit;
   await assert.rejects(codexArguments(identity),{code:'process_missing'});
+});
+
+test('Windows 短查询超时不取消其他调用共用的首次助手准备',{skip:process.platform!=='win32',timeout:30000},async t=>{
+  const temp=temporaryDirectory();t.after(temp.cleanup);
+  const short=windowsHookIdentityHelper(temp.directory,1),normal=windowsHookIdentityHelper(temp.directory);
+  const [expired,ready]=await Promise.allSettled([short,normal]);
+  assert.equal(expired.status,'rejected');
+  if(expired.status==='rejected')assert.equal(expired.reason.code,'timeout');
+  assert.equal(ready.status,'fulfilled');
+  if(ready.status==='fulfilled')assert.equal(ready.value,windowsHelperStatus(temp.directory).binary);
+});
+
+test('Windows Job 持有器完成退出时不重建已移除的凭据目录',{skip:process.platform!=='win32',timeout:30000},async t=>{
+  const temp=temporaryDirectory(),directory=path.join(temp.directory,'completion'),file=path.join(directory,'job.done');
+  mkdirSync(directory);
+  const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:'ignore'}),closed=once(child,'close');
+  let holder:Awaited<ReturnType<typeof assignGatedWindowsJob>>['holder']|undefined;
+  t.after(async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();await closed;if(holder)await stopOwnedProcess(holder);await temp.cleanup();});
+  await once(child,'spawn');
+  holder=(await assignGatedWindowsJob(await processIdentity(child.pid!),file)).holder;
+  rmdirSync(directory);
+  child.kill();await closed;
+  const deadline=Date.now()+5000;
+  while(await ownedProcessState(holder)!=='dead'){assert.ok(Date.now()<deadline,'持有器未结束');await delay(25);}
+  assert.equal(existsSync(directory),false);
 });
 
 test('旧代次的 PID 已复用为禁止终止的进程时，只读核验即可结束旧记录',{skip:process.platform!=='win32'},async t=>{

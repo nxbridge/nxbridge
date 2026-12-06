@@ -46,5 +46,7 @@ export async function smallWrite($,context,input,admission){
   if(result.status===200){
     return{handled:true,value:result.value};
   }
+
+  clearWrite(context,transport);
   throw Object.assign(Error('Mod write response invalid'),{uncertain:true});
 }
