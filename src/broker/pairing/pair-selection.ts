@@ -3,6 +3,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Store } from '../../storage/store.js';
 import {BridgeError,describeError} from '../../shared/errors.js';
+import {validateMessageText} from '../../shared/message-content.js';
 import {hostLabel,otherHost,partnerOf,type Actor,type BridgeConfig,type Host,type Peer} from '../../types.js';
 import { candidateDescription, candidateLabel } from './pair-presentation.js';
 import { pairLossView, restorableOwnedPartner, refreshRestoreObservations, partnerConfigHome } from './pair-restore.js';
@@ -229,7 +230,7 @@ export class PairSelections {
   create(peer:Peer,actor:Actor,config:BridgeConfig,draft?:SendIntent,reason?:Selection['reason'],proofDeadline?:number,lineagePairId?:string):unknown{
     return this.store.transaction(()=>{
       this.sweep();
-      if(draft&&(!draft.message.trim()||Buffer.byteLength(draft.message)>256*1024))throw new BridgeError('invalid_message','消息不能为空，且不能超过 256 KiB。');
+      if(draft)validateMessageText(draft.message);
       const epoch=this.store.bindings.current(peer.id)?.epoch,callKey=JSON.stringify([peer.id,epoch??actor.sessionId,actor.callId]);
       const previous=statement(this.db,'SELECT data FROM pair_selections WHERE call_key=?').get(callKey);
       if(previous){const s=JSON.parse(previous.data as string) as Selection;if(s.draft?.message!==draft?.message||s.draft?.in_reply_to!==draft?.in_reply_to)throw new BridgeError('idempotency_conflict','同一次发送不能修改待选消息。');return this.view(actor,s.id,config);}

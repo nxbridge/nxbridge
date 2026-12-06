@@ -100,6 +100,17 @@ test('待选发送调用幂等，改正文拒绝；取消不发信也不启动',
   assert.equal((await broker.dispatch('pair.selection.get',{actor:input.actor,selection_id:a.selection_id}) as any).status,'selection_declined');
 });
 
+test('待选草稿使用账本正文的 UTF-8 字节限制和错误提示',async t=>{
+  const {store,broker,c}=fixture(t),sender=actor(store,c.id);
+  const error={code:'invalid_message',message:'消息不能为空，且不能超过 256 KiB；长内容请使用摘要和文件引用。'};
+  for(const message of [' \t','汉'.repeat(87381)+'ab']){
+    await assert.rejects(broker.dispatch('send',{actor:sender,message}),error);
+  }
+  assert.equal(store.messages().length,0);
+  const result=await broker.dispatch('send',{actor:sender,message:'汉'.repeat(87381)+'a'}) as {status:string};
+  assert.equal(result.status,'selection_required');
+});
+
 test('bootstrap 引导允许 AI 核验独立启动，沿用原选择提交保留草稿且仅创建发送一次',async t=>{
   const {store,broker,c,x,codex}=fixture(t,{implicit:'on-demand',compatibilityWake:'strict'});store.updatePeer(x.id,{state:'offline'});
   const a=actor(store,c.id,'bootstrap-draft'),draft={actor:a,message:'保留的原始发送草稿'},selection=store.selections.create(c,a,broker.config,draft,'bootstrap_required') as any;

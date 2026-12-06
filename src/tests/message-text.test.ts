@@ -14,8 +14,9 @@ test('含 NUL 的 UTF-8 正文持久保存后完整读取，重试仍幂等且�
   const c=store.register(registration('claude','nul-c')),x=store.register(registration('codex','nul-x')),pair=store.pair(c.id,x.id);
   const bodies=['\0开头\0中文🙂结尾\0','\uFEFF前缀\0后缀'];
   const messages=bodies.map((body,index)=>{
-    const message=store.accept(pair,c,body,'nul-'+index);assert.equal(message.body,body);
+    const message=store.accept(pair,c,index===0?body:{kind:'text',text:body},'nul-'+index);assert.equal(message.body,body);
     assert.equal(store.accept(pair,c,body,'nul-'+index).id,message.id);
+    assert.equal(store.accept(pair,c,{kind:'text',text:body},'nul-'+index).id,message.id);
     assert.equal(store.messageByCall(c.id,'nul-'+index)?.body,body);
     return message;
   });
@@ -54,4 +55,30 @@ test('含 NUL 正文在未答、未知、审批及引用候选查询中保持完
   assert.equal(candidates.find(candidate=>candidate.id===seen.id)?.text,expanded);
   assert.equal(candidates.find(candidate=>candidate.id==='agent')?.text,'子代理\0答案');
   assert.equal(refs.message(store.message(seen.id)),expanded);
+});
+
+test('附件引用在写入前拒绝，同一调用重用也不读取引用或更新账本',t=>{
+  const temp=temporaryDirectory(),filename=path.join(temp.directory,'messages.db'),store=new Store(filename);
+  const db=new DatabaseSync(filename,{readOnly:true});
+  t.after(async()=>{db.close();store.close();await temp.cleanup();});
+  const c=store.register(registration('claude','content-c')),x=store.register(registration('codex','content-x')),pair=store.pair(c.id,x.id);
+  const request=store.accept(pair,x,'待回复的消息','request');
+  store.accept(pair,c,'此前已接受的消息','existing');
+  const snapshot=()=>({messages:store.messages(),events:store.events(),settings:db.prepare('SELECT * FROM settings ORDER BY key').all()});
+  const before=snapshot(),attachment={kind:'attachment_ref' as const,get ref():string{throw new Error('附件引用不应被读取');}};
+  const error={code:'content_unsupported',message:'目前只能发送文字消息，不接受附件引用。'};
+  assert.throws(()=>store.accept(pair,c,attachment,'attachment',request.id),error);
+  assert.throws(()=>store.accept(pair,c,attachment,'existing'),error);
+  assert.deepEqual(snapshot(),before);
+});
+
+test('已保存的旧正文先匹配调用，新调用再校验正文',t=>{
+  const temp=temporaryDirectory(),filename=path.join(temp.directory,'messages.db'),store=new Store(filename);
+  t.after(async()=>{store.close();await temp.cleanup();});
+  const c=store.register(registration('claude','legacy-c')),x=store.register(registration('codex','legacy-x')),pair=store.pair(c.id,x.id);
+  const saved=store.accept(pair,c,'旧消息','replay'),legacyBody=' \t';
+  const db=new DatabaseSync(filename);
+  try{db.prepare('UPDATE messages SET body=? WHERE id=?').run(legacyBody,saved.id);}finally{db.close();}
+  assert.equal(store.accept(pair,c,legacyBody,'replay').id,saved.id);
+  assert.throws(()=>store.accept(pair,c,legacyBody,'new'),{code:'invalid_message'});
 });

@@ -21,7 +21,7 @@ import type {CodexHandoffFailure} from '../hosts/codex/codex-handoff.js';
 import { readCodexHistory, type HistoryCheckpoint } from '../hosts/codex/codex-history.js';
 import {ClaudeAdapter} from '../hosts/claude/adapter.js';
 import {liveProcess} from '../process/process.js';
-import {peerAddress} from '../hosts/claude/claude-inbox.js';
+import {escapeInboxBody,peerAddress} from '../hosts/claude/claude-inbox.js';
 import {BridgeError,DeliveryError,RuntimeRecoveryHold,describeError} from '../shared/errors.js';
 import { redactDiagnosticView } from '../shared/diagnostic-redaction.js';
 import {DEFAULT_RETENTION} from '../config/defaults.js';
@@ -139,6 +139,7 @@ import { CodexForegroundWindows, matchingCodexForegroundWindows, type CodexForeg
 import type {CustodyAcquisition,CustodySeal,ParkedCustody} from './broker-custody.js';
 
 const RECEIVE_BATCH_BYTES=1024*1024;
+const receivedNotice=(notice:RuntimeNotice)=>({notice_id:notice.id,source:notice.source??'runtime_monitor',message:notice.message});
 type RestartRequest=RestartSelector&{request_id?:string};
 
 export type CommonHostOps=Pick<CodexAdapter,'probe'|'setProfile'|'setEnabled'|'modelProfile'|'close'>;
@@ -1441,7 +1442,7 @@ export class Broker {
         try{
           const original=this.store.message(input.auto_reply_to);
 
-          if(original.pairId===pair.id&&original.to===sender.id&&original.from===pair.codex&&input.auto_reply_text.includes(this.references.message(original).replaceAll('</cross-session-message>','&lt;/cross-session-message&gt;'))){replyTo=original.id;source='auto';}
+          if(original.pairId===pair.id&&original.to===sender.id&&original.from===pair.codex&&input.auto_reply_text.includes(escapeInboxBody(this.references.message(original)))){replyTo=original.id;source='auto';}
         }catch(error){if(!(error instanceof BridgeError)||!['message_missing','ref_missing'].includes(error.code))throw error;}
       }
       const expanded=this.references.expand(sender,input.message);
@@ -1757,7 +1758,7 @@ export class Broker {
       let bytes=Buffer.byteLength(JSON.stringify({messages:[],status:'received'}));
       for(const m of selected){
         const body=this.deliveryBody(m);if(body===undefined)continue;
-        const message={message_id:m.id,from:modelPeerName(this.store.peer(m.from)),message:body,...(m.replyExpected?{reply_expected:true}:{}),...(m.inReplyTo?{in_reply_to:m.inReplyTo}:{}),...(m.via?{via:m.via}:{})};
+        const message=this.receivedMessage(m,body);
         const size=Buffer.byteLength(JSON.stringify(message))+(messages.length?1:0);
 
         if(messages.length&&bytes+size>RECEIVE_BATCH_BYTES)break;
@@ -1768,6 +1769,9 @@ export class Broker {
       const response={messages,status:'received'};this.store.setSetting(key,response);return response;
     });
     return{...result,messages:result.messages.map(m=>({...m,...fileHintFields(m.message,peer.cwd)}))};
+  }
+  private receivedMessage(message:Message,body:string){
+    return{message_id:message.id,from:modelPeerName(this.store.peer(message.from)),message:body,...(message.replyExpected?{reply_expected:true}:{}),...(message.inReplyTo?{in_reply_to:message.inReplyTo}:{}),...(message.via?{via:message.via}:{})};
   }
   private deliveryBody(message:Message):string|undefined{
     try{return this.references.message(message);}
@@ -2242,8 +2246,8 @@ export class Broker {
       const notices=this.wakeNotices(pair,peer).map(notice=>({id:notice.id,pairId:pair.id,from:pair.claude,to:peer.id,body:notice.message,callId:notice.id,state:'accepted' as const,createdAt:Date.now(),updatedAt:Date.now(),attempts:0,inReplyTo:null,via:null,evidence:null,error:null,notice:true}));
       const guard=()=>{const fresh=this.store.pairFor(peer.id),active=this.store.endpoint(peer.id);return !hostingGate(this.store,this.store.peer(peer.id))&&!this.profiles.blocks(this.store.peer(peer.id))&&this.enabled(peer.id)&&!this.stopped&&!this.memberLifecycle.isRestarting(peer.id)&&fresh?.id===pair.id&&!fresh.paused&&this.store.peer(peer.id).sessionId===peer.sessionId&&this.store.peer(peer.id).state==='ready'&&active?.epoch===endpoint.epoch&&!this.store.bindings.current(peer.id)?.transitioning;};
       await this.codexDirect.deliver(current,endpoint,[...this.store.pending(peer.id),...notices],async message=>{
-        if(message.notice){const notice=(await this.runtimeHealth.prepareNotices(actor,[message.id],true,true,true))[0];return notice?JSON.stringify({messages:[],notices:[{notice_id:notice.id,source:notice.source??'runtime_monitor',message:notice.message}]}):undefined;}
-        const body=this.deliveryBody(message);return body===undefined?undefined:JSON.stringify({messages:[{message_id:message.id,from:modelPeerName(this.store.peer(message.from)),message:body,...(message.replyExpected?{reply_expected:true}:{}),...(message.inReplyTo?{in_reply_to:message.inReplyTo}:{}),...(message.via?{via:message.via}:{}),...fileHintFields(body,peer.cwd)}],status:'received'});
+        if(message.notice){const notice=(await this.runtimeHealth.prepareNotices(actor,[message.id],true,true,true))[0];return notice?JSON.stringify({messages:[],notices:[receivedNotice(notice)]}):undefined;}
+        const body=this.deliveryBody(message);return body===undefined?undefined:JSON.stringify({messages:[{...this.receivedMessage(message,body),...fileHintFields(body,peer.cwd)}],status:'received'});
       },guard,receipt=>{this.observeCodexContext(peer,receipt,'原生持久历史');for(const notice of this.deliveryHealth.outcome(pair.id,peer.id,receipt.messageId,'submitted'))this.turnEnds.entered(peer,notice.id);},id=>this.deliveryHealth.recordedCanWake(pair.id,peer.id,id),turnId=>this.turnEnds.started(peer,turnId),id=>this.store.transaction(()=>this.turnEnds.notSubmitted(peer,this.deliveryHealth.outcome(pair.id,peer.id,id,'pending'))));
       if(this.subagentWakeAnchor(peer,endpoint,pair)&&!this.subagentCompletions.blocked(peer))await this.signalSubagentWake(peer,endpoint,pair);
       return;
@@ -2852,7 +2856,7 @@ export class Broker {
         const notices=await this.runtimeHealth.prepareNotices(actor);
         const receiver=this.actor(actor);
         if(!this.store.pendingCount(receiver.id)){this.codexWake.clear(receiver.id);this.pairAnomalies.integration(receiver,{pickup:null});}
-        return{...result,...(notices.length?{notices:notices.map(n=>({notice_id:n.id,source:n.source??'runtime_monitor',message:n.message}))}:{})};
+        return{...result,...(notices.length?{notices:notices.map(receivedNotice)}:{})};
       }
       case'checkpoint':{const p=z.object({actor:actorSchema,input:z.unknown()}).strict().parse(raw);return this.recovery.checkpoint(p.actor,p.input);}
       case'messages.pending-hint':{

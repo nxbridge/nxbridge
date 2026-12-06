@@ -34,12 +34,13 @@ export function peerKeyFile(pid:number,address:string,home=claudeHome()):string 
 
 const cleanName=(name:string)=>{const n=[...name.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}"<>]/gu,'').trim()];return n.length>64?n.slice(0,64).join('')+'…':n.join('');};
 export const peerAddress=(address:string):string=>'uds:'+address.replace(/[^A-Za-z0-9:_/.\\-]/gu,c=>[...Buffer.from(c)].map(b=>'%'+b.toString(16).toUpperCase().padStart(2,'0')).join(''));
+export const escapeInboxBody=(body:string):string=>body.replaceAll('</cross-session-message>','&lt;/cross-session-message&gt;');
 
 export function encodePeerMessage(message:DeliveryMessage,sender:Peer,targetSession:string,replyAddress?:string):Record<string,unknown>{
   const name=modelPeerName(sender);
 
   const attributes=[...(replyAddress?[`from="${peerAddress(replyAddress)}"`]:[]),`from-name="${cleanName(name===`nxbridge:${sender.host}`?name:`${name} (nxbridge:${sender.host})`)}"`,...(sender.permission==='prompting'?['from-mode="prompting"']:sender.permission==='bypass'?['from-mode="bypass"']:[])];
-  const body=`[nxbridge ${message.notice?'system_notice source='+(message.noticeSource??'runtime_monitor')+' notice_id':'message_id'}=${message.id}${!message.notice&&message.replyExpected?' reply_expected':''}${message.inReplyTo?` in_reply_to=${message.inReplyTo}`:''}]\n${message.body.replaceAll('</cross-session-message>','&lt;/cross-session-message&gt;')}${message.hint?'\n\n'+message.hint:''}`;
+  const body=`[nxbridge ${message.notice?'system_notice source='+(message.noticeSource??'runtime_monitor')+' notice_id':'message_id'}=${message.id}${!message.notice&&message.replyExpected?' reply_expected':''}${message.inReplyTo?` in_reply_to=${message.inReplyTo}`:''}]\n${escapeInboxBody(message.body)}${message.hint?'\n\n'+message.hint:''}`;
   return{msgV:1,msg_id:message.id,uuid:message.id,session_id:targetSession,type:'user',message:{role:'user',content:`<cross-session-message ${attributes.join(' ')}>\n${body}\n</cross-session-message>`},priority:'next',...(replyAddress?{from:peerAddress(replyAddress)}:{})};
 }
 

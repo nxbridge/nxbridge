@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { pairLossKey, recordPairLoss, type PairLossCause } from '../broker/pairing/pair-loss.js';
 import {BridgeError} from '../shared/errors.js';
+import {legacyMessageText,validateMessageText,type MessageContent} from '../shared/message-content.js';
 import type {CodexNativeWorkBlocker} from '../shared/codex-native-work.js';
 import {DEFAULT_RETENTION} from '../config/defaults.js';
 import {pairMemberIds,partnerOf,resolveRoomRecipient,type Actor,type ContextChangeReason,type ContextRotation,type RetentionConfig,type DeliveryState,type Endpoint,type Host,type Message,type Pair,type Peer,type RegisterInput} from '../types.js';
@@ -424,11 +425,12 @@ export class Store {
     if(changed)this.event('context.notice.admitted',{noticeId:id,peerId,state:'unknown'});return changed;
   }
 
-  accept(pair: Pair, sender: Peer, body: string, callId: string, inReplyTo?: string, via?: string,replySource:'explicit'|'auto'='explicit',replyExpected=false): Message {
+  accept(pair: Pair, sender: Peer, content: string|MessageContent, callId: string, inReplyTo?: string, via?: string,replySource:'explicit'|'auto'='explicit',replyExpected=false): Message {
+    const body=legacyMessageText(content);
     return this.transaction(()=>{
       const previous=statement(this.db,'SELECT '+messageFields+' FROM messages WHERE sender=? AND call_id=?').get(sender.id,callId);
       if(previous){const m=messageFrom(previous);if(m.pairId!==pair.id||m.body!==body||m.inReplyTo!==(inReplyTo??null)||!!m.replyExpected!==replyExpected)throw new BridgeError('idempotency_conflict','同一次工具调用不能改变配对、消息正文或回复约定。');return m;}
-      if(!body.trim()||Buffer.byteLength(body)>256*1024)throw new BridgeError('invalid_message','消息不能为空，且不能超过 256 KiB；长内容请使用摘要和文件引用。');
+      validateMessageText(body);
       const to=resolveRoomRecipient(pairMemberIds(pair),sender.id);
       if(!to)throw new BridgeError('unpaired','当前会话不是已配对成员。');
       if(this.pairFor(sender.id)?.id!==pair.id)throw new BridgeError('unpaired','原配对已解除，不能向旧搭档发送。');

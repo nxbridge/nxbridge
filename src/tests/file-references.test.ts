@@ -121,3 +121,23 @@ test('hint 按收件方 cwd 确认存在性，自动投递与 embedded 使用相
   store.saveEndpoint({...store.endpoint(x.id)!,mode:'embedded'});broker.send({actor:{host:'claude',sessionId:'c',callId:'embedded-cwd'},message:body});
   assert.equal((broker.receive({host:'codex',sessionId:'x',callId:'pick-cwd'}) as any).messages[0].hint,undefined);
 });
+
+test('Codex 注入与取件保留 JSON 字段顺序，取件缓存不保存提示',async t=>{
+  const {store,broker,c,x,codex}=fixture(t),cwd=temporary(t),body='a.ts b.ts';
+  writeFileSync(path.join(cwd,'a.ts'),'甲','utf8');writeFileSync(path.join(cwd,'b.ts'),'乙','utf8');
+  store.updatePeer(x.id,{cwd});
+  const pair=store.pair(c.id,x.id),request=store.accept(pair,x,'问题','request');
+  const direct=store.accept(pair,c,body,'direct',request.id,'child','explicit',true);
+  await broker.pump();
+  const item={message_id:direct.id,from:c.name,message:body,reply_expected:true,in_reply_to:request.id,via:'child'};
+  const hint='nxbridge: 2 file refs; if reading: one parallel call, mind encoding';
+  assert.equal(codex.injected[0]?.output,JSON.stringify({messages:[{...item,hint}],status:'received'}));
+
+  store.saveEndpoint({...store.endpoint(x.id)!,mode:'embedded'});
+  const pending=store.accept(pair,c,body,'embedded',request.id,'child','explicit',true);
+  const actor={host:'codex' as const,sessionId:'x',callId:'pickup-order'};
+  const picked={...item,message_id:pending.id},expected=JSON.stringify({messages:[{...picked,hint}],status:'received'});
+  assert.equal(JSON.stringify(broker.receive(actor)),expected);
+  assert.equal(JSON.stringify(broker.receive(actor)),expected);
+  assert.equal(store.rawSetting(`receive:${x.id}:x:pickup-order`),JSON.stringify({messages:[picked],status:'received'}));
+});
