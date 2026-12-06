@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { copyFileSync, renameSync, unlinkSync, mkdirSync, existsSync, readFileSync, writeFileSync, rmdirSync } from 'node:fs';
+import { copyFileSync, renameSync, unlinkSync, mkdirSync, existsSync, readFileSync, statSync, writeFileSync, rmdirSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { spawn,execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
 import path from 'node:path';
-import { temporaryDirectory } from './support/temporary.js';
+import { readOnlyNodeFixture, temporaryDirectory } from './support/temporary.js';
 import { registration } from './support/registration.js';
 import { processIdentity, windowsArguments, codexArguments } from '../process/process.js';
 import { assignGatedWindowsJob, parseWindowsProcessSnapshot, readWindowsHookIdentity, readWindowsJobMembers, windowsHelperStatus, windowsHookIdentityHelper, withWindowsIdentityHome, watchWindowsJobNative } from '../process/windows/windows-hook-identity.js';
@@ -58,7 +58,7 @@ test('预检原生助手目录仅作用于当前异步调用，并行上下文�
 });
 
 test('Windows 常驻助手并发查询使用新句柄，崩溃后重建且退出不沿用旧身份',{skip:process.platform!=='win32',timeout:30000},async t=>{
-  const temp=temporaryDirectory(),binary=path.join(temp.directory,'codex.exe'),home=path.join(temp.directory,'bridge');copyFileSync(process.execPath,binary);
+  const temp=temporaryDirectory(),binary=path.join(temp.directory,'codex.exe'),home=path.join(temp.directory,'bridge');readOnlyNodeFixture(binary);
   const native=spawn(binary,['-e',"process.send('ready');setInterval(()=>{},1000)"],{windowsHide:true,stdio:['ignore','ignore','ignore','ipc']}),ended=once(native,'exit'),session=new WindowsIdentitySession(home);
   t.after(async()=>{session.close();if(native.exitCode===null&&native.signalCode===null)native.kill();await ended;await temp.cleanup();});await once(native,'message');
   await session.prepare(10000);const prepared=(session as any).child;
@@ -129,7 +129,7 @@ for(const host of ['codex','claude'] as const)test('Windows '+host+' 更新改�
 });
 
 for(const host of ['codex','claude'] as const)test('Windows 原生 '+host+' 助手以同一句柄读取完整代次和含中文引号的启动参数',{skip:process.platform!=='win32',timeout:30000},async t=>{
-  const temp=temporaryDirectory(),binary=path.join(temp.directory,host+'.exe'),home=path.join(temp.directory,'bridge');copyFileSync(process.execPath,binary);
+  const temp=temporaryDirectory(),binary=path.join(temp.directory,host+'.exe'),home=path.join(temp.directory,'bridge');readOnlyNodeFixture(binary);
   const argument='本地身份 Ω "带引号"',child=spawn(binary,['-e',"process.send('ready');setInterval(()=>{},1000)",argument],{windowsHide:true,stdio:['ignore','ignore','ignore','ipc']}),exit=once(child,'exit');
   t.after(async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();await exit;await temp.cleanup();});await once(child,'message');
   const expected=await processIdentity(child.pid!),began=performance.now(),first=await readWindowsHookIdentity(child.pid!,home,host),coldMs=performance.now()-began,warm=performance.now();
@@ -226,7 +226,7 @@ test('Windows 包装器提前退出后交接真实宿主句柄，宿主退出会
 });
 
 test('Windows 程序别名的参数只取精确 PID 和代次，不替换成同名祖先',{skip:process.platform!=='win32',timeout:30000},async t=>{
-  const temp=temporaryDirectory(),binary=path.join(temp.directory,'custom-runtime.exe');copyFileSync(process.execPath,binary);
+  const temp=temporaryDirectory(),binary=path.join(temp.directory,'custom-runtime.exe');readOnlyNodeFixture(binary);
   const argument='精确参数 Ω "引号"',child=spawn(binary,['-e',"process.send('ready');setInterval(()=>{},1000)",argument],{windowsHide:true,stdio:['ignore','ignore','ignore','ipc']}),exit=once(child,'exit');
   t.after(async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();await exit;await temp.cleanup();});await once(child,'message');
   const identity=await processIdentity(child.pid!);
@@ -236,6 +236,23 @@ test('Windows 程序别名的参数只取精确 PID 和代次，不替换成同�
   child.kill();
   await exit;
   await assert.rejects(codexArguments(identity),{code:'process_missing'});
+});
+
+test('Windows 测试助手复用同修订号模板，每个 home 拥有独立的二进制和校验文件',{skip:!process.env.NXBRIDGE_TEST_WINDOWS_FIXTURES||process.platform!=='win32'},async t=>{
+  const fixtures=process.env.NXBRIDGE_TEST_WINDOWS_FIXTURES!,template=windowsHelperStatus(fixtures).binary;
+  const temp=temporaryDirectory();t.after(temp.cleanup);
+  const homes=['first','second'].map(name=>path.join(temp.directory,name));
+  const copies=await Promise.all(homes.map(home=>windowsHookIdentityHelper(home)));
+  for(const extension of ['','.sha256']){
+    const files=[template,...copies].map(binary=>binary+extension),expected=readFileSync(files[0]!);
+    const inodes=new Set<bigint>();
+    for(const file of files){
+      const stat=statSync(file,{bigint:true});
+      assert.equal(stat.nlink,1n);inodes.add(stat.ino);
+      assert.deepEqual(readFileSync(file),expected);
+    }
+    assert.equal(inodes.size,files.length);
+  }
 });
 
 test('Windows 短查询超时不取消其他调用共用的首次助手准备',{skip:process.platform!=='win32',timeout:30000},async t=>{

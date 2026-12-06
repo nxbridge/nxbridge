@@ -27,7 +27,7 @@ async function stoppedChild(t:TestContext){
   return{child,identity:await processIdentity(child.pid!),ended};
 }
 
-async function fixture(t:TestContext,seal:(cutover:CustodySeal)=>Promise<ParkedCustody>,updaterChild=false){
+async function preparationFixture(t:TestContext,seal:(cutover:CustodySeal)=>Promise<ParkedCustody>,updaterChild=false){
   const home=temporary(t),directory=path.join(home,'runtime',buildId),expected={pid:2147483646,startedAt:'predecessor'};
   await ensureHome(home);mkdirSync(directory,{recursive:true});mkdirSync(path.join(home,'bin'));
   const owner=managedMarker(home);
@@ -40,14 +40,37 @@ async function fixture(t:TestContext,seal:(cutover:CustodySeal)=>Promise<ParkedC
   const holder=new CustodyHolder(home,expected,seal,()=>endings.push(true));
   t.after(()=>holder.close());
   const request={protocol:CUSTODY_PROTOCOL,expected,updater,buildId,startupToken:reservation.token};
-  const descriptor=await holder.prepare(request),{deadline}=custodyDeadlines(descriptor.expiresAt);
-  return{home,holder,descriptor,deadline,endings,reservation,request,updaterRun,call:<T>(method:Parameters<typeof custodyCall>[2])=>custodyCall<T>(home,descriptor,method,deadline)};
+  return{home,directory,holder,endings,reservation,request,updaterRun};
+}
+
+async function fixture(t:TestContext,seal:(cutover:CustodySeal)=>Promise<ParkedCustody>,updaterChild=false){
+  const f=await preparationFixture(t,seal,updaterChild),descriptor=await f.holder.prepare(f.request),{deadline}=custodyDeadlines(descriptor.expiresAt);
+  return{...f,descriptor,deadline,call:<T>(method:Parameters<typeof custodyCall>[2])=>custodyCall<T>(f.home,descriptor,method,deadline)};
 }
 
 const eventually=async(check:()=>boolean)=>{
   const deadline=performance.now()+3500;
   while(!check()){if(performance.now()>deadline)assert.fail('交接端点没有结束');await delay(25);}
 };
+
+test('准备阶段逐项返回固定拒绝原因，令牌和请求正文不进入错误',async t=>{
+  const f=await preparationFixture(t,async()=>{assert.fail('拒绝准备时不能封存');});
+  const refused=(request:unknown,message:string)=>assert.rejects(f.holder.prepare(request),error=>{
+    assert.equal((error as {code:string}).code,'handoff_rejected');
+    assert.equal((error as Error).message,'旧版后台服务拒绝了交接：'+message);
+    assert.ok(!(error as Error).message.includes(f.reservation.token));return true;
+  });
+  await refused({...f.request,protocol:'invalid',secret:f.reservation.token},'交接请求的内容不对');
+  await refused({...f.request,expected:{...f.request.expected,startedAt:'changed'}},'准备期间正在运行的后台服务已经换了一代');
+  atomicJson(path.join(f.home,'setup-state.json'),{disabled:true});
+  await refused(f.request,'nxbridge 安装当前处于停用状态（例如正在卸载）');
+  atomicJson(path.join(f.home,'setup-state.json'),{disabled:false});
+  await refused({...f.request,buildId:'0.1.1-ffffffffffff'},'准备期间已安装的版本又被改动了（可能同时在运行另一次更新）');
+  atomicJson(path.join(f.directory,'publish.json'),{owner:'nxbridge-publish-v1',buildId,version:'0.1.1',files:{}});
+  await refused(f.request,'新版不支持和正在运行的后台服务交接');
+  atomicJson(path.join(f.directory,'.nxbridge-runtime.json'),{owner:'unowned',buildId});
+  await refused(f.request,'没法确认新版文件属于这次安装');
+});
 
 test('交接凭据仅可认领一次，整组回执释放物理连接并支持同连接重复确认',async t=>{
   const release:string[]=[],offers=rows.map((row,index)=>index===0?{...row,profileFailureCode:'restart_profile_pending_tail'}:row);let seals=0,closed=0;

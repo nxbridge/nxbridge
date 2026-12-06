@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
-import { copyFileSync, existsSync, mkdirSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import { promisify } from 'node:util';
@@ -17,7 +17,7 @@ import { ownedProcessState, stopOwnedProcess } from '../process/process-stop.js'
 import { forgetOwnedProcess, ownedProcesses, processRegistryDirectory, processRegistryRoot, releaseOwnedProcess, releaseRecordedProcesses, rememberOwnedChild } from '../process/owned-processes.js';
 import { listenBroker } from '../ipc/ipc.js';
 import { beginTestControl, cleanupTestProcesses, finishTestControl, recordTestDaemonDescendants, registerTestDirectory } from '../process/test-processes.js';
-import { temporaryDirectory } from './support/temporary.js';
+import { readOnlyNodeFixture, temporaryDirectory } from './support/temporary.js';
 
 const execute=promisify(execFile);
 
@@ -32,7 +32,7 @@ test('控制归属与原生配置可分别属于已登记夹具，任一未登�
 
 test('原生测试服务与产品卸载分开归属，卸载不能提前强杀仍负责回收子进程的服务',async t=>{
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),configHome=path.join(temp.directory,'claude-home'),binary=path.join(temp.directory,process.platform==='win32'?'claude.exe':'claude');
-  mkdirSync(home);mkdirSync(configHome);copyFileSync(process.execPath,binary);
+  mkdirSync(home);mkdirSync(configHome);readOnlyNodeFixture(binary);
   const control=await beginTestControl(home,configHome);assert.ok(control);
   const child=spawn(binary,['-e',"process.title='claude';process.send('ready');setInterval(()=>{},1000)"],{windowsHide:true,stdio:['ignore','ignore','ignore','ipc']}),closed=once(child,'close');
   t.after(async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();await closed;await temp.cleanup();});

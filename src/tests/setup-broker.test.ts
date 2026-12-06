@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
+import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {CUSTODY_MANIFEST_ENTRY,CUSTODY_PROTOCOL} from '../broker/custody-protocol.js';
 import {updateBroker} from '../install/setup-broker.js';
 import type {brokerCall} from '../ipc/ipc.js';
 import {BridgeError} from '../shared/errors.js';
+import {custodyPrepareRejected} from '../broker/custody-rejection.js';
+import {brokerUpdateDiagnostics,brokerUpdateFailure} from '../install/broker-update-diagnostics.js';
 import {temporary} from './support/temporary.js';
 
 const candidate={owner:'nxbridge-publish-v1' as const,buildId:'0.1.1-123456789abc',version:'0.1.1',files:{[CUSTODY_MANIFEST_ENTRY]:'fixture'},dependencies:{}};
@@ -177,4 +180,71 @@ test('不支持交接的候选包和已拒绝的协商都不会退回旧版停�
     assert.equal(result.restarted,false);assert.equal(result.handoff.supported,true);
     assert.equal((result.error as BridgeError).code,compatible?'handoff_rejected':'handoff_candidate_unsupported');
   }
+});
+
+test('交接诊断记录原查询和准备的收发时间、类别及探测计数，不泄露凭据或异常正文',async t=>{
+  const home=temporary(t),steps:string[]=[],progress:string[]=[];
+  let secret='',fault:BridgeError|undefined;
+  const broker=(async(method,params,options)=>{
+    steps.push(method);assert.equal(options?.start,false);
+    if(method==='broker.handoff.prepare'){
+      assert.equal(options?.timeout,5000);
+      secret=(params as {startupToken:string}).startupToken;
+      fault=new BridgeError('handoff_rejected','敏感异常：'+secret+' secret-ticket');throw fault;
+    }
+    return{...old,handoff:{protocol:CUSTODY_PROTOCOL}};
+  }) as typeof brokerCall;
+  const result=await updateBroker(home,candidate,broker,undefined,value=>progress.push(value));
+  assert.equal(result.error,fault);assert.equal(result.restarted,false);
+  assert.deepEqual(result.failure,{phase:'prepare',code:'handoff_rejected',message:'无法核验本次协调器交接。'});
+  assert.deepEqual(steps,['ping','broker.handoff.prepare','ping']);
+  assert.equal(result.traceLog,path.join(home,'run','broker-update.log'));assert.equal(result.traceError,undefined);
+  const log=readFileSync(result.traceLog!,'utf8'),rows=log.trim().split('\n').map(line=>JSON.parse(line));
+  assert.ok(Buffer.byteLength(log)<=65536);assert.ok(secret);
+  for(const value of [log,...progress]){assert.ok(!value.includes(secret));assert.ok(!value.includes('secret-ticket'));assert.ok(!value.includes('敏感异常'));}
+  for(const operation of ['old_ping','prepare']){
+    const measured=rows.filter(row=>row.operation===operation);
+    assert.deepEqual(measured.map(row=>row.edge),['sent','settled']);
+    assert.ok(measured.every(row=>Number.isFinite(Date.parse(row.at))));
+    assert.ok(measured[1].durationMs>=0);assert.ok(measured[1].probes.requests>=0);
+  }
+  assert.equal(rows.find(row=>row.operation==='prepare'&&row.edge==='settled').code,'handoff_rejected');
+  assert.equal(rows.at(-1).serving.buildId,old.runtime.buildId);
+});
+
+test('更新不提供进度回调时仍覆盖上次日志；日志不可写也不改变启动或交接结果',async t=>{
+  for(const blocked of [false,true]){
+    const home=temporary(t),log=path.join(home,'run','broker-update.log');mkdirSync(path.dirname(log));
+    if(blocked)mkdirSync(log);else writeFileSync(log,'旧记录'.repeat(40000),'utf8');
+    const broker=(async(_method,_params,options)=>{
+      if(options?.start===false)throw Object.assign(Error('尚未运行'),{code:'ENOENT'});
+      return{pid:process.pid,runtime:{generation:'new',buildId:candidate.buildId}};
+    }) as typeof brokerCall;
+    const result=await updateBroker(home,candidate,broker);
+    assert.equal(result.restarted,true);assert.equal(result.failure,undefined);
+    if(blocked){assert.equal(result.traceError,'EISDIR');assert.equal(result.traceLog,undefined);}
+    else{
+      assert.equal(result.traceError,undefined);assert.equal(result.traceLog,log);
+      const content=readFileSync(log,'utf8');assert.ok(!content.includes('旧记录'));assert.match(content,/"phase":"ready"/);
+    }
+  }
+});
+
+test('仅固定交接拒绝原因进入公开失败消息，其他异常正文和未知代码不回显',()=>{
+  for(const reason of ['invalid_request','old_generation_changed','installation_disabled','candidate_pointer_changed','candidate_ownership_unverified','candidate_unsupported','updater_dead','updater_unknown','holder_closed'] as const){
+    const error=custodyPrepareRejected(reason),failure=brokerUpdateFailure('prepare',error);
+    assert.equal(failure.code,'handoff_rejected');assert.equal(failure.message,error.message);
+  }
+  assert.deepEqual(brokerUpdateFailure('preflight',{code:'private-secret-token',message:'不应回显'}),{phase:'preflight',message:'无法核验本次协调器交接。'});
+});
+
+test('未取得更新预约的尝试不覆盖正在更新的过程记录，预约前记录在取得后补写',async t=>{
+  const home=temporary(t),first=brokerUpdateDiagnostics(home,candidate.buildId),log=path.join(home,'run','broker-update.log');
+  first.mark('preflight');first.reserved();first.mark('prepare');await first.finish();
+  const owned=readFileSync(log,'utf8'),second=brokerUpdateDiagnostics(home,candidate.buildId);
+  second.mark('preflight');second.mark('failed',{code:'broker_startup_busy'});
+  assert.deepEqual(await second.finish(),{});assert.equal(readFileSync(log,'utf8'),owned);
+  const next=brokerUpdateDiagnostics(home,candidate.buildId);next.mark('preflight');
+  assert.equal(readFileSync(log,'utf8'),owned);next.reserved();next.mark('reserved');await next.finish();
+  assert.deepEqual(readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line).phase),['preflight','reserved']);
 });

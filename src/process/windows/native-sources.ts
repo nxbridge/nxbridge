@@ -790,7 +790,7 @@ public static class NxDirectorySecurity {
  [StructLayout(LayoutKind.Sequential)] struct ObjectAttributes {public int size;public IntPtr root,path;public uint flags;public IntPtr security,quality;}
  [StructLayout(LayoutKind.Sequential)] struct IoStatus {public IntPtr status,information;}
  [StructLayout(LayoutKind.Sequential,Pack=4)] struct Attributes {public uint attributes;public long created,accessed,written;public uint volume,sizeHigh,sizeLow,links,indexHigh,indexLow;}
- const uint DirectoryAttribute=0x10,ReparsePoint=0x400,ReadAttributes=0x80,WriteOwner=0x80000,WriteDacl=0x40000;
+ const uint DirectoryAttribute=0x10,ReparsePoint=0x400,ReadAttributes=0x80,ReadControl=0x20000,WriteOwner=0x80000,WriteDacl=0x40000,LabelSecurityInformation=16;
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr CreateFileW(string path,uint access,uint share,IntPtr security,uint disposition,uint options,IntPtr template);
  [DllImport("ntdll.dll")] static extern int NtCreateFile(out IntPtr handle,uint access,ref ObjectAttributes attributes,out IoStatus status,IntPtr size,uint fileAttributes,uint share,uint disposition,uint options,IntPtr ea,uint eaSize);
  [DllImport("ntdll.dll")] static extern int NtSetSecurityObject(IntPtr handle,uint information,IntPtr descriptor);
@@ -798,6 +798,9 @@ public static class NxDirectorySecurity {
  [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetFileInformationByHandle(IntPtr handle,out Attributes attributes);
  [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetFileInformationByHandleEx(IntPtr handle,int info,IntPtr buffer,uint size);
  [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string value,uint revision,out IntPtr descriptor,out uint size);
+ [DllImport("advapi32.dll")] static extern uint GetSecurityInfo(IntPtr handle,int type,uint information,out IntPtr owner,out IntPtr group,out IntPtr dacl,out IntPtr sacl,out IntPtr descriptor);
+ [DllImport("advapi32.dll")] static extern bool GetSecurityDescriptorSacl(IntPtr descriptor,out bool present,out IntPtr sacl,out bool defaulted);
+ [DllImport("advapi32.dll")] static extern bool GetAce(IntPtr acl,uint index,out IntPtr ace);
  [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
  static Exception Error(int code){return new System.ComponentModel.Win32Exception(code);}
@@ -809,14 +812,18 @@ public static class NxDirectorySecurity {
  static Attributes Info(IntPtr handle){
   Attributes value;if(!GetFileInformationByHandle(handle,out value))throw Error(Marshal.GetLastWin32Error());return value;
  }
- static IntPtr Child(IntPtr parent,string name,uint access,bool missingAllowed){
+ static IntPtr Child(IntPtr parent,string name,uint access,bool missingAllowed,bool tryReadLabel=false){
   var unicode=new Unicode(){size=checked((ushort)(name.Length*2)),capacity=checked((ushort)(name.Length*2+2)),data=Marshal.StringToHGlobalUni(name)};
   IntPtr text=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Unicode)));
   try{
    Marshal.StructureToPtr(unicode,text,false);
    var attributes=new ObjectAttributes(){size=Marshal.SizeOf(typeof(ObjectAttributes)),root=parent,path=text,flags=0x40};
    IntPtr handle;IoStatus status;
-   int result=NtCreateFile(out handle,access|ReadAttributes|0x100000,ref attributes,out status,IntPtr.Zero,0,7,1,0x00200020,IntPtr.Zero,0);
+   access|=ReadAttributes|0x100000;
+   int result=NtCreateFile(out handle,access|(tryReadLabel?ReadControl:0),ref attributes,out status,IntPtr.Zero,0,7,1,0x00200020,IntPtr.Zero,0);
+                                      
+   if(tryReadLabel&&(uint)result==0xC0000022u)
+    result=NtCreateFile(out handle,access,ref attributes,out status,IntPtr.Zero,0,7,1,0x00200020,IntPtr.Zero,0);
    if(result>=0)return handle;
    int error=(int)RtlNtStatusToDosError(result);
                                    
@@ -827,6 +834,30 @@ public static class NxDirectorySecurity {
  static void Apply(IntPtr handle,uint information,IntPtr descriptor){
                                             
   int result=NtSetSecurityObject(handle,information,descriptor);if(result<0)throw Error((int)RtlNtStatusToDosError(result));
+ }
+ static IntPtr SingleAce(IntPtr acl){
+  IntPtr ace;
+                                       
+  return acl!=IntPtr.Zero&&Marshal.ReadInt16(acl,4)==1&&GetAce(acl,0,out ace)?ace:IntPtr.Zero;
+ }
+ static bool SameLabel(IntPtr handle,IntPtr expected){
+  IntPtr owner,group,dacl,sacl,current;
+  uint result=GetSecurityInfo(handle,1,LabelSecurityInformation,out owner,out group,out dacl,out sacl,out current);
+  try{
+   IntPtr desiredSacl;bool present,defaulted;
+   if(result!=0||!GetSecurityDescriptorSacl(expected,out present,out desiredSacl,out defaulted)||!present)return false;
+   IntPtr actual=SingleAce(sacl),desired=SingleAce(desiredSacl);
+   if(actual==IntPtr.Zero||desired==IntPtr.Zero)return false;
+                                                    
+   int size=(ushort)Marshal.ReadInt16(desired,2);
+   if((ushort)Marshal.ReadInt16(actual,2)!=size)return false;
+   for(int offset=0;offset<size;offset++)if(Marshal.ReadByte(actual,offset)!=Marshal.ReadByte(desired,offset))return false;
+   return true;
+  }finally{if(current!=IntPtr.Zero)LocalFree(current);}
+ }
+ static void ApplyLabel(IntPtr handle,IntPtr descriptor){
+                                           
+  if(!SameLabel(handle,descriptor))Apply(handle,LabelSecurityInformation,descriptor);
  }
  static void RelabelChildren(IntPtr directory,IntPtr directories,IntPtr files){
   const int size=32768;IntPtr buffer=Marshal.AllocHGlobal(size);
@@ -844,14 +875,14 @@ public static class NxDirectorySecurity {
      uint listed=(uint)Marshal.ReadInt32(row,56);
      if(name!="."&&name!=".."&&(listed&ReparsePoint)==0){
       bool directoryEntry=(listed&DirectoryAttribute)!=0;
-      IntPtr child=Child(directory,name,WriteOwner|(directoryEntry?1u:0u),true);
+      IntPtr child=Child(directory,name,WriteOwner|(directoryEntry?1u:0u),true,true);
       if(child!=IntPtr.Zero)try{
        Attributes actual=Info(child);
        if((actual.attributes&ReparsePoint)==0){
         if((actual.attributes&DirectoryAttribute)!=0){
-         if(directoryEntry){Apply(child,16,directories);RelabelChildren(child,directories,files);}
+         if(directoryEntry){ApplyLabel(child,directories);RelabelChildren(child,directories,files);}
                                         
-        }else if(actual.links==1&&!String.Equals(Path.GetExtension(name),".exe",StringComparison.OrdinalIgnoreCase))Apply(child,16,files);
+        }else if(actual.links==1&&!String.Equals(Path.GetExtension(name),".exe",StringComparison.OrdinalIgnoreCase))ApplyLabel(child,files);
        }
       }finally{CloseHandle(child);}
      }
@@ -870,7 +901,7 @@ public static class NxDirectorySecurity {
   try{
    for(int i=0;i<parts.Length;i++){
     bool last=i==parts.Length-1;
-    IntPtr next=Child(directory,parts[i],last?WriteOwner|WriteDacl|(medium&&recursive?1u:0u):0u,false);
+    IntPtr next=Child(directory,parts[i],last?WriteOwner|WriteDacl|(medium&&recursive?1u:0u):0u,false,last&&medium);
     CloseHandle(directory);directory=next;
     if((Info(directory).attributes&(DirectoryAttribute|ReparsePoint))!=DirectoryAttribute)
      throw new IOException("directory security target is not a plain directory: "+path);
@@ -879,7 +910,7 @@ public static class NxDirectorySecurity {
    access=Descriptor("O:"+user+"D:P(A;OICI;FA;;;"+user+")");
    Apply(directory,0x80000005,access);
    if(medium){
-    directories=Descriptor("S:(ML;CI;NW;;;ME)");Apply(directory,16,directories);
+    directories=Descriptor("S:(ML;CI;NW;;;ME)");ApplyLabel(directory,directories);
     if(recursive){files=Descriptor("S:(ML;;NW;;;ME)");RelabelChildren(directory,directories,files);}
    }
   }finally{

@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import fs, { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -19,7 +19,7 @@ import { liveProcess } from '../process/process.js';
 import { ownedProcessState } from '../process/process-stop.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import { Store } from '../storage/store.js';
-import { temporaryDirectory } from './support/temporary.js';
+import { readOnlyNodeFixture, temporaryDirectory } from './support/temporary.js';
 
 async function fixture(t:TestContext){
   const temp=temporaryDirectory(),home=temp.directory,store=new Store(':memory:'),peer=store.placeholder('claude',home),sessionId=randomUUID(),executable=path.join(home,process.platform==='win32'?'claude.exe':'claude');
@@ -32,7 +32,7 @@ async function fixture(t:TestContext){
       finally{store.close();await temp.cleanup();}
     }
   });
-  copyFileSync(process.execPath,executable);
+  readOnlyNodeFixture(executable);
   const spawned=child=spawn(executable,['-e',"process.title='claude';process.send('ready');process.disconnect();setInterval(()=>{},1000)"],{stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});
 
   const exited=new Promise<void>(resolve=>spawned.once('exit',()=>resolve()));

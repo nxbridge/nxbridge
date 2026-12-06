@@ -2,7 +2,7 @@ import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import fs,{appendFileSync,copyFileSync,writeFileSync} from 'node:fs';
+import fs,{appendFileSync,writeFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -16,12 +16,12 @@ import {processIdentity} from '../process/process.js';
 import {rememberOwnedChild,releaseOwnedProcess} from '../process/owned-processes.js';
 import {ownedProcessState} from '../process/process-stop.js';
 import {BridgeError} from '../shared/errors.js';
-import {temporaryDirectory} from './support/temporary.js';
+import {readOnlyNodeFixture,temporaryDirectory} from './support/temporary.js';
 
 async function stopProfileFixture(t:TestContext){
   const fixture=temporaryDirectory(),home=fixture.directory,executable=process.platform==='win32'?path.join(home,'codex.exe'):process.execPath;
   const id=randomUUID(),peerId=randomUUID(),runtimeId=randomUUID();
-  if(process.platform==='win32')copyFileSync(process.execPath,executable);
+  if(process.platform==='win32')readOnlyNodeFixture(executable);
 
   const child=spawn(executable,['-e','process.title="codex";process.send("ready");setInterval(()=>{},1000)'],{windowsHide:true,stdio:['ignore','ignore','ignore','ipc']}),closed=once(child,'close');
   const ready=once(child,'message'),owner=await rememberOwnedChild(home,child,'codex-runtime',{peerId,sessionId:id,configHome:home},runtimeId);assert.ok(owner);

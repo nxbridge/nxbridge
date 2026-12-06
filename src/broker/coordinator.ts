@@ -4,6 +4,7 @@ import {SelectionResolver} from './pairing/selection-resolver.js';
 import {text,host,actorSchema,targetSchema,restartSchema,runtimeRouteSchema,profileSchema,processSchema,registerSchema,mcpRegisterSchema,hookClientSchema,mcpHookClientSchema,claudeHookClientSchema,modDiagnosticsSchema,questionDiagnosticsSchema} from './requests/contracts.js';
 import { codexHookContext } from '../hosts/codex/codex-hook-context.js';
 import { VERSION } from '../version.js';
+import {isDeepStrictEqual} from 'node:util';
 import { z } from 'zod';
 import { permissionGuidance, permissionFacts } from '../integration/mcp/permission-guidance.js';
 import {codexHookApproval,observeCodexPermission} from '../hosts/codex/codex-permission.js';
@@ -1308,13 +1309,16 @@ export class Broker {
     if(!endpoint?.active||!runtime?.pid||!runtime.procStart)throw new BridgeError('config_context_unverified','尚未核验当前宿主进程，请重新加载插件后再试。');
     return{host:actor.host,sessionId:actor.sessionId,memberId:peer.id,window:`${runtime.pid}:${runtime.procStart}`,name:peer.name,cwd:peer.cwd};
   }
-  private applyConfiguration():void{
+  private applyConfiguration(force=true):boolean{
     const latest=loadBridgeConfig(this.home);
+
+    if(!force&&isDeepStrictEqual(latest,this.config))return false;
     syncFrozenProfiles(this.home,latest);
     for(const key of Object.keys(this.config))delete(this.config as unknown as Record<string,unknown>)[key];
     Object.assign(this.config,latest);this.memberLifecycle.launchInputsChanged();
     this.profiles.syncConfiguration();
     queueMicrotask(()=>{if(!this.stopped)void this.pump();});
+    return true;
   }
   private syncPartnerProfile(id:string):Promise<void>{return this.profileCoordination.synchronize(id);}
   private async partnerProfile(raw:unknown):Promise<unknown>{
@@ -1854,7 +1858,11 @@ export class Broker {
   }
   private schedulePairedRecoveries(targets?:ReadonlySet<string>):Map<string,Promise<boolean>>{
     if(this.producersPaused)return new Map();
-    this.store.faults.sync('configuration_reload',()=>{const result=this.configurationReload.poll(()=>this.applyConfiguration());if(result==='failed'||result==='applied')this.store.event('configuration.reload.'+result,this.configurationReload.status);});
+    this.store.faults.sync('configuration_reload',()=>{
+      const hadError=!!this.configurationReload.status.error,result=this.configurationReload.poll(()=>this.applyConfiguration(false));
+      if(result==='failed'||result==='applied'||hadError&&!this.configurationReload.status.error)
+        this.store.event('configuration.reload.'+(result==='unchanged'?'recovered':result),this.configurationReload.status);
+    });
     return this.memberLifecycle.schedulePairedRecoveries(targets);
   }
   pump():Promise<void>{

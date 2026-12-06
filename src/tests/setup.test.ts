@@ -176,6 +176,18 @@ test('只是程序入口变了时，不要求信任也不承诺不报错；已�
   assert.match(updateGuidance({claude:false,codex:true},true,targets,true).next.join(' '),/先信任 hooks，再逐个退出再恢复原会话/);
 });
 
+test('后台服务没能换成新版时不说“更新完成”，说明旧版照常工作并给出原因和下一步',()=>{
+  const partial=updateGuidance({claude:false,codex:false},false,undefined,false,{reason:'原协调器拒绝了交接准备。',log:'/h/run/broker-update.log',serving:'old'});
+
+  const unknown=updateGuidance({claude:false,codex:false},false,undefined,false,{reason:'等待新服务就绪超时',serving:'unknown'}).notice;
+  assert.match(unknown,/没能换成新版（等待新服务就绪超时）；后台服务现在是哪个版本、能不能连上暂时确认不了，会话和消息记录都保留着/);assert.doesNotMatch(unknown,/照常工作/);
+  assert.match(updateGuidance({claude:false,codex:false},false,undefined,false,{reason:'交接结果未结算',serving:'new'}).notice,/新版后台服务已经在运行，但这次交接的结果没能确认/);
+  assert.doesNotMatch(partial.notice,/^更新完成/);
+  assert.match(partial.notice,/^更新没有全部完成：新版运行文件和插件已经装好，但正在运行的 nxbridge 后台服务没能换成新版（原协调器拒绝了交接准备），仍由旧版照常工作，会话和消息不受影响/);
+  assert.match(partial.next.at(-1)!,/再运行一次 nxbridge update；还是不行就运行 nxbridge doctor 查看详情（这次的过程记录在 \/h\/run\/broker-update\.log）/);
+  assert.match(updateGuidance({claude:false,codex:false},false,undefined,false).notice,/^更新完成/);
+});
+
 test('协调器交接失败不会把安装留在“没装完”状态：恢复标记照常清除，下次更新照常进行',async t=>{
   const f=fixture(t);await setup({home:f.home},f.services);
   const stateFile=path.join(f.home,'setup-state.json'),pending=()=>readJson<{pendingSetup?:unknown}>(stateFile).pendingSetup!==undefined;
@@ -183,8 +195,15 @@ test('协调器交接失败不会把安装留在“没装完”状态：恢复�
   for(const note of ['交接失败','失败后再次更新']){
     writeFileSync(path.join(f.cache('codex'),'bridge.cjs'),'恢复标记检查 '+note,'utf8');
     f.services.broker=async()=>{throw Object.assign(Error('交接失败'),{code:'EPERM'});};
-    await setup({home:f.home},f.services);
+    const result=await setup({home:f.home},f.services) as any;
     assert.equal(pending(),false,note);
+
+    assert.equal(result.installed,true);assert.equal(result.brokerRestarted,false);
+
+    assert.equal(result.brokerUpdateFailure.code,'EPERM');assert.equal(result.brokerUpdateFailure.message,'无法核验本次协调器交接。');
+    assert.equal(typeof result.brokerUpdateFailure.phase,'string');assert.doesNotMatch(JSON.stringify(result.brokerUpdateFailure),/交接失败/);
+    assert.match(result.notice,/^更新没有全部完成：.*没能换成新版（无法核验本次协调器交接）；后台服务现在是哪个版本、能不能连上暂时确认不了/);
+    assert.match(result.next.at(-1),/broker-update\.log/);assert.equal(result.notes.some((value:string)=>value.includes('broker 更新状态')),false);
   }
 });
 

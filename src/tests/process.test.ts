@@ -5,7 +5,7 @@ import {chmodSync,copyFileSync,mkdirSync,readFileSync,realpathSync,unlinkSync} f
 import path from 'node:path';
 import {nativeDescendant,processAncestors,processIdentity,selectNativeHost,codexDedicatedEndpointArguments,probeProcesses,processProbeStatus,codexArguments,readDarwinProcessArguments} from '../process/process.js';
 import {readDarwinArguments} from '../process/posix/darwin-native.js';
-import { temporary } from './support/temporary.js';
+import { readOnlyNodeFixture, temporary } from './support/temporary.js';
 
 test('同名辅助后代不阻止真正宿主登记，独立的宿主分支仍拒绝猜选',()=>{
   const root={pid:1,parentPid:0,name:'node',startedAt:'1'},host={...root,pid:2,parentPid:1,name:'codex'},helper={...host,pid:3,parentPid:2},other={...host,pid:4};
@@ -78,7 +78,7 @@ test('同一轮多组健康探测合并查询，分别保留正确和错误代�
 });
 
 test('Windows 原生后代保持宿主身份、父链和 FILETIME 代次一致',{skip:process.platform!=='win32'},async t=>{
-  const home=temporary(t),binary=path.join(home,'codex.exe');copyFileSync(process.execPath,binary);
+  const home=temporary(t),binary=path.join(home,'codex.exe');readOnlyNodeFixture(binary);
   const started=Date.now(),child=spawn(binary,['-e','process.send("ready");setInterval(()=>{},1000)'],{windowsHide:true,stdio:['ignore','ignore','ignore','ipc']});
   try{
     await new Promise<void>((resolve,reject)=>{child.once('message',()=>resolve());child.once('error',reject);child.once('exit',()=>reject(Error('后代夹具提前退出')));});
@@ -90,7 +90,7 @@ test('Windows 原生后代保持宿主身份、父链和 FILETIME 代次一致',
 });
 
 test('Windows 原生后代按精确端点选择程序别名，拒绝不同端点与独立宿主分支',{skip:process.platform!=='win32'},async t=>{
-  const home=temporary(t),alias=path.join(home,'custom-runtime.exe'),binary=path.join(home,'codex.exe'),endpoint='ws://127.0.0.1:34567';copyFileSync(process.execPath,alias);copyFileSync(process.execPath,binary);
+  const home=temporary(t),alias=path.join(home,'custom-runtime.exe'),binary=path.join(home,'codex.exe'),endpoint='ws://127.0.0.1:34567';readOnlyNodeFixture(alias);readOnlyNodeFixture(binary);
   const children:ReturnType<typeof spawn>[]=[],started=Date.now();
   const start=async(executable:string,address:string)=>{
     const child=spawn(executable,['--eval=process.send("ready");setInterval(()=>{},1000)','app-server','--listen',address],{windowsHide:true,stdio:['ignore','ignore','ignore','ipc']});children.push(child);

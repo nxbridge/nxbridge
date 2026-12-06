@@ -11,7 +11,7 @@ import { MOD_REVISION } from './integration-revision.js';
 import { deliverNotice, noticePrompt, noticeFailure, isMonitorRecipient, preSubmitBusy, retryable, hasHeld, takeHeld, settleHeld, noticePickup, upgradeHeld } from './notices.js';
 import { reloadStart, reloadCall, reloadComplete, autoReload, reloadUnapplied, reloadUnappliedText } from './reload.js';
 import { startProgress, progress, streamProgress } from './progress.js';
-import { hostingText, hostingModel, hostingHoldText, permissionChangeText, permissionRecheckText } from './hosting.js';
+import { hostingText, hostingModel, hostingHoldText, permissionChangeText, permissionRecheckText, LAUNCH_REASON } from './hosting.js';
 import { HumanTurns } from './human-turns.js';
 import { providerText, failedText } from './provider.js';
 import { humanOrigin, humanPrompt, inputSource } from './human-origin.js';
@@ -170,16 +170,15 @@ const humanWaitText = wait => wait?.open_command
   : wait?.name ? `Codex 窗口「${wait.name}」在等你${humanAsk(wait) ? humanAsk(wait) + "（" : "处理（如需批准操作；"}窗口已关的话${wait.resume_command ? '在项目目录的终端运行 ' + wait.resume_command + ' ' : ''}重新打开那个会话，不会自动批准）` : undefined;
 
 const PRECONDITION_TEXT = {
+  ...LAUNCH_REASON,
   workspace_untrusted: '项目目录还没被信任', trust_required: '项目目录还没被信任',
   launch_proxy_unavailable: '本机代理暂时不可用', bootstrap_required: '需要运行一次 nxbridge bootstrap',
   launch_profile_missing: '找不到原来的启动配置', launch_command_missing: '原来的启动命令不可用', launch_command_invalid: '原来的启动命令不可用',
   claude_background_unavailable: '这台机器上 Claude 不能后台运行', invalid_config: '配置文件读取失败',
-  session_not_found: '原配置目录里找不到原会话', resume_not_found: '原配置目录里找不到原会话', rollout_not_found: '原配置目录里找不到原会话',
+  resume_not_found: LAUNCH_REASON.session_not_found, rollout_not_found: LAUNCH_REASON.session_not_found,
   dedicated_mode_unsupported: '无法确认这个版本的 Codex 由 nxbridge 单独运行',
-  session_conflict: '同一会话正开在你的窗口里，需要先选用哪一个', legacy_takeover_unverified: '旧版本接手过这个会话，无法确认已经交还',
+  legacy_takeover_unverified: '旧版本接手过这个会话，无法确认已经交还',
   launch_provenance_missing: '找不到原来的启动记录', original_home_changed: '原来的配置目录已经变了',
-  bootstrap_policy_unsupported: '这个 Codex 版本不支持 nxbridge 启动时用的严格权限，为免权限变宽先不启动',
-  policy_verification_failed: '恢复后的权限和原会话对不上', policy_unknown_unstartable: '读不到原来的权限，而最严格的权限下 Codex 起不来',
   owned_cold_resume_unconfirmed: '上次重新接回原会话没能确认成功',
   claude_child_unverified: '托管 Claude 的运行记录核对不了',
 };

@@ -1448,7 +1448,7 @@ test('Mod 托管后台掉线自动恢复：状态栏按阶段说明进度和一�
   assert.equal(await show({...base,state:'recovering',attempts_used:2}),'后台 Codex 掉线了，正在按原会话自动恢复（第 2/3 次），2 条消息在等');
   assert.equal(await show({...base,state:'blocked',attempts_used:0,precondition:'workspace_untrusted',user_step:'codex -C /work/sub2api'}),'后台 Codex 掉线了，暂时无法自动恢复：项目目录还没被信任（codex -C /work/sub2api）；条件满足后会自动接着恢复，消息已保留');
   assert.match(await show({...base,state:'blocked',precondition:'future_code'}) as string,/暂时无法自动恢复：启动条件不满足；/);
-  assert.match(await show({...base,state:'blocked',precondition:'session_conflict'}) as string,/暂时无法自动恢复：同一会话正开在你的窗口里，需要先选用哪一个；/);
+  assert.match(await show({...base,state:'blocked',precondition:'session_conflict'}) as string,/暂时无法自动恢复：同一会话正开在别处，需要先选用哪一个；/);
 
   assert.equal(await show({...base,state:'blocked',precondition:'owned_subscription_waiting_idle'}),'后台 Codex 和 nxbridge 的连接还没接上：它正忙着原来的工作，空闲后会自动接上，消息已保留');
   assert.equal(await show({...base,state:'blocked',precondition:'owned_subscription_waiting',uncertain:1}),'后台 Codex 和 nxbridge 的连接还没接上，会自动重新接上，消息已保留；1 条消息结果不明，不会自动重发');
@@ -1569,7 +1569,7 @@ test('Mod 会话托管转移：窗口关闭时配对保留，四选一由用户�
   assert.equal(await show({...hosting,phase:'awaiting_window',user_step:'codex resume 01a1'}),'后台已停，等你在自己的窗口打开 Codex 会话「长期会话」，2 条消息在等（codex resume 01a1）；打开后要在窗口里有操作才会取消息');
   assert.equal(await show({...hosting,preference:'bg',phase:'verifying',held_unsent:1}),'后台 Codex 会话「长期会话」刚重新拉起，正在核对权限，核对完再投递，1 条消息在等');
   assert.equal(await show({...hosting,preference:'bg',phase:'background',verifying:true,held_unsent:0}),'后台 Codex 会话「长期会话」刚重新拉起，正在核对权限，核对完再投递');
-  assert.equal(await show({...hosting,phase:'blocked',reason:'policy_verification_failed'}),'Codex 会话「长期会话」暂时转不过去：恢复后的权限核对没通过；消息已保留');
+  assert.equal(await show({...hosting,phase:'blocked',reason:'policy_verification_failed'}),'Codex 会话「长期会话」暂时转不过去：恢复后的权限和原会话对不上；消息已保留');
   assert.equal(await show({...hosting,phase:'blocked',reason:'history_read_unverified'}),'Codex 会话「长期会话」暂时转不过去：原会话记录暂时读不全，稍后会自动再核对；消息已保留');
   assert.match(await show({...hosting,phase:'blocked',reason:'restart_profile_pending_tail'}) as string,/暂时转不过去：原会话记录正在写入，写完后会自动再核对/);
   assert.equal(await show({...hosting,phase:'blocked',reason:'future_code',holder:{mode:'app-server',pid:42}}),'Codex 会话「长期会话」暂时转不过去：条件不满足（占着它的是 app-server 42）；消息已保留');

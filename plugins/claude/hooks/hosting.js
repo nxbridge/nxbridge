@@ -14,13 +14,18 @@ export const permissionChangeText=member=>{const change=member?.permission_chang
 
 export const permissionRecheckText=member=>{const change=member?.permission_change;return change?.recheck_via_open&&change.status_text?change.status_text:undefined;};
 const POLICY_PART={filesystem:'文件',network:'网络',approval:'审批方式',reviewer:'审批人'};
+
+export const LAUNCH_REASON={
+  session_not_found:'原配置目录里找不到这个会话',session_conflict:'同一会话正开在别处，需要先选用哪一个',
+  policy_verification_failed:'恢复后的权限和原会话对不上',policy_unknown_unstartable:'读不到原来的权限，而最严格的权限下 Codex 起不来',
+  bootstrap_policy_unsupported:'这个 Codex 版本不支持 nxbridge 启动时用的严格权限，为免权限变宽先不启动',
+};
 const BLOCK_REASON={
-  policy_unrepresentable:'原来的权限没法安全套用',policy_verification_failed:'恢复后的权限核对没通过',
+  ...LAUNCH_REASON,
+  policy_unrepresentable:'原来的权限没法安全套用',
   holder_unknown:'无法确认这个会话没被别处打开',holder_active:'这个会话还开在别处',cwd_mismatch:'项目目录和配对记录不一致',
   pending_approval:'还有操作在等你批准',native_work_pending:'还有没收尾的任务',
-  session_conflict:'同一会话正开在别处，需要先选用哪一个',session_not_found:'原配置目录里找不到这个会话',profile_version_unsupported:'这个版本的 Codex 读不了原会话的格式',
-  bootstrap_policy_unsupported:'这个 Codex 版本不支持 nxbridge 启动时用的严格权限，为免权限变宽先不启动',
-  policy_unknown_unstartable:'读不到原来的权限，而最严格的权限下 Codex 起不来',
+  profile_version_unsupported:'这个版本的 Codex 读不了原会话的格式',
   takeover_profile_unverified:'模型设置和记录的不一样，又没法确认是在打开的窗口里改的',
   restart_profile_changed:'会话记录里的会话设置（如协作模式、指令、模型服务或目录）和 nxbridge 记录的不一样',
   restart_profile_unverified:'原会话记录暂时没法完整核对',

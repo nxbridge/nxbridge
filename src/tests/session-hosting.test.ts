@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, copyFileSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { RpcClient } from '../ipc/rpc.js';
 import { Store } from '../storage/store.js';
 import { readSessionProfile, resumeSession, snapshotLiveSession, verifyCodexResumeAck, verifyRestartProfileCurrent, planTakenOverCodexResume } from '../hosts/codex/codex-session-profile.js';
@@ -18,7 +18,7 @@ import {BridgeError} from '../shared/errors.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {fixture, lifecycle} from './support/broker-fixture.js';
 import { registration } from './support/registration.js';
-import { temporary } from './support/temporary.js';
+import { readOnlyNodeFixture, temporary } from './support/temporary.js';
 import { FakeAdapter } from './support/fake-adapter.js';
 import { CodexAdapter } from '../hosts/codex/adapter.js';
 import { Broker, type Adapters } from '../broker/coordinator.js';
@@ -750,7 +750,7 @@ test('不支持的原生入口保持暂存，入口更新后自动解除旧预�
 
 test('npm 的 JavaScript 入口更新会刷新专用能力缓存和恢复预检指纹',async t=>{
   const home=temporary(t),file=path.join(home,'codex.cjs'),node=path.join(home,path.basename(process.execPath));
-  copyFileSync(process.execPath,node);
+  readOnlyNodeFixture(node);
   writeFileSync(file,"console.log('没有 WebSocket 认证参数');",'utf8');
   const selected=selectHostLaunch('codex',{...DEFAULT_CONFIG,codexBinary:file},{home,configHome:home,cwd:home});
   assert.deepEqual(selected.executable,{command:process.execPath,prefix:[file]});

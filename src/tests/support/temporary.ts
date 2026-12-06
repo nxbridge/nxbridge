@@ -1,11 +1,12 @@
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { cleanupTestProcesses, registerTestDirectory } from '../../process/test-processes.js';
 import {delay} from '../../shared/time.js';
 
-const fixtureRoots=new Map<string,string>();
+interface FixtureRoot {realPath:string;linkedNodes:Set<string>}
+const fixtureRoots=new Map<string,FixtureRoot>();
 function inside(root:string,file:string):boolean{
   const relative=path.relative(root,file);
   return relative!=='..'&&!relative.startsWith('..'+path.sep)&&!path.isAbsolute(relative);
@@ -16,23 +17,48 @@ export function fixtureHardLink(source:string,destination:string):void{
   const candidates=[...fixtureRoots].filter(([root])=>inside(root,origin)&&inside(root,target));
   if(!candidates.length)throw Error('测试硬链接的来源和目标必须位于同一隔离夹具内。');
   const realOrigin=realpathSync.native(origin),realParent=realpathSync.native(path.dirname(target));
-  if(!candidates.some(([,root])=>inside(root,realOrigin)&&inside(root,realParent)))throw Error('测试硬链接的来源或目标经过了夹具外的路径。');
+  if(!candidates.some(([,root])=>inside(root.realPath,realOrigin)&&inside(root.realPath,realParent)))throw Error('测试硬链接的来源或目标经过了夹具外的路径。');
   linkSync(realOrigin,path.join(realParent,path.basename(target)));
 }
 
 
-function prepareFixtureRemoval(directory:string):void{
-  for(const entry of readdirSync(directory,{withFileTypes:true})){
-    const filename=path.join(directory,entry.name);
+export function readOnlyNodeFixture(destination:string):void{
+  const fixtures=process.env.NXBRIDGE_TEST_WINDOWS_FIXTURES;
+  if(process.platform!=='win32'||!fixtures){
+    copyFileSync(process.execPath,destination);
+    return;
+  }
+  const target=path.resolve(destination),realParent=realpathSync.native(path.dirname(target));
+  const fixture=[...fixtureRoots].find(([root,value])=>inside(root,target)&&inside(value.realPath,realParent))?.[1];
+  if(!fixture)throw Error('只读宿主程序的目标必须位于已登记的隔离夹具内。');
+  const source=path.join(fixtures,'node.exe'),sourceFile=lstatSync(source,{bigint:true}),runningNode=statSync(process.execPath,{bigint:true});
+  if(!sourceFile.isFile()||!inside(fixtures,realpathSync.native(source))||sourceFile.dev===runningNode.dev&&sourceFile.ino===runningNode.ino){
+    throw Error('只读宿主程序必须使用本轮监督器创建的独立副本。');
+  }
+  const realTarget=path.join(realParent,path.basename(target));
+  try{linkSync(source,realTarget);}catch(error){
+    if((error as NodeJS.ErrnoException).code!=='EXDEV')throw error;
 
-    if(entry.isSymbolicLink()){unlinkSync(filename);continue;}
-    if(entry.isDirectory())prepareFixtureRemoval(filename);else if(entry.isFile())chmodSync(filename,0o666);
+    copyFileSync(source,realTarget);
+    return;
+  }
+  fixture.linkedNodes.add(path.relative(fixture.realPath,realTarget));
+}
+
+
+function prepareFixtureRemoval(directory:string,linkedNodes:Set<string>,relativeDirectory=''):void{
+  for(const entry of readdirSync(directory,{withFileTypes:true})){
+    const filename=path.join(directory,entry.name),relative=path.join(relativeDirectory,entry.name);
+
+
+    if(entry.isSymbolicLink()||linkedNodes.has(relative)){unlinkSync(filename);continue;}
+    if(entry.isDirectory())prepareFixtureRemoval(filename,linkedNodes,relative);else if(entry.isFile())chmodSync(filename,0o666);
   }
   chmodSync(directory,0o700);
 }
-async function removeFixture(directory:string):Promise<void>{
+async function removeFixture(directory:string,linkedNodes:Set<string>):Promise<void>{
   for(let attempt=0;;attempt++)try{
-    if(process.platform==='win32'&&existsSync(directory))prepareFixtureRemoval(directory);
+    if(process.platform==='win32'&&existsSync(directory))prepareFixtureRemoval(directory,linkedNodes);
     rmSync(directory,{recursive:true});return;
   }catch(error){
     const code=(error as NodeJS.ErrnoException).code;
@@ -45,9 +71,10 @@ async function removeFixture(directory:string):Promise<void>{
 }
 export function temporaryDirectory(root=tmpdir()):{directory:string;cleanup:()=>Promise<void>}{
   const directory=mkdtempSync(path.join(root,'nxbridge-test-'));
-  fixtureRoots.set(path.resolve(directory),realpathSync.native(directory));
+  const fixture:FixtureRoot={realPath:realpathSync.native(directory),linkedNodes:new Set()};
+  fixtureRoots.set(path.resolve(directory),fixture);
   registerTestDirectory(directory);
-  return{directory,cleanup:async()=>{if(path.dirname(path.resolve(directory))!==path.resolve(root)||!path.basename(directory).startsWith('nxbridge-test-'))throw Error('临时目录越界');const cleanup=await cleanupTestProcesses(directory);if(cleanup.notes.length)throw Error('隔离进程回收未完成，保留测试目录：'+cleanup.notes.join('；'));await removeFixture(directory);fixtureRoots.delete(path.resolve(directory));}};
+  return{directory,cleanup:async()=>{if(path.dirname(path.resolve(directory))!==path.resolve(root)||!path.basename(directory).startsWith('nxbridge-test-'))throw Error('临时目录越界');const cleanup=await cleanupTestProcesses(directory);if(cleanup.notes.length)throw Error('隔离进程回收未完成，保留测试目录：'+cleanup.notes.join('；'));await removeFixture(directory,fixture.linkedNodes);fixtureRoots.delete(path.resolve(directory));}};
 }
 export function temporary(t:TestContext):string{const tmp=temporaryDirectory();t.after(tmp.cleanup);return tmp.directory;}
 

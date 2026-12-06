@@ -22,20 +22,23 @@ export class ConfigurationReload {
     }catch(error){this.probingError=describeError(error).slice(0,1200);}
   }
   get status(){return{...this.result,...(this.probingError?{error:this.probingError}:{})};}
-  private applied(stamp:string|undefined,at=this.now()):void{
+  private applied(stamp:string|undefined,at?:number):void{
     this.stamp=stamp;this.failedStamp=undefined;this.result={appliedAt:at};
   }
   apply(apply:()=>void):void{
 
     const current=this.signature();
-    apply();this.applied(current);
+    apply();this.applied(current,this.now());
   }
-  poll(apply:()=>void):'unchanged'|'applied'|'failed'{
+  poll(apply:()=>void|boolean):'unchanged'|'applied'|'failed'{
     const now=this.now();if(now>=this.checkedAt&&now-this.checkedAt<1000)return'unchanged';this.checkedAt=now;
     const previousError=this.probingError,current=this.signature();
     if(current===undefined)return this.probingError===previousError?'unchanged':'failed';
     if(current===this.stamp)return'unchanged';
-    try{apply();this.applied(current,now);return'applied';}
+    try{
+      const changed=apply()!==false;
+      this.applied(current,changed?now:this.result.appliedAt);return changed?'applied':'unchanged';
+    }
     catch(error){
       if(error instanceof BridgeError&&error.code==='invalid_config')this.stamp=current;
       const message=describeError(error).slice(0,1200);

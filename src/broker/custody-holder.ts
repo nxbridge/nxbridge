@@ -10,6 +10,7 @@ import {BridgeError} from '../shared/errors.js';
 import {remainingTime} from '../shared/time-budget.js';
 import type {CustodySeal,ParkedCustody} from './broker-custody.js';
 import {startupReservationDeadline} from './broker-startup.js';
+import {custodyPrepareRejected} from './custody-rejection.js';
 import {custodyAddress,custodyDeadlines,custodyPrepareSchema,CUSTODY_LIMIT_MS,CUSTODY_MANIFEST_ENTRY,generationSchema,sameGeneration,type CustodyDescriptor,type CustodyGeneration} from './custody-protocol.js';
 
 type Phase='prepared'|'draining'|'sealing'|'sealed'|'claimed'|'closed';
@@ -27,15 +28,20 @@ export class CustodyHolder {
     if(this.closed||this.pending||this.current)throw new BridgeError('handoff_busy','协调器正在关闭或已有交接。');
 
     const parsed=custodyPrepareSchema.safeParse(raw);
-    if(!parsed.success)throw rejected();
+    if(!parsed.success)throw custodyPrepareRejected('invalid_request');
     const {startupToken,...request}=parsed.data;
-    if(!sameGeneration(this.old,request.expected)||request.updater.pid===this.old.pid)throw rejected();
+    if(!sameGeneration(this.old,request.expected))throw custodyPrepareRejected('old_generation_changed');
+    if(request.updater.pid===this.old.pid)throw custodyPrepareRejected('invalid_request');
     this.pending=true;
     try{
       const deadline=await startupReservationDeadline(this.home,startupToken,request.updater);
       const pointer=activeRuntime(this.home);
-      if(!installationEnabled(this.home)||pointer?.buildId!==request.buildId||!ownsRuntime(this.home,pointer.directory)||!runtimeManifest(pointer.directory)?.files[CUSTODY_MANIFEST_ENTRY])throw rejected();
-      if(await probe(request.updater,1500)!=='alive')throw rejected();
+      if(!installationEnabled(this.home))throw custodyPrepareRejected('installation_disabled');
+      if(pointer?.buildId!==request.buildId)throw custodyPrepareRejected('candidate_pointer_changed');
+      if(!ownsRuntime(this.home,pointer.directory))throw custodyPrepareRejected('candidate_ownership_unverified');
+      if(!runtimeManifest(pointer.directory)?.files[CUSTODY_MANIFEST_ENTRY])throw custodyPrepareRejected('candidate_unsupported');
+      const updaterState=await probe(request.updater,1500);
+      if(updaterState!=='alive')throw custodyPrepareRejected(updaterState==='dead'?'updater_dead':'updater_unknown');
       if(process.platform!=='win32')await socketDirectory(this.home);
       const descriptor={...request,updateId:randomBytes(8).toString('hex'),ticket:randomBytes(32).toString('hex'),expiresAt:Math.min(deadline,Date.now()+CUSTODY_LIMIT_MS)};
       const offer=new Offer(this.home,descriptor,startupToken,this.seal,(committed)=>{
@@ -43,7 +49,7 @@ export class CustodyHolder {
         if(committed)this.abandoned();
       });
       await offer.listen();
-      if(this.closed){offer.close();throw rejected();}
+      if(this.closed){offer.close();throw custodyPrepareRejected('holder_closed');}
       this.current=offer;
       return descriptor;
     }finally{this.pending=false;}

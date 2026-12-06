@@ -1,7 +1,7 @@
 
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {globSync,mkdtempSync,mkdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {chmodSync,constants,copyFileSync,globSync,mkdtempSync,mkdirSync,realpathSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -12,26 +12,53 @@ process.env.DISABLE_AUTOUPDATER='1';
 const args=process.argv.length>2?process.argv.slice(2):['--test','--test-timeout=30000','dist/tests/**/*.test.js'];
 const files=args.filter(value=>value.endsWith('.test.js')).flatMap(value=>/[*?{]/.test(value)?[...globSync(value,{cwd:workspace})].sort():[value]);
 const batchSize=args.includes('--test-concurrency=1')?1:6;
+const {assignGatedWindowsJob,windowsHookIdentityHelper,windowsTemporaryDirectory}=await import('../dist/process/windows/windows-hook-identity.js');
+const windows=process.platform==='win32';
+const fixturesKey='NXBRIDGE_TEST_WINDOWS_FIXTURES';
+const needsFixtures=windows&&!process.env[fixturesKey];
+function prepareNodeFixture(fixtures){
+  mkdirSync(fixtures,{recursive:true});
+  const binary=path.join(fixtures,'node.exe');
+  copyFileSync(process.execPath,binary,constants.COPYFILE_EXCL);
+
+  chmodSync(binary,0o666);
+}
+function removeScratch(directory,parent,fixtures){
+  if(realpathSync(directory)!==directory||path.dirname(directory)!==parent)throw Error('测试归属目录越界，未清理');
+  if(fixtures)try{unlinkSync(path.join(fixtures,'node.exe'));}catch(error){if(error.code!=='ENOENT')throw error;}
+  rmSync(directory,{recursive:true,maxRetries:6,retryDelay:200});
+}
 if(files.length>batchSize){
 
   const flags=args.filter(value=>!value.endsWith('.test.js'));let code=0,active,interrupted=false;
   const interrupt=()=>{interrupted=true;active?.kill('SIGTERM');};for(const signal of ['SIGINT','SIGTERM'])process.on(signal,interrupt);
-  for(let offset=0;offset<files.length&&!interrupted;offset+=batchSize){
-    console.log(JSON.stringify({testBatch:{index:Math.floor(offset/batchSize)+1,total:Math.ceil(files.length/batchSize),files:files.slice(offset,offset+batchSize)}}));
-    active=spawn(process.execPath,[fileURLToPath(import.meta.url),...flags,...files.slice(offset,offset+batchSize)],{cwd:workspace,env:process.env,windowsHide:true,stdio:'inherit'});
-    const status=await new Promise(resolve=>{active.once('error',()=>resolve(1));active.once('exit',value=>resolve(value??1));});if(status)code=status;
+  let fixtures;
+  try{
+    if(needsFixtures){
+
+      fixtures=realpathSync(await windowsTemporaryDirectory());
+      await windowsHookIdentityHelper(fixtures,30000);
+      prepareNodeFixture(fixtures);
+      process.env[fixturesKey]=fixtures;
+    }
+    for(let offset=0;offset<files.length&&!interrupted;offset+=batchSize){
+      const batch=files.slice(offset,offset+batchSize);
+      console.log(JSON.stringify({testBatch:{index:Math.floor(offset/batchSize)+1,total:Math.ceil(files.length/batchSize),files:batch}}));
+      active=spawn(process.execPath,[fileURLToPath(import.meta.url),...flags,...batch],{cwd:workspace,env:process.env,windowsHide:true,stdio:'inherit'});
+      const status=await new Promise(resolve=>{active.once('error',()=>resolve(1));active.once('close',value=>resolve(value??1));});if(status)code=status;
+    }
+  }finally{
+    if(fixtures)removeScratch(fixtures,path.dirname(fixtures),fixtures);
   }
   process.exit(interrupted?130:code);
 }
-const {assignGatedWindowsJob,windowsHookIdentityHelper,windowsTemporaryDirectory}=await import('../dist/process/windows/windows-hook-identity.js');
 
-const windowsScratch=process.platform==='win32'?realpathSync(await windowsTemporaryDirectory()):undefined;
+const windowsScratch=windows?realpathSync(await windowsTemporaryDirectory()):undefined;
 const parent=windowsScratch?path.dirname(windowsScratch):realpathSync(tmpdir());
 const registry=windowsScratch??mkdtempSync(path.join(parent,'nxbridge-test-processes-')),scope=randomUUID();
-function removeRegistry(){
-  if(realpathSync(registry)!==registry||path.dirname(registry)!==parent)throw Error('测试归属目录越界，未清理');
-  rmSync(registry,{recursive:true,maxRetries:6,retryDelay:200});
-}
+const localFixtures=needsFixtures?path.join(registry,'native-identity'):undefined;
+if(localFixtures)process.env[fixturesKey]=localFixtures;
+const removeRegistry=()=>removeScratch(registry,parent,localFixtures);
 let childStarted=false;
 const cleanBeforeSpawn=()=>{
   if(!childStarted)try{removeRegistry();}catch(error){console.error('测试启动临时目录未能清理：'+String(error));}
@@ -70,10 +97,11 @@ try{
   if(!Number.isSafeInteger(timeout)||timeout<100||timeout>180000)throw Error('测试会话上限必须为 100～180000 毫秒');
   const deadline=performance.now()+timeout;
   const expired=new Promise(resolve=>{watchdog=setTimeout(()=>{interrupt();resolve({code:124,error:'测试会话超时'});},timeout);});
-  if(process.platform==='win32'){
+  if(windows){
 
     const budget=()=>{const remaining=Math.floor(deadline-performance.now());if(remaining<=0)throw Error('测试会话超时');return Math.min(30000,remaining);};
     await windowsHookIdentityHelper(undefined,budget());
+    if(localFixtures&&files.length)prepareNodeFixture(localFixtures);
     await promisify(execFile)(windowsPowerShell(),['-NoLogo','-NoProfile','-NonInteractive','-Command',"$null=[Microsoft.Win32.Registry]::CurrentUser.Name;$null=(@{}|ConvertTo-Json -Compress)"],{windowsHide:true,timeout:budget()});
   }
   if(child.pid){

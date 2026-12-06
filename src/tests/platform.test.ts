@@ -13,7 +13,7 @@ import { processIdentity } from '../process/process.js';
 import { processRegistryDirectory } from '../process/owned-processes.js';
 import { preparePlugins } from '../install/setup.js';
 import { registerTestDirectory } from '../process/test-processes.js';
-import { temporary } from './support/temporary.js';
+import { fixtureHardLink, temporary } from './support/temporary.js';
 import { overrideEnvironment } from './support/environment.js';
 import {readWindowsAncestors,windowsHelperStatus,windowsHookIdentityHelper,windowsTemporaryDirectory,withWindowsIdentityHome} from '../process/windows/windows-hook-identity.js';
 
@@ -150,7 +150,7 @@ test('Windows 显式安装修复旧 H 子文件、长路径 socket 和本安装�
   registerTestDirectory(socket);t.after(()=>{if(existsSync(socket))rmSync(socket,{recursive:true});});
   process.env.NXBRIDGE_PROCESS_REGISTRY=registry;
   const own=processRegistryDirectory(home),other=processRegistryDirectory(path.join(root,'other-home')),external=path.join(root,'linked-user-data');
-  const files=[path.join(home,'state.db'),path.join(home,'run','token'),path.join(own,'old-record.json'),path.join(socket,'old-socket.txt'),path.join(other,'other-record.json'),path.join(external,'keep.txt')];
+  const files=[path.join(home,'state.db'),path.join(home,'run','token'),path.join(own,'old-record.json'),path.join(socket,'old-socket.txt'),path.join(other,'other-record.json'),path.join(external,'keep.txt'),path.join(external,'shared.txt')];
   for(const file of files){mkdirSync(path.dirname(file),{recursive:true});writeFileSync(file,'隔离的旧版文件','utf8');}
   symlinkSync(external,path.join(home,'user-link'),'junction');
 
@@ -175,6 +175,7 @@ public static class NxbridgeTestLabel {
   const protect=                                 embeddedSource("powershell", `$ErrorActionPreference='Stop'; foreach($file in (ConvertFrom-Json $env:NXBRIDGE_TEST_ACL_FILES)){$info=[IO.FileInfo]::new($file);$acl=$info.GetAccessControl();$acl.SetAccessRuleProtection($true,$true);$info.SetAccessControl($acl)}`);
   await execute(windowsPowerShell(),['-NoLogo','-NoProfile','-NonInteractive','-Command',protect],{windowsHide:true,env});
   for(const directory of [home,registry,socket,external])await execute(windowsTool('icacls.exe'),[directory,'/setintegritylevel','(OI)(CI)H','/T','/L'],{windowsHide:true});
+  fixtureHardLink(files[6]!,path.join(home,'shared-link.txt'));
   const inspect=                                 embeddedSource("powershell", `[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$ErrorActionPreference='Stop';Add-Type -TypeDefinition $env:NXBRIDGE_TEST_LABEL_SOURCE;$result=@(foreach($file in (ConvertFrom-Json $env:NXBRIDGE_TEST_ACL_FILES)){$label=[NxbridgeTestLabel]::Read($file);[pscustomobject]@{high=$label.Contains(';;;HI)');medium=$label.Contains(';;;ME)');dacl=[IO.FileInfo]::new($file).GetAccessControl().GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)}});ConvertTo-Json -InputObject $result -Compress`);
   const read=async()=>JSON.parse((await execute(windowsPowerShell(),['-NoLogo','-NoProfile','-NonInteractive','-Command',inspect],{windowsHide:true,env})).stdout) as {high:boolean;medium:boolean;dacl:string}[];
   const before=await read();assert.ok(before.every(value=>value.high),'夹具必须确实带有旧 H 标签');
@@ -182,7 +183,7 @@ public static class NxbridgeTestLabel {
   const after=await read();
   assert.ok(after.slice(0,4).every(value=>value.medium&&!value.high),'自有 home/run/socket/本安装归属文件均应完成修复');
   assert.deepEqual(after.map(value=>value.dacl),before.map(value=>value.dacl));
-  assert.deepEqual(after.slice(4),before.slice(4),'其他安装的归属文件及链接指向的用户文件不得改变');
+  assert.deepEqual(after.slice(4),before.slice(4),'其他安装的归属文件、目录链接目标和共享硬链接不得改变');
   const worker=path.join(root,'medium-write.mjs'),fixture=path.join(root,'medium-write.json');
   writeFileSync(worker,"import{readFileSync,appendFileSync}from'node:fs';for(const file of JSON.parse(readFileSync(process.argv[2],'utf8')))appendFileSync(file,'普通终端写入成功','utf8');",'utf8');writeFileSync(fixture,JSON.stringify(files.slice(0,4)),'utf8');
   await execute(windowsPowerShell(),['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.join(PACKAGE_ROOT,'tools/test-normal-user.ps1'),'-Node',process.execPath,'-Worker',worker,'-Fixture',fixture],{cwd:root,windowsHide:true,timeout:15000});

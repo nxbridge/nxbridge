@@ -7,6 +7,8 @@ import path from 'node:path';
 import {ConfigurationReload} from '../config/config-reload.js';
 import {loadBridgeConfig} from '../config/configuration.js';
 import { temporary } from './support/temporary.js';
+import {fixture,lifecycle} from './support/broker-fixture.js';
+import {DEFAULT_CONFIG} from '../config/defaults.js';
 
 test('手写配置新增、半写、修正和删除可热读取；解析失败保留最后有效配置且不重复报错',t=>{
   const home=temporary(t),file=path.join(home,'config.toml');let now=0,config=loadBridgeConfig(home),applies=0;
@@ -67,4 +69,46 @@ test('配置正文暂时不可读时同一版本可重试，读取期间写入�
   assert.equal(current,'/second-new-version');
   assert.equal(poll(()=>{current=loadBridgeConfig(home).codexBinary;}),'applied');
   assert.equal(current,'/third');
+});
+
+test('元数据变化只刷新观察，原时间戳下的正文改动仍重载，主动重载不受内容相等限制',async t=>{
+  let now=0;t.mock.method(Date,'now',()=>now);
+  const f=fixture(t),file=path.join(f.broker.home,'config.json');
+  const initial={...DEFAULT_CONFIG,implicit:'never',codexBinary:'/first',claudeBinary:process.execPath};
+  writeFileSync(file,JSON.stringify(initial),'utf8');
+  const pump=t.mock.method(f.broker,'pump',async()=>{}),inputs=t.mock.method(lifecycle(f.broker),'launchInputsChanged');
+  await f.broker.dispatch('reload',{});await Promise.resolve();
+  const baselineInputs=inputs.mock.callCount(),baselinePumps=pump.mock.callCount(),stat=fs.statSync,modified=stat(file).mtimeMs;
+  let ctime=0;
+  t.mock.method(fs,'statSync',(...args:Parameters<typeof fs.statSync>)=>{
+    const value=stat(...args);
+    if(value&&args[0]===file&&typeof value.ctimeMs==='number'&&typeof value.mtimeMs==='number'){
+      value.ctimeMs+=ctime;value.mtimeMs=modified;
+    }
+    return value;
+  });
+  syncBuiltinESMExports();t.after(()=>{t.mock.reset();syncBuiltinESMExports();});
+  const poll=async()=>{now+=1001;(f.broker as unknown as {schedulePairedRecoveries():unknown}).schedulePairedRecoveries();await Promise.resolve();};
+  ctime++;await poll();
+  assert.equal(inputs.mock.callCount(),baselineInputs);assert.equal(pump.mock.callCount(),baselinePumps);
+  assert.equal(f.store.events().filter(event=>event.type==='configuration.reload.applied').length,0);
+  writeFileSync(file,JSON.stringify({...initial,codexBinary:'/other'}),'utf8');ctime++;await poll();
+  assert.equal(inputs.mock.callCount(),baselineInputs+1);assert.equal(pump.mock.callCount(),baselinePumps+1);
+  assert.equal(f.store.events().filter(event=>event.type==='configuration.reload.applied').length,1);
+  await f.broker.dispatch('reload',{});await Promise.resolve();
+  assert.equal(inputs.mock.callCount(),baselineInputs+2);assert.equal(pump.mock.callCount(),baselinePumps+2);
+  writeFileSync(file,'{','utf8');ctime++;await poll();
+  assert.equal(f.store.events().filter(event=>event.type==='configuration.reload.failed').length,1);
+  writeFileSync(file,JSON.stringify({...initial,codexBinary:'/other'}),'utf8');ctime++;await poll();
+  assert.equal(inputs.mock.callCount(),baselineInputs+2);assert.equal(pump.mock.callCount(),baselinePumps+2);
+  assert.equal(f.store.events().filter(event=>event.type==='configuration.reload.recovered').length,1);
+});
+
+test('无内容变化的观察清除已恢复的解析错误，但不伪造新的应用时间',t=>{
+  const home=temporary(t),file=path.join(home,'config.toml');let now=0;
+  const reload=new ConfigurationReload(home,()=>now),poll=(apply:()=>void|boolean)=>{now+=1001;return reload.poll(apply);};
+  writeFileSync(file,'implicit="never"\n','utf8');assert.equal(poll(()=>{}),'applied');const appliedAt=reload.status.appliedAt;
+  writeFileSync(file,'implicit="','utf8');assert.equal(poll(()=>{loadBridgeConfig(home);}),'failed');assert.ok(reload.status.error);
+  writeFileSync(file,'implicit="never"\n','utf8');assert.equal(poll(()=>false),'unchanged');
+  assert.equal(reload.status.error,undefined);assert.equal(reload.status.appliedAt,appliedAt);
 });

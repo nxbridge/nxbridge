@@ -4,7 +4,7 @@ import {once} from 'node:events';
 import {spawn} from 'node:child_process';
 import path from 'node:path';
 import {chmodSync,existsSync,mkdirSync,readFileSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
-import { fixtureHardLink, temporary, temporaryDirectory } from './support/temporary.js';
+import { fixtureHardLink, readOnlyNodeFixture, temporary, temporaryDirectory } from './support/temporary.js';
 import {startNativeTestHost} from './support/native-launch.js';
 import {processIdentity} from '../process/process.js';
 import {ownedProcessState} from '../process/process-stop.js';
@@ -44,6 +44,25 @@ test('夹具硬链接只能连接同一隔离根内的文件，不能经过指�
   assert.equal(statSync(destination,{bigint:true}).ino,statSync(source,{bigint:true}).ino);
   assert.equal(statSync(foreign).nlink,1);
   assert.equal(existsSync(path.join(outside,'目标')),false);
+});
+
+test('Windows 清理只读宿主夹具时移除自己的链接，其他夹具和安装的 Node 不受影响',{skip:!process.env.NXBRIDGE_TEST_WINDOWS_FIXTURES||process.platform!=='win32'},async t=>{
+  const source=path.join(process.env.NXBRIDGE_TEST_WINDOWS_FIXTURES!,'node.exe');
+  const first=temporaryDirectory(),second=temporaryDirectory(),foreign=path.join(second.directory,'外部');
+  t.after(first.cleanup);t.after(second.cleanup);
+  const left=path.join(first.directory,'codex.exe'),right=path.join(second.directory,'claude.exe');
+  const escape=path.join(first.directory,'越界');symlinkSync(second.directory,escape,'junction');
+  assert.throws(()=>readOnlyNodeFixture(path.join(escape,'外部')),/已登记的隔离夹具/);
+  const installed=statSync(process.execPath,{bigint:true}),base=statSync(source,{bigint:true});
+  readOnlyNodeFixture(left);readOnlyNodeFixture(right);
+  for(const alias of [left,right])assert.equal(statSync(alias,{bigint:true}).ino,base.ino);
+  await first.cleanup();
+  assert.equal(existsSync(foreign),false);
+  assert.equal(statSync(right,{bigint:true}).ino,base.ino);
+  assert.equal(statSync(source,{bigint:true}).mode,base.mode);
+  await second.cleanup();
+  assert.equal(statSync(process.execPath,{bigint:true}).nlink,installed.nlink);
+  assert.notDeepEqual([base.dev,base.ino],[installed.dev,installed.ino]);
 });
 
 test('Windows 删除夹具前结束仍占用工作目录的原生孙进程',{skip:process.platform!=='win32'},async t=>{

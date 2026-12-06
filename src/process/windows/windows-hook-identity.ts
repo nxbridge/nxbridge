@@ -1,8 +1,8 @@
 import {embeddedSource} from "../../shared/embedded-source.js";
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
-import { mkdtemp, writeFile, rename, rm } from 'node:fs/promises';
+import { constants, existsSync, lstatSync, readFileSync } from 'node:fs';
+import { copyFile, mkdtemp, writeFile, rename, rm } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
@@ -16,6 +16,7 @@ import { WINDOWS_IDENTITY_REVISION } from './identity-revision.js';
 
 const execute=promisify(execFile);
 declare const __NXBRIDGE_IDENTITY_REVISION__:string;
+declare const __NXBRIDGE_BUNDLED__:boolean;
 
 const identityHomes=new AsyncLocalStorage<string>();
 export function withWindowsIdentityHome<T>(home:string,work:()=>Promise<T>):Promise<T>{return identityHomes.run(home,work);}
@@ -26,6 +27,12 @@ const preparing=new Map<string,Promise<string>>();
 const defaultHelperPreparationMs=10000;
 const revision=typeof __NXBRIDGE_IDENTITY_REVISION__==='string'?__NXBRIDGE_IDENTITY_REVISION__:WINDOWS_IDENTITY_REVISION;
 const helperBinary=(home:string)=>path.resolve(home,'run','hook-identity-'+revision,'identity.exe');
+function testIdentityTemplate(binary:string):string|undefined{
+  const fixtures=process.env.NXBRIDGE_TEST_WINDOWS_FIXTURES;
+  if(!fixtures||!process.env.NXBRIDGE_TEST_SCOPE||!process.env.NXBRIDGE_PROCESS_REGISTRY)return;
+  const template=helperBinary(fixtures);
+  if(template!==binary&&existsSync(template))return template;
+}
 export function windowsHelperStatus(home=identityHome()):{revision:string;binary:string;prepared:boolean}{
   const binary=helperBinary(home);
   return{revision,binary,prepared:existsSync(binary)&&existsSync(stampFor(binary))};
@@ -56,6 +63,16 @@ function Assert-Trusted($item,$directory,$privateContents) {
     if($rule.AccessControlType -eq 'Allow' -and ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0 -and ($rule.FileSystemRights -band $mask) -ne 0 -and $trusted -notcontains $rule.IdentityReference.Value){throw ('Native helper path permits untrusted writes: '+$item.FullName)}
   }
 }
+function Assert-Cache($cache) {
+  $attributes=Read-Attributes $cache
+  if($null -eq $attributes){return}
+  if(($attributes -band [IO.FileAttributes]::Directory) -eq 0){throw ('Native helper cache is not a directory: '+$cache.FullName)}
+  Assert-Trusted $cache $true $true
+  foreach($name in @('identity.exe','identity.exe.sha256')){
+    $file=[IO.FileInfo]::new([IO.Path]::Combine($cache.FullName,$name))
+    if($null -ne (Read-Attributes $file)){Assert-Trusted $file $false}
+  }
+}
 $acl=[Security.AccessControl.DirectorySecurity]::new()
 $user=[Security.Principal.SecurityIdentifier]::new($sid)
 $acl.SetOwner($user);$acl.SetAccessRuleProtection($true,$false)
@@ -80,26 +97,27 @@ while($chain.Count -gt 0){
   Assert-Trusted $item $true $socketLeaf
 }
 if($socketMode){[Console]::WriteLine($true);return}
-if(!$temporary){
-  $cache=[IO.DirectoryInfo]::new($env:NXBRIDGE_NATIVE_CACHE)
-  $attributes=Read-Attributes $cache
-  if($null -ne $attributes){
-    if(($attributes -band [IO.FileAttributes]::Directory) -eq 0){throw ('Native helper cache is not a directory: '+$cache.FullName)}
-    Assert-Trusted $cache $true $true
-    foreach($name in @('identity.exe','identity.exe.sha256')){
-      $file=[IO.FileInfo]::new([IO.Path]::Combine($cache.FullName,$name))
-      if($null -ne (Read-Attributes $file)){Assert-Trusted $file $false}
-    }
-  }
-}
+if(!$temporary){Assert-Cache ([IO.DirectoryInfo]::new($env:NXBRIDGE_NATIVE_CACHE))}
 [Console]::WriteLine($directory)
 `);
 
-async function trustedDirectory(deadline:number,directory?:string,socketMode?:'verify'|'prepare'):Promise<string>{
+const verifyTestTemplateDirectory=                                 embeddedSource("powershell", `
+$template=[IO.DirectoryInfo]::new($env:NXBRIDGE_NATIVE_TEST_TEMPLATE)
+for($item=$template.Parent;$null -ne $item;$item=$item.Parent){Assert-Trusted $item $true}
+Assert-Cache $template
+`);
+
+async function trustedDirectory(deadline:number,directory?:string,socketMode?:'verify'|'prepare',template?:string):Promise<string>{
   try{
-    const {stdout}=await execute(windowsPowerShell(),['-NoLogo','-NoProfile','-NonInteractive','-Command',prepareHelperDirectory],{
+    const env:NodeJS.ProcessEnv={...process.env,NXBRIDGE_NATIVE_DIRECTORY:directory&&path.dirname(directory),NXBRIDGE_NATIVE_CACHE:directory,NXBRIDGE_NATIVE_SOCKET_MODE:socketMode,NXBRIDGE_NATIVE_STAGE:directory?undefined:'nxb-'+randomUUID().replaceAll('-','').slice(0,12)};
+    let script=prepareHelperDirectory;
+    if(typeof __NXBRIDGE_BUNDLED__==='undefined'&&template){
+      script+=verifyTestTemplateDirectory;
+      env['NXBRIDGE_NATIVE_TEST_TEMPLATE']=path.dirname(template);
+    }
+    const {stdout}=await execute(windowsPowerShell(),['-NoLogo','-NoProfile','-NonInteractive','-Command',script],{
       windowsHide:true,timeout:remainingTime(deadline,Number.MAX_SAFE_INTEGER),encoding:'utf8',
-      env:{...process.env,NXBRIDGE_NATIVE_DIRECTORY:directory&&path.dirname(directory),NXBRIDGE_NATIVE_CACHE:directory,NXBRIDGE_NATIVE_SOCKET_MODE:socketMode,NXBRIDGE_NATIVE_STAGE:directory?undefined:'nxb-'+randomUUID().replaceAll('-','').slice(0,12)},
+      env,
     });
     return stdout.trim();
   }catch(error){
@@ -155,13 +173,25 @@ function verifyHelper(binary:string):boolean{
 async function prepareHelper(binary:string,home:string,deadline:number,installing:boolean):Promise<string>{
   const directory=path.dirname(binary),state=path.join(home,'setup-state.json');
   if(!installing&&!windowsHelperStatus(home).prepared&&existsSync(state)&&readJson<{disabled?:boolean}>(state).disabled)throw new BridgeError('uninstalled','nxbridge 已卸载，未创建原生身份助手。');
-  const parent=await trustedDirectory(deadline,directory);
+
+  const template=typeof __NXBRIDGE_BUNDLED__==='undefined'?testIdentityTemplate(binary):undefined;
+  const parent=await trustedDirectory(deadline,directory,undefined,template);
   if(verifyHelper(binary))return binary;
   const staging=await mkdtemp(path.join(parent,'identity-build-'));
   let displaced:string|undefined;
   try{
-    const output=await compileHelper(staging,deadline);
-    await writeFile(stampFor(output),helperHash(output)+'\n',{flag:'wx',flush:true});
+    if(typeof __NXBRIDGE_BUNDLED__==='undefined'&&template){
+
+      const output=path.join(staging,path.basename(binary));
+      if(!helperGeneration(template))throw new BridgeError('native_identity_unavailable','测试助手模板缺少校验文件。');
+      await copyFile(template,output,constants.COPYFILE_EXCL);
+      await copyFile(stampFor(template),stampFor(output),constants.COPYFILE_EXCL);
+      if(!verifyHelper(output))throw new BridgeError('native_identity_unavailable','测试助手模板校验失败。');
+      verified.delete(output);
+    }else{
+      const output=await compileHelper(staging,deadline);
+      await writeFile(stampFor(output),helperHash(output)+'\n',{flag:'wx',flush:true});
+    }
 
     if(verifyHelper(binary))return binary;
     if(existsSync(directory)){
