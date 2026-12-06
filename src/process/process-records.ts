@@ -11,6 +11,7 @@ import { capLog } from '../storage/logs.js';
 import { claudeChild, type ClaudeChildRecord } from '../hosts/claude/claude-child.js';
 import { nativeOwnership, nativeOwnershipRecords, type NativeOwnership } from './owned-native.js';
 import { sameDirectory } from '../shared/files.js';
+import { rotateContainedCommandLog } from './contained-command.js';
 
 interface BoundGeneration {home:string;peerId?:string;launchId?:string;native?:{pid:number;startedAt:string}}
 const nativeGeneration=(binding:NativeOwnership|undefined):BoundGeneration|undefined=>binding?.phase==='bound'&&!binding.releasedToUser&&typeof binding.id==='string'&&!!binding.id?
@@ -108,10 +109,15 @@ export async function pruneDeadProcessRecords(home:string,options:{retention?:Pa
     try{return[{name,id:match[1]!,time:statSync(path.join(home,'run',name)).mtimeMs}];}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return[];throw error;}
   }).sort((a,b)=>b.time-a.time);
   let retained=0;
-  for(const log of logs)if(!activeLaunches.has(log.id)&&(retained++>=retention.logBackups+1||now-log.time>retention.eventMaxAgeMs)){
-    for(const name of names.filter(name=>name===log.name||name.startsWith(log.name+'.')&&/^\d+$/.test(name.slice(log.name.length+1))))try{unlinkSync(path.join(home,'run',name));artifacts++;}catch(error){if(!['ENOENT','EACCES','EPERM','EBUSY'].includes((error as NodeJS.ErrnoException).code??''))notes.push('运行日志清理未完成：'+describeError(error));}
+
+  for(const log of logs){
+    if(!activeLaunches.has(log.id)&&(retained++>=retention.logBackups+1||now-log.time>retention.eventMaxAgeMs)){
+      for(const name of names.filter(name=>name===log.name||name.startsWith(log.name+'.')&&/^\d+$/.test(name.slice(log.name.length+1))))try{unlinkSync(path.join(home,'run',name));artifacts++;}catch(error){if(!['ENOENT','EACCES','EPERM','EBUSY'].includes((error as NodeJS.ErrnoException).code??''))notes.push('运行日志清理未完成：'+describeError(error));}
+    }else if(capLog(path.join(home,'run',log.name),retention.logMaxBytes,retention.logBackups))artifacts++;
   }
-  for(const [name,limit] of [['broker.log',retention.logMaxBytes],['claude-child.log',1024*1024],...logs.map(log=>[log.name,retention.logMaxBytes])] as [string,number][])if(capLog(path.join(home,'run',name),limit))artifacts++;
+  if(capLog(path.join(home,'run','broker.log'),retention.logMaxBytes,retention.logBackups))artifacts++;
+  if(capLog(path.join(home,'run','claude-child.log'),1024*1024,2))artifacts++;
+  if(rotateContainedCommandLog(home))artifacts++;
   const retired=path.join(processRegistryRoot(),'retired');let retiredNames:string[]=[];
   try{retiredNames=readdirSync(retired);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')notes.push('已退出进程的归属快照无法读取：'+describeError(error));}
   for(const name of retiredNames.filter(name=>/^[a-f0-9-]{36}\.json$/.test(name)))try{

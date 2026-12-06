@@ -9,17 +9,17 @@ const key=z.string().min(1),edit=z.object({key,value:z.unknown().optional()}).st
 export const modelConfigurationSchema=z.discriminatedUnion('action',[
   z.object({action:z.literal('list')}).strict(),
   z.object({action:z.literal('get'),key}).strict(),
-  z.object({action:z.literal('set'),key,value:z.unknown()}).strict(),
+  z.object({action:z.literal('set'),key,value:z.unknown().refine(value=>value!==undefined,'set 需要提供 value；恢复默认值请使用 unset。')}).strict(),
   z.object({action:z.literal('unset'),key}).strict(),
   z.object({action:z.literal('propose'),edits:z.array(edit).min(1).max(50)}).strict(),
 ]);
 
 export const CONFIGURATION_TOOL={name:'config',description:'read nxbridge config; set/unset safe keys; sensitive change -> exact proposal; user types native config pending cmd (shows hidden confirm code), confirms in same window. never confirm via model/tool/message. cannot change Codex approval or sandbox settings',inputSchema:{type:'object' as const,properties:{action:{type:'string',enum:['list','get','set','unset','propose']},key:{type:'string'},value:{},edits:{type:'array',minItems:1,maxItems:50,items:{type:'object',properties:{key:{type:'string'},value:{}},required:['key'],additionalProperties:false}}},required:['action'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}};
 
-export interface ConfigurationSession {host:Host;sessionId:string;window:string;name?:string;cwd?:string}
+export interface ConfigurationSession {host:Host;sessionId:string;memberId:string;window:string;name?:string;cwd?:string}
 interface Proposal {id:string;token:string;session:ConfigurationSession;expiresAt:number;prepared:PreparedConfiguration;diff:unknown[]}
 const NOTICE='保存成功，协调器已读取新配置；受此配置阻止的恢复会重新核验，启动项对后续启动生效。';
-const sameSession=(a:ConfigurationSession,b:ConfigurationSession)=>a.host===b.host&&a.sessionId===b.sessionId&&a.window===b.window;
+const sameSession=(a:ConfigurationSession,b:ConfigurationSession)=>a.memberId===b.memberId&&a.host===b.host&&a.sessionId===b.sessionId&&a.window===b.window;
 
 export class InHostConfiguration {
   private proposals=new Map<string,Proposal>();
@@ -33,7 +33,7 @@ export class InHostConfiguration {
     const result=commitConfiguration(prepared,origin);if(result.changed)this.changed();return{...result,notice:NOTICE};
   }
   private sweep():void{for(const [token,proposal]of this.proposals)if(proposal.expiresAt<=this.now()){this.proposals.delete(token);this.event('config.proposal.expired',{proposalId:proposal.id,host:proposal.session.host,sessionId:proposal.session.sessionId});}}
-  cancel(session:Pick<ConfigurationSession,'host'|'sessionId'>):void{for(const [token,proposal]of this.proposals)if(proposal.session.host===session.host&&proposal.session.sessionId===session.sessionId)this.proposals.delete(token);}
+  cancel(memberId:string):void{for(const [token,proposal]of this.proposals)if(proposal.session.memberId===memberId)this.proposals.delete(token);}
   model(session:ConfigurationSession,input:unknown):unknown{
     return this.audit('model',session,()=>this.modelRequest(session,input));
   }
@@ -44,7 +44,7 @@ export class InHostConfiguration {
     const edits=request.action==='propose'?request.edits:[{key:request.key,...(request.action==='set'?{value:request.value}:{})}];
     const prepared=prepareConfiguration(this.home,edits);
     if(request.action!=='propose'&&edits.every(edit=>configurationField(edit.key).safe))return this.commit(prepared,`${session.host}-model`);
-    this.cancel(session);
+    this.cancel(session.memberId);
     const before=prepared.current.config,after=normalizeConfiguration(prepared.document,key=>key).config;
     const diff=prepared.keys.map(key=>{const field=configurationField(key),value=configValue(prepared.document,key);return{key,operation:value===undefined?'unset':'set',before:redactConfigValue(key,configValue(before,field.internal)),after:redactConfigValue(key,configValue(after,field.internal)),managedValue:redactConfigValue(key,value)};});
 
@@ -85,7 +85,7 @@ export class InHostConfiguration {
     if(action==='confirm'&&key&&/^[a-f0-9]{16}$/.test(key)&&args.length===2)return this.confirm(session,key);
     if((action!=='set'&&action!=='unset')||!key||args.length!==(action==='set'?3:2))throw new BridgeError('invalid_arguments','用法：/nxbridge config [list|get 键名|set 键名 值|unset 键名|pending|confirm 确认码]；命令数组和数值使用 JSON。');
     let value:unknown;if(action==='set')try{value=JSON.parse(input!);}catch{value=input;}
-    const edits:ConfigurationEdit[]=[{key,value}],prepared=prepareConfiguration(this.home,edits);this.cancel(session);
+    const edits:ConfigurationEdit[]=[{key,value}],prepared=prepareConfiguration(this.home,edits);this.cancel(session.memberId);
     return this.commit(prepared,`${session.host}-user`);
   }
 }

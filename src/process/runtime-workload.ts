@@ -9,21 +9,26 @@ import { cacheBelongsTo, installedCacheDirectories, managedMarker, ownsMarketpla
 import type { OwnedProcessRecord } from './owned-processes.js';
 import { ownedProcessState } from './process-stop.js';
 import { codexArguments, processAncestors, processDescendants, processIdentity, type ProcessIdentity } from './process.js';
-import { psEnvironment } from './posix/posix-process.js';
+import { psEnvironment,selectLinuxProcesses,normalizePsStart } from './posix/posix-process.js';
 import {captureMcpGroups,cleanupMcpGroups,readMcpIdentities,recheckMcpGroups,type McpGroupProof} from './posix/mcp-groups.js';
 import {matchesMcpCommand,type McpCommand,type McpCommandContext} from './mcp-command.js';
 import {readWindowsProcessArguments} from './windows/windows-hook-identity.js';
 export type {McpCommand,McpCommandContext} from './mcp-command.js';
 
 const execute = promisify(execFile);
-const generation = (identity: Pick<ProcessIdentity, 'pid' | 'startedAt'>) => identity.pid + ':' + identity.startedAt;
+const generation = (identity: Pick<ProcessIdentity, 'pid' | 'startedAt'>) => identity.pid + ':' + normalizePsStart(identity.startedAt);
 const ended = (identity: ProcessIdentity) => ['Z', 'X'].includes(identity.state ?? '');
 const unavailable = () => new BridgeError('runtime_workload_unverified', '无法核验原运行时内所有可能被回收的进程，未停止原会话。');
 
 async function posixChildren(pids: number[], deadline: number): Promise<ProcessIdentity[]> {
+  if(process.platform==='linux'){
+    const parents=new Set(pids),children=await selectLinuxProcesses(row=>parents.has(row.parentPid),deadline);
+    if(children.length>128)throw unavailable();
+    return children;
+  }
   let stdout: string;
   try {
-    ({ stdout } = await execute(process.platform === 'darwin' ? '/usr/bin/pgrep' : 'pgrep', ['-P', pids.join(',')], {
+    ({ stdout } = await execute('/usr/bin/pgrep', ['-P', pids.join(',')], {
       encoding: 'utf8', env: psEnvironment(), timeout: remainingTime(deadline, 2000), maxBuffer: 65536,
     }));
   } catch (error) {
@@ -33,11 +38,7 @@ async function posixChildren(pids: number[], deadline: number): Promise<ProcessI
   }
   const children = stdout.trim().split(/\s+/).map(Number);
   if (children.some(pid => !Number.isSafeInteger(pid) || pid <= 0) || children.length > 128) throw unavailable();
-  const identities = process.platform==='darwin'?await readMcpIdentities(children):await Promise.all(children.map(async pid => {
-    try { return await processIdentity(pid); }
-    catch (error) { if ((error as BridgeError).code === 'process_missing') return undefined; throw error; }
-  }));
-  return identities.flatMap(child => child && !ended(child) && pids.includes(child.parentPid) ? [child] : []);
+  return(await readMcpIdentities(children)).filter(child=>pids.includes(child.parentPid));
 }
 
 export interface RuntimeWorkload {
@@ -168,6 +169,14 @@ export function mcpCommands(servers: unknown): McpCommand[] {
       ? [{ command: server.command, args: server.args as string[] | undefined,...(typeof server.cwd==='string'?{cwd:server.cwd}:{}),...(server.env&&typeof server.env==='object'&&!Array.isArray(server.env)&&Object.values(server.env).every(value=>typeof value==='string')?{env:server.env as Record<string,string>}:{}) }] : []);
 }
 
+function containedPluginFile(directory:string,file:string):string{
+  if(/^[a-z]:[^\\/]/i.test(file))throw unavailable();
+  const inside=(candidate:string)=>{const relative=path.relative(directory,candidate);return !!relative&&relative!=='..'&&!relative.startsWith('..'+path.sep)&&!path.isAbsolute(relative);};
+  const requested=path.resolve(directory,file);
+  if(!inside(requested))throw unavailable();
+  const actual=realpathSync.native(requested);if(!inside(actual))throw unavailable();return actual;
+}
+
 
 export function pluginMcpCommands(inventory:unknown,configHome:string):McpCommand[]{
   const object=inventory&&typeof inventory==='object'?inventory as Record<string,unknown>:{};
@@ -180,10 +189,11 @@ export function pluginMcpCommands(inventory:unknown,configHome:string):McpComman
       component(name)&&component(marketplace)&&component(version)?path.join(configHome,'plugins','cache',marketplace,name,version):undefined;
     if(!root)return[];
     try{
-      const manifest=readJson<{name?:string;mcpServers?:unknown}>(path.join(root,'.codex-plugin','plugin.json'));
+      const directory=realpathSync.native(root);
+      const manifest=readJson<{name?:string;mcpServers?:unknown}>(containedPluginFile(directory,'.codex-plugin/plugin.json'));
       if(typeof name!=='string'||manifest.name!==name)return[];
       const declarations:unknown[]=[];
-      const load=(file:string)=>{try{const content=readJson<{mcpServers?:unknown}>(path.resolve(root,file));declarations.push(content.mcpServers??content);}catch{                        }};
+      const load=(file:string)=>{try{const content=readJson<{mcpServers?:unknown}>(containedPluginFile(directory,file));declarations.push(content.mcpServers??content);}catch{                             }};
       load('.mcp.json');
       if(typeof manifest.mcpServers==='string')load(manifest.mcpServers);
       else if(Array.isArray(manifest.mcpServers)){for(const value of manifest.mcpServers)if(typeof value==='string')load(value);}
@@ -210,7 +220,7 @@ export function nxbridgeMcpCommands(home: string, host: 'claude' | 'codex', conf
   if (ownsMarketplace(marketplace, home)) roots.push(path.join(marketplace, 'plugins', host));
   return roots.flatMap(root => {
     try {
-      const configured = readJson<{mcpServers?: Record<string,unknown>}>(path.join(root, '.mcp.json'));
+      const configured = readJson<{mcpServers?: Record<string,unknown>}>(containedPluginFile(realpathSync.native(root),'.mcp.json'));
       return mcpCommands(configured.mcpServers).flatMap(command => {
         const args = command.args?.map(arg => arg.replace(/\$\{(?:CLAUDE|CODEX)_PLUGIN_ROOT\}/g, root));
         return args?.[1] === 'mcp' && args[2] === '--host' && args[3] === host ? [{ ...command, args }] : [];

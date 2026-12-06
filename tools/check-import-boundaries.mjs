@@ -1,13 +1,22 @@
-import {readFileSync, readdirSync} from 'node:fs';
+import {existsSync, readFileSync, readdirSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import ts from 'typescript';
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
+
+
+const above = ['src/broker/', 'src/hosts/', 'src/integration/', 'src/install/', 'src/app/'];
 const boundaries = {
-  storage: ['src/broker/', 'src/hosts/', 'src/integration/'],
-  hosts: ['src/broker/'],
-  process: ['src/hosts/'],
+  shared: ['src/storage/', 'src/config/', 'src/process/', 'src/ipc/', ...above],
+  storage: ['src/broker/', 'src/hosts/', 'src/integration/', 'src/install/', 'src/app/'],
+  config: ['src/process/', 'src/ipc/', ...above],
+  process: ['src/ipc/', ...above],
+  ipc: above,
+  hosts: ['src/broker/', 'src/app/'],
+  integration: ['src/app/'],
+  broker: ['src/app/'],
+  install: ['src/app/'],
 };
 const resolverOptions = {module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext};
 const relativePath = (root, filename) => path.relative(root, filename).split(path.sep).join('/');
@@ -31,6 +40,7 @@ export function findForbiddenEdges(root = projectRoot) {
   const edges = new Set();
 
   for (const [directory, denied] of Object.entries(boundaries)) {
+    if (!existsSync(path.join(root, 'src', directory))) continue;
     const entries = readdirSync(path.join(root, 'src', directory), {recursive: true, withFileTypes: true});
     for (const entry of entries) {
       if (!entry.isFile() || !/\.(?:[cm]?[tj]s|[tj]sx)$/.test(entry.name)) continue;

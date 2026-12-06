@@ -5,9 +5,35 @@ import { ownedProcesses } from './owned-processes.js';
 import { codexIsManagedDaemon, probeProcesses, processIdentity } from './process.js';
 import { normalizedHome } from '../integration/hooks/session-bindings.js';
 import {BridgeError} from '../shared/errors.js';
+import {delay} from '../shared/time.js';
+import {storageError,StorageBusyError} from '../storage/storage-errors.js';
 import {type Endpoint,type SessionBinding} from '../types.js';
 
 export interface KnownNativeProcess {pid:number;startedAt:string;configHome?:string}
+
+async function ledgerSnapshot(database:string,host:'codex'|'claude'):Promise<{endpoints:Endpoint[];bindings:SessionBinding[]}>{
+  const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  const deadline=performance.now()+3000;
+  for(;;){
+    try{
+      const db=new DatabaseSync(database,{readOnly:true,timeout:0});
+      try{
+
+        db.exec('BEGIN');
+        const endpoints=db.prepare('SELECT endpoints.data FROM endpoints JOIN peers ON peers.id=endpoints.peer_id WHERE peers.host=?').all(host)
+          .map(row=>JSON.parse(String(row.data)) as Endpoint);
+        const bindings=db.prepare('SELECT data FROM window_bindings').all().map(row=>JSON.parse(String(row.data)) as SessionBinding);
+        db.exec('COMMIT');
+        return{endpoints,bindings};
+      }finally{db.close();}
+    }catch(error){
+      const timeLeft=deadline-performance.now();
+
+      if(timeLeft<=0||!(storageError(error,'known_native_processes','prepare') instanceof StorageBusyError))throw error;
+      await delay(Math.min(50,timeLeft));
+    }
+  }
+}
 
 
 export async function knownNativeProcesses(home:string,host:'codex'|'claude',configHome?:string):Promise<KnownNativeProcess[]>{
@@ -15,21 +41,14 @@ export async function knownNativeProcesses(home:string,host:'codex'|'claude',con
   const add=(pid:number|null|undefined,startedAt:string|null|undefined,observedHome?:string)=>{
     if(pid&&startedAt&&(!configHome||!observedHome||normalizedHome(configHome)===normalizedHome(observedHome)))candidates.push({pid,startedAt,...(observedHome?{configHome:observedHome}:{})});
   };
+  if(existsSync(database)){
+    const {endpoints,bindings}=await ledgerSnapshot(database,host);
+    for(const endpoint of endpoints){add(endpoint.pid,endpoint.procStart,endpoint.configHome);add(endpoint.native?.pid,endpoint.native?.procStart,endpoint.configHome);}
+    for(const binding of bindings)if(binding.host===host)add(binding.pid,binding.procStart,binding.configHome);
+  }
+
   const ownership=ownedProcesses(home);
   for(const record of ownership.records)if((host==='codex'?['codex-runtime']:['claude-native','claude-child','claude-worker']).includes(record.role))add(record.identity.pid,record.identity.startedAt,record.configHome);
-  if(existsSync(database)){
-    const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite'),db=new DatabaseSync(database,{readOnly:true});
-    try{
-      db.exec('PRAGMA busy_timeout=3000');
-      for(const row of db.prepare('SELECT endpoints.data FROM endpoints JOIN peers ON peers.id=endpoints.peer_id WHERE peers.host=?').all(host)){
-        const endpoint=JSON.parse(String(row.data)) as Endpoint;
-        add(endpoint.pid,endpoint.procStart,endpoint.configHome);add(endpoint.native?.pid,endpoint.native?.procStart,endpoint.configHome);
-      }
-      for(const row of db.prepare('SELECT data FROM window_bindings').all()){
-        const binding=JSON.parse(String(row.data)) as SessionBinding;if(binding.host===host)add(binding.pid,binding.procStart,binding.configHome);
-      }
-    }finally{db.close();}
-  }
   if(host==='codex'&&configHome){
     let pid:number|undefined;
     try{pid=JSON.parse(readFileSync(path.join(configHome,'app-server-daemon','daemon.pid'),'utf8')).pid;}

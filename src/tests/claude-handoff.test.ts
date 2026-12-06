@@ -14,6 +14,7 @@ import { temporary } from './support/temporary.js';
 import { Takeovers } from '../broker/recovery/takeover.js';
 import { processIdentity, type ProcessIdentity } from '../process/process.js';
 import { WindowRecovery } from '../broker/recovery/window-recovery.js';
+import { fixture } from './support/broker-fixture.js';
 
 test('接管原生后代登记复用原租约，外国代次和配置目录不能借同会话接管',async t=>{
   const store=new Store(':memory:');t.after(()=>store.close());
@@ -31,22 +32,43 @@ test('接管原生后代登记复用原租约，外国代次和配置目录不�
 });
 
 test('远程附着不接纳前台窗口，后台重登记与子进程同窗口心跳不查询祖先',async t=>{
-  const store=new Store(':memory:');t.after(()=>store.close());const home=temporary(t);
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  const {store,broker,x:other,codex}=fixture(t,{implicit:'on-demand',compatibilityWake:'strict'}),home=temporary(t);
   const input=registration('claude','remote',{endpoint:{mode:'claude-inbox',address:'background',epoch:'background',pid:10,procStart:'background',configHome:home}}),c=store.register(input),x=store.register(registration('codex','sender'));
-  store.pair(c.id,x.id);store.updatePeer(c.id,{owner:'nxbridge'});
+  const pair=store.pair(c.id,x.id),saved=store.accept(pair,x,'原配对的待发消息','saved');store.updatePeer(c.id,{owner:'nxbridge'});
   let lookups=0;const takeovers=new Takeovers(store,undefined,undefined,undefined,undefined,async()=>{lookups++;return[];}),windows=new WindowRecovery(store,async values=>values.map(()=>'alive'));
   const remote=takeovers.begin(store.peer(c.id),store.endpoint(c.id),undefined,{pid:20,procStart:'attach'});
   assert.equal(await takeovers.registration(input),undefined);assert.equal((await windows.register(input)).id,c.id);
   const attach={...input,endpoint:{...input.endpoint,pid:30,procStart:'attach-native',epoch:'attach',address:'attach'}};
   assert.equal(await takeovers.registration(attach),undefined);
-  const foreign=await windows.register(attach);assert.notEqual(foreign.id,c.id);assert.equal((windows.status(foreign.id) as any)?.state,'needs_choice');
+  const foreign=await windows.register(attach);assert.notEqual(foreign.id,c.id);assert.equal((windows.status(foreign.id) as {state:string}).state,'verifying');
   assert.equal(store.bindings.current(c.id)?.pid,10);assert.equal(store.endpoint(c.id)?.epoch,'background');assert.equal(takeovers.get(c.id)?.id,remote.id);
   store.setSetting('takeover:'+c.id,null);const child=takeovers.begin(store.peer(c.id),store.endpoint(c.id),'handoff',{pid:20,procStart:'wrapper'});
   assert.equal(await takeovers.registration(input),undefined);assert.equal(lookups,0);assert.equal(takeovers.get(c.id)?.id,child.id);
   const stoppedBackground=new WindowRecovery(store,async values=>values.map((_,index)=>index===0?'alive':'dead'));
   const resumed={...attach,endpoint:{...attach.endpoint,pid:40,procStart:'foreign-resume',epoch:'foreign-resume',address:'foreign-resume'}};
-  assert.equal(await takeovers.registration(resumed),undefined);
-  const choice=await stoppedBackground.register(resumed);assert.notEqual(choice.id,c.id);assert.equal((stoppedBackground.status(choice.id) as any)?.state,'needs_choice');assert.equal(takeovers.get(c.id)?.id,child.id);assert.equal(lookups,1);
+  Object.assign(broker,{takeovers,windowRecovery:stoppedBackground});
+  const fresh=await broker.dispatch('register',resumed) as {id:string;binding:{key:string;epoch:string}};
+  assert.notEqual(fresh.id,c.id);assert.equal(lookups,1);
+  assert.equal((stoppedBackground.status(fresh.id) as {state:string}).state,'verifying');
+  const actor={host:'claude' as const,memberId:fresh.id,sessionId:resumed.sessionId,binding:fresh.binding,callId:'initial-send'};
+  const held=await broker.dispatch('send',{actor,message:'待核验的消息'}) as {status:string;persisted:boolean;proof_deadline:number;allowed_actions:string[]};
+  assert.equal(held.status,'lineage_held');assert.equal(held.persisted,true);assert.deepEqual(held.allowed_actions,['cancel']);
+
+  t.mock.timers.tick(held.proof_deadline-Date.now());
+  await stoppedBackground.retry(()=>assert.fail('未核验的草稿不得自动发送'));
+  const heartbeat=await broker.dispatch('register',resumed) as {id:string};
+  assert.equal(heartbeat.id,fresh.id);
+  assert.equal((stoppedBackground.status(fresh.id) as {state:string}).state,'needs_choice');
+  const sendActor={...actor,callId:'next-send'};
+  const choice=await broker.dispatch('send',{actor:sendActor,message:'只按用户选择投递的消息'}) as {status:string;selection_id:string;allowed_actions:string[];candidates:{member_id:string;key:string}[]};
+  assert.equal(choice.status,'selection_required');assert.deepEqual(choice.allowed_actions,['choose','create','cancel']);
+  assert.deepEqual(choice.candidates.map(candidate=>candidate.member_id),[other.id]);
+  const selected=await broker.dispatch('pair.selection.commit',{actor:sendActor,selection_id:choice.selection_id,key:choice.candidates[0]!.key}) as {message_id:string};
+  assert.equal(store.pairFor(fresh.id)?.codex,other.id);assert.equal(store.message(selected.message_id).to,other.id);
+  assert.equal(takeovers.get(c.id)?.id,child.id);assert.equal(store.peer(c.id).owner,'nxbridge');assert.equal(store.pairFor(c.id)?.id,pair.id);
+  assert.equal(store.endpoint(c.id)?.epoch,'background');assert.equal(store.setting('managedSessionConflict:'+c.id),undefined);
+  assert.deepEqual(store.message(saved.id),saved);assert.equal(store.messages().length,2);assert.equal(codex.created.length,0);
 });
 
 test('接管核验等待期间归还后回到普通登记，换租约或换持有者不能借用旧证明',async t=>{

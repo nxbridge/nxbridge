@@ -15,7 +15,7 @@ export function captureLegacyTakeovers(store:Store,home:string):Record<string,Le
   const records=ownedProcesses(home).records,values:Record<string,LegacyCandidate>={};
   for(const peer of store.peers().filter(peer=>peer.owner==='user'&&peer.sessionId&&store.pairFor(peer.id))){
     const endpoints=store.endpoints(peer.id),claimed=records.some(record=>record.peerId===peer.id&&record.releasedToUser);
-    const fingerprint=peer.host==='codex'&&endpoints.length>0&&endpoints.every(ep=>ep.mode==='app-server'&&!ep.daemon&&ep.runtimeId&&ep.pid&&ep.procStart&&ownedSocketFile(home,ep.address)&&/^cx-/.test(ep.address.split(/[\\/]/).at(-1)!)&&(!runtimeFor(home,{id:ep.runtimeId})||runtimeFor(home,{id:ep.runtimeId})?.value.peerId===peer.id));
+    const fingerprint=peer.host==='codex'&&endpoints.length>0&&endpoints.every(ep=>ep.mode==='app-server'&&!ep.daemon&&ep.runtimeId&&ep.pid&&ep.procStart&&ownedSocketFile(home,ep.address,true)&&/^cx-/.test(ep.address.split(/[\\/]/).at(-1)!)&&(!runtimeFor(home,{id:ep.runtimeId})||runtimeFor(home,{id:ep.runtimeId})?.value.peerId===peer.id));
     const dedicated=fingerprint&&endpoints.every(ep=>runtimeFor(home,{id:ep.runtimeId!})?.value.peerId===peer.id);
     if(claimed||fingerprint||nativeOwnershipRecords(home).some(record=>record.peerId===peer.id&&record.releasedToUser))values[peer.id]={sessionId:peer.sessionId!,eligible:!!dedicated&&!store.bindings.all().some(binding=>binding.peerId===peer.id),nextAt:0};
   }

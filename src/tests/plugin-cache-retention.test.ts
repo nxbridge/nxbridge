@@ -41,10 +41,13 @@ test('官方 add 失败仍恢复原缓存；恢复冲突保留用户内容和副
 });
 
 test('恢复记录已发布但目录刷新失败时保留原字节副本，重试仍可恢复',{skip:process.platform==='win32'},async t=>{
-  const f=fixture(t),before=fileHashes(f.old),fs=createRequire(import.meta.url)('node:fs') as typeof import('node:fs'),sync=fs.fsyncSync;
-  t.mock.method(fs,'fsyncSync',(descriptor:number)=>{
-    if(existsSync(f.pending)&&fs.fstatSync(descriptor).isDirectory())throw Object.assign(Error('模拟发布后的目录刷新失败'),{code:'EIO'});
-    sync(descriptor);
+  const f=fixture(t),before=fileHashes(f.old),fs=createRequire(import.meta.url)('node:fs/promises') as typeof import('node:fs/promises'),open=fs.open;
+  t.mock.method(fs,'open',async(...args:Parameters<typeof fs.open>)=>{
+    const handle=await open(...args);
+    if(args[0]===f.home&&args[1]==='r'&&existsSync(f.pending))t.mock.method(handle,'sync',async()=>{
+      throw Object.assign(Error('模拟发布后的目录刷新失败'),{code:'EIO'});
+    });
+    return handle;
   });
   syncBuiltinESMExports();
   try{
@@ -67,6 +70,32 @@ test('安装进程在官方删除之后崩溃，下一次 update 能从持久记
   const result=spawnSync(process.execPath,['--input-type=module','-e',script],{windowsHide:true,timeout:15000});assert.equal(result.status,17,result.stderr?.toString());assert.equal(existsSync(f.old),false);assert.ok(existsSync(f.pending));
   const record=readJson<any>(f.pending);assert.notEqual(record.process.pid,process.pid);
   await recoverRetainedCaches(f.home);assert.deepEqual(fileHashes(f.old),before);assert.equal(existsSync(f.pending),false);
+});
+
+test('恢复已提交后即使缓存再次改变，也只清理本轮副本和恢复记录',async t=>{
+  const f=fixture(t),root=path.join(f.home,'cache-retention-backups','committed');
+  const journal={owner:managedMarker(f.home),root,process:{pid:process.pid,startedAt:'当前进程'},phase:'restored',
+    caches:[{hostHome:f.hostHome,directory:f.old,backup:path.join(root,'0'),files:fileHashes(f.old)}]};
+  atomicJson(f.pending,journal);
+  writeFileSync(path.join(f.old,'bridge.cjs'),'恢复提交之后的原生内容','utf8');
+  assert.deepEqual(await recoverRetainedCaches(f.home),[f.old]);
+  assert.equal(readFileSync(path.join(f.old,'bridge.cjs'),'utf8'),'恢复提交之后的原生内容');
+  assert.equal(existsSync(f.pending),false);
+});
+
+test('并发恢复和维护不能进入仍在运行的旧缓存保留事务',async t=>{
+  const f=fixture(t);let resume!:()=>void,announce!:()=>void;
+  const inside=new Promise<void>(resolve=>{announce=resolve;});
+  const pending=withRetainedCodexCaches(f.home,[f.hostHome],'0.1.1',async()=>{
+    announce();await new Promise<void>(resolve=>{resume=resolve;});
+  });
+  void pending.catch(()=>{});
+  await Promise.race([inside,pending]);
+  try{
+    await assert.rejects(recoverRetainedCaches(f.home),{code:'setup_in_progress'});
+    await assert.rejects(pruneRetainedCodexCaches(f.home,[f.old],[],[],async()=>assert.fail('锁外不能开始回收')), {code:'setup_in_progress'});
+  }finally{resume();await pending;}
+  assert.equal(existsSync(f.pending),false);
 });
 
 test('缓存副本清理拒绝越界、整个副本目录与链接父目录，保留恢复记录及用户文件',async t=>{

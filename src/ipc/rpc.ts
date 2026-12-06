@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
-import {DeliveryError} from '../shared/errors.js';
+import {DeliveryError,describeError} from '../shared/errors.js';
 import {parseCodexNativeWorkBlocker} from '../shared/codex-native-work.js';
+import {preSubmitError} from '../storage/storage-errors.js';
 
 export interface RpcMessage { jsonrpc?: string; id?: string | number; method?: string; params?: any; result?: any; error?: {code: number|string;message:string;data?:unknown} }
 export interface RpcRequestOptions { timeout?:number;mutation?:boolean;maxBytes?:number;beforeSend?:()=>void;writeAhead?:()=>void;onResponse?:()=>void;onLateSuccess?:()=>void }
@@ -16,8 +17,15 @@ export class RpcClient extends EventEmitter {
   private late=new Map<string|number,()=>void>();
   readonly metrics={responses:0,bytes:0,parseMs:0,largestBytes:0,timeouts:0,rejected:0};
   closed=false;
-  constructor(private sendWire:(message:RpcMessage)=>void,private closeWire:()=>void,readonly endpoint?:string) { super(); }
-  protected beforeWireSend():void{}
+  constructor(private sendWire:(message:RpcMessage)=>void,private closeWire:()=>void,readonly endpoint?:string,private wireGuard?:()=>void) { super(); }
+  protected beforeWireSend():void{this.wireGuard?.();}
+  receiveText(text:string,measure=true):boolean{
+    let message:RpcMessage;const at=performance.now();
+    try{message=JSON.parse(text);if(!message||typeof message!=='object'||Array.isArray(message))return false;}catch{return false;}
+    try{this.receive(message,measure?{bytes:Buffer.byteLength(text),parseMs:performance.now()-at}:undefined);}
+    catch(error){const diagnostic='原生 '+(message.method??'响应')+' 处理失败：'+describeError(error);if(!this.emit('diagnostic',diagnostic))process.stderr.write(diagnostic+'\n');}
+    return true;
+  }
   receive(message:RpcMessage,measurement?:{bytes:number;parseMs:number}):void {
     if(measurement){this.metrics.responses++;this.metrics.bytes+=measurement.bytes;this.metrics.parseMs+=measurement.parseMs;this.metrics.largestBytes=Math.max(this.metrics.largestBytes,measurement.bytes);}
     if(message.id!==undefined&&!message.method){
@@ -48,9 +56,8 @@ export class RpcClient extends EventEmitter {
     if(this.endpoint&&this.pending.size>=16){this.metrics.rejected++;return Promise.reject(Object.assign(new DeliveryError('rpc_backpressure','原生请求队列已满，稍后自动重试。'),{phase:'prepare'}));}
     const id=++this.sequence;
     return new Promise((resolve,reject)=>{
-      options.beforeSend?.();
-      this.beforeWireSend();
-      options.writeAhead?.();
+      try{options.beforeSend?.();this.beforeWireSend();options.writeAhead?.();}
+      catch(error){reject(preSubmitError(error,method,'prepare'));return;}
       const timer=setTimeout(()=>{
         this.pending.delete(id);
         if(options.onLateSuccess){
@@ -61,7 +68,10 @@ export class RpcClient extends EventEmitter {
         this.metrics.timeouts++;reject(new DeliveryError('timeout',`${method} 等待确认超时。`,options.mutation??false));
       },options.timeout??15000);
       this.pending.set(id,{resolve,reject,timer,mutation:options.mutation??false,method,key,maxBytes:options.maxBytes??4*1024*1024,onResponse:options.onResponse});
-      try{this.sendWire({jsonrpc:'2.0',id,method,params});}catch(error){clearTimeout(timer);this.pending.delete(id);reject(new DeliveryError('disconnected',error instanceof Error?error.message:String(error),options.mutation??false));}
+      try{this.sendWire({jsonrpc:'2.0',id,method,params});}catch(error){
+        clearTimeout(timer);this.pending.delete(id);
+        reject(new DeliveryError('disconnected',error instanceof Error?error.message:String(error),options.mutation??false));
+      }
     });
   }
   notify(method:string,params:unknown={}):void {if(!this.closed){this.beforeWireSend();this.sendWire({jsonrpc:'2.0',method,params});}}

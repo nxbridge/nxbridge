@@ -74,8 +74,6 @@ test('两组忙碌原生运行时更新保留进程，卸载回收全部自有�
   await f.wait(async()=>{
     const current=await f.status();return current.messages.some((m:any)=>m.id===original.id&&m.state==='contextObserved');
   },'接班协调器未结算原消息的持久上下文回执',10000);
-  const end=(await readEvents(prior)).filter(row=>row.type==='turn.end.completed'&&row.data?.turnId===activeTurn);
-  assert.equal(end.length,1,'空档里的原生完成事实只能折叠一次');
   const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
   const ledger=new DatabaseSync(path.join(f.home,'nxbridge.db'),{readOnly:true});
   try{
@@ -98,6 +96,9 @@ test('两组忙碌原生运行时更新保留进程，卸载回收全部自有�
     assert.equal(latest?.noticeId,id,JSON.stringify(sample));
     assert.deepEqual(currentNotices().map(row=>row.id),[id],'同一轮次只保留一个完成提醒编号');
   }finally{ledger.close();}
+
+  const end=(await readEvents(prior)).filter(row=>row.type==='turn.end.completed'&&row.data?.turnId===activeTurn);
+  assert.equal(end.length,1,'空档里的原生完成事实只能折叠一次');
   assert.equal(f.requests.length,requests,'接班不得提交额外模型输入');
   const ownership=ownedProcesses(f.home),runtimes=managedRuntimes(f.home),removed=await uninstallPublish() as any;assert.equal(removed.removed,true,JSON.stringify(removed));
   for(const id of identities){

@@ -1,17 +1,34 @@
 import {embeddedSource} from "../shared/embedded-source.js";
 import type { DatabaseSync } from 'node:sqlite';
 import {BridgeError} from '../shared/errors.js';
+import { rollbackSqlite } from './sql-statements.js';
+import { STORAGE_SCHEMA_MARKER, writeSetting } from './settings.js';
+
 
 const VERSION = 5;
 
 
 export function initializeSchema(db: DatabaseSync): void {
-  db.exec(                          embeddedSource("sql", `PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000`));
-  const version = Number(db.prepare(                          embeddedSource("sql", `PRAGMA user_version`)).get()?.user_version ?? 0);
-  if (version > VERSION) throw new BridgeError('schema_newer', '数据库来自较新版本，请使用相应版本，不能直接降级。');
+  db.exec(                          embeddedSource("sql", `PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON`));
+  const readVersion=()=>{
+    const version=Number(db.prepare(                          embeddedSource("sql", `PRAGMA user_version`)).get()?.user_version??0);
+    if(version>VERSION)throw new BridgeError('schema_newer','数据库来自较新版本，请使用相应版本，不能直接降级。');
+    return version;
+  };
+  const migrated=(version:number)=>version===VERSION&&
+    !!db.prepare(                          embeddedSource("sql", `SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'`)).get()&&
+    !!db.prepare(                          embeddedSource("sql", `SELECT 1 FROM settings WHERE key=? AND value='true'`)).get(STORAGE_SCHEMA_MARKER);
+  if(migrated(readVersion())){
+    clearLegacyOwnership(db);
+    return;
+  }
 
-  db.exec(                          embeddedSource("sql", `PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE`));
+  db.exec(                          embeddedSource("sql", `PRAGMA foreign_keys=OFF`));
   try {
+    db.exec(                          embeddedSource("sql", `BEGIN IMMEDIATE`));
+    const version=readVersion();
+
+    if(migrated(version)){clearLegacyOwnership(db);db.exec(                          embeddedSource("sql", `COMMIT`));return;}
     db.exec(                          embeddedSource("sql", `
       CREATE TABLE IF NOT EXISTS peers(id TEXT PRIMARY KEY,host TEXT NOT NULL,session_id TEXT,data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS endpoints(peer_id TEXT NOT NULL REFERENCES peers(id),epoch TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(peer_id,epoch));
@@ -23,9 +40,10 @@ export function initializeSchema(db: DatabaseSync): void {
       CREATE TABLE IF NOT EXISTS questions(id TEXT PRIMARY KEY,pair_id TEXT NOT NULL,actor_key TEXT NOT NULL UNIQUE,status TEXT NOT NULL,expires_at INTEGER NOT NULL,data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS questions_active ON questions(status,expires_at);
       CREATE INDEX IF NOT EXISTS events_age ON events(created_at);
+      CREATE INDEX IF NOT EXISTS events_type_seq ON events(type,seq);
       CREATE INDEX IF NOT EXISTS events_restart_request ON events(json_extract(data,'$.requestId'),seq DESC)
         WHERE type IN ('codex.restart.requested','codex.restart.result') AND json_valid(data)`));
-    if (version < VERSION) {
+    if (version < 5) {
       db.exec(                          embeddedSource("sql", `CREATE TABLE peers_v5(id TEXT PRIMARY KEY,host TEXT NOT NULL,session_id TEXT,data TEXT NOT NULL);
         INSERT INTO peers_v5 SELECT id,host,session_id,data FROM peers;
         DROP TABLE peers; ALTER TABLE peers_v5 RENAME TO peers;
@@ -35,9 +53,8 @@ export function initializeSchema(db: DatabaseSync): void {
       if (!db.prepare('PRAGMA table_info(' + table + ')').all().some(r => r.name === name)) db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + name + ' ' + definition);
     };
     column('settings', 'updated_at', 'INTEGER NOT NULL DEFAULT 0');
-
-    db.exec(                          embeddedSource("sql", `DELETE FROM settings WHERE key GLOB 'ownedNative:*'`));
-    db.exec(                          embeddedSource("sql", `DROP TABLE IF EXISTS owned_processes`));
+    db.exec(                          embeddedSource("sql", `CREATE INDEX IF NOT EXISTS settings_tombstones ON settings(key) WHERE value='null'`));
+    clearLegacyOwnership(db);
     column('pairs', 'archived_at', 'INTEGER');
     column('messages', 'original_reply_to', 'TEXT');
     column('messages', 'reply_source', 'TEXT');
@@ -60,12 +77,26 @@ export function initializeSchema(db: DatabaseSync): void {
       CREATE UNIQUE INDEX IF NOT EXISTS active_pairing_code ON pair_selections(code) WHERE status='pending';
       CREATE INDEX IF NOT EXISTS selections_caller ON pair_selections(peer_id,status)`));
     db.prepare(                          embeddedSource("sql", `UPDATE settings SET updated_at=? WHERE updated_at=0`)).run(Date.now());
-    if (db.prepare(                          embeddedSource("sql", `PRAGMA foreign_key_check`)).all().length) throw new BridgeError('migration_relations', '数据库关系不完整，迁移已回滚，请保留原数据库检查。');
+    if (db.prepare(                          embeddedSource("sql", `PRAGMA foreign_key_check`)).get()) throw new BridgeError('migration_relations', '数据库关系不完整，迁移已回滚，请保留原数据库检查。');
+    writeSetting(db,STORAGE_SCHEMA_MARKER,true);
     db.exec('PRAGMA user_version=' + VERSION + '; COMMIT');
   } catch (error) {
-    db.exec(                          embeddedSource("sql", `ROLLBACK`));
+    rollbackSqlite(db);
     throw error;
   } finally {
     db.exec(                          embeddedSource("sql", `PRAGMA foreign_keys=ON`));
   }
+}
+
+function clearLegacyOwnership(db:DatabaseSync):void{
+
+  const settings=!!db.prepare(                          embeddedSource("sql", `SELECT 1 FROM settings WHERE key GLOB 'ownedNative:*' LIMIT 1`)).get();
+  const table=!!db.prepare(                          embeddedSource("sql", `SELECT 1 FROM sqlite_schema WHERE type='table' AND name='owned_processes'`)).get();
+  if(!settings&&!table)return;
+  const nested=db.isTransaction;
+  if(!nested)db.exec(                          embeddedSource("sql", `BEGIN IMMEDIATE`));
+  try{
+    db.exec(                          embeddedSource("sql", `DELETE FROM settings WHERE key GLOB 'ownedNative:*'; DROP TABLE IF EXISTS owned_processes`));
+    if(!nested)db.exec(                          embeddedSource("sql", `COMMIT`));
+  }catch(error){if(!nested)rollbackSqlite(db);throw error;}
 }

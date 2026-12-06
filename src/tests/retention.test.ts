@@ -55,8 +55,64 @@ test('一个不可解析的问答记录不阻止裁剪无关终态正文，待�
   const pending=store.accept(pair,c,'仍需投递的正文','pending-protected');
   const created:any=await broker.dispatch('question.create',{actor:{host:'codex',sessionId:'x',callId:'broken-question'},questions:[{id:'q',header:'输入',question:'请输入内容'}]});
   (store as any).db.prepare('UPDATE questions SET data=? WHERE id=?').run('{invalid',created.request_id);
+  assert.throws(()=>store.question(created.request_id),{code:'record_invalid'});
   store.maintain({historyMaxAgeMs:1,maxMessages:1},Date.now()+2000);
   assert.throws(()=>store.message(old.id),{code:'message_missing'});assert.equal(store.message(pending.id).body,'仍需投递的正文');
+});
+
+test('损坏的引用快照不回退到原始正文，其他引用和事件回执仍可查找',t=>{
+  const {store,c,x}=fixture(t),pair=store.pair(c.id,x.id),refs=new References(store),sql=(store as any).db as DatabaseSync;
+  const corrupt=store.accept(pair,c,'含私有引用的原始消息','snapshot-damaged'),valid=store.accept(pair,c,'正常引用消息','snapshot-valid');
+  refs.snapshot(corrupt,'失效的展开正文');refs.snapshot(valid,'正常展开正文');refs.capture(c,'broken','失效子代理');refs.capture(c,'valid','正常子代理');
+  const damage=sql.prepare("UPDATE settings SET value='{bad' WHERE key=?");damage.run('ref:message:'+corrupt.id);damage.run('ref:agent:'+c.id+':broken');
+  assert.deepEqual(store.referenceCandidates(c.id,pair.id),[{kind:'msg',id:valid.id,text:'正常展开正文'},{kind:'agent',id:'valid',text:'正常子代理'}]);
+  const evidence='Codex native，thread='+x.sessionId+'，turn=turn，item=match';
+  store.transition(valid.id,'contextObserved',evidence);store.transition(valid.id,'responded');
+  sql.prepare("INSERT INTO events(created_at,type,data) VALUES(?,'message.state','{bad')").run(Date.now());
+  assert.equal(store.codexNativeReceipt(valid.id,x.sessionId!,'match'),true);
+});
+
+test('损坏的退役账本与缓存项只隔离对应记录，不阻塞正常历史清理',t=>{
+  const {store,c,x}=fixture(t),pair=store.pair(c.id,x.id),sql=(store as any).db as DatabaseSync;
+  const pending=store.accept(pair,c,'待处理正文','safe-pending'),expired=store.accept(pair,c,'旧正文','safe-expired');
+  store.transition(expired.id,'responded');
+  store.setSetting('receive:'+x.id+':mixed',{messages:['broken item',{message_id:pending.id}]});
+  store.setSetting('processRetirements',{});sql.prepare("UPDATE settings SET value='{bad' WHERE key='processRetirements'").run();
+  store.event('health.alert',{valid:true});sql.prepare("UPDATE events SET data='{bad' WHERE type='health.alert'").run();
+  const dead=store.register(registration('codex','damaged-retirement'));
+  store.deactivate(dead.id);store.updatePeer(dead.id,{state:'offline'});
+  store.maintain({historyMaxAgeMs:1,peerMaxIdleMs:1,maxReferences:1,maxReferenceBytes:1},Date.now()+1000);
+  assert.equal(store.getPeer(dead.id)?.id,dead.id);
+  assert.equal(store.message(pending.id).state,'accepted');
+  assert.throws(()=>store.message(expired.id),{code:'message_missing'});
+  assert.ok(store.rawSetting('receive:'+x.id+':mixed'));
+  assert.equal(store.rawSetting('processRetirements'),'{bad');
+  assert.ok(store.faults.status().some(row=>row.stage==='retention:process_retirements'));
+  store.deleteSetting('processRetirements');store.maintain({peerMaxIdleMs:1},Date.now()+1000);
+  assert.equal(store.getPeer(dead.id),undefined);
+});
+
+test('成员、配对及消息的设置跟随原对象清理，活动状态和未知键保留',t=>{
+  const {store,c,x}=fixture(t),pair=store.pair(c.id,x.id),message=store.accept(pair,c,'正文','retention-family');
+  store.transition(message.id,'responded');
+  const old=store.register(registration('claude','obsolete-owner'));
+  store.deactivate(old.id);store.updatePeer(old.id,{state:'offline'});
+  const retired=['modReload:'+old.id,'runtimeIncident:'+old.id,'subagentCompletions:'+old.id,'subagentCompletionSeen:'+old.id+':scope:child','providerRecovery:'+old.id,'receive:'+old.id+':binding:call'];
+  const other=['modReload:'+c.id,'runtimeIncident:'+x.id,'subagentCompletionSeen:'+x.id+':scope:child','daemonWakeConsent:'+pair.id,'turnHealthDelivery:'+pair.id+':'+x.id,'custom:'+old.id];
+  for(const key of [...retired,...other])store.setSetting(key,{present:true});
+  store.setSetting('claudeApproval:'+message.id,{present:true});
+  store.setSetting('takeover:'+c.id,{present:true});store.setSetting('takeover:'+c.id,null);
+  assert.equal(store.rawSetting('takeover:'+c.id),undefined);
+  store.setSetting('custom-null',null);
+  const sql=(store as any).db as DatabaseSync;
+  sql.prepare("INSERT INTO settings(key,value,updated_at) VALUES(?,'null',0)").run('embeddedWake:'+x.id);
+  store.maintain({historyMaxAgeMs:1,peerMaxIdleMs:1},Date.now()+1000);
+  for(const key of [...retired,'claudeApproval:'+message.id,'embeddedWake:'+x.id])assert.equal(store.rawSetting(key),undefined,key);
+  for(const key of other)assert.deepEqual(store.setting(key),{present:true},key);
+  assert.equal(store.rawSetting('custom-null'),'null');
+  store.unpair(pair.id);store.maintain({historyMaxAgeMs:1},Date.now()+1000);
+  assert.equal(store.pairById(pair.id),undefined);assert.equal(store.rawSetting('daemonWakeConsent:'+pair.id),undefined);
+  assert.equal(store.rawSetting('turnHealthDelivery:'+pair.id+':'+x.id),undefined);
 });
 
 test('持续终态回复链仍受数量限制，原始回复 ID 与调用幂等保留',t=>{

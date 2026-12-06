@@ -133,6 +133,18 @@ test('插件 MCP 命令只来自原生清单中启用的精确版本，并展开
   assert.equal(pluginMcpCommands([{...plugin,version:undefined,installPath:root}],home).length,1);
 });
 
+test('插件允许自己的嵌套声明，目录穿越、绝对外部路径和目录链接均不给进程放行',async t=>{
+  const temp=temporaryDirectory();t.after(()=>temp.cleanup());
+  const home=temp.directory,root=path.join(home,'package'),sibling=path.join(home,'package-extra');
+  mkdirSync(path.join(root,'.codex-plugin'),{recursive:true});mkdirSync(path.join(root,'inside'));mkdirSync(sibling);
+  const command=(name:string)=>JSON.stringify({mcpServers:{name:{command:name}}});
+  writeFileSync(path.join(sibling,'outside.json'),command('outside'));writeFileSync(path.join(root,'inside','valid.json'),command('verified'));
+  symlinkSync(sibling,path.join(root,'linked'),process.platform==='win32'?'junction':'dir');
+  const manifest={name:'fixture',mcpServers:['inside/valid.json','../package-extra/outside.json',path.join(sibling,'outside.json'),'linked/outside.json']};
+  writeFileSync(path.join(root,'.codex-plugin','plugin.json'),JSON.stringify(manifest));
+  assert.deepEqual(pluginMcpCommands([{name:manifest.name,installPath:root,enabled:true}],home).map(item=>item.command),['verified']);
+});
+
 test('脚本与别名的进程证明使用声明的 PATH 和完整参数，不借用协调器 PATH',{skip:process.platform==='win32'},async t=>{
   const temp=temporaryDirectory();t.after(()=>temp.cleanup());
   const root=temp.directory,script=path.join(root,'mcp-script'),alias=path.join(root,'mcp-alias');

@@ -33,14 +33,18 @@ export class SelectionResolver {
   
   currentExclusions(excluded:ReadonlyMap<string,number>):Set<string>{return new Set([...excluded].filter(([id,at])=>this.store.getPeer(id)?.updatedAt===at).map(([id])=>id));}
   
-  pairingCandidates(peer:Peer,excluded?:ReadonlyMap<string,number>):Peer[]{
+  pairingCandidates(peer:Peer,excluded?:ReadonlyMap<string,number>,waiting?:Set<Promise<void>>):Peer[]{
       const provisional=this.store.setting<{peerId:string;sessionId:string}>('implicitPartner:'+peer.id);
-      const previous=this.store.selections.candidates(peer).filter(candidate=>candidate.former_partner&&candidate.restore_state==='resumable').map(candidate=>this.store.peer(candidate.member_id));
+      const previous=this.store.selections.candidates(peer,waiting).filter(candidate=>candidate.former_partner&&candidate.restore_state==='resumable').map(candidate=>this.store.peer(candidate.member_id));
       return[...new Map([...this.store.candidates(otherHost(peer.host),peer.cwd),...previous].map(candidate=>[candidate.id,candidate])).values()].filter(candidate=>(provisional?.sessionId!==peer.sessionId||candidate.id!==provisional.peerId)&&excluded?.get(candidate.id)!==candidate.updatedAt);
     }
 
   async probeCandidates(root:Peer,excluded:Map<string,number>):Promise<void>{
-    const candidates=this.pairingCandidates(root,excluded).filter(peer=>peer.state!=='offline');
+    const waiting=new Set<Promise<void>>();
+    let available=this.pairingCandidates(root,excluded,waiting);
+
+    if(waiting.size){await Promise.all(waiting);available=this.pairingCandidates(root,excluded);}
+    const candidates=available.filter(peer=>peer.state!=='offline');
     const states=await Promise.all(candidates.map(peer=>this.ports.probeRuntime(peer,true)));
     for(let index=0;index<candidates.length;index++){
       const peer=candidates[index]!,state=states[index]!;if(this.store.peer(peer.id).updatedAt!==peer.updatedAt)continue;

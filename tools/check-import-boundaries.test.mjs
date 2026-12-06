@@ -17,7 +17,7 @@ function workspace(t) {
   return {root, write};
 }
 
-test('三条层级规则覆盖真实模块路径及各类静态依赖写法', t => {
+test('层级规则覆盖真实模块路径及各类静态依赖写法', t => {
   const {root, write} = workspace(t);
   write('src/broker/one.ts');
   write('src/broker/two.ts');
@@ -36,15 +36,21 @@ test('三条层级规则覆盖真实模块路径及各类静态依赖写法', t 
   write('src/process/loader.ts', "const load = require('../hosts/two.cjs');");
   write('src/process/type.ts', "type Result = import('../hosts/nested/one.js').Result;");
   write('src/broker/allowed.ts', "import '../hosts/two.cjs';");
-  write('src/process/allowed.ts', "import '../broker/one.js';");
+  write('src/shared/util.ts');
+  write('src/process/allowed.ts', "import '../shared/util.js';");
+  write('src/shared/upward.ts', "import '../storage/nested/source.js';");
+  write('src/app/command.ts', "import '../broker/one.js';");
+  write('src/broker/entry.ts', "import '../app/command.js';");
   write('src/hosts/allowed.ts', "export * from '../process/type.js';");
   write('src/tests/fixture.ts', "export * from '../broker/one.js';");
   write('src/native-tests/fixture.ts', "export * from '../hosts/two.cjs';");
   assert.deepEqual(findForbiddenEdges(root), [
+    'src/broker/entry.ts -> src/app/command.ts',
     'src/hosts/nested/one.ts -> src/broker/one.ts',
     'src/hosts/two.cts -> src/broker/two.ts',
     'src/process/loader.ts -> src/hosts/two.cts',
     'src/process/type.ts -> src/hosts/nested/one.ts',
+    'src/shared/upward.ts -> src/storage/nested/source.ts',
     'src/storage/nested/source.ts -> src/broker/one.ts',
     'src/storage/nested/source.ts -> src/broker/two.ts',
     'src/storage/nested/source.ts -> src/hosts/nested/one.ts',

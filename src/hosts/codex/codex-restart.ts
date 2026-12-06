@@ -112,7 +112,7 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
     if(saved.endpoint!==endpoint.address||!current||current.pid!==saved.pid||current.procStart!==saved.procStart||current.endpoint!==saved.endpoint
       ||(options.beforeStop||options.borrowLostSocket)&&(current.id!==saved.id||current.owner!==saved.owner||current.peerId!==peer.id||current.sessionId&&current.sessionId!==id))
       throw new BridgeError('runtime_changed','运行时归属记录已经变化，未执行重启。');
-    return timeCodexRestart('native_generation',()=>verifyCodexNativeGeneration(saved));
+    return timeCodexRestart('native_generation',()=>verifyCodexNativeGeneration(saved,home));
   };
   const originalNative=await verify();
   if(!options.borrowLostSocket)await timeCodexRestart('dedicated_endpoint',()=>verifyDedicatedCodex(saved.endpoint,originalNative));
@@ -205,7 +205,9 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
     if(current.pid!==saved.pid||current.procStart!==saved.procStart||current.endpoint!==saved.endpoint)throw new BridgeError('runtime_changed','运行时记录已被其他操作更新，停止自动恢复；原会话 ID 保留。');
     const notes:string[]=[];
     for(const receipt of mcpCleanup)if(receipt.note)notes.push(receipt.note);
-    try{await timeCodexRestart('cleanup_socket',()=>removeOwnedSocket(home,saved.endpoint));}catch(error){notes.push('旧 socket 清理未完成：'+describeError(error));}
+    try{
+      const note=await timeCodexRestart('cleanup_socket',()=>removeOwnedSocket(home,saved.endpoint));if(note)notes.push(note);
+    }catch(error){notes.push('旧 socket 清理未完成：'+describeError(error));}
     await timeCodexRestart('cleanup_owners',async()=>{
       const records=owners??timeCodexRestart('owners_read',()=>runtimeOwners(home,saved));
       for(const proof of records.sort((a,b)=>Number(!!(b.windowsJob||b.posixGroup))-Number(!!(a.windowsJob||a.posixGroup))||b.createdAt-a.createdAt))

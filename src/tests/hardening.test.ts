@@ -19,6 +19,7 @@ import { WindowRecovery } from '../broker/recovery/window-recovery.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import { brokerOutageNotice, observeBrokerReachable } from '../broker/broker-outage.js';
 import { processRegistryDirectory } from '../process/owned-processes.js';
+import type { Actor, Peer } from '../types.js';
 
 test('同一坏记录只诊断一次，修复后恢复读取且不会使所有配对降级',t=>{
   const {store,c}=fixture(t),db=(store as any).db,raw=db.prepare('SELECT data FROM peers WHERE id=?').get(c.id).data;
@@ -181,14 +182,34 @@ test('设置解析失败回滚嵌套业务事务，原记录留在原表',t=>{
 });
 
 for(const failure of ['intent','corroboration','read'] as const)test(`后台归属 ${failure} 未核验时用户窗口仍可登记并选择，不能自动接管`,async t=>{
-  const {store,c,x}=fixture(t),home=path.resolve('/managed/uncertain'),pair=store.pair(c.id,x.id);store.updatePeer(c.id,{owner:'nxbridge'});
-  const old=store.endpoint(c.id)!;store.saveEndpoint({...old,configHome:home});
+  const {store,broker,c,x,codex,claude}=fixture(t,{implicit:'on-demand',compatibilityWake:'strict'}),home=path.resolve('/managed/uncertain'),pair=store.pair(c.id,x.id);
+  store.updatePeer(c.id,{owner:'nxbridge'});
+  const old={...store.endpoint(c.id)!,configHome:home};store.saveEndpoint(old);
+  const pending=store.accept(pair,x,'原配对的未发送消息','original-pending');
+  const next=store.register(registration('codex','new-partner'));
   const input=registration('claude',c.sessionId!,{endpoint:{mode:'claude-inbox',address:'user-inbox',epoch:'user',pid:12345,procStart:'user-generation',configHome:home}});
   const proof:NativeOwnership={version:1,id:'pending-launch',peerId:c.id,home,configHome:home,phase:'intent',sessionId:c.sessionId!,createdAt:0,...(failure==='corroboration'?{handle:'handle'}:{})};
   const read=()=>{if(failure==='read')throw Error('归属记录无法读取');return proof;};
   const recovery=new WindowRecovery(store,async()=>['alive','dead'],undefined,undefined,value=>managedRegistration(store,home,value,read,async()=>{throw Error('原生进程核验失败');}));
-  const user=await recovery.register(input);assert.notEqual(user.id,c.id);assert.equal(user.owner,'user');assert.equal(store.peer(c.id).owner,'nxbridge');assert.equal(store.pairFor(c.id)?.id,pair.id);assert.equal(store.setting('takeover:'+c.id),undefined);
-  assert.equal((store.setting<any>('managedSessionConflict:'+c.id)).memberId,user.id);assert.equal((recovery.status(user.id) as any).state,'verifying');
+  (broker as any).windowRecovery=recovery;
+  const user=await broker.dispatch('register',input) as Peer&{binding:Actor['binding']};
+  assert.notEqual(user.id,c.id);assert.equal(user.owner,'user');assert.equal(store.peer(c.id).owner,'nxbridge');assert.equal(store.pairFor(c.id)?.id,pair.id);assert.equal(store.setting('takeover:'+c.id),undefined);
+  assert.equal(store.setting('managedSessionConflict:'+c.id),undefined);
+  assert.equal((recovery.status(user.id) as {state:string}).state,'verifying');
+  assert.ok(user.binding);
+  const actor:Actor={host:'claude',memberId:user.id,sessionId:input.sessionId,callId:'send',binding:user.binding};
+  const held=await broker.dispatch('send',{actor,message:'待核验的发送内容'}) as {status:string;persisted:boolean};
+  assert.equal(held.status,'lineage_held');assert.equal(held.persisted,true);assert.equal(store.messages().length,1);
+
+  const pickActor={...actor,callId:'pick'},selection=await broker.dispatch('pair.code',{actor:pickActor}) as {selection_id:string;candidates:{member_id:string;key:string}[]};
+  assert.deepEqual(selection.candidates.map(candidate=>candidate.member_id),[next.id]);
+  const choice=await broker.dispatch('pair.selection.commit',{actor:pickActor,selection_id:selection.selection_id,key:selection.candidates[0]!.key}) as {status:string;pair_id:string};
+  assert.equal(choice.status,'paired');assert.equal(store.pairFor(user.id)?.codex,next.id);assert.notEqual(choice.pair_id,pair.id);
+
+  await broker.dispatch('register',input);
+  assert.equal(store.pairFor(user.id)?.id,choice.pair_id);assert.equal(store.pairFor(c.id)?.id,pair.id);
+  assert.deepEqual(store.endpoint(c.id),old);assert.deepEqual(store.messages(),[pending]);
+  assert.equal(codex.created.length+claude.created.length,0);
 });
 
 test('被动归属核验有总时限并共享在途请求，超时后允许重新核验',async t=>{

@@ -102,7 +102,8 @@ export async function questionCall($, e, next) {
       const args = Object.fromEntries(['request_id', 'questions', 'annotations', 'action', 'answers', 'rationale'].filter(key => e[key] !== undefined).map(key => [key, e[key]]));
       let escalating = false, nativeAnswers, nativeAnnotations,formLease;
       try {
-        const receipt = await control($, 'answer', { callId: e.tool_use_id, input: args,context });
+
+        const receipt = await control($, 'answer', { callId: e.tool_use_id, input: args,context,...(sources.current?.turnId?{turn_id:sources.current.turnId}:{}) });
         if (args.action !== 'ask_user' || receipt.status !== 'awaiting_user' || receipt.replayed) return { result: JSON.stringify(receipt) };
         escalating = true;
         formLease=receipt.form_lease;
@@ -169,5 +170,11 @@ export async function questionAppend($, e, result,context) {
 export function questionTurn(e) { sources.start(e); }
 
 export function turnSource(agentId,context) { return sourceSession===context&&sources.source(agentId)?sources.current.candidate.evidence:undefined; }
-export async function questionComplete($, e,context) { if (!e.agentId) { if (e.isAborted) try { await control($, 'cancel_turn', { turn_id: e.turnId,context }); } catch {} if(sourceSession===context&&(!sources.current||sources.current.turnId===e.turnId))sources.clear(); } }
+export async function questionComplete($, e,context) {
+  if (e.agentId) return;
+
+  const candidate=sources.candidate;
+  if (e.isAborted) try { await control($, 'cancel_turn', { turn_id: e.turnId,context }); } catch {}
+  if(sourceSession===context&&(!sources.current||sources.current.turnId===e.turnId)){sources.current=undefined;if(sources.candidate===candidate)sources.candidate=undefined;}
+}
 export function questionReset(){sources.clear();sourceSession=undefined;}

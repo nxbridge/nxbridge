@@ -27,7 +27,7 @@ test('已独立运行的协调器直接复用，不执行启动能力探针',asy
 });
 
 test('令牌损坏且本地监听没有归属记录时，引导不会关闭监听或换令牌',async t=>{
-  const home=temporary(t),file=path.join(home,'run','token');await ensureHome(home);
+  const home=temporary(t),file=path.join(home,'run','auth-token');await ensureHome(home);
   const server=await listenBroker(home,async()=>({}));
   try{
     writeFileSync(file,'','utf8');
@@ -35,4 +35,12 @@ test('令牌损坏且本地监听没有归属记录时，引导不会关闭监�
     assert.equal(readFileSync(file,'utf8'),'');
     assert.equal(existsSync(path.join(home,'run','broker-startup.db')),false);
   }finally{await server.close();}
+});
+
+test('兼容令牌单独损坏时仍复用正常认证的协调器，不启动或修改凭据',async t=>{
+  const home=temporary(t);await ensureHome(home);const file=path.join(home,'run','token');
+  const server=await listenBroker(home,async()=>({pid:process.pid,runtime:{windowsIndependent:true}}));t.after(()=>server.close());
+  writeFileSync(file,'','utf8');
+  assert.match((await bootstrapBackground(home,{preflight:async()=>assert.fail('认证通道正常，不应启动')})).text,/无需重复操作/);
+  assert.equal(readFileSync(file,'utf8'),'');assert.equal(existsSync(path.join(home,'run','broker-startup.db')),false);
 });

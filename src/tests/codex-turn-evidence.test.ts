@@ -103,3 +103,13 @@ test('大文件冷读有界，增量只处理新增完整行且轮换不沿用�
   assert.equal(rotated.status,'unsupported');
   assert.deepEqual(rotated.turns,[]);
 });
+
+test('会话头超过一个读取块时仍定位轮次，原位截断后增长不能沿用旧轮次',async t=>{
+  const f=fixture(t),meta={...f.meta,payload:{...f.meta.payload,base_instructions:'很长的指令😀'.repeat(12000)}};
+  const head=' \r\n'+JSON.stringify(meta)+'\r\n';writeFileSync(f.file,head);
+  f.append(start(1,'old'),answer(2,'old'),end(3,'old'));
+  assert.deepEqual((await f.read()).turns.map(turn=>turn.turnId),['old']);
+  writeFileSync(f.file,head);
+  f.append(start(4,'new'),answer(5,'new','新正文'.repeat(1000)),end(6,'new'));
+  assert.deepEqual((await f.read()).turns.map(turn=>turn.turnId),['new']);
+});

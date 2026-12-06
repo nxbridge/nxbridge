@@ -26,7 +26,7 @@ export async function hook(host:Host,input:any,provided:(ack:()=>Promise<void>)=
   const began=performance.now(),home=execution.home??bridgeHome(),configHome=execution.configHome??codexHome();
   const inheritedStart=Number(process.env.NXBRIDGE_HOOK_STARTED_AT),inheritedAge=performance.timeOrigin-inheritedStart,startedAt=execution.startedAt??(Number.isFinite(inheritedStart)&&inheritedAge>=0&&inheritedAge<10000?inheritedStart:performance.timeOrigin);
   const deadline=execution.deadline??(host==='codex'?(['SessionEnd','Interrupt'].includes(input.hook_event_name)?2300:9000)-(performance.timeOrigin-startedAt):undefined);
-  const brokerCall=<T=any>(method:string,params:unknown={},options:Parameters<typeof callBroker>[2]={})=>(execution.call??callBroker)<T>(method,params,{...options,deadline});
+  const brokerCall=<T=any>(method:string,params:unknown={},options:Parameters<typeof callBroker>[2]={})=>(execution.call??callBroker)<T>(method,params,{...options,deadline,upgradeWait:false});
   const control=input.hook_event_name==='UserPromptSubmit'&&!input.agent_id&&!input.agent_transcript_path&&typeof input.prompt==='string'?/^\s*nxbridge\s+(on|off|status)(?:\s+(self|codex|claude))?\s*$/.exec(input.prompt):null;
   const disabledResult=host==='codex'&&input.hook_event_name==='UserPromptSubmit'&&isEmbeddedWake(input.prompt)?{continue:false}:{};
   if(!control&&disabledMember(home,{host,sessionId:input.session_id})){input.nxbridge_disabled=true;return disabledResult;}

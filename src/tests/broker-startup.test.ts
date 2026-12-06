@@ -2,13 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { reserveBrokerStartup, startupHeldElsewhere, withBrokerStartup, assertStartupReservation, currentStartupToken, BROKER_STARTUP_LEASE_MS } from '../broker/broker-startup.js';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { processIdentity, liveProcess } from '../process/process.js';
 import {delay} from '../shared/time.js';
 import { temporary, temporaryDirectory } from './support/temporary.js';
+import { ensureHome } from '../ipc/home.js';
+import { connectBroker, listenBroker, listenWorkerSocket } from '../ipc/ipc.js';
 
 test('外部预约只允许对应调用方启动，重复释放不会清除后来的预约',async t=>{
   const home=temporary(t),owner=await processIdentity(process.pid),release=await reserveBrokerStartup(home,owner);
@@ -38,6 +40,40 @@ test('预约与端点绑定互斥，已核验的竞争启动必须先完成绑�
   assert.equal(await startup,'bound');
   const release=await pending;t.after(release);
   assert.equal(await withBrokerStartup(home,[],async()=>true),undefined);
+});
+
+test('协调器释放绑定事务后，worker 才接管原进程异常退出留下的地址',{skip:process.platform==='win32'},async t=>{
+  const temp=temporaryDirectory('/tmp'),home=temp.directory;
+  await ensureHome(home);
+  const address=path.join(home,'run','cc-0000000000000000.sock');
+  const old=spawn(process.execPath,['-e',"require('node:net').createServer().listen(process.argv[1],()=>console.log('ready'))",address],{stdio:['ignore','pipe','ignore']});
+  const closed=once(old,'close');
+  let broker:Awaited<ReturnType<typeof listenBroker>>|undefined,worker:Awaited<ReturnType<typeof listenWorkerSocket>>|undefined;
+  t.after(async()=>{if(old.exitCode===null&&old.signalCode===null)old.kill('SIGKILL');await closed;await worker?.close();await broker?.close();await temp.cleanup();});
+  await Promise.race([once(old.stdout,'data'),closed.then(()=>{throw new Error('自有旧 worker 提前退出');})]);
+  old.kill('SIGKILL');await closed;
+  const stale=lstatSync(address,{bigint:true});
+  assert.ok(stale.isSocket());
+
+  let entered!:()=>void,release!:()=>void;
+  const bound=new Promise<void>(resolve=>entered=resolve),gate=new Promise<void>(resolve=>release=resolve);
+  const startup=withBrokerStartup(home,[],async()=>{
+    broker=await listenBroker(home,async()=>({role:'broker'}));
+    entered();await gate;
+  });
+  await Promise.race([bound,startup]);
+  const pending=listenWorkerSocket(home,async()=>({role:'worker'}),address).then(server=>{worker=server;});
+  try{
+    await delay(100);
+    assert.equal(worker,undefined);
+    assert.equal(lstatSync(address,{bigint:true}).ino,stale.ino);
+  }finally{release();}
+  await Promise.all([startup,pending]);
+  await assert.rejects(listenWorkerSocket(home,async()=>({}),address),{code:'already_running'});
+  for(const [endpoint,role] of [[undefined,'broker'],[address,'worker']]){
+    const rpc=await connectBroker(home,1000,endpoint);
+    try{assert.deepEqual(await rpc.request('ping',{}),{role});}finally{rpc.close();}
+  }
 });
 
 test('已有读取事务阻塞提交时等待其释放，不泄漏原始 SQLite busy 错误',async t=>{

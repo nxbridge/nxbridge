@@ -65,7 +65,7 @@ for(const action of ['create','choose','cancel'] as const)test(`后台准备期�
   const provisional=store.setting<{peerId:string}>('implicitPartner:'+source.id)!.peerId;
   const committed=await broker.dispatch('pair.selection.commit',{actor,selection_id:result.selection_id,action,...(action==='choose'?{key:result.candidates[0].key}:{})}) as any;
   await lifecycle(broker).waitForRelease(provisional);
-  assert.equal(launches,1);assert.equal(store.setting('implicitPartner:'+source.id),null);
+  assert.equal(launches,1);assert.equal(store.setting('implicitPartner:'+source.id),undefined);
   if(action==='create'){assert.equal(store.pairFor(source.id)!.codex,provisional);assert.equal(codex.released.length,0);assert.equal(store.messages()[0]!.body,'出现选择后先保留');}
   else{assert.equal(codex.released.filter(peer=>peer.id===provisional).length,1);assert.equal(store.peer(provisional).state,'offline');if(action==='choose')assert.equal(store.pairFor(source.id)!.codex,window.id);else{assert.equal(committed.status,'selection_declined');assert.equal(store.messages().length,0);}}
 });
@@ -131,5 +131,5 @@ for(const cause of ['expires','session','closed'] as const)test(`原选择${caus
   if(cause==='expires')(store as any).db.prepare("UPDATE pair_selections SET expires_at=0,data=json_set(data,'$.expiresAt',0) WHERE id=?").run(selected.selection_id);
   else store.updatePeer(source.id,cause==='session'?{sessionId:'changed-session'}:{state:'offline'});
   (broker as any).maintain();await lifecycle(broker).waitForRelease(provisional);
-  assert.equal(codex.released.filter(peer=>peer.id===provisional).length,1);assert.equal(store.peer(provisional).state,'offline');assert.equal(store.setting('implicitPartner:'+source.id),null);assert.equal(store.messages().length,0);
+  assert.equal(codex.released.filter(peer=>peer.id===provisional).length,1);assert.equal(store.peer(provisional).state,'offline');assert.equal(store.setting('implicitPartner:'+source.id),undefined);assert.equal(store.messages().length,0);
 });

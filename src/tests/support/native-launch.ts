@@ -44,7 +44,7 @@ export async function startNativeTestHost(launch:Pick<HostLaunch,'executable'|'c
   }catch(error){
     try{
       if(record)await releaseOwnedProcess(record);
-      else if(assigned){await stopWindowsJob(assigned.job.name,assigned.identity);await stopOwnedProcess(assigned.job.holder);}
+      else if(assigned){await stopWindowsJob(assigned.job.name,assigned.identity,undefined,undefined,assigned.job.holder);await stopOwnedProcess(assigned.job.holder);}
       else child.kill();
     }catch(cleanup){throw new AggregateError([error,cleanup],'原生测试宿主启动和回收均未完成');}
     throw error;

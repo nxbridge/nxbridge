@@ -14,7 +14,8 @@ import { processIdentity, windowsArguments, codexArguments } from '../process/pr
 import { parseWindowsProcessSnapshot, readWindowsHookIdentity, readWindowsJobMembers, windowsHelperStatus, windowsHookIdentityHelper, withWindowsIdentityHome, watchWindowsJobNative } from '../process/windows/windows-hook-identity.js';
 import { launchIndependentWindows } from '../process/windows/windows-background.js';
 import { requireIndependentWindows } from './support/windows-job.js';
-import { releaseOwnedProcess, ownedRecordState, completeOwnedContainer, rememberOwnedDescendants, declareOwnedNative, ownedProcesses } from '../process/owned-processes.js';
+import { releaseOwnedProcess, ownedRecordState, completeOwnedContainer, ownedContainerRetirementReady, rememberOwnedDescendants, declareOwnedNative, ownedProcesses } from '../process/owned-processes.js';
+import {createConnection} from 'node:net';
 import { ownedProcessState, stopOwnedProcess } from '../process/process-stop.js';
 import { relaunchHostImage } from '../hosts/host-image.js';
 import { captureUserLaunch } from '../hosts/launch-profiles.js';
@@ -97,6 +98,14 @@ test('Windows 常驻助手短请求超时不取消并发请求，悬挂后下一
   await assert.rejects(session.read(3,50),{code:'process_identity_unknown'});assert.equal((await session.read(4,1000)).pid,4);assert.equal(children.length,2);
 });
 
+test('Windows 常驻助手的长回复只按单行上限判定，同一分块里紧随的回复照常交付',{skip:process.platform!=='win32',timeout:15000},async t=>{
+
+  const temp=temporaryDirectory(),children:ReturnType<typeof spawn>[]=[],script=`require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const[id,,pid]=line.split(' ');const head=JSON.stringify({id:-1,result:{pad:''}}).slice(0,-3);process.stdout.write(JSON.stringify({id:-2})+'\\n'+head+'x'.repeat(1024*1024-16-head.length-3)+'"}}\\n'+JSON.stringify({id:+id,result:{pid:+pid,parentPid:0,image:'codex.exe',launchImage:'codex.exe',procStart:'1',procStartTicks:'1',commandLine:'codex'}})+'\\n');});`;
+  const session=new WindowsIdentitySession(path.join(temp.directory,'bridge'),()=>{const child=spawn(process.execPath,['-e',script],{windowsHide:true,stdio:['pipe','pipe','pipe']});children.push(child);return child;});
+  t.after(async()=>{session.close();await Promise.all(children.map(child=>child.exitCode===null&&child.signalCode===null?once(child,'close'):Promise.resolve()));await temp.cleanup();});
+  assert.equal((await session.read(4,10000)).pid,4);assert.equal((await session.read(5,5000)).pid,5);assert.equal(children.length,1);
+});
+
 for(const host of ['codex','claude'] as const)test('Windows '+host+' 更新改名后原进程继续核验，启动捕获不保存旧映像',{skip:process.platform!=='win32',timeout:30000},async t=>{
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),binary=path.join(temp.directory,host+'.exe'),old=binary+'.old.1793751136207';copyFileSync(process.execPath,binary);
   const child=spawn(binary,['-e',"process.send('ready');setInterval(()=>{},1000)"],{argv0:host,windowsHide:true,stdio:['ignore','ignore','ignore','ipc']}),exit=once(child,'exit');
@@ -158,12 +167,39 @@ test('Windows 持有进程异常退出后仅回收登记代次，不将缺失的
   await assert.rejects(releaseOwnedProcess(root),{code:'process_identity_unknown'});assert.equal(await ownedProcessState(root.identity),'dead');assert.equal(await ownedRecordState(root),'unknown');
   completeOwnedContainer(root);await rememberOwnedDescendants(home,root.identity,root.proof.launchId!);
 
-  const original=fs.existsSync;let observations=0;
-  t.mock.method(fs,'existsSync',(file:fs.PathLike)=>file===root.completionFile?++observations>1&&original(file):original(file));syncBuiltinESMExports();
+  const original=fs.lstatSync;let observations=0;
+  t.mock.method(fs,'lstatSync',(file:fs.PathLike,options?:fs.StatOptions)=>{
+    if(file===root.completionFile&&++observations===1)throw Object.assign(Error('凭据尚未发布'),{code:'ENOENT'});
+    return original(file,options);
+  });syncBuiltinESMExports();
   try{
     await rememberOwnedDescendants(home,root.identity,root.proof.launchId!);assert.equal(observations,2);
     observations=0;assert.equal(await ownedRecordState(root),'dead');assert.equal(observations,2);
   }finally{t.mock.restoreAll();syncBuiltinESMExports();}
+});
+
+test('Windows 持有器在连接等待请求时可自然结束并保留准确的 Job 凭据',{skip:process.platform!=='win32',timeout:30000},async t=>{
+  if(!await requireIndependentWindows(t))return;
+  const temp=temporaryDirectory(),home=temp.directory,stop=path.join(home,'stop');
+  mkdirSync(path.join(home,'run'));
+  const record=await launchIndependentWindows({home,executable:process.execPath,args:['-e',"setInterval(()=>{if(require('node:fs').existsSync(process.argv[1]))process.exit(0);},20)",stop],cwd:home,env:process.env,logfile:path.join(home,'run','holder.log'),role:'codex-runtime',launchId:randomUUID()});
+  const socket=createConnection('\\\\.\\pipe\\'+record.windowsJob!.split('\\').at(-1)+'-native');
+  socket.on('error',()=>{});
+  t.after(async()=>{socket.destroy();await releaseOwnedProcess(record);await temp.cleanup();});
+  await once(socket,'connect');
+  writeFileSync(record.completionFile!,'','utf8');
+  assert.equal(await ownedContainerRetirementReady(record),false,'旧格式空文件不能替代仍存活的 Job');
+  writeFileSync(stop,'停止','utf8');
+  const deadline=Date.now()+5000;
+  do{
+    if(await ownedProcessState(record.windowsHolder!)==='dead')break;
+    assert.ok(Date.now()<deadline,'等待请求的连接阻碍了持有器结束');
+    await delay(25);
+  }while(true);
+  const receipt=JSON.parse(readFileSync(record.completionFile!,'utf8'));
+  assert.deepEqual(receipt,{version:2,job:record.windowsJob,holderPid:record.windowsHolder!.pid,holderStartedAt:record.windowsHolder!.startedAt,activeProcesses:0});
+  assert.equal(await ownedContainerRetirementReady(record),true);
+  assert.equal(await ownedContainerRetirementReady({...record,windowsHolder:{...record.windowsHolder!,startedAt:'1'}}),false);
 });
 
 test('Windows 包装器提前退出后交接真实宿主句柄，宿主退出会回收 Job 后代和持有进程',{skip:process.platform!=='win32',timeout:30000},async t=>{
@@ -197,6 +233,9 @@ test('Windows 程序别名的参数只取精确 PID 和代次，不替换成同�
   assert.ok((await codexArguments(identity)).includes(argument));
   await assert.rejects(codexArguments({...identity,startedAt:(BigInt(identity.startedAt)+1n).toString()}),{code:'process_identity_unknown'});
   assert.equal(child.exitCode,null);
+  child.kill();
+  await exit;
+  await assert.rejects(codexArguments(identity),{code:'process_missing'});
 });
 
 test('旧代次的 PID 已复用为禁止终止的进程时，只读核验即可结束旧记录',{skip:process.platform!=='win32'},async t=>{

@@ -84,6 +84,8 @@ export async function deliverClaudeInbox(peer:Peer,endpoint:Endpoint,message:Del
         socket.write((token?JSON.stringify({type:'auth',token})+'\n':'')+JSON.stringify(payload)+'\n',error=>{
           if(error){finish(new DeliveryError('inbox_write',error.message,submitted));return;}
 
+          clearTimeout(timer);
+
           setTimeout(()=>finish(),200).unref();
         });
         })().catch(error=>{const typed=storageError(error,'inbox.beforeSubmit',submitted?undefined:'enqueue');if(typed instanceof StorageBusyError){typed.uncertain=submitted;if(submitted)typed.phase=undefined;finish(typed);}else finish(error instanceof DeliveryError?error:new DeliveryError('inbox_pre_submit',describeError(error),submitted));});

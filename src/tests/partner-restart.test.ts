@@ -78,7 +78,7 @@ for(const change of ['quiesced','no-proof','wrong-thread','new-reservation','rep
     return{oldPid:1,pid:2,resumed:{model:'gpt-6.1-sol'}};
   };
   if(change==='quiesced'){
-    assert.equal((await f.broker.dispatch('codex.restart',input) as any).restarted,true);assert.equal(stopped,1);assert.equal(f.store.setting(key),null);
+    assert.equal((await f.broker.dispatch('codex.restart',input) as any).restarted,true);assert.equal(stopped,1);assert.equal(f.store.setting(key),undefined);
     assert.equal(f.store.events().filter(event=>event.type==='wake.quiesced').length,1);
   }else{
     await assert.rejects(f.broker.dispatch('codex.restart',input),{code:'delivery_unsettled'});assert.equal(stopped,0);
@@ -173,7 +173,7 @@ test('大历史在一次重启请求中分段扫描完成，早期及跨段调�
   (f.codex as any).restart=async(_peer:Peer,_endpoint:Endpoint,guard:()=>void,options:any)=>{await options.verifyDelivery({id:'x',path:history,turns:[]});guard();verified++;return{oldPid:1,pid:2,resumed:{model:'gpt-6.1-sol'}};};
   assert.equal((await f.broker.dispatch('codex.restart',{}) as any).restarted,true);assert.equal(verified,1);
   for(const message of messages.slice(0,2)){assert.equal(f.store.message(message.id).state,'contextObserved');assert.equal(f.store.message(message.id).attempts,1);}
-  assert.deepEqual(f.store.message(messages[2]!.id),messages[2]);assert.equal(f.codex.delivered.length,0);assert.equal(f.store.setting('codexHistoryRepair:'+f.x.id),null);
+  assert.deepEqual(f.store.message(messages[2]!.id),messages[2]);assert.equal(f.codex.delivered.length,0);assert.equal(f.store.setting('codexHistoryRepair:'+f.x.id),undefined);
 });
 
 test('停止前发现未确认提交则拒绝；成功后清除旧运行时告警且保持原会话',async t=>{

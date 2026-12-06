@@ -3,13 +3,31 @@ import { loopbackAllowed, proxyEnvironment } from './mod-proxy.js';
 const states=new WeakMap();
 const maxResponseBytes=32*1024;
 const STALLED_MS=5000;
+
+const REOPEN_MS=60000;
 const secret=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
-export async function prepareRead($,context,open){
+
+export async function prepareRead($,context,open,{retry=true,renew=false,force=false}={}){
   let state=states.get(context);
   if(!state){state={slots:{}};states.set(context,state);}
 
+
+  if(state.opening&&state.openFailedAt!==undefined&&retry&&Date.now()-state.openFailedAt>=REOPEN_MS)state.opening=undefined;
+
+  if(renew&&state.opening&&(force||!(state.renewedAt>Date.now()-REOPEN_MS))){await state.opening;state.renewedAt=Date.now();state.opening=undefined;}
   if(!state.opening){
-    state.opening=(async()=>{try{state.proxy=await proxyEnvironment($);const value=await open();if(secret(value?.credential?.id)&&secret(value.credential.secret))state.credential=value.credential;}catch{                       }})();
+    state.opening=(async()=>{
+      try{
+        state.proxy=await proxyEnvironment($);const value=await open();
+        if(secret(value?.credential?.id)&&secret(value.credential.secret)){
+
+          if(state.credential&&state.credential.id!==value.credential.id)state.transport=undefined;
+          state.credential=value.credential;state.composer=value.composer===true;state.composerEpoch=undefined;
+        }
+        state.openFailedAt=undefined;
+      }
+      catch{                            state.openFailedAt=Date.now();}
+    })();
   }
   await state.opening;return state;
 }
@@ -20,7 +38,9 @@ export function attachRead(context,transport){
 }
 export function closeRead(context){const state=states.get(context);if(state)state.transport=undefined;}
 export function writeTransport(context){const state=states.get(context),transport=state?.transport?.write;return secret(transport?.id)&&secret(transport.secret)&&/^http:\/\/127\.0\.0\.1:[0-9]+\/mod-write$/.test(transport.url)&&transport.bindingEpoch===context.binding?.epoch?transport:undefined;}
-export function clearWrite(context,transport){const state=states.get(context);if(state?.transport?.write===transport)delete state.transport.write;}
+
+
+export function clearWrite(context,transport){const state=states.get(context);if(state?.transport?.write===transport)state.transport=undefined;}
 const encode=value=>new TextEncoder().encode(value);
 export async function smallRead($,context,operation,current){
   const state=states.get(context);
@@ -28,8 +48,17 @@ export async function smallRead($,context,operation,current){
   const now=await $.clock.now();
   const transport=state.transport;if(!transport)return{handled:false};
 
-  if(state?.slots[operation]){
-    if(now-state.slotAt[operation]<STALLED_MS)return{handled:true};
+  const inflight=state.slots[operation];
+  if(inflight){
+    const waited=now-state.slotAt[operation];
+    if(waited<STALLED_MS){
+      const stop=new AbortController();
+      try{
+        const shared=await Promise.race([inflight,$.clock.sleep(STALLED_MS-waited,{signal:stop.signal}).then(()=>({handled:false}),()=>({handled:false}))]);
+        return shared.handled?{handled:true,value:JSON.parse(JSON.stringify(shared.value))}:{handled:false};
+      }catch{return{handled:false};}
+      finally{stop.abort();}
+    }
     state.transport=undefined;delete state.slots[operation];return{handled:false};
   }
   state.slotAt[operation]=now;

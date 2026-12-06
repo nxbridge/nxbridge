@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { launchIndependentWindows, windowsArgument, windowsBackgroundSource } from '../process/windows/windows-background.js';
+import { launchIndependentWindows, windowsArgument } from '../process/windows/windows-background.js';
+import { windowsHookIdentitySource } from '../process/windows/native-sources.js';
 import {ensureHome} from '../ipc/home.js';
 import {delay} from '../shared/time.js';
-import {windowsPowerShell} from '../shared/windows-tools.js';
 import { ownedProcesses, releaseOwnedProcess, rememberOwnedChild, recordOwnedProcess, type OwnedProcessRecord } from '../process/owned-processes.js';
 import { ownedProcessState, stopOwnedProcess } from '../process/process-stop.js';
 import { processIdentity, type ProcessIdentity } from '../process/process.js';
@@ -64,27 +66,25 @@ for(const stage of ['created','held','holder-lost','committed'])test(`Windows �
   const home=temporary(t);await ensureHome(home);
   const ready=path.join(home,'ready.json'),resumed=path.join(home,'resumed'),executed=path.join(home,'executed'),completionFile=containerCompletionFile(home);
   const nested=path.join(home,'nested.json'),entry='const{writeFileSync}=require("node:fs");writeFileSync(process.argv[1],"executed");'+(committed?'(async()=>{const{launchIndependentWindows}=await import('+JSON.stringify(new URL('../process/windows/windows-background.js',import.meta.url).href)+');const{atomicJson}=await import('+JSON.stringify(new URL('../shared/files.js',import.meta.url).href)+');const record=await launchIndependentWindows({home:process.env.NXBRIDGE_GUARD_HOME,executable:process.execPath,args:["-e","setInterval(()=>{},1000)"],cwd:process.env.NXBRIDGE_GUARD_HOME,env:{...process.env},logfile:process.env.NXBRIDGE_GUARD_HOME+"/run/nested.log",role:"codex-runtime",launchId:require("node:crypto").randomUUID()});atomicJson(process.env.NXBRIDGE_GUARD_NESTED,record);})();':'')+'setInterval(()=>{},1000);';
-  const checkpoint='Generation=created.ToString();',source=stage!=='created'?windowsBackgroundSource:windowsBackgroundSource.replace(checkpoint,checkpoint+'System.IO.File.WriteAllText(System.Environment.GetEnvironmentVariable("NXBRIDGE_GUARD_READY")+".tmp","{\\"pid\\":"+info.pid+",\\"generation\\":\\""+Generation+"\\"}");System.IO.File.Move(System.Environment.GetEnvironmentVariable("NXBRIDGE_GUARD_READY")+".tmp",System.Environment.GetEnvironmentVariable("NXBRIDGE_GUARD_READY"));System.Threading.Thread.Sleep(-1);');
-  const script=String.raw`
-$ErrorActionPreference='Stop'
-$files=[CodeDom.Compiler.TempFileCollection]::new($env:NXBRIDGE_GUARD_HOME,$false)
-$compiler=[CodeDom.Compiler.CompilerParameters]::new();$compiler.GenerateInMemory=$true;$compiler.TempFiles=$files;$null=$compiler.ReferencedAssemblies.Add('System.dll')
-$launcher=$null
-try {
- Add-Type -TypeDefinition $env:NXBRIDGE_GUARD_SOURCE -CompilerParameters $compiler
- $environment=([Environment]::GetEnvironmentVariables().GetEnumerator()|ForEach-Object{$_.Key+'='+$_.Value}) -join [char]0;$environment+=[string][char]0+[char]0
- $launcher=[NxBackground]::new();$launcher.Start($env:NXBRIDGE_GUARD_NODE,$env:NXBRIDGE_GUARD_COMMAND,$environment,$env:NXBRIDGE_GUARD_HOME,$env:NXBRIDGE_GUARD_LOG)
- $launcher.Protect($env:NXBRIDGE_GUARD_HOLDER,$true,$env:NXBRIDGE_GUARD_DONE)
- [IO.File]::WriteAllText($env:NXBRIDGE_GUARD_READY+'.tmp',(@{pid=$launcher.Pid;generation=$launcher.Generation;job=$launcher.JobName;holder=@{pid=$launcher.HolderPid;startedAt=$launcher.HolderGeneration}}|ConvertTo-Json -Compress -Depth 3),[Text.UTF8Encoding]::new($false));[IO.File]::Move($env:NXBRIDGE_GUARD_READY+'.tmp',$env:NXBRIDGE_GUARD_READY)
- if([Console]::ReadLine() -ne 'resume'){throw 'fixture canceled'}
- $launcher.Resume();[IO.File]::WriteAllText($env:NXBRIDGE_GUARD_RESUMED,'ready');$null=[Console]::ReadLine()
-} finally {if($launcher){$launcher.Dispose()};$files.Delete()}
-`;
-  const helper=spawn(windowsPowerShell(),['-NoLogo','-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,stdio:['pipe','pipe','pipe'],env:{...process.env,NXBRIDGE_GUARD_HOME:home,NXBRIDGE_GUARD_READY:ready,NXBRIDGE_GUARD_RESUMED:resumed,NXBRIDGE_GUARD_NESTED:nested,NXBRIDGE_GUARD_SOURCE:source,NXBRIDGE_GUARD_NODE:process.execPath,NXBRIDGE_GUARD_DONE:completionFile,NXBRIDGE_GUARD_HOLDER:await windowsHookIdentityHelper(home),NXBRIDGE_GUARD_COMMAND:[process.execPath,'-e',entry,executed].map(windowsArgument).join(' '),NXBRIDGE_GUARD_LOG:path.join(home,'run','child.log')}}),closed=once(helper,'close');
+  let executable=await windowsHookIdentityHelper(home);
+  if(committed||stage==='created'){
+
+    const checkpoint=committed?'Console.WriteLine("{\\"resumed\\":true}");Console.Out.Flush();':'Generation=created.ToString();';
+    const extra=committed?'System.Threading.Thread.Sleep(-1);':'Console.WriteLine("{\\"pid\\":"+info.pid+",\\"generation\\":\\""+Generation+"\\"}");Console.Out.Flush();System.Threading.Thread.Sleep(-1);';
+    const source=windowsHookIdentitySource.replace(checkpoint,checkpoint+extra);assert.notEqual(source,windowsHookIdentitySource);
+    const file=path.join(home,'fixture.cs');
+    executable=path.join(home,'fixture.exe');writeFileSync(file,source,'utf8');
+    const compiler=path.join(process.env.SystemRoot??'C:\\Windows','Microsoft.NET','Framework64','v4.0.30319','csc.exe');
+    await promisify(execFile)(compiler,['/nologo','/codepage:65001','/out:'+executable,file],{windowsHide:true,timeout:10000});
+  }
+  const helper=spawn(executable,['background',stage==='created'?'broker':'handoff'],{windowsHide:true,stdio:['pipe','pipe','pipe'],env:{...process.env,NXBRIDGE_GUARD_HOME:home,NXBRIDGE_GUARD_NESTED:nested}}),closed=once(helper,'close');
+  const lines=createInterface({input:helper.stdout});
+  lines.on('line',line=>{const value=JSON.parse(line);if(value.resumed)writeFileSync(resumed,line,'utf8');else if(value.pid)writeFileSync(ready,line,'utf8');});
   let errors='',identity:ProcessIdentity|undefined,record:OwnedProcessRecord|undefined;
   helper.stderr!.on('data',chunk=>errors+=chunk);helper.stdin!.on('error',()=>{});
   t.after(async()=>{if(helper.exitCode===null&&helper.signalCode===null)helper.kill();await closed;if(record)await releaseOwnedProcess(record);else if(identity)await stopOwnedProcess(identity);});
   assert.ok(await rememberOwnedChild(home,helper,'host-control'));
+  helper.stdin!.write(Buffer.from([home,path.join(home,'run','child.log'),completionFile,process.execPath,'-e',entry,executed].join('\0'),'utf16le').toString('base64')+'\n');
   const until=async(check:()=>boolean|Promise<boolean>)=>{const deadline=Date.now()+10000;while(!await check()){assert.ok(Date.now()<deadline,errors||'启动阶段未完成');await delay(20);}};
   await until(()=>existsSync(ready));const captured=JSON.parse(readFileSync(ready,'utf8'));identity=await processIdentity(captured.pid);assert.equal(identity.startedAt,captured.generation);assert.equal(identity.parentPid,helper.pid);
   if(captured.job)record=await recordOwnedProcess(home,{role:'codex-runtime',identity,parent:await processIdentity(helper.pid!),windowsJob:captured.job,windowsHolder:captured.holder,completionFile,proof:{kind:'spawn',launchId:randomUUID()}});

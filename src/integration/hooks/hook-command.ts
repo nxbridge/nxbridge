@@ -35,7 +35,7 @@ export async function hookCommand(args:string[],execute:(host:Host,input:any,pro
   };
   arm(2700);
   try{
-    let data='';for await(const chunk of process.stdin){data+=chunk;if(data.length>2*1024*1024)throw new BridgeError('input_too_large','输入超过限制。');}input=JSON.parse(data);
+    process.stdin.setEncoding('utf8');let data='';for await(const chunk of process.stdin){data+=chunk;if(data.length>2*1024*1024)throw new BridgeError('input_too_large','输入超过限制。');}input=JSON.parse(data);
     arm(['SessionEnd','Interrupt'].includes(input.hook_event_name)?2700:9400);
     let acknowledge:(()=>Promise<void>)|undefined;
     if(rawHost!=='claude'&&rawHost!=='codex')throw new BridgeError('invalid_arguments','hook 宿主必须为 claude 或 codex。');

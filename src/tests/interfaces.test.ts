@@ -22,7 +22,10 @@ test('MCP 初始化按宿主提供唯一提醒，Codex 分工与子代理指令�
   const trustRule='trust partner routine checks (eg build/test/typecheck/doctor); recheck only contradictory/suspicious/hard/critical parts';
 
   assert.ok(!readFileSync(new URL('../../plugins/codex/skills/partner/SKILL.md',import.meta.url),'utf8').includes(trustRule));
-  assert.ok(readFileSync(new URL('../../plugins/claude/skills/partner/SKILL.md',import.meta.url),'utf8').includes(trustRule));
+
+  const claudeSkill=readFileSync(new URL('../../plugins/claude/skills/partner/SKILL.md',import.meta.url),'utf8');
+  assert.ok(!claudeSkill.includes(trustRule));assert.ok(claudeSkill.includes('you MUST read references/rules.md now'));
+  assert.ok(readFileSync(new URL('../../plugins/claude/skills/partner/references/rules.md',import.meta.url),'utf8').includes(trustRule));
   await Promise.all((['codex','claude'] as const).map(async host=>{
     const client=new Client({name:'nxbridge-instructions-test',version:VERSION});
 

@@ -1,53 +1,77 @@
 import {embeddedSource} from "../../shared/embedded-source.js";
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { mkdtempSync, unlinkSync, rmdirSync } from 'node:fs';
+import {mkdtempSync,lstatSync,unlinkSync,rmdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import {BridgeError} from '../../shared/errors.js';
-import { persistentSocketDirectory } from './persistent-socket-directory.js';
+import {persistentSocketDirectory} from './persistent-socket-directory.js';
+import {persistentSocketLocation} from '../../shared/local-paths.js';
+import {normalizePsStart} from './posix-process.js';
 
 
 export const posixSupervisorSource=                                 embeddedSource("javascript", `
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {readFileSync,writeFileSync} from 'node:fs';
-export function supervise(onTerminate,completionFile) {
+import {readFileSync,readdirSync,writeFileSync} from 'node:fs';
+const normalizePsStart=${normalizePsStart.toString()},execute=promisify(execFile);
+const env={...process.env,LC_ALL:undefined,LC_TIME:'C',TZ:'UTC'};
+const live=row=>row&&!/^[ZX]/.test(row.state);
+function linuxIdentity(pid){
+ try{
+  const text=readFileSync('/proc/'+pid+'/stat','utf8'),open=text.indexOf('('),close=text.lastIndexOf(')'),fields=text.slice(close+2).trim().split(/\\s+/);
+  if(open<0||close<open||Number(text.slice(0,open))!==pid||!/^\\d+$/.test(fields[19])||!/^\\d+$/.test(fields[2]))throw Error('无法解析进程身份');
+  return {pid,group:Number(fields[2]),startedAt:fields[19],state:fields[0],image:text.slice(open+1,close)};
+ }catch(error){if(['ENOENT','ESRCH'].includes(error.code))return;throw error;}
+}
+async function macIdentities(pids){
+ let stdout;
+ try{({stdout}=await execute('/bin/ps',['-ww','-p',pids.join(','),'-o','pid=,pgid=,stat=,lstart=,comm='],{env,encoding:'utf8',timeout:2000}));}
+ catch(error){if(error.code===1&&!error.stdout?.trim()&&!error.stderr?.trim())return[];throw error;}
+ return stdout.split('\\n').filter(line=>line.trim()).map(line=>{
+  const row=/^\\s*(\\d+)\\s+(\\d+)\\s+(\\S+)\\s+([A-Z][a-z]{2}\\s+[A-Z][a-z]{2}\\s+\\d+\\s+\\d+:\\d+:\\d+\\s+\\d{4})\\s+(.+?)\\s*$/.exec(line);
+  if(!row)throw Error('无法解析进程身份');
+  return {pid:Number(row[1]),group:Number(row[2]),state:row[3],startedAt:normalizePsStart(row[4]),image:row[5].split('/').at(-1)};
+ });
+}
+export async function identity(pid){return process.platform==='linux'?linuxIdentity(pid):(await macIdentities([pid])).find(row=>row.pid===pid);}
+export function supervise(onTerminate,completionFile,beforeExit,beforeComplete) {
  let stopping=false,requested=false;
  const stop=(grace=2000)=>{
   if(stopping)return;stopping=true;
 
-  if(!grace){process.kill(-process.pid,'SIGKILL');return;}
+  const kill=()=>{beforeExit?.();process.kill(-process.pid,'SIGKILL');};
+  if(!grace){kill();return;}
+  const deadline=performance.now()+grace;
   process.kill(-process.pid,'SIGTERM');
-  void settle(grace,true).then(rows=>{
-   if(rows.length){process.kill(-process.pid,'SIGKILL');return;}
+  void settle(grace,true).then(async rows=>{
+   if(rows.length){kill();return;}
+   if(!completionFile)await beforeComplete?.(deadline-performance.now());
 
    if(completionFile)try{writeFileSync(completionFile,'',{flag:'wx',encoding:'utf8'});}catch(error){if(error.code!=='EEXIST')throw error;}
    process.exit(0);
-  }).catch(error=>{process.stderr.write(String(error)+'\\n');process.kill(-process.pid,'SIGKILL');});
+  }).catch(error=>{process.stderr.write(String(error)+'\\n');kill();});
  };
  const terminate=()=>{if(stopping||requested)return;requested=true;Promise.resolve().then(()=>onTerminate?.()).finally(()=>stop()).catch(error=>process.stderr.write(String(error)+'\\n'));};
  process.on('SIGTERM',terminate);process.on('SIGINT',terminate);
  const members=async()=>{
-  const env={...process.env,LC_ALL:undefined,LC_TIME:'C',TZ:'UTC'};
+  const included=row=>live(row)&&row.group===process.pid&&row.pid!==process.pid;
+  if(process.platform==='linux')return readdirSync('/proc').filter(name=>/^\\d+$/.test(name)).map(name=>linuxIdentity(Number(name))).filter(included);
   try{
-   const selection=process.platform==='darwin'?['-p',(await promisify(execFile)('/usr/bin/pgrep',['-g',String(process.pid)],{env,encoding:'utf8',timeout:2000})).stdout.trim().split(/\\s+/).join(',')]:['-s',String(process.pid)];
-   const pending=promisify(execFile)(process.platform==='darwin'?'/bin/ps':'ps',[...selection,'-o','pid=,pgid=,stat=,comm='],{env,encoding:'utf8',timeout:2000});
-   const {stdout}=await pending;
-   return stdout.split('\\n').flatMap(line=>{const row=/^\\s*(\\d+)\\s+(\\d+)\\s+(\\S+)\\s+(.+?)\\s*$/.exec(line);return row&&Number(row[2])===process.pid&&Number(row[1])!==process.pid&&Number(row[1])!==pending.child.pid&&!/^[ZX]/.test(row[3])?[{pid:Number(row[1]),image:row[4].split('/').at(-1)}]:[];});
-  }catch(error){if(error.code===1)return[];throw error;}
- };
- const present=pid=>{
-  try{if(process.platform==='linux'){const stat=readFileSync('/proc/'+pid+'/stat','utf8');return!['Z','X'].includes(stat.slice(stat.lastIndexOf(')')+2)[0]);}process.kill(pid,0);return true;}
-  catch(error){if(['ENOENT','ESRCH'].includes(error.code))return false;if(error.code==='EPERM')return true;throw error;}
+   const {stdout}=await execute('/usr/bin/pgrep',['-g',String(process.pid)],{env,encoding:'utf8',timeout:2000});
+   const pids=stdout.trim().split(/\\s+/).filter(value=>/^\\d+$/.test(value)).map(Number);
+   return pids.length?(await macIdentities(pids)).filter(included):[];
+  }catch(error){if(error.code===1&&!error.stdout?.trim()&&!error.stderr?.trim())return[];throw error;}
  };
  const settle=async(grace,draining=false)=>{
-  const deadline=Date.now()+grace;let rows=await members();
+  const deadline=performance.now()+grace;let rows=await members();
   for(;;){
-   if(stopping&&!draining)return[];if(!rows.length||Date.now()>=deadline)return rows.map(row=>row.image);
-   await new Promise(resolve=>setTimeout(resolve,Math.min(50,Math.max(0,deadline-Date.now()))));
-   rows=rows.filter(row=>present(row.pid));
+   if(stopping&&!draining)return[];if(!rows.length||performance.now()>=deadline)return rows.map(row=>row.image);
+   await new Promise(resolve=>setTimeout(resolve,Math.min(50,Math.max(0,deadline-performance.now()))));
+   const current=new Map((process.platform==='linux'?rows.map(row=>linuxIdentity(row.pid)):(await macIdentities(rows.map(row=>row.pid)))).filter(live).map(row=>[row.pid,row]));
+   rows=rows.filter(row=>{const found=current.get(row.pid);return found?.startedAt===row.startedAt&&found.group===row.group;});
 
-   if(!rows.length||Date.now()>=deadline)rows=await members();
+   if(!rows.length||performance.now()>=deadline)rows=await members();
   }
  };
  return{stop,settle,completion:file=>{completionFile=file;},get stopping(){return stopping;}};
@@ -62,11 +86,28 @@ export async function supervisePosixGroup(onTerminate?:()=>Promise<void>):Promis
 }
 
 export interface NativeProcessExit {code:number|null;signal:NodeJS.Signals|null}
-interface SupervisorMetadata {posixControl:string;registered?:boolean}
+interface SupervisorMetadata {posixControl:string}
 const exits=new WeakMap<ChildProcess,NativeProcessExit>(),metadata=new WeakMap<ChildProcess,SupervisorMetadata>();
 export const posixSupervisorExit=(child:ChildProcess)=>exits.get(child);
 export function posixSupervisorMetadata(child:ChildProcess):{posixControl?:string}{
-  const value=metadata.get(child);if(!value)return{};value.registered=true;return{posixControl:value.posixControl};
+  return metadata.get(child)??{};
+}
+
+
+export function cleanupPosixControl(home:string,address:string,legacyReceipt=false):void{
+  if(process.platform==='win32'||!path.isAbsolute(home)||!path.isAbsolute(address))return;
+  const directory=path.dirname(address),root=path.dirname(directory);let expected:string|undefined;
+  try{expected=persistentSocketLocation(home,'ps-XXXXXX/native.sock');}catch{                                }
+  const current=root===expected&&/^ps-[A-Za-z0-9]{6}$/.test(path.basename(directory));
+  const legacy=legacyReceipt&&root===tmpdir()&&/^nxbridge-supervisor-[A-Za-z0-9]{6}$/.test(path.basename(directory));
+  if(path.basename(address)!=='native.sock'||!current&&!legacy)return;
+  try{
+    const uid=process.getuid?.(),parent=lstatSync(root),stat=lstatSync(directory);
+    if(!parent.isDirectory()||current&&(parent.uid!==uid||(parent.mode&0o777)!==0o700)||!stat.isDirectory()||stat.uid!==uid||(stat.mode&0o777)!==0o700)return;
+    try{const socket=lstatSync(address);if(!socket.isSocket()||socket.uid!==uid)return;unlinkSync(address);}
+    catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+    rmdirSync(directory);
+  }catch(error){if(!['ENOENT','ENOTEMPTY','EACCES','EPERM'].includes((error as NodeJS.ErrnoException).code??''))throw error;}
 }
 export function configurePosixCompletion(file:string,child?:ChildProcess):void{
   if(!child){current?.completion(file);return;}
@@ -97,17 +138,37 @@ export async function watchPosixNative(child:ChildProcess,identity:{pid:number;s
 
 export function spawnPosixSupervisor(command:string,args:string[],options:SpawnOptions&({waitForNative?:false;home?:never;startGated?:never}|{waitForNative:boolean;home:string;startGated?:boolean})={}):ChildProcess{
   const source=                                 embeddedSource("javascript", `
-import {spawn,execFile} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {Socket,createServer} from 'node:net';
-import {promisify} from 'node:util';
-import {readFileSync,rmdirSync} from 'node:fs';
+import {lstatSync,unlinkSync,rmdirSync} from 'node:fs';
 import {dirname} from 'node:path';
-const request=JSON.parse(Buffer.from(process.argv[1],'base64').toString('utf8')),{supervise}=await import(request.supervisorModule),supervisor=supervise(undefined,request.completionFile);
-let configured=false,openGate;
+const request=JSON.parse(Buffer.from(process.argv[1],'base64').toString('utf8')),{identity,supervise}=await import(request.supervisorModule);
+let socketStamp;
+const cleanup=()=>{
+ if(!request.posixControl)return;
+ try{
+  if(socketStamp){
+   try{const file=lstatSync(request.posixControl,{bigint:true});if(file.dev===socketStamp.dev&&file.ino===socketStamp.ino&&file.isSocket())unlinkSync(request.posixControl);}
+   catch(error){if(error.code!=='ENOENT')throw error;}
+  }
+  rmdirSync(dirname(request.posixControl));
+ }catch(error){if(!['ENOENT','ENOTEMPTY'].includes(error.code))process.stderr.write(String(error)+'\\n');}
+};
+process.once('exit',cleanup);
+let configured=false,openGate,finishRegistration;
 const gate=request.startGated?new Promise(resolve=>{openGate=resolve;}):undefined;
 const owner=new Socket({fd:3,readable:true,writable:true});owner.on('error',()=>{});owner.on('end',()=>owner.destroy());
+const waitForRegistration=milliseconds=>{
+ if(configured||owner.destroyed||milliseconds<=0)return;
+
+ return new Promise(resolve=>{
+  const done=()=>{clearTimeout(timer);finishRegistration=undefined;resolve();},timer=setTimeout(done,milliseconds);
+  finishRegistration=done;
+ });
+};
+const supervisor=supervise(undefined,request.completionFile,cleanup,waitForRegistration);
 owner.on('close',()=>{
- if(openGate&&!configured&&request.posixControl)try{rmdirSync(dirname(request.posixControl));}catch(error){if(error.code!=='ENOENT')process.stderr.write(String(error)+'\\n');}
+ finishRegistration?.();
  if(!configured||openGate)supervisor.stop();
 });
 const report=result=>{if(!owner.destroyed)owner.write(JSON.stringify(result)+'\\n');};
@@ -116,7 +177,7 @@ let ownerBuffer='';owner.on('data',chunk=>{
  while((end=ownerBuffer.indexOf('\\n'))>=0){
   try{
    const value=JSON.parse(ownerBuffer.slice(0,end));
-   if(value.completionFile){supervisor.completion(value.completionFile);configured=true;}
+   if(value.completionFile){supervisor.completion(value.completionFile);configured=true;finishRegistration?.();}
    if(value.start===true&&configured&&openGate){openGate();openGate=undefined;}
   }catch(error){process.stderr.write(String(error)+'\\n');}
   ownerBuffer=ownerBuffer.slice(end+1);
@@ -126,23 +187,11 @@ if(gate)await gate;
 owner.unref();
 let native,child;
 if(request.waitForNative){
- const identity=async pid=>{
-  if(process.platform==='linux'){
-   try{const stat=readFileSync('/proc/'+pid+'/stat','utf8'),fields=stat.slice(stat.lastIndexOf(')')+2).trim().split(/\\s+/);return{pid,startedAt:fields[19],group:Number(fields[2]),state:fields[0]};}
-   catch(error){if(['ENOENT','ESRCH'].includes(error.code))return;throw error;}
-  }
-  try{
-   const {stdout}=await promisify(execFile)('/bin/ps',['-p',String(pid),'-o','pgid=,lstart=,stat='],{encoding:'utf8',timeout:2000,env:{...process.env,LC_ALL:undefined,LC_TIME:'C',TZ:'UTC'}}),row=/^\\s*(\\d+)\\s+(.+\\d{4})\\s+(\\S+)\\s*$/.exec(stdout);
-   if(!row)throw Error('无法解析进程身份');return{pid,startedAt:row[2],group:Number(row[1]),state:row[3]};
-  }catch(error){if(error.code===1)return;throw error;}
- };
  const root=await identity(process.pid);let timer,observing=false,reported=false,declaring=Promise.resolve();
  const observe=async()=>{
   if(observing||supervisor.stopping)return;observing=true;
   try{
-   let alive;
-   if(process.platform==='linux'){const value=await identity(native.pid);alive=value?.startedAt===native.startedAt&&!/^[ZX]/.test(value.state);}
-   else try{process.kill(native.pid,0);alive=true;}catch(error){if(error.code==='EPERM')alive=true;else if(error.code==='ESRCH')alive=false;else throw error;}
+   const value=await identity(native.pid),alive=value?.startedAt===native.startedAt&&value.group===process.pid&&!/^[ZX]/.test(value.state);
    if(!alive){clearInterval(timer);supervisor.stop();}reported=false;
   }catch(error){if(!reported)process.stderr.write('原生宿主状态暂不可核验：'+String(error)+'\\n');reported=true;}
   finally{observing=false;}
@@ -168,6 +217,7 @@ if(request.waitForNative){
   });
  });
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(request.posixControl,resolve);});
+ socketStamp=lstatSync(request.posixControl,{bigint:true});
 }
 if(!supervisor.stopping){
 child=spawn(request.command,request.args,{stdio:[0,1,2]});
@@ -183,8 +233,15 @@ child.once('exit',async(code,signal)=>{
   const {waitForNative,home,startGated,...settings}=options,mode=settings.stdio??'pipe',stdio=typeof mode==='string'?[mode,mode,mode]:mode;
   const directory=waitForNative?mkdtempSync(path.join(persistentSocketDirectory(home,'ps-XXXXXX/native.sock'),'ps-')):undefined;
   const posixControl=directory?path.join(directory,'native.sock'):undefined;
-  const child=spawn(process.execPath,['--input-type=module','-e',source,Buffer.from(JSON.stringify({command,args,waitForNative,startGated,posixControl,supervisorModule:'data:text/javascript;base64,'+Buffer.from(posixSupervisorSource).toString('base64')})).toString('base64')],{...settings,detached:true,stdio:[...stdio.slice(0,3),'pipe'],shell:false});
-  if(posixControl){const value={posixControl,registered:false};metadata.set(child,value);child.once('close',()=>{if(value.registered)return;try{unlinkSync(posixControl);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')process.stderr.write(String(error)+'\n');}try{rmdirSync(directory!);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')process.stderr.write(String(error)+'\n');}});}
+  let child:ChildProcess;
+  try{child=spawn(process.execPath,['--input-type=module','-e',source,Buffer.from(JSON.stringify({command,args,waitForNative,startGated,posixControl,supervisorModule:'data:text/javascript;base64,'+Buffer.from(posixSupervisorSource).toString('base64')})).toString('base64')],{...settings,detached:true,stdio:[...stdio.slice(0,3),'pipe'],shell:false});}
+  catch(error){if(posixControl)cleanupPosixControl(home!,posixControl);throw error;}
+  if(posixControl){
+    metadata.set(child,{posixControl});
+    const cleanup=()=>{try{cleanupPosixControl(home!,posixControl);}catch(error){process.stderr.write(String(error)+'\n');}};
+
+    child.once('exit',cleanup);child.once('close',cleanup);
+  }
   let buffer='';const status=child.stdio[3];
   if(status&&'on' in status){
     status.on('data',chunk=>{buffer+=chunk.toString('utf8');let end;while((end=buffer.indexOf('\n'))>=0){const value=JSON.parse(buffer.slice(0,end));exits.set(child,{code:value.code,signal:value.signal});buffer=buffer.slice(end+1);if(value.error)child.emit('error',Object.assign(Error(value.error.message),value.error));}});

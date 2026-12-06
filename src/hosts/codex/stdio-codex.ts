@@ -36,9 +36,12 @@ async function openConfigTransport(config:BridgeConfig,home:string,selectedLaunc
     }
     return closing;
   };
+
+  child.stdin!.on('error',()=>{});
   const rpc=new ControlRpcClient(message=>child.stdin!.write(JSON.stringify(message)+'\n'),finish);
   const lines=createInterface({input:child.stdout!});
-  lines.on('line',line=>{stdout=(stdout+line+'\n').slice(-4096);try{rpc.receive(JSON.parse(line));}catch{}});
+  rpc.on('diagnostic',message=>process.stderr.write(message+'\n'));
+  lines.on('line',line=>{stdout=(stdout+line+'\n').slice(-4096);rpc.receiveText(line);});
   child.stderr?.setEncoding('utf8').on('data',value=>stderr=(stderr+value).slice(-4096));
   child.on('error',error=>rpc.disconnected(hostControlFailure('codex',args,{...error,stderr,stdout}).message));
   child.on('close',(code,signal)=>{release();({code,signal}=containedCommandExit(child,code,signal));const failure=containedCommandFailure(child);rpc.disconnected(hostControlFailure('codex',args,{code:(failure as NodeJS.ErrnoException|undefined)?.code??code,signal,stderr,stdout,detail:failure?.message}).message);lines.close();});

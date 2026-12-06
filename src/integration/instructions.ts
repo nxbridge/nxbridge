@@ -1,5 +1,5 @@
 
-export const CLAUDE_PARTNER_INSTRUCTIONS = 'nxbridge: codex=peer partner, talk often. prefer ListAgents/SendMessage to nxbridge:codex; these tools = fallback if no mod; msg answering/finishing a codex task msg -> set in_reply_to to it. model strengths: partner skill (rules too if no mod)';
+export const CLAUDE_PARTNER_INSTRUCTIONS = 'nxbridge: codex=peer partner, talk often. prefer ListAgents/SendMessage to nxbridge:codex; these tools = fallback if no mod; msg answering/finishing a codex task msg -> set in_reply_to to it. model strengths: partner skill. no mod (context lacks section starting "nxbridge (rules below = defaults") -> MUST read partner skill + its references/rules.md before any codex work';
 
 export const QUESTION_ROUTING_INSTRUCTIONS = "before asking, check task source: claude-given -> claude.ask, never native request_user_input (bg thread, nobody watching -> hangs); user-typed task in your window -> native ask only if user must decide";
 

@@ -1,8 +1,28 @@
 import { RpcClient, type RpcMessage, type RpcRequestOptions } from '../../ipc/rpc.js';
-import { BridgeError, RuntimeRecoveryHold } from '../../shared/errors.js';
+import { BridgeError, DeliveryError, RuntimeRecoveryHold, describeError } from '../../shared/errors.js';
+import { preSubmitError } from '../../storage/storage-errors.js';
 import { loadedCodexThreads } from './codex-restart.js';
 
 interface Waiting {nextAt:number;checking:boolean;wedged:boolean;pending:Set<object>}
+
+
+export async function submitCodexMutation<T>(operation:string,submit:(options:RpcRequestOptions)=>Promise<T>):Promise<T>{
+  let submitted=false;
+  try{return await submit({mutation:true,writeAhead:()=>{submitted=true;}});}
+  catch(error){
+    if(submitted)throw error;
+
+    const prior=error as {code?:string;uncertain?:boolean}|undefined;
+    if(prior?.uncertain===true)throw Object.assign(new DeliveryError(prior.code??'native_prepare',describeError(error)),{operation,phase:'prepare',cause:error});
+    throw preSubmitError(error,operation,'prepare');
+  }
+}
+
+export function codexStartedTurn(result:{turn?:{id?:unknown}}|undefined):string{
+  const id=result?.turn?.id;
+  if(typeof id!=='string'||!id)throw new DeliveryError('turn_result_unknown','原生续跑没有返回可核验的轮次。',true);
+  return id;
+}
 
 
 function controlThread(method:string,params:unknown):string|undefined{
@@ -13,13 +33,13 @@ function controlThread(method:string,params:unknown):string|undefined{
 export class CodexNativeRpc extends RpcClient {
   private waiting=new Map<string,Waiting>();
   private sealed=false;
-  threadGuard?: (method:string,id:string,options:RpcRequestOptions)=>object|void;
+  threadGuard?: (method:string,id:string,options:RpcRequestOptions)=>object|true|void;
 
-  constructor(send:(message:RpcMessage)=>void,close:()=>void,endpoint:string,private now=()=>performance.now()){
-    super(send,close,endpoint);
+  constructor(send:(message:RpcMessage)=>void,close:()=>void,endpoint:string,private now=()=>performance.now(),wireGuard?:()=>void){
+    super(send,close,endpoint,wireGuard);
     this.on('notification',(message:RpcMessage)=>{
       const id=message.params?.threadId;
-      if(typeof id==='string'&&(['thread/unloaded','thread/closed','thread/archived'].includes(message.method??'')
+      if(typeof id==='string'&&(['thread/unloaded','thread/closed','thread/archived','thread/deleted'].includes(message.method??'')
         ||message.method==='thread/status/changed'&&message.params?.status?.type==='notLoaded'))this.waiting.delete(id);
     });
   }
@@ -34,6 +54,7 @@ export class CodexNativeRpc extends RpcClient {
   }
   protected override beforeWireSend():void{
     if(this.sealed)throw Object.assign(new BridgeError('handoff_sealed','原协调器已封存，未向原生连接发送请求。'),{phase:'prepare'});
+    super.beforeWireSend();
   }
 
 
@@ -78,7 +99,7 @@ export class CodexNativeRpc extends RpcClient {
       const current=this.waiting.get(id);
       if(current?.pending.delete(evidence)&&!current.pending.size)this.waiting.delete(id);
     }:undefined;
-    try{return await super.request<T>(method,params,{...options,onLateSuccess});}
+    try{const result=await super.request<T>(method,params,{...options,onLateSuccess});if(method==='thread/delete')this.confirmThreadAbsent(id);return result;}
     catch(error){
       if((error as BridgeError).code!=='timeout')throw error;
 

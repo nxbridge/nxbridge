@@ -2,18 +2,19 @@ import test from 'node:test';
 import { VERSION } from '../version.js';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { temporary, temporaryAlias } from './support/temporary.js';
-import { activeRuntime, fileHashes, inspectRuntime, pointerDetails, pruneRuntimes, stageRuntime } from '../install/runtime-install.js';
+import { activeRuntime, fileHashes, inspectRuntime, ownsRuntime, pointerDetails, pruneRuntimes, stageRuntime } from '../install/runtime-install.js';
 import { installShim, planShim } from '../install/installation.js';
 import {atomicJson,readJson} from '../shared/files.js';
 import {CLI_PATH,PACKAGE_ROOT} from '../shared/package-location.js';
 import {delay} from '../shared/time.js';
 import { brokerCall } from '../ipc/ipc.js';
-import { liveProcess } from '../process/process.js';
+import { rememberOwnedChild } from '../process/owned-processes.js';
 import { windowsHelperStatus } from '../process/windows/windows-hook-identity.js';
 
 const execute=promisify(execFile);
@@ -64,22 +65,44 @@ test('只按来源清单复制时仍拒绝目录外的构建编号和文件路�
   }
 });
 
+test('发布源目录被等字节的联接替换时拒绝暂存',async t=>{
+  const directory=temporary(t),home=path.join(directory,'bridge'),source=revision(directory,'source');
+  const plugins=path.join(source,'plugins'),detached=path.join(directory,'detached');
+  renameSync(plugins,detached);symlinkSync(detached,plugins,process.platform==='win32'?'junction':'dir');
+  await assert.rejects(stageRuntime(home,source),{code:'runtime_path'});
+  assert.equal(activeRuntime(home),undefined);
+  assert.deepEqual(readdirSync(path.join(home,'runtime')),[]);
+});
+
+test('Windows 盘符大小写改变后仍能识别自有入口、复用运行时和保留当前指针',{skip:process.platform!=='win32'},async t=>{
+  const directory=temporary(t),home=path.join(directory,'bridge'),alternative=home[0]===home[0]!.toLowerCase()?home[0]!.toUpperCase()+home.slice(1):home[0]!.toLowerCase()+home.slice(1);
+  const source=revision(directory,'case'),candidate=await stageRuntime(home,source);
+  installShim(planShim(home,{entry:candidate.entry,pathValue:'',runtime:pointerDetails(home,candidate)}));
+  assert.equal(activeRuntime(alternative)?.buildId,candidate.buildId);
+  assert.equal(ownsRuntime(alternative,path.join(alternative,'runtime',candidate.buildId)),true);
+  assert.equal((await stageRuntime(alternative,source)).reused,true);
+  assert.ok(planShim(alternative,{pathValue:''}).launcher.length>0);
+  assert.deepEqual((await pruneRuntimes(alternative)).removed,[]);
+});
+
 test('保留当前与上一版；更老版本按活 broker 的 PID 和进程代次保护，退出后清理',async t=>{
-  const directory=temporaryAlias(t),home=path.join(directory,'bridge'),bin=path.join(directory,'bin');mkdirSync(bin);
-  let pid:number|undefined;
-  const stop=async()=>{if(pid&&liveProcess(pid)){await brokerCall('shutdown',{releaseOwned:false},{home,start:false});const end=Date.now()+7000;while(liveProcess(pid)){assert.ok(Date.now()<end,'隔离 broker 未退出');await delay(30);}}};
-  t.after(stop);
+
+  const directory=process.platform==='win32'?temporary(t):temporaryAlias(t),home=path.join(directory,'bridge'),bin=path.join(directory,'bin');mkdirSync(bin);
+  let broker:ChildProcess|undefined;
   const candidates=[];
   for(const name of ['a','b','c']){
     const candidate=await stageRuntime(home,revision(directory,name));candidates.push(candidate);
     installShim(planShim(home,{directories:[bin],pathValue:bin,entry:candidate.entry,runtime:pointerDetails(home,candidate)}));
     if(name==='a'){
 
-      const child=spawn(process.execPath,['--no-warnings',CLI_PATH,'service'],{env:{...process.env,NXBRIDGE_HOME:home},windowsHide:true,stdio:['ignore','pipe','pipe']});pid=child.pid;
+      const child=broker=spawn(process.execPath,['--no-warnings',CLI_PATH,'service'],{env:{...process.env,NXBRIDGE_HOME:home},windowsHide:true,stdio:['ignore','pipe','pipe']});
       let logs='';child.stdout.on('data',value=>logs=(logs+value).slice(-3000));child.stderr.on('data',value=>logs=(logs+value).slice(-3000));
+      await once(child,'spawn');
+
+      try{assert.ok(await rememberOwnedChild(home,child,'host-control'));}catch(error){child.kill();throw error;}
       let identity:any;const end=Date.now()+10000;
-      while(!identity){try{identity=await brokerCall('ping',{}, {home,start:false,timeout:300});}catch{assert.ok(child.exitCode===null&&Date.now()<end,'隔离 broker 未启动：'+logs);await delay(50);}}
-      assert.equal(identity.pid,pid);assert.equal(identity.runtime.buildId,candidate.buildId);
+      while(!identity){try{identity=await brokerCall('ping',{}, {home,start:false,timeout:300});}catch(error){assert.ok(child.exitCode===null&&Date.now()<end,'隔离 broker 未启动：'+String(error)+'\n'+logs);await delay(50);}}
+      assert.equal(identity.pid,child.pid);assert.equal(identity.runtime.buildId,candidate.buildId);
     }
   }
   assert.equal(activeRuntime(home)?.previous?.buildId,candidates[1]!.buildId);
@@ -90,5 +113,7 @@ test('保留当前与上一版；更老版本按活 broker 的 PID 和进程代�
     const heldWithoutEntry=await pruneRuntimes(home);
     assert.ok(heldWithoutEntry.protected.includes(oldest.directory),'活 broker 的入口被移走时仍应保护该版本');
   }finally{if(existsSync(movedEntry))renameSync(movedEntry,oldest.entry);}
-  await stop();const cleaned=await pruneRuntimes(home);assert.deepEqual(cleaned.removed,[oldest.directory]);assert.equal(readdirSync(path.join(home,'runtime')).length,2);
+  assert.ok(broker);
+  await Promise.all([once(broker,'exit',{signal:AbortSignal.timeout(7000)}),brokerCall('shutdown',{releaseOwned:false},{home,start:false})]);
+  const cleaned=await pruneRuntimes(home);assert.deepEqual(cleaned.removed,[oldest.directory]);assert.equal(readdirSync(path.join(home,'runtime')).length,2);
 });

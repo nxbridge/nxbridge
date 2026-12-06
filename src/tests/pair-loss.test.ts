@@ -70,7 +70,7 @@ test('选择恢复离线托管搭档保留原配对、原会话和一次发送�
   const choice={actor:a,selection_id:selected.selection_id,key:candidate.key},result=await broker.dispatch('pair.selection.commit',choice) as any;
   assert.equal(result.pair_id,pair.id);assert.equal(store.pairFor(c.id)!.codex,x.id);assert.equal(store.peer(x.id).sessionId,x.sessionId);
   assert.equal(store.messages().length,1);assert.equal(codex.created.length,0);assert.ok(codex.attached.some(value=>value.peer.id===x.id));
-  assert.equal((store.setting<any>('processRetirements')??{})[x.id],undefined);assert.equal(store.setting(pairLossKey(c.id)),null);
+  assert.equal((store.setting<any>('processRetirements')??{})[x.id],undefined);assert.equal(store.setting(pairLossKey(c.id)),undefined);
   assert.deepEqual(await broker.dispatch('pair.selection.commit',choice),result);assert.equal(store.messages().length,1);
 });
 

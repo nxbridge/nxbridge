@@ -7,7 +7,8 @@ import {BridgeError,describeError} from '../shared/errors.js';
 import {bridgeHome} from '../shared/local-paths.js';
 import {ensureHome,removeDanglingCodexSockets} from '../ipc/home.js';
 import {loadConfig} from '../config/load.js';
-import {installationEnabled,listenBroker,serviceOrigin} from '../ipc/ipc.js';
+import {ConfigurationReload} from '../config/config-reload.js';
+import {installationEnabled,listenServiceBroker,serviceOrigin} from '../ipc/ipc.js';
 import {neutralEnvironmentAsync} from '../process/environment.js';
 import {registerRuntimeProcess} from '../install/runtime-install.js';
 import {unlinkSync,existsSync} from 'node:fs';
@@ -42,9 +43,9 @@ export async function runService(home=bridgeHome()):Promise<void>{
   let holder:CustodyHolder|undefined,sealing:Promise<ParkedCustody>|undefined,stopping:Promise<string[]>|undefined;
   let irreversible=false,ready=false,fullyStarted=false,closing=false;
 
-  let server:Awaited<ReturnType<typeof listenBroker>>|undefined;
+  let server:Awaited<ReturnType<typeof listenServiceBroker>>|undefined;
   trace?.mark('listen','begin');
-  try{const listening=await withBrokerStartup(home,origin,async()=>server=await listenBroker(home,async(method,params)=>{
+  try{const listening=await withBrokerStartup(home,origin,async()=>server=await listenServiceBroker(home,async(method,params)=>{
 
     if(!broker||!ready||!fullyStarted&&!STARTUP_SERVING_METHODS.has(method))throw new BridgeError('starting','协调器正在恢复，请稍后重试。');
     if(method==='broker.handoff.prepare'){
@@ -98,12 +99,13 @@ export async function runService(home=bridgeHome()):Promise<void>{
     runtime=await registerRuntimeProcess(home);
     trace?.mark('register','end',undefined,runtime.record.generation);
     if(!installationEnabled(home)){await close();return;}
-    store=new Store(path.join(home,'nxbridge.db'));const config=loadConfig(home);
+    store=new Store(path.join(home,'nxbridge.db'));
+    const configurationReload=new ConfigurationReload(home),config=loadConfig(home);
     const removedSockets=removeDanglingCodexSockets(home);if(removedSockets.length)store.event('socket.dangling.cleaned',{paths:removedSockets});
     ownership=await registerCurrentProcess(home,'broker');
     const windowsIndependent=process.platform!=='win32'||ownedProcesses(home).records.some(value=>value.role==='broker'&&value.windowsIndependent&&value.identity.pid===process.pid&&value.identity.startedAt===ownership!.identity.startedAt);
     const resources=new ResourceHealth(resourceSampler(home));
-    broker=new Broker(store,config,{codex:new CodexAdapter(config,home,{pid:ownership.identity.pid,startedAt:ownership.identity.startedAt}),claude:new ClaudeAdapter(config,home)},home,origin,{entry:runtime.record.entry,generation:runtime.record.generation,buildId:runtime.record.buildId,windowsIndependent},resources);
+    broker=new Broker(store,config,{codex:new CodexAdapter(config,home,{pid:ownership.identity.pid,startedAt:ownership.identity.startedAt}),claude:new ClaudeAdapter(config,home)},home,origin,{entry:runtime.record.entry,generation:runtime.record.generation,buildId:runtime.record.buildId,windowsIndependent},resources,configurationReload);
     holder=new CustodyHolder(home,ownership.identity,options=>{
       if(closing||stopping)throw new BridgeError('stopping','协调器正在关闭。');
       const pending=(async()=>{

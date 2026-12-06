@@ -84,6 +84,19 @@ test('Darwin 脚本 CLI 的单词名称保留，真实映像仍指向解释器',
   }
 });
 
+test('Darwin 单数字日期空白规范化；只在截断内核名关联到唯一映像时补齐全名',async()=>{
+  const name='codex-code-mode-host',truncated=name.slice(0,16),image='/opt/Codex Bundle/'+name;
+  for(const duplicate of [false,true]){
+    const io={platform:'darwin' as const,stat:missing,image:missing,ps:async(binary:string,args:string[])=>{
+      if(binary==='/usr/sbin/lsof')return{stdout:`p8\0\nftxt\0tREG\0n${image}\0\n`+(duplicate?`ftxt\0tREG\0n/other/${name}\0\n`:'')};
+      const kernel=args.some(arg=>arg.endsWith('ucomm='));return{stdout:`8 1 S Sat Jan ${kernel?'':' '}3 12:00:00 2026 ${truncated}`};
+    }};
+    const [value]=(await readPosixAncestry(8,1,performance.now()+1000,io)).ancestors;
+    assert.equal(value?.startedAt,'Sat Jan  3 12:00:00 2026');
+    assert.equal(value?.image,duplicate?undefined:image);assert.equal(value?.name,duplicate?truncated:name);
+  }
+});
+
 test('Darwin 映像补读后仍核验代次，单个 PID 退出和超时都不能返回旧证明',async()=>{
   for(const mode of ['generation','exit','timeout'] as const){
     let reads=0;

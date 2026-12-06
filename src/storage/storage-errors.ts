@@ -23,8 +23,8 @@ export function preSubmitError(error:unknown,operation:string,phase:StoragePhase
   const typed=storageError(error,operation,phase);
   if(typed instanceof StorageBusyError)return typed;
   const detail=typed as {uncertain?:boolean;phase?:StoragePhase};
-  if(detail?.uncertain===true||detail?.phase)return typed;
-  return Object.assign(typed instanceof Error?typed:new DeliveryError('notice_prepare',describeError(typed)),{uncertain:false,phase,operation});
+  if(detail?.uncertain===true)return typed;
+  return Object.assign(typed instanceof Error?typed:new DeliveryError('notice_prepare',describeError(typed)),{uncertain:false,phase:detail?.phase??phase,operation});
 }
 
 

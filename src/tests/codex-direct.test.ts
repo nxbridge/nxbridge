@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CodexDirectDelivery } from '../hosts/codex/codex-direct.js';
 import { CodexAdapter, threadRegistration } from '../hosts/codex/adapter.js';
-import {DeliveryError} from '../shared/errors.js';
+import {BridgeError,DeliveryError} from '../shared/errors.js';
+import {RpcClient} from '../ipc/rpc.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import { fixture } from './support/broker-fixture.js';
 import { temporary } from './support/temporary.js';
@@ -31,6 +32,71 @@ test('完成通知注入前明确失败才释放预约，成功回执后绑定�
   assert.deepEqual(notSubmitted,[notice.id]);assert.deepEqual(observed,[]);assert.deepEqual(continued,[]);
   f.codex.fail=undefined;await run();offered=false;await run();assert.deepEqual(observed,[notice.id]);assert.deepEqual(continued,['injection-turn-1']);
   assert.equal(f.codex.injected.length,1);assert.equal(f.codex.woken.length,1);
+});
+
+test('真实 Codex 注入在订阅准备失败时保留消息，已发出注入后断线才标记未知',async t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),endpoint=f.store.endpoint(f.x.id)!,message=f.store.accept(pair,f.c,'投递仍待确认','wire-evidence');
+  const adapter=new CodexAdapter(DEFAULT_CONFIG,temporary(t));t.after(()=>adapter.close());
+  let preparation:Error|undefined,sends=0;
+  const rpc=new RpcClient(()=>{sends++;queueMicrotask(()=>rpc.disconnected());},()=>{});t.after(()=>rpc.close());
+  t.mock.method(adapter as any,'attachThread',async()=>{if(preparation)throw preparation;return rpc;});
+  const direct=new CodexDirectDelivery(f.store,{inject:adapter.inject.bind(adapter),continueInjected:adapter.continueInjected.bind(adapter),injectionState:f.codex.injectionState.bind(f.codex)});
+  const run=()=>direct.deliver(f.x,endpoint,[message],async()=>JSON.stringify({messages:[{message_id:message.id}]}),()=>true,()=>{});
+  for(const error of [new BridgeError('attach_prepare','订阅前失败'),new DeliveryError('resume_unknown','订阅恢复结果未知',true)]){
+    preparation=error;
+    await assert.rejects(run(),{code:error.code,phase:'prepare',uncertain:false});
+    assert.equal(f.store.message(message.id).state,'accepted');
+    assert.equal(direct.status(f.x.id)?.attempts.length,0);
+    assert.equal(sends,0);
+  }
+  preparation=undefined;
+  await run();
+  assert.equal(f.store.message(message.id).state,'unknown');
+  assert.equal(direct.status(f.x.id)?.attempts.length,1);
+  assert.equal(sends,1);
+});
+
+test('原生续跑在轮次来源准备失败时明确未提交，成功包缺少轮次时保留未知',async t=>{
+  const f=fixture(t),adapter=new CodexAdapter(DEFAULT_CONFIG,temporary(t)),endpoint=f.store.endpoint(f.x.id)!;
+  t.after(()=>adapter.close());
+  let sends=0;
+  const rpc=new RpcClient(message=>{sends++;queueMicrotask(()=>rpc.receive({id:message.id,result:{}}));},()=>{});t.after(()=>rpc.close());
+  t.mock.method(adapter as any,'attachThread',async()=>rpc);
+  (adapter as any).turnOrigin=async()=>{throw new BridgeError('origin_prepare','无法记录轮次来源');};
+  await assert.rejects(adapter.continueInjected(f.x,endpoint),{code:'origin_prepare',uncertain:false});
+  assert.equal(sends,0);
+  (adapter as any).turnOrigin=undefined;
+  await assert.rejects(adapter.continueInjected(f.x,endpoint),{code:'turn_result_unknown',uncertain:true});
+  assert.equal(sends,1);
+});
+
+test('注入等待轮次已经翻页时，只有完整持久历史和该轮结束证据才释放原编号',async t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),home=temporary(t),file=path.join(home,'waiting.jsonl'),endpoint=f.store.endpoint(f.x.id)!;
+  const adapter=new CodexAdapter(DEFAULT_CONFIG,home);t.after(()=>adapter.close());
+  writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:f.x.sessionId}})+'\n','utf8');
+  let listed=0,found=false;
+  const rpc=new RpcClient(({id,method,params})=>queueMicrotask(()=>{
+    const result=method==='thread/read'?{thread:{id:f.x.sessionId,cwd:home,path:file,status:{type:'idle'}}}:params.cursor
+      ?{data:found?[{id:'waiting-turn',status:'interrupted'}]:[]}:{data:[{id:'later-turn',status:'completed'}],nextCursor:'older'};
+    if(params.cursor)listed++;
+    rpc.receive({id,result});
+  }),()=>{});t.after(()=>rpc.close());
+  adapter.connect=async()=>rpc;
+  const {history}=await adapter.injectionState(f.x,endpoint);
+  assert.ok(history.cursor);
+  const message=f.store.accept(pair,f.c,'原编号','waiting');f.store.claim(message.id);f.store.transition(message.id,'unknown');
+  const attempt={id:message.id,callId:'nxbridge-'+message.id,waitingTurn:'waiting-turn',at:Date.now()-4000,historyCursor:history.cursor};
+  const setting='codexDirect:'+f.x.id,reservation={scope:JSON.stringify([pair.id,JSON.stringify([f.x.sessionId,endpoint.epoch])]),attempts:[attempt]};
+  f.store.setSetting(setting,reservation);
+  const direct=new CodexDirectDelivery(f.store,adapter),run=()=>direct.deliver(f.x,endpoint,[],async()=>undefined,()=>true,()=>{});
+  await run();
+  assert.equal(f.store.message(message.id).state,'unknown');
+  assert.equal(direct.status(f.x.id)?.attempts[0]?.waitingTurn,'waiting-turn');
+  found=true;f.store.setSetting(setting,reservation);
+  await run();
+  assert.equal(listed,2);
+  assert.equal(f.store.message(message.id).state,'accepted');
+  assert.equal(direct.status(f.x.id)?.attempts.length,0);
 });
 
 test('协调器在取件后冷启动，按实际持久调用对补证旧 unknown，不重投也不误结算无回执消息',async t=>{
@@ -95,6 +161,38 @@ test('正文持久化与续跑分别记账；续跑失败及协调器重启均�
   const run=(delivery:CodexDirectDelivery)=>delivery.deliver(f.x,endpoint,f.store.pending(f.x.id),async m=>JSON.stringify({messages:[{message_id:m.id,message:m.body}]}),()=>true,receipt=>f.store.transition(receipt.messageId,'contextObserved','已验证原生记录'));
   await run(new CodexDirectDelivery(f.store,f.codex));assert.equal(f.store.message(message.id).state,'contextObserved');assert.equal(f.codex.delivered.length,1);assert.equal(starts,1);
   t.mock.timers.tick(30000);await run(new CodexDirectDelivery(f.store,f.codex));assert.equal(starts,2);assert.equal(f.codex.delivered.length,1);
+});
+
+test('通知续跑尚未成功时确认新来信，旧通知撤销也不丢新来信续跑',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),endpoint=f.store.endpoint(f.x.id)!,notice={...f.store.accept(pair,f.c,'旧通知','continuation-notice'),notice:true};
+  let allowNotice=true,starts=0;const causes:unknown[]=[];
+  f.codex.continueInjected=async(_peer,_endpoint,cause?:unknown)=>{causes.push(cause);if(++starts===1)throw new DeliveryError('not-started','首次未启动',false);return'partner-turn';};
+  const delivery=new CodexDirectDelivery(f.store,f.codex),run=(messages:typeof notice[])=>delivery.deliver(f.x,endpoint,messages,async message=>JSON.stringify(message.notice?{notices:[{notice_id:message.id,message:message.body}]}:{messages:[{message_id:message.id,message:message.body}]}),()=>true,receipt=>f.store.transition(receipt.messageId,'contextObserved'),()=>allowNotice);
+  await run([notice]);
+  const message=f.store.accept(pair,f.c,'实际来信','continuation-message');await run([message as typeof notice]);
+  assert.equal(causes.at(-1),'partner');
+  allowNotice=false;t.mock.timers.tick(30000);await run([]);
+  assert.deepEqual(causes,['notice','partner']);assert.equal(f.store.message(message.id).state,'contextObserved');assert.equal(delivery.status(f.x.id)?.continuation,undefined);
+});
+
+test('真实协调器胶水保留纯通知续跑来源',async t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),endpoint=f.store.endpoint(f.x.id)!,notice={...f.store.accept(pair,f.c,'系统通知','glue-notice'),notice:true};
+  const direct=(f.broker as any).codexDirect as CodexDirectDelivery;
+  await direct.deliver(f.x,endpoint,[notice],async message=>JSON.stringify({notices:[{notice_id:message.id,message:message.body}]}),()=>true,()=>{});
+  assert.deepEqual(f.codex.continuations,[{peerId:f.x.id,cause:'notice'}]);
+});
+
+test('耗尽且结果未知的通知续跑改为真实来信后仍先核验旧提交，再给新来信完整预算',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),endpoint=f.store.endpoint(f.x.id)!,message=f.store.accept(pair,f.c,'新的真实任务','after-exhausted-notice');
+  f.store.setSetting('codexDirect:'+f.x.id,{scope:JSON.stringify([pair.id,JSON.stringify([f.x.sessionId,endpoint.epoch])]),attempts:[],continuation:{anchor:'nxbridge-retired-notice',notice:true,attempts:3,at:Date.now(),uncertain:true}});
+  const direct=(f.broker as any).codexDirect as CodexDirectDelivery;
+  const run=(messages:typeof message[])=>direct.deliver(f.x,endpoint,messages,async m=>JSON.stringify({messages:[{message_id:m.id,message:m.body}]}),()=>true,receipt=>f.store.transition(receipt.messageId,'contextObserved'));
+  await run([message]);assert.equal(direct.status(f.x.id)?.continuation?.notice,false);assert.equal(direct.status(f.x.id)?.continuation?.attempts,0);
+  assert.equal(direct.status(f.x.id)?.continuation?.uncertain,true);assert.equal(f.codex.continuations.length,0);
+  t.mock.timers.tick(30001);await run([]);
+  assert.deepEqual(f.codex.continuations,[{peerId:f.x.id,cause:'partner'}]);assert.equal(direct.status(f.x.id)?.continuation,undefined);assert.equal(f.codex.injected.length,1);
 });
 
 for(const terminal of ['interrupted','completed','failed'])test('真实取件先认领时不注入；完整历史确认 '+terminal+' 活动队列丢弃后才补投',async t=>{

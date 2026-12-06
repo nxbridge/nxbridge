@@ -1,7 +1,7 @@
 import type {HealthStorage} from './contracts.js';
 
 export const COMPLETION_WAKE_LIMIT=4;
-interface ReservationIdentity {id:string;scope:string;at:number}
+interface ReservationIdentity {id:string;scope:string;at:number;epoch?:string}
 type Reservation=ReservationIdentity&(
   | {state:'reserved'}
   | {state:'retryable'}
@@ -19,7 +19,7 @@ export interface CompletionWakeStatus {used:number;limit:number;remaining:number
 const key=(peerId:string)=>'completionWakeBudget:'+peerId;
 const pending=(entry:Reservation)=>entry.state==='reserved'||entry.state==='retryable'||entry.state==='started';
 const returned=(entry:Reservation)=>entry.state==='refunded'||entry.state==='released';
-const charge=(entry:Reservation|undefined)=>entry&&!returned(entry)?1:0;
+const charge=(entry:Reservation|undefined,epoch:string)=>entry&&entry.epoch===epoch&&!returned(entry)?1:0;
 function normalize(value:LegacyBudget):Budget {
   return{...value,version:2,reservations:value.reservations.map((entry):Reservation=>{
     const identity={id:entry.id,scope:entry.scope,at:entry.at};
@@ -39,11 +39,13 @@ export class CompletionWakeBudget {
     const value=this.storage.setting<Budget|LegacyBudget>(key(peerId));
 
     if(value&&value.version!==1&&value.version!==2)return;
-    return value?.version===1?normalize(value):value??{version:2,epoch:'initial:'+peerId,limit:this.limit(),used:0,reservations:[]};
+    const current=value?.version===1?normalize(value):value??{version:2 as const,epoch:'initial:'+peerId,limit:this.limit(),used:0,reservations:[]};
+    for(const entry of current.reservations)entry.epoch??=current.epoch;
+    return current;
   }
   private ceiling(value:Budget):number{return Math.min(value.limit,this.limit());}
   private transition(value:Budget,previous:Reservation|undefined,next:Reservation):void {
-    value.used+=charge(next)-charge(previous);
+    value.used+=charge(next,value.epoch)-charge(previous,value.epoch);
     if(previous)value.reservations[value.reservations.indexOf(previous)]=next;
     else value.reservations.push(next);
   }
@@ -59,8 +61,9 @@ export class CompletionWakeBudget {
 
       if(value.human&&(value.human.id===input.id||value.human.at>=input.at))return false;
 
-      const reservations=value.reservations.filter(entry=>entry.at>=input.at);
-      this.save(peerId,{version:2,epoch:input.id,limit:this.limit(),used:reservations.reduce((used,entry)=>used+charge(entry),0),human:input,reservations});
+      const reservations=value.reservations.filter(entry=>entry.at>=input.at||pending(entry))
+        .map(entry=>({...entry,epoch:entry.at>=input.at?input.id:entry.epoch}));
+      this.save(peerId,{version:2,epoch:input.id,limit:this.limit(),used:reservations.reduce((used,entry)=>used+charge(entry,input.id),0),human:input,reservations});
       return true;
     });
   }
@@ -70,21 +73,21 @@ export class CompletionWakeBudget {
       const ceiling=this.ceiling(value),previous=value.reservations.find(entry=>entry.id===noticeId);
       if(previous){
         if(previous.state==='released'&&previous.scope===scope&&value.used<ceiling){
-          this.transition(value,previous,{id:previous.id,scope,at:Date.now(),state:'reserved'});
+          this.transition(value,previous,{id:previous.id,scope,at:Date.now(),epoch:value.epoch,state:'reserved'});
           this.save(peerId,value);return{epoch:value.epoch};
         }
-        if(ceiling===0||value.used>ceiling||previous.scope!==scope||previous.state!=='retryable')return;
-        this.transition(value,previous,{...previous,state:'reserved'});this.save(peerId,value);return{epoch:value.epoch};
+        if(ceiling===0||value.used+(previous.epoch===value.epoch?0:1)>ceiling||previous.scope!==scope||previous.state!=='retryable')return;
+        this.transition(value,previous,{...previous,at:previous.epoch===value.epoch?previous.at:Date.now(),epoch:value.epoch,state:'reserved'});this.save(peerId,value);return{epoch:value.epoch};
       }
       if(value.used>=ceiling)return;
-      this.transition(value,undefined,{id:noticeId,scope,at:Date.now(),state:'reserved'});
+      this.transition(value,undefined,{id:noticeId,scope,at:Date.now(),epoch:value.epoch,state:'reserved'});
       this.save(peerId,value);return{epoch:value.epoch};
     });
   }
   canAdmit(peerId:string,noticeId:string|undefined,scope:string):boolean {
     const value=this.read(peerId);if(!value)return false;
     const ceiling=this.ceiling(value),entry=value.reservations.find(entry=>entry.id===noticeId);
-    return entry?entry.scope===scope&&(entry.state==='released'?value.used<ceiling:ceiling>0&&value.used<=ceiling&&entry.state==='retryable'):value.used<ceiling;
+    return entry?entry.scope===scope&&(entry.state==='released'?value.used<ceiling:ceiling>0&&value.used+(entry.epoch===value.epoch?0:1)<=ceiling&&entry.state==='retryable'):value.used<ceiling;
   }
   reservedAllowed(peerId:string,noticeId:string,scope:string):boolean {
     const value=this.read(peerId);if(!value)return false;
@@ -99,7 +102,7 @@ export class CompletionWakeBudget {
 
       if(!entry||entry.scope!==scope||!pending(entry)||entry.state==='started'&&entry.turnId!==unsubmittedTurnId)return false;
       if(entry.state==='retryable')return true;
-      this.transition(value,entry,{id:entry.id,scope,at:entry.at,state:'retryable'});this.save(peerId,value);return true;
+      this.transition(value,entry,{...entry,state:'retryable'});this.save(peerId,value);return true;
     });
   }
   releaseUnsubmitted(peerId:string,noticeId:string):boolean {
@@ -125,8 +128,9 @@ export class CompletionWakeBudget {
       const value=this.read(peerId);if(!value)return false;
       const entry=value.reservations.find(entry=>entry.id===noticeId);
       if(entry?.state!=='started'||entry.scope!==scope||entry.turnId!==turnId)return false;
+      const refundable=charge(entry,value.epoch)>0;
       this.transition(value,entry,{...entry,state:inert?'refunded':'completed'});
-      this.save(peerId,value);return inert;
+      this.save(peerId,value);return inert&&refundable;
     });
   }
   status(peerId:string):CompletionWakeStatus {

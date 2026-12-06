@@ -4,7 +4,7 @@ import {once} from 'node:events';
 import {spawn} from 'node:child_process';
 import path from 'node:path';
 import {chmodSync,existsSync,mkdirSync,readFileSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
-import { temporary, temporaryDirectory } from './support/temporary.js';
+import { fixtureHardLink, temporary, temporaryDirectory } from './support/temporary.js';
 import {startNativeTestHost} from './support/native-launch.js';
 import {processIdentity} from '../process/process.js';
 import {ownedProcessState} from '../process/process-stop.js';
@@ -29,6 +29,21 @@ test('Windows 夹具清理支持只读 Git 长路径，目录联接之外的文�
   symlinkSync(outside,path.join(temp.directory,'outside-link'),'junction');
   await temp.cleanup();assert.equal(existsSync(temp.directory),false);
   assert.equal(readFileSync(sentinel,'utf8'),'外部文件');assert.equal(statSync(sentinel).mode&0o200,0);
+});
+
+test('夹具硬链接只能连接同一隔离根内的文件，不能经过指向外部的目录链接',t=>{
+  const home=temporary(t),outside=temporary(t),source=path.join(home,'本地'),foreign=path.join(outside,'外部'),destination=path.join(home,'目标');
+  writeFileSync(source,'本地文件','utf8');writeFileSync(foreign,'外部文件','utf8');
+  assert.throws(()=>fixtureHardLink(foreign,destination),/同一隔离夹具/);
+  assert.throws(()=>fixtureHardLink(source,path.join(outside,'目标')),/同一隔离夹具/);
+
+  const escape=path.join(home,'越界');symlinkSync(outside,escape,process.platform==='win32'?'junction':'dir');
+  assert.throws(()=>fixtureHardLink(path.join(escape,'外部'),destination),/夹具外/);
+  assert.throws(()=>fixtureHardLink(source,path.join(escape,'目标')),/夹具外/);
+  fixtureHardLink(source,destination);
+  assert.equal(statSync(destination,{bigint:true}).ino,statSync(source,{bigint:true}).ino);
+  assert.equal(statSync(foreign).nlink,1);
+  assert.equal(existsSync(path.join(outside,'目标')),false);
 });
 
 test('Windows 删除夹具前结束仍占用工作目录的原生孙进程',{skip:process.platform!=='win32'},async t=>{

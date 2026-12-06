@@ -1,15 +1,14 @@
-import { closeSync, createReadStream, fstatSync, globSync, openSync, statSync, type BigIntStats } from 'node:fs';
+import {closeSync,fstatSync,globSync,openSync,type BigIntStats} from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {BridgeError,RuntimeRecoveryHold,describeError} from '../../shared/errors.js';
 import { sameDirectory } from '../../shared/files.js';
 import type { RpcClient } from '../../ipc/rpc.js';
 import {delay} from '../../shared/time.js';
-import {setImmediate as yieldToIo} from 'node:timers/promises';
 import {CodexServiceTierError,nativeServiceTier,observedServiceTier} from './codex-service-tier.js';
 import type {TakeoverModelSettings,TakeoverPermission} from '../takeover-permission.js';
 import { timeCodexRestart } from './codex-restart-timing.js';
-import { parseCodexRolloutRecord } from './codex-history.js';
+import {currentRollout,matchesRolloutSeam,parseCodexRolloutRecord,readRolloutSeam,rolloutMetadata,rolloutReads,rolloutRecordPrefix,RolloutFrames,ROLLOUT_HEADER_BYTES,sameRollout,sameRolloutVersion,scanRollout,settleRollout,type RolloutFrame,type RolloutSeam} from './codex-rollout.js';
 
 export interface SessionPolicy {
   source:'persisted'|'conservative';sandbox:unknown;approval:unknown;reviewer:unknown;
@@ -29,13 +28,11 @@ export interface SessionProfile {
   usage?:{inputTokens:number;at:number};
   compaction?:{id:string;at:number};
 }
-interface Cache {profile:SessionProfile;stat:BigIntStats;invalid:boolean}
+interface Cache {profile:SessionProfile;stat:BigIntStats;invalid:boolean;frames:RolloutFrames;seam:RolloutSeam}
 
 interface ReadProfileOptions {trackWork?:boolean;abandonedTail?:true}
 const caches=new Map<string,Cache>();
 const pendingProfiles=new Map<string,{stat:BigIntStats;work:Promise<SessionProfile>}>();
-const sameFile=(a:BigIntStats,b:BigIntStats)=>a.dev===b.dev&&a.ino===b.ino&&a.birthtimeNs===b.birthtimeNs;
-const sameVersion=(a:BigIntStats,b:BigIntStats)=>sameFile(a,b)&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs;
 const fields={model:'model',model_provider:'modelProvider',model_provider_id:'modelProvider',approval_policy:'approvalPolicy',approvals_reviewer:'approvalsReviewer',permission_profile:'permissionProfile',sandbox_policy:'sandbox',cwd:'cwd',runtime_workspace_roots:'runtimeWorkspaceRoots',effort:'reasoningEffort',reasoning_effort:'reasoningEffort',collaboration_mode:'collaborationMode',service_tier:'serviceTier',disabled_plugin_ids:'disabledPluginIds'} as const;
 function knownTier(profile:SessionProfile):string|undefined{
   const live=profile.live&&Object.hasOwn(profile.live,'serviceTier'),applied=profile.appliedServiceTier;
@@ -73,7 +70,7 @@ async function readSessionProfileInner(file:unknown,sessionId:string,options:Rea
   const pending=pendingProfiles.get(key);
   if(pending){
     closeSync(fd);
-    if(sameVersion(pending.stat,stat))return structuredClone(await pending.work);
+    if(sameRolloutVersion(pending.stat,stat))return structuredClone(await pending.work);
 
     await pending.work;
     return readSessionProfileInner(file,sessionId,options);
@@ -84,21 +81,24 @@ async function readSessionProfileInner(file:unknown,sessionId:string,options:Rea
 }
 const emptyProfile=(sessionId:string):SessionProfile=>({sessionId,offset:0,complete:true,verified:false,meta:{},settings:{}});
 async function readProfile(file:string,sessionId:string,key:string,fd:number,stat:BigIntStats,{trackWork,abandonedTail}:ReadProfileOptions):Promise<SessionProfile>{
-  const empty=()=>emptyProfile(sessionId);let stream:ReturnType<typeof createReadStream>|undefined;
+  const empty=()=>emptyProfile(sessionId);
   try{
-    const size=Number(stat.size),previous=caches.get(key);
-    if(!Number.isSafeInteger(size))return{...empty(),file};
-    if(previous&&sameVersion(previous.stat,stat))return previous.invalid?{...empty(),file,complete:previous.profile.complete}:previous.profile;
+    const size=Number(stat.size),previous=caches.get(key),read=rolloutReads(fd);
+    if(!stat.isFile()||!Number.isSafeInteger(size))return{...empty(),file};
+    if(previous&&sameRolloutVersion(previous.stat,stat)){
+      currentRollout(file,stat);return previous.invalid?{...empty(),file,complete:previous.profile.complete}:previous.profile;
+    }
 
-    const append=!abandonedTail&&previous&&sameFile(previous.stat,stat)&&stat.size>previous.stat.size;
+    const append=!abandonedTail&&previous&&sameRollout(previous.stat,stat)&&stat.size>previous.stat.size&&await matchesRolloutSeam(read,previous.seam);
     const cache=append?structuredClone(previous.profile):{...empty(),file};
+    const frames=append?previous.frames.clone():new RolloutFrames(0),seam=await readRolloutSeam(read,size);
     let invalid=append?previous.invalid:false;
-    const accept=(line:Buffer)=>{
-      const row=parseCodexRolloutRecord(line);if(row===undefined)return;
+    const accept=(row:Record<string,any>|null|undefined,length:number)=>{
+      if(row===undefined)return;
       if(row===null){
         if(!cache.verified)invalid=true;
         else{
-          const recovered=cache.recoveredHistory??={fragments:0,bytes:0};recovered.fragments++;recovered.bytes+=line.length;
+          const recovered=cache.recoveredHistory??={fragments:0,bytes:0};recovered.fragments++;recovered.bytes+=length;
 
           if(trackWork)(cache.rolloutWork??={turnOffset:0,lastWorkOffset:0}).lastWorkOffset=cache.offset;
         }
@@ -106,8 +106,8 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
       }
 
       if(!cache.verified){
-        if(row.type!=='session_meta'||row.payload?.id!==sessionId){invalid=true;return;}
-        const m=row.payload;cache.meta={id:m.id,cwd:m.cwd,model_provider:m.model_provider,cli_version:m.cli_version,history_mode:m.history_mode,
+        const m=rolloutMetadata(row,sessionId);if(!m){invalid=true;return;}
+        cache.meta={id:m.id,cwd:m.cwd,model_provider:m.model_provider,cli_version:m.cli_version,history_mode:m.history_mode,
           ...(trackWork?{session_id:m.session_id,parent_thread_id:m.parent_thread_id,attached_thread:m.attached_thread,thread_source:m.thread_source,source:m.source}:{})};cache.verified=true;
       }else if(row.type==='session_meta')return;
       else{
@@ -172,28 +172,40 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
         }
       }
     };
-    let tail:Buffer=Buffer.alloc(0),fairnessBytes=0;
-    if(size>cache.offset){
-      stream=createReadStream(file,{fd,start:cache.offset,end:size-1});
-      for await(const chunk of stream){
-        fairnessBytes+=chunk.length;if(fairnessBytes>=1024*1024){await yieldToIo();fairnessBytes=0;}
-        tail=tail.length?Buffer.concat([tail,chunk]):chunk;let newline:number;
-        while((newline=tail.indexOf(10))>=0){
-          const line=tail.subarray(0,newline);tail=tail.subarray(newline+1);cache.offset+=newline+1;
-          accept(line);
+    const settle=(frame:RolloutFrame)=>{
+      cache.offset=frame.end;
+      if(!cache.verified&&frame.end>ROLLOUT_HEADER_BYTES+1){invalid=true;return false as const;}
+      if(frame.kind==='line')accept(parseCodexRolloutRecord(frame.bytes),frame.bytes.length);
+      else if(frame.kind==='oversize'){
+        if(frame.nul)accept(null,frame.end-frame.start-1);
+        else{
+          const info=rolloutRecordPrefix(frame.head);
+
+          if(!cache.verified||!info.type||info.type==='turn_context'||info.type==='event_msg'&&(!info.payload.type||info.payload.type==='thread_settings_applied'))invalid=true;
+          else if(info.type==='compacted'){
+
+            delete cache.usage;
+          }else if(trackWork&&info.type==='response_item'){
+            const work=cache.rolloutWork??={turnOffset:0,lastWorkOffset:0},at=Date.parse(info.timestamp??'');
+            if(!info.payload.type||/^(?:function_call|custom_tool_call)(?:_output)?$/.test(info.payload.type))work.lastWorkOffset=cache.offset;
+            else if(Number.isFinite(at))work.lastWorkAt=Math.max(work.lastWorkAt??0,at);
+          }else if(trackWork&&info.type==='event_msg'&&info.payload.type!=='agent_message'&&info.payload.type!=='agent_reasoning'){
+            (cache.rolloutWork??={turnOffset:0,lastWorkOffset:0}).lastWorkOffset=cache.offset;
+          }
         }
       }
-      const current=statSync(file,{bigint:true});
-      if(!sameFile(stat,current)||current.size<stat.size||current.size===stat.size&&!sameVersion(stat,current)
-        ||abandonedTail&&!sameVersion(stat,current))return{...empty(),file};
-      if(abandonedTail&&tail.length){cache.offset+=tail.length;accept(tail);}
-    }
-    cache.complete=cache.offset===size;
+      if(!cache.verified&&invalid)return false as const;
+    };
+    if(!cache.verified&&frames.offset<Math.min(size,ROLLOUT_HEADER_BYTES+1))await scanRollout(read,frames,Math.min(size,ROLLOUT_HEADER_BYTES+1),settle);
+    if(cache.verified)await scanRollout(read,frames,size,settle);
+    if(abandonedTail&&frames.partial&&frames.offset===size)frames.finish(settle);
+    const current=abandonedTail?currentRollout(file,stat):await settleRollout(file,stat,read,seam);
+    cache.complete=cache.offset===size&&current.size===stat.size;
     if(cache.complete)delete cache.pendingTail;else cache.pendingTail=true;
-    caches.delete(key);caches.set(key,{profile:cache,stat,invalid});while(caches.size>24)caches.delete(caches.keys().next().value!);
+    caches.delete(key);caches.set(key,{profile:cache,stat,invalid,frames,seam});while(caches.size>24)caches.delete(caches.keys().next().value!);
     if(invalid)return{...empty(),file,complete:cache.complete};
     return cache;
-  }catch{return{...empty(),file};}finally{if(stream)stream.destroy();else closeSync(fd);}
+  }catch{caches.delete(key);return{...empty(),file};}finally{closeSync(fd);}
 }
 
 function takeoverContextChanged(applied:NonNullable<SessionProfile['appliedTakeoverPermission']>,value:Record<string,any>):boolean{
@@ -209,6 +221,7 @@ function takeoverContextChanged(applied:NonNullable<SessionProfile['appliedTakeo
 }
 
 export function sessionFile(home:string,sessionId:string):string|undefined{
+  if(!home||!path.isAbsolute(home))return;
   if(!/^[a-zA-Z0-9_-]+$/.test(sessionId))throw new BridgeError('session_invalid','会话 ID 不能包含路径或通配符。');
   const files=[...new Set(['sessions/**/rollout-*-'+sessionId+'.jsonl','sessions/'+sessionId+'.jsonl','archived_sessions/**/rollout-*-'+sessionId+'.jsonl'].flatMap(pattern=>globSync(pattern,{cwd:home}).map(file=>path.resolve(home,file))))];
   if(files.length>1)throw new BridgeError('session_ambiguous','原配置目录存在多个同 ID 历史文件，请核对后再托管。');
@@ -270,10 +283,14 @@ export function sandboxCandidate(profile:SessionProfile):any{
   if(entries.length===1&&entries[0]?.path?.value?.kind==='root'&&entries[0].access==='read')return{type:'readOnly',networkAccess:p.network==='enabled'};
 
   if(entries.some((e:any)=>e.access==='none'||e.path?.type==='special'&&!['root','slash_tmp','tmpdir'].includes(e.path.value?.kind)))return;
-  if(!entries.some((e:any)=>e.path?.value?.kind==='root'&&e.access==='read')||!entries.some((e:any)=>e.path?.type==='path'&&e.path.path===profile.settings.cwd&&e.access==='write'))return;
   const cwd=profile.settings.cwd,protectedNames=new Set(['.git','.agents','.codex','.aws']);
+  if(typeof cwd!=='string'||!cwd)return;
+  const writes=entries.filter((e:any)=>e.access==='write'&&e.path?.type==='path').map((e:any)=>e.path.path);
+  if(writes.some((root:unknown)=>typeof root!=='string'||!root))return;
+  const writableRoots=writes.filter((root:string)=>!sameDirectory(root,cwd));
+  if(!entries.some((e:any)=>e.path?.value?.kind==='root'&&e.access==='read')||writes.length===writableRoots.length)return;
   if(entries.some((e:any)=>e.access==='read'&&e.path?.type==='path'&&(e.missing_path_behavior!=='skip'||!protectedNames.has(path.basename(e.path.path)))))return;
-  return{type:'workspaceWrite',writableRoots:[...new Set(entries.filter((e:any)=>e.access==='write'&&e.path?.type==='path'&&e.path.path!==cwd).map((e:any)=>e.path.path))],networkAccess:p.network==='enabled',excludeTmpdirEnvVar:!entries.some((e:any)=>e.path?.value?.kind==='tmpdir'&&e.access==='write'),excludeSlashTmp:!entries.some((e:any)=>e.path?.value?.kind==='slash_tmp'&&e.access==='write')};
+  return{type:'workspaceWrite',writableRoots:[...new Set(writableRoots)],networkAccess:p.network==='enabled',excludeTmpdirEnvVar:!entries.some((e:any)=>e.path?.value?.kind==='tmpdir'&&e.access==='write'),excludeSlashTmp:!entries.some((e:any)=>e.path?.value?.kind==='slash_tmp'&&e.access==='write')};
 }
 
 export const builtinCodexPermission=(id:string)=>[':read-only',':workspace',':danger-full-access'].includes(id);
@@ -349,10 +366,11 @@ export async function snapshotLiveSession(rpc:RpcClient,id:string,file:string,ve
 }
 
 
+const knownEffort=(value:unknown):value is string|null=>value===null||typeof value==='string'&&!!value;
 export function requireExactRestartProfile(profile:SessionProfile):void{
   const live=profile.live;
   if(!profile.verified||!profile.complete||!live||!profile.settings.permissionProfile
-    ||typeof live.model!=='string'||!live.model||!Object.hasOwn(live,'reasoningEffort')||knownTier(profile)===undefined
+    ||typeof live.model!=='string'||!live.model||!knownEffort(live.reasoningEffort)||knownTier(profile)===undefined
     ||!['model','reasoningEffort'].every(key=>isDeepStrictEqual(live[key],profile.settings[key])))
     throw new BridgeError('restart_profile_unverified','原线程缺少可精确保留的实时权限、模型、推理强度或服务档位，未自动停止。');
 }
@@ -402,12 +420,12 @@ export async function verifyResumedSession(rpc:RpcClient,id:string,original:Sess
 
 export function planCodexResume(id:string,original:SessionProfile,cwd:string,options:{exact?:boolean}={}){
   if(original.verified&&!original.complete)throw new BridgeError('policy_verification_failed','原会话权限记录尚未写完，未恢复或投递。');
-  const plan=permissionPlan(original),saved=original.settings,config={...('config' in plan.options?plan.options.config:{}),...(saved.reasoningEffort!==undefined&&saved.reasoningEffort!==null?{model_reasoning_effort:saved.reasoningEffort}:{})};
+  const plan=permissionPlan(original),saved=original.settings,effort=typeof saved.reasoningEffort==='string'?{model_reasoning_effort:saved.reasoningEffort}:{},config={...('config' in plan.options?plan.options.config:{}),...effort};
   const args:Record<string,unknown>={threadId:id,excludeTurns:true,...plan.options,config,cwd:saved.cwd??cwd,approvalPolicy:plan.policy.approval,approvalsReviewer:plan.policy.reviewer};
   const candidate=sandboxCandidate(original);
   if(original.live||options.exact&&candidate){
     const active=original.live?.activePermissionProfile;
-    delete args.sandbox;delete args.permissions;args.config={...original.livePermissionConfig,...(saved.reasoningEffort!==undefined?{model_reasoning_effort:saved.reasoningEffort}:{})};
+    delete args.sandbox;delete args.permissions;args.config={...original.livePermissionConfig,...effort};
     if(active?.id)args.permissions=active.id;
     else{
       const legacy=candidate,mode=legacy&&({readOnly:'read-only',workspaceWrite:'workspace-write',dangerFullAccess:'danger-full-access'} as Record<string,string>)[legacy.type];
@@ -419,7 +437,7 @@ export function planCodexResume(id:string,original:SessionProfile,cwd:string,opt
   }
   for(const key of ['model','modelProvider','runtimeWorkspaceRoots'])if(saved[key]!==undefined)args[key]=saved[key];
   const tier=knownTier(original);if(tier!==undefined)args.serviceTier=tier;
-  if(options.exact&&(!original.verified||!original.complete||original.sessionId!==id||!args.cwd||typeof saved.model!=='string'||!saved.model||typeof saved.reasoningEffort!=='string'||!saved.reasoningEffort
+  if(options.exact&&(!original.verified||!original.complete||original.sessionId!==id||!args.cwd||typeof saved.model!=='string'||!saved.model||!knownEffort(saved.reasoningEffort)
     ||tier===undefined||saved.approvalPolicy===undefined||saved.approvalsReviewer===undefined
     ||!original.live&&!candidate&&(!saved.permissionProfile||!samePermission(saved.permissionProfile,plan.permission))))
     throw new RuntimeRecoveryHold('owned_profile_unverified','还没能确认后台 Codex 原来的模型、推理强度、服务档位和安全设置，为免换成别的设置，暂不恢复；消息已保留。');
@@ -504,11 +522,11 @@ export async function verifyCodexResumeAck(original:SessionProfile,ack:any,optio
 }
 
 
-export async function resumeSession(rpc:RpcClient,id:string,options:{file?:string;home?:string;cwd:string;profile?:SessionProfile;verify?:boolean;beforeResume?:()=>void;onResponse?:()=>void;onResumed?:(thread:any)=>void;guard?:()=>void}):Promise<{resumed:any;policy:SessionPolicy;profile:SessionProfile}>{
+export async function resumeSession(rpc:RpcClient,id:string,options:{file?:string;home?:string;cwd:string;profile?:SessionProfile;verify?:boolean;beforeResume?:()=>void;writeAheadResume?:()=>void;onResponse?:()=>void;onResumed?:(thread:any)=>void;guard?:()=>void}):Promise<{resumed:any;policy:SessionPolicy;profile:SessionProfile}>{
   const original=options.profile??await readSessionProfile(options.file??(options.home?sessionFile(options.home,id):undefined),id),saved=original.settings;
   const {args,plan}=planCodexResume(id,original,options.cwd,{exact:!!options.beforeResume});
   let resumed:any;
-  try{resumed=await timeCodexRestart('native_resume',()=>rpc.request('thread/resume',args,{timeout:30000,mutation:!!options.beforeResume,beforeSend:options.beforeResume,onResponse:options.onResponse}));}
+  try{resumed=await timeCodexRestart('native_resume',()=>rpc.request('thread/resume',args,{timeout:30000,mutation:!!options.beforeResume,beforeSend:options.beforeResume,writeAhead:options.writeAheadResume,onResponse:options.onResponse}));}
   catch(error){if(plan.policy.unknown.includes('filesystem')&&/sandbox helper|codex-linux-sandbox|failed to load AGENTS/i.test(String((error as Error).message)))throw new BridgeError('policy_unknown_unstartable','原会话权限未知，原生宿主无法在禁止读取的策略下初始化。消息继续保留；请在正常窗口明确设置权限并完成一次交互后重试。');throw error;}
   if(resumed.thread?.id!==id)throw new BridgeError('session_changed','恢复结果的线程 ID 与原会话不符，未投递。');
   options.onResumed?.(resumed.thread);

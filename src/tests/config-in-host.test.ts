@@ -4,14 +4,18 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { InHostConfiguration, configurationArguments, type ConfigurationSession } from '../config/config-in-host.js';
 import { loadBridgeConfig, writeConfiguration } from '../config/configuration.js';
+import { CONFIG_FIELDS } from '../config/config-schema.js';
+import { ConfigurationReload } from '../config/config-reload.js';
 import { Broker } from '../broker/coordinator.js';
 import { Store } from '../storage/store.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import { FakeAdapter } from './support/fake-adapter.js';
 import { registration } from './support/registration.js';
 import { temporary } from './support/temporary.js';
+import {composerAuthority} from './support/composer.js';
+import type {Actor} from '../types.js';
 
-const session=(host:'claude'|'codex',id='root',window='123:generation'):ConfigurationSession=>({host,sessionId:id,window});
+const session=(host:'claude'|'codex',id='root',window='123:generation',memberId=host+':'+window):ConfigurationSession=>({host,sessionId:id,memberId,window});
 function makeProposal(service:InHostConfiguration,who:ConfigurationSession,input:unknown):any{
   const shown=service.model(who,input) as any,hidden=service.pending(who) as any,token=/confirm ([a-f0-9]{16})$/.exec(hidden.confirmation)![1]!;
   assert.equal(shown.token,undefined);assert.ok(!JSON.stringify(shown).includes(token),'模型结果不能包含确认码');return{...shown,token,confirmation:hidden.confirmation};
@@ -69,11 +73,47 @@ test('双端空闲提醒默认五分钟，模型可安全关闭和恢复，拒�
   }
 });
 
+test('双端模型修改留存只能提案，原生用户仍可明确选择严格的留存限制',t=>{
+  for(const host of ['claude','codex'] as const){
+    const home=temporary(t),service=new InHostConfiguration(home),who=session(host);
+    const retention=(service.model(who,{action:'list'}) as any).entries.filter((entry:any)=>entry.key.startsWith('retention.'));
+    assert.equal(retention.length,Object.keys(DEFAULT_CONFIG.retention!).length);
+    assert.ok(retention.every((entry:any)=>entry.safe===false&&entry.editable));
+    for(const field of CONFIG_FIELDS.filter(field=>field.key.startsWith('retention.'))){
+      const proposed=makeProposal(service,who,{action:'set',key:field.key,value:1});
+      assert.equal(proposed.status,'needs_confirmation');assert.equal(proposed.diff[0].after,1);
+      assert.equal(existsSync(path.join(home,'config.managed.toml')),false);
+    }
+    const key='retention.history_max_age_ms',proposal=makeProposal(service,who,{action:'set',key,value:1});
+    service.confirm(who,proposal.token);assert.equal(loadBridgeConfig(home).retention!.historyMaxAgeMs,1);
+    const unset=makeProposal(service,who,{action:'unset',key});
+    assert.equal(loadBridgeConfig(home).retention!.historyMaxAgeMs,1);
+    service.confirm(who,unset.token);assert.equal(loadBridgeConfig(home).retention!.historyMaxAgeMs,DEFAULT_CONFIG.retention!.historyMaxAgeMs);
+    service.human(who,['set','retention.maintenance_interval_ms','1']);
+    assert.equal(loadBridgeConfig(home).retention!.maintenanceIntervalMs,1);
+  }
+});
+
+test('模型 set 必须提供值，显式 unset 与提案中的删除仍分别生效',t=>{
+  const home=temporary(t),service=new InHostConfiguration(home),who=session('claude'),key='questions.timeout_ms';
+  service.model(who,{action:'set',key,value:450});
+  const file=path.join(home,'config.managed.toml'),before=readFileSync(file,'utf8');
+  for(const input of [{action:'set',key},{action:'set',key,value:undefined}]){
+    assert.throws(()=>service.model(who,input),/set 需要提供 value/);
+    assert.equal(readFileSync(file,'utf8'),before);
+  }
+  const proposal=makeProposal(service,who,{action:'propose',edits:[{key}]});
+  assert.equal(proposal.diff[0].operation,'unset');assert.equal(loadBridgeConfig(home).questionTimeoutMs,450);
+  service.confirm(who,proposal.token);assert.equal(loadBridgeConfig(home).questionTimeoutMs,DEFAULT_CONFIG.questionTimeoutMs);
+  service.model(who,{action:'set',key,value:450});service.model(who,{action:'unset',key});
+  assert.equal(loadBridgeConfig(home).questionTimeoutMs,DEFAULT_CONFIG.questionTimeoutMs);
+});
+
 test('过期、替换、结束和协调器重启使提案失效；文件变化整批拒绝且不覆盖',t=>{
   const home=temporary(t);let now=100;const service=new InHostConfiguration(home,()=>now),who=session('codex');
   const propose=()=>makeProposal(service,who,{action:'propose',edits:[{key:'collaboration.implicit',value:'never'},{key:'questions.timeout_ms',value:123}]});
   const expired=propose();now+=600000;assert.throws(()=>service.confirm(who,expired.token),{code:'config_confirmation_invalid'});
-  const first=propose(),second=propose();assert.throws(()=>service.confirm(who,first.token),{code:'config_confirmation_invalid'});service.cancel(who);assert.throws(()=>service.confirm(who,second.token),{code:'config_confirmation_invalid'});
+  const first=propose(),second=propose();assert.throws(()=>service.confirm(who,first.token),{code:'config_confirmation_invalid'});service.cancel(who.memberId);assert.throws(()=>service.confirm(who,second.token),{code:'config_confirmation_invalid'});
   const restart=propose();assert.throws(()=>new InHostConfiguration(home,()=>now).confirm(who,restart.token),{code:'config_confirmation_invalid'});
   for(const filename of ['config.managed.toml','config.toml']){
     const proposal=propose(),file=path.join(home,filename);writeFileSync(file,'# 用户另行修改\n','utf8');
@@ -81,6 +121,15 @@ test('过期、替换、结束和协调器重启使提案失效；文件变化�
     assert.throws(()=>service.confirm(who,proposal.token),{code:'config_confirmation_invalid'});
   }
   const proposal=propose();writeConfiguration(home,[{key:'retention.max_events',value:10}],'terminal');assert.throws(()=>service.confirm(who,proposal.token),{code:'config_changed'});assert.equal(loadBridgeConfig(home).retention!.maxEvents,10);
+});
+
+test('首次配置提案不会覆盖等待确认期间新出现的旧版配置',t=>{
+  const home=temporary(t),service=new InHostConfiguration(home),who=session('codex');
+  const proposal=makeProposal(service,who,{action:'set',key:'collaboration.implicit',value:'never'});
+  writeFileSync(path.join(home,'config.json'),JSON.stringify({questionTimeoutMs:360}),'utf8');
+  assert.throws(()=>service.confirm(who,proposal.token),{code:'config_changed'});
+  assert.equal(existsSync(path.join(home,'config.managed.toml')),false);
+  assert.equal(loadBridgeConfig(home).questionTimeoutMs,360);
 });
 
 test('原生命令允许敏感写入但不改用户 TOML，非法批次不写入，秘密不进入差异',t=>{
@@ -100,7 +149,7 @@ test('协调器仅根窗口可信确认入口可提交，模型参数与子代�
     t.after(async()=>{await broker.stop();store.close();});
     const root=store.register(registration('codex','root'));store.updatePeer(root.id,{owner});
     const actor={host:'codex',sessionId:'root',callId:'config'};
-    const propose=async()=>{const shown:any=await broker.dispatch('config.model',{actor,input:{action:'set',key:'collaboration.implicit',value:'never'}}),hidden:any=broker.configuration!.pending(session('codex','root',`${process.pid}:test`));return{...shown,token:/confirm ([a-f0-9]{16})$/.exec(hidden.confirmation)![1]};};
+    const propose=async()=>{const shown:any=await broker.dispatch('config.model',{actor,input:{action:'set',key:'collaboration.implicit',value:'never'}}),hidden:any=broker.configuration!.pending(session('codex','root',`${process.pid}:test`,root.id));return{...shown,token:/confirm ([a-f0-9]{16})$/.exec(hidden.confirmation)![1]};};
     const proposed=await propose(),prompt='nxbridge config confirm '+proposed.token,context_key=`${process.pid}:test:root`;
     const hook={session_id:'root',hook_event_name:'UserPromptSubmit',context_key,prompt};
     assert.equal((await broker.dispatch('hook',{...hook,context_key:`${process.pid}:test:foreign.jsonl`}) as any).decision,'block');assert.equal(loadBridgeConfig(home).implicit,'on-demand');
@@ -127,7 +176,45 @@ test('App Server 无进程字段时使用原生 MCP 的独立证据，不覆盖�
   const proposed:any=await broker.dispatch('config.model',{actor,input:{action:'set',key:'collaboration.implicit',value:'never'}});
   assert.equal(proposed.status,'needs_confirmation');assert.deepEqual(store.endpoint(root.id),{...direct.endpoint,native:{pid:process.pid,procStart:'native-generation'},peerId:root.id,active:true,seenAt:store.endpoint(root.id)!.seenAt});assert.equal(store.peer(root.id).kind,'root');
 
-  codex.emit('register',direct);assert.ok((broker.configuration!.pending(session('codex','root',`${process.pid}:native-generation`)) as any).confirmation);
+  codex.emit('register',direct);assert.ok((broker.configuration!.pending(session('codex','root',`${process.pid}:native-generation`,root.id)) as any).confirmation);
   store.deactivate(root.id);codex.emit('register',{...direct,endpoint:{...direct.endpoint,epoch:'new-server'}});
   await assert.rejects(broker.dispatch('config.model',{actor,input:{action:'list'}}),{code:'config_context_unverified'});
+});
+
+test('Claude 上下文结束、轮换或离线时撤销该成员的提案，同会话的其他窗口可继续确认',async t=>{
+  const home=temporary(t),store=new Store(':memory:'),broker=new Broker(store,{...DEFAULT_CONFIG},{codex:new FakeAdapter(),claude:new FakeAdapter()} as any,home);
+  t.after(async()=>{await broker.stop();store.close();});
+  const native=(name:string)=>({...registration('claude','shared'),endpoint:{...registration('claude','shared').endpoint,address:name,epoch:name,procStart:name,configHome:home}});
+  const first=native('first'),a=store.register(first),b=store.register(native('second'));
+  assert.notEqual(a.id,b.id);
+  const actor=(memberId:string)=>{const binding=store.bindings.current(memberId)!;return{host:'claude',sessionId:binding.sessionId,memberId,callId:'config',binding:{key:binding.key,epoch:binding.epoch}};};
+  const propose=async(memberId:string,generation:string)=>{
+    await broker.dispatch('config.model',{actor:actor(memberId),input:{action:'set',key:'collaboration.implicit',value:'never'}});
+    const hidden=broker.configuration.pending(session('claude','shared',`${process.pid}:${generation}`,memberId)) as {confirmation:string};
+    return hidden.confirmation.split(' ').at(-1)!;
+  };
+  const confirm=async(memberId:string,token:string)=>broker.dispatch('config.human',{...await composerAuthority(broker,actor(memberId) as Actor),origin:'composer',args:['confirm',token]});
+  const ended=await propose(a.id,'first'),other=await propose(b.id,'second');
+  assert.deepEqual(await broker.dispatch('context.end',{actor:actor(a.id),reason:'reset'}),{ended:true});
+  store.register({...first,contextStart:true});
+  await assert.rejects(confirm(a.id,ended),{code:'config_confirmation_invalid'});
+  const rotated=await propose(a.id,'first');
+  store.register({...first,sessionId:'next',contextStart:true});store.register({...first,contextStart:true});
+  await assert.rejects(confirm(a.id,rotated),{code:'config_confirmation_invalid'});
+  const offline=await propose(a.id,'first');
+  await broker.dispatch('peer.state',{actor:actor(a.id),state:'offline'});
+  store.register({...first,contextStart:true});
+  await assert.rejects(confirm(a.id,offline),{code:'config_confirmation_invalid'});
+  await confirm(b.id,other);assert.equal(loadBridgeConfig(home).implicit,'never');
+});
+
+test('协调器启动期间的配置改动在首轮热重载生效',async t=>{
+  const home=temporary(t),reload=new ConfigurationReload(home),initial=loadBridgeConfig(home);
+  writeFileSync(path.join(home,'config.toml'),'[collaboration]\nimplicit="never"\n','utf8');
+  const store=new Store(':memory:'),broker=new Broker(store,initial,{codex:new FakeAdapter(),claude:new FakeAdapter()} as any,home,undefined,undefined,undefined,reload);
+  t.after(async()=>{await broker.stop();store.close();});
+  assert.equal(broker.config.implicit,'on-demand');
+  await broker.pump();
+  assert.equal(broker.config.implicit,'never');
+  assert.equal(store.events().filter(event=>event.type==='configuration.reload.applied').length,1);
 });

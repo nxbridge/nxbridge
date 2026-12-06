@@ -72,7 +72,8 @@ export class CodexDirectDelivery {
         running.readyDuringRead=false;
         reservation.checkedAt=Date.now();
         if(previous)save();
-        return this.adapter.injectionState(peer,endpoint,historyOptions());
+        const turnIds=reservation.attempts.flatMap(attempt=>attempt.waitingTurn?[attempt.waitingTurn]:[]);
+        return this.adapter.injectionState(peer,endpoint,{...historyOptions(),turnIds});
       };
       let state=await readState();
       if(!enabled())return;
@@ -94,7 +95,13 @@ export class CodexDirectDelivery {
           const receipt=state.history.receipts.find(value=>value.callId===attempt.callId&&value.messageId===attempt.id);
           if(receipt){
             reservation.attempts=reservation.attempts.filter(value=>value!==attempt);
-            if((!attempt.notice||noticeCanContinue(attempt.id))&&(!reservation.continuation||reservation.continuation.attempts>=3&&!reservation.continuation.uncertain))reservation.continuation={anchor:attempt.callId,notice:attempt.notice===true,baseline:latest()?.id,attempts:0,at:0};save();observed(receipt);
+            const current=reservation.continuation;
+            if((!attempt.notice||noticeCanContinue(attempt.id))&&(!current||current.attempts>=3&&!current.uncertain))reservation.continuation={anchor:attempt.callId,notice:attempt.notice===true,baseline:latest()?.id,attempts:0,at:0};
+            else if(current&&!attempt.notice){
+              if(current.notice){current.attempts=0;if(!current.uncertain){current.at=0;current.baseline=latest()?.id;}}
+              current.anchor=attempt.callId;current.notice=false;
+            }
+            save();observed(receipt);
           }else if(!attempt.notice&&attempt.historyCursor&&Date.now()-(attempt.at??Date.now())>=RECEIPT_GRACE_MS&&state.history.status==='supported'&&state.history.complete===true&&!state.history.calls.includes(attempt.callId)&&attempt.waitingTurn&&idle()&&state.thread.turns?.some(turn=>turn.id===attempt.waitingTurn&&['interrupted','completed','failed'].includes(turn.status))){
 
             this.store.transition(attempt.id,'accepted','原生轮次已结束且成对调用未进入持久历史，继续原编号投递');reservation.attempts=reservation.attempts.filter(value=>value!==attempt);save();
@@ -114,7 +121,7 @@ export class CodexDirectDelivery {
       if(continuation&&continuation.attempts>0&&latest()?.id!==continuation.baseline){delete reservation.continuation;save();}
       else if(continuation?.uncertain&&idle()&&Date.now()-continuation.at>=30000){continuation.uncertain=false;save();}
       if(!idle()||!guard())return;
-      let submitted=false;
+      const submitted:Attempt[]=[];
       for(const message of messages){
         if(reservation.attempts.some(value=>value.id===message.id)||!message.notice&&this.store.message(message.id).state!=='accepted')continue;
         const body=await output(message);if(body===undefined)continue;
@@ -122,16 +129,23 @@ export class CodexDirectDelivery {
 
         const attempt:Attempt={id:message.id,callId:'nxbridge-'+message.id,at:Date.now(),...(state.history.cursor?{historyCursor:state.history.cursor}:{}),...(message.notice?{notice:true}:{})};
         const claimed=this.store.transaction(()=>{if(!message.notice&&!this.store.claim(message.id))return false;reservation.attempts.push(attempt);save();return true;});if(!claimed)continue;
-        submitted=true;try{await this.adapter.inject(peer,endpoint,attempt.callId,body);}
+        submitted.push(attempt);try{await this.adapter.inject(peer,endpoint,attempt.callId,body);}
         catch(error){
           if(!enabled())return;
-          if((error as {uncertain?:boolean}).uncertain===false){reservation.attempts=reservation.attempts.filter(value=>value!==attempt);save();if(message.notice)notSubmitted?.(message.id);else this.store.transition(message.id,'accepted',undefined,describeError(error));throw error;}
+          if((error as {uncertain?:boolean}).uncertain===false){
+            this.store.transaction(()=>{
+              reservation.attempts=reservation.attempts.filter(value=>value!==attempt);save();
+              if(message.notice)notSubmitted?.(message.id);else this.store.transition(message.id,'accepted',undefined,describeError(error));
+            });
+            throw error;
+          }
           if(!message.notice)this.store.transition(message.id,'unknown',undefined,describeError(error));
         }
       }
-      if(submitted){
+      if(submitted.length){
         if(!enabled())return;state=await readState();if(!enabled())return;recordWait();
-        if(!idle())for(const attempt of reservation.attempts)attempt.waitingTurn=latest()?.status==='inProgress'?latest()?.id:undefined;
+        const active=latest();
+        if(!idle()&&active?.status==='inProgress')for(const attempt of submitted)attempt.waitingTurn=active.id;
         save();reconcile();if(!idle()||!guard())return;
       }
       const start=reservation.continuation;if(!start||!guard()||start.uncertain||start.attempts>=3||Date.now()-start.at<30000&&start.attempts>0)return;

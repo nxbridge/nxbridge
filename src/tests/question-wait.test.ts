@@ -8,6 +8,14 @@ import {ensureHome} from '../ipc/home.js';
 import {temporary} from './support/temporary.js';
 import {delay} from '../shared/time.js';
 
+test('旧协调器连续立即返回待回答时保留等待间隔',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});let calls=0;
+  const waiting=waitForQuestion(async()=>({status:++calls<3?'pending':'answered',expires_at:new Date(0).toISOString()}));
+  await new Promise<void>(resolve=>setImmediate(resolve));assert.equal(calls,1);
+  t.mock.timers.tick(200);await new Promise<void>(resolve=>setImmediate(resolve));assert.equal(calls,2);
+  t.mock.timers.tick(200);assert.equal((await waiting).status,'answered');assert.equal(calls,3);
+});
+
 test('同一只读等待跨排空和断连重连，保留到期时间',async()=>{
   const expires_at=new Date(Date.now()+2000).toISOString();let calls=0,cutoff:number|undefined;
   const result=await waitForQuestion(async deadline=>{

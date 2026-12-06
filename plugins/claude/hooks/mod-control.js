@@ -180,7 +180,7 @@ async function processCall($,operation,context,input,deadline){
   const data=JSON.stringify({operation,...context,...(modVersion?{mod_version:modVersion}:{}),...(modRevision?{mod_revision:modRevision}:{}),...input});
   const timeoutMs=deadline?deadline.check():LONG_OPERATIONS.has(operation)?135_000:operation==='turn-stop-check'||operation==='turn-completed'?6_000:undefined;
 
-  const result=await $.process.run(['node','--no-warnings',$.plugin.root+'/bridge.cjs','mod',operation==='send'?'-':data],{...(timeoutMs!==undefined?{timeoutMs}:{}),...(operation==='send'?{stdin:data}:{})});
+  const result=await $.process.run(['node','--no-warnings',$.plugin.root+'/bridge.cjs','mod','-'],{...(timeoutMs!==undefined?{timeoutMs}:{}),stdin:data});
   if(result.exitCode!==0){
     let detail;try{detail=JSON.parse(result.stderr.trim());}catch{}
 
@@ -217,13 +217,29 @@ export async function call($,operation,payload={}){
   }else value=await callInner($,operation,payload);
   noteOff(operation,value);return value;
 }
+
+const COMPOSER_OPERATIONS=new Set(['config','switch','pair-code-commit']);
+const needsComposer=(operation,input)=>operation==='prompt'?!!input.human_turn_id:COMPOSER_OPERATIONS.has(operation)&&input.origin==='composer';
+
 async function callInner($,operation,payload,deadline){
+  try{return await callOnce($,operation,payload,deadline);}
+  catch(error){
+    if(error?.code!=='composer_unverified'||deadline)throw error;
+    return callOnce($,operation,payload,deadline,true);
+  }
+}
+async function callOnce($,operation,payload,deadline,renewComposer=false){
   const {context:provided,...input}=payload,context=provided??await captureContext($);
-  const state=await prepareRead($,context,()=>processCall($,'control-open',context,{},deadline));
+  const open=()=>processCall($,'control-open',context,{},deadline);
+  let state=await prepareRead($,context,open,{retry:!deadline});
+  const composer=!deadline&&needsComposer(operation,input);
+
+  if(composer&&(renewComposer||!state.composer||state.composerEpoch!==undefined&&state.composerEpoch!==context.binding?.epoch))state=await prepareRead($,context,open,{renew:true,force:renewComposer});
+  if(composer&&state.composer&&state.composerEpoch===undefined)state.composerEpoch=context.binding?.epoch;
   if(operation==='send'&&(await captureContext($))!==context)throw Object.assign(new Error('origin context changed; message not sent'),{code:'session_changed',uncertain:false});
   const credential=state.credential;
   const sent=diagnostics;
-  const extra={...input,...(sent?{mod_diagnostics:sent}:{}),...(credential&&(operation==='monitor'||!state.transport&&['register','context-start','status'].includes(operation))?{read_credential:credential}:{})};
+  const extra={...input,...(sent?{mod_diagnostics:sent}:{}),...(credential&&(operation==='monitor'||!state.transport&&['register','context-start','status'].includes(operation))?{read_credential:credential}:{}),...(composer&&state.composer&&credential?{composer_credential:credential}:{})};
   const fast=await smallWrite($,context,{operation,...context,...(modVersion?{mod_version:modVersion}:{}),...(modRevision?{mod_revision:modRevision}:{}),...extra},deadline);
   const value=fast.handled?fast.value:await processCall($,operation,context,extra,deadline);
   if(sent&&diagnostics===sent)diagnostics=undefined;

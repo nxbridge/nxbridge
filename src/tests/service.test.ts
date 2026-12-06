@@ -6,11 +6,12 @@ import { once } from 'node:events';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmdirSync, readlinkSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { WebSocketServer } from 'ws';
-import { brokerCall, ensureBroker, listenBroker } from '../ipc/ipc.js';
+import { brokerCall, ensureBroker, listenBroker, localRpcServer } from '../ipc/ipc.js';
 import {atomicJson} from '../shared/files.js';
 import {CLI_PATH} from '../shared/package-location.js';
 import {delay} from '../shared/time.js';
 import {ensureHome} from '../ipc/home.js';
+import {ipcAuthToken} from '../ipc/token.js';
 import {ipcAddress} from '../shared/local-paths.js';
 import net from 'node:net';
 import { Store } from '../storage/store.js';
@@ -19,6 +20,38 @@ import { temporaryDirectory } from './support/temporary.js';
 import { liveProcess, processIdentity } from '../process/process.js';
 import { reserveBrokerStartup, type StartupReservation } from '../broker/broker-startup.js';
 import { requireIndependentWindows } from './support/windows-job.js';
+import { DatabaseSync } from 'node:sqlite';
+import { STORAGE_SCHEMA_MARKER } from '../storage/settings.js';
+
+const previousPublish=process.env.NXBRIDGE_TEST_PREVIOUS_PUBLISH;
+test('新账本由定版旧协调器打开和写入后仍能重新打开',{skip:!previousPublish},async t=>{
+  const temp=temporaryDirectory(),home=temp.directory,file=path.join(home,'nxbridge.db');
+  let child:ReturnType<typeof spawn>|undefined,closed:Promise<unknown>|undefined;
+  t.after(async()=>{if(child&&child.exitCode===null&&child.signalCode===null)child.kill();await closed;await temp.cleanup();});
+  const first=new Store(file);
+  try{first.setSetting('storage-fixture',{preserved:true});}finally{first.close();}
+  const seed=new DatabaseSync(file);
+  try{seed.prepare("UPDATE settings SET updated_at=0 WHERE key='storage-fixture'").run();}finally{seed.close();}
+  child=spawn(process.execPath,['--no-warnings',path.join(previousPublish!,'nxbridge.mjs'),'service'],{
+    env:{...process.env,NXBRIDGE_HOME:home},windowsHide:true,stdio:['ignore','ignore','pipe'],
+  });
+  closed=once(child,'close');let logs='';child.stderr?.on('data',value=>logs+=String(value));
+  try{
+
+    const reader=new DatabaseSync(file,{readOnly:true});
+    try{
+      const saved=reader.prepare("SELECT updated_at FROM settings WHERE key='storage-fixture'"),deadline=performance.now()+15000;
+      while(Number(saved.get()?.updated_at)===0){
+        assert.ok(child.exitCode===null&&performance.now()<deadline,'旧协调器未打开并写入新账本：'+logs);
+        await delay(50);
+      }
+      assert.ok(Number(saved.get()?.updated_at)>0);
+    }finally{reader.close();}
+  }finally{if(child.exitCode===null&&child.signalCode===null)child.kill();await within(closed,5000,()=> '隔离旧协调器未退出');}
+  const next=new Store(file);
+  try{assert.deepEqual(next.setting('storage-fixture'),{preserved:true});assert.equal(next.setting(STORAGE_SCHEMA_MARKER),true);}
+  finally{next.close();}
+});
 
 test('协调器脱离启动目录后仍能工作，安装源删除不影响长驻目录',{skip:process.platform!=='linux'},async t=>{
   const temporary=temporaryDirectory(),home=path.join(temporary.directory,'bridge'),source=path.join(temporary.directory,'source');
@@ -128,15 +161,16 @@ test('等待其他 Windows 启动者期间卸载仍立即取消，不启动替�
 });
 
 test('已存在的协调器首次探测断线后仍被识别，竞争者安静退出',async t=>{
-  const temporary=temporaryDirectory(),home=temporary.directory;await ensureHome(home);let connections=0;
-  const owner=net.createServer(socket=>{
-    socket.on('error',()=>{});if(++connections===1){socket.destroy();return;}
-    socket.once('data',raw=>{const request=JSON.parse(raw.toString());socket.end(JSON.stringify({id:request.id,result:{pid:process.pid,version:VERSION}})+'\n');});
+  const temporary=temporaryDirectory(),home=temporary.directory;await ensureHome(home);let probes=0;
+  const owner=localRpcServer(ipcAuthToken(home),async(method,_params,socket)=>{
+    assert.equal(method,'ping');
+    if(++probes===1)socket.destroy();
+    return {pid:process.pid,version:VERSION};
   });
-  await new Promise<void>(resolve=>owner.listen(ipcAddress(home),resolve));
-  t.after(async()=>{await new Promise<void>(resolve=>owner.close(()=>resolve()));await temporary.cleanup();});
+  await owner.listen(ipcAddress(home));
+  t.after(async()=>{await owner.close();await temporary.cleanup();});
   const child=spawn(process.execPath,['--no-warnings',CLI_PATH,'service'],{env:{...process.env,NXBRIDGE_HOME:home},stdio:['ignore','pipe','pipe'],windowsHide:true});let logs='';child.stdout!.on('data',chunk=>logs+=chunk);child.stderr!.on('data',chunk=>logs+=chunk);
-  await within(once(child,'exit'),15000,()=> '竞争者未退出');assert.equal(child.exitCode,0,logs);assert.equal(logs,'');assert.ok(connections>=2);
+  await within(once(child,'exit'),15000,()=> '竞争者未退出');assert.equal(child.exitCode,0,logs);assert.equal(logs,'');assert.ok(probes>=2);
 });
 
 test('Windows 命名管道占用时继承的实例设置不会导致进程崩溃',{skip:process.platform!=='win32'},async t=>{

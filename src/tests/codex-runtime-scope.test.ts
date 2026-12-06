@@ -23,6 +23,8 @@ import { fixture } from './support/broker-fixture.js';
 import { registration } from './support/registration.js';
 import { temporary } from './support/temporary.js';
 
+const historyHeader=(id:string)=>JSON.stringify({type:'session_meta',payload:{id}})+'\n';
+
 function native(t:TestContext,values:CodexThread[],loaded=values.map(thread=>thread.id)){
   const threads=new Map(values.map(thread=>[thread.id,thread])),queue=new Map<string,unknown[]>(),terminals=new Map<string,unknown[]>(),calls:string[]=[];
   let silent:string|undefined;
@@ -73,7 +75,7 @@ test('自动刷新核验整个宿主，失败轮次的后代终端仍阻止刷�
   assert.deepEqual(await f.readiness(),{ready:false,blocker:blocked});
   assert.equal(runtimeFor(f.home,{id:f.runtime.id})?.value.childControlChecks,undefined);
 
-  grandchild.path=path.join(f.home,'child.jsonl');writeFileSync(grandchild.path,JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'last-child-turn'}})+'\n','utf8');
+  grandchild.path=path.join(f.home,'child.jsonl');writeFileSync(grandchild.path,historyHeader(grandchild.id)+JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'last-child-turn'}})+'\n','utf8');
   f.terminals.clear();assert.equal((await f.readiness()).ready,true);
   f.terminals.set(grandchild.id,[terminal]);
   await assert.rejects(f.scope(),{code:'session_busy',nativeWorkBlocker:blocked});
@@ -112,21 +114,31 @@ test('子代理末轮尚未落盘时在只读就绪检查就阻止快照，补�
   let readiness=await f.readiness();assert.ok(!readiness.ready);assert.equal(readiness.code,'history_not_persisted');assert.deepEqual(readiness.blocker,{kind:'unverified',threadId:nested.id});
   const file=path.join(f.home,'child-history.jsonl');Object.assign(nested,{path:file});writeFileSync(file,'{}\n','utf8');
   readiness=await f.readiness();assert.ok(!readiness.ready);assert.equal(readiness.code,'history_not_persisted');
-  writeFileSync(file,JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'child-last-turn'}})+'\n','utf8');
+  writeFileSync(file,historyHeader(nested.id)+JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'child-last-turn'}})+'\n','utf8');
   assert.equal((await f.readiness()).ready,true);assert.ok(f.calls.every(method=>['thread/read','thread/loaded/list','thread/list','thread/turns/list','thread/queue/list','thread/backgroundTerminals/list'].includes(method)));
 });
 
 test('检查持久历史的读取也受阶段期限限制',async t=>{
-  const f=native(t,[root]),file=path.join(f.home,'large-history.jsonl');writeFileSync(file,'{}\n'.repeat(1_000_000),'utf8');
+  const f=native(t,[root]),file=path.join(f.home,'large-history.jsonl');writeFileSync(file,historyHeader(root.id)+'{}\n'.repeat(1_000_000),'utf8');
   await assert.rejects(durable({...root,path:file,turns:[{id:'last',status:'completed'}]},performance.now()+30),{code:'timeout'});
 });
 
 test('原有完整历史核验没有新增默认十秒上限，手动重启和释放仍能等待读取完成',async t=>{
   const f=native(t,[root]),file=path.join(f.home,'history.jsonl');
-  writeFileSync(file,JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'last'}})+'\n','utf8');
+  writeFileSync(file,historyHeader(root.id)+JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'last'}})+'\n','utf8');
   t.mock.timers.enable({apis:['setTimeout']});
   const reading=durable({...root,path:file,turns:[{id:'last',status:'completed'}]});
   t.mock.timers.tick(20000);await reading;
+});
+
+test('末轮事件必须属于当前会话且完整写入，错误身份和追加半行都阻止重启',async t=>{
+  const file=path.join(temporary(t),'current.jsonl'),thread={...root,path:file,turns:[{id:'last',status:'completed'}]};
+  const complete=JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'last'}})+'\n';
+  writeFileSync(file,historyHeader('other')+complete);
+  await assert.rejects(durable(thread),{code:'history_not_persisted'});
+  writeFileSync(file,historyHeader(thread.id)+complete+'{"type":');
+  await assert.rejects(durable(thread),{code:'history_not_persisted'});
+  writeFileSync(file,historyHeader(thread.id)+complete);await durable(thread);
 });
 
 test('阶段预算不够一次完整子任务探针时不发送、不遗留未确认预约，下次可以重新核验',async t=>{
@@ -289,7 +301,7 @@ test('子代理排队、后台终端和未落盘末轮分别阻止停止，不�
   f.queue.clear();f.terminals.set('child',[{processId:'still-running'}]);await assert.rejects(f.scope(),{code:'session_busy'});
   f.terminals.clear();const thread=f.threads.get('child')!;thread.turns=[{id:'last-child-turn',status:'completed'}];
   await assert.rejects(f.scope(),{code:'history_not_persisted'});
-  thread.path=path.join(temporary(t),'child.jsonl');writeFileSync(thread.path,JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'last-child-turn'}})+'\n','utf8');
+  thread.path=path.join(temporary(t),'child.jsonl');writeFileSync(thread.path,historyHeader(thread.id)+JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'last-child-turn'}})+'\n','utf8');
   await f.scope();
 });
 

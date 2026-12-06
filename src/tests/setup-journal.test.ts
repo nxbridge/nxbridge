@@ -105,10 +105,28 @@ function cache(t:Parameters<typeof temporary>[0]){
 }
 
 test('缓存写入进程在临时文件发布前中断，仅清理意图登记的临时名称后恢复',async t=>{
-  const f=cache(t),code=`import {createRequire,syncBuiltinESMExports} from 'node:module';const require=createRequire(import.meta.url),fs=require('node:fs'),write=fs.writeFileSync;fs.writeFileSync=(file,content,options)=>{if(String(file).startsWith(${JSON.stringify(f.target+path.sep)})&&String(file).endsWith('.tmp')){write(file,Buffer.from(content).subarray(0,1),options);process.exit(79);}return write(file,content,options);};syncBuiltinESMExports();const {commitCache}=await import(${JSON.stringify(new URL('../install/setup-journal.js',import.meta.url).href)});await commitCache(${JSON.stringify(f.home)},'codex',${JSON.stringify(f.hostHome)},${JSON.stringify(f.source)},${JSON.stringify(f.target)});`;
+  const f=cache(t),code=`import {createRequire,syncBuiltinESMExports} from 'node:module';
+const require=createRequire(import.meta.url),fs=require('node:fs'),open=fs.openSync,write=fs.writeFileSync;
+let temporary;
+fs.openSync=(file,...args)=>{
+ const descriptor=open(file,...args);
+ if(String(file).startsWith(${JSON.stringify(f.target+path.sep)})&&String(file).endsWith('.tmp'))temporary=descriptor;
+ return descriptor;
+};
+fs.writeFileSync=(file,content,options)=>{
+ if(file===temporary){write(file,Buffer.from(content).subarray(0,1),options);process.exit(79);}
+ return write(file,content,options);
+};
+syncBuiltinESMExports();
+const {commitCache}=await import(${JSON.stringify(new URL('../install/setup-journal.js',import.meta.url).href)});
+await commitCache(${JSON.stringify(f.home)},'codex',${JSON.stringify(f.hostHome)},${JSON.stringify(f.source)},${JSON.stringify(f.target)});`;
   const result=spawnSync(process.execPath,['--input-type=module','-e',code],{windowsHide:true,encoding:'utf8',timeout:10000});
   assert.equal(result.status,79,result.stderr);
   const intent=readJson<any>(f.pending);assert.ok(intent.temporaryToken);
+  assert.ok(Object.keys(intent.after).some(name=>{
+    const temporary=path.join(f.target,name)+'.'+intent.temporaryToken+'.tmp';
+    return existsSync(temporary)&&readFileSync(temporary).length===1;
+  }));
   await recoverSetup(f.home);assert.deepEqual(fileHashes(f.target),fileHashes(f.source));assert.equal(existsSync(f.pending),false);
 });
 

@@ -80,8 +80,12 @@ export class PartnerProfiles {
       if(intent.captureEffort===false||observation.effort!==undefined&&observation.effort!==null){intent.capture=false;changed=true;}
     }
     const expected=intent.resolved??intent.requested;
-    if((intent.status==='pending'||intent.status==='failed'&&intent.blocked)&&observation&&profileMatches(expected,observation)){intent.status='applied';intent.resolved={...expected};intent.sessionId=peer.sessionId??undefined;intent.error=undefined;intent.blocked=false;changed=true;}
     const required=verificationProfile(peer,expected);
+    if((intent.status==='pending'||intent.status==='failed'&&intent.blocked)&&observation){
+
+      const started=peer.host==='codex'&&!intent.sessionId&&!!peer.sessionId&&(hasProfile(required)||!!observation.model);
+      if(profileMatches(started?required:expected,observation)){intent.status='applied';intent.resolved={...expected};intent.sessionId=peer.sessionId??undefined;intent.error=undefined;intent.blocked=false;changed=true;}
+    }
     if((intent.status==='applied'||retainsVerification(peer,intent))&&hasProfile(expected)&&observation&&profileMatches(required,observation)){const context=this.context(peer);if(intent.context!==context){intent.context=context;changed=true;}}
     if(intent.status==='applied'&&observation&&profileFields.some(field=>observation[field]!==undefined&&(observation[field]!==null||field==='serviceTier')&&required[field]!==undefined&&!profileMatches({[field]:required[field]},observation))){
       intent.status='failed';intent.blocked=true;intent.failedAt=Date.now();intent.error={code:'profile_verification_failed',message:verificationMessage(peer)};changed=true;

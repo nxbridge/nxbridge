@@ -23,9 +23,10 @@ test('macOS 明确未验收，原生后台不可用时不能启用 Linux 子进�
 });
 
 test('macOS 长 HOME、中文路径和长 TMPDIR 均为实际最长 socket 文件名保留空间',()=>{
-  for(const home of ["/Users/example1/.nxbridge",'/Users/'+'用户'.repeat(30)+'/.nxbridge']){
-    const directory=ownedSocketDirectory(home,'/var/folders/xx/'+'y'.repeat(70)+'/T','darwin');
+  const ownerHome="/Users/example1";
+  for(const home of [ownerHome+'/.nxbridge','/Users/'+'用户'.repeat(30)+'/.nxbridge']){
+    const directory=ownedSocketDirectory(home,'/var/folders/xx/'+'y'.repeat(70)+'/T','darwin',ownerHome);
     for(const file of ['broker.sock','cc-0123456789abcdef.sock','codex-mvxg9dea.sock'])assert.ok(Buffer.byteLength(directory+'/'+file)<100);
-    if(home.includes('用户'))assert.match(directory,/^\/tmp\/nxb-/);
+    if(home.includes('用户'))assert.ok(directory.startsWith(ownerHome+'/.nxb-'),directory);
   }
 });

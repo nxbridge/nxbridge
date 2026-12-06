@@ -16,28 +16,31 @@ const startedChildren=new WeakSet<ChildProcess>();
 export const CONTAINED_COMMAND_EXIT_GRACE_MS=2000;
 export const containedCommandFailure=(child:ChildProcess)=>failures.get(child);
 export const containedCommandExit=(child:ChildProcess,code=child.exitCode,signal=child.signalCode):NativeProcessExit=>exits.get(child)??{code,signal};
+const controlSurvivorLog=(home:string)=>path.join(home,'run','control-survivors.log');
+export const rotateContainedCommandLog=(home:string)=>rotateLog(controlSurvivorLog(home),128*1024,1);
 export function containedCommandStatus(home=bridgeHome()):{observedReapings:number;recent:unknown[]}{
-  const file=path.join(home,'run','control-survivors.log'),events:unknown[]=[];
+  const file=controlSurvivorLog(home),events:unknown[]=[];
   for(const name of [file+'.1',file])try{for(const line of readFileSync(name,'utf8').split('\n').filter(Boolean))try{events.push(JSON.parse(line));}catch{}}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
   return{observedReapings:events.length,recent:events.slice(-10)};
 }
 function receiveStatus(child:ChildProcess,stream:NodeJS.ReadWriteStream,home:string,command:string):void{
-  let buffer='';stream.on('error',()=>{});stream.on('data',chunk=>{
-    buffer+=chunk.toString('utf8');let at:number;while((at=buffer.indexOf('\n'))>=0){
+  let buffer='';stream.setEncoding('utf8');stream.on('error',()=>{});stream.on('data',chunk=>{
+    buffer+=chunk;let at:number;while((at=buffer.indexOf('\n'))>=0){
+    const line=buffer.slice(0,at);buffer=buffer.slice(at+1);
     try{
-      const value=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);
+      const value=JSON.parse(line);
       if(value.kind==='started'){startedChildren.add(child);child.emit('command-spawn');}
       else if(value.kind==='exit')exits.set(child,{code:value.code,signal:value.signal});
       else if(value.kind==='survivors'){
-        const event={at:Date.now(),command:path.basename(command),count:value.images.length,images:value.images},file=path.join(home,'run','control-survivors.log');
-        try{mkdirSync(path.dirname(file),{recursive:true});rotateLog(file,128*1024,1);appendFileSync(file,JSON.stringify(event)+'\n','utf8');}catch(error){process.stderr.write('控制容器后代诊断写入失败：'+String(error)+'\n');}
+        const event={at:Date.now(),command:path.basename(command),count:value.images.length,images:value.images},file=controlSurvivorLog(home);
+        try{mkdirSync(path.dirname(file),{recursive:true});appendFileSync(file,JSON.stringify(event)+'\n','utf8');}catch(error){process.stderr.write('控制容器后代诊断写入失败：'+String(error)+'\n');}
       }
       else{
         const code=process.platform==='win32'?({2:'ENOENT',3:'ENOENT',5:'EACCES',8:'ENOMEM',14:'ENOMEM',193:'ENOEXEC',206:'ENAMETOOLONG',740:'EACCES',1450:'EAGAIN'} as Record<number,string>)[value.code]??'UNKNOWN':value.code;
         failures.set(child,value.kind==='spawn'?Object.assign(Error(value.message),{code,syscall:'spawn '+value.command,nativeCode:value.code}):new BridgeError('host_ownership_unknown',value.message));
       }
-      stream.write('ok\n');
-    }catch{buffer=buffer.slice(at+1);failures.set(child,new BridgeError('host_ownership_unknown','控制容器返回了无效的启动状态。'));}
+      if(process.platform==='win32'||value.kind==='survivors'||value.kind==='ownership')stream.write('ok\n');
+    }catch{failures.set(child,new BridgeError('host_ownership_unknown','控制容器返回了无效的启动状态。'));}
     }
   });
 }
@@ -55,10 +58,10 @@ child.once('error',error=>{owner.end(JSON.stringify({kind:'spawn',code:error.cod
 child.once('exit',async(code,signal)=>{
  owner.write(JSON.stringify({kind:'exit',code,signal})+'\\n');
  if(supervisor.stopping)return;
- let images;try{images=await supervisor.settle(grace);}catch(error){owner.write(JSON.stringify({kind:'ownership',message:String(error)})+'\\n');supervisor.stop(0);return;}
+ let images;try{images=await supervisor.settle(grace);}catch(error){owner.once('data',()=>supervisor.stop(0));owner.write(JSON.stringify({kind:'ownership',message:String(error)})+'\\n');return;}
  if(supervisor.stopping)return;
- if(images.length){owner.write(JSON.stringify({kind:'survivors',images})+'\\n');owner.once('data',()=>supervisor.stop(0));}
- else{owner.destroy();if(signal){process.removeAllListeners(signal);process.kill(process.pid,signal);}else process.exitCode=code??1;}
+ if(images.length){owner.once('data',()=>supervisor.stop(0));owner.write(JSON.stringify({kind:'survivors',images})+'\\n');}
+ else{owner.end(()=>{owner.destroy();if(signal){process.removeAllListeners(signal);process.kill(process.pid,signal);}else process.exitCode=code??1;});}
 });
 `);
 
@@ -71,8 +74,11 @@ export async function spawnContainedCommand(command:string,args:string[],options
   };
   if(process.platform==='win32'){
     const helper=await windowsHookIdentityHelper(home);
-    const pipe='nxbridge-command-'+process.pid+'-'+randomUUID(),connections=new Set<net.Socket>();let child:ChildProcess;
-    const server=net.createServer(socket=>{connections.add(socket);receiveStatus(child,socket,home??bridgeHome(),command);socket.once('close',()=>connections.delete(socket));});
+    const pipe='nxbridge-command-'+process.pid+'-'+randomUUID(),connections=new Set<net.Socket>();let child:ChildProcess|undefined;
+    const server=net.createServer(socket=>{
+      if(!child){socket.destroy();return;}
+      connections.add(socket);receiveStatus(child,socket,home??bridgeHome(),command);socket.once('close',()=>connections.delete(socket));
+    });
     await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen('\\\\.\\pipe\\'+pipe,resolve);});
     try{child=await launch(helper,['run',String(process.pid),pipe,command,...args],{...settings,windowsHide:true,shell:false});}
     catch(error){server.close();throw error;}

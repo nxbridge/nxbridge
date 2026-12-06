@@ -1,9 +1,28 @@
 import {BridgeError} from '../../shared/errors.js';
 import {type Message,type Peer} from '../../types.js';
 import type { Store } from '../../storage/store.js';
+import {markdownInline,markdownProse} from './markdown-spans.js';
 
 const limit=256*1024;
 const agentId=/^\/?[\w-]+(?:\/[\w-]+)*$/;
+interface Reference {start:number;end:number;kind:'msg'|'agent';id:string}
+function* referencesIn(text:string):Generator<Reference>{
+  const bare=function*(start:number,end:number):Generator<Reference>{
+    for(const match of text.slice(start,end).matchAll(/\bnxref:([^\s`<>"'“”‘’「」『』()[\]{},;，；。：！？、]*)/gu)){
+      const at=start+match.index;
+      if(/[\\/]/.test(text[at-1]??''))continue;
+      const token=match[1]!.replace(/[.!?:]+$/u,''),ref=/^(msg|agent):(.+)$/.exec(token);
+      if(!ref)continue;
+      const kind=ref[1] as Reference['kind'],id=ref[2]!;
+      if((kind==='agent'?agentId:/^[\w-]+$/).test(id))yield{start:at,end:at+'nxref:'.length+token.length,kind,id};
+    }
+  };
+  for(const prose of markdownProse(text)){
+    let start=prose.start;
+    for(const literal of markdownInline(text,prose,true)){yield* bare(start,literal.start);start=literal.end;}
+    yield* bare(start,prose.end);
+  }
+}
 
 
 export class References {
@@ -20,33 +39,40 @@ export class References {
   snapshot(message:Message,expanded:string):void{
     if(expanded!==message.body)this.store.transaction(()=>{this.store.requireSnapshot(message.id);this.store.setSetting(`ref:message:${message.id}`,expanded);});
   }
-  expand(peer:Peer,text:string,seen=new Set<string>()):string{
-    this.check(text);
-    const parts:string[]=[];let offset=0,bytes=0;
+  expand(peer:Peer,text:string):string{
+    const parts:string[]=[],ancestors=new Set<string>(),values=new Map<string,string>();
+    let bytes=0,inspected=0;
 
-    const literals=[...text.matchAll(/(?<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?^\k<fence>[ \t]*$|(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)|"(?:\\.|[^"\\])*"|(?<![\p{L}\p{N}_])'(?:\\.|[^'\\])*'(?![\p{L}\p{N}_])|“[^”]*”|‘[^’]*’/gmu)].map(m=>({start:m.index,end:m.index+m[0].length}));
-    let literal=0;
-    const append=(part:string)=>{bytes+=Buffer.byteLength(part);if(bytes>limit)throw new BridgeError('ref_too_large','展开正文超过 256 KiB。');parts.push(part);};
-    for(const match of text.matchAll(/\bnxref:([^\s`<>"()[\]{},;，；。！？]*)/gu)){
-      while(literal<literals.length&&literals[literal]!.end<=match.index)literal++;
-      if(literal<literals.length&&literals[literal]!.start<=match.index)continue;
-      const token=match[1]!.replace(/[.!?]+$/u,''),ref=/^(msg|agent):(.+)$/.exec(token);
-      if(!ref||!(ref[1]==='agent'?agentId.test(ref[2]!):/^[\w-]+$/.test(ref[2]!)))continue;
-      append(text.slice(offset,match.index));
-      const key=ref[1]+':'+ref[2];
-      if(seen.has(key))throw new BridgeError('ref_cycle','nxref 引用存在循环。');
-      const next=new Set(seen);next.add(key);
-      let value:string|undefined;
-      if(ref[1]==='agent')value=this.store.setting<string>(`ref:agent:${peer.id}:${ref[2]}`);
-      else{
-        const pair=this.store.pairFor(peer.id);let source:Message|undefined;
-        try{source=this.store.message(ref[2]!);}catch(error){if(!(error instanceof BridgeError)||error.code!=='message_missing')throw error;}
-        if(pair&&source&&source.pairId===pair.id&&(pair.claude===peer.id||pair.codex===peer.id))value=this.message(source);
+    const frame=(text:string,key?:string)=>{inspected+=Buffer.byteLength(text);this.checkBytes(inspected);return{text,key,offset:0,references:referencesIn(text)};};
+    const append=(text:string)=>{if(text){bytes+=Buffer.byteLength(text);this.checkBytes(bytes);parts.push(text);}};
+    const stack=[frame(text)];
+    while(stack.length){
+      const current=stack.at(-1)!,next=current.references.next();
+      if(next.done){
+        append(current.text.slice(current.offset));stack.pop();
+        if(current.key){ancestors.delete(current.key);append('\n[/nxref]');}
+        continue;
       }
-      if(value===undefined)throw new BridgeError('ref_missing','nxref 不存在，或不属于当前会话及配对。');
-      append(`[nxref ${key}]\n`);append(this.expand(peer,value,next));append('\n[/nxref]');offset=match.index+'nxref:'.length+token.length;
+      const {kind,id,start,end}=next.value,key=kind+':'+id;
+      append(current.text.slice(current.offset,start));current.offset=end;
+      if(ancestors.has(key))throw new BridgeError('ref_cycle','nxref 引用存在循环。');
+      append(`[nxref ${key}]\n`);
+      let value=values.get(key);
+      if(value===undefined){value=this.referenced(peer,kind,id);values.set(key,value);}
+      ancestors.add(key);stack.push(frame(value,key));
     }
-    append(text.slice(offset));return parts.join('');
+    return parts.join('');
   }
-  private check(text:string):void{if(Buffer.byteLength(text)>limit)throw new BridgeError('ref_too_large','展开正文超过 256 KiB。');}
+  private referenced(peer:Peer,kind:Reference['kind'],id:string):string{
+    if(kind==='agent'){
+      const text=this.store.setting<string>(`ref:agent:${peer.id}:${id}`);if(text!==undefined)return text;
+    }else{
+      const pair=this.store.pairFor(peer.id);let source:Message|undefined;
+      try{source=this.store.message(id);}catch(error){if(!(error instanceof BridgeError)||error.code!=='message_missing')throw error;}
+      if(pair&&source&&source.pairId===pair.id&&(pair.claude===peer.id||pair.codex===peer.id))return this.message(source);
+    }
+    throw new BridgeError('ref_missing','nxref 不存在，或不属于当前会话及配对。');
+  }
+  private check(text:string):void{this.checkBytes(Buffer.byteLength(text));}
+  private checkBytes(bytes:number):void{if(bytes>limit)throw new BridgeError('ref_too_large','展开正文超过 256 KiB。');}
 }

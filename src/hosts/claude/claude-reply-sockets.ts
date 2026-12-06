@@ -3,6 +3,7 @@ import { chmodSync, lstatSync, statSync, type BigIntStats } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { DeliveryError } from '../../shared/errors.js';
+import { lineSplitter } from '../../shared/line-splitter.js';
 
 const CHECK_INTERVAL = 500;
 const socketNode = (address: string) => lstatSync(address, { bigint: true, throwIfNoEntry: false });
@@ -101,20 +102,16 @@ export class ClaudeReplySockets {
     socket.once('close', () => this.connections.delete(socket));
     socket.on('error', () => {});
     socket.setEncoding('utf8');
-    let buffer = '';
-    socket.on('data', chunk => {
-      buffer += chunk;
-      if (buffer.length > 65536) { socket.destroy(); return; }
-      let index: number;
-      while ((index = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, index);
-        buffer = buffer.slice(index + 1);
+
+    socket.on('data', lineSplitter(65536, {
+      line: line => {
         try {
           const receipt = JSON.parse(line);
           if (receipt.type === 'control' && receipt.action === 'peer_message_status') this.onReceipt(receipt);
         } catch {}
-      }
-    });
+      },
+      stopped: () => socket.destroyed,
+    }));
   }
 
   private closeListener(server: net.Server, address: string, bound?: BigIntStats): void {

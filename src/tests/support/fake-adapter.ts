@@ -16,6 +16,7 @@ export class FakeAdapter extends EventEmitter{
   bootstrapProbeKey?:CodexAdapter['bootstrapProbeKey'];
   ensured=0;
   woken:Peer[]=[];
+  continuations:{peerId:string;cause:'partner'|'notice'|'children'|'queue'}[]=[];
   connected:string[]=[];
   private injectionReceipts:(CodexContextReceipt&{callId:string})[]=[];
   private injectionTurn=0;
@@ -29,7 +30,7 @@ export class FakeAdapter extends EventEmitter{
     for(const message of value.messages??[]){this.injectionReceipts.push({messageId:message.message_id,callId,turnId:'persisted-history',itemId:callId});this.delivered.push({id:message.message_id,body:message.message,to:peer.id} as Message);}
     for(const notice of value.notices??[]){this.injectionReceipts.push({messageId:notice.notice_id,callId,turnId:'persisted-history',itemId:callId});this.injectedNotices.push({id:notice.notice_id,body:notice.message});}
   }
-  async continueInjected(peer:Peer,_endpoint:Endpoint){if(this.fail)throw this.fail;this.woken.push(peer);return'injection-turn-'+(++this.injectionTurn);}
+  async continueInjected(peer:Peer,_endpoint:Endpoint,cause:'partner'|'notice'|'children'|'queue'='partner'){if(this.fail)throw this.fail;this.continuations.push({peerId:peer.id,cause});this.woken.push(peer);return'injection-turn-'+(++this.injectionTurn);}
   async probe(_peer:Peer):Promise<RuntimeAvailability>{return{state:'reachable',reasons:[],checked_at:Date.now()};}
   async connect(address:string){this.connected.push(address);return{request:async()=>({})};}
   async routeExited(_peer:Peer,_endpoint:Endpoint):Promise<boolean>{return false;}

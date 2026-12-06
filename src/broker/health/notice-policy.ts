@@ -15,7 +15,9 @@ export function noticeTier(notice:RuntimeNotice):0|1|2|3|4{
   if(notice.source==='claude_auto_mode'||notice.source==='broker_outage')return notice.wake?4:3;
   return 3;
 }
-interface Admission {lastAt:number;kinds:Record<string,{at:number;severity:number;factKey?:string}>}
+interface KindCredit {at:number;severity:number;factKey?:string;sequence?:number}
+interface CreditSummary {lastAt?:number;kinds:Record<string,KindCredit>}
+interface Admission extends CreditSummary {sequence?:number;baseline?:CreditSummary;claims?:Record<string,CreditSummary>}
 
 
 export function noticeCanWake(notice:RuntimeNotice,_recipient:string):boolean{
@@ -45,22 +47,51 @@ export class HealthNoticePolicy {
   }
   private key(recipient:string):string{return 'healthNoticeAdmission:'+recipient;}
   private state(recipient:string):Admission|undefined{return this.storage.setting<Admission>(this.key(recipient));}
+  private merge(baseline:CreditSummary,credits:CreditSummary[]):CreditSummary{
+    const result={lastAt:baseline.lastAt,kinds:{...baseline.kinds}};
+    for(const credit of credits){
+      if(credit.lastAt!==undefined)result.lastAt=Math.max(result.lastAt??-Infinity,credit.lastAt);
+      for(const [kind,value] of Object.entries(credit.kinds))if((result.kinds[kind]?.sequence??0)<=(value.sequence??0))result.kinds[kind]=value;
+    }
+    return result;
+  }
+  private ledger(value:Admission|undefined):Admission{
+    const state=value??{kinds:{}};state.sequence??=0;state.claims??={};
+    state.baseline??={lastAt:state.lastAt,kinds:{...state.kinds}};
+    const projected=this.merge(state.baseline,Object.values(state.claims));
+
+    for(const [kind,credit] of Object.entries(state.kinds)){
+      const prior=projected.kinds[kind];
+      if(credit.sequence===undefined&&(!prior||credit.at!==prior.at||credit.severity!==prior.severity||credit.factKey!==prior.factKey))state.baseline.kinds[kind]={...credit,sequence:++state.sequence};
+    }
+    if(state.lastAt!==undefined&&state.lastAt>(projected.lastAt??-Infinity))state.baseline.lastAt=state.lastAt;
+    return state;
+  }
+  private save(recipient:string,state:Admission):void{
+    Object.assign(state,this.merge(state.baseline!,Object.values(state.claims!)));
+    this.storage.setSetting(this.key(recipient),state.lastAt===undefined?null:state);
+  }
   canWake(recipient:string,notice:RuntimeNotice):boolean{return noticeCanWake(notice,recipient);}
   sameFact(recipient:string,notice:RuntimeNotice):boolean{return notice.factKey!==undefined&&this.state(recipient)?.kinds[notice.kind??notice.source??'runtime']?.factKey===notice.factKey;}
   eligible(recipient:string,notice:RuntimeNotice,now=Date.now()):boolean{
+    return this.eligibleWithState(recipient,notice,now,this.state(recipient));
+  }
+  filterEligible(recipient:string,notices:RuntimeNotice[],now=Date.now()):RuntimeNotice[]{
+    const state=this.state(recipient);return notices.filter(notice=>this.eligibleWithState(recipient,notice,now,state));
+  }
+  private eligibleWithState(recipient:string,notice:RuntimeNotice,now:number,state:Admission|undefined):boolean{
     if(noticeTier(notice)<3)return false;
     if(notice.recipientSessionId!==undefined&&this.storage.getPeer?.(recipient)?.sessionId!==notice.recipientSessionId)return false;
     if(notice.subjectSession&&this.storage.getPeer?.(notice.subjectSession.id)?.sessionId!==notice.subjectSession.sessionId)return false;
     const retry=notice.retryBeforeSubmit===true;
     if(retry&&this.retryHold(recipient,notice))return false;
-    const state=this.state(recipient);
     const last=state?.kinds[notice.kind??notice.source??'runtime'];
     if(!retry&&notice.factKey!==undefined&&last?.factKey===notice.factKey)return false;
     if(notice.source==='takeover_permission_change'||notice.source==='takeover_permission_result')return true;
 
     if(!retry&&(notice.kind==='explicit_recovery'||notice.source==='managed_recovery'&&notice.factKey
       &&/^codex_recycle_(?:decision|result|held|acceptance_lapsed):/.test(notice.kind??'')))return true;
-    if(state&&now-state.lastAt<HEALTH_NOTICE_INTERVAL_MS)return false;
+    if(state?.lastAt!==undefined&&now-state.lastAt<HEALTH_NOTICE_INTERVAL_MS)return false;
     if(retry)return true;
 
     if(notice.source==='background_completed'&&notice.factKey!==undefined)return true;
@@ -68,7 +99,7 @@ export class HealthNoticePolicy {
     if(notice.phase==='recovery')return true;
     return !last||now-last.at>=HEALTH_NOTICE_REPEAT_MS||(notice.severity??1)>last.severity;
   }
-  admit(recipient:string,notices:RuntimeNotice[],now=Date.now()):void{
+  claim(recipient:string,batchId:string,notices:RuntimeNotice[],now=Date.now()):void{
     const observed=notices.length?this.observedEdge(recipient):undefined;
 
     for(const notice of notices){
@@ -78,8 +109,19 @@ export class HealthNoticePolicy {
     }
     notices=notices.filter(notice=>notice.consumesNoticeCredit!==false);
     if(!notices.length)return;
-    const state=this.state(recipient)??{lastAt:now,kinds:{}};state.lastAt=now;
-    for(const notice of notices)if(notice.phase!=='recovery')state.kinds[notice.kind??notice.source??'runtime']={at:now,severity:notice.severity??1,...(notice.factKey!==undefined?{factKey:notice.factKey}:{})};
-    this.storage.setSetting(this.key(recipient),state);
+    const state=this.ledger(this.state(recipient)),sequence=state.sequence!+1,credit:CreditSummary={lastAt:now,kinds:{}};state.sequence=sequence;
+    for(const notice of notices)if(notice.phase!=='recovery')credit.kinds[notice.kind??notice.source??'runtime']={at:now,sequence,severity:notice.severity??1,...(notice.factKey!==undefined?{factKey:notice.factKey}:{})};
+    state.claims![batchId]=credit;this.save(recipient,state);
+  }
+  admit(recipient:string,notices:RuntimeNotice[],now=Date.now()):void{
+    if(!notices.length)return;
+
+    const batchId=notices[0]!.id;this.claim(recipient,batchId,notices,now);this.resolve(recipient,batchId,true);
+  }
+  resolve(recipient:string,batchId:string,credited:boolean):void{
+    const value=this.state(recipient);if(!value?.claims?.[batchId])return;
+    const state=this.ledger(value),credit=state.claims![batchId]!;
+    if(credited)state.baseline=this.merge(state.baseline!,[credit]);
+    delete state.claims![batchId];this.save(recipient,state);
   }
 }

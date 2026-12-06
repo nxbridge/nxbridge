@@ -22,6 +22,26 @@ test('等待控制客户端关闭会等到容器内原生进程退出，无需�
   assert.equal(await ownedProcessState(identity),'dead','不能把发出关闭请求等同于原代次已退出');
 });
 
+test('控制容器和原生进程都已退出、尚未回收时写入请求，不因管道错误终止调用进程',{skip:process.platform==='darwin'},async t=>{
+  const home=temporary(t),script=path.join(home,'idle-control.mjs'),pidFile=path.join(home,'control.json');
+  writeFileSync(script,`import{writeFileSync}from'node:fs';import{createInterface}from'node:readline';writeFileSync(${JSON.stringify(pidFile)},JSON.stringify({pid:process.pid,parent:process.ppid}));createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.id)console.log(JSON.stringify({id:m.id,result:${JSON.stringify(codexInitializeResult)}}));});`,'utf8');
+  const control=await configClient({...DEFAULT_CONFIG,codexBinary:script,codexHome:home},home),{pid,parent}=JSON.parse(readFileSync(pidFile,'utf8')) as {pid:number;parent:number};
+  const disconnected=new Promise<void>(resolve=>control.once('disconnected',resolve));
+  const exited=(target:number)=>{
+    if(process.platform==='win32'){try{process.kill(target,0);return false;}catch{return true;}}
+    try{const stat=readFileSync(`/proc/${target}/stat`,'utf8');return stat.slice(stat.lastIndexOf(')')+2,stat.lastIndexOf(')')+3)==='Z';}catch{return true;}
+  };
+
+  assert.ok(![pid,parent].includes(process.pid));
+  if(process.platform==='linux'){const stat=readFileSync(`/proc/${parent}/stat`,'utf8');assert.equal(Number(stat.slice(stat.lastIndexOf(')')+2).split(' ')[1]),process.pid,'原生进程的父进程必须是本测试创建的控制容器');}
+  for(const target of [pid,parent])process.kill(target,'SIGKILL');
+
+  const end=Date.now()+10000;
+  while(!exited(pid)||!exited(parent)){assert.ok(Date.now()<end,'控制进程未退出');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);}
+  control.notify('after-exit');
+  await disconnected;await control.close();
+});
+
 test('固定原生入口的控制命令同样串行，非零退出只执行一次且不阻塞后续命令',async t=>{
   const home=temporary(t),script=path.join(home,'native.mjs'),lock=path.join(home,'exclusive'),calls=path.join(home,'calls');
   writeFileSync(script,`import{openSync,closeSync,unlinkSync,appendFileSync}from'node:fs';closeSync(openSync(${JSON.stringify(lock)},'wx'));appendFileSync(${JSON.stringify(calls)},process.argv.at(-1)+'\\n');setTimeout(()=>{unlinkSync(${JSON.stringify(lock)});console.log(process.argv.at(-1));process.exitCode=process.argv.at(-1)==='fail'?23:0;},60);`,'utf8');

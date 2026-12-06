@@ -56,10 +56,13 @@ Codex 插件包里的文件一旦有字节变化，用户就要在 Codex 里用 
 
 ### 模块之间的依赖方向
 
-- `npm run check` 会检查三条依赖方向：
-  1. `src/storage/` 不引用 `src/broker/`、`src/hosts/`、`src/integration/`；
-  2. `src/hosts/` 不引用 `src/broker/`；
-  3. `src/process/` 不引用 `src/hosts/`。
+- `npm run check` 会检查低层目录不引用高层目录：
+  1. `src/shared/` 不引用其他任何源码目录；
+  2. `src/storage/` 不引用 `src/broker/`、`src/hosts/`、`src/integration/`、`src/install/`、`src/app/`；
+  3. `src/config/` 不引用 `src/process/`、`src/ipc/` 以及 `src/broker/`、`src/hosts/`、`src/integration/`、`src/install/`、`src/app/`；
+  4. `src/process/` 不引用 `src/ipc/` 以及上面这五个目录；`src/ipc/` 不引用这五个目录；
+  5. `src/hosts/` 不引用 `src/broker/`；
+  6. 只有 `src/app/`（命令入口）自己能引用 `src/app/`。
 - 检查覆盖普通引用和纯类型引用、重新导出、字面量的动态 `import()` 和 `require`；测试目录（`src/tests/`、`src/native-tests/`）不在检查范围内。
 - 现有的违规记在 `tools/import-boundaries-baseline.json` 里，这份清单只许变短：新出现的违规在任何位置都会让检查失败；已经消除的违规如果还留在清单里，检查也会失败，所以修掉一处就要同时删掉对应的那一条。不要往清单里加新条目。
 - 检查脚本是 `tools/check-import-boundaries.mjs`，它自己的测试在 `tools/check-import-boundaries.test.mjs`。

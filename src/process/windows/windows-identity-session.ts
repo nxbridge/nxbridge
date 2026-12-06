@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { windowsHookIdentityHelper } from './windows-hook-identity.js';
 import {BridgeError} from '../../shared/errors.js';
 import { remainingTime } from '../../shared/time-budget.js';
+import { lineSplitter } from '../../shared/line-splitter.js';
 
 export interface WindowsHostIdentity {pid:number;parentPid:number;image:string;launchImage:string;procStart:string;procStartTicks:string;commandLine:string}
 
@@ -25,19 +26,20 @@ export class WindowsIdentitySession {
     return this.opening??=windowsHookIdentityHelper(this.home,timeout).then(binary=>{
       if(this.closed)throw new BridgeError('hook_identity_unavailable','身份查询助手已关闭。');
       const child=this.launch(binary);this.child=child;this.lastResponseAt=performance.now();
-      let buffer='';child.stdout.setEncoding('utf8');child.stderr.resume();
-      child.stdout.on('data',(chunk:string)=>{
-        buffer+=chunk;if(buffer.length>1024*1024){this.fail(new BridgeError('hook_identity_unavailable','身份查询响应超过限制。'),child);return;}
-        let at:number;while((at=buffer.indexOf('\n'))>=0){
-          const line=buffer.slice(0,at);buffer=buffer.slice(at+1);
+      child.stdout.setEncoding('utf8');child.stderr.resume();
+
+      child.stdout.on('data',lineSplitter(1024*1024,{
+        line:line=>{
           try{
-            const reply=JSON.parse(line),request=this.pending.get(reply.id);this.lastResponseAt=performance.now();if(!request)continue;
+            const reply=JSON.parse(line),request=this.pending.get(reply.id);this.lastResponseAt=performance.now();if(!request)return;
             clearTimeout(request.timer);this.pending.delete(reply.id);
-            if(reply.error){request.reject(new BridgeError('process_identity_unknown',String(reply.error)));continue;}
+            if(reply.error){request.reject(new BridgeError('process_identity_unknown',String(reply.error)));return;}
             request.resolve(reply.result as WindowsHostIdentity);
-          }catch{this.fail(new BridgeError('hook_identity_unavailable','身份查询响应格式错误。'),child);return;}
-        }
-      });
+          }catch{this.fail(new BridgeError('hook_identity_unavailable','身份查询响应格式错误。'),child);}
+        },
+        overflow:()=>this.fail(new BridgeError('hook_identity_unavailable','身份查询响应超过限制。'),child),
+        stopped:()=>this.child!==child,
+      }));
       child.once('error',()=>this.fail(new BridgeError('hook_identity_unavailable','身份查询助手无法启动。'),child));
       child.once('exit',()=>this.fail(new BridgeError('hook_identity_unavailable','身份查询助手已退出。'),child));
       child.stdin.on('error',()=>this.fail(new BridgeError('hook_identity_unavailable','身份查询管道已关闭。'),child));

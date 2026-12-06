@@ -222,11 +222,17 @@ function provenance<T>(home:string,write:boolean,read:(db:DatabaseSync)=>T):T{
 
       db.exec(                          embeddedSource("sql", `CREATE TABLE IF NOT EXISTS config_provenance (config_home TEXT PRIMARY KEY, data TEXT NOT NULL)`));
       db.exec('BEGIN IMMEDIATE');
-    }
+    }else db.exec('BEGIN');
     const result=read(db);
     if(write)db.exec('COMMIT');
     return result;
   }finally{db.close();}
+}
+
+function readProvenance<T>(home:string,empty:()=>T,read:(db:DatabaseSync)=>T):T{
+  if(!existsSync(provenanceFile(home)))return empty();
+
+  return provenance(home,false,db=>statement(db,                          embeddedSource("sql", `SELECT 1 FROM sqlite_schema WHERE type='table' AND name='config_provenance'`)).get()?read(db):empty());
 }
 
 function validWindow(window:unknown):window is CodexUserHookCandidate{
@@ -268,8 +274,7 @@ function get(db:DatabaseSync,configHome:string):ConfigProvenance{
 }
 
 function readTarget(home:string,configHome:string):ConfigProvenance{
-  if(!existsSync(provenanceFile(home)))return emptyState();
-  return provenance(home,false,db=>get(db,configHome));
+  return readProvenance(home,emptyState,db=>get(db,configHome));
 }
 
 function set(db:DatabaseSync,configHome:string,state:ConfigProvenance):void{
@@ -277,9 +282,10 @@ function set(db:DatabaseSync,configHome:string,state:ConfigProvenance):void{
 }
 
 type ReadStates={states:Map<string,ConfigProvenance>;invalid:Map<string,Error>};
+const emptyRead=():ReadStates=>({states:new Map(),invalid:new Map()});
 
 function readStates(db:DatabaseSync):ReadStates{
-  const result:ReadStates={states:new Map(),invalid:new Map()};
+  const result=emptyRead();
   for(const row of statement(db,                          embeddedSource("sql", `SELECT config_home,data FROM config_provenance`)).all()){
     const configHome=String(row.config_home);
     try{result.states.set(configHome,decode(row.data));}
@@ -289,8 +295,7 @@ function readStates(db:DatabaseSync):ReadStates{
 }
 
 function readAll(home:string):ReadStates{
-  if(!existsSync(provenanceFile(home)))return{states:new Map(),invalid:new Map()};
-  return provenance(home,false,readStates);
+  return readProvenance(home,emptyRead,readStates);
 }
 
 function mark(state:ConfigProvenance,window:CodexUserHookCandidate,at:number,cause:Mark['cause'],backendReload:boolean):void{
@@ -481,7 +486,7 @@ export class CodexUserHookGenerations {
       const group=byHome.get(window.configHome)??[];
       group.push(window);byHome.set(window.configHome,group);
     }
-    if(!states.size&&!byHome.size){this.living=[];this.updateView(states);errors.push(...initial.invalid.values());return;}
+    if(!states.size&&!byHome.size){this.living=[];this.modes.clear();this.updateView(states);errors.push(...initial.invalid.values());return;}
     const targets=new Map<string,CodexUserHookCandidate>();
     for(const state of states.values())for(const {window,bootId} of Object.values(state.marks))if(!predatesLinuxBoot(bootId))targets.set(generation(window),window);
     for(const window of eligible.values())targets.set(generation(window),window);
@@ -493,7 +498,7 @@ export class CodexUserHookGenerations {
       const caches=ownedCaches(this.home,configHome);
       if(caches.length)work.set(configHome,caches);
     }
-    this.living=[...eligible.values()].filter(window=>work.has(window.configHome)&&live.get(generation(window))==='alive');
+    const living=[...eligible.values()].filter(window=>work.has(window.configHome)&&live.get(generation(window))==='alive');
     const preview=readAll(this.home);
     const seeds=new Map<string,{legacy?:LegacyProvenance|null;approval?:ApprovalProvenance}>();
     if(!existsSync(path.join(this.home,'setup-pending.json'))){
@@ -538,29 +543,45 @@ export class CodexUserHookGenerations {
 
       for(const [configHome,state] of merge(readStates(db)))set(db,configHome,state);
     });
-    const current=readAll(this.home).states,marked=new Map<string,CodexUserHookCandidate>();
-    for(const state of current.values())for(const {window} of Object.values(state.marks))if(window.mode==='embedded')marked.set(generation(window),window);
-    for(const window of this.living)if(window.mode==='embedded')marked.set(generation(window),window);
-    for(const key of this.modes.keys())if(!marked.has(key))this.modes.delete(key);
-    await Promise.all([...marked].map(async ([key,window])=>{
-      if(!this.modes.has(key)&&live.get(key)==='alive'){
-        const mode=await this.io.serverMode(window);
-        if(mode)this.modes.set(key,mode);
-      }
+    const modes=new Map<string,'app-server'|'embedded'>(),toProbe=new Map<string,CodexUserHookCandidate>();
+    const collectMode=(window:CodexUserHookCandidate)=>{
+      if(window.mode==='daemon')return;
+      const key=generation(window),known=modes.get(key)??this.modes.get(key);
+      if(window.mode==='app-server')modes.set(key,'app-server');
+      else if(known)modes.set(key,known);
+      else if(live.get(key)==='alive')toProbe.set(key,window);
+    };
+    const collectPersisted=(states:ReadStates['states'])=>{
+      for(const state of states.values())for(const {window,bootId} of Object.values(state.marks))
+        if(!predatesLinuxBoot(bootId))collectMode(window);
+    };
+    for(const window of eligible.values())if(live.get(generation(window))!=='dead')collectMode(window);
+    collectPersisted(readAll(this.home).states);
+    await Promise.all([...toProbe].map(async ([key,window])=>{
+      if(modes.has(key))return;
+      const mode=await this.io.serverMode(window);
+      if(mode)modes.set(key,mode);
     }));
-    this.living=this.living.map(window=>window.mode==='embedded'?{...window,mode:this.modes.get(generation(window))??window.mode}:window);
-    const refinements=[...current].filter(([,state])=>Object.values(state.marks).some(({window})=>window.mode==='embedded'&&this.modes.get(generation(window))==='app-server'));
-    if(refinements.length)provenance(this.home,true,db=>{
-      const latest=readStates(db).states;
-      for(const [configHome] of refinements){
-        const state=latest.get(configHome);
-        if(!state)continue;
-        for(const {window} of Object.values(state.marks))if(window.mode==='embedded'&&this.modes.get(generation(window))==='app-server')window.mode='app-server';
+
+    let result=readAll(this.home);
+    collectPersisted(result.states);
+    const refinements=(states:ReadStates['states'])=>{
+      return [...states].flatMap(([configHome,state])=>{
+        const marks=Object.values(state.marks).filter(({window,bootId})=>window.mode==='embedded'&&!predatesLinuxBoot(bootId)&&modes.get(generation(window))==='app-server');
+        return marks.length?[{configHome,state,marks}]:[];
+      });
+    };
+    if(refinements(result.states).length)result=provenance(this.home,true,db=>{
+      const latest=readStates(db);
+      collectPersisted(latest.states);
+      for(const {configHome,state,marks} of refinements(latest.states)){
+        for(const {window} of marks)window.mode='app-server';
         set(db,configHome,state);
       }
+      return latest;
     });
-
-    const result=readAll(this.home);
+    this.modes=modes;
+    this.living=living.map(window=>window.mode==='embedded'&&modes.get(generation(window))==='app-server'?{...window,mode:'app-server'}:window);
     this.updateView(result.states);
     errors.push(...result.invalid.values());
   }

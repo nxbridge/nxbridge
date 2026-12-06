@@ -4,6 +4,60 @@ import {DeliveryHealth} from '../broker/health/delivery.js';
 import {deliveryHealthKey,emptyDeliveryCounts,runtimeNoticeText} from '../broker/health/contracts.js';
 import { fixture } from './support/broker-fixture.js';
 
+test('明确未提交可立即重排同一事实，不消费实际唤醒的冷却或去重',t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),health=f.broker.deliveryHealth;
+  const enqueue=(id:string)=>health.enqueue(pair.id,f.c.id,{id,source:'pair_anomaly',kind:'fault',factKey:'same-fault',message:'需要处理的同一事实',state:'pending'});
+  enqueue('first');assert.ok(health.prepare(pair.id,f.c.id,'first'));
+  health.outcome(pair.id,f.c.id,'first','pending');health.cancel(pair.id,f.c.id,'first');
+  enqueue('replacement');assert.ok(health.prepare(pair.id,f.c.id,'replacement'));
+  health.outcome(pair.id,f.c.id,'replacement','submitted');
+  enqueue('duplicate');assert.equal(health.get(pair.id,f.c.id,'duplicate'),undefined);
+});
+
+test('同一事实的并发消费者只领取一批，未知提交跨实例继续去重',async t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),health=f.broker.deliveryHealth;
+  for(const id of ['first','second'])health.enqueue(pair.id,f.c.id,{id,kind:'fault',factKey:'one-fact',message:'一份提醒',state:'pending'});
+  const results=await Promise.all(['first','second'].map(id=>Promise.resolve().then(()=>new DeliveryHealth(f.store).prepare(pair.id,f.c.id,id))));
+  assert.equal(results.filter(Boolean).length,1);assert.equal(results.find(Boolean)!.message,'一份提醒');
+  const restarted=new DeliveryHealth(f.store);assert.deepEqual(restarted.take(pair.id,f.c.id),[]);
+  restarted.enqueue(pair.id,f.c.id,{id:'after-restart',kind:'fault',factKey:'one-fact',message:'不能重放',state:'pending'});
+  assert.equal(restarted.get(pair.id,f.c.id,'after-restart'),undefined);
+  restarted.enqueue(pair.id,f.c.id,{id:'new-fact',kind:'other',factKey:'other',message:'后续通知',state:'pending'});
+  const credit=f.store.setting<any>('healthNoticeAdmission:'+f.c.id);assert.deepEqual(credit.claims,{});assert.equal(credit.kinds.fault.factKey,'one-fact');
+});
+
+test('较早的未提交回滚不能擦掉较新的已提交通知信用',t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),health=f.broker.deliveryHealth;
+  for(const id of ['older','newer']){
+    health.enqueue(pair.id,f.c.id,{id,kind:'explicit_recovery',factKey:id,message:id,state:'pending'});
+    assert.ok(health.prepare(pair.id,f.c.id,id));t.mock.timers.tick(1);
+  }
+  health.outcome(pair.id,f.c.id,'newer','submitted');health.outcome(pair.id,f.c.id,'older','pending');
+  const state=f.store.setting<any>('healthNoticeAdmission:'+f.c.id);assert.equal(state.kinds.explicit_recovery.factKey,'newer');
+  health.enqueue(pair.id,f.c.id,{id:'duplicate-newer',kind:'explicit_recovery',factKey:'newer',message:'不能重复',state:'pending'});
+  assert.equal(health.get(pair.id,f.c.id,'duplicate-newer'),undefined);
+  health.enqueue(pair.id,f.c.id,{id:'automatic',kind:'other',message:'仍限频',state:'pending'});assert.equal(health.prepare(pair.id,f.c.id,'automatic'),undefined);
+});
+
+test('旧版只更新摘要后，新版回滚仍保留旧版实际提交的信用',t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),health=f.broker.deliveryHealth,key='healthNoticeAdmission:'+f.c.id;
+  health.enqueue(pair.id,f.c.id,{id:'pending',kind:'pending',factKey:'pending',message:'尚未提交',state:'pending'});assert.ok(health.prepare(pair.id,f.c.id,'pending'));
+  const state=f.store.setting<any>(key);t.mock.timers.tick(1);state.lastAt=Date.now();state.kinds.legacy={at:Date.now(),severity:1,factKey:'committed'};f.store.setSetting(key,state);
+  health.outcome(pair.id,f.c.id,'pending','pending');assert.equal(f.store.setting<any>(key).kinds.legacy.factKey,'committed');
+  health.enqueue(pair.id,f.c.id,{id:'duplicate',kind:'legacy',factKey:'committed',message:'旧版已提交',state:'pending'});assert.equal(health.get(pair.id,f.c.id,'duplicate'),undefined);
+});
+
+test('忙碌前台领取普通通知时不夹带空闲限定通知，即使提交调用带有边界标记',async t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),health=f.broker.deliveryHealth;f.store.updatePeer(f.c.id,{state:'busy'});f.store.updatePeer(f.x.id,{owner:'nxbridge'});
+  health.enqueue(pair.id,f.c.id,{id:'regular',kind:'regular',tier:4,wake:true,message:'普通提醒',state:'pending'});
+  health.enqueue(pair.id,f.c.id,{id:'completion',source:'background_completed',kind:'completion',factKey:'turn',readyOnly:true,tier:4,wake:true,message:'只在空闲时提示',state:'pending'});
+  const notices=await(f.broker as any).runtimeHealth.prepareNotices({host:'claude',sessionId:f.c.sessionId,callId:'notice'},['regular'],true,true,true);
+  assert.equal(notices.length,1);assert.deepEqual(notices[0].componentIds,['regular']);assert.equal(notices[0].message,'普通提醒');
+  assert.equal(health.get(pair.id,f.c.id,'completion')?.admitted,undefined);
+});
+
 test('不同健康来源合并一次提交，共用持久的接收方一分钟闸门',t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),health=f.broker.deliveryHealth;
@@ -110,8 +164,7 @@ test('L2 决策通知确定未提交后可重新准入，同一前台边界最�
   health.enqueue(pair.id,f.c.id,{id,source:'managed_recovery',kind:'codex_recycle_decision:'+f.x.id,factKey:'same-decision',message:'等待当前接收方处理',tier:4,state:'pending'});
   const offer=()=>health.prepare(pair.id,f.c.id,id);
   assert.ok(offer());health.outcome(pair.id,f.c.id,id,'pending');
-  t.mock.timers.tick(59999);assert.equal(offer(),undefined,'未提交重试仍遵守一分钟限频');
-  t.mock.timers.tick(1);assert.ok(offer());health.outcome(pair.id,f.c.id,id,'pending');
+  assert.ok(offer(),'明确未提交的重试不消费实际唤醒冷却');health.outcome(pair.id,f.c.id,id,'pending');
   for(let index=0;index<5;index++){t.mock.timers.tick(60001);assert.equal(offer(),undefined);}
   assert.equal(health.retryHold(pair.id,f.c.id,id),'notice_retry_held');
   f.broker.turnEnds.begin(f.store.peer(f.c.id),'next-foreground');f.broker.turnEnds.stopped(f.store.peer(f.c.id),'next-foreground');

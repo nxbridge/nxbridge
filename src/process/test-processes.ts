@@ -8,7 +8,7 @@ import {delay} from '../shared/time.js';
 import {loadConfig} from '../config/load.js';
 import {runCli} from './host-command.js';
 import { matchesProcess, processAncestors, processIdentity, type ProcessIdentity } from './process.js';
-import {parseProcProcess,psEnvironment} from './posix/posix-process.js';
+import {parseProcProcess,psEnvironment,selectLinuxProcesses} from './posix/posix-process.js';
 import { ownedProcesses, ownedRecordState, processRegistryDirectory, processRegistryRoot, recordOwnedProcess, releaseRecordedProcesses, ownedContainerComplete, completeOwnedContainer, type OwnedProcessRecord } from './owned-processes.js';
 import { ownedProcessState, stopOwnedProcess, stopOwnedGroup } from './process-stop.js';
 import { stopWindowsJob } from './windows/windows-hook-identity.js';
@@ -113,12 +113,18 @@ export async function finishTestControl(control?:Control):Promise<void>{
 export async function recordTestDaemonDescendants(daemon:OwnedProcessRecord):Promise<void>{
   if(process.platform==='win32')return;
   const known=new Map(ownedProcesses(daemon.home).records.map(record=>[record.identity.pid+':'+record.identity.startedAt,record])),pending=[daemon.identity],seen=new Set(known.keys());
+  const linux=process.platform==='linux'?await selectLinuxProcesses(()=>true,performance.now()+2000,false):undefined;
   const execute=promisify(execFile);
   for(const parent of pending){
-    let output:string;
-    try{output=(await execute('/usr/bin/pgrep',['-P',String(parent.pid)],{env:psEnvironment(),timeout:2000})).stdout.trim();}
-    catch(error){if((error as {code?:number}).code===1)continue;throw error;}
-    for(const pid of output?output.split(/\s+/).map(Number):[]){
+    let pids:number[];
+    if(linux)pids=linux.flatMap(row=>row.parentPid===parent.pid?[row.pid]:[]);
+    else{
+      let output:string;
+      try{output=(await execute('/usr/bin/pgrep',['-P',String(parent.pid)],{env:psEnvironment(),timeout:2000})).stdout.trim();}
+      catch(error){if((error as {code?:number}).code===1)continue;throw error;}
+      pids=output?output.split(/\s+/).map(Number):[];
+    }
+    for(const pid of pids){
       let chain:ProcessIdentity[];
       try{chain=await processAncestors(pid,2);}catch(error){if((error as {code?:string}).code==='process_missing')continue;throw error;}
       const child=chain[0],actualParent=chain[1];
@@ -198,7 +204,7 @@ export async function cleanupTestProcesses(directory?:string):Promise<{pids:numb
     if(record.identity.pid===process.pid)continue;
     const key=record.identity.pid+':'+record.identity.startedAt;pids.push(record.identity.pid);identities.set(key,record.identity);
     if(record.windowsHolder){pids.push(record.windowsHolder.pid);identities.set(record.windowsHolder.pid+':'+record.windowsHolder.startedAt,record.windowsHolder);}
-    try{if(record.windowsJob){if(!ownedContainerComplete(record))try{await stopWindowsJob(record.windowsJob,record.identity);completeOwnedContainer(record);}catch(error){if(!ownedContainerComplete(record))throw error;}if(record.windowsHolder)await stopOwnedProcess(record.windowsHolder);}else if(record.posixGroup){if(!ownedContainerComplete(record)){await stopOwnedGroup(record.identity);completeOwnedContainer(record);}}else await stopOwnedProcess(record.identity);}catch(error){notes.push(`测试进程 ${key} 的最终回收未完成：${describeError(error)}`);}
+    try{if(record.windowsJob){if(!ownedContainerComplete(record))try{await stopWindowsJob(record.windowsJob,record.identity,undefined,undefined,record.windowsHolder);completeOwnedContainer(record);}catch(error){if(!ownedContainerComplete(record))throw error;}if(record.windowsHolder)await stopOwnedProcess(record.windowsHolder);}else if(record.posixGroup){if(!ownedContainerComplete(record)){await stopOwnedGroup(record.identity);completeOwnedContainer(record);}}else await stopOwnedProcess(record.identity);}catch(error){notes.push(`测试进程 ${key} 的最终回收未完成：${describeError(error)}`);}
   }
   const remaining=externalHomes(directory,controls,ownershipNotes).filter(home=>allowed(home)).flatMap(home=>ownedProcesses(home).records.filter(record=>record.scope===process.env.NXBRIDGE_TEST_SCOPE));
   for(const record of remaining)if(await ownedRecordState(record)!=='dead')notes.push(`隔离进程 ${record.identity.pid}/${record.identity.startedAt} 尚未核验退出；归属证据保留于 ${processRegistryRoot()}`);

@@ -5,9 +5,16 @@ export class HumanTurns {
   latest = new WeakMap();
   input = new WeakMap();
   begin(context) {
-    const entry={before:this.latest.get(context)};
+    const entry={before:this.latest.get(context),previous:this.input.get(context)};
     this.input.set(context,entry);
     return entry;
+  }
+
+
+  yieldTo(context,entry,text) {
+    if(this.input.get(context)!==entry)return;
+    const previous=entry.previous;
+    if(previous&&!(typeof text==='string'&&previous.text===text))this.input.set(context,previous);else this.input.delete(context);
   }
   matches(candidate, text) {
     return candidate.text === text || candidate.command && text.includes('<command-name>/' + candidate.command + '</command-name>');
@@ -29,6 +36,7 @@ export class HumanTurns {
   }
   submit(context, event, result, before, entry, origin) {
     if (result?.drop !== undefined || typeof result?.text !== 'string') return false;
+    if (entry) entry.text = result.text;
     const current = this.latest.get(context);
 
     const candidate = { after: event.turnId ?? before?.turnId, text: result.text, command: event.command?.name,entry,origin };

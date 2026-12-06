@@ -1,12 +1,12 @@
 import {embeddedSource} from "../shared/embedded-source.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {isElevated,privateDirectory} from '../process/permissions.js';
-import {ownedSocketDirectory} from '../shared/local-paths.js';
+import {socketDirectory} from '../ipc/home.js';
 import {windowsTool,windowsPowerShell} from '../shared/windows-tools.js';
 import {PACKAGE_ROOT} from '../shared/package-location.js';
 import { processIdentity } from '../process/process.js';
@@ -14,6 +14,31 @@ import { processRegistryDirectory } from '../process/owned-processes.js';
 import { preparePlugins } from '../install/setup.js';
 import { registerTestDirectory } from '../process/test-processes.js';
 import { temporary } from './support/temporary.js';
+import { overrideEnvironment } from './support/environment.js';
+import {readWindowsAncestors,windowsHelperStatus,windowsHookIdentityHelper,windowsTemporaryDirectory,withWindowsIdentityHome} from '../process/windows/windows-hook-identity.js';
+
+test('Windows 临时助手拒绝其他用户可修改的目录，单独创建当前用户私有暂存',{skip:process.platform!=='win32',timeout:30000},async t=>{
+  const unsafe=path.join(temporary(t),'shared-temp');mkdirSync(unsafe);
+  const execute=promisify(execFile),shell=windowsPowerShell(),target=path.join(unsafe,'bridge');
+  const inspect=(directory:string,script:string)=>execute(shell,['-NoLogo','-NoProfile','-NonInteractive','-Command',script],{
+    windowsHide:true,env:{...process.env,NXBRIDGE_TEST_DIRECTORY:directory},
+  });
+  await inspect(unsafe,"$item=[IO.DirectoryInfo]::new($env:NXBRIDGE_TEST_DIRECTORY); $acl=$item.GetAccessControl(); $sid=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'); $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'Modify','ContainerInherit,ObjectInherit','None','Allow')); $item.SetAccessControl($acl)");
+  await assert.rejects(windowsHookIdentityHelper(target),{code:'native_identity_unavailable',message:/untrusted writes/});
+  assert.equal(windowsHelperStatus(target).prepared,false);
+  const saved={TEMP:process.env.TEMP,TMP:process.env.TMP};let scratch:string;
+  try{process.env.TEMP=process.env.TMP=unsafe;scratch=realpathSync(await windowsTemporaryDirectory());}
+  finally{
+    for(const [key,value]of Object.entries(saved))if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+  t.after(()=>{assert.equal(realpathSync(scratch),scratch);rmSync(scratch,{recursive:true});});
+  assert.ok(path.relative(unsafe,scratch).startsWith('..'+path.sep));
+  const {stdout}=await inspect(scratch,"$acl=[IO.DirectoryInfo]::new($env:NXBRIDGE_TEST_DIRECTORY).GetAccessControl();$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $acl.AreAccessRulesProtected -and @($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])|Where-Object {$_.IdentityReference.Value -ne $sid}).Count -eq 0");
+  assert.equal(stdout.trim(),'True');
+  const junction=path.join(path.dirname(unsafe),'junction');symlinkSync(scratch,junction,'junction');
+  await assert.rejects(windowsHookIdentityHelper(path.join(junction,'bridge')),{code:'native_identity_unavailable',message:/reparse point/});
+  assert.equal((await readWindowsAncestors(process.pid,1,10000,scratch)).ancestors[0]?.pid,process.pid);
+});
 
 test('Windows 系统工具使用绝对路径，遵循系统目录优先级并保留空格', t => {
   const previous = { SystemRoot: process.env.SystemRoot, windir: process.env.windir };
@@ -45,7 +70,7 @@ test('Windows 权限初始化暂时失败后重试，既不缓存失败也不跳
   const directory=path.join(temporary(t),'private'),systemRoot=process.env.SystemRoot;
   try{
     process.env.SystemRoot=path.join(directory,'不存在的系统目录');
-    await assert.rejects(privateDirectory(directory));
+    await assert.rejects(withWindowsIdentityHome(path.join(path.dirname(directory),'helper'),()=>privateDirectory(directory)));
   }finally{if(systemRoot===undefined)delete process.env.SystemRoot;else process.env.SystemRoot=systemRoot;}
   await privateDirectory(directory);
   const {stdout}=await promisify(execFile)(windowsPowerShell(),['-NoLogo','-NoProfile','-NonInteractive','-Command','[IO.DirectoryInfo]::new($env:NXBRIDGE_TEST_DIRECTORY).GetAccessControl().AreAccessRulesProtected'],{windowsHide:true,env:{...process.env,NXBRIDGE_TEST_DIRECTORY:directory}});
@@ -74,7 +99,10 @@ test('Windows 显式安装修复旧 H 子文件、长路径 socket 和本安装�
   if(!await isElevated()){t.skip('需要提权构造旧版高完整性标签');return;}
   const previous=process.env.NXBRIDGE_PROCESS_REGISTRY;
   t.after(()=>{if(previous===undefined)delete process.env.NXBRIDGE_PROCESS_REGISTRY;else process.env.NXBRIDGE_PROCESS_REGISTRY=previous;});
-  const root=temporary(t),home=path.join(root,'long-private-home-'+'x'.repeat(35)),registry=path.join(root,'processes'),socket=ownedSocketDirectory(home);
+  const root=temporary(t),home=path.join(root,'long-private-home-'+'x'.repeat(35)),registry=path.join(root,'processes');
+  const restore=overrideEnvironment({LOCALAPPDATA:path.dirname(root)});
+  let socket:string;
+  try{socket=await socketDirectory(home);}finally{restore();}
   assert.notEqual(socket,path.join(home,'run'));
   registerTestDirectory(socket);t.after(()=>{if(existsSync(socket))rmSync(socket,{recursive:true});});
   process.env.NXBRIDGE_PROCESS_REGISTRY=registry;

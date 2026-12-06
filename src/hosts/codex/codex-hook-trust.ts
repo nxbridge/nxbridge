@@ -40,6 +40,7 @@ export async function readCodexHookTrust(config:BridgeConfig,home:string,configH
 }
 
 const cacheLifetime=60000;
+const pathKey=(file:string)=>process.platform==='win32'?file.toLowerCase():file;
 
 function trustPaths(home:string,cwd:string):[home:string,cwd:string]|undefined{
 
@@ -50,7 +51,7 @@ function trustPaths(home:string,cwd:string):[home:string,cwd:string]|undefined{
 type FileStamp=[file:string,metadata:string];
 
 function fileStamp(file:string,info:BigIntStats):FileStamp{
-  return [file,`${info.dev}:${info.ino}:${info.mode}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`];
+  return [pathKey(file),`${info.dev}:${info.ino}:${info.mode}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`];
 }
 
 function addConfigStamp(stamps:FileStamp[],file:string):void{
@@ -78,7 +79,7 @@ function trustStamp(home:string,cwd:string):string|undefined{
   try{
 
     const stamps:FileStamp[]=[home,cwd].map(directory=>{
-      const info=statSync(directory,{bigint:true});return[directory,`${info.dev}:${info.ino}`];
+      const info=statSync(directory,{bigint:true});return[pathKey(directory),`${info.dev}:${info.ino}`];
     });
     addConfigStamp(stamps,path.join(home,'config.toml'));
     addTreeStamps(stamps,path.join(home,'.hook-trust'));
@@ -116,13 +117,13 @@ export class CodexHookTrust {
   }
   snapshot(configHome:string,cwd:string):{trust:HookTrust;revision?:string;checkedAt?:number}{
     const paths=trustPaths(configHome,cwd);if(!paths)return{trust:'unknown'};
-    const entry=this.checks.get(JSON.stringify(paths));
+    const entry=this.checks.get(JSON.stringify(paths.map(pathKey)));
     if(!entry?.stamp||!stillCurrent(entry,trustStamp(...paths)))return{trust:'unknown'};
     return{trust:entry.settled?.result??'unknown',revision:entry.stamp,checkedAt:entry.settled?.at};
   }
   check(configHome:string,cwd:string,options:{refreshExpired?:boolean}={}):Promise<HookTrust>{
     const paths=trustPaths(configHome,cwd);if(!paths)return Promise.resolve('unknown');
-    const key=JSON.stringify(paths),stamp=trustStamp(...paths),previous=this.checks.get(key);
+    const key=JSON.stringify(paths.map(pathKey)),stamp=trustStamp(...paths),previous=this.checks.get(key);
     if(previous){
       const valid=stillCurrent(previous,stamp);
       if(!previous.settled||valid&&(options.refreshExpired===false||Date.now()-previous.settled.at<cacheLifetime))return previous.work;

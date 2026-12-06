@@ -128,7 +128,11 @@ export class CodexOwnedRoutes {
   }
 
   revoke(address:string,threadId?:string,rpc?:RpcClient):void{
-    for(const [id,entry] of this.subscriptions)if(entry.address===address&&(!threadId||entry.sessionId===threadId)&&(!rpc||entry.rpc===rpc))this.subscriptions.delete(id);
+    for(const [id,entry] of this.subscriptions)if(entry.address===address&&(threadId===undefined||entry.sessionId===threadId)&&(!rpc||entry.rpc===rpc))this.subscriptions.delete(id);
+  }
+
+  prune(peers:ReadonlyMap<string,unknown>):void{
+    for(const [id,entry] of this.subscriptions)if(!peers.has(entry.memberId))this.subscriptions.delete(id);
   }
 
   reconcile(route:OwnedCodexRoute,attach:()=>Promise<unknown>):Promise<unknown>|undefined{

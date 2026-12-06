@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { RpcClient, clearRpcFaults, type RpcMessage } from '../ipc/rpc.js';
 import { readCodexThread, readCodexItems } from '../hosts/codex/codex-evidence.js';
 import {TurnHealthTracker} from '../broker/health/turn-health.js';
@@ -8,6 +9,8 @@ import { CodexOwnedRoutes, type OwnedCodexRoute } from '../hosts/codex/codex-own
 import { RuntimeRecoveryHold } from '../shared/errors.js';
 import { CodexAdapter } from '../hosts/codex/adapter.js';
 import { DEFAULT_CONFIG } from '../config/defaults.js';
+import { runtimeFor, saveManagedRuntime } from '../hosts/managed-runtimes.js';
+import { managedMarker } from '../install/installation.js';
 import { temporary } from './support/temporary.js';
 
 function mockRpc(handle:(message:RpcMessage)=>unknown,endpoint?:string){
@@ -76,6 +79,111 @@ function delayedNative(){
   },()=>{},'test://passive-native-reply');
   return{rpc,sent,ready:()=>{ready=true;}};
 }
+
+for(const kind of ['user','owned_child'] as const)test('真实适配器的布尔许可保留迟到成功证据，不把慢读取永久封锁：'+kind,async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const adapter=new CodexAdapter(DEFAULT_CONFIG,temporary(t)),f=delayedNative();
+  t.after(()=>{f.rpc.close();adapter.close();});
+  (adapter as any).clients.set(f.rpc.endpoint,f.rpc);
+  let scope:unknown;
+  if(kind==='owned_child'){
+    const runtime={id:'runtime',peerId:'member',sessionId:'parent',endpoint:f.rpc.endpoint,pid:123,procStart:'native'};
+    ((adapter as any).ownedRoutes as CodexOwnedRoutes).subscribed({peer:{id:'member',host:'codex',owner:'nxbridge',sessionId:'root'},endpoint:{peerId:'member',mode:'app-server',address:f.rpc.endpoint!,epoch:'child',runtimeId:'runtime',pid:123,procStart:'native',active:true}} as OwnedCodexRoute,f.rpc);
+    scope=(adapter as any).ownedNativeScope(runtime);
+  }
+  (adapter as any).installThreadGuard(f.rpc,f.rpc.endpoint,(id:string,method:string)=>(adapter as any).observationPermit(f.rpc.endpoint,id,f.rpc,scope,method));
+  const failed=assert.rejects(f.rpc.request('thread/read',{threadId:'root'},{timeout:750}),{code:'native_thread_unconfirmed'});
+  t.mock.timers.tick(750);await failed;await new Promise<void>(resolve=>setImmediate(resolve));
+  await assert.rejects(f.rpc.request('thread/read',{threadId:'root'}),{code:'native_thread_wedged'});
+  f.rpc.receive({id:f.sent[0]!.id,result:{thread:{id:'root'}}});
+  f.ready();assert.equal((await f.rpc.request('thread/read',{threadId:'root'})).thread.id,'root');
+});
+
+test('原生删除回执撤销旧创建根，缺少线程编号的卸载状态不能撤销其他线程',async t=>{
+  const adapter=new CodexAdapter(DEFAULT_CONFIG,temporary(t)),address='test://delete-created',runtime={id:'runtime',peerId:'member',pid:123,procStart:'native'};
+  const rpc=new CodexNativeRpc(message=>queueMicrotask(()=>rpc.receive({id:message.id,result:{}})),()=>{},address),routes=(adapter as any).ownedRoutes as CodexOwnedRoutes;
+  t.after(()=>adapter.close());(adapter as any).installPool(address,rpc);
+  const route=(id:string)=>({peer:{id:'member',host:'codex',owner:'nxbridge',sessionId:id},endpoint:{peerId:'member',mode:'app-server',address,epoch:id,runtimeId:'runtime',pid:123,procStart:'native',active:true}} as OwnedCodexRoute);
+  routes.created(route('old'),rpc);assert.equal(routes.nativeRoot(address,rpc,runtime),'old');
+  await rpc.request('thread/delete',{threadId:'old'},{mutation:true});routes.created(route('new'),rpc);
+  assert.equal(routes.nativeRoot(address,rpc,runtime),'new');
+  const observed:string[]=[];adapter.on('native',({message})=>observed.push(message.params.threadId));
+  for(const threadId of [undefined,'',0,null]){
+    rpc.receive({method:'thread/status/changed',params:{threadId,status:{type:'notLoaded'}}});
+    rpc.receive({method:'thread/deleted',params:{threadId}});
+    assert.equal(routes.nativeRoot(address,rpc,runtime),'new');
+  }
+  assert.deepEqual(observed,[]);
+  rpc.receive({method:'thread/deleted',params:{threadId:'new'}});assert.equal(routes.nativeRoot(address,rpc,runtime),undefined);
+  assert.deepEqual(observed,['new']);
+});
+
+test('自动审核降级实际重建后台时，删除回执只撤销原创建路由',async t=>{
+  const home=temporary(t),adapter=new CodexAdapter(DEFAULT_CONFIG,home),address='unix://creation-fallback',id=randomUUID();
+  t.after(()=>adapter.close());
+  const peer={id:'member',host:'codex',owner:'nxbridge',sessionId:null,cwd:home,name:'后台'} as OwnedCodexRoute['peer'];
+  const runtime={id,peerId:peer.id,endpoint:address,owner:managedMarker(home),kind:'owned' as const,state:'ready' as const,dedicated:true,
+    configHome:home,createdAt:Date.now(),pid:123,procStart:'native'};
+  saveManagedRuntime(home,runtime);
+  const routes=(adapter as any).ownedRoutes as CodexOwnedRoutes,calls:string[]=[];
+  let starts=0,rootBeforeReplacement:string|undefined;
+  const rpc=new CodexNativeRpc(message=>{
+    const method=message.method??'';calls.push(method);
+    let result:unknown={};
+    if(method==='thread/start'){
+      const first=++starts===1;
+      if(!first)rootBeforeReplacement=routes.nativeRoot(address,rpc,runtime);
+      result={thread:{id:first?'abandoned':'replacement',cwd:home,status:{type:'idle'}},
+        approvalsReviewer:'user',approvalPolicy:first?'on-request':'never',sandbox:{type:first?'workspaceWrite':'dangerFullAccess'}};
+    }
+    if(method==='thread/loaded/list')result={data:[]};
+
+    queueMicrotask(()=>rpc.receive({id:message.id,result}));
+  },()=>{},address);
+  (adapter as any).installPool(address,rpc,runtime);
+  const sibling={
+    peer:{...peer,id:'sibling',sessionId:'sibling-root'},
+    endpoint:{peerId:'sibling',address,epoch:'other',runtimeId:id,pid:runtime.pid,procStart:runtime.procStart,mode:'app-server',active:true,seenAt:Date.now()},
+  } as OwnedCodexRoute;
+  routes.subscribed(sibling,rpc);
+  t.mock.method(adapter,'ensureEndpoint',async()=>address);
+  const registered=await adapter.create(peer,undefined,undefined,'prompting');
+  assert.equal(registered.sessionId,'replacement');
+  assert.deepEqual(calls,['thread/start','thread/delete','thread/loaded/list','thread/start','thread/name/set','thread/settings/update']);
+  assert.equal(rootBeforeReplacement,undefined);
+  assert.equal(routes.nativeRoot(address,rpc,runtime),'replacement');
+  assert.equal(routes.permits(sibling,rpc),true);
+  assert.equal(runtimeFor(home,{id})?.value.sessionId,'replacement');
+});
+
+test('Codex 维护回收已退役的路由缓存，保留已登记端点和进行中的失效证据',t=>{
+  const adapter=new CodexAdapter(DEFAULT_CONFIG,temporary(t)),kept='unix://held|path.sock',retired='unix://retired.sock';
+  t.after(()=>adapter.close());
+  const state=adapter as unknown as {invalidated:Map<string,number>;configHomes:Map<string,string>;disabledMembers:Set<string>;connecting:Map<string,Promise<RpcClient>>};
+  const peer={id:'retained',host:'codex',owner:'nxbridge',sessionId:'root'} as OwnedCodexRoute['peer'];
+  const endpoint={peerId:peer.id,address:kept,epoch:kept,active:true} as OwnedCodexRoute['endpoint'];
+  for(const address of [kept,retired]){state.configHomes.set(address,'配置');state.invalidated.set(address+'|root',1);}
+  state.disabledMembers.add('retained');state.disabledMembers.add('forgotten');
+  const members=new Map([[peer.id,peer]]);
+  const opening=new RpcClient(()=>{},()=>{});
+  state.connecting.set(retired,Promise.resolve(opening));
+  adapter.prune(members,[endpoint]);assert.equal(state.invalidated.has(retired+'|root'),true);
+  state.connecting.delete(retired);opening.close();
+  adapter.prune(members,[endpoint]);
+  assert.deepEqual([...state.configHomes.keys()],[kept]);
+  assert.deepEqual([...state.invalidated.keys()],[kept+'|root']);
+  assert.deepEqual([...state.disabledMembers],['retained']);
+});
+
+test('封存与原生写入背压先于写前记账，明确未发送不改写成断线未知',async t=>{
+  let submitted=0,sent=0;
+  const rpc=new CodexNativeRpc(()=>{sent++;},()=>{},'test://before-wire',undefined,()=>{throw new RuntimeRecoveryHold('rpc_backpressure','写队列尚未就绪。');});
+  t.after(()=>rpc.close());
+  await assert.rejects(rpc.request('turn/start',{threadId:'root'},{mutation:true,writeAhead:()=>{submitted++;}}),{code:'rpc_backpressure',uncertain:false,phase:'prepare'});
+  rpc.seal();
+  await assert.rejects(rpc.request('turn/start',{threadId:'root'},{mutation:true,writeAhead:()=>{submitted++;}}),{code:'handoff_sealed',uncertain:false,phase:'prepare'});
+  assert.equal(submitted,0);assert.equal(sent,0);
+});
 
 test('被动迟到回执只保留有限旧请求，丢弃与断线都不能调用旧成功回调',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
@@ -170,7 +278,7 @@ test('同线程控制超时后保留写入不确定性，重复核验只用独�
   assert.equal((await rpc.request('thread/read',{threadId:'root'})).thread.id,'root');
 });
 
-for(const method of ['thread/unloaded','thread/closed','thread/archived','thread/status/changed'])test('短超时探测停止追加线程请求，'+method+' 解除等待后仍核验新订阅',async t=>{
+for(const method of ['thread/unloaded','thread/closed','thread/archived','thread/deleted','thread/status/changed'])test('短超时探测停止追加线程请求，'+method+' 解除等待后仍核验新订阅',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});let allow=false;
   const sent:RpcMessage[]=[];
   const rpc=new CodexNativeRpc(message=>{
@@ -275,6 +383,25 @@ test('轮次概要单次共享，不拉取全量；线程不支持不污染其�
   await readCodexThread(rpc,'old');assert.equal(requests.filter(v=>v.method==='thread/turns/list').length,1);
   assert.deepEqual((await readCodexThread(rpc,'new',{turnId:'old'})).turns?.map(v=>v.id),['old','new']);
   assert.equal((await readCodexItems(rpc,'old')).complete,true);
+});
+
+test('等待轮次证据与普通读取独立合并，补页遇循环或预算上限仍保留未知',async t=>{
+  const {rpc,requests}=mockRpc(({method,params})=>{
+    if(method==='thread/read')return {thread:{id:params.threadId}};
+    if(params.threadId==='loop')return {data:[{id:params.cursor??'latest',status:'completed'}],nextCursor:'same'};
+    if(params.threadId==='long')return {data:[{id:params.cursor??'latest',status:'completed'}],nextCursor:String(Number(params.cursor??0)+1)};
+    if(params.cursor==='older')return {data:[{id:'waiting',status:'failed'}]};
+    return {data:[{id:'newer',status:'completed'}],nextCursor:'older'};
+  });
+  t.after(()=>rpc.close());
+  const [recent,older]=await Promise.all([readCodexThread(rpc,'thread'),readCodexThread(rpc,'thread',{turnIds:['waiting']})]);
+  assert.deepEqual(recent.turns?.map(turn=>turn.id),['newer']);
+  assert.deepEqual(older.turns?.map(turn=>turn.id),['waiting','newer']);
+  for(const [threadId,pages] of [['loop',2],['long',4]] as const){
+    const observed=await readCodexThread(rpc,threadId,{turnIds:['missing']});
+    assert.equal(observed.turns?.some(turn=>turn.id==='missing'),false);
+    assert.equal(requests.filter(request=>request.method==='thread/turns/list'&&request.params.threadId===threadId).length,pages);
+  }
 });
 
 test('条目从最新页读取；超预算不推进边界或声称缺席，后续新增仍可读',async t=>{

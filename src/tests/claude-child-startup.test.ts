@@ -12,6 +12,7 @@ import {ensureHome} from '../ipc/home.js';
 import {listenBroker} from '../ipc/ipc.js';
 import {liveProcess,processIdentity} from '../process/process.js';
 import {currentLinuxBootId,processRegistryDirectory,recordOwnedProcess,forgetOwnedProcess,rememberOwnedChild,releaseOwnedProcess,type OwnedProcessRecord} from '../process/owned-processes.js';
+import {ownedProcessState} from '../process/process-stop.js';
 import {temporaryDirectory} from './support/temporary.js';
 import {registration} from './support/registration.js';
 
@@ -57,6 +58,24 @@ test('明确没有提交的 worker 启动失败可重试，失败回执只更新
     await assert.rejects(ensureClaudeChild(f.home,f.config,f.peer,undefined,undefined,async()=>{throw Error('创建前拒绝');}),/创建前拒绝/);
     const record=claudeChild(f.home,f.peer.id)!;assert.equal(record.phase,'failed');assert.ok(record.launchId);assert.notEqual(record.launchId,previous);previous=record.launchId;
   }
+  assert.equal(existsSync(f.marker),false);
+});
+
+test('状态查询之后 worker 才退出时，先回收旧原生进程再另起 worker',linux,async t=>{
+  const f=await setup(t);
+  const idle=async(role:'claude-worker'|'claude-child')=>{
+    const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'}),closed=once(child,'exit');await once(child,'spawn');
+    const owned=await rememberOwnedChild(f.home,child,role,{peerId:f.peer.id});assert.ok(owned);
+    t.after(async()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();await closed;forgetOwnedProcess(owned);});
+    return{child,closed,identity:owned.identity};
+  };
+  const worker=await idle('claude-worker'),native=await idle('claude-child');
+  const record:ClaudeChildRecord={...f.record,phase:'starting',worker:worker.identity,native:native.identity};atomicJson(claudeChildFile(f.home,f.peer.id),record);
+
+  const server=await listenBroker(f.home,async()=>{worker.child.kill('SIGKILL');await worker.closed;return record;},record.address);t.after(()=>server.close());
+  const abort=Error('测试在实际派生 worker 前结束');let nativeAtLaunch:string|undefined;
+  await assert.rejects(ensureClaudeChild(f.home,f.config,f.peer,async()=>{nativeAtLaunch=await ownedProcessState(native.identity);throw abort;}),error=>error===abort);
+  assert.equal(nativeAtLaunch,'dead','另起 worker 前必须先回收旧 worker 留下的原生进程');
   assert.equal(existsSync(f.marker),false);
 });
 

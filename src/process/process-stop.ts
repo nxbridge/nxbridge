@@ -3,7 +3,7 @@ import {delay} from '../shared/time.js';
 import { stopWindowsProcess } from './windows/windows-hook-identity.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { psEnvironment } from './posix/posix-process.js';
+import {psEnvironment,selectLinuxProcesses} from './posix/posix-process.js';
 import {BridgeError} from '../shared/errors.js';
 
 export type OwnedIdentity=Pick<ProcessIdentity,'pid'|'startedAt'>;
@@ -50,6 +50,7 @@ export async function stopOwnedProcess(identity:OwnedIdentity,options:{timeout?:
 }
 
 async function groupRunning(pid:number):Promise<boolean>{
+  if(process.platform==='linux')return(await selectLinuxProcesses(row=>row.group===pid&&row.session===pid,performance.now()+2000,false)).length>0;
   try{
     const selection=process.platform==='darwin'?['-p',(await promisify(execFile)('/usr/bin/pgrep',['-g',String(pid)],{env:psEnvironment(),timeout:2000})).stdout.trim().split(/\s+/).join(',')]:['-s',String(pid)];
     const {stdout}=await promisify(execFile)(process.platform==='darwin'?'/bin/ps':'ps',[...selection,'-o','pgid=,stat='],{env:psEnvironment(),timeout:2000});

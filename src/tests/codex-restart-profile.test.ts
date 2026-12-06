@@ -8,7 +8,7 @@ import path from 'node:path';
 import { codexRestartSourceId, completeRestartProfile, exitedRestartProfileSource, pendingCodexRestartSource, pendingRestartVerification, prepareRestartProfile, stoppedCodexRestartSource } from '../hosts/codex/codex-restart-profile.js';
 import { CodexAdapter } from '../hosts/codex/adapter.js';
 import { DEFAULT_CONFIG } from '../config/defaults.js';
-import { readSessionProfile, resumeSession, snapshotLiveSession, verifyResumedSession, requireExactRestartProfile, readLiveServiceTier, verifyRestartProfileCurrent, type SessionProfile } from '../hosts/codex/codex-session-profile.js';
+import { readSessionProfile, resumeSession, snapshotLiveSession, verifyResumedSession, requireExactRestartProfile, readLiveServiceTier, verifyRestartProfileCurrent, planCodexResume, sandboxCandidate, type SessionProfile } from '../hosts/codex/codex-session-profile.js';
 import { removeManagedRuntime, runtimeFor, saveManagedRuntime, type ManagedRuntime } from '../hosts/managed-runtimes.js';
 import { managedMarker } from '../install/installation.js';
 import type { RpcClient } from '../ipc/rpc.js';
@@ -25,6 +25,25 @@ const snapshot=(sessionId:string):SessionProfile=>({sessionId,offset:0,settingsO
 const row=(type:string,payload:object)=>JSON.stringify({type,payload})+'\n';
 const persisted={permission_profile:permission,model:settings.model,reasoning_effort:settings.reasoningEffort,service_tier:'priority',approval_policy:settings.approvalPolicy,approvals_reviewer:settings.approvalsReviewer,cwd:settings.cwd};
 const update=(sessionId:string,threadSettings:object)=>row('event_msg',{type:'thread_settings_applied',thread_id:sessionId,thread_settings:threadSettings});
+
+test('精确恢复接纳原生明确记录的无推理强度，缺少该字段仍不可核验',()=>{
+  const base=snapshot('reasoning-null');
+  const original={...base,settings:{...base.settings,reasoningEffort:null},live:{...base.live,reasoningEffort:null}};
+  requireExactRestartProfile(original);
+  const {args}=planCodexResume(original.sessionId,original,settings.cwd,{exact:true});
+  assert.equal(args.model,settings.model);assert.equal(Object.hasOwn(args.config as object,'model_reasoning_effort'),false);
+  const missing={...original,settings:{...original.settings,reasoningEffort:undefined}};
+  assert.throws(()=>planCodexResume(original.sessionId,missing,settings.cwd,{exact:true}),{code:'owned_profile_unverified'});
+});
+
+test('原生 workspaceWrite 比较规范化后的工作目录，附加写根保留原路径',t=>{
+  const original=snapshot('normalized-roots'),cwd=temporary(t),other=path.join(cwd,'other');
+  const same=process.platform==='win32'?cwd.toUpperCase():cwd+path.sep+'.';
+  const entry=(folder:string)=>({path:{type:'path',path:folder},access:'write'});
+  const permissionProfile={...permission,file_system:{...permission.file_system,entries:[...permission.file_system.entries,entry(same),entry(other)]}};
+  const candidate=sandboxCandidate({...original,settings:{...original.settings,cwd,permissionProfile}});
+  assert.equal(candidate.type,'workspaceWrite');assert.deepEqual(candidate.writableRoots,[other]);
+});
 
 test('并发读取只推进完整记录，坏行不覆盖设置，活写入者的多字节尾行等待补完',async t=>{
   const file=path.join(temporary(t),'live.jsonl'),id='tail',prefix=row('session_meta',{id})+update(id,persisted);

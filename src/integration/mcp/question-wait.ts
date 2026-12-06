@@ -11,6 +11,7 @@ export async function waitForQuestion<T extends Result>(poll:(connectionDeadline
   for(;;){
     try{
 
+      const started=performance.now();
       const value=await poll(retryUntil);
       if(value.status!=='pending'&&value.status!=='awaiting_user')return value;
       if(value.expires_at){
@@ -18,6 +19,8 @@ export async function waitForQuestion<T extends Result>(poll:(connectionDeadline
         if(Number.isFinite(expiry))expiresAt=Math.min(expiresAt,performance.now()+expiry-Date.now());
       }
       retryUntil=undefined;
+
+      const pause=200-(performance.now()-started);if(pause>0)await delay(pause);
     }catch(error){
       if(!transient.has((error as {code?:string}).code??''))throw error;
       retryUntil??=Math.min(expiresAt,performance.now()+CUSTODY_LIMIT_MS);

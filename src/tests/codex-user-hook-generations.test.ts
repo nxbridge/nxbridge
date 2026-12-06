@@ -7,7 +7,7 @@ import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import test,{type TestContext} from 'node:test';
 import {codexHookRefreshRecords} from '../hosts/codex/codex-hook-refresh.js';
-import {CodexUserHookGenerations,codexUserHookCandidates,deferredCodexUserHookJournal,isCodexUserHookStorageBusy,type CodexUserHookCandidate} from '../hosts/codex/codex-user-hook-generations.js';
+import {CodexUserHookGenerations,codexUserHookCandidates,deferredCodexUserHookJournal,isCodexUserHookStorageBusy,publishCodexUserHookContentChange,type CodexUserHookCandidate} from '../hosts/codex/codex-user-hook-generations.js';
 import {saveManagedRuntime} from '../hosts/managed-runtimes.js';
 import {normalizedHome} from '../integration/hooks/session-bindings.js';
 import {managedMarker} from '../install/installation.js';
@@ -228,6 +228,46 @@ test('未变化的审批和窗口巡检不需要数据库写锁，外部更新�
   finally{release();}
   await check;
   assert.deepEqual(loading.windows().map(({pid,cause,recovery})=>[pid,cause,recovery]),[[window.pid,'content_change','reload_backend_then_resume']]);
+});
+
+test('首次建表尚未提交时账本读取为空，原生审批随后可以写入',async t=>{
+  const f=fixture(t),service=new CodexUserHookGenerations(f.home,f.io);
+  const installing=new DatabaseSync(service.ledgerPath);
+  try{
+    installing.exec('BEGIN IMMEDIATE');
+    installing.exec('CREATE TABLE config_provenance (config_home TEXT PRIMARY KEY, data TEXT NOT NULL)');
+    await service.refresh([]);
+    assert.deepEqual(service.windows(),[]);
+    installing.exec('ROLLBACK');
+  }finally{installing.close();}
+  const window=f.window(id+1,base+20_000);
+  service.observeTrust(f.configHome,window.cwd,'required',[window]);
+  service.observeTrust(f.configHome,window.cwd,'trusted',[window]);
+  assert.equal(service.windows()[0]?.cause,'trust_change');
+});
+
+test('刷新原生进程类型时完整发布窗口快照，保留同代次证据与并发安装记录',async t=>{
+  const f=fixture(t),old=f.window(id+1,base+2_000,'app-server'),embedded={...old,mode:'embedded' as const};
+  const replacement=f.window(old.pid,base+3_000),other=f.window(id+2,base+2_000);
+  let release!:()=>void,signal!:()=>void;
+  const gate=new Promise<void>(resolve=>release=resolve),entered=new Promise<void>(resolve=>signal=resolve);
+  const service=new CodexUserHookGenerations(f.home,{...f.io,serverMode:async window=>{
+    if(window.pid===other.pid){signal();await gate;}
+    return 'embedded';
+  }});
+  await service.refresh([old]);
+  assert.deepEqual(service.liveWindows(),[old]);
+  const refreshing=service.refresh([embedded,replacement,other]);
+  try{
+    await Promise.race([entered,refreshing.then(()=>assert.fail('刷新没有等待另一窗口的进程类型'))]);
+    assert.deepEqual(service.liveWindows(),[old],'类型查询完成前保持上一轮完整视图');
+    publishCodexUserHookContentChange(f.home,{configHome:f.configHome,at:f.now.time,declarationsChanged:true,legacy:null,windows:[replacement]});
+  }finally{release();}
+  await refreshing;
+  assert.deepEqual(service.liveWindows().map(window=>[window.procStart,window.mode]),[
+    [old.procStart,'app-server'],[replacement.procStart,'embedded'],[other.procStart,'embedded'],
+  ]);
+  assert.ok(service.windows().some(window=>window.procStart===replacement.procStart&&window.cause==='content_change'&&window.mode==='embedded'));
 });
 
 test('同一或其他配置的通知账本损坏不阻断插件安装，精确记录保留到可以重放',async t=>{

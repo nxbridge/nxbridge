@@ -39,7 +39,7 @@ import { atomicWriteFile } from '../storage/atomic-file.js';
 import { processRegistryDirectory } from '../process/owned-processes.js';
 import { verifyBackgroundContext } from '../hosts/background-preflight.js';
 import { claudeLaunchPrerequisite } from '../hosts/claude/claude-autonomy.js';
-import { windowsHookIdentityHelper, withWindowsIdentityHome } from '../process/windows/windows-hook-identity.js';
+import { windowsHookIdentityHelper, windowsTemporaryDirectory, withWindowsIdentityHome } from '../process/windows/windows-hook-identity.js';
 import { registerTestDirectory } from '../process/test-processes.js';
 
 export const MARKETPLACE='nxbridge-local';
@@ -67,7 +67,7 @@ const freshState=(home:string):SetupState=>({version:1,changes:[],claudeInstalle
 const servicesFor=(home:string,input:Partial<SetupServices>,config=loadConfig(home))=>{
 
   let codexDirectory=input.codexDirectory,claudeDirectory=input.claudeDirectory;
-  return{run:(host:Host,args:string[])=>runCli(host,args,{config,home,timeout:30000}),control:()=>configClient(config,home),broker:brokerCall,nodeVersion:process.versions.node,entry:CLI_PATH,nativeProcesses:()=>knownNativeProcesses(home,'codex',codexDirectory??selectHostLaunch('codex',config,{home}).configHome),backgroundPreflight:verifyBackgroundContext,...input,
+  return{run:(host:Host,args:string[])=>runCli(host,args,{config,home,timeout:30000}),control:(selected=config)=>configClient(selected,home),broker:brokerCall,nodeVersion:process.versions.node,entry:CLI_PATH,nativeProcesses:()=>knownNativeProcesses(home,'codex',codexDirectory??selectHostLaunch('codex',config,{home}).configHome),backgroundPreflight:verifyBackgroundContext,...input,
     get codexDirectory(){return codexDirectory??=selectHostLaunch('codex',config,{home}).configHome;},set codexDirectory(value:string){codexDirectory=value;},
     get claudeDirectory(){return claudeDirectory??=selectHostLaunch('claude',config,{home}).configHome;},set claudeDirectory(value:string){claudeDirectory=value;},
   };
@@ -141,11 +141,17 @@ export function namespaceChanges(config:Record<string,any>):ConfigChange[]{
 }
 
 export async function preparePlugins(home=bridgeHome(),options:{packageRoot?:string;launcher?:string;codexVersion?:(payload:string)=>Promise<string>}={}):Promise<string>{
-  await ensureHome(home,true);
-  if(process.platform==='win32'&&existsSync(processRegistryRoot())){
-    await privateDirectory(processRegistryRoot(),true);
-    const ownRegistry=processRegistryDirectory(home);if(existsSync(ownRegistry))await privateDirectory(ownRegistry,true,true);
-  }
+
+  await withWindowsIdentityHome(home,async()=>{
+    await ensureHome(home,true);
+    if(process.platform==='win32'){
+      const ownRegistry=processRegistryDirectory(home);
+      if(existsSync(ownRegistry)){
+        await privateDirectory(processRegistryRoot(),true);
+        await privateDirectory(ownRegistry,true,true);
+      }
+    }
+  });
   const root=path.join(home,'marketplace');
   const stateFile=path.join(home,'setup-state.json'),state=existsSync(stateFile)?readJson<SetupState>(stateFile):undefined;assertMarketplace(home,state);
   let codexVersion:string|undefined;
@@ -237,7 +243,7 @@ export function updateGuidance(reloadRequired:Record<Host,boolean>,hookTrustRequ
 
 export async function setup(options:{home?:string;prepareOnly?:boolean;dryRun?:boolean;binDirectory?:string;from?:string;commands?:Partial<Record<Host,string[]|null>>;hostHomes?:Partial<Record<Host,string>>}={},input:Partial<SetupServices>={}):Promise<unknown>{
 
-  const controlHome=options.dryRun&&!options.prepareOnly?mkdtempSync(path.join(tmpdir(),'nxbridge-preflight-')):undefined,created=new Set<string>();
+  const controlHome=options.dryRun&&!options.prepareOnly?(process.platform==='win32'?await windowsTemporaryDirectory():mkdtempSync(path.join(tmpdir(),'nxbridge-preflight-'))):undefined,created=new Set<string>();
   if(options.dryRun)for(const root of [options.home??bridgeHome(),...(controlHome?[controlHome]:[])])for(let directory=processRegistryDirectory(root);!existsSync(directory);directory=path.dirname(directory))created.add(directory);
   let result:unknown;
   try{
@@ -474,7 +480,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
     state.changes=namespaceChanges(current).map(change=>{const previous=state.changes.find(value=>value.keyPath===change.keyPath);return previous&&equal(change.before,previous.after)?previous:change;});atomicJson(statePath,state);
     services.checkpoint?.('namespace-state');
     const edits=state.changes.filter(change=>!equal(change.keyPath.split('.').reduce<any>((value,key)=>value?.[key],current),change.after)).map(change=>({keyPath:change.keyPath,value:change.after,mergeStrategy:'replace'}));
-    if(edits.length){const client=await services.control(loadConfig(home));try{await client.request('config/batchWrite',{edits,filePath:configFile},{mutation:true});}finally{await client.close();}}
+    if(edits.length){const client=await services.control({...loadConfig(home),codexHome:services.codexDirectory,claudeHome:services.claudeDirectory});try{await client.request('config/batchWrite',{edits,filePath:configFile},{mutation:true});}finally{await client.close();}}
   }
   const newFiles=[...shim.launcher,...shim.files],obsolete=(state.managedFiles??[]).filter(file=>!newFiles.some(value=>sameDirectory(value.file,file.file)));
   const receipt:InstallReceipt={owner:managedMarker(home),buildId:candidate.buildId,roots:[{directory:root,files:fileHashes(root)},
@@ -565,7 +571,7 @@ export async function uninstall(home=bridgeHome(),options:{dryRun?:boolean;purge
           edits.push({keyPath:change.keyPath,value:change.before,mergeStrategy:'replace'});
         }else notes.push(`${change.keyPath} 已被用户修改，保留当前值。`);
       }
-      if(edits.length){const client=await services.control(loadConfig(home));try{await client.request('config/batchWrite',{edits,filePath:configFile},{mutation:true});}finally{await client.close();}}
+      if(edits.length){const client=await services.control({...loadConfig(home),codexHome:services.codexDirectory,claudeHome:services.claudeDirectory});try{await client.request('config/batchWrite',{edits,filePath:configFile},{mutation:true});}finally{await client.close();}}
       state.changes=[];save();
     }catch(error){failures.push('恢复命名空间配置失败：'+describeError(error));}
   }

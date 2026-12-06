@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { WebSocketServer } from 'ws';
 import { Broker, type Adapters } from '../broker/coordinator.js';
 import { CodexAdapter, codexContextReceipts } from '../hosts/codex/adapter.js';
+import { readCodexHistory } from '../hosts/codex/codex-history.js';
 import { Store } from '../storage/store.js';
 import {BridgeError} from '../shared/errors.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
@@ -20,6 +23,26 @@ for(const name of ['receive_messages','read_messages'])test(name+' 上下文证�
   assert.deepEqual(codexContextReceipts(valid,'turn'),[{messageId:'actual',turnId:'turn',itemId:'native-output'}]);
   for(const value of [null,{...valid,type:'agentMessage'},{...valid,namespace:'other'},{...valid,name:'send_message'},{...valid,id:''},{...valid,output:'坏 JSON'},{...valid,output:JSON.stringify({message_id:'quoted-id'})}])assert.deepEqual(codexContextReceipts(value,'turn'),[]);
   assert.deepEqual(codexContextReceipts(valid,undefined),[]);
+});
+
+test('通知和消息的原生回执分别解析，错误集合不丢弃另一类有效编号',async t=>{
+  const notice={messages:{},notices:[{notice_id:'notice'},{notice_id:'notice'},null,{message_id:'wrong'}]};
+  const message={messages:[{message_id:'message'}],notices:'bad'};
+  const output=(value:unknown)=>JSON.stringify(value);
+  for(const [value,id] of [[notice,'notice'],[message,'message']] as const){
+    assert.deepEqual(codexContextReceipts({...item('ignored'),output:output(value)},'turn'),[{messageId:id,turnId:'turn',itemId:'native-output'}]);
+    const mcp={type:'mcpToolCall',id:'mcp',server:'claude',tool:'receive_messages',status:'completed',result:{content:[{type:'text',text:output(value)},{type:'text',text:'null'}]}};
+    assert.deepEqual(codexContextReceipts(mcp,'turn'),[{messageId:id,turnId:'turn',itemId:'mcp'}]);
+  }
+  const file=path.join(temporary(t),'receipts.jsonl');
+  writeFileSync(file,[
+    {type:'session_meta',payload:{id:'session'}},
+    {type:'response_item',payload:{type:'function_call',name:'receive_messages',namespace:'claude',call_id:'call'}},
+    {type:'response_item',payload:{type:'function_call_output',call_id:'call',output:output(notice)}},
+  ].map(row=>JSON.stringify(row)).join('\n')+'\n','utf8');
+  const history=await readCodexHistory(file,'session');
+  assert.equal(history.complete,true);
+  assert.deepEqual(history.receipts.map(row=>row.messageId),['notice','notice']);
 });
 
 for(const type of ['functionCallOutput','mcpToolCall'])test(type+' 的历史重读先保持只读，收到原生输出后只结清本收件人的未知消息',async t=>{

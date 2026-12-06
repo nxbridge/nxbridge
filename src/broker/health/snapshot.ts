@@ -9,6 +9,8 @@ import {assertClaudeSession} from '../../hosts/claude/claude-session.js';
 import {pairLossKey,type PairLoss} from '../pairing/pair-loss.js';
 import {pairChangeKey,type PairChange} from '../pairing/pair-changes.js';
 import {storageError} from '../../storage/storage-errors.js';
+import { writeSetting } from '../../storage/settings.js';
+import { assertSqliteTransaction, requireSqliteTransaction, rollbackSqlite, statement } from '../../storage/sql-statements.js';
 import {expectedReplyRows,deliveryIssueRows} from '../delivery/delivery-facts.js';
 import {type DeliveryCounts,emptyDeliveryCounts,type HealthStorage,noticeScope} from './contracts.js';
 import {DeliveryHealth} from './delivery.js';
@@ -68,16 +70,16 @@ function openHealthDatabase(home:string,readOnly:boolean,busyTimeoutMs=3000):Dat
 }
 export function readHealthSnapshot(home:string,host:Host,sessionId:string,contextKey?:string,native?:{pid:number;procStart:string},busyTimeoutMs=300):HealthSnapshot|undefined{
   const db=openHealthDatabase(home,true,busyTimeoutMs);if(!db)return;
-  try{db.exec(                          embeddedSource("sql", `BEGIN`));const value=snapshot(db,host,sessionId,contextKey,native);db.exec(                          embeddedSource("sql", `COMMIT`));return value;}catch(error){throw storageError(error,'health.read');}finally{if(db.isTransaction)db.exec(                          embeddedSource("sql", `ROLLBACK`));db.close();}
+  try{db.exec(                          embeddedSource("sql", `BEGIN`));const value=snapshot(db,host,sessionId,contextKey,native);db.exec(                          embeddedSource("sql", `COMMIT`));return value;}catch(error){throw storageError(error,'health.read');}finally{rollbackSqlite(db);db.close();}
 }
 
 export function updateHealthSnapshot<T>(home:string,host:Host,sessionId:string,contextKey:string|undefined,work:(health:DeliveryHealth,value:HealthDeliverySnapshot,storage:HealthStorage)=>T,native?:{pid:number;procStart:string},busyTimeoutMs=3000):T|undefined{
   const db=openHealthDatabase(home,false,busyTimeoutMs);if(!db)return;
   try{
-    db.exec(                          embeddedSource("sql", `BEGIN IMMEDIATE`));const current=snapshot(db,host,sessionId,contextKey,native);if(!current)return;assertSnapshotSession(current);const value=deliverySnapshot(db,current);
-    const storage:HealthStorage={transaction:fn=>fn(),deliveryDependencySince:(pairId,recipient)=>pairId===value.pair.id&&recipient===value.partner.id?value.dependencySince:undefined,setting:<V>(key:string)=>{const r=db.prepare(                          embeddedSource("sql", `SELECT value FROM settings WHERE key=?`)).get(key);return r?JSON.parse(r.value as string) as V:undefined;},setSetting:(key,value)=>{db.prepare(                          embeddedSource("sql", `INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)).run(key,JSON.stringify(value),Date.now());},event:(type,data)=>{db.prepare(                          embeddedSource("sql", `INSERT INTO events(created_at,type,data) VALUES(?,?,?)`)).run(Date.now(),type,JSON.stringify(data));}};
-    const result=work(new DeliveryHealth(storage),value,storage);db.exec(                          embeddedSource("sql", `COMMIT`));return result;
-  }catch(error){throw storageError(error,'health.update');}finally{if(db.isTransaction)db.exec(                          embeddedSource("sql", `ROLLBACK`));db.close();}
+    db.exec(                          embeddedSource("sql", `BEGIN IMMEDIATE`));requireSqliteTransaction(db,true);const current=snapshot(db,host,sessionId,contextKey,native);if(!current)return;assertSnapshotSession(current);const value=deliverySnapshot(db,current);
+    const storage:HealthStorage={transaction:fn=>fn(),getPeer:id=>{const row=statement(db,'SELECT data FROM peers WHERE id=?').get(id);return row?JSON.parse(row.data as string) as Peer:undefined;},deliveryDependencySince:(pairId,recipient)=>pairId===value.pair.id&&recipient===value.partner.id?value.dependencySince:undefined,setting:<V>(key:string)=>{const r=statement(db,'SELECT value FROM settings WHERE key=?').get(key);return r?JSON.parse(r.value as string) as V:undefined;},setSetting:(key,value)=>writeSetting(db,key,value),event:(type,data)=>{statement(db,'INSERT INTO events(created_at,type,data) VALUES(?,?,?)').run(Date.now(),type,JSON.stringify(data));}};
+    const result=work(new DeliveryHealth(storage),value,storage);assertSqliteTransaction(db);db.exec(                          embeddedSource("sql", `COMMIT`));return result;
+  }catch(error){throw storageError(error,'health.update');}finally{rollbackSqlite(db);db.close();}
 }
 
 export function acknowledgeContextSnapshot(home:string,host:Host,sessionId:string,native:{pid:number;procStart:string},id:string,contextKey?:string,busyTimeoutMs=3000):void{
@@ -87,5 +89,5 @@ export function acknowledgeContextSnapshot(home:string,host:Host,sessionId:strin
     const recorded=value?.senderEndpoint?.native??value?.senderEndpoint;
     if(value&&recorded?.pid===native.pid&&recorded.procStart===native.procStart){assertSnapshotSession(value);db.prepare(                          embeddedSource("sql", `UPDATE context_notices SET acknowledged=1 WHERE id=? AND recipient=? AND pair_id=?`)).run(id,value.sender.id,value.pair.id);}
     db.exec(                          embeddedSource("sql", `COMMIT`));
-  }catch(error){throw storageError(error,'health.ack');}finally{if(db.isTransaction)db.exec(                          embeddedSource("sql", `ROLLBACK`));db.close();}
+  }catch(error){throw storageError(error,'health.ack');}finally{rollbackSqlite(db);db.close();}
 }

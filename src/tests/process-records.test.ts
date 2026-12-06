@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { pruneDeadProcessRecords } from '../process/process-records.js';
 import { pruneProcessOwnership } from '../process/process-cleanup.js';
@@ -22,6 +22,7 @@ import { claudeChildFile } from '../hosts/claude/claude-child.js';
 import { launchIndependentWindows } from '../process/windows/windows-background.js';
 import { requireIndependentWindows } from './support/windows-job.js';
 import { stopOwnedProcess } from '../process/process-stop.js';
+import { containedCommandStatus } from '../process/contained-command.js';
 
 function differentGeneration(startedAt:string,offset=1):string{
   if(/^\d+$/.test(startedAt))return(BigInt(startedAt)+BigInt(offset)).toString();
@@ -120,8 +121,8 @@ test('周期维护只归档有完成凭据的旧容器，不向仍存活的持�
   const old=await recordOwnedProcess(home,input),nonComplete=await recordOwnedProcess(home,{...input,identity,windowsJob:undefined,windowsHolder:undefined,posixGroup:true,native:identity}),current=await recordOwnedProcess(home,{...input,proof:{kind:'spawn',launchId},native:identity});
   completeOwnedContainer(old);completeOwnedContainer(current);
   const result=await pruneDeadProcessRecords(home,{referencedPeers:new Set([peerId])});
-  assert.equal(result.owned,process.platform==='win32'?0:1);assert.deepEqual(result.notes,[]);assert.equal(liveProcess(holder.pid!),true);
-  const remaining=ownedProcesses(home).records.map(record=>record.id);assert.equal(remaining.includes(old.id),process.platform==='win32','Windows 旧空凭据缺少可重新核验的 Job 时继续保留');assert.ok(remaining.includes(current.id));assert.ok(remaining.includes(nonComplete.id));
+  assert.equal(result.owned,1);assert.deepEqual(result.notes,[]);assert.equal(liveProcess(holder.pid!),true);
+  const remaining=ownedProcesses(home).records.map(record=>record.id);assert.equal(remaining.includes(old.id),false,'同一旧代次的结构化凭据仍可归档');assert.ok(remaining.includes(current.id));assert.ok(remaining.includes(nonComplete.id));
   assert.equal(ownedContainerComplete(old),true,'归档仍保留完成凭据');
 });
 
@@ -133,7 +134,7 @@ test('Windows 旧推断完成凭据仍须核验 Job，存活成员及查询错�
 
   t.after(async()=>{await stopOwnedProcess(record.identity);completeOwnedContainer(record);await releaseOwnedProcess(record);await temp.cleanup();});
   saveManagedRuntime(home,{id:randomUUID(),peerId,owner:managedMarker(home),kind:'owned',state:'ready',endpoint:'newer-runtime',createdAt:Date.now(),pid:identity.pid,procStart:identity.startedAt});
-  completeOwnedContainer(record);
+  writeFileSync(record.completionFile!,'','utf8');
   assert.equal(await ownedContainerRetirementReady({...record,identity:{...record.identity,startedAt:differentGeneration(record.identity.startedAt)}}),false,'身份查询失败不能当作 Job 已消失');
   const result=await pruneDeadProcessRecords(home,{referencedPeers:new Set([peerId])});assert.equal(result.owned,0);assert.deepEqual(result.notes,[]);
   assert.ok(ownedProcesses(home).records.some(value=>value.id===record.id));assert.equal(liveProcess(record.identity.pid),true);assert.equal(liveProcess(record.windowsHolder!.pid),true);
@@ -293,9 +294,17 @@ test('维护回收过期孤立子进程记录和旧日志，保留引用、活�
     const file=path.join(run,'claude-child-'+(index+1)+'.json');files.set(peerId,file);atomicJson(file,{version:1,peerId,updatedAt:old,phase:peerId==='active-phase'?'active':'released',...(peerId==='live'?{native:identity}:{})});
   }
   const logs=[active,...Array.from({length:5},()=>randomUUID())].map((id,index)=>{const file=path.join(run,'codex-'+id+'.log');writeFileSync(file,'x'.repeat(200)+'tail','utf8');const stamp=new Date(id===active?old:now-index*1000);utimesSync(file,stamp,stamp);return file;});
+  const controlLog=path.join(run,'control-survivors.log'),first={at:1,command:'codex',count:1,images:['x'.repeat(128*1024)]};
+  writeFileSync(controlLog,JSON.stringify(first)+'\n','utf8');
   const result=await pruneDeadProcessRecords(home,{referencedPeers:new Set(['referenced']),retention:{logMaxBytes:64}});
   assert.deepEqual(result.notes,[]);assert.equal(existsSync(files.get('orphan')!),false);
   for(const id of ['referenced','live','active-phase'])assert.equal(existsSync(files.get(id)!),true);
-  for(const file of logs.slice(0,4)){assert.equal(existsSync(file),true);assert.ok(statSync(file).size<=64);assert.ok(readFileSync(file,'utf8').endsWith('tail'));}
+  for(const file of logs.slice(0,4)){
+    assert.ok(statSync(file).size<=64);assert.ok(readFileSync(file,'utf8').endsWith('tail'));
+    assert.ok(statSync(file+'.1').size<=64);assert.ok(readFileSync(file+'.1','utf8').endsWith('tail'));
+  }
   for(const file of logs.slice(4))assert.equal(existsSync(file),false);
+  assert.equal(existsSync(controlLog),false);
+  const second={at:2,command:'claude',count:1,images:['child']};appendFileSync(controlLog,JSON.stringify(second)+'\n','utf8');
+  assert.deepEqual(containedCommandStatus(home),{observedReapings:2,recent:[first,second]});
 });

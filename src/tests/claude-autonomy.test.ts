@@ -83,7 +83,7 @@ test('启动核验失败后重新登记为就绪，投递循环仍不能交付�
   const blocked:any=broker.status();assert.equal(blocked.peers.find((p:any)=>p.id===c.id).launch_precondition.code,'claude_bypass_disabled');
   store.saveEndpoint({...endpoint,nativePermission:{mode:'bypassPermissions',permission:'bypass',observedAt:Date.now()},nativeInbound:{policy:'accept',source:'flag',observedAt:Date.now()}});
   t.mock.timers.tick(10001);await broker.pump();assert.equal(store.setting<any>('ownedClaudePolicy:'+c.id).verified,true);assert.equal(claude.delivered.length,1);
-  store.updatePeer(c.id,{sessionId:'user-rotated'});await lifecycle(broker).verifyOwnedClaudeLaunch(c.id,false);assert.equal(store.setting('ownedClaudePolicy:'+c.id),null,'用户切换后的会话不再套用原后台的启动默认值');
+  store.updatePeer(c.id,{sessionId:'user-rotated'});await lifecycle(broker).verifyOwnedClaudeLaunch(c.id,false);assert.equal(store.setting('ownedClaudePolicy:'+c.id),undefined,'用户切换后的会话不再套用原后台的启动默认值');
 });
 
 test('未知入站设置继续等待原生观测，不误报为组织限制',async t=>{
@@ -132,7 +132,7 @@ test('同一原生会话续租保留引擎判定；代次或会话改变不沿�
 test('尚未核验的后台被用户切换会话后也退休旧启动条件，不覆盖新会话权限',async t=>{
   const {broker,store,c}=fixture(t);store.updatePeer(c.id,{owner:'nxbridge'});store.setSetting('ownedClaudePolicy:'+c.id,{sessionId:c.sessionId,inboundAccept:true,verified:false});
   store.updatePeer(c.id,{sessionId:'user-cleared'});await lifecycle(broker).verifyOwnedClaudeLaunch(c.id,false);
-  assert.equal(store.setting('ownedClaudePolicy:'+c.id),null);
+  assert.equal(store.setting('ownedClaudePolicy:'+c.id),undefined);
 });
 
 test('模拟适配器创建的新后台仍必须核验原生权限，受限后台不接收草稿',async t=>{

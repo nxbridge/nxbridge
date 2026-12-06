@@ -54,7 +54,7 @@ function atomicText(filename:string,text:string):void{
   atomicWriteText(filename,text);
 }
 function unchanged(current:ConfigurationDocument):void{
-  if(optionalText(current.filename)!==(current.managedExists?current.text:undefined)||optionalText(current.userFile)!==(current.userExists?current.userText:undefined)||current.source==='legacy-json'&&optionalText(path.join(path.dirname(current.filename),'config.json'))!==current.legacyText)
+  if(optionalText(current.filename)!==(current.managedExists?current.text:undefined)||optionalText(current.userFile)!==(current.userExists?current.userText:undefined)||current.source!=='toml'&&optionalText(path.join(path.dirname(current.filename),'config.json'))!==current.legacyText)
     throw new BridgeError('config_changed','配置在保存前已被另一个进程修改；没有覆盖，请重新查看后再试。');
 }
 function persist(current:ConfigurationDocument,document:Record<string,unknown>,keys:string[],origin:ConfigurationOrigin){

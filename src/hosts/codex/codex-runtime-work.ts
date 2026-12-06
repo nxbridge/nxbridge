@@ -1,6 +1,6 @@
-import {createReadStream,existsSync,statSync} from 'node:fs';
+import {statSync} from 'node:fs';
+import {open} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
-import {createInterface} from 'node:readline';
 import {win32} from 'node:path';
 import type {RpcClient} from '../../ipc/rpc.js';
 import {BridgeError,describeError} from '../../shared/errors.js';
@@ -11,6 +11,7 @@ import {catalogCodexThreads,codexEvidenceTimeout,codexTurnSummaryPage,readCodexT
 import {codexParent,codexSubagent} from './codex-lineage.js';
 import {timeCodexRestart} from './codex-restart-timing.js';
 import {codexThreadIdle,codexThreadState} from './codex-thread-state.js';
+import {currentRollout,parseCodexRolloutRecord,rolloutHeader,rolloutReads,RolloutFrames,scanRollout} from './codex-rollout.js';
 
 export type CodexChildWorkMethod='thread/queue/list'|'thread/backgroundTerminals/list';
 export interface CodexChildWorkPage {data:unknown[];nextCursor?:string|null}
@@ -253,7 +254,7 @@ export async function codexHookRestartReadiness(rpc:RpcClient,id:string,options?
   try{
     const thread=await (options?assertCodexFamilyWork(rpc,id,options):assertRootWork(rpc,id));
     let history:string|undefined;
-    if(thread.path){const info=statSync(thread.path,{bigint:true,throwIfNoEntry:false});if(info)history=`${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;}
+    if(thread.path){const info=statSync(thread.path,{bigint:true,throwIfNoEntry:false});if(info)history=`${info.dev}:${info.ino}:${info.birthtimeNs}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;}
     const last=thread.turns?.at(-1);return{ready:true,progress:[thread.status?.type,thread.status?.activeFlags,last?.id,last?.status,history]};
   }catch(error){
     if(!options&&(!(error instanceof BridgeError)||!['session_busy','delivery_unsettled','native_work_unverified'].includes(error.code)))throw error;
@@ -265,15 +266,26 @@ export async function codexHookRestartReadiness(rpc:RpcClient,id:string,options?
 
 export async function durable(thread:CodexThread,deadline?:number):Promise<void>{
   const last=thread.turns?.at(-1);
-  if(!last||!['completed','failed','interrupted'].includes(last.status)||!thread.path||!existsSync(thread.path))throw new BridgeError('history_not_persisted','目标没有可核验的完整持久历史，未执行重启。');
+  const missing=()=>new BridgeError('history_not_persisted','目标没有可核验的完整持久历史，未执行重启。');
+  if(!last||!['completed','failed','interrupted'].includes(last.status)||!thread.path)throw missing();
 
-  const timeout=deadline===undefined?undefined:codexEvidenceTimeout(deadline,10000),stream=createReadStream(thread.path,{encoding:'utf8'}),lines=createInterface({input:stream,crlfDelay:Infinity});
-  const timer=timeout===undefined?undefined:setTimeout(()=>stream.destroy(new BridgeError('timeout','读取 Codex 已保存的会话记录超时，这次没有重启。')),timeout);
+  const expires=deadline===undefined?Infinity:performance.now()+codexEvidenceTimeout(deadline,10000);
+  const fd=await open(thread.path,'r').catch(()=>undefined);if(!fd)throw missing();
   try{
-    for await(const line of lines){
-      let record:any;try{record=JSON.parse(line);}catch{continue;}
-      if(record.type==='event_msg'&&['task_complete','turn_complete','turn_aborted'].includes(record.payload?.type)&&record.payload.turn_id===last.id)return;
-    }
-  }finally{clearTimeout(timer);lines.close();stream.destroy();}
+    const read=rolloutReads(fd),stat=await fd.stat({bigint:true}),size=Number(stat.size);
+    if(!stat.isFile()||!Number.isSafeInteger(size))throw missing();
+    const checkTime=()=>{if(performance.now()>=expires)throw new BridgeError('timeout','读取 Codex 已保存的会话记录超时，这次没有重启。');};
+    const header=await rolloutHeader(read,size,thread.id,expires);
+    checkTime();if(!header)throw missing();
+    if((await read(size-1,1))[0]!==10)throw missing();
+    const frames=new RolloutFrames(header.end);let found=false;
+    await scanRollout(read,frames,size,frame=>{
+      if(frame.kind!=='line')return;
+      const record=parseCodexRolloutRecord(frame.bytes);
+      if(record?.type==='event_msg'&&['task_complete','turn_complete','turn_aborted'].includes(record.payload?.type)&&record.payload.turn_id===last.id){found=true;return false;}
+    },expires);
+    checkTime();currentRollout(thread.path,stat);
+    if(found)return;
+  }finally{await fd.close();}
   throw new BridgeError('history_not_persisted','末轮结束记录尚未落盘，未执行重启；请稍后重试。');
 }

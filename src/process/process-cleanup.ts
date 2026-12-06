@@ -61,6 +61,7 @@ export async function releaseOwnedOfflineStatus(home:string,config:BridgeConfig,
   const notes:string[]=[],information:string[]=[],filename=path.join(home,'nxbridge.db');let store:Store|undefined;
   if(existsSync(filename))try{store=new Store(filename);}catch(error){notes.push('配对账本无法读取，保留原文件；仅按可核验的外部归属处理：'+describeError(error));}
   const codex=new CodexAdapter(config,home),claude=new ClaudeAdapter(config,home);
+  codex.on('diagnostic',(message:string)=>information.push(message));
   try{
     if(store)notes.push(...await migrateLegacyOwnership(home,store));
     for(const record of ownedProcesses(home).records.filter(value=>value.role==='broker'))try{await releaseOwnedProcess(record);}catch(error){notes.push('broker 回收未完成：'+describeError(error));}

@@ -106,7 +106,7 @@ test('长时间没有观察时重新计算连续断线期限，快速通道也�
 test('明确未提供正文可转交并排除原窗口；预约过期可接替，已提供正文永不释放',async t=>{
   const root=home(t),first=actor('claude'),other=actor('codex');await prime(root,first);
   const signal=(await brokerOutageNotice(root,first,{now:121001,admit:false},alive))!;
-  claimBrokerOutageEnqueue(root,first,signal.id,121001);releaseBrokerOutageClaim(root,first,signal.id);
+  claimBrokerOutageEnqueue(root,first,signal.id,121001);releaseBrokerOutageClaim(root,first,signal.id,undefined,121001);
   assert.equal((await brokerOutageNotice(root,first,{now:122000,admit:false},alive))?.wake,false);
   assert.equal((await brokerOutageNotice(root,other,{now:123000,admit:false},alive))?.wake,true);
   await brokerOutageNotice(root,actor('third'),{now:160000,admit:false},alive);
@@ -135,7 +135,7 @@ test('通知已入队但窗口切换且进程仍活时，正文领取超时可�
 test('单窗口明确未提交后只短暂排除，恢复预算允许同一窗口随后领取一次',async t=>{
   const root=home(t),first=actor('claude');await prime(root,first);
   const signal=(await brokerOutageNotice(root,first,{now:121001,admit:false},alive))!;
-  releaseBrokerOutageClaim(root,first,signal.id);
+  releaseBrokerOutageClaim(root,first,signal.id,undefined,121001);
   for(const now of [122000,162000])assert.equal((await brokerOutageNotice(root,first,{now,admit:false},alive))?.wake,false);
   assert.equal((await brokerOutageNotice(root,first,{now:181002},alive))?.wake,true);
   assert.equal(await brokerOutageNotice(root,first,{now:5000000},alive),undefined);
@@ -148,6 +148,29 @@ test('稀疏 Codex hook 累计断线时间，稳定恢复后的心跳和读取�
   assert.equal(brokerOutageState(root)?.closedAt,242000);
   const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite'),db=new DatabaseSync(path.join(root,'run','broker-outage.db'));
   try{const before=db.prepare('PRAGMA data_version').get()!.data_version;observeBrokerReachable(root,300000);brokerOutageState(root);assert.equal(db.prepare('PRAGMA data_version').get()!.data_version,before);}finally{db.close();}
+});
+
+test('断线已确认后稀疏的 Claude hook 仍可立即接替旧领取，保持同一故障起点',async t=>{
+  const root=home(t),first=actor('claude'),other=actor('other-window');await prime(root,first);
+  const notice=(await brokerOutageNotice(root,first,{now:121001,admit:false},alive))!;
+  assert.equal(claimBrokerOutageEnqueue(root,first,notice.id,121001),true);
+  const next=await brokerOutageNotice(root,other,{now:190000},async()=>['dead']);
+  assert.equal(next?.wake,true);
+  assert.equal(next?.id,notice.id);
+  assert.equal(next?.since,notice.since);
+});
+
+test('迟到的明确释放按实际时间排除原领取者，期间其他窗口仍可领取',async t=>{
+  const root=home(t),first=actor('claude'),other=actor('other-window');await prime(root,first);
+  const notice=(await brokerOutageNotice(root,first,{now:121001,admit:false},alive))!;
+  assert.equal(claimBrokerOutageEnqueue(root,first,notice.id,121001),true);
+  releaseBrokerOutageClaim(root,first,notice.id,'enqueued',195000);
+  const passive=await brokerOutageNotice(root,first,{now:195001,admit:false},alive);
+  assert.equal(passive?.wake,false);
+  assert.equal(passive?.since,notice.since);
+  const next=await brokerOutageNotice(root,other,{now:196000,admit:false},alive);
+  assert.equal(next?.wake,true);
+  assert.equal(next?.id,notice.id);
 });
 
 test('唯一窗口长时间忙碌导致入队和预约过期时，迟到取件仍能领取任务，不被当作发送失败排除',async t=>{

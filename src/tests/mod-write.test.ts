@@ -118,3 +118,45 @@ test('代理环境只在明确绕过目标回环地址时允许 HTTP',async()=>{
   }
   assert.equal(loopbackAllowed({HTTP_PROXY:'http://proxy',no_proxy:'',NO_PROXY:'127.0.0.1'},url),false);
 });
+
+test('Mod 写入通道失败一次后，下一次状态读取带凭据重新申请两条通道，短写入恢复 HTTP',async t=>{
+  const native=await import(pathToFileURL(path.join(PACKAGE_ROOT,'plugins/claude/hooks/mod-control.js')).href);
+  native.setModVersion(undefined);
+  const temp=temporaryDirectory();let writes=0,refuse=false;
+  const server=new ModReadServer(temp.directory,async()=>({paired:true,partner:{state:'ready'}}),async(_input,_actor,_receipt,_epoch,admit)=>{admit();writes++;return{saved:true};});
+  t.after(async()=>{await server.close();await temp.cleanup();});
+  const processes:any[]=[];let context:any;
+  const sdk={session:{id:async()=>'rearm',cwd:async()=>'/project'},env:{get:async()=>undefined},plugin:{root:'/plugin'},
+    clock:{now:async()=>Date.now(),sleep:(ms:number,options:{signal:AbortSignal})=>sleep(ms,undefined,options)},
+    process:{run:async(args:string[],options:any)=>{
+      const input=JSON.parse(options?.stdin??args.at(-1)!);processes.push({operation:input.operation,credential:!!input.read_credential});
+      const value=input.operation==='control-open'?{credential:{id:'a'.repeat(64),secret:'b'.repeat(64)}}
+        :input.operation==='status'&&input.read_credential?{paired:true,readTransport:await server.open({} as any,{host:'claude',sessionId:'rearm',callId:'call',binding:context.binding},'epoch')}:{saved:'process'};
+      return{exitCode:0,stdout:JSON.stringify(value),stderr:''};
+    }},
+    http:{fetch:async(url:string,options:RequestInit)=>{if(refuse&&url.endsWith('/mod-write'))throw Error('一次写入失败');const response=await fetch(url,options);return{status:response.status,text:await response.text()};}}};
+  context=await native.captureContext(sdk);Object.assign(context,{contextStart:false,binding:{key:'key',epoch:'epoch'}});
+  const operations=()=>processes.map(entry=>entry.operation+(entry.credential?'+credential':''));
+  assert.equal((await native.read(sdk,'status')).paired,true);assert.deepEqual(operations(),['control-open','status+credential']);
+  assert.deepEqual(await native.call(sdk,'state',{context,state:'ready'}),{saved:true});assert.equal(writes,1);
+  refuse=true;assert.deepEqual(await native.call(sdk,'state',{context,state:'busy'}),{saved:'process'});refuse=false;
+  assert.deepEqual(operations().slice(2),['state']);
+
+  assert.equal((await native.read(sdk,'status')).paired,true);assert.deepEqual(operations().slice(3),['status+credential']);
+  assert.deepEqual(await native.call(sdk,'state',{context,state:'ready'}),{saved:true});assert.equal(writes,2);assert.equal(processes.length,4);
+});
+
+test('Mod 打开读取通道的进程调用失败后稍后重试，后台明确不给凭据或有截止时间的调用不重试',async t=>{
+  const read=await import(pathToFileURL(path.join(PACKAGE_ROOT,'plugins/claude/hooks/mod-read.js')).href);
+  t.mock.timers.enable({apis:['Date'],now:1_000_000});
+  const sdk={env:{get:async()=>undefined}};
+  let opens=0,mode='fail';
+  const open=async()=>{opens++;if(mode==='fail')throw Error('身份核验暂时超时');return mode==='none'?{}:{credential:{id:'a'.repeat(64),secret:'b'.repeat(64)}};};
+  const context={sessionId:'retry',binding:{key:'key',epoch:'epoch'}};
+  assert.equal((await read.prepareRead(sdk,context,open)).credential,undefined);assert.equal(opens,1);
+  t.mock.timers.tick(30_000);mode='ok';await read.prepareRead(sdk,context,open);assert.equal(opens,1,'间隔内不重复启动进程');
+  t.mock.timers.tick(31_000);await read.prepareRead(sdk,context,open,{retry:false});assert.equal(opens,1,'有截止时间的调用不占用时限去重开通道');
+  assert.ok((await read.prepareRead(sdk,context,open)).credential);assert.equal(opens,2);
+  const refused={sessionId:'refused',binding:{key:'key',epoch:'epoch'}};mode='none';
+  await read.prepareRead(sdk,refused,open);t.mock.timers.tick(120_000);await read.prepareRead(sdk,refused,open);assert.equal(opens,3,'后台明确不给凭据时不重试');
+});

@@ -23,7 +23,22 @@ if(files.length>batchSize){
   }
   process.exit(interrupted?130:code);
 }
-const parent=realpathSync(tmpdir()),registry=mkdtempSync(path.join(parent,'nxbridge-test-processes-')),scope=randomUUID();
+const {assignGatedWindowsJob,windowsHookIdentityHelper,windowsTemporaryDirectory}=await import('../dist/process/windows/windows-hook-identity.js');
+
+const windowsScratch=process.platform==='win32'?realpathSync(await windowsTemporaryDirectory()):undefined;
+const parent=windowsScratch?path.dirname(windowsScratch):realpathSync(tmpdir());
+const registry=windowsScratch??mkdtempSync(path.join(parent,'nxbridge-test-processes-')),scope=randomUUID();
+function removeRegistry(){
+  if(realpathSync(registry)!==registry||path.dirname(registry)!==parent)throw Error('测试归属目录越界，未清理');
+  rmSync(registry,{recursive:true,maxRetries:6,retryDelay:200});
+}
+let childStarted=false;
+const cleanBeforeSpawn=()=>{
+  if(!childStarted)try{removeRegistry();}catch(error){console.error('测试启动临时目录未能清理：'+String(error));}
+};
+process.once('exit',cleanBeforeSpawn);
+
+if(windowsScratch)process.env.LOCALAPPDATA=process.env.TEMP=process.env.TMP=windowsScratch;
 process.env.NXBRIDGE_TEST_PROTECTED_HOMES??=JSON.stringify([...new Set([process.env.NXBRIDGE_HOME,path.join((await import('node:os')).homedir(),'.nxbridge')].filter(Boolean).map(value=>path.resolve(value)))]);
 process.env.NXBRIDGE_PROCESS_REGISTRY=registry;process.env.NXBRIDGE_TEST_SCOPE=scope;
 
@@ -34,7 +49,6 @@ for(const [key,name]of [['NXBRIDGE_HOME','bridge'],['CODEX_HOME','codex'],['CLAU
 writeFileSync(path.join(process.env.NXBRIDGE_HOME,'config.json'),JSON.stringify({codexHome:process.env.CODEX_HOME,claudeHome:process.env.CLAUDE_CONFIG_DIR}),'utf8');
 const {processIdentity}=await import('../dist/process/process.js');
 const {recordOwnedProcess,rememberOwnedChild,releaseOwnedProcess}=await import('../dist/process/owned-processes.js');
-const {assignGatedWindowsJob,windowsHookIdentityHelper}=await import('../dist/process/windows/windows-hook-identity.js');
 const {windowsPowerShell}=await import('../dist/shared/windows-tools.js');
 const {spawnPosixSupervisor,posixSupervisorExit}=await import('../dist/process/posix/posix-supervisor.js');
 const {cleanupTestProcesses,registerTestDirectory,snapshotTestServices,testServiceLeaks}=await import('../dist/process/test-processes.js');
@@ -45,6 +59,7 @@ const servicesBefore=snapshotTestServices();
 const gate=path.join(scopeHome,'start.json');
 const launch=process.platform==='win32'?spawn:spawnPosixSupervisor;
 const child=launch(process.execPath,['--import',new URL('./test-process-gate.mjs',import.meta.url).href,...args],{cwd:workspace,env:{...process.env,NXBRIDGE_TEST_START_GATE:gate},windowsHide:true,stdio:'inherit'});
+childStarted=true;process.off('exit',cleanBeforeSpawn);
 const ended=new Promise(resolve=>{child.once('error',error=>resolve({code:1,error:String(error)}));child.once('close',(code,signal)=>{const native=posixSupervisorExit(child);resolve({code:native?.code??code??1,signal:native?.signal??signal});});});
 let root,rootRecord,watchdog,interrupted=false,trackingErrors=[];
 const interrupt=()=>{if(interrupted)return;interrupted=true;if(child.exitCode===null&&child.signalCode===null)child.kill('SIGTERM');};
@@ -78,11 +93,10 @@ try{
   const untrackedServices=testServiceLeaks(servicesBefore);
   for(const service of untrackedServices)cleanup.notes.push(`隔离服务 ${service.pid}/${service.startedAt} 未被回收，home=${service.home}；保留监督证据，未扩大停止权限。`);
   console.log(JSON.stringify({testProcessCleanup:{scope,trackedPids:[...new Set(cleanup.pids)],processes:cleanup.processes,untrackedServices,notes:cleanup.notes,diagnostics:cleanup.diagnostics,trackingErrors}}));
-  if(cleanup.notes.length||trackingErrors.length){process.exitCode=1;console.error('测试进程清理尚未完成，证据保留：'+registry);}
-  else{
-    if(realpathSync(registry)!==registry||path.dirname(registry)!==parent)throw Error('测试归属目录越界，未清理');
-    rmSync(registry,{recursive:true,force:true,maxRetries:6,retryDelay:200});
-  }
+  const liveTestHost=child.pid&&child.exitCode===null&&child.signalCode===null;
+  if(cleanup.notes.length||trackingErrors.length||liveTestHost)process.exitCode=1;
+  if(cleanup.notes.length||liveTestHost)console.error('测试进程清理尚未完成，证据保留：'+registry);
+  else removeRegistry();
 }
 if(result?.error)console.error(result.error);
 process.exitCode=process.exitCode||result?.code||0;

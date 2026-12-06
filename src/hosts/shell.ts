@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import {atomicJson,readJson} from '../shared/files.js';
 import {bridgeHome} from '../shared/local-paths.js';
@@ -6,11 +6,12 @@ import {CLI_PATH} from '../shared/package-location.js';
 import {BridgeError} from '../shared/errors.js';
 import { installShim, ownsFile, planShim } from '../install/installation.js';
 import { encodedNodeDiscovery } from '../install/node-runtime.js';
+import {atomicWriteFile} from '../storage/atomic-file.js';
 
 export type WrapperShell = 'powershell' | 'bash' | 'zsh';
 interface WrapperRecord {file:string;shell:WrapperShell;block:string;prefix:string;created:boolean}
 interface WrapperState {version:1;profiles:WrapperRecord[]}
-interface Profile {text:string;encoding:'utf8'|'utf16le';bom:Buffer;exists:boolean}
+interface Profile {text:string;encoding:'utf8'|'utf16le';bom:Buffer;exists:boolean;target:string}
 const BEGIN='# nxbridge begin',END='# nxbridge end';
 const psQuote=(value:string)=>"'"+value.replaceAll("'","''")+"'";
 const shQuote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
@@ -32,17 +33,17 @@ function saveState(home:string,state:WrapperState):void{
 }
 
 function readProfile(filename:string,shell:WrapperShell):Profile{
-  if(!existsSync(filename))return{text:'',encoding:'utf8',bom:shell==='powershell'?Buffer.from([0xef,0xbb,0xbf]):Buffer.alloc(0),exists:false};
-  const bytes=readFileSync(filename);
-  if(bytes[0]===0xff&&bytes[1]===0xfe)return{text:bytes.subarray(2).toString('utf16le'),encoding:'utf16le',bom:bytes.subarray(0,2),exists:true};
+  if(!existsSync(filename))return{text:'',encoding:'utf8',bom:shell==='powershell'?Buffer.from([0xef,0xbb,0xbf]):Buffer.alloc(0),exists:false,target:filename};
+  const target=realpathSync.native(filename),bytes=readFileSync(target);
+  if(bytes[0]===0xff&&bytes[1]===0xfe)return{text:bytes.subarray(2).toString('utf16le'),encoding:'utf16le',bom:bytes.subarray(0,2),exists:true,target};
   const bom=bytes.subarray(0,3).equals(Buffer.from([0xef,0xbb,0xbf]))?bytes.subarray(0,3):Buffer.alloc(0);
-  try{return{text:new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(bom.length)),encoding:'utf8',bom,exists:true};}
+  try{return{text:new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(bom.length)),encoding:'utf8',bom,exists:true,target};}
   catch{throw new BridgeError('profile_encoding','shell profile 需要 UTF-8 或带 BOM 的 UTF-16LE 编码；原文件未修改。');}
 }
 
-function writeProfile(filename:string,profile:Profile,text:string):void{
-  mkdirSync(path.dirname(filename),{recursive:true});
-  writeFileSync(filename,Buffer.concat([profile.bom,Buffer.from(text,profile.encoding)]));
+function writeProfile(profile:Profile,text:string):void{
+  mkdirSync(path.dirname(profile.target),{recursive:true});
+  atomicWriteFile(profile.target,Buffer.concat([profile.bom,Buffer.from(text,profile.encoding)]),{preservePermissions:true,exclusive:!profile.exists});
 }
 
 function managedBlock(text:string):{start:number;end:number}|undefined{
@@ -82,7 +83,7 @@ export function installWrapper(options:{file:string;shell:WrapperShell;home?:str
   const prefix=span?previous?.prefix??'':profile.text&&!profile.text.endsWith('\n')?eol:'';
   const text=span?profile.text.slice(0,span.start)+block+profile.text.slice(span.end):profile.text+prefix+block;
   const changed=text!==profile.text;
-  if(changed)writeProfile(file,profile,text);
+  if(changed)writeProfile(profile,text);
   const record:WrapperRecord={file,shell:options.shell,block,prefix,created:previous?.created??!profile.exists};
   state.profiles=state.profiles.filter(item=>key(item.file)!==key(file));state.profiles.push(record);saveState(home,state);
   return{installed:true,changed,file,shell:options.shell};
@@ -94,7 +95,7 @@ function removeProfile(record:WrapperRecord):{removed:boolean;notice?:string}{
   if(profile.text.slice(span.start,span.end)!==record.block)return{removed:false,notice:`${record.file} 的 nxbridge 包装已被修改，保留当前内容。`};
   const start=record.prefix&&profile.text.slice(span.start-record.prefix.length,span.start)===record.prefix?span.start-record.prefix.length:span.start;
   const text=profile.text.slice(0,start)+profile.text.slice(span.end);
-  if(!text&&record.created)unlinkSync(record.file);else writeProfile(record.file,profile,text);
+  if(!text&&record.created)unlinkSync(record.file);else writeProfile(profile,text);
   return{removed:true};
 }
 

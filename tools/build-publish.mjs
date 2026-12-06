@@ -9,8 +9,12 @@ import { synchronizeVersions } from './sync-version.mjs';
 import { synchronizeModRevision } from './mod-revision.mjs';
 import { embeddedCodePlugin, originalIdentityRevision } from './embedded-code.mjs';
 import {synchronizeIdentityRevision} from './identity-revision.mjs';
+import {invalidModHooks} from './mod-hook-declarations.mjs';
 
-const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),output=path.join(root,'publish');
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),outputFlag=process.argv.indexOf('--output');
+
+const output=outputFlag<0?path.join(root,'publish'):path.resolve(process.argv[outputFlag+1]??'');
+if(outputFlag>=0&&(!process.argv[outputFlag+1]||existsSync(output)))throw Error('--output 需要一个尚不存在的目录：'+output);
 synchronizeVersions(root);
 synchronizeModRevision(root);
 synchronizeIdentityRevision(root);
@@ -20,7 +24,7 @@ const documents=[['docs/user-guide.md','README.md'],['LICENSE','LICENSE']].map((
 });
 
 rmSync(output,{recursive:true,force:true});mkdirSync(output);
-const common={bundle:true,minify:true,treeShaking:true,legalComments:'none',sourcemap:false,charset:'utf8',target:'node24',logLevel:'warning'};
+const common={tsconfig:path.join(root,'tsconfig.json'),bundle:true,minify:true,treeShaking:true,legalComments:'none',sourcemap:false,charset:'utf8',target:'node24',logLevel:'warning'};
 
 const wrapped={...common,lineLimit:120};
 const metadata=JSON.parse(readFileSync(path.join(root,'package.json'),'utf8'));
@@ -97,6 +101,8 @@ async function copy(directory,target){
   if(entries.some(item=>item.isFile()&&item.name==='register.js')){
     const result=await build({...common,platform:'neutral',format:'esm',entryPoints:[path.join(directory,'register.js')],outfile:path.join(target,'register.js'),metafile:true});metafiles.push(result.metafile);
     for(const input of Object.keys(result.metafile.inputs))bundledInputs.add(path.resolve(root,input));
+    const invalid=invalidModHooks(readFileSync(path.join(target,'register.js'),'utf8'));
+    if(invalid.length)throw Error('打包后的 Mod 钩子不是顶层函数声明或绑定函数的 const，原生 Mod 会拒绝加载：'+invalid.join(', '));
   }
   for(const item of entries){
     if(item.name==='README.md'||item.name==='zh.md'||/\.(?:map|ts)$/.test(item.name))continue;
@@ -119,6 +125,7 @@ writeFileSync(path.join(output,'tools','collect-macos-evidence.mjs'),"import '..
 writeFileSync(path.join(output,'tools','macos-validation.md'),readFileSync(path.join(root,'tools','macos-validation.md'),'utf8'),'utf8');
 const notices=thirdPartyNotices(metafiles,root);writeFileSync(path.join(output,'THIRD-PARTY-NOTICES.md'),notices.text,'utf8');
 writeFileSync(path.join(output,'broker-custody-v1'),'1\n','utf8');
+writeFileSync(path.join(output,'broker-ipc-auth-v1'),'1\n','utf8');
 for(const dependency of notices.packages.filter(item=>item.review))process.stderr.write('第三方许可证需要人工审阅：'+dependency.name+'@'+dependency.version+' '+dependency.license+'\n');
 const files={};
 function hashes(directory,prefix=''){

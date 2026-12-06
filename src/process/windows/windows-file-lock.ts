@@ -1,49 +1,59 @@
-import {embeddedSource} from "../../shared/embedded-source.js";
-import { execFileSync } from 'node:child_process';
+import {execFile,execFileSync} from 'node:child_process';
+import {existsSync} from 'node:fs';
 import path from 'node:path';
+import {promisify} from 'node:util';
+import {CLI_PATH} from '../../shared/package-location.js';
+import {readJson} from '../../shared/files.js';
+import {remainingTime} from '../../shared/time-budget.js';
+import {preparedWindowsHelper,windowsHelperStatus,windowsHookIdentityHelper} from './windows-hook-identity.js';
 
-const windowsFileLockSource=                             embeddedSource("csharp", `using System;
-using System.Runtime.InteropServices;
-public static class NxFileOwners {
-  [StructLayout(LayoutKind.Sequential)] public struct UniqueProcess { public uint pid; public System.Runtime.InteropServices.ComTypes.FILETIME started; }
-  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] public struct ProcessInfo {
-    public UniqueProcess process;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=256)] public string name;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=64)] public string service;
-    public uint type, status, session;
-    [MarshalAs(UnmanagedType.Bool)] public bool restartable;
+const unavailable='未能确认当前占用进程。';
+const execute=promisify(execFile);
+
+function formatOwners(stdout:string):string{
+  const rows:unknown=JSON.parse(stdout);
+  if(Array.isArray(rows)){
+    const owners=rows.filter(row=>Number.isSafeInteger(row?.pid)&&row.pid>0&&typeof row.name==='string').map(row=>"PID "+row.pid+" "+row.name.replace(/[\r\n]/g,' '));
+    if(owners.length)return 'Restart Manager 当前占用快照：'+owners.join('、')+'。';
   }
-  [DllImport("rstrtmgr.dll", CharSet=CharSet.Unicode)] public static extern int RmStartSession(out uint handle, int flags, System.Text.StringBuilder key);
-  [DllImport("rstrtmgr.dll", CharSet=CharSet.Unicode)] public static extern int RmRegisterResources(uint handle, uint count, string[] files, uint apps, IntPtr processes, uint services, IntPtr names);
-  [DllImport("rstrtmgr.dll")] public static extern int RmGetList(uint handle, out uint needed, ref uint count, [In,Out] ProcessInfo[] info, ref uint reasons);
-  [DllImport("rstrtmgr.dll")] public static extern int RmEndSession(uint handle);
-}`);
+  return unavailable;
+}
 
 
 export function windowsFileLockOwners(filename:string):string{
-  const script=                                 embeddedSource("powershell", `
-Add-Type -TypeDefinition '${windowsFileLockSource.replaceAll("'","''")}'
-$handle=[uint32]0
-if([NxFileOwners]::RmStartSession([ref]$handle,0,[Text.StringBuilder]::new(33)) -ne 0){exit 1}
-try {
-  if([NxFileOwners]::RmRegisterResources($handle,1,[string[]]@($env:NXBRIDGE_LOCK_FILE),0,[IntPtr]::Zero,0,[IntPtr]::Zero) -ne 0){exit 1}
-  $needed=[uint32]0;$count=[uint32]0;$reasons=[uint32]0
-  $result=[NxFileOwners]::RmGetList($handle,[ref]$needed,[ref]$count,$null,[ref]$reasons)
-  if($result -eq 0){'[]';exit 0}
-  if($result -ne 234){exit 1}
-  $count=$needed;$rows=New-Object 'NxFileOwners+ProcessInfo[]' $count
-  if([NxFileOwners]::RmGetList($handle,[ref]$needed,[ref]$count,$rows,[ref]$reasons) -ne 0){exit 1}
-  $output=@();for($index=0;$index -lt $count;$index++){$output+=@{pid=$rows[$index].process.pid;name=$rows[$index].name}}
-  ConvertTo-Json -InputObject @($output) -Compress
-} finally { [void][NxFileOwners]::RmEndSession($handle) }
-`);
+  if(process.platform!=='win32')return unavailable;
+  const deadline=performance.now()+3000;
+  const run=(program:string,args:string[])=>execFileSync(program,args,{
+    windowsHide:true,timeout:remainingTime(deadline,3000),maxBuffer:32*1024,encoding:'utf8',stdio:['ignore','pipe','pipe'],
+  });
   try{
-    const executable=path.win32.join(process.env.SystemRoot??process.env.windir??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-    const rows:unknown=JSON.parse(execFileSync(executable,['-NoLogo','-NoProfile','-NonInteractive','-Command',script],{env:{...process.env,NXBRIDGE_LOCK_FILE:filename},windowsHide:true,timeout:3000,maxBuffer:32*1024,encoding:'utf8',stdio:['ignore','pipe','pipe']}));
-    if(Array.isArray(rows)){
-      const owners=rows.filter(row=>Number.isSafeInteger(row?.pid)&&row.pid>0&&typeof row.name==='string').map(row=>`PID ${row.pid} ${row.name.replace(/[\r\n]/g,' ')}`);
-      if(owners.length)return 'Restart Manager 当前占用快照：'+owners.join('、')+'。';
+    let binary=preparedWindowsHelper();
+    if(!binary){
+      const expected=windowsHelperStatus(),home=path.dirname(path.dirname(path.dirname(expected.binary)));
+      const state=path.join(home,'setup-state.json');
+      if(!expected.prepared&&existsSync(state)&&readJson<{disabled?:boolean}>(state).disabled)return unavailable;
+
+      const result=execFileSync(process.execPath,[CLI_PATH,'prepare-native'],{
+        env:{...process.env,NXBRIDGE_HOME:home},windowsHide:true,timeout:remainingTime(deadline,3000),
+        maxBuffer:32*1024,encoding:'utf8',stdio:['ignore','pipe','pipe'],
+      });
+      const prepared=JSON.parse(result).windowsHelper;
+      if(prepared?.revision!==expected.revision||prepared.binary!==expected.binary||!prepared.prepared)return unavailable;
+      binary=expected.binary;
     }
+    return formatOwners(run(binary,['file-owners',path.resolve(filename)]));
   }catch{                                }
-  return '未能确认当前占用进程。';
+  return unavailable;
+}
+
+export async function windowsFileLockOwnersAsync(filename:string):Promise<string>{
+  if(process.platform!=='win32')return unavailable;
+  const deadline=performance.now()+3000;
+  try{
+    const binary=await windowsHookIdentityHelper(undefined,remainingTime(deadline,3000));
+    const {stdout}=await execute(binary,['file-owners',path.resolve(filename)],{
+      windowsHide:true,timeout:remainingTime(deadline,3000),maxBuffer:32*1024,encoding:'utf8',
+    });
+    return formatOwners(stdout);
+  }catch{return unavailable;}
 }

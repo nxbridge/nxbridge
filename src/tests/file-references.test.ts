@@ -50,6 +50,25 @@ test('中文无 BOM UTF-8 消息与目录引用保持正文，hint 不包含重�
   assert.match(hint,/nxbridge: 3 file refs/);assert.doesNotMatch(hint,/源码|plugins|\p{Script=Han}/u);
 });
 
+test('Windows 文件提示只探测安全的本地路径，根相对路径使用收件方驱动器',()=>{
+  const probes:string[]=[],io={platform:'win32' as const,home:()=>'\\\\local.invalid\\share',exists:(file:string)=>{probes.push(file);return true;}};
+  const unsafe=['\\\\local.invalid\\share\\a.ts','//local.invalid/share/a.ts','\\\\.\\NUL','\\\\?\\C:\\a.ts','C:\\project\\NUL.txt','C:\\project\\COM¹.txt','C:\\project\\PRN .txt','~/a.ts'];
+  assert.deepEqual(parseFileReferences(unsafe.map(file=>'`'+file+'`').join(' '),'D:\\project',io),[]);
+  assert.deepEqual(parseFileReferences('relative.ts /rooted.ts','\\\\local.invalid\\share\\project',io),[]);
+  assert.deepEqual(probes,[]);
+  assert.deepEqual(parseFileReferences('行内 ```src/local.ts:4``` src/local.ts#L5 /rooted.ts\n```txt\nexample.ts\n```','D:\\project',io),[
+    {path:'src/local.ts',start:4},{path:'src/local.ts',start:5},{path:'/rooted.ts'},
+  ]);
+  assert.deepEqual(probes,['D:\\project\\src\\local.ts','D:\\rooted.ts']);
+});
+
+test('文件探测的次数按路径合并，超出预算仍保留已找到的引用',()=>{
+  const probes:string[]=[],io={platform:'linux' as const,home:()=>'/home/test',exists:(file:string)=>{probes.push(file);return file==='/project/known.ts';}};
+  const body='known.ts:1 ./known.ts#L1 known.ts:2 '+Array.from({length:400},(_,index)=>'missing-'+index+'.ts').join(' ');
+  assert.deepEqual(parseFileReferences(body,'/project',io),[{path:'known.ts',start:1},{path:'known.ts',start:2}]);
+  assert.equal(probes.length,256);assert.equal(new Set(probes).size,256);
+});
+
 test('broker 双向只添加临时 hint，Claude 封套与 Codex 工具输出均保留原正文',async t=>{
   const {store,broker,c,x,claude}=fixture(t),body='检查 src/integration/mcp/questions.ts:12 和 plugins/claude/。';
   store.updatePeer(c.id,{cwd:PACKAGE_ROOT});store.updatePeer(x.id,{cwd:PACKAGE_ROOT});

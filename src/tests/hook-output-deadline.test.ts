@@ -9,16 +9,27 @@ import { temporary } from './support/temporary.js';
 import {PACKAGE_ROOT} from '../shared/package-location.js';
 import { WAKE_NOTICE, HEALTH_WAKE_NOTICE } from '../types.js';
 
-async function invoke(script:string,input:unknown,options:{age?:number;openStdin?:boolean;code?:number}={}){
+async function invoke(script:string,input:unknown,options:{age?:number;openStdin?:boolean;code?:number;splitInput?:boolean}={}){
   const start=performance.now(),child=spawn(process.execPath,['--no-warnings','--input-type=module','-e',script],{env:{...process.env,NXBRIDGE_HOOK_STARTED_AT:String(Date.now()-(options.age??0))},windowsHide:true,stdio:['pipe','pipe','pipe']});
   child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');
   let out='',err='';child.stdout.on('data',data=>out+=data);child.stderr.on('data',data=>err+=data);
-  const ended=once(child,'close');if(!options.openStdin)child.stdin.end(JSON.stringify(input));
+  const ended=once(child,'close');
+  if(options.splitInput){
+    await once(child.stderr,'data');
+    const bytes=Buffer.from(JSON.stringify(input)),first=bytes.findIndex(byte=>byte>=0x80);child.stdin.write(bytes.subarray(0,first));
+    for(const byte of bytes.subarray(first)){child.stdin.write(Buffer.from([byte]));await new Promise(resolve=>setTimeout(resolve,5));}
+    child.stdin.end();
+  }else if(!options.openStdin)child.stdin.end(JSON.stringify(input));
   try{const [code]=await ended;assert.equal(code,options.code??0,err);return{result:out?JSON.parse(out):undefined,out,err,wall:performance.now()-start};}
   finally{if(child.exitCode===null&&child.signalCode===null)child.kill();}
 }
 const runner=pathToFileURL(path.join(PACKAGE_ROOT,'dist/integration/hooks/hook-command.js')).href;
 const script=(execute:string)=>`import {hookCommand} from ${JSON.stringify(runner)};await hookCommand(['--host','codex'],${execute});`;
+
+test('原生 hook 标准输入跨数据块切开中文与 Emoji 时仍逐字保留',async()=>{
+  const prompt='中文🙂异步输入',value=await invoke('process.stderr.write("stdin-ready");'+script('async(_host,input)=>({prompt:input.prompt})'),{hook_event_name:'UserPromptSubmit',prompt},{splitInput:true});
+  assert.equal(value.result.prompt,prompt);
+});
 
 test('短事件总预算覆盖未关闭 stdin、异步模块加载和悬挂写后回执',{timeout:20000},async t=>{
   const stdin=await invoke(script('async()=>({})'),{}, {openStdin:true});assert.match(stdin.result.systemMessage,/timed out after 3s/);assert.ok(stdin.wall<3000,JSON.stringify(stdin));

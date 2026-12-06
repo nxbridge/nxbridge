@@ -9,6 +9,18 @@ import {writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {temporary} from './support/temporary.js';
 import type {DeliveryMessage} from '../broker/delivery/file-references.js';
+import {writeHosting} from '../broker/recovery/session-hosting.js';
+
+for(const blocker of ['startup','hosting'] as const)test('主动健康提醒按接收方核验门禁，不因故障主体受阻而沉默：'+blocker,async t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),runtime=(f.broker as any).runtimeHealth,health=f.broker.deliveryHealth;
+  if(blocker==='startup')t.mock.method(runtime.hooks,'startupPending',(id:string)=>id===f.x.id);
+  else writeHosting(f.store,f.x,{phase:'adopting'});
+  health.enqueue(pair.id,f.c.id,{id:'recipient-open',kind:'explicit_recovery',factKey:'one',tier:4,wake:true,state:'pending',message:'处理故障主体'});
+  assert.equal(await runtime.healthNotice(pair.id,f.x,'recipient-open','处理故障主体'),'submitted');assert.equal(f.claude.delivered.length,1);
+  let signals=0;t.mock.method(runtime.hooks,'signalCodexWake',async()=>{signals++;});
+  health.enqueue(pair.id,f.x.id,{id:'recipient-blocked',kind:'explicit_recovery',factKey:'two',tier:4,wake:true,state:'pending',message:'接收方暂不能行动'});
+  assert.equal(await runtime.healthNotice(pair.id,f.c,'recipient-blocked','接收方暂不能行动'),'pending');assert.equal(signals,0);assert.equal(health.get(pair.id,f.x.id,'recipient-blocked')?.admitted,undefined);
+});
 
 const availability=(blocked:boolean)=>({state:blocked?'blocked' as const:'reachable' as const,reasons:blocked?['隔离故障']:[],checked_at:Date.now()});
 

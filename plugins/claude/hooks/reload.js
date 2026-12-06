@@ -15,10 +15,12 @@ export function reloadUnapplied(){return ran&&Date.now()-ran.at>=5000?ran:undefi
 export const reloadUnappliedText=value=>'本窗口没能自动重新加载插件'+(value.text?'（Claude 返回：'+value.text+'）':'')+'：远程连接时不能重新加载，回到电脑上在这个窗口执行 /reload-plugins，或关闭后重新打开本窗口（/resume 可回到原会话）';
 export async function reloadStart($){tool=(await $.tool.register(SPEC)).tool;pending=false;ran=undefined;}
 
+
 async function needed($,cause){
   const current=cause();if(current==='host_update')return false;if(current==='receipts')return true;
-  try{const status=await read($,'status'),self=status?.self?.id;return!!self&&(status.integrationIssues??[]).some(issue=>issue?.code==='mod_stale'&&issue.peerId===self);}
-  catch{return false;}
+  let status;try{status=await read($,'status');}catch{return;}
+  if(!status||typeof status!=='object')return;
+  const self=status.self?.id;return!!self&&(status.integrationIssues??[]).some(issue=>issue?.code==='mod_stale'&&issue.peerId===self);
 }
 export async function reloadCall($,e,next,cause){
   if(!tool||e.tool!==tool)return next(e);
@@ -27,9 +29,9 @@ export async function reloadCall($,e,next,cause){
   if(cause()==='host_update')return{result:"not scheduled: Claude app was updated while this window ran; reload can't fix; tell user to reopen this window (/resume keeps session)"};
   if(pending)return{result:'already scheduled: plugins reload once when this turn ends; do not call again'};
 
-  const unapplied=reloadUnapplied();
-  if(unapplied&&await needed($,cause))return{result:'not scheduled: reload already ran in this window but did not take effect'+(unapplied.text?' (Claude said: '+unapplied.text+')':'')+', likely unavailable over remote connection; tell user: run /reload-plugins in this window on the computer, or close + reopen it (/resume keeps session)'};
-  if(!await needed($,cause))return{result:'not needed: this window\'s nxbridge Mod is current and receipts work; nothing scheduled'};
+  const unapplied=reloadUnapplied(),need=await needed($,cause);
+  if(unapplied&&need!==false)return{result:'not scheduled: reload already ran in this window but did not take effect'+(unapplied.text?' (Claude said: '+unapplied.text+')':'')+', likely unavailable over remote connection; tell user: run /reload-plugins in this window on the computer, or close + reopen it (/resume keeps session)'};
+  if(need===false)return{result:'not needed: this window\'s nxbridge Mod is current and receipts work; nothing scheduled'};
   pending=true;
   return{result:'scheduled: plugins reload once when this turn ends (current turn unaffected); do not call again; if next status still shows stale, tell user to run /reload-plugins'};
 }
@@ -47,6 +49,6 @@ export async function autoReload($,action,report){
 export async function reloadComplete($,e,cause){
   if(!pending||e.agentId||e.isAborted)return;
   pending=false;
-  if(!await needed($,cause))return;
+  if(await needed($,cause)===false)return;
   await runReload($);
 }

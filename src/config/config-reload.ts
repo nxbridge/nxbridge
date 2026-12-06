@@ -1,25 +1,46 @@
 import {statSync} from 'node:fs';
 import path from 'node:path';
-import {describeError} from '../shared/errors.js';
+import {BridgeError,describeError} from '../shared/errors.js';
 
 
 export class ConfigurationReload {
-  private stamp:string;
+  private stamp?:string;
   private checkedAt=Number.NEGATIVE_INFINITY;
+  private probingError?:string;
+  private failedStamp?:string;
   private result:{appliedAt?:number;error?:string}={};
   constructor(private home:string,private now=Date.now){this.stamp=this.signature();}
-  private signature():string{
-    return['config.toml','config.managed.toml','config.json'].map(name=>{
-      try{const stat=statSync(path.join(this.home,name));return[name,stat.dev,stat.ino,stat.size,stat.mtimeMs].join(':');}
-      catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return name+':missing';throw error;}
-    }).join('|');
+  private signature():string|undefined{
+    try{
+      const stamp=(name:string)=>{
+        try{const stat=statSync(path.join(this.home,name));return[stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs];}
+        catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+      };
+      const user=stamp('config.toml'),managed=stamp('config.managed.toml');
+      const legacy=user||managed?undefined:stamp('config.json');
+      this.probingError=undefined;return JSON.stringify([user,managed,legacy]);
+    }catch(error){this.probingError=describeError(error).slice(0,1200);}
   }
-  get status(){return{...this.result};}
-  applied():void{this.stamp=this.signature();this.result={appliedAt:this.now()};}
+  get status(){return{...this.result,...(this.probingError?{error:this.probingError}:{})};}
+  private applied(stamp:string|undefined,at=this.now()):void{
+    this.stamp=stamp;this.failedStamp=undefined;this.result={appliedAt:at};
+  }
+  apply(apply:()=>void):void{
+
+    const current=this.signature();
+    apply();this.applied(current);
+  }
   poll(apply:()=>void):'unchanged'|'applied'|'failed'{
-    const now=this.now();if(now-this.checkedAt<1000)return'unchanged';this.checkedAt=now;
-    const current=this.signature();if(current===this.stamp)return'unchanged';this.stamp=current;
-    try{apply();this.result={appliedAt:now};return'applied';}
-    catch(error){this.result={...this.result,error:describeError(error).slice(0,1200)};return'failed';}
+    const now=this.now();if(now>=this.checkedAt&&now-this.checkedAt<1000)return'unchanged';this.checkedAt=now;
+    const previousError=this.probingError,current=this.signature();
+    if(current===undefined)return this.probingError===previousError?'unchanged':'failed';
+    if(current===this.stamp)return'unchanged';
+    try{apply();this.applied(current,now);return'applied';}
+    catch(error){
+      if(error instanceof BridgeError&&error.code==='invalid_config')this.stamp=current;
+      const message=describeError(error).slice(0,1200);
+      const repeated=this.failedStamp===current&&this.result.error===message;
+      this.failedStamp=current;this.result={...this.result,error:message};return repeated?'unchanged':'failed';
+    }
   }
 }

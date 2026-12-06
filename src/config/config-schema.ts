@@ -29,7 +29,8 @@ export const CONFIG_FIELDS:ConfigField[]=[
   field('partners.codex.service_tier','partnerProfiles.codex.serviceTier',nonempty,'档位名（如 standard、fast、ultrafast）'),
   field('hosts.codex.endpoint','codexEndpoint',nonempty,'非空端点地址'),
   field('hosts.codex.auth_token_env','codexAuthTokenEnv',z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),'保存凭据的环境变量名'),
-  ...Object.keys(DEFAULT_RETENTION).map(key=>field('retention.'+key.replace(/[A-Z]/g,value=>'_'+value.toLowerCase()),'retention.'+key,key==='logBackups'?positive.max(10):key==='maintenanceIntervalMs'?duration:positive,key==='logBackups'?'1～10 的整数':'正整数',true)),
+
+  ...Object.keys(DEFAULT_RETENTION).map(key=>field('retention.'+key.replace(/[A-Z]/g,value=>'_'+value.toLowerCase()),'retention.'+key,key==='logBackups'?positive.max(10):key==='maintenanceIntervalMs'?duration:positive,key==='logBackups'?'1～10 的整数':'正整数')),
 ];
 export const configValue=(value:unknown,key:string):unknown=>key.split('.').reduce<unknown>((parent,part)=>parent&&typeof parent==='object'&&!Array.isArray(parent)&&Object.hasOwn(parent,part)?(parent as Record<string,unknown>)[part]:undefined,value);
 export function withConfigValue(document:Record<string,unknown>,key:string,value:unknown):Record<string,unknown>{

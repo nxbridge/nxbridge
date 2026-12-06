@@ -19,6 +19,8 @@ import {atomicJson,readJson} from '../shared/files.js';
 import {delay} from '../shared/time.js';
 import {ensureHome,removeOwnedSocket,socketDirectory} from '../ipc/home.js';
 import { selectHostLaunch } from '../hosts/host-launch.js';
+import { neutralEnvironment } from '../process/environment.js';
+import { ownedSocketDirectory } from '../shared/local-paths.js';
 import { liveProcess, nativeDescendant } from '../process/process.js';
 import { declareOwnedNative } from '../process/owned-processes.js';
 import { launchIndependentWindows } from '../process/windows/windows-background.js';
@@ -40,7 +42,7 @@ test('显式独立引导后重启托管会话，旧 MCP 竞争不改变协调器
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),codexhome=path.join(temp.directory,'codex');
   const entry=path.join(PACKAGE_ROOT,'publish','nxbridge.mjs');
   mkdirSync(codexhome,{recursive:true});
-  const env={NXBRIDGE_HOME:home,CODEX_HOME:codexhome,CLAUDE_CONFIG_DIR:path.join(temp.directory,'claude'),OPENAI_API_KEY:'nxbridge-local-service-test'};
+  const env={NXBRIDGE_HOME:home,CODEX_HOME:codexhome,CLAUDE_CONFIG_DIR:path.join(temp.directory,'claude'),LOCALAPPDATA:path.dirname(temp.directory),OPENAI_API_KEY:'nxbridge-local-service-test'};
   const restoreEnvironment=overrideEnvironment(env);
   const config={...DEFAULT_CONFIG,codexHome:codexhome,...(process.env.NXBRIDGE_TEST_CODEX_BINARY?{codexBinary:process.env.NXBRIDGE_TEST_CODEX_BINARY}:{})};
   const adapter=new CodexAdapter(config,home),pids=new Set<number>(),addresses=new Set<string>();let count=0,modelError='';
@@ -165,7 +167,13 @@ test('显式独立引导后重启托管会话，旧 MCP 竞争不改变协调器
   const after=runtimeFor(home,{peerId:peer.id})!.value;assert.ok(after.pid);pids.add(after.pid);assert.notEqual(after.pid,native.pid);
   const service=await brokerCall('ping',{}, {home,start:false});assert.equal(service.pid,independent.pid);assert.equal(service.origin.some((value:any)=>value.pid===native.pid),false);
   assert.ok(existsSync(attempts)&&readFileSync(attempts,'utf8').includes('attempt'),'旧客户端必须实际经历断连并尝试抢启服务');
-  assert.equal(readdirSync(path.dirname(address.slice(7))).includes(path.basename(address.slice(7))),false,'确认旧进程退出后应清理自有 socket');
+  const oldFile=address.slice(7),oldDirectory=path.dirname(oldFile),socketRemains=readdirSync(oldDirectory).includes(path.basename(oldFile));
+  if(socketRemains){
+    const environment=neutralEnvironment().env;
+    t.diagnostic(JSON.stringify({oldAddress:address,newAddress:after.endpoint,oldProcessAlive:liveProcess(native.pid),
+      registeredSocketDirectory:ownedSocketDirectory(home),runnerTemp:process.env.TEMP,serviceTemp:environment.TEMP,restartOutput:result.stdout}));
+  }
+  assert.equal(socketRemains,false,'确认旧进程退出后应清理自有 socket');
   const verified=new Store(path.join(home,'nxbridge.db'));
   try{assert.ok(verified.events(0,10000).some(event=>event.type==='codex.restarted'));}finally{verified.close();}
   const check=await connectAppServer(after.endpoint,config,managedRuntimeToken(home,after.endpoint),home,{readOnly:true});

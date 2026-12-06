@@ -183,7 +183,7 @@ test('原生核验通知读取坏记录只记阶段故障，不把已完成的�
   const f=fixture(t),key='hosting:'+f.x.id,db=(f.store as unknown as {db:import('node:sqlite').DatabaseSync}).db;
   f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});
   (f.codex as any).restart=async(_peer:Peer,_endpoint:Endpoint,guard:()=>void,options:{onStopSubmitted?:()=>void})=>{
-    guard();options.onStopSubmitted?.();f.store.setSetting(key,null);db.prepare('UPDATE settings SET value=? WHERE key=?').run('{损坏的设置',key);
+    guard();options.onStopSubmitted?.();f.store.setSetting(key,{});db.prepare('UPDATE settings SET value=? WHERE key=?').run('{损坏的设置',key);
     try{f.codex.emit('sessionVerified',{memberId:f.x.id,sessionId:f.x.sessionId,runtimeId:'已核验的新代次'});}finally{f.store.setSetting(key,null);}
     return{endpoint:'new',oldPid:1,pid:2,resumed:{model:'gpt-6.1-sol'}};
   };

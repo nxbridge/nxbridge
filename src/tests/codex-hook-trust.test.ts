@@ -57,6 +57,21 @@ test('没有待刷新后台或 hook 故障时，元数据不变不会按时间�
   assert.equal(reads,1);writeFileSync(file,'更新后的配置','utf8');await trust.check(home,home,{refreshExpired:false});assert.equal(reads,2);
 });
 
+test('Windows 同项目目录大小写别名共用信任证据，项目配置变动仍撤销缓存',{skip:process.platform!=='win32'},async t=>{
+  const home=temporary(t),project=path.join(home,'MixedCaseProject'),alias=path.join(home,'mixedcaseproject');
+  mkdirSync(project);const file=path.join(project,'config.toml');writeFileSync(file,'原配置','utf8');
+  let reads=0;
+  const trust=new CodexHookTrust(async()=>{reads++;return 'trusted';});
+  const first=trust.check(home,project);
+  assert.equal(trust.check(home,alias),first);
+  assert.equal(await first,'trusted');
+  assert.equal(trust.current(home,alias),'trusted');
+  writeFileSync(file,'不同的配置','utf8');
+  assert.equal(trust.current(home,alias),'unknown');
+  assert.equal(await trust.check(home,alias),'trusted');
+  assert.equal(reads,2);
+});
+
 test('插件完整安装目录及原生信任记录变更会立即撤销同配置目录的缓存',async t=>{
   const home=temporary(t),otherHome=temporary(t),project=temporary(t),otherProject=temporary(t);
   const versions=path.join(home,'plugins','cache','nxbridge-local','nxbridge');

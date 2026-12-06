@@ -64,6 +64,24 @@ test('并发发送复用同一回执地址，清理后新旧连接均可交付�
   assert.equal(existsSync(address), false);
 });
 
+test('同一连接上一次性积压的大量回执逐行交付，只丢弃超过单行上限的那一行', posix, async t => {
+  const f = fixture(t);
+  const received: string[] = [];
+  const events = new EventEmitter();
+  const replies = new ClaudeReplySockets(receipt => { received.push((receipt as { orig_msg_id: string }).orig_msg_id); events.emit('receipt'); });
+  t.after(() => replies.close());
+  const socket = await f.connect(await replies.address(f.directory));
+  const receipt = (id: string, padding = '') => JSON.stringify({ type: 'control', action: 'peer_message_status', orig_msg_id: id, status: 'delivered', padding }) + '\n';
+
+  const ids = Array.from({ length: 800 }, (_, index) => `queued-${index}`);
+  const burst = ids.map(id => receipt(id, 'p'.repeat(100))).join('') + receipt('oversized', 'x'.repeat(70000)) + receipt('after-oversized');
+  const done = new Promise<void>(resolve => events.on('receipt', () => { if (received.at(-1) === 'after-oversized') resolve(); }));
+  socket.write(burst);
+  await Promise.race([done, delay(3000).then(() => assert.fail(`只收到 ${received.length} 条回执`))]);
+  assert.deepEqual(received, [...ids, 'after-oversized']);
+  assert.equal(socket.destroyed, false);
+});
+
 test('原生目录被清理时不重建目录，目录由宿主恢复后主动重绑旧地址', posix, async t => {
   const f = fixture(t);
   const address = await f.replies.address(f.directory);

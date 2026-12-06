@@ -15,9 +15,10 @@ export const BROKER_OUTAGE_COOLDOWN_MS=3600000;
 export const BROKER_OUTAGE_RESERVATION_MS=60000;
 export const BROKER_OUTAGE_ENQUEUED_MS=120000;
 const clockSkewMs=5000;
+const claimantBackoffMs=60000;
 export interface OutageClaimant {host:Host;peerId:string;sessionId:string;pid:number;procStart:string}
 interface Claim extends OutageClaimant {state:'reserved'|'enqueued'|'admitted';at:number}
-interface Outage {epoch:string;since:number;lastAt:number;closedAt?:number;healthySince?:number;healthyAt?:number;lastWakeAt?:number;claim?:Claim;excluded?:Record<string,number|boolean>;passive?:Record<string,boolean>;recoveryAdmitted?:boolean;recovery?:Record<string,boolean>}
+interface Outage {epoch:string;since:number;lastAt:number;qualified?:boolean;closedAt?:number;healthySince?:number;healthyAt?:number;lastWakeAt?:number;claim?:Claim;excluded?:Record<string,number|boolean>;passive?:Record<string,boolean>;recoveryAdmitted?:boolean;recovery?:Record<string,boolean>}
 const file=(home:string)=>path.join(home,'run','broker-outage.db');
 const same=(a:OutageClaimant|undefined,b:OutageClaimant)=>!!a&&a.host===b.host&&a.peerId===b.peerId&&a.sessionId===b.sessionId&&a.pid===b.pid&&a.procStart===b.procStart;
 const scope=(value:OutageClaimant)=>JSON.stringify([value.host,value.peerId,value.sessionId,value.pid,value.procStart]);
@@ -56,12 +57,15 @@ export function brokerOutageState(home:string):Outage|undefined{
   return transaction(home,value=>({result:value}));
 }
 function normalizeClock(value:Outage,now:number):void{
-  if(value.lastAt>now+clockSkewMs||value.since>now+clockSkewMs){value.since=now;value.lastAt=now;}
+  if(value.lastAt>now+clockSkewMs||value.since>now+clockSkewMs){value.since=now;value.lastAt=now;value.qualified=false;}
   if(value.lastWakeAt!==undefined&&value.lastWakeAt>now+clockSkewMs)value.lastWakeAt=now;
   if(value.closedAt!==undefined&&value.closedAt>now+clockSkewMs)value.closedAt=now;
   if(value.healthySince!==undefined&&value.healthySince>now+clockSkewMs){delete value.healthySince;delete value.healthyAt;}
   if(value.claim&&value.claim.at>now+60000)value.claim.at=value.claim.state==='admitted'?now:now-(value.claim.state==='reserved'?BROKER_OUTAGE_RESERVATION_MS:BROKER_OUTAGE_ENQUEUED_MS)-1;
-  for(const [key,until] of Object.entries(value.excluded??{}))if(typeof until==='number'&&until>now+60000)value.excluded![key]=now+60000;
+  for(const [key,until] of Object.entries(value.excluded??{}))if(typeof until==='number'){
+    if(until<=now)delete value.excluded![key];
+    else if(until>now+claimantBackoffMs)value.excluded![key]=now+claimantBackoffMs;
+  }
 }
 function reachable(value:Outage,now:number,healthy=true):void{
   normalizeClock(value,now);
@@ -76,11 +80,16 @@ export function observeBrokerReachable(home:string,now=Date.now(),healthy=true):
   if(!existsSync(file(home)))return;
   transaction(home,value=>{if(value)reachable(value,now,healthy);return{value,result:undefined};});
 }
-function release(value:Outage,exclude=true):void{if(value.claim){if(exclude)(value.excluded??={})[scope(value.claim)]=value.lastAt+60000;delete value.claim;}}
-export function releaseBrokerOutageClaim(home:string,actor:OutageClaimant,id:string,expected?:'reserved'|'enqueued'):void{
+function release(value:Outage,now:number,exclude=true):void{
+  if(!value.claim)return;
+  value.qualified??=true;
+  if(exclude)(value.excluded??={})[scope(value.claim)]=now+claimantBackoffMs;
+  delete value.claim;
+}
+export function releaseBrokerOutageClaim(home:string,actor:OutageClaimant,id:string,expected?:'reserved'|'enqueued',now?:number):void{
   transaction(home,value=>{
     if(!value||id!=='broker-outage:'+value.epoch||!same(value.claim,actor)||value.claim?.state==='admitted'||expected&&value.claim?.state!==expected)return{result:undefined};
-    release(value);return{value,result:undefined};
+    release(value,now??Date.now());return{value,result:undefined};
   });
 }
 export async function brokerOutageNotice(home:string,actor:OutageClaimant,options:{reachable?:boolean;healthy?:boolean;suppressed?:boolean;eligible?:boolean;admit?:boolean;noticeId?:string;now?:number}={},probe=probeProcesses):Promise<RuntimeNotice|undefined>{
@@ -95,18 +104,22 @@ export async function brokerOutageNotice(home:string,actor:OutageClaimant,option
     const now=options.now??Date.now();
     if(current)normalizeClock(current,now);
     const value:Outage=!current||current.closedAt!==undefined?{epoch:randomUUID(),since:now,lastAt:now,...(current?.lastWakeAt===undefined?{}:{lastWakeAt:current.lastWakeAt})}:current;
-    if(now+clockSkewMs<value.lastAt||actor.host!=='codex'&&now-value.lastAt>BROKER_OUTAGE_GAP_MS)value.since=now;
+
+    const qualified=value.qualified??!!value.claim;
+    if(!qualified&&!value.claim&&actor.host!=='codex'&&now-value.lastAt>BROKER_OUTAGE_GAP_MS)value.since=now;
     value.lastAt=now;delete value.healthySince;delete value.healthyAt;
-    if(options.suppressed){if(!value.claim)value.since=now;return{value,result:undefined};}
-    if(now-value.since<BROKER_OUTAGE_DELAY_MS)return{value,result:undefined};
+    if(options.suppressed){if(!qualified&&!value.claim)value.since=now;return{value,result:undefined};}
+    if(!qualified&&now-value.since<BROKER_OUTAGE_DELAY_MS)return{value,result:undefined};
     const id='broker-outage:'+value.epoch;
     if(options.noticeId&&options.noticeId!==id)return{value,result:undefined};
-    if(dead&&value.claim?.state!=='admitted'&&JSON.stringify(value.claim)===JSON.stringify(observed?.claim))release(value);
-    if(value.claim?.state==='reserved'&&now-value.claim.at>BROKER_OUTAGE_RESERVATION_MS)release(value,false);
-    if(value.claim?.state==='enqueued'&&now-value.claim.at>BROKER_OUTAGE_ENQUEUED_MS)release(value,false);
+    if(dead&&value.claim?.state!=='admitted'&&JSON.stringify(value.claim)===JSON.stringify(observed?.claim))release(value,now);
+    if(value.claim?.state==='reserved'&&now-value.claim.at>BROKER_OUTAGE_RESERVATION_MS)release(value,now,false);
+    if(value.claim?.state==='enqueued'&&now-value.claim.at>BROKER_OUTAGE_ENQUEUED_MS)release(value,now,false);
     const cooldown=value.lastWakeAt!==undefined&&now-value.lastWakeAt<BROKER_OUTAGE_COOLDOWN_MS;
-    const excluded=value.excluded?.[scope(actor)];if(excluded===true)value.excluded![scope(actor)]=now+60000;
-    if(!value.claim&&!cooldown&&options.eligible!==false&&!(excluded===true||typeof excluded==='number'&&excluded>now))value.claim={...actor,state:'reserved',at:now};
+    const excluded=value.excluded?.[scope(actor)];if(excluded===true)value.excluded![scope(actor)]=now+claimantBackoffMs;
+    if(!value.claim&&!cooldown&&options.eligible!==false&&!(excluded===true||typeof excluded==='number'&&excluded>now)){
+      value.claim={...actor,state:'reserved',at:now};value.qualified=true;
+    }else if(value.claim)value.qualified=true;
     const claimant=same(value.claim,actor),wake=claimant&&value.claim!.state!=='admitted'&&(options.admit!==false||value.claim!.state==='reserved');
     if(claimant&&!wake||!claimant&&value.passive?.[scope(actor)])return{value,result:undefined};
     const message=wake?'nxbridge coordinator unreachable since '+new Date(value.since).toISOString()+'. You own this outage recovery task. Run nxbridge doctor once (diagnosis only); if it confirms the coordinator is offline, run nxbridge bootstrap once (proof-first recovery). Still down or crashing: read the broker log tail, report the cause and exact next step to the user. Do not edit the database, kill processes, replay messages, or retry in a loop.':

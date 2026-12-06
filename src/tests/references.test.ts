@@ -69,7 +69,7 @@ for(const subagentSend of ['allow-verified','deny'] as const)test('Codex hook �
 test('V2 路径从原生元数据读取，同时核验根和子线程，允许宿主独立 home',t=>{
   const home=temporary(t),sessions=path.join(home,'sessions');mkdirSync(sessions);
   const file=path.join(sessions,'child.jsonl'),meta={id:'child',session_id:'root',agent_path:'/root/child'};
-  const parent=path.join(sessions,'root.jsonl');writeFileSync(parent,JSON.stringify({type:'session_meta',payload:{id:'root',session_id:'root'}}),'utf8');
+  const parent=path.join(sessions,'root.jsonl');writeFileSync(parent,JSON.stringify({type:'session_meta',payload:{id:'root',session_id:'root'}})+'\n','utf8');
   writeFileSync(file,JSON.stringify({type:'session_meta',payload:meta})+'\n'+JSON.stringify({type:'response_item',payload:'无需读取正文'}),'utf8');
   assert.equal(codexAgentPath('root','child',file,parent),'/root/child');
   assert.throws(()=>codexAgentPath('foreign','child',file,parent),code('unverified_parent'));assert.throws(()=>codexAgentPath('root','foreign',file,parent),code('unverified_parent'));
@@ -108,4 +108,31 @@ test('代理路径 ID 与 UUID 都能捕获和展开，边界计入字节上限'
   }
   for(const id of ['/root/../child','/root//child','/root/child/'])assert.throws(()=>broker.references.capture(c,id,'答案'),code('agent_incomplete'));
   broker.references.capture(c,'boundary','x'.repeat(256*1024));assert.throws(()=>broker.references.expand(c,'nxref:agent:boundary'),code('ref_too_large'));
+});
+
+test('行内三反引号与后续代码围栏各自闭合，展开保留引用后的标点',t=>{
+  const {broker,c}=fixture(t);broker.references.capture(c,'child','答案');
+  const literal='说明 ```nxref:agent:example``` 和「nxref:msg:example」\n';
+  const fence='> ```text\n> nxref:agent:example\n> ```\n';
+  const input=literal+'第一处 nxref:agent:child:\n'+fence+'第二处 nxref:agent:child：最后 nxref:agent:child、';
+  const expanded=wrap('agent:child','答案');
+  assert.equal(broker.references.expand(c,input),literal+'第一处 '+expanded+':\n'+fence+'第二处 '+expanded+'：最后 '+expanded+'、');
+});
+
+test('深层引用可以正常展开，反复引用同一份子树全程共用字节上限',t=>{
+  const {broker,c}=fixture(t);
+  broker.references.capture(c,'leaf','最终答案');
+  let previous='leaf';
+  for(let i=0;i<3000;i++){
+    const id='chain-'+i;broker.references.capture(c,id,'nxref:agent:'+previous);previous=id;
+  }
+  const expanded=broker.references.expand(c,'nxref:agent:'+previous);
+  assert.equal(expanded.match(/\[\/nxref\]/g)?.length,3001);
+  assert.match(expanded,/最终答案/);
+  previous='leaf';
+  for(let i=0;i<35;i++){
+    const id='branch-'+i,child='nxref:agent:'+previous;
+    broker.references.capture(c,id,child+' '+child);previous=id;
+  }
+  assert.throws(()=>broker.references.expand(c,'nxref:agent:'+previous),code('ref_too_large'));
 });

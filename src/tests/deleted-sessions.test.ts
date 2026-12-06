@@ -119,11 +119,40 @@ test('创建确认超时或提交后崩溃不再创建，后来可信登记身�
   f.deps.prepare=async(_target,_source,guard,beforeCreate)=>{guard();beforeCreate();submits++;throw new DeliveryError('timeout','thread/start 结果不确定',true);};
   f.markDeleted();await f.manager.sweep();assert.equal(pairLoss(f.store,f.survivor)!.replacement!.state,'uncertain');
   const key='deletedReplacement:'+f.survivor.id,claim=f.store.setting<any>(key);
+  f.store.maintain({peerMaxIdleMs:1},Date.now()+1000);
+  assert.ok(f.store.hasPeer(claim.memberId),'提交结果不明时须保留原预约成员');
 
   f.store.setSetting(key,{...claim,state:'staged',nextAt:0});
   const restarted=new DeletedSessions(f.store,{...DEFAULT_CONFIG},f.deps);await restarted.sweep();assert.equal(submits,1);
   f.store.adopt(claim.memberId,registration(f.dead.host,'late-confirmed-session'));f.deps.prepare=prepare;
   await restarted.sweep(true);assert.equal(f.store.peer(claim.memberId).sessionId,'late-confirmed-session');assert.equal(f.created(),0);assert.equal(f.store.pairFor(f.survivor.id)![f.dead.host],claim.memberId);
+});
+
+test('保留策略移除从未提交创建的替代成员后，恢复使用新预约',async t=>{
+  const f=setup(t,{presence:'absent'}),prepare=f.deps.prepare,key='deletedReplacement:'+f.survivor.id;
+  f.deps.prepare=async()=>{throw new DeliveryError('preflight','模拟前置条件未就绪');};
+  f.markDeleted();await f.manager.sweep();
+  const claim=f.store.setting<{memberId:string;creationPending:boolean}>(key)!;
+  assert.equal(claim.creationPending,false);assert.equal(f.created(),0);
+  f.store.maintain({peerMaxIdleMs:1},Date.now()+1000);
+  assert.equal(f.store.hasPeer(claim.memberId),false);assert.equal(f.store.rawSetting(key),undefined);
+  f.deps.prepare=prepare;await f.manager.sweep(true);
+  assert.equal(f.created(),1);assert.notEqual(f.store.pairFor(f.survivor.id)?.[f.dead.host],claim.memberId);
+  assert.ok(f.store.pairFor(f.survivor.id));
+});
+
+test('旧版删去创建结果未明的替代成员时，恢复报告不确定且不再次提交',async t=>{
+  const f=setup(t,{presence:'present'}),key='deletedReplacement:'+f.survivor.id;
+  f.markDeleted();await f.manager.sweep();
+  const loss=pairLoss(f.store,f.survivor)!,target=f.store.placeholder(f.dead.host,f.survivor.cwd);
+  f.store.setSetting(key,{lossId:loss.id,sessionId:f.survivor.sessionId,memberId:target.id,state:'staged',creationPending:true,nextAt:0,loss});
+
+  (f.store as any).db.prepare('DELETE FROM peers WHERE id=?').run(target.id);
+  f.setPresence('absent');await f.manager.sweep(true);await f.manager.sweep(true);
+  assert.equal(f.created(),0);
+  assert.equal(f.store.setting<any>(key).memberId,target.id);
+  assert.equal(pairLoss(f.store,f.survivor)?.replacement?.state,'uncertain');
+  assert.deepEqual(f.alerted,[f.survivor.id]);
 });
 
 test('创建前用户切换配对或拒绝替换不会启动；后续无人值守也保持拒绝',async t=>{
@@ -277,7 +306,7 @@ test('原生 Claude 回收归属后保留启动来源，找回历史可按原会
   assert.equal(restored.restored,true);assert.equal(store.peer(peer.id).sessionId,'original');
   assert.equal((affinity as {configHome:string}).configHome,nativeHome);assert.equal((affinity as {nativeLaunchId:string}).nativeLaunchId,proof.id);
   assert.equal(store.peer(peer.id).launchFailure,undefined);
-  assert.equal(store.setting('managedLaunchProof:'+peer.id),null);
+  assert.equal(store.setting('managedLaunchProof:'+peer.id),undefined);
   await lifecycle(broker).prepare(store.peer(peer.id));
   assert.equal((affinity as {configHome:string}).configHome,nativeHome,'再次恢复仍沿用已登记的原配置目录');
 });

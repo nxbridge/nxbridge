@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import http from 'node:http';
-import { readFileSync,writeFileSync,appendFileSync,mkdirSync,existsSync,cpSync,linkSync,readdirSync,realpathSync,symlinkSync,readlinkSync } from 'node:fs';
+import { readFileSync,writeFileSync,appendFileSync,mkdirSync,existsSync,constants,cpSync,realpathSync,symlinkSync,readlinkSync } from 'node:fs';
 import { stripVTControlCharacters } from 'node:util';
 import { gunzipSync,zstdDecompressSync } from 'node:zlib';
 import { createRequire } from 'node:module';
@@ -36,8 +36,8 @@ try{
 
     const source=realpathSync(path.join(homedir(),'.codex/packages/app-server-daemon/current')),packages=path.join(codexhome,'packages/app-server-daemon'),tag=path.basename(source);
     if(tag.startsWith(codexVersion+'-')){
-      const linkTree=(from,to)=>{mkdirSync(to,{recursive:true});for(const item of readdirSync(from,{withFileTypes:true})){const a=path.join(from,item.name),b=path.join(to,item.name);if(item.isDirectory())linkTree(a,b);else if(item.isSymbolicLink())symlinkSync(readlinkSync(a),b);else linkSync(a,b);}};
-      linkTree(source,path.join(packages,'releases',tag));symlinkSync(path.join('releases',tag),path.join(packages,'current'),'dir');
+      cpSync(source,path.join(packages,'releases',tag),{recursive:true,verbatimSymlinks:true,mode:constants.COPYFILE_FICLONE});
+      symlinkSync(path.join('releases',tag),path.join(packages,'current'),'dir');
     }
   }
   model=http.createServer(async(req,res)=>{try{

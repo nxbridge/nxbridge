@@ -15,6 +15,8 @@ import {addManagedConflict,clearManagedConflict} from '../broker/recovery/manage
 import {saveManagedRuntime,runtimeFor,removeManagedRuntime,createRuntimeToken,type ManagedRuntime} from '../hosts/managed-runtimes.js';
 import {managedMarker} from '../install/installation.js';
 import {processIdentity} from '../process/process.js';
+import {ownedProcesses} from '../process/owned-processes.js';
+import {delay} from '../shared/time.js';
 import {CodexAdapter,threadRegistration} from '../hosts/codex/adapter.js';
 import {CodexNativeRpc} from '../hosts/codex/codex-native-rpc.js';
 import {daemonRegistration} from '../hosts/codex/codex-daemon.js';
@@ -22,10 +24,10 @@ import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {type RegisterInput} from '../types.js';
 import { FakeAdapter } from './support/fake-adapter.js';
 import { registration, codexInitializeResult } from './support/registration.js';
-import { temporary } from './support/temporary.js';
+import { temporary, temporaryDirectory } from './support/temporary.js';
 
-async function setup(t:Parameters<typeof temporary>[0],persist=false){
-  const home=temporary(t),filename=persist?path.join(home,'nxbridge.db'):':memory:',store=new Store(filename),identity=await processIdentity(process.pid);
+async function setup(t:Parameters<typeof temporary>[0],persist=false,home=temporary(t)){
+  const filename=persist?path.join(home,'nxbridge.db'):':memory:',store=new Store(filename),identity=await processIdentity(process.pid);
   const c=store.register(registration('claude','c',{cwd:home})),x=store.register(registration('codex','root',{cwd:home,endpoint:{mode:'app-server',address:'ws://127.0.0.1:1234',epoch:'runtime',pid:identity.pid,procStart:identity.startedAt,configHome:home}})),pair=store.pair(c.id,x.id);
   store.updatePeer(x.id,{owner:'nxbridge',state:'busy'});
   const runtime:ManagedRuntime={id:randomUUID(),peerId:x.id,owner:managedMarker(home),kind:'owned',state:'ready',dedicated:true,endpoint:store.endpoint(x.id)!.address,configHome:home,pid:identity.pid,procStart:identity.startedAt,createdAt:Date.now()};saveManagedRuntime(home,runtime);
@@ -54,7 +56,7 @@ test('遗留外来根线程的元数据已不可读时，仍按原生卸载证�
   const key='managedRuntimeConflict:'+f.x.id;f.store.setSetting(key,{runtimeId:f.runtime.id,sessionId:'foreign',at:1});const codex=new FakeAdapter();
   Object.assign(codex,{inspectThread:async()=>{throw Error('原线程已卸载');},sessionState:async()=> 'dead'});
   broker=new Broker(f.store,DEFAULT_CONFIG,{codex,claude:new FakeAdapter()} as unknown as Adapters,f.home);
-  await lifecycle(broker).observeManagedExits();assert.equal(f.store.setting(key),null);assert.equal(hostingGate(f.store,f.x),false);assert.equal(codex.ensured,0);
+  await lifecycle(broker).observeManagedExits();assert.equal(f.store.setting(key),undefined);assert.equal(hostingGate(f.store,f.x),false);assert.equal(codex.ensured,0);
 });
 
 for(const failed of [false,true])test('遗留子代理父链'+(failed?'读取失败时保留复核记录':'未闭合时不再阻塞原根'),async t=>{
@@ -65,7 +67,7 @@ for(const failed of [false,true])test('遗留子代理父链'+(failed?'读取失
     if(failed)throw Error('原生父节点暂时不可读');
     return;
   });
-  assert.equal(hostingGate(f.store,f.x),failed);assert.deepEqual(f.store.setting(key),failed?conflict:null);
+  assert.equal(hostingGate(f.store,f.x),failed);assert.deepEqual(f.store.setting(key),failed?conflict:undefined);
   assert.equal(f.store.find('codex','child'),undefined);
 });
 
@@ -94,7 +96,7 @@ test('启动巡检解除持久假冲突与 adopting，原消息仅领取一次�
   const pending=f.store.accept(f.pair,f.c,'原消息','once');f.store.close();store=new Store(f.filename);const codex=new FakeAdapter(),claude=new FakeAdapter();
   Object.assign(codex,{inspectThread:async(_runtime:ManagedRuntime,id:string)=>({id,...(id==='child'?{source:{subAgent:{thread_spawn:{parent_thread_id:'root'}}}}:{source:'cli'}),status:{type:'active'}}),sessionState:async()=> 'alive'});
   broker=new Broker(store,{...DEFAULT_CONFIG,implicit:'never'},{codex,claude} as unknown as Adapters,f.home);
-  await broker.start();await lifecycle(broker).observeManagedExits();assert.equal(store.setting(key),null);assert.equal(hostingRecord(store,store.peer(f.x.id))?.phase,undefined);assert.equal(hostingGate(store,store.peer(f.x.id)),false);
+  await broker.start();await lifecycle(broker).observeManagedExits();assert.equal(store.setting(key),undefined);assert.equal(hostingRecord(store,store.peer(f.x.id))?.phase,undefined);assert.equal(hostingGate(store,store.peer(f.x.id)),false);
   assert.equal(store.peer(f.x.id).state,'busy');assert.equal(store.endpoint(f.x.id)?.pid,f.runtime.pid);assert.equal(runtimeFor(f.home,{peerId:f.x.id})?.value.procStart,f.runtime.procStart);
   const actor={host:'codex' as const,memberId:f.x.id,sessionId:'root',callId:'first'};
   const first=broker.receive(actor) as any;assert.deepEqual(first.messages.map((row:any)=>row.message_id),[pending.id]);
@@ -278,9 +280,21 @@ test('子代理瞬时核验失败不覆盖外来根冲突，已核验子代理�
 });
 
 test('旧运行时保留 peerId 的原生子代理沿同代次 Unix 端点只读核验',async t=>{
-  const f=await setup(t);t.after(()=>f.store.close());const http=createServer(),server=new WebSocketServer({server:http}),socket=path.join(f.home,'legacy.sock');
-  const adapter=new CodexAdapter({...DEFAULT_CONFIG,...(process.platform==='win32'?{codexBinary:path.join(f.home,'proxy.mjs')}:{})},f.home);
-  t.after(async()=>{adapter.close();for(const client of server.clients)client.terminate();await new Promise<void>(resolve=>server.close(()=>http.close(()=>resolve())));});
+  const temp=temporaryDirectory(),home=temp.directory,http=createServer(),server=new WebSocketServer({server:http}),socket=path.join(home,'legacy.sock');
+  const adapter=new CodexAdapter({...DEFAULT_CONFIG,...(process.platform==='win32'?{codexBinary:path.join(home,'proxy.mjs')}:{})},home);
+  let store:Store|undefined;
+  t.after(async()=>{
+    try{
+      adapter.close();for(const client of server.clients)client.terminate();
+      await new Promise<void>(resolve=>server.close(()=>http.close(()=>resolve())));
+
+      if(process.platform==='win32'){
+        const deadline=performance.now()+5000;
+        while(performance.now()<deadline&&ownedProcesses(home).records.some(record=>record.role==='proxy'))await delay(25);
+      }
+    }finally{store?.close();await temp.cleanup();}
+  });
+  const f=await setup(t,false,home);store=f.store;
   http.listen(process.platform==='win32'?{host:'127.0.0.1',port:0}:socket);await once(http,'listening');
   if(process.platform==='win32')writeFileSync(path.join(f.home,'proxy.mjs'),`import net from 'node:net';const socket=net.createConnection(${(http.address() as {port:number}).port},'127.0.0.1');process.stdin.pipe(socket);socket.pipe(process.stdout);socket.on('close',()=>process.exit());socket.on('error',()=>process.exit(1));`,'utf8');
   const calls:string[]=[];

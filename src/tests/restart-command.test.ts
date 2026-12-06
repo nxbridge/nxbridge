@@ -1,44 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import net from 'node:net';
 import {restartCodexClient as restartCommand,readCodexRestartResult as restartResultCommand} from '../hosts/codex/codex-restart-client.js';
-import { listenBroker } from '../ipc/ipc.js';
+import { listenBroker, localRpcServer } from '../ipc/ipc.js';
 import {ensureHome} from '../ipc/home.js';
+import {ipcAuthToken} from '../ipc/token.js';
 import {ipcAddress} from '../shared/local-paths.js';
 import { processIdentity } from '../process/process.js';
 import { temporary } from './support/temporary.js';
 import {BridgeError} from '../shared/errors.js';
 
 for(const outcome of ['completed','failed','timeout'] as const)test(`单组重启回复断连后等待持久${outcome==='completed'?'完成':outcome==='failed'?'失败':'超时'}结果，不重复执行或重建协调器`,async t=>{
-  const home=temporary(t);await ensureHome(home);let restartCalls=0,resultCalls=0,saved:any;
-  let completion:NodeJS.Timeout|undefined;t.after(()=>clearTimeout(completion));
-  const server=net.createServer(socket=>{
-    socket.on('error',()=>{});let buffered='';socket.setEncoding('utf8');
-    socket.on('data',chunk=>{buffered+=chunk;let at:number;while((at=buffered.indexOf('\n'))>=0){
-      const request=JSON.parse(buffered.slice(0,at));buffered=buffered.slice(at+1);let result:any;
-      if(request.method==='ping')result={pid:process.pid,origin:[]};
-      else if(request.method==='codex.restart.target')result={owner:'nxbridge',session_id:'chosen',broker:{pid:process.pid,generation:'broker-generation',windowsIndependent:true}};
-      else if(request.method==='codex.restart'){
-        assert.equal(request.params.session_id,'chosen');assert.equal(request.params.broker_generation,'broker-generation');
-        restartCalls++;completion=setTimeout(()=>saved={requestId:request.params.request_id,text:'确认已完成的重启'},450);socket.destroy();continue;
-      }else if(request.method==='codex.restart.result'){
-        resultCalls++;
-        if(!saved)result={request_id:request.params.request_id,state:'pending'};
-        else{
-          assert.equal(request.params.request_id,saved.requestId);
-          if(outcome!=='completed'){socket.write(JSON.stringify({jsonrpc:'2.0',id:request.id,error:{code:outcome==='timeout'?'timeout':'restart_incomplete',message:'原 ID 未完整恢复',data:{operation:'codex.restart'}}})+'\n');continue;}
-          result={text:saved.text};
-        }
-      }else throw Error('意外的方法 '+request.method);
-      socket.write(JSON.stringify({jsonrpc:'2.0',id:request.id,result})+'\n');
-    }});
+  const home=temporary(t);await ensureHome(home);let restartCalls=0,resultCalls=0,submittedId:string|undefined;
+  const server=localRpcServer(ipcAuthToken(home),async(method,params:any,socket)=>{
+    if(method==='ping')return{pid:process.pid,origin:[]};
+    if(method==='codex.restart.target')return{owner:'nxbridge',session_id:'chosen',broker:{pid:process.pid,generation:'broker-generation',windowsIndependent:true}};
+    if(method==='codex.restart'){
+      assert.equal(params.session_id,'chosen');assert.equal(params.broker_pid,process.pid);assert.equal(params.broker_generation,'broker-generation');
+      restartCalls++;submittedId=params.request_id;
+      socket.destroy();return;
+    }
+    assert.equal(method,'codex.restart.result');
+    assert.ok(submittedId);assert.equal(params.request_id,submittedId);
+
+    if(++resultCalls===1)return{request_id:submittedId,state:'pending'};
+    if(outcome!=='completed')throw Object.assign(new BridgeError(outcome==='timeout'?'timeout':'restart_incomplete','原 ID 未完整恢复'),{operation:'codex.restart'});
+    return{text:'确认已完成的重启'};
   });
-  await new Promise<void>(resolve=>server.listen(ipcAddress(home),resolve));t.after(()=>new Promise<void>(resolve=>server.close(()=>resolve())));
+  await server.listen(ipcAddress(home));t.after(server.close);
   let requestId:string|undefined;
   const work=restartCommand({},home,id=>{requestId=id;});
   if(outcome==='completed'){const {text}=await work;assert.match(text,/^确认已完成的重启/);assert.ok(requestId&&text.includes(requestId));}
   else await assert.rejects(work,{code:outcome==='timeout'?'timeout':'restart_incomplete',uncertain:false});
-  assert.equal(restartCalls,1);assert.ok(resultCalls>=2);
+  assert.equal(restartCalls,1);assert.equal(resultCalls,2);
 });
 
 test('独立协调器保留原身份，仅重启选中会话，不影响其他配对',async t=>{

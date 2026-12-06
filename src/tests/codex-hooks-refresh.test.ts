@@ -523,11 +523,17 @@ test('离线回退按最近登记时间选端点，旧代次的字典序不覆�
 test('损坏的预约在数据库中原样保留，只隔离确有未结算请求的会话，完整原生证明可持久解除',async t=>{
   const f=harness(t),healthy=f.add(),before={version:99,entries:[]},requestId=randomUUID(),endpoint=f.store.endpoint(f.x.id)!;
   f.store.event('codex.restart.requested',{requestId,peerId:f.x.id,sessionId:f.x.sessionId,expectedRuntime:codexRuntimeRoute(endpoint),hooksRefresh:true});f.store.setSetting('codexHookRestarts',before);
+  const db=(f.store as any).db;
+  db.prepare("UPDATE settings SET updated_at=0 WHERE key='codexHookRestarts'").run();
   const controller=f.reload(),issue=controller.configIssues().find(issue=>issue.code==='hooks_refresh_unavailable');assert.ok(issue&&'file'in issue);
   const archiveKey='archive_key'in issue?issue.archive_key:undefined;assert.ok(archiveKey);assert.deepEqual(JSON.parse(f.store.rawSetting(archiveKey)!),before);
+  assert.ok(db.prepare('SELECT updated_at FROM settings WHERE key=?').get(archiveKey).updated_at>0);
+  const later=Date.now()+120000;
+  f.store.maintain({historyMaxAgeMs:60000},later);assert.deepEqual(JSON.parse(f.store.rawSetting(archiveKey)!),before);
   assert.equal(controller.deliveryHold(f.x.id),'restart_incomplete');assert.equal(controller.deliveryHold(healthy.id),undefined);assert.equal(controller.runtimeIssues([f.x.id])[0]!.quarantined,true);
   controller.verified(f.store.peer(f.x.id),endpoint.runtimeId!);assert.equal(controller.deliveryHold(f.x.id),undefined);
   assert.equal(f.reload().deliveryHold(f.x.id),undefined);assert.deepEqual(JSON.parse(f.store.rawSetting(archiveKey)!),before);
+  f.store.maintain({historyMaxAgeMs:60000},later);assert.equal(f.store.rawSetting(archiveKey),undefined);
   f.store.setSetting('codexHookRestarts',before);assert.equal(f.reload().deliveryHold(f.x.id),undefined);
 });
 
@@ -552,7 +558,7 @@ test('坏预约原文含 NUL 仍完整保留，归档与替换任一步失败都
   const raw='  {损坏的预约\u0000尾部证据}\n',key='codexHookRestarts',requestId=randomUUID(),save=f.store.setSetting.bind(f.store);
   try{
     f.store.event('codex.restart.requested',{requestId,peerId:f.x.id,sessionId:f.x.sessionId,hooksRefresh:true});
-    f.store.setSetting(key,null);db.prepare('UPDATE settings SET value=? WHERE key=?').run(raw,key);
+    f.store.setSetting(key,{});db.prepare('UPDATE settings SET value=? WHERE key=?').run(raw,key);
     f.store.setSetting=(name,value)=>{if(name===key)throw Error('模拟替换写入失败');save(name,value);};
     const failed=f.reload().configIssues().find(issue=>issue.code==='hooks_refresh_unavailable');assert.ok(failed&&'error'in failed);
     assert.equal(Buffer.from(db.prepare('SELECT CAST(value AS BLOB) AS bytes FROM settings WHERE key=?').get(key)!.bytes as Uint8Array).toString('utf8'),raw);

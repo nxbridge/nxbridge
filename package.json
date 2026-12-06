@@ -20,13 +20,13 @@
     "test": "npm run build && npm run build:publish && node tools/run-tests.mjs --test --test-timeout=30000 \"dist/tests/**/*.test.js\"",
     "test:native": "npm run build && npm run build:publish && node tools/run-tests.mjs --test --test-concurrency=1 --test-timeout=180000 \"dist/native-tests/**/*.test.js\"",
     "test:native:target": "npm run build && npm run build:publish && node tools/test-native-version.mjs 0.166.0",
-    "check": "node tools/sync-version.mjs --check && node tools/mod-revision.mjs --check && node tools/identity-revision.mjs --check && node tools/check-import-boundaries.mjs && node --test --test-timeout=30000 tools/check-import-boundaries.test.mjs && tsc -p tsconfig.json --noEmit",
+    "check": "node tools/sync-version.mjs --check && node tools/mod-revision.mjs --check && node tools/identity-revision.mjs --check && node tools/check-import-boundaries.mjs && node --test --test-timeout=60000 \"tools/**/*.test.mjs\" && tsc -p tsconfig.json --noEmit && node tools/check-publish.mjs",
     "prepack": "npm run build:publish"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "smol-toml": "1.9.1",
-    "ws": "8.22.1",
+    "ws": "8.23.1",
     "zod": "4.6.7"
   },
   "devDependencies": {

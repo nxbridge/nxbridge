@@ -639,7 +639,7 @@ test('普通重连时只有活动轮次和安全待投递消息同时存在才�
   unobserved.store.accept(unobserved.pair,unobserved.sender,'安全待投递消息','held');
   assert.equal(await unobserved.control.advance(unobserved.peer),false);
   assert.equal(unobserved.notices('decision').length,0);
-  assert.equal(unobserved.recovery.get(unobserved.peer.id)?.recycle,undefined);
+  assert.equal(unobserved.recovery.get(unobserved.peer.id),undefined);
 
   const {store,peer,sender,pair,recovery,control,effects,notices,advanceStable}=recycleFixture(t,active,true);
   const unknown=store.accept(pair,sender,'送达结果不明','unknown');
@@ -660,6 +660,54 @@ test('普通重连时只有活动轮次和安全待投递消息同时存在才�
   assert.equal(store.message(unknown.id).state,'unknown');
 });
 
+for(const opened of [false,true])test(`卸载取证期间失去接管权限后不会重新开启回收事故：${opened}`,async t=>{
+  let now=Date.now();t.mock.method(Date,'now',()=>now);
+  const work:CodexRecycleWork={activeTurnIds:['work'],progress:'stalled',roles:[],unresolved:[]};
+  const f=recycleFixture(t,work,true),key='codexRecycleCandidate:'+f.peer.id;
+  f.store.accept(f.pair,f.sender,'安全待投递消息','held');
+  if(opened)await f.control.advance(f.peer);
+  const original=f.recovery.get(f.peer.id)?.id;
+  let probes=0;
+  f.observeHook(()=>{
+    probes++;
+    assert.equal(f.control.pending(),true);
+    f.store.updatePeer(f.peer.id,{owner:'user'});
+  });
+  for(let tick=0;tick<15;tick++){
+    now+=5001;
+    if(tick===5)f.reopenControl(true);
+    assert.equal(await f.control.advance(f.peer),false);
+  }
+  assert.equal(probes,1);
+  assert.equal(f.control.pending(),false);
+  assert.equal(f.store.setting(key),undefined);
+  assert.equal(f.recovery.get(f.peer.id)?.id,original);
+  assert.equal(f.recovery.get(f.peer.id)?.state,opened?'closed':undefined);
+  assert.equal(f.delivery.peek(f.pair.id,f.sender.id).filter(notice=>notice.kind==='codex_recycle_authority_lost:'+f.peer.id).length,opened?1:0);
+  assert.deepEqual(f.effects,{stops:0,launches:0,subscriptions:0});
+});
+
+test('回收结清允许已送达记录被留存清理，保留传输结果不明的原消息',async t=>{
+  const f=recycleFixture(t,{activeTurnIds:[],progress:'idle',roles:[],unresolved:[]});
+  const delivered=f.store.accept(f.pair,f.sender,'已完成后可清理','delivered');
+  const unknown=f.store.accept(f.pair,f.sender,'传输结果不明','uncertain');
+  f.store.claim(unknown.id);f.store.transition(unknown.id,'unknown');
+  f.signalHook(()=>{
+    f.store.transition(delivered.id,'contextObserved');
+    f.store.maintain({maxMessages:0});
+    assert.throws(()=>f.store.message(delivered.id),{code:'message_missing'});
+  });
+  await f.control.advance(f.peer);
+  const ready=f.recovery.get(f.peer.id)?.recycle;
+  assert.equal(ready?.phase,'ready');
+  assert.ok(ready.finalized);
+  assert.deepEqual(ready.attempt.ledger.held,[delivered.id]);
+  assert.equal(f.store.getMessage(delivered.id),undefined);
+  assert.deepEqual(f.store.messagesFor(f.pair.id).map(message=>[message.id,message.state]),[[unknown.id,'unknown']]);
+  assert.deepEqual(f.notices('result')[0]?.affectedMessageIds,[unknown.id]);
+  assert.deepEqual(f.effects,{stops:1,launches:1,subscriptions:1});
+});
+
 test('候选原代次在首次取证前已退出时让普通恢复接手',async t=>{
   const f=recycleFixture(t,{activeTurnIds:[],progress:'idle',roles:[],unresolved:[]});
   f.exitBeforeObserve();
@@ -673,8 +721,11 @@ test('候选原代次在首次取证前已退出时让普通恢复接手',async 
 test('原生卸载超期后仍使用当前未知工作证据，后续轮询保留有效的回收选项',async t=>{
   let now=Date.now();t.mock.method(Date,'now',()=>now);
   const {peer,recovery,control,effects,setWork,notices}=recycleFixture(t,{activeTurnIds:[],progress:'idle',roles:[],unresolved:[]},true);
-  assert.equal(await control.advance(peer),false);
-  now+=65001;
+  for(let tick=0;tick<13;tick++){
+    assert.equal(await control.advance(peer),false);
+    assert.equal(recovery.get(peer.id),undefined,'空闲观察轮询期间没有回收事故');
+    now+=5001;
+  }
   setWork({activeTurnIds:[],progress:'unknown',roles:['tool'],unresolved:[]});
   await control.advance(peer);
   now+=5001;

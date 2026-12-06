@@ -32,9 +32,9 @@ async function retryBusy<T>(work:()=>T,deadline:number):Promise<T>{
 
 
 
-async function locked<T>(home:string,work:(db:DatabaseSync)=>T|Promise<T>):Promise<T>{
+async function locked<T>(home:string,work:(db:DatabaseSync)=>T|Promise<T>,prepareDirectory=true):Promise<T>{
   const filename=path.join(home,'run','broker-startup.db');
-  stateDirectory(path.dirname(filename),0o700);
+  if(prepareDirectory)stateDirectory(path.dirname(filename),0o700);
   const {DatabaseSync:Database}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
   const deadline=performance.now()+15000;
   const db=new Database(filename,{timeout:0});
@@ -153,4 +153,10 @@ export async function withBrokerStartup<T>(home:string,origin:Owner[],start:()=>
     if(owner&&!origin.some(p=>p.pid===owner.pid&&p.startedAt===owner.generation))return;
     return start();
   },token);
+}
+
+
+export function withWorkerSocketStartup<T>(home:string,listen:()=>Promise<T>):Promise<T>{
+
+  return locked(home,listen,false);
 }

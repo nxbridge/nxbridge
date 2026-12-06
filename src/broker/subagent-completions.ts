@@ -9,6 +9,7 @@ interface Completion {key:string;agentId:string;childTurnId:string;agentPath?:st
 interface Wake {id:string;channel:string;state:'submitting'|'submitted'|'queued'|'unknown';at:number;own:boolean;keys:string[];batchId?:string;turnId?:string}
 interface Ledger {scope:string;seen:string[];pending:Completion[];batchId?:string;wake?:Wake}
 const key=(peerId:string)=>'subagentCompletions:'+peerId;
+const seenKey=(peerId:string,scope:string,identity:string)=>'subagentCompletionSeen:'+peerId+':'+JSON.stringify([scope,identity]);
 export const SUBAGENT_PROGRESS_STALE_MS=15*60_000;
 export type SubagentObservationState='running'|'checking'|'stale'|'ended'|'unknown';
 interface Observation {scope:string;continued:ReadonlySet<string>;openTurnId?:string;closedTurnId?:string;closedAt?:number;lastProgressAt?:number}
@@ -19,11 +20,16 @@ export class SubagentCompletions {
   private observations=new Map<string,Observation>();
   private startedAt=Date.now();
   constructor(private store:Store){}
+  prune(peers:ReadonlyMap<string,unknown>):void{
+    for(const id of this.observations.keys())if(!peers.has(id))this.observations.delete(id);
+  }
 
   private holdsWakeLease(wake:Wake|undefined):boolean{return wake?.own===true&&(this.inFlight.has(wake.id)||Date.now()-wake.at<CODEX_WAKE_RETRY_MS);}
   private scope(peer:Peer):string|undefined{
-    const current=this.store.peer(peer.id),pair=this.store.pairFor(peer.id),endpoint=this.store.endpoint(peer.id),binding=this.store.bindings.current(peer.id);
-    if(current.host!=='codex'||!['root','fork'].includes(current.kind)||!pair||!current.sessionId||!endpoint?.active||endpoint.pendingContext||binding?.transitioning)return;
+    const current=this.store.getPeer(peer.id);
+    if(current?.host!=='codex'||!['root','fork'].includes(current.kind)||!current.sessionId||current.sessionId!==peer.sessionId)return;
+    const pair=this.store.pairFor(peer.id),endpoint=this.store.endpoint(peer.id),binding=this.store.bindings.current(peer.id);
+    if(!pair||!endpoint?.active||endpoint.pendingContext||binding?.transitioning)return;
     return JSON.stringify([pair.id,current.sessionId,endpoint.epoch,endpoint.bindingEpoch]);
   }
   context(peer:Peer):string|undefined{return this.scope(peer);}
@@ -35,17 +41,33 @@ export class SubagentCompletions {
   private get(peer:Peer):Ledger|undefined{
     const value=this.store.setting<Ledger>(key(peer.id));if(!value)return;
     const scope=this.scope(peer);
-    if(value&&value.scope!==scope){this.store.setSetting(key(peer.id),null);return;}
+    if(value.scope!==scope)return;
     return value;
+  }
+  private draft(peerId:string,scope:string):{value:Ledger;previous?:Ledger}{
+    const saved=this.store.setting<Ledger>(key(peerId));
+    return saved?.scope===scope?{value:saved}:{value:{scope,seen:[],pending:[]},previous:saved};
+  }
+  private migrateSeen(peerId:string,value:Ledger|undefined):void{
+    if(!value?.seen?.length)return;
+    for(const identity of value.seen)this.store.setSetting(seenKey(peerId,value.scope,identity),true);
+
+    value.seen=[];
   }
   record(peer:Peer,agentId:string,childTurnId:unknown,agentPath:unknown,file:unknown):void{
     const scope=this.scope(peer);if(!scope||typeof childTurnId!=='string'||!childTurnId)return;
-    const value=this.get(peer)??{scope,seen:[],pending:[]},identity=JSON.stringify([agentId,childTurnId]);
-    if(value.seen.includes(identity))return;
+    const {value,previous}=this.draft(peer.id,scope),identity=JSON.stringify([agentId,childTurnId]),seen=seenKey(peer.id,scope,identity);
+    if(value.seen?.includes(identity)||this.store.setting(seen))return;
     const floor=captureCodexSubagentReadFloor(file,peer.sessionId!);
-    value.seen.push(identity);value.pending.push({key:identity,agentId,childTurnId,...(typeof agentPath==='string'?{agentPath}:{}),...(floor?{floor}:{})});
-    value.batchId??=randomUUID();if(value.wake){value.wake.own=true;value.wake.batchId??=value.batchId;}this.store.setSetting(key(peer.id),value);
-    this.store.event('subagent.completed',{peerId:peer.id,agentId,childTurnId,batchId:value.batchId});
+    value.pending.push({key:identity,agentId,childTurnId,...(typeof agentPath==='string'?{agentPath}:{}),...(floor?{floor}:{})});
+    value.batchId??=randomUUID();if(value.wake){value.wake.own=true;value.wake.batchId??=value.batchId;}
+    this.store.transaction(()=>{
+      this.migrateSeen(peer.id,previous);
+      this.migrateSeen(peer.id,value);
+      this.store.setSetting(seen,true);
+      this.store.setSetting(key(peer.id),value);
+      this.store.event('subagent.completed',{peerId:peer.id,agentId,childTurnId,batchId:value.batchId});
+    });
   }
   settle(peer:Peer,file:unknown,parentTurnId:unknown):void{
     const value=this.get(peer);if(!value||typeof parentTurnId!=='string'||!peer.sessionId)return;
@@ -58,7 +80,9 @@ export class SubagentCompletions {
   }
 
   async observe(peer:Peer,file:unknown):Promise<void>{
-    const before=this.get(peer);if(!before?.pending.length||!peer.sessionId){this.observations.delete(peer.id);return;}
+    const before=this.get(peer);
+    if(before?.seen?.length)this.store.transaction(()=>{this.migrateSeen(peer.id,before);this.store.setSetting(key(peer.id),before);});
+    if(!before?.pending.length||!peer.sessionId){this.observations.delete(peer.id);return;}
     const scope=before.scope,candidates=before.pending.flatMap(completion=>completion.floor?[{...completion,floor:completion.floor}]:[]);
     const proof=await readCodexSubagentContinuation(file,peer.sessionId,candidates);
     const value=this.get(peer);if(!value||value.scope!==scope)return;
@@ -90,10 +114,10 @@ export class SubagentCompletions {
   running(peer:Peer):boolean{return this.observation(peer).state==='running';}
   pending(peer:Peer):boolean{const value=this.get(peer);return !!value&&!!this.wakeCandidates(peer,value).length;}
   available(peer:Peer):boolean{return !!this.get(peer)?.pending.some(completion=>!completion.offered);}
-  forwardChildren(peer:Peer):{pending:string[];known:string[];wakePending:boolean}{
+  forwardChildren(peer:Peer):{pending:string[];wakePending:boolean}{
     const value=this.get(peer);
 
-    return{pending:value?this.wakeCandidates(peer,value).map(completion=>completion.childTurnId):[],known:value?.seen.map(identity=>JSON.parse(identity)[1] as string)??[],wakePending:this.holdsWakeLease(value?.wake)};
+    return{pending:value?this.wakeCandidates(peer,value).map(completion=>completion.childTurnId):[],wakePending:this.holdsWakeLease(value?.wake)};
   }
   batch(peer:Peer):string|undefined{const value=this.get(peer);return value&&this.wakeCandidates(peer,value).length?value.batchId:undefined;}
   blocked(peer:Peer):boolean{return this.holdsWakeLease(this.get(peer)?.wake);}
@@ -105,15 +129,16 @@ export class SubagentCompletions {
 
   reserve(peer:Peer,channel:string):string|undefined{
     const scope=this.scope(peer);if(!scope)return;
-    const value=this.get(peer)??{scope,seen:[],pending:[]};
+    const {value,previous}=this.draft(peer.id,scope);
     if(this.holdsWakeLease(value.wake))return;
     const pending=this.wakeCandidates(peer,value),own=!!pending.length,specific=['native','queue','embedded_queue'].includes(channel);
     const keys=own&&specific?pending.map(completion=>completion.key):[];
     const id=randomUUID();value.wake={id,channel,state:'submitting',at:Date.now(),own,keys,...(value.batchId?{batchId:value.batchId}:{})};
-    this.inFlight.add(id);
     for(const completion of value.pending)if(keys.includes(completion.key))completion.notified=true;
     if(keys.length)delete value.batchId;
-    this.store.setSetting(key(peer.id),value);return id;
+    if(previous?.seen?.length)this.store.transaction(()=>{this.migrateSeen(peer.id,previous);this.store.setSetting(key(peer.id),value);});
+    else this.store.setSetting(key(peer.id),value);
+    this.inFlight.add(id);return id;
   }
   outcome(peer:Peer,id:string,state:Wake['state']|'not_submitted',turnId?:string):void{
     this.inFlight.delete(id);

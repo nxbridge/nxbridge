@@ -1,12 +1,11 @@
 import {execFile} from 'node:child_process';
-import {readFileSync,realpathSync} from 'node:fs';
 import path from 'node:path';
 import {promisify} from 'node:util';
 import {BridgeError,describeError} from '../../shared/errors.js';
 import {delay} from '../../shared/time.js';
 import type {OwnedIdentity} from '../process-stop.js';
 import type {ProcessIdentity} from '../process.js';
-import {parseProcProcess,parsePsProcess,PS_IDENTITY_FIELDS,psEnvironment} from './posix-process.js';
+import {normalizePsStart,parsePsProcess,PS_IDENTITY_FIELDS,psEnvironment,readLinuxProcess,selectLinuxProcesses} from './posix-process.js';
 
 const execute=promisify(execFile),ended=(identity:ProcessIdentity)=>['Z','X'].includes(identity.state??'');
 export interface GroupProcess extends ProcessIdentity {group:number;session:number}
@@ -17,7 +16,7 @@ export interface McpCleanupReceipt {
   outcome:'exited'|'stopped'|'leader_gone'|'unverified'|'survivors';
   survivors:{pid:number;procStart:string;image?:string}[];note?:string;
 }
-const key=(identity:OwnedIdentity)=>identity.pid+':'+identity.startedAt;
+const key=(identity:OwnedIdentity)=>identity.pid+':'+normalizePsStart(identity.startedAt);
 function blocked(identity:ProcessIdentity,detail:string):BridgeError{
   const image=identity.image?path.basename(identity.image):identity.name;
   return Object.assign(new BridgeError('runtime_workload_active',detail+'（PID '+identity.pid+'）。'),
@@ -29,14 +28,7 @@ const ordered=(parent:ProcessIdentity,child:ProcessIdentity)=>/^\d+$/.test(paren
 
 export async function readMcpIdentities(pids:readonly number[],query:ProcessQuery=execute,platform=process.platform):Promise<ProcessIdentity[]>{
   if(!pids.length)return[];
-  if(platform==='linux')return pids.flatMap(pid=>{
-    let source:string;
-    try{source=readFileSync('/proc/'+pid+'/stat','utf8');}
-    catch(error){if(['ENOENT','ESRCH'].includes((error as NodeJS.ErrnoException).code??''))return[];throw error;}
-    let image:string|undefined;try{image=realpathSync('/proc/'+pid+'/exe');}catch{                          }
-    const identity=parseProcProcess(pid,source,image);
-    return ended(identity)?[]:[identity];
-  });
+  if(platform==='linux')return pids.flatMap(pid=>{const row=readLinuxProcess(pid);return row&&!ended(row)?[row]:[];});
   if(platform!=='darwin')return[];
   let stdout:string;
   try{({stdout}=await query('/bin/ps',['-ww','-p',[...new Set(pids)].join(','),'-o',PS_IDENTITY_FIELDS],{encoding:'utf8',env:psEnvironment('darwin'),timeout:3000,maxBuffer:1024*1024}));}
@@ -52,13 +44,9 @@ export async function readMcpProcesses(pids:readonly number[],query:ProcessQuery
   if(!pids.length)return[];
   const unique=[...new Set(pids)];
   if(platform==='linux')return unique.flatMap(pid=>{
-    let source:string;
-    try{source=readFileSync('/proc/'+pid+'/stat','utf8');}
-    catch(error){if(['ENOENT','ESRCH'].includes((error as NodeJS.ErrnoException).code??''))return[];throw error;}
-    let image:string|undefined;try{image=realpathSync('/proc/'+pid+'/exe');}catch{                          }
-    const identity=parseProcProcess(pid,source,image),fields=source.slice(source.lastIndexOf(')')+2).trim().split(/\s+/),group=Number(fields[2]),session=Number(fields[3]);
-    if(!Number.isSafeInteger(group)||group<=0||!Number.isSafeInteger(session)||session<=0)throw unavailable(identity);
-    return ended(identity)?[]:[{...identity,group,session}];
+    const row=readLinuxProcess(pid);if(!row||ended(row))return[];
+    if(!row.group||!row.session)throw unavailable(row);
+    return[row];
   });
   if(platform!=='darwin')return[];
   const before=await readMcpIdentities(unique,query,platform);
@@ -78,8 +66,12 @@ export async function readMcpProcesses(pids:readonly number[],query:ProcessQuery
 }
 async function groupSnapshot(groups:readonly number[],pinned:readonly number[]=[]):Promise<GroupProcess[]>{
   if(!groups.length)return readMcpProcesses(pinned);
+  if(process.platform==='linux'){
+    const wanted=new Set(groups),pids=new Set(pinned);
+    return selectLinuxProcesses(row=>wanted.has(row.group)||pids.has(row.pid),performance.now()+3000);
+  }
   let output:string;
-  try{output=(await execute(process.platform==='darwin'?'/usr/bin/pgrep':'pgrep',['-g',[...new Set(groups)].join(',')],{encoding:'utf8',env:psEnvironment(),timeout:3000,maxBuffer:65536})).stdout;}
+  try{output=(await execute('/usr/bin/pgrep',['-g',[...new Set(groups)].join(',')],{encoding:'utf8',env:psEnvironment(),timeout:3000,maxBuffer:65536})).stdout;}
   catch(error){if((error as {code?:number;stdout?:string}).code===1&&!(error as {stdout?:string}).stdout?.trim())output='';else throw error;}
   const pids=output.trim().split(/\s+/).filter(Boolean).map(Number);
   if(pids.some(pid=>!Number.isSafeInteger(pid)||pid<=0))throw Error('MCP 进程组清单无效');
@@ -148,7 +140,7 @@ export async function cleanupMcpGroups(proofs:readonly McpGroupProof[],io:Cleanu
     catch(error){for(const entry of entries)if(!entry.finished)failed(entry,error);return;}
     const present=new Set(current.map(key));
     for(const entry of entries){
-      entry.receipt.survivors=entry.receipt.survivors.filter(member=>present.has(member.pid+':'+member.procStart));
+      entry.receipt.survivors=entry.receipt.survivors.filter(member=>present.has(key({pid:member.pid,startedAt:member.procStart})));
       if(!entry.receipt.survivors.length)entry.finished=true;
     }
   };

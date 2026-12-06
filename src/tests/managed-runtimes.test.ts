@@ -3,7 +3,7 @@ import { spawnPosixSupervisor } from '../process/posix/posix-supervisor.js';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync,statSync,chmodSync,writeFileSync,unlinkSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync,statSync,chmodSync,writeFileSync,unlinkSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import net from 'node:net';
@@ -14,6 +14,7 @@ import {delay} from '../shared/time.js';
 import { managedMarker } from '../install/installation.js';
 import { processIdentity } from '../process/process.js';
 import { CodexAdapter,connectAppServer } from '../hosts/codex/adapter.js';
+import { verifyCodexNativeGeneration } from '../hosts/codex/codex-isolation.js';
 import {BridgeError} from '../shared/errors.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import { Store } from '../storage/store.js';
@@ -43,6 +44,20 @@ test('原生恢复只借用同配置目录中实际加载的明确会话，死�
   const seen:string[]=[];t.mock.method(adapter,'sessionState',async(peer:{sessionId:string},endpoint:{address:string})=>{seen.push(endpoint.address);return peer.sessionId==='exact-id'?'alive':'dead';});
   assert.equal((await adapter.loadedRuntime('exact-id',home))?.id,a.id);assert.deepEqual(seen,[a.endpoint]);
   assert.equal(await adapter.loadedRuntime('unloaded-id',home),undefined);assert.equal(managedRuntimes(home).length,3,'核验不能创建或恢复后台');
+});
+
+test('Windows 前台配置目录的大小写别名复用当前运行时',{skip:process.platform!=='win32'},async t=>{
+  const home=temporary(t),configHome=temporary(t),alias=configHome.toUpperCase();
+  const native=await processIdentity(process.pid),adapter=new CodexAdapter(DEFAULT_CONFIG,home);
+  t.after(()=>adapter.close());
+  await ensureHome(home);
+  const runtime=record(home,'foreground',{peerId:undefined,configHome,pid:native.pid,procStart:native.startedAt,state:'ready',threadUnloadDelaySecs:0});
+  saveManagedRuntime(home,runtime);
+  t.mock.method(adapter as any,'declareRuntimeNative',async()=>native);
+  t.mock.method(adapter as any,'prepareRuntimeLaunch',async()=>assert.fail('同一个配置目录不能另启运行时'));
+  t.mock.method(adapter,'connect',async()=>({}) as any);
+  assert.equal(await adapter.ensureEndpoint(home,undefined,undefined,undefined,alias),runtime.endpoint);
+  assert.equal(managedRuntimes(home).length,1);
 });
 
 test('认证后台凭证不进入状态与参数，原窗口认证选择保持不变，回收记录一并删除凭证',async t=>{
@@ -336,6 +351,24 @@ test('包装器先退出时仍保留活跃容器，显式释放会回收其后�
   assert.equal(await adapter.releaseRuntime([],saved.endpoint),undefined);
   assert.equal(await ownedProcessState(wrapper.identity),'dead');assert.equal(await ownedProcessState(descendant),'dead');assert.equal(runtimeFor(home,{peerId:'a'}),undefined);
   await pruneDeadProcessRecords(home);assert.equal(runtimeFor(home,{peerId:'b'})?.value.error,b.error);
+});
+
+test('Linux 原生程序更新删除旧入口后，已登记的别名仍可核验同一运行代次',{skip:process.platform!=='linux'},async t=>{
+  const home=temporary(t),binary=path.join(home,'alias'),ready=path.join(home,'ready'),runtime=record(home,'alias');
+  copyFileSync(process.execPath,binary);
+  const script="require('node:fs').writeFileSync(process.argv[1],String(process.pid));setInterval(()=>{},1000);";
+  const wrapper=spawnPosixSupervisor(binary,['-e',script,ready],{stdio:'ignore',waitForNative:true,home});
+  const receipt=await rememberOwnedChild(home,wrapper,'codex-runtime',{peerId:runtime.peerId,posixGroup:true},runtime.id);
+  assert.ok(receipt);t.after(()=>releaseOwnedProcess(receipt));
+  const deadline=Date.now()+5000;
+  while(!existsSync(ready)){assert.ok(Date.now()<deadline,'别名进程未启动');await delay(20);}
+  const native=await processIdentity(Number(readFileSync(ready,'utf8')));
+  await declareOwnedNative(receipt,native);
+  const candidate={...runtime,pid:native.pid,procStart:native.startedAt};
+  assert.equal((await verifyCodexNativeGeneration(candidate,home)).image,binary);
+  unlinkSync(binary);
+  assert.equal((await verifyCodexNativeGeneration(candidate,home)).image,binary+' (deleted)');
+  await assert.rejects(verifyCodexNativeGeneration({...candidate,kind:'legacy'},home),{code:'unowned_runtime'});
 });
 
 test('无关原生大帧触及传输保护，保留明确原因且不无限扩大历史响应上限',async t=>{

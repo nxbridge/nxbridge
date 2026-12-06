@@ -41,7 +41,7 @@ async function fixture(t:TestContext,seal:(cutover:CustodySeal)=>Promise<ParkedC
   t.after(()=>holder.close());
   const request={protocol:CUSTODY_PROTOCOL,expected,updater,buildId,startupToken:reservation.token};
   const descriptor=await holder.prepare(request),{deadline}=custodyDeadlines(descriptor.expiresAt);
-  return{home,holder,descriptor,deadline,endings,reservation,request,updaterRun,call:<T>(method:string)=>custodyCall<T>(home,descriptor,method,deadline)};
+  return{home,holder,descriptor,deadline,endings,reservation,request,updaterRun,call:<T>(method:Parameters<typeof custodyCall>[2])=>custodyCall<T>(home,descriptor,method,deadline)};
 }
 
 const eventually=async(check:()=>boolean)=>{
@@ -60,7 +60,7 @@ test('交接凭据仅可认领一次，整组回执释放物理连接并支持�
   }
   assert.ok(f.descriptor.expiresAt<=await startupReservationDeadline(f.home,f.reservation.token,f.request.updater));
   assert.ok(f.descriptor.expiresAt-Date.now()<=45000);
-  const bad=await connectLocalRpc(address,'0'.repeat(64),1000);try{await assert.rejects(bad.request('seal'),{code:'disconnected'});}finally{bad.close();}
+  await assert.rejects(connectLocalRpc(address,'0'.repeat(64),1000),{code:'ipc_auth_failed'});
   assert.equal(seals,0);
   assert.deepEqual(await f.call('seal'),{phase:'sealed',offered:3});
   await assert.rejects(f.call('seal'),{code:'handoff_rejected'});

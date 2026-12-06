@@ -45,6 +45,13 @@ test('inbox 提交前 SQLite 繁忙保留类型和阶段，正文未写入；同
   assert.equal(payloads.length,0);
 });
 
+test('写入在投递期限前完成时，观察窗口跨过期限仍按已写出返回，不误报超时',async t=>{
+  const {store,c,pair,payloads}=await inboxFixture(t),sender=store.peer(pair.codex),endpoint=store.endpoint(c.id)!,message=store.accept(pair,sender,'期限前已经写出的正文','late-window');
+
+  const result=await deliverClaudeInbox(c,endpoint,{...message,beforeSubmit:async deadline=>{Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,Math.max(0,deadline!-performance.now()-150));return true;}},sender,()=>endpoint.configHome!);
+  assert.equal(result.state,'unknown');assert.equal(payloads.length,1);
+});
+
 test('Windows inbox 接受原生升级后的凭证格式，仍拒绝空凭证和错误代次',{skip:process.platform!=='win32'},async t=>{
   const {store,c,pair,payloads}=await inboxFixture(t),sender=store.peer(pair.codex),endpoint=store.endpoint(c.id)!,message=store.accept(pair,sender,'新版原生凭证','peer-token-upgrade');
   const file=peerKeyFile(endpoint.pid!,endpoint.address,endpoint.configHome!);

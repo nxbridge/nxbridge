@@ -12,6 +12,17 @@ import { matchesProcess, processIdentity } from '../process/process.js';
 import { codexPermission, threadRegistration } from '../hosts/codex/adapter.js';
 import { launchMode } from '../hosts/launch.js';
 
+test('嵌套重启各自持有围栏，重复释放旧预约不能撤销新预约',t=>{
+  const {broker,x}=fixture(t),coordinator=lifecycle(broker);
+  const outer=coordinator.beginRestart(x.id),inner=coordinator.beginRestart(x.id);
+  outer();outer();assert.equal(coordinator.isRestarting(x.id),true);
+  inner();assert.equal(coordinator.isRestarting(x.id),false);
+  const next=coordinator.beginRestart(x.id);inner();assert.equal(coordinator.isRestarting(x.id),true);
+  next();assert.equal(coordinator.isRestarting(x.id),false);
+  const prepared=coordinator.prepareRestart(x.id);prepared.hold();prepared.hold();prepared.release();prepared.release();
+  assert.equal(coordinator.isRestarting(x.id),false);assert.equal(coordinator.isRestartChecking(x.id),false);
+});
+
 test('同进程无配置登记保留原生权限，审批变化作废旧沙箱，完整新快照恢复核验',async t=>{
   const {store,broker,x}=fixture(t),endpoint=store.endpoint(x.id)!,thread={id:'x',cwd:x.cwd,status:{type:'idle'}};
   const snapshot=threadRegistration(thread,endpoint.address,{approvalPolicy:'never',sandbox:{type:'dangerFullAccess'}})!;

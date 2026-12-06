@@ -6,18 +6,20 @@ import type {StartupReservation} from '../broker/broker-startup.js';
 import {ownedProcesses,ownedRecordPredatesBoot} from '../process/owned-processes.js';
 import {ownedProcessState,stopOwnedProcess} from '../process/process-stop.js';
 import {BridgeError} from '../shared/errors.js';
-import {ipcAddress,ownedSocketDirectory} from '../shared/local-paths.js';
+import {ipcAddress,ownedSocketDirectories,persistentSocketLocation} from '../shared/local-paths.js';
 import {atomicWriteText} from '../storage/atomic-file.js';
 import {delay} from '../shared/time.js';
-import {ipcToken,ipcTokenFile} from './token.js';
+import {ipcToken,ipcTokenFile,ipcAuthToken,ipcAuthTokenFile} from './token.js';
 
-function invalidToken(home:string):boolean{
-  try{ipcToken(home);return false;}catch(error){
-    const code=(error as NodeJS.ErrnoException).code;
-    if(code==='ENOENT')return false;
-    if(code==='ipc_token_invalid')return true;
-    throw error;
-  }
+function invalidTokens(home:string):string[]{
+  return [[ipcToken,ipcTokenFile],[ipcAuthToken,ipcAuthTokenFile]].flatMap(([read,file])=>{
+    try{read!(home);return[];}catch(error){
+      const code=(error as NodeJS.ErrnoException).code;
+      if(code==='ENOENT')return[];
+      if(code==='ipc_token_invalid')return[file!(home)];
+      throw error;
+    }
+  });
 }
 
 
@@ -39,11 +41,21 @@ async function assertNoClaudeWorker(home:string):Promise<void>{
     if(await ownedProcessState(record.identity)!=='dead')throw blocked();
   }
 
-  const directory=ownedSocketDirectory(home);let names:string[];
-  try{names=readdirSync(directory);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
-  for(const name of names.filter(value=>/^cc-[a-f0-9]{16}\.sock$/.test(value))){
-    if(await listening(path.join(directory,name)))throw blocked();
+  for(const directory of workerSocketDirectories(home)){
+    let names:string[];
+    try{names=readdirSync(directory);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw error;}
+    for(const name of names.filter(value=>/^cc-[a-f0-9]{16}\.sock$/.test(value))){
+      if(await listening(path.join(directory,name)))throw blocked();
+    }
   }
+}
+
+
+function workerSocketDirectories(home:string):string[]{
+  const directories=new Set(ownedSocketDirectories(home).map(directory=>path.resolve(directory)));
+  try{directories.add(path.resolve(persistentSocketLocation(home,'cc-0000000000000000.sock')));}
+  catch(error){if((error as BridgeError).code!=='socket_path_too_long')throw error;}
+  return[...directories];
 }
 
 async function repairableBroker(home:string):Promise<{pid:number;startedAt:string}|undefined>{
@@ -61,7 +73,7 @@ async function repairableBroker(home:string):Promise<{pid:number;startedAt:strin
 
 
 export async function preflightIpcTokenRepair(home:string):Promise<boolean>{
-  if(!invalidToken(home))return false;
+  if(!invalidTokens(home).length)return false;
   await assertNoClaudeWorker(home);
   await repairableBroker(home);
   return true;
@@ -69,7 +81,7 @@ export async function preflightIpcTokenRepair(home:string):Promise<boolean>{
 
 
 export async function repairIpcToken(home:string,startup:StartupReservation):Promise<boolean>{
-  if(!invalidToken(home))return false;
+  if(!invalidTokens(home).length)return false;
   await assertNoClaudeWorker(home);
   const broker=await repairableBroker(home);
   await startup.assertCurrent();
@@ -84,7 +96,7 @@ export async function repairIpcToken(home:string,startup:StartupReservation):Pro
   await startup.assertCurrent();
 
   await assertNoClaudeWorker(home);
-  if(!invalidToken(home))return false;
-  atomicWriteText(ipcTokenFile(home),randomBytes(32).toString('hex'));
+  const files=invalidTokens(home);if(!files.length)return false;
+  for(const file of files)atomicWriteText(file,randomBytes(32).toString('hex'));
   return true;
 }

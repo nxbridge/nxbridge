@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {readFileSync} from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { EmbeddedWakeSignals, readWakeQueue, type WakeQueue } from '../ipc/embedded-wake.js';
@@ -19,6 +21,17 @@ test('原生唤醒队列只读当前线程的精确通知，未知协议明确�
   assert.equal(db.prepare('SELECT count(*) AS n FROM queued_items').get()!.n,4);
   db.prepare('INSERT INTO queued_items VALUES(?,?,?)').run('future','target',JSON.stringify({UserInput:{content:'未知结构'}}));
   assert.match(readWakeQueue(home,'target').error!,/协议/);
+});
+
+test('原生队列写进程径直退出后，SQLite 只读连接仍能读到已提交的 WAL 通知',t=>{
+  const home=temporary(t),file=path.join(home,'queue_1.sqlite');
+  const writer="const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);db.exec('PRAGMA locking_mode=EXCLUSIVE;PRAGMA journal_mode=WAL;PRAGMA wal_autocheckpoint=0;CREATE TABLE queued_items(id TEXT,thread_id TEXT,payload_json TEXT)');db.prepare('INSERT INTO queued_items VALUES(?,?,?)').run('native','target',process.argv[2]);process.exit(0);";
+  const payload=JSON.stringify({UserInput:{client_id:'client',content:[{type:'text',text:WAKE_NOTICE}]}});
+  execFileSync(process.execPath,['--no-warnings','-e',writer,file,payload],{windowsHide:true,timeout:10000});
+  const data=readFileSync(file),wal=readFileSync(file+'-wal');
+  assert.deepEqual(readWakeQueue(home,'target'),{items:[{id:'native',clientId:'client'}]});
+  assert.deepEqual(readFileSync(file),data);
+  assert.deepEqual(readFileSync(file+'-wal'),wal);
 });
 
 test('同一窗口只预约一次：跨重启、并发及一分钟通知租约续期均不增加原生队列',async t=>{
@@ -44,7 +57,7 @@ test('原生消费交接保留短暂预约，队列协议未知最多十分钟�
   queue={error:'未知队列协议'};
   for(let i=0;i<9;i++){t.mock.timers.tick(60000);assert.equal(await run(),'未知队列协议');}
   assert.equal(submitted,2);t.mock.timers.tick(60000);await run();assert.equal(submitted,3);
-  signals.consumed('peer');assert.equal(store.setting('embeddedWake:peer'),null);
+  signals.consumed('peer');assert.equal(store.setting('embeddedWake:peer'),undefined);
 });
 
 test('忙碌和暂停窗口不提交唤醒，转为空闲后只走共享入口',async t=>{

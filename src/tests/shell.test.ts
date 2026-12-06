@@ -1,11 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { installWrapper, removeInstalledWrappers, removeWrapper, updateInstalledWrappers, wrapperBlock, type WrapperShell } from '../hosts/shell.js';
 import { temporary } from './support/temporary.js';
 import { uninstall } from '../install/setup.js';
+import {windowsPowerShell} from '../shared/windows-tools.js';
+
+test('POSIX 原子更新保留用户 profile 链接及目标权限',{skip:process.platform==='win32'},t=>{
+  const home=temporary(t),target=path.join(home,'real-profile'),file=path.join(home,'.profile');
+  writeFileSync(target,'# 用户原文\n','utf8');chmodSync(target,0o640);symlinkSync(target,file);
+  assert.equal(installWrapper({home,file,shell:'bash'}).changed,true);
+  assert.equal(lstatSync(file).isSymbolicLink(),true);assert.equal(statSync(target).mode&0o777,0o640);
+  assert.equal(removeWrapper({home,file}).removed,true);
+  assert.equal(lstatSync(file).isSymbolicLink(),true);assert.equal(statSync(target).mode&0o777,0o640);
+  assert.equal(readFileSync(target,'utf8'),'# 用户原文\n');
+});
+
+test('Windows 原子更新和移除保留已有 profile 的受保护 ACL',{skip:process.platform!=='win32'},t=>{
+  const home=temporary(t),file=path.join(home,'profile.ps1');
+  writeFileSync(file,'# 用户原文\n','utf8');
+  const invoke=(script:string)=>execFileSync(windowsPowerShell(),['-NoLogo','-NoProfile','-NonInteractive','-Command',script],{
+    windowsHide:true,encoding:'utf8',env:{...process.env,NXBRIDGE_TEST_PROFILE_ACL:file},
+  }).trim();
+  const acl="$file=[IO.FileInfo]::new($env:NXBRIDGE_TEST_PROFILE_ACL);$acl=$file.GetAccessControl();";
+  const inspect=()=>invoke(acl+"$acl.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)");
+  invoke(acl+"$acl.SetAccessRuleProtection($true,$true);$file.SetAccessControl($acl)");
+  const before=inspect();
+  assert.equal(installWrapper({home,file,shell:'powershell'}).changed,true);assert.equal(inspect(),before);
+  assert.equal(removeWrapper({home,file}).removed,true);assert.equal(inspect(),before);
+  assert.equal(readFileSync(file,'utf8'),'# 用户原文\n');
+});
 
 test('包装重复安装和移除保留 profile 的原始编码、换行与用户追加内容',t=>{
   const home=temporary(t);

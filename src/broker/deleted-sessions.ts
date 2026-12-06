@@ -15,6 +15,7 @@ import {sameDirectory} from '../shared/files.js';
 import { claudeChild } from '../hosts/claude/claude-child.js';
 import { nativeOwnership } from '../process/owned-native.js';
 import { pairLossView } from './pairing/pair-restore.js';
+import { replacementMayHaveStarted } from '../storage/settings.js';
 
 export type SessionPresence='present'|'absent'|'unknown';
 interface Replacement {lossId:string;sessionId:string|null;memberId:string;state:'staged'|'ready'|'failed'|'uncertain';nextAt:number;attempts?:number;error?:string;creationPending?:boolean;loss?:PairLoss;bootstrap?:string}
@@ -179,6 +180,14 @@ export class DeletedSessions {
     const sourceScope=()=>{const binding=this.store.bindings.current(peer.id);return JSON.stringify([this.store.peer(peer.id).sessionId,this.store.endpoints(peer.id).map(endpointScope),binding?.key,binding?.epoch,binding?.transitioning]);},scope=sourceScope();
     if(await presence(peer)!=='absent'||sourceScope()!==scope)return;
     const key=replacementKey(peer.id);let claim=this.store.setting<Replacement>(key);
+    if(claim?.lossId===loss.id&&!this.store.hasPeer(claim.memberId)){
+      if(replacementMayHaveStarted(claim)){
+
+        if(loss.replacement?.state!=='uncertain')this.uncertain(peer,loss,claim,'原新建预约的成员已不存在，原生启动结果仍待核验。');
+        return;
+      }
+      this.store.deleteSetting(key);claim=undefined;
+    }
     if(claim?.lossId===loss.id&&claim.nextAt>Date.now()&&!(claim.state==='uncertain'&&this.store.getPeer(claim.memberId)?.sessionId))return;
     const deleted=this.store.getPeer(loss.deleted_member_id??''),endpoint=deleted?endpointFor(this.store,deleted.id):undefined;
     if(deleted&&endpoint)await verifySessionHistory(this.store,deleted,endpoint,{fresh:true});

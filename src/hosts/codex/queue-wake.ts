@@ -169,7 +169,7 @@ export async function queueCodexWake(home:string,config:BridgeConfig,peer:Peer,e
     return{id:receipt.id,clientUserMessageId};
   }catch(error){
     if(!attempted)throw Object.assign(error instanceof Error?error:new Error(String(error)),{uncertain:false,phase:'enqueue'});
-    if(error instanceof DeliveryError&&!error.uncertain)throw error;
+    if((error as {uncertain?:boolean})?.uncertain===false)throw error;
     throw Object.assign(new DeliveryError('queue_result_unknown','Codex 队列提交结果未知，保留原预约。',true),{cause:error});
   }finally{
 

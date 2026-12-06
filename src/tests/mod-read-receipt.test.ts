@@ -7,6 +7,19 @@ import { temporary } from './support/temporary.js';
 import {ensureHome} from '../ipc/home.js';
 import { windowKey } from '../integration/hooks/session-bindings.js';
 import { openModReadReceipt, readModReadReceipt, bindModReadReceipt, pruneModReadReceipts, sameModReadSecret } from '../integration/mod/mod-read-receipt.js';
+import {processIdentity} from '../process/process.js';
+
+test('普通控制入口单独轮换只读凭据，不能覆盖仍在使用的人工票据',async t=>{
+  const root=temporary(t),home=path.join(root,'bridge'),configHome=path.join(root,'claude');await ensureHome(home);mkdirSync(path.join(configHome,'sessions'),{recursive:true});
+  const native=await processIdentity(process.ppid),record={sessionId:'composer',cwd:root,procStart:native.startedAt},identity={pid:native.pid,record,native};
+  writeFileSync(path.join(configHome,'sessions',native.pid+'.json'),JSON.stringify(record),'utf8');
+  const argv=process.argv;t.after(()=>{process.argv=argv;});process.argv=['node','bridge.cjs','mod','-'];
+  const composer=await openModReadReceipt(home,configHome,identity);assert.equal(readModReadReceipt(home,composer).composer,true);
+  process.argv=argv;const reader=await openModReadReceipt(home,configHome,identity);
+  assert.notEqual(reader.id,composer.id);assert.equal(readModReadReceipt(home,reader).composer,undefined);assert.equal(readModReadReceipt(home,composer).composer,true);
+  const nextReader=await openModReadReceipt(home,configHome,identity);assert.throws(()=>readModReadReceipt(home,reader),{code:'mod_read_unavailable'});
+  assert.equal(readModReadReceipt(home,nextReader).composer,undefined);assert.equal(readModReadReceipt(home,composer).composer,true);
+});
 
 test('Mod 只读票据隔离窗口、目录、会话与秘密代次，同窗口始终只有一个文件',async t=>{
   const root=temporary(t),home=path.join(root,'bridge'),configHome=path.join(root,'claude');

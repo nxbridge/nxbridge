@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { DEFAULT_CONFIG } from '../config/defaults.js';
 import { CodexAdapter, type CodexThread } from '../hosts/codex/adapter.js';
-import type { RpcClient } from '../ipc/rpc.js';
+import type { RpcClient, RpcRequestOptions } from '../ipc/rpc.js';
 import { DeliveryError } from '../shared/errors.js';
 import { HEALTH_WAKE_NOTICE, type Endpoint, type Peer } from '../types.js';
 import { temporary } from './support/temporary.js';
@@ -14,7 +14,9 @@ function fixture(t:TestContext){
   const peer:Peer={id:'peer',host:'codex',kind:'root',owner:'nxbridge',sessionId:'parent',cwd:home,name:'测试',parentId:null,permission:'prompting',state:'ready',updatedAt:0};
   const endpoint:Endpoint={peerId:peer.id,address,epoch:'epoch',mode:'app-server',pid:process.pid,procStart:'测试原生代次',runtimeId:'native-generation',seenAt:0,active:true};
   const thread:CodexThread={id:peer.sessionId!,cwd:home,status:{type:'idle'}},calls:string[]=[];
-  const rpc={closed:false,close(){this.closed=true;},request:async(method:string,params:unknown,options:unknown):Promise<unknown>=>{
+  const rpc={closed:false,close(){this.closed=true;},request:async(method:string,params:unknown,options:RpcRequestOptions={}):Promise<unknown>=>{
+    options.beforeSend?.();
+    options.writeAhead?.();
     calls.push(method);
     if(method==='thread/read'){
       assert.deepEqual(params,{threadId:peer.sessionId,includeTurns:false});
@@ -22,8 +24,7 @@ function fixture(t:TestContext){
     }
     assert.equal(method,'turn/start');
     assert.deepEqual(params,{threadId:peer.sessionId,input:[{type:'text',text:HEALTH_WAKE_NOTICE}]});
-    assert.equal((options as {mutation?:boolean}).mutation,true);
-    (options as {beforeSend?:()=>void}).beforeSend?.();
+    assert.equal(options.mutation,true);
     return{turn:{id:'实际接收唤醒的轮次'}};
   }};
   (adapter as any).clients.set(address,rpc);

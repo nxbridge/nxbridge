@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { RpcClient } from '../ipc/rpc.js';
 import { Store } from '../storage/store.js';
 import { readSessionProfile, resumeSession, snapshotLiveSession, verifyCodexResumeAck, verifyRestartProfileCurrent, planTakenOverCodexResume } from '../hosts/codex/codex-session-profile.js';
 import { closeHostedWindow, hostingGate, hostingKey, hostingRecord, hostingStatus, SessionTransfers, writeHosting, profileVersionSupported } from '../broker/recovery/session-hosting.js';
+import {hostVersion} from '../hosts/host-version.js';
 import { WindowRecovery } from '../broker/recovery/window-recovery.js';
 import { hostingArguments } from '../app/commands/hosting-command.js';
 import { managedCodexRegistration } from '../hosts/managed-registration.js';
@@ -20,7 +21,7 @@ import { temporary } from './support/temporary.js';
 import { FakeAdapter } from './support/fake-adapter.js';
 import { CodexAdapter } from '../hosts/codex/adapter.js';
 import { Broker, type Adapters } from '../broker/coordinator.js';
-import { bootstrapPolicyRejected, restoreBootstrapKey } from '../hosts/codex/codex-isolation.js';
+import { bootstrapPolicyRejected, requireDedicatedCodex, restoreBootstrapKey } from '../hosts/codex/codex-isolation.js';
 import { selectHostLaunch } from '../hosts/host-launch.js';
 import { processIdentity } from '../process/process.js';
 import { Takeovers } from '../broker/recovery/takeover.js';
@@ -148,6 +149,9 @@ test('托管参数拒绝歧义，版本比较处理正式版和预发布数字',
   assert.deepEqual(hostingArguments(['codex','--session','same']),{session_id:'same'});
   for(const args of [['claude'],['codex','--home'],['codex','--pair','a','--member','b'],['codex','--session','a','--session','b']])assert.throws(()=>hostingArguments(args),{code:'invalid_arguments'});
   assert.equal(profileVersionSupported('0.166.0','0.166.0'),true);assert.equal(profileVersionSupported('0.166.0','0.167.0-alpha.1'),false);assert.equal(profileVersionSupported('0.167.0-alpha.10','0.167.0-alpha.2'),true);
+  assert.equal(profileVersionSupported('1.0.0','0.166.0'),true);assert.equal(profileVersionSupported('0.166.0-rc.1','0.166.0'),false);
+  assert.equal(hostVersion('codex-cli 0.166.0-rc.10'),'0.166.0-rc.10');assert.equal(hostVersion('1.0.0+build.2'),'1.0.0+build.2');
+  assert.notEqual(hostVersion('0.166.0-rc.10'),hostVersion('0.166.0-rc.1'));assert.equal(hostVersion('invalid-0.166.0'),undefined);
 });
 
 test('关闭托管表单只取消选择，下一次发送仍询问，消息不丢失',async t=>{
@@ -191,11 +195,59 @@ test('接手核验期间持有者变化或用户选择等待，均不能启动�
   }
 });
 
+test('接手进行中有人工事项时拒绝释放，保留原归属与接手选择',async t=>{
+  const {store,broker,c,x}=fixture(t),home=broker.home;
+  store.pair(c.id,x.id);store.saveEndpoint({...store.endpoint(x.id)!,configHome:home});
+  let finish!:(state:'alive')=>void;
+  const holder=new Promise<'alive'>(resolve=>{finish=resolve;});
+  const transfers=new SessionTransfers(store,DEFAULT_CONFIG,home,{holder:()=>holder,prepare:async()=>assert.fail('原窗口仍在'),stop:async()=>assert.fail('审批中不能停止'),enabled:()=>{}});
+  const adoption=transfers.adopt(x);store.updatePeer(x.id,{state:'needsHuman'});
+  const before=hostingRecord(store,x);
+  await assert.rejects(transfers.release(x),{code:'pending_approval'});
+  assert.equal(store.peer(x.id).owner,'user');
+  assert.deepEqual(hostingRecord(store,x),before);
+  finish('alive');await adoption;
+  assert.equal(hostingRecord(store,x)?.released,false);
+});
+
+test('托管表单等待原窗口在审批结束后可以重试，同一完成回执不会重复释放',async t=>{
+  const {store,broker,c,x}=fixture(t),home=broker.home,pair=store.pair(c.id,x.id);
+  store.updatePeer(x.id,{owner:'nxbridge',state:'needsHuman'});
+  store.saveEndpoint({...store.endpoint(x.id)!,configHome:home});
+  writeHosting(store,store.peer(x.id),{background:true,verified:true},home);
+  const before=hostingRecord(store,store.peer(x.id));let stops=0;
+  (broker as any).transfers=new SessionTransfers(store,DEFAULT_CONFIG,home,{holder:async()=> 'alive',prepare:async()=>{},stop:async(_peer,_endpoint,guard)=>{guard();stops++;},enabled:()=>{}});
+  const actor={host:'claude',sessionId:c.sessionId!,callId:'wait-with-approval'};
+  const view=store.selections.hosting(c,actor as any,broker.config) as {selection_id:string};
+  const choice={actor,selection_id:view.selection_id,action:'wait'};
+  const refused=await broker.dispatch('pair.selection.commit',choice) as {error?:{code?:string}};
+  assert.equal(refused.error?.code,'pending_approval');assert.equal(stops,0);
+  assert.equal(store.peer(x.id).owner,'nxbridge');assert.deepEqual(hostingRecord(store,store.peer(x.id)),before);
+  store.updatePeer(x.id,{state:'ready'});
+  const released=await broker.dispatch('pair.selection.commit',choice) as {error?:unknown;hosting?:{phase:string}};
+  assert.equal(released.error,undefined);assert.equal(released.hosting?.phase,'awaiting_window');assert.equal(stops,1);
+  assert.equal(store.pairFor(x.id)?.id,pair.id);
+  assert.deepEqual(await broker.dispatch('pair.selection.commit',choice),released);assert.equal(stops,1);
+});
+
 test('释放尚未就绪的启动预约先完成账本清理，再报告等待用户窗口',async t=>{
   const store=new Store(':memory:');t.after(()=>store.close());const home=temporary(t),c=store.register(registration('claude','c')),x=store.register(registration('codex','x'));store.pair(c.id,x.id);store.updatePeer(x.id,{owner:'nxbridge'});
   saveManagedRuntime(home,{id:randomUUID(),peerId:x.id,owner:managedMarker(home),kind:'owned',state:'starting',endpoint:'ws://127.0.0.1:1234',createdAt:Date.now()});
   let cleaned=0;const transfers=new SessionTransfers(store,DEFAULT_CONFIG,home,{holder:async()=> 'dead',prepare:async()=>{},stop:async()=>assert.fail('不能严格停止无原生 PID 的预约'),enabled:()=>{},cleanup:async()=>{assert.equal(hostingStatus(store,store.peer(x.id))?.phase,'releasing');removeManagedRuntime(runtimeFor(home,{peerId:x.id})!);cleaned++;}});
   const result=await transfers.release(store.peer(x.id)) as any;assert.equal(cleaned,1);assert.equal(result.hosting.phase,'awaiting_window');assert.equal(runtimeFor(home,{peerId:x.id}),undefined);
+});
+
+test('清理启动预约前持有者变化时保留新端点和原预约证据',async t=>{
+  const {store,c,x}=fixture(t),home=temporary(t);store.pair(c.id,x.id);store.updatePeer(x.id,{owner:'nxbridge'});
+  const endpoint=store.endpoint(x.id)!,runtime={id:randomUUID(),peerId:x.id,owner:managedMarker(home),kind:'owned' as const,state:'starting' as const,endpoint:endpoint.address,createdAt:Date.now()};
+  saveManagedRuntime(home,runtime);
+  const transfers=new SessionTransfers(store,DEFAULT_CONFIG,home,{holder:async()=> 'dead',prepare:async()=>{},stop:async()=>assert.fail('预约还没有可停止的原生代次'),enabled:()=>{},cleanup:async(_peer,_address,guard)=>{
+    store.deactivate(x.id);store.saveEndpoint({...endpoint,epoch:'new-holder',procStart:'different-generation'});
+    guard();assert.fail('新持有者登记后不能继续清理');
+  }});
+  await assert.rejects(transfers.release(store.peer(x.id)),{code:'session_changed'});
+  assert.equal(store.endpoint(x.id)?.epoch,'new-holder');
+  assert.equal(runtimeFor(home,{peerId:x.id})?.value.id,runtime.id);
 });
 
 test('外部后台只按原生代次判断会话持有者，容器遗留不阻止原窗口恢复',async t=>{
@@ -674,4 +726,33 @@ test('不支持的原生入口保持暂存，入口更新后自动解除旧预�
   assert.equal(await lifecycle(f.broker).recover(f.store.peer(f.x.id)),false);assert.equal(prepares,0);
   writeHosting(f.store,f.store.peer(f.x.id),{bootstrapProbeKey:'previous-binary'});
   assert.equal(await lifecycle(f.broker).recover(f.store.peer(f.x.id)),true);assert.equal(prepares,1);assert.equal(hostingRecord(f.store,f.store.peer(f.x.id))?.bootstrapProbeKey,undefined);assert.equal(hostingGate(f.store,f.store.peer(f.x.id)),false);
+});
+
+test('npm 的 JavaScript 入口更新会刷新专用能力缓存和恢复预检指纹',async t=>{
+  const home=temporary(t),file=path.join(home,'codex.cjs'),node=path.join(home,path.basename(process.execPath));
+  copyFileSync(process.execPath,node);
+  writeFileSync(file,"console.log('没有 WebSocket 认证参数');",'utf8');
+  const selected=selectHostLaunch('codex',{...DEFAULT_CONFIG,codexBinary:file},{home,configHome:home,cwd:home});
+  assert.deepEqual(selected.executable,{command:process.execPath,prefix:[file]});
+
+  const launch={...selected,executable:{...selected.executable,command:node}};
+  const before=restoreBootstrapKey(launch);
+  assert.ok(before);
+  const capability=await requireDedicatedCodex(launch,home);
+  assert.equal(capability.authenticatedWebsocket,false);
+  assert.equal(restoreBootstrapKey(launch),before);
+  assert.equal(await requireDedicatedCodex(launch,home),capability);
+  writeFileSync(file,"console.log('--ws-auth --ws-token-file');",'utf8');
+  assert.notEqual(restoreBootstrapKey(launch),before);
+  assert.equal((await requireDedicatedCodex(launch,home)).authenticatedWebsocket,true);
+});
+
+test('原生启动入口是符号链接时，所指程序更新会刷新恢复预检指纹',{skip:process.platform==='win32'},t=>{
+  const home=temporary(t),file=path.join(home,'program'),link=path.join(home,'codex');
+  writeFileSync(file,'原程序','utf8');symlinkSync(file,link);
+  const launch=selectHostLaunch('codex',{...DEFAULT_CONFIG,codexBinary:link},{home,configHome:home,cwd:home});
+  const before=restoreBootstrapKey(launch);
+  assert.ok(before);
+  writeFileSync(file,'原位置上的更新程序','utf8');
+  assert.notEqual(restoreBootstrapKey(launch),before);
 });

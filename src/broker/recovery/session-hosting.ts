@@ -80,18 +80,18 @@ export function closeHostedWindow(store:Store,peer:Peer,epoch?:string):void{
   if(peer.sessionId&&store.pairFor(peer.id))writeHosting(store,peer,{...(record?.released?{phase:'awaiting_window' as const}:{phase:undefined}),reason:undefined});
 }
 
-function holderTopology(store:Store,peer:Peer):string{
-  const endpoints=store.endpoints(peer.id).map(ep=>JSON.stringify([ep.epoch,ep.mode,ep.address,ep.active,ep.pid,ep.procStart,ep.configHome,ep.runtimeId,ep.native,ep.bridge,ep.bindingEpoch,ep.processKind,ep.daemon?[ep.daemon.address,ep.daemon.rootSessionId,ep.daemon.forkedFromId]:null,ep.pendingContext])).sort();
+function holderTopology(store:Store,peer:Peer,stoppingEpoch?:string):string{
+  const endpoints=store.endpoints(peer.id).map(ep=>JSON.stringify([ep.epoch,ep.mode,ep.address,ep.epoch!==stoppingEpoch&&ep.active,ep.pid,ep.procStart,ep.configHome,ep.runtimeId,ep.native,ep.bridge,ep.bindingEpoch,ep.processKind,ep.daemon?[ep.daemon.address,ep.daemon.rootSessionId,ep.daemon.forkedFromId]:null,ep.pendingContext])).sort();
   const b=store.bindings.current(peer.id);
   return JSON.stringify([endpoints,b?[b.key,b.epoch,b.peerId,b.sessionId,b.configHome,b.pid,b.procStart,b.threadId,b.active,b.transitioning]:null]);
 }
 
 export class SessionTransfers {
-  private pending=new Map<string,{kind:'adopt'|'release';work:Promise<unknown>}>();
+  private pending=new Map<string,{kind:'adopt'|'release';work:Promise<unknown>;cancel:()=>void}>();
   constructor(private store:Store,private config:BridgeConfig,private home:string,private ops:{
     hostingStatus?:(peer:Peer)=>ReturnType<typeof hostingStatus>;
     holder:(peer:Peer)=>Promise<'alive'|'dead'|'unknown'>;prepare:(peer:Peer)=>Promise<void>;stop:(peer:Peer,endpoint:Endpoint,guard:()=>void)=>Promise<void>;enabled:(peer:Peer)=>void;
-    loaded?:(peer:Peer,endpoint:Endpoint)=>Promise<'alive'|'dead'|'unknown'>;daemon?:(peer:Peer,runtime:{pid:number;procStart:string})=>Promise<'alive'|'dead'|'unknown'>;cleanup?:(peer:Peer,endpoint:string)=>Promise<void>;
+    loaded?:(peer:Peer,endpoint:Endpoint)=>Promise<'alive'|'dead'|'unknown'>;daemon?:(peer:Peer,runtime:{pid:number;procStart:string})=>Promise<'alive'|'dead'|'unknown'>;cleanup?:(peer:Peer,endpoint:string,guard:()=>void)=>Promise<void>;
     inspect?:(runtime:ManagedRuntime,sessionId:string)=>Promise<{id:string;parentThreadId?:string|null;source?:any;threadSource?:string;status?:{type:string}}|undefined>;
     processes?:(host:'codex'|'claude')=>Promise<KnownNativeProcess[]>;identity?:typeof processIdentity;
   }){}
@@ -100,12 +100,13 @@ export class SessionTransfers {
   private human(peer:Peer):void{
     if(peer.state==='needsHuman'||this.store.questions(true).some(q=>q.from===peer.id||q.to===peer.id))throw new BridgeError('pending_approval','原会话仍有问题或审批待处理；请先 nxbridge open codex 打开并回答，再切换托管。');
   }
-  private run(peer:Peer,kind:'adopt'|'release',work:()=>Promise<unknown>):Promise<unknown>{
+  private run(peer:Peer,kind:'adopt'|'release',work:(cancelled:()=>boolean)=>Promise<unknown>):Promise<unknown>{
     const pending=this.pending.get(peer.id);if(pending?.kind===kind)return pending.work;
+    let cancelled=false;
     const run=()=>withCodexRestartTiming({kind:kind==='adopt'?'hosting_restore':'hosting_release'},timing=>this.store.event('codex.restart.timing',timing),()=>{
-      traceCodexRestartTarget(peer,this.store.endpoint(peer.id));return work();
+      traceCodexRestartTarget(peer,this.store.endpoint(peer.id));return work(()=>cancelled);
     });
-    const execute=pending?pending.work.catch(()=>{}).then(run):run(),next=execute.finally(()=>{if(this.pending.get(peer.id)?.work===next)this.pending.delete(peer.id);});this.pending.set(peer.id,{kind,work:next});return next;
+    const execute=pending?pending.work.catch(()=>{}).then(run):run(),next=execute.finally(()=>{if(this.pending.get(peer.id)?.work===next)this.pending.delete(peer.id);});this.pending.set(peer.id,{kind,work:next,cancel:()=>{cancelled=true;}});return next;
   }
   private waiting(peer:Peer):unknown{const live=!!this.store.endpoint(peer.id)&&peer.state!=='offline';this.store.updatePeer(peer.id,{owner:'user'});writeHosting(this.store,this.store.peer(peer.id),{background:false,released:true,phase:live?undefined:'awaiting_window',reason:undefined,userStep:live?undefined:'按平时方式重新打开原 Codex 会话。',attempts:0,nextAt:undefined});return{status:'paired',hosting:this.view(this.store.peer(peer.id))};}
   async wait(peer:Peer):Promise<unknown>{this.assert(peer);if(this.pending.has(peer.id)||runtimeFor(this.home,{peerId:peer.id}))return this.release(peer);return this.waiting(peer);}
@@ -133,25 +134,30 @@ export class SessionTransfers {
     this.store.event('hosting.adopted',{peerId:peer.id,pairId:after.record.pairId,sessionId:peer.sessionId,reconciled:true});return true;
   }
   async adopt(peer:Peer,options:{home?:string;cwd?:string}={}):Promise<unknown>{
-    this.assert(peer);return this.run(peer,'adopt',async()=>{
-      peer=this.store.peer(peer.id);const pair=this.store.pairFor(peer.id)!,id=peer.sessionId!,prior=hostingRecord(this.store,peer);
+    this.assert(peer);
+    const requestedPair=this.store.pairFor(peer.id)!.id,id=peer.sessionId!;
+    return this.run(peer,'adopt',async cancelled=>{
+      peer=this.store.peer(peer.id);this.ops.enabled(peer);
+      const pair=this.store.pairFor(peer.id);
+      if(cancelled()||pair?.id!==requestedPair||peer.sessionId!==id)throw new BridgeError('session_changed','等待托管切换期间，原配对、会话或用户选择已经改变。');
+      const prior=hostingRecord(this.store,peer);
       const home=options.home??prior?.configHome??this.store.endpoints(peer.id).find(ep=>ep.configHome)?.configHome;
       if(!home)throw new BridgeError('original_home_changed','无法核验原 CODEX_HOME，请用 --home 明确指定。');
       if(prior?.configHome&&!sameDirectory(prior.configHome,home)||this.store.endpoints(peer.id).some(ep=>ep.configHome&&!sameDirectory(ep.configHome,home)))throw new BridgeError('original_home_changed','指定配置目录与原会话不一致，未切换托管。');
       if(options.cwd&&!sameDirectory(options.cwd,peer.cwd))throw new BridgeError('cwd_mismatch',`原目录为 ${peer.cwd}，请求目录为 ${options.cwd}；请先在原生窗口明确选择目录。`);
-      let topology=holderTopology(this.store,peer);
-      const guard=(checkHolder=true)=>{const current=this.store.peer(peer.id);this.ops.enabled(current);if(current.sessionId!==id||this.store.pairFor(current.id)?.id!==pair.id||hostingRecord(this.store,current)?.released||this.store.setting('managedSessionConflict:'+peer.id)||this.store.setting('managedRuntimeConflict:'+peer.id)||checkHolder&&holderTopology(this.store,current)!==topology)throw new BridgeError('session_changed','托管切换期间会话、配对或原生持有者已经改变。');};
+      let topology=holderTopology(this.store,peer),owner=peer.owner;
+      const guard=(checkHolder=true)=>{const current=this.store.peer(peer.id);this.ops.enabled(current);if(current.owner!==owner||current.sessionId!==id||this.store.pairFor(current.id)?.id!==pair.id||cancelled()||hostingRecord(this.store,current)?.released||this.store.setting('managedSessionConflict:'+peer.id)||this.store.setting('managedRuntimeConflict:'+peer.id)||checkHolder&&holderTopology(this.store,current)!==topology)throw new BridgeError('session_changed','托管切换期间会话、配对或原生持有者已经改变。');return current;};
       if(peer.owner==='nxbridge'&&this.store.endpoint(peer.id)&&peer.state!=='offline'){
         await this.settleOwned(peer);return{status:hostingGate(this.store,this.store.peer(peer.id))?'held':'paired',hosting:this.view(this.store.peer(peer.id))};
       }
       writeHosting(this.store,peer,{background:true,released:false,reason:undefined,userStep:undefined},home);
       try{
-        const state=peer.owner==='nxbridge'?'dead':await this.ops.holder(peer);guard();
+        const state=peer.owner==='nxbridge'?'dead':await this.ops.holder(peer),current=guard();
         if(state==='alive'){writeHosting(this.store,peer,{phase:undefined,reason:'holder_active',userStep:'已记录后台托管选择；原窗口退出后继续原会话。'});return{status:'paired',hosting:this.view(this.store.peer(peer.id))};}
         if(state==='unknown')throw new BridgeError('holder_unknown','原窗口或线程是否已退出尚无法核验，未启动第二个运行时。');
-        this.human(peer);
+        this.human(current);
         this.store.transaction(()=>{guard();const binding=this.store.bindings.current(peer.id);if(binding)this.store.bindings.save({...binding,active:false});this.store.deactivate(peer.id);this.store.updatePeer(peer.id,{owner:'nxbridge',state:'offline'});writeHosting(this.store,this.store.peer(peer.id),{background:true,released:false,phase:'adopting',verified:false},home);const proof=this.store.setting<any>('managedLaunchProof:'+peer.id);this.store.setSetting('managedLaunchProof:'+peer.id,{...(proof?.sessionId===id?proof:{}),sessionId:id,configHome:home,adopted:true});});
-        peer=this.store.peer(peer.id);topology=holderTopology(this.store,peer);
+        peer=this.store.peer(peer.id);owner=peer.owner;topology=holderTopology(this.store,peer);
         const file=sessionFile(home,id),profile=await readSessionProfile(file,id);guard();
         if(!profile.verified)throw new BridgeError('session_not_found','原配置目录中没有可核验的同 ID 持久历史；未创建新会话。');
         if(profile.settings.cwd&&!sameDirectory(profile.settings.cwd,peer.cwd)||!profile.settings.cwd&&profile.meta.cwd&&!sameDirectory(profile.meta.cwd,peer.cwd))throw new BridgeError('cwd_mismatch',`原生会话目录为 ${profile.settings.cwd??profile.meta.cwd}，成员目录为 ${peer.cwd}；请先在原窗口选择。`);
@@ -162,39 +168,86 @@ export class SessionTransfers {
         if(!this.store.endpoint(peer.id)||this.store.peer(peer.id).state==='offline')throw new BridgeError('policy_verification_failed','原会话尚未完成权限核验，消息继续保留。');
         writeHosting(this.store,this.store.peer(peer.id),{phase:undefined,verified:true,reason:undefined,userStep:undefined,attempts:0,nextAt:undefined});this.store.event('hosting.adopted',{peerId:peer.id,pairId:pair.id,sessionId:id});
         return{status:'paired',hosting:this.view(this.store.peer(peer.id))};
-      }catch(error){this.failed(this.store.peer(peer.id),error,'adopting');throw error;}
+      }catch(error){
+        const current=this.store.getPeer(peer.id);
+        if(current?.sessionId===id&&current.owner===owner&&this.store.pairFor(peer.id)?.id===pair.id&&!cancelled())this.failed(current,error,'adopting');
+        throw error;
+      }
     });
   }
   async release(peer:Peer):Promise<unknown>{
     this.assert(peer);
-    if(this.pending.get(peer.id)?.kind==='adopt'){this.store.updatePeer(peer.id,{owner:'user'});writeHosting(this.store,this.store.peer(peer.id),{background:false,released:true,phase:'releasing',verified:false});}
+    const pairId=this.store.pairFor(peer.id)!.id,id=peer.sessionId!;
+    const request=()=>{
+      const current=this.store.peer(peer.id);this.ops.enabled(current);
+      if(current.sessionId!==id||this.store.pairFor(current.id)?.id!==pairId)throw new BridgeError('session_changed','释放前，配对或原会话已经改变。');
+      return current;
+    };
+
+    const pending=this.pending.get(peer.id);
+    if(pending?.kind==='adopt'){this.human(request());pending.cancel();}
     return this.run(peer,'release',async()=>{
-      peer=this.store.peer(peer.id);const prior=hostingRecord(this.store,peer),lease=this.store.setting<any>('takeover:'+peer.id);
+      peer=request();const prior=hostingRecord(this.store,peer),lease=this.store.setting<any>('takeover:'+peer.id),topology=holderTopology(this.store,peer),owner=peer.owner;
+      const unchanged=()=>{
+        const current=request();
+        if(current.owner!==owner||holderTopology(this.store,current)!==topology||this.store.setting<{id:string}>('takeover:'+peer.id)?.id!==lease?.id)throw new BridgeError('session_changed','释放核验期间原生持有者已经改变。');
+        this.human(current);return current;
+      };
       if(prior?.released&&peer.owner==='user'&&(!prior.phase||prior.phase==='awaiting_window'&&prior.verified))return{status:'paired',hosting:this.view(peer)};
       if(lease?.foreground&&(await probeProcesses([lease.foreground]))[0]==='alive'){
+        unchanged();
         this.store.transaction(()=>{this.store.updatePeer(peer.id,{owner:'user'});writeHosting(this.store,this.store.peer(peer.id),{background:false,released:true,phase:undefined,verified:true,reason:undefined});});return{status:'paired',hosting:this.view(this.store.peer(peer.id))};
       }
       if(lease)throw new BridgeError('holder_unknown','临时接管窗口尚未核验退出，请返回原窗口后重试。');
-      if(peer.owner==='user'&&!prior?.phase&&!runtimeFor(this.home,{peerId:peer.id}))return this.waiting(peer);
       this.human(peer);const runtime=runtimeFor(this.home,{peerId:peer.id});
-      if(!runtime&&prior?.released){closeHostedWindow(this.store,peer);writeHosting(this.store,this.store.peer(peer.id),{phase:'awaiting_window',verified:true,reason:undefined});return{status:'paired',hosting:this.view(this.store.peer(peer.id))};}
-      if(runtime&&await this.retireExitedRuntime(runtime)){closeHostedWindow(this.store,peer);this.store.updatePeer(peer.id,{owner:'user'});writeHosting(this.store,this.store.peer(peer.id),{background:false,released:true,phase:'awaiting_window',verified:true,reason:undefined});return{status:'paired',hosting:this.view(this.store.peer(peer.id))};}
+      if(peer.owner==='user'&&!runtime&&(!prior?.phase||prior.phase==='adopting')){
+        if(pending?.kind==='adopt'||prior?.phase==='adopting'){
+          const holder=await this.ops.holder(peer);peer=unchanged();
+          if(holder==='dead')closeHostedWindow(this.store,peer);
+        }
+        return this.waiting(this.store.peer(peer.id));
+      }
+      if(!runtime&&prior?.released&&!this.store.endpoint(peer.id)){closeHostedWindow(this.store,peer);writeHosting(this.store,this.store.peer(peer.id),{phase:'awaiting_window',verified:true,reason:undefined});return{status:'paired',hosting:this.view(this.store.peer(peer.id))};}
+      if(runtime){
+        const exited=await this.retireExitedRuntime(runtime,unchanged);unchanged();
+        if(exited){closeHostedWindow(this.store,peer);this.store.updatePeer(peer.id,{owner:'user'});writeHosting(this.store,this.store.peer(peer.id),{background:false,released:true,phase:'awaiting_window',verified:true,reason:undefined});return{status:'paired',hosting:this.view(this.store.peer(peer.id))};}
+      }
+      const stopEpoch=this.store.endpoint(peer.id)?.epoch??(runtime?this.store.endpoints(peer.id).find(ep=>ep.address===runtime.value.endpoint)?.epoch:undefined);
+      const releasingTopology=holderTopology(this.store,peer,stopEpoch);
+      const guard=()=>{
+        const current=request(),record=hostingRecord(this.store,current);
+        if(current.owner!=='user'||record?.phase!=='releasing'||!record.released||holderTopology(this.store,current,stopEpoch)!==releasingTopology||this.store.setting('takeover:'+peer.id))throw new BridgeError('session_changed','释放期间会话、选择或原生持有者已变化。');
+        return current;
+      };
+      const fail=(error:unknown)=>{
+        try{this.failed(guard(),error,'releasing');}catch(check){if((check as BridgeError).code!=='session_changed')throw check;}
+      };
+      const beginRelease=()=>this.store.transaction(()=>{this.store.updatePeer(peer.id,{owner:'user'});writeHosting(this.store,this.store.peer(peer.id),{background:false,released:true,phase:'releasing',reason:undefined,verified:false});});
       if(runtime&&runtime.value.state!=='ready'&&this.ops.cleanup){
-        this.store.updatePeer(peer.id,{owner:'user'});writeHosting(this.store,this.store.peer(peer.id),{background:false,released:true,phase:'releasing'});
-        try{await this.ops.cleanup(this.store.peer(peer.id),runtime.value.endpoint);const remaining=runtimeFor(this.home,{peerId:peer.id});if(remaining&&!await this.retireExitedRuntime(remaining))throw new BridgeError('holder_unknown','启动中的原后台尚未核验退出。');closeHostedWindow(this.store,this.store.peer(peer.id));writeHosting(this.store,this.store.peer(peer.id),{phase:'awaiting_window',verified:true,reason:undefined});return{status:'paired',hosting:this.view(this.store.peer(peer.id))};}catch(error){this.failed(this.store.peer(peer.id),error,'releasing');throw error;}
+        beginRelease();
+        try{
+          await this.ops.cleanup(guard(),runtime.value.endpoint,guard);
+          const remaining=runtimeFor(this.home,{peerId:peer.id});
+          if(remaining&&!await this.retireExitedRuntime(remaining,guard))throw new BridgeError('holder_unknown','启动中的原后台尚未核验退出。');
+          closeHostedWindow(this.store,guard());writeHosting(this.store,this.store.peer(peer.id),{phase:'awaiting_window',verified:true,reason:undefined});return{status:'paired',hosting:this.view(this.store.peer(peer.id))};
+        }catch(error){fail(error);throw error;}
       }
       const endpoint=this.store.endpoint(peer.id)??(runtime?{peerId:peer.id,address:runtime.value.endpoint,epoch:runtime.value.endpoint,mode:'app-server' as const,pid:runtime.value.pid??null,procStart:runtime.value.procStart??null,configHome:runtime.value.configHome,active:false,seenAt:Date.now()}:this.store.endpoints(peer.id).filter(ep=>ep.mode==='app-server').sort((a,b)=>b.seenAt-a.seenAt)[0]);
       if(!endpoint)throw new BridgeError('holder_unknown','没有可核验的原后台端点，未报告可以打开原会话。');
-      const pairId=this.store.pairFor(peer.id)!.id,id=peer.sessionId!,guard=()=>{const current=this.store.peer(peer.id);this.ops.enabled(current);const record=hostingRecord(this.store,current);if(current.sessionId!==id||this.store.pairFor(current.id)?.id!==pairId||!record?.released)throw new BridgeError('session_changed','释放期间会话或选择已变化。');};
-      this.store.transaction(()=>{this.store.updatePeer(peer.id,{owner:'user'});writeHosting(this.store,this.store.peer(peer.id),{background:false,released:true,phase:'releasing',reason:undefined,verified:false});});
-      try{await timeCodexRestart('old_runtime',()=>this.ops.stop(this.store.peer(peer.id),endpoint,guard));guard();closeHostedWindow(this.store,this.store.peer(peer.id));writeHosting(this.store,this.store.peer(peer.id),{phase:'awaiting_window',verified:true,userStep:`原后台已退出。按平时方式打开原会话 ${id}（目录 ${peer.cwd}）。`});return{status:'paired',hosting:this.view(this.store.peer(peer.id))};}
-      catch(error){this.failed(this.store.peer(peer.id),error,'releasing');throw error;}
+      beginRelease();
+      try{await timeCodexRestart('old_runtime',()=>this.ops.stop(this.store.peer(peer.id),endpoint,guard));closeHostedWindow(this.store,guard());writeHosting(this.store,this.store.peer(peer.id),{phase:'awaiting_window',verified:true,userStep:`原后台已退出。按平时方式打开原会话 ${id}（目录 ${peer.cwd}）。`});return{status:'paired',hosting:this.view(this.store.peer(peer.id))};}
+      catch(error){fail(error);throw error;}
     });
   }
-  private async retireExitedRuntime(record:RuntimeRecord):Promise<boolean>{
+  private async retireExitedRuntime(record:RuntimeRecord,guard:()=>void):Promise<boolean>{
     if(await managedRuntimeNativeState(this.home,record.value)!=='dead')return false;
-    if(await managedRuntimeState(this.home,record.value)==='dead')removeManagedRuntime(record);
-    else if(record.value.kind==='owned'&&record.value.state!=='failed'){record.value.state='failed';saveManagedRuntime(this.home,record.value);}
+    const state=await managedRuntimeState(this.home,record.value);guard();
+    const latest=record.value.peerId?runtimeFor(this.home,{peerId:record.value.peerId}):runtimeFor(this.home,{id:record.value.id});
+    if(!latest)return true;
+    const identity=(value:ManagedRuntime)=>JSON.stringify([value.peerId,value.owner,value.kind,value.sessionId,value.endpoint,value.pid,value.procStart,value.wrapperPid,value.wrapperProcStart,value.state]);
+    if(latest.value.id!==record.value.id||identity(latest.value)!==identity(record.value))throw new BridgeError('session_changed','核验退出期间后台运行时已经改变。');
+    if(state==='dead')removeManagedRuntime(latest);
+    else if(latest.value.kind==='owned'&&latest.value.state!=='failed'){latest.value.state='failed';saveManagedRuntime(this.home,latest.value);}
     return true;
   }
   private async assertNoExternalHolder(peer:Peer):Promise<void>{

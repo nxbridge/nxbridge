@@ -10,6 +10,7 @@ import { registration } from './support/registration.js';
 import { temporaryDirectory } from './support/temporary.js';
 import { pairLoss } from '../broker/pairing/pair-loss.js';
 import { normalizedHome } from '../integration/hooks/session-bindings.js';
+import { writeHosting } from '../broker/recovery/session-hosting.js';
 
 for(const archived of [false,true])test(`新窗口跨配置目录在应用内恢复历史：接续原成员及${archived?'断开事实':'原配对'}，不悄悄新建搭档`,async t=>{
   const {store,broker,codex}=fixture(t,{implicit:'on-demand'}),c=store.register(window('claude','original-conversation',10,'slot-003')),x=store.register(window('codex','original-partner',11)),pair=store.pair(c.id,x.id);
@@ -90,6 +91,9 @@ for(const state of ['alive','unknown'] as const)test('旧窗口 '+state+' 时不
     await assert.rejects(broker.dispatch('pair.selection.commit',{actor:input.actor,selection_id:held.selection_id,action:'create'}),{code:'lineage_unverified'});
     t.mock.timers.tick(60001);await recovery.retry(intent=>broker.send(intent,false));
     assert.equal((await broker.dispatch('pair.selection.get',{actor:input.actor,selection_id:held.selection_id}) as any).status,'selection_required');
+    const heartbeat=await broker.dispatch('register',window('claude','resumed',20)) as {id:string};
+    assert.equal(heartbeat.id,fresh.id);assert.equal((recovery.status(fresh.id) as {state:string}).state,'needs_choice');
+    assert.throws(()=>recovery.assertUnbound(fresh),{code:'lineage_choice'});
     assert.equal(codex.created.length,0);assert.equal(store.messages().length,0);
   }
 });
@@ -97,9 +101,11 @@ for(const state of ['alive','unknown'] as const)test('旧窗口 '+state+' 时不
 test('草稿表单过期后仍保留；后续已核验登记可恢复原配对并接受原消息',async t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
   const {store,broker}=fixture(t),c=store.register(window('claude','resumed',10)),x=store.register(window('codex','old-partner',11)),pair=store.pair(c.id,x.id);
-  let oldState:'unknown'|'dead'='unknown';const recovery=new WindowRecovery(store,async()=>['alive',oldState]);(broker as any).windowRecovery=recovery;
+  let oldState:'unknown'|'dead'='unknown',probes=0;
+  const recovery=new WindowRecovery(store,async()=>{probes++;return['alive',oldState];});(broker as any).windowRecovery=recovery;
   const input=window('claude','resumed',20),fresh=await recovery.register(input),draft={actor:actor(store,fresh.id),message:'表单过期也不丢草稿'};
-  recovery.hold(draft,DEFAULT_CONFIG);t.mock.timers.tick(600001);store.selections.maintain();oldState='dead';
+  recovery.hold(draft,DEFAULT_CONFIG);t.mock.timers.tick(600001);store.selections.maintain();
+  await recovery.retry(()=>assert.fail('等待到期后不再自动发送'));assert.equal(probes,1);oldState='dead';
   assert.equal((await broker.dispatch('register',input) as any).id,c.id);assert.equal(store.messages().length,1);assert.equal(store.messages()[0]!.pairId,pair.id);
   await broker.dispatch('register',input);assert.equal(store.messages().length,1);
 });
@@ -134,7 +140,8 @@ test('已有窗口切换他人历史，或临时成员已有归档关系时，�
 for(const mode of ['embedded','app-server'] as const)test(`托管死亡后 ${mode} 同 home 恢复接续原配对、未发送及未知消息`,async t=>{
   const {store}=fixture(t),home=path.resolve('/isolated/managed-codex'),original=store.register(registration('codex','managed-history',{endpoint:{mode:'app-server',address:'unix://old',epoch:'old',pid:90101,procStart:'old',configHome:home,runtimeId:'old-runtime'}}));
   store.updatePeer(original.id,{owner:'nxbridge',state:'offline'});const partner=store.register(window('claude','continuity-partner',90102)),pair=store.pair(partner.id,original.id),pending=store.accept(pair,partner,'未提交','pending'),unknown=store.accept(pair,partner,'不明结果','unknown');store.claim(unknown.id);store.recover();
-  const recovery=new WindowRecovery(store,async()=>['alive','dead']),fresh=await recovery.register(registration('codex','managed-history',{endpoint:{mode,address:mode==='app-server'?'unix://user':'',epoch:'user',pid:90103,procStart:'user',configHome:home}}));
+  store.saveEndpoint({...store.endpoints(original.id)[0]!,epoch:'historical-missing-pid',active:false,pid:null,procStart:null});
+  const recovery=new WindowRecovery(store,async identities=>{assert.equal(identities.length,2);return['alive','dead'];}),fresh=await recovery.register(registration('codex','managed-history',{endpoint:{mode,address:mode==='app-server'?'unix://user':'',epoch:'user',pid:90103,procStart:'user',configHome:home}}));
   assert.equal(fresh.id,original.id);assert.equal(fresh.owner,'user');assert.equal(store.pairFor(fresh.id)!.id,pair.id);assert.equal(store.message(pending.id).state,'accepted');assert.equal(store.message(unknown.id).state,'unknown');
 });
 
@@ -148,11 +155,13 @@ for(const fromPartner of [false,true])test(`托管仍活时暂停路由，${from
   t.mock.method(takeovers,'sessionState',async()=> 'alive');
   const recovery=new WindowRecovery(store,async()=>['alive','alive'],async peer=>{assert.equal(peer.id,original.id);detached++;store.deactivate(peer.id);});(broker as any).windowRecovery=recovery;
   const fresh=await recovery.register(registration('codex','managed-live',{endpoint:{mode:'app-server',address:'unix://user',epoch:'user',pid:90103,procStart:'user',configHome:home}}));assert.notEqual(fresh.id,original.id);assert.equal(detached,1);
+  store.setSetting('modReload:'+fresh.id,{attemptedAt:1});
   const source=fromPartner?partner:fresh,sourceActor=fromPartner?actor(store,source.id):{host:'codex' as const,memberId:source.id,sessionId:source.sessionId!,callId:'pick'},selection=store.selections.create(source,sourceActor,{...DEFAULT_CONFIG,implicit:'never'}) as any;
   const candidate=selection.candidates.find((value:any)=>value.member_id===(fromPartner?fresh.id:partner.id));assert.ok(candidate?.continuation_of);
   const result=await broker.dispatch('pair.selection.commit',{actor:sourceActor,selection_id:selection.selection_id,key:candidate.key,action:'choose'}) as any;
-  assert.equal(result.continued_same_session,true);assert.equal(store.pairFor(original.id)!.id,pair.id);assert.equal(store.peer(original.id).owner,'user');assert.equal(store.message(pending.id).state,'accepted');assert.equal(store.setting('managedSessionConflict:'+original.id),null);assert.equal(store.peers().some(peer=>peer.id===fresh.id),false);
+  assert.equal(result.continued_same_session,true);assert.equal(store.pairFor(original.id)!.id,pair.id);assert.equal(store.peer(original.id).owner,'user');assert.equal(store.message(pending.id).state,'accepted');assert.equal(store.setting('managedSessionConflict:'+original.id),undefined);assert.equal(store.peers().some(peer=>peer.id===fresh.id),false);
   assert.equal(store.setting<Record<string,unknown>>('windowRecoveryPending')?.[fresh.id],undefined);
+  assert.equal(store.rawSetting('modReload:'+fresh.id),undefined);
   await recovery.retry(()=>{});assert.equal(store.message(pending.id).state,'accepted');
 });
 
@@ -164,7 +173,7 @@ test('旧版本遗留的悬空恢复和冲突记录被遗忘，仍存在的禁�
   const recovery=new WindowRecovery(store,async()=>{throw Error('悬空记录不得触发原生查询');},undefined,async()=>{throw Error('悬空成员不得解引用');});
   await recovery.retry(()=>{});await recovery.retry(()=>{});
   assert.equal(store.setting<Record<string,unknown>>('windowRecoveryPending')?.['deleted-peer'],undefined);
-  assert.ok(store.setting<Record<string,unknown>>('windowRecoveryPending')?.[disabled.id]);assert.equal(store.setting('managedSessionConflict:'+x.id),null);
+  assert.ok(store.setting<Record<string,unknown>>('windowRecoveryPending')?.[disabled.id]);assert.equal(store.setting('managedSessionConflict:'+x.id),undefined);
   assert.equal(store.peer(x.id).state,x.state);assert.equal(store.pairFor(c.id)?.id,pair.id);
 });
 
@@ -173,14 +182,34 @@ test('单个冲突核验失败不阻止其他成员恢复，失败留下可定�
   store.setSetting('managedSessionConflict:'+x.id,{memberId:c.id,pairId:pair.id});store.setSetting('managedSessionConflict:'+x2.id,{memberId:c2.id,pairId:pair2.id});
   const recovery=new WindowRecovery(store,async()=>[],undefined,async peer=>{if(peer.id===c.id)throw Error('隔离的代次查询失败');return'dead';});
   await recovery.retry(()=>{});
-  assert.ok(store.setting('managedSessionConflict:'+x.id));assert.equal(store.setting('managedSessionConflict:'+x2.id),null);
+  assert.ok(store.setting('managedSessionConflict:'+x.id));assert.equal(store.setting('managedSessionConflict:'+x2.id),undefined);
   assert.ok(store.events().some(event=>event.type==='pump.failed'&&(event.data as any).stage==='managed_conflict:'+x.id));
 });
 
-test('冲突窗口死亡后解除阻塞；正在启动的后台不能被旧端点死亡证明抢先接续',async t=>{
+test('正在启动的后台保持原生命周期，新窗口的发送等待明确的同会话归属',async t=>{
   const {store}=fixture(t),home=path.resolve('/isolated/launching-codex'),old=store.register(registration('codex','launching',{endpoint:{mode:'app-server',address:'unix://old',epoch:'old',pid:90101,procStart:'old',configHome:home,runtimeId:'old-runtime'}})),partner=store.register(window('claude','launching-partner',90102));store.updatePeer(old.id,{owner:'nxbridge'});store.pair(partner.id,old.id);store.setSetting('managedRecovery:'+old.id,{state:'recovering'});
-  let states:('alive'|'dead')[]=['alive','dead'];const recovery=new WindowRecovery(store,async()=>states,async()=>{}),fresh=await recovery.register(registration('codex','launching',{endpoint:{mode:'app-server',address:'unix://user',epoch:'user',pid:90103,procStart:'user',configHome:home}}));
-  assert.notEqual(fresh.id,old.id);assert.ok(store.setting('managedSessionConflict:'+old.id));states=['dead'];await recovery.retry(()=>{});assert.equal(store.setting('managedSessionConflict:'+old.id),null);assert.equal(store.peer(old.id).state,'offline');
+  const recovery=new WindowRecovery(store,async()=>['alive','dead'],async()=>assert.fail('启动中的后台通道不能停用')),fresh=await recovery.register(registration('codex','launching',{endpoint:{mode:'app-server',address:'unix://user',epoch:'user',pid:90103,procStart:'user',configHome:home}}));
+  assert.notEqual(fresh.id,old.id);assert.equal(store.setting('managedSessionConflict:'+old.id),undefined);
+  assert.equal(store.peer(old.id).state,'ready');assert.equal(store.peer(old.id).owner,'nxbridge');
+  assert.throws(()=>recovery.assertUnbound(fresh),{code:'lineage_choice'});
+});
+
+test('托管窗口核验期间的归属、回收栅栏及接手阶段变化阻止旧证明接续',async t=>{
+  for(const change of ['owner','recycle','adopt'] as const){
+    const {store,c}=fixture(t),home=path.resolve('/isolated/stale-native'),input=registration('codex','guarded-history',{endpoint:{mode:'app-server',address:'unix://old',epoch:'old',pid:90101,procStart:'old',configHome:home}});
+    const old=store.register(input);store.updatePeer(old.id,{owner:'nxbridge'});const pair=store.pair(c.id,old.id);
+    let finish!:(value:('alive'|'dead')[])=>void;
+    const recovery=new WindowRecovery(store,()=>new Promise(resolve=>{finish=resolve;}),async()=>assert.fail('保留当前通道'));
+    const pending=recovery.register({...input,endpoint:{...input.endpoint,address:'unix://new',epoch:'new',pid:90102,procStart:'new'}});
+    if(change==='owner')store.updatePeer(old.id,{owner:'user'});
+    else if(change==='recycle')store.setSetting('managedRecovery:'+old.id,{state:'ready',recycle:{phase:'ready',finalized:false}});
+    else writeHosting(store,store.peer(old.id),{phase:'adopting'},home);
+    finish(['alive','dead']);
+    if(change==='owner')await assert.rejects(pending,{code:'context_changed'});
+    else{const fresh=await pending;assert.notEqual(fresh.id,old.id);assert.throws(()=>recovery.assertUnbound(fresh),{code:'lineage_choice'});}
+    assert.equal(store.pairFor(old.id)?.id,pair.id);assert.equal(store.endpoint(old.id)?.epoch,'old');
+    assert.equal(store.setting('managedSessionConflict:'+old.id),undefined);
+  }
 });
 
 test('共享 app-server 仍活但原生线程卸载后解除冲突，不等共享后台退出',async t=>{
@@ -188,5 +217,5 @@ test('共享 app-server 仍活但原生线程卸载后解除冲突，不等共�
   let state:'alive'|'dead'|'unknown'='alive';const recovery=new WindowRecovery(store,async()=>['alive','alive'],async()=>{},async()=>state);
   await recovery.register(registration('codex','shared-session',{endpoint:{mode:'app-server',address:'unix://shared',epoch:'shared',pid:90103,procStart:'shared',configHome:home}}));
   state='unknown';await recovery.retry(()=>{});assert.ok(store.setting('managedSessionConflict:'+old.id));
-  state='dead';await recovery.retry(()=>{});assert.equal(store.setting('managedSessionConflict:'+old.id),null);assert.equal(store.peer(old.id).state,'offline');
+  state='dead';await recovery.retry(()=>{});assert.equal(store.setting('managedSessionConflict:'+old.id),undefined);assert.equal(store.peer(old.id).state,'offline');
 });

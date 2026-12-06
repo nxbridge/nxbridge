@@ -10,13 +10,14 @@ import { sameDirectory } from '../../shared/files.js';
 import type { DeliveryHealth } from '../health/delivery.js';
 import { memberEnabled } from '../member-control.js';
 import { hostingRecord, writeHosting } from './session-hosting.js';
-import { CodexRecycle, codexRecycleCompleted, codexRecycleFenced, codexRecycleNoticeKey, codexRecycleWorkKind, type CodexRecycleAcceptance, type CodexRecycleOperation, type CodexRecycleTrigger, type CodexRecycleWork } from './codex-recycle.js';
+import { CodexRecycle, codexRecycleCompleted, codexRecycleFenced, codexRecycleHasRequiredWork, codexRecycleNoticeKey, codexRecycleWorkKind, type CodexRecycleAcceptance, type CodexRecycleEvidence, type CodexRecycleOperation, type CodexRecycleTrigger, type CodexRecycleWork } from './codex-recycle.js';
 import { recoveryUserStep, type ManagedIncident, type ManagedRecovery } from './managed-recovery.js';
 import { RECYCLE_AMBIGUOUS_USER_STEP, RECYCLE_CLEANUP_USER_STEP, RECYCLE_OLD_UNKNOWN_USER_STEP, recycleAcceptanceLapsedNotice, recycleAcceptanceQueuedResult, recycleAuthorityLostNotice, recycleCleanupBlockedNotice, recycleDoneNotice, recycleHeldNotice, recycleLaunchUnknownNotice, recycleOldUnknownNotice, recycleStopFailedNotice, recycleStopFailedPendingNotice, recycleRefusedResult, staleRevisionResult, stuckNotice, stuckStatusText, stuckUserLine, type AuthorityLoss, type OldOutcome, type RecycleStage, type StaleChange, type StuckProgress, type StuckTrigger, type SuspendReason } from '../stuck-session-text.js';
 
 interface Candidate { pairId:string; sessionId:string; runtimeId:string; pid:number; procStart:string; trigger:CodexRecycleTrigger; at:number; idleSince?:number }
 interface DeliveryProgress {sessionId:string;pairId:string;turns:Record<string,{received?:true;completedAt?:number}>;lastCompleted?:number}
 const marker=(id:string)=>'codexRecycleCandidate:'+id;
+const sameCandidateRecord=(left:Candidate|undefined,right:Candidate|undefined)=>JSON.stringify(left)===JSON.stringify(right);
 const progress=(id:string)=>'codexRecycleDeliveredTurn:'+id;
 const copyTrigger=(trigger:CodexRecycleTrigger):StuckTrigger=>({
   native_thread_wedged:'native_thread_wedged',cold_exhausted:'cold_resume_exhausted',
@@ -42,23 +43,25 @@ export class CodexRecycleControl {
   private engine:CodexRecycle;
   private due=new Map<string,number>();
   private observationBackoff=new Map<string,number>();
+  private candidateObservations=new Set<string>();
   constructor(private services:Services){this.engine=new CodexRecycle(services.recovery);}
 
   fenced(id:string):boolean {return codexRecycleFenced(this.services.recovery.get(id));}
-  pending():boolean {return this.engine.pending;}
+  pending():boolean {return this.engine.pending||this.candidateObservations.size>0;}
   requireUnfenced(id:string):void {
     if(this.fenced(id))throw new BridgeError('restart_in_progress','专用 Codex 正在核对同会话恢复，请稍后查看恢复结果。');
   }
 
   reconcileAuthority(peer:Peer):void{
     const {store,recovery}=this.services,incident=recovery.get(peer.id);
+    const candidate=store.setting<Candidate>(marker(peer.id));
+    if(candidate&&this.authorityLoss(peer,candidate))this.clearCandidate(peer.id);
     if(!incident?.recycle)return;
     if(incident.state==='closed'){this.finalizeProfile(incident);return;}
     const loss=this.authorityLoss(peer,incident);
     if(loss){
       this.finalizeProfile(incident);
-      recovery.closeRecycle(incident,()=>this.notifyAuthorityLost(peer,incident,loss));store.setSetting(marker(peer.id),null);
-      this.observationBackoff.delete(peer.id);
+      recovery.closeRecycle(incident,()=>this.notifyAuthorityLost(peer,incident,loss));
     }
   }
 
@@ -79,12 +82,17 @@ export class CodexRecycleControl {
     if(incident)this.finalizeProfile(incident);
   }
 
-  private authorityLoss(peer:Peer,incident:ManagedIncident):AuthorityLoss|undefined{
+  private clearCandidate(id:string):void{
+    this.services.store.setSetting(marker(id),null);
+    this.due.delete(id);this.observationBackoff.delete(id);
+  }
+
+  private authorityLoss(peer:Peer,scope:Pick<ManagedIncident,'pairId'|'sessionId'>):AuthorityLoss|undefined{
     const {store}=this.services;
     if(hostingRecord(store,peer)?.released)return 'released_to_user';
     if(!memberEnabled(store,peer))return 'member_disabled';
-    if(store.pairFor(peer.id)?.id!==incident.pairId)return 'unpaired';
-    if(peer.owner!=='nxbridge'||peer.sessionId!==incident.sessionId||store.bindings.current(peer.id)||store.setting('takeover:'+peer.id))return 'adopted';
+    if(store.pairFor(peer.id)?.id!==scope.pairId)return 'unpaired';
+    if(peer.owner!=='nxbridge'||peer.sessionId!==scope.sessionId||store.bindings.current(peer.id)||store.setting('takeover:'+peer.id))return 'adopted';
     if(this.hasRegistrationConflict(peer.id))return 'foreign_holder';
   }
 
@@ -104,9 +112,10 @@ export class CodexRecycleControl {
 
   noteHold(peer:Peer,error:unknown):boolean {
     const {store,home}=this.services,pair=store.pairFor(peer.id),endpoint=store.endpoint(peer.id);
+    peer=store.getPeer(peer.id)??peer;
     if(this.services.recovery.get(peer.id)?.recycle?.phase==='handback')return false;
     if(peer.host!=='codex'||peer.owner!=='nxbridge'||!peer.sessionId||!pair||!endpoint?.runtimeId||endpoint.daemon)return false;
-    if(this.hasRegistrationConflict(peer.id))return false;
+    if(this.authorityLoss(peer,{pairId:pair.id,sessionId:peer.sessionId}))return false;
     const runtime=runtimeFor(home,{id:endpoint.runtimeId})?.value;
     if(!runtime?.dedicated||runtime.kind!=='owned'||runtime.peerId!==peer.id||runtime.sessionId!==peer.sessionId||!runtime.pid||!runtime.procStart)return false;
     const wait=error as {code?:string;recycleEvidence?:string},cold=runtime.coldResumeUnconfirmed;
@@ -144,26 +153,26 @@ export class CodexRecycleControl {
 
   async advance(peer:Peer,acceptance?:CodexRecycleAcceptance):Promise<boolean> {
     const {store,home,codex,recovery,delivery}=this.services,pair=store.pairFor(peer.id);
+    peer=store.getPeer(peer.id)??peer;
     this.reconcileAuthority(peer);
 
     if(this.hasRegistrationConflict(peer.id)){
-      if(store.setting(marker(peer.id)))store.setSetting(marker(peer.id),null);
-      this.due.delete(peer.id);this.observationBackoff.delete(peer.id);return false;
+      return false;
     }
     if(!pair||peer.host!=='codex'||!peer.sessionId||!codex.recycleHost)return false;
     let incident=recovery.get(peer.id);
-    const candidate=store.setting<Candidate>(marker(peer.id));
+    let candidate=store.setting<Candidate>(marker(peer.id));
     if(codexRecycleCompleted(incident)){
       this.finalizeProfile(incident!);
 
       if(!candidate)return false;
-      incident=this.services.incident(peer);
+      incident=undefined;
     }
     const operation=incident?.state==='closed'?undefined:incident?.recycle;
     if(!operation&&(!candidate||candidate.pairId!==pair.id||candidate.sessionId!==peer.sessionId))return false;
     const cancelDecisions=(keep?:string)=>delivery.cancelKind(pair.id,pair.claude,'codex_recycle_decision:'+peer.id,keep);
-    if(!acceptance&&(this.due.get(peer.id)??0)>Date.now())return terminalStop(operation)||this.fenced(peer.id);
-    const endpoint=this.endpoint(peer,incident,candidate);
+    if(this.candidateObservations.has(peer.id)||!acceptance&&(this.due.get(peer.id)??0)>Date.now())return terminalStop(operation)||this.fenced(peer.id);
+    const endpoint=this.endpoint(peer,operation?incident:undefined,candidate);
     if(!endpoint?.runtimeId)return this.fenced(peer.id);
     const selected=store.endpoint(peer.id);
     if(!this.fenced(peer.id)&&operation?.phase!=='ready'&&operation?.phase!=='handback'&&selected&&selected.runtimeId!==endpoint.runtimeId){
@@ -182,28 +191,27 @@ export class CodexRecycleControl {
     const native=endpoint.native??endpoint;
     const sameCandidate=candidate?.runtimeId===endpoint.runtimeId&&candidate.pid===native.pid&&candidate.procStart===native.procStart
       &&candidate.pairId===pair.id&&candidate.sessionId===peer.sessionId;
-    if(trigger==='loaded_unleased_expired'&&candidate&&!sameCandidate&&!this.fenced(peer.id)){
+    if((trigger==='loaded_unleased'||trigger==='loaded_unleased_expired')&&candidate&&!sameCandidate&&!this.fenced(peer.id)){
       if(operation&&incident)recovery.updateRecycle(incident,operation,undefined);
       cancelDecisions();store.setSetting(marker(peer.id),null);return false;
     }
-    if(trigger==='loaded_unleased'&&sameCandidate&&running?.id===candidate.runtimeId&&running.procStart===candidate.procStart){
+    if(trigger==='loaded_unleased'&&sameCandidate&&candidate&&running?.id===candidate.runtimeId&&running.procStart===candidate.procStart){
 
       if(candidate.idleSince!==undefined&&Date.now()-candidate.idleSince>=(running.threadUnloadDelaySecs??60)*1000+5000){
         trigger='loaded_unleased_expired';
-        store.setSetting(marker(peer.id),{...candidate,trigger} satisfies Candidate);
+        candidate={...candidate,trigger};
+        store.setSetting(marker(peer.id),candidate);
       }
     }
-    incident??=this.services.incident(peer);
-    if(incident.state==='closed')incident=this.services.incident(peer);
     const owner=store.peer(pair.claude),host=codex.recycleHost(peer,endpoint,owner.sessionId??undefined);
-    const guard=(current:ManagedIncident)=>{
+    const guard=(current:Pick<ManagedIncident,'pairId'|'sessionId'|'recycle'>,requireOriginal=false)=>{
       const live=store.getPeer(peer.id),paired=store.pairFor(peer.id),source=store.getPeer(owner.id),active=store.endpoint(peer.id);
       const stage=current.recycle,ready=stage?.phase==='ready'||stage?.phase==='handback'?stage.fresh:undefined;
-      const original=active?.epoch===endpoint.epoch&&active.runtimeId===endpoint.runtimeId&&(active.native??active).pid===(endpoint.native??endpoint).pid
+      const original=active?.epoch===endpoint.epoch&&active.address===endpoint.address&&active.runtimeId===endpoint.runtimeId&&(active.native??active).pid===(endpoint.native??endpoint).pid
         &&(active.native??active).procStart===(endpoint.native??endpoint).procStart&&active.configHome===endpoint.configHome;
       const replacement=ready&&active?.runtimeId===ready.runtimeId&&active.address===ready.endpoint&&(active.native??active).pid===ready.pid&&(active.native??active).procStart===ready.procStart;
       const loss=live?this.authorityLoss(live,current):'unpaired';
-      const foreign=active&&!original&&!replacement||store.peersForSession('codex',peer.sessionId!).some(other=>other.id!==peer.id&&other.owner==='user'
+      const foreign=(active||requireOriginal)&&!original&&!replacement||store.peersForSession('codex',peer.sessionId!).some(other=>other.id!==peer.id&&other.owner==='user'
         &&store.endpoints(other.id).some(ep=>ep.active&&(!ep.configHome||!endpoint.configHome||sameDirectory(ep.configHome,endpoint.configHome))));
       if(loss||!live||!paired||!sameDirectory(live.cwd,peer.cwd)||foreign)
         throw Object.assign(new BridgeError('codex_recycle_authority_lost','原后台归属已改变，回收已结束。'),{loss:loss??'foreign_holder'});
@@ -218,28 +226,70 @@ export class CodexRecycleControl {
       return {held:pending.filter(row=>['accepted','held'].includes(row.state)).map(row=>row.id),
         uncertain:uncertain.map(row=>({id:row.id,senderId:row.from})),...(uncertain.length?{uncertainSince:uncertain[0]!.createdAt}:{})};
     };
+    const observe=async(kind:CodexRecycleTrigger):Promise<CodexRecycleEvidence>=>{
+      const evidence=await timeCodexRestart('recycle_evidence',()=>host.observe(kind,()=>readLedger().held.length>0));
+      if(evidence.kind==='held'&&sameCandidate&&candidate&&running?.id===candidate.runtimeId&&running.pid===candidate.pid&&running.procStart===candidate.procStart
+        &&await host.inspectOld({runtimeId:running.id,endpoint:running.endpoint,pid:candidate.pid,procStart:candidate.procStart,bootId:running.bootId}).catch(()=>'unknown')==='dead')
+        return {kind:'natural'};
+      return evidence;
+    };
+    const candidateKey=marker(peer.id);
+    const currentCandidate=()=>sameCandidateRecord(store.setting<Candidate>(candidateKey),candidate);
+    const rememberIdle=(evidence:CodexRecycleEvidence)=>{
+      if(candidate?.trigger!=='loaded_unleased'||!currentCandidate())return;
+      const idleSince=evidence.kind==='natural'&&evidence.idleLoaded?candidate.idleSince??Date.now():undefined;
+      if(candidate.idleSince!==idleSince){
+        candidate={...candidate,idleSince};
+        store.setSetting(candidateKey,candidate);
+      }
+    };
+    const scope={pairId:pair.id,sessionId:peer.sessionId};
+    const candidateAuthorized=(requireOriginal=false)=>{
+      try{guard(scope,requireOriginal);return true;}catch(error){
+        const code=(error as BridgeError).code;
+        if(code==='codex_recycle_authority_lost'){if(currentCandidate())this.clearCandidate(peer.id);return false;}
+        if(code==='incident_changed')return false;
+        throw error;
+      }
+    };
     this.due.set(peer.id,Date.now()+5000);
+    let firstObservation:(()=>Promise<CodexRecycleEvidence>)|undefined;
+    if(!operation){
+      if(acceptance||!candidateAuthorized())return false;
+      if(trigger==='loaded_unleased'){
+
+        this.candidateObservations.add(peer.id);
+        try{
+          let evidence:CodexRecycleEvidence|undefined;
+          try{evidence=await observe(trigger);}catch(error){firstObservation=async()=>{throw error;};}
+          if(!currentCandidate()||!candidateAuthorized(!!selected))return false;
+          if(codex.hasSubscription(peer,endpoint)){this.clearCandidate(peer.id);return false;}
+          if(evidence){
+            rememberIdle(evidence);
+            if(evidence.kind==='natural'||evidence.kind==='available'&&!codexRecycleHasRequiredWork(trigger,evidence.work,()=>readLedger().held.length>0))return false;
+            firstObservation=async()=>evidence;
+          }
+        }finally{this.candidateObservations.delete(peer.id);}
+      }
+      incident=this.services.incident(peer);
+    }
+    if(!incident)return false;
+    const initialIncident=incident;
     let unsubscribed:RegisterInput|undefined;
-    return withCodexRestartTiming({kind:'recycle',incidentId:incident.id},timing=>{
+    return withCodexRestartTiming({kind:'recycle',incidentId:initialIncident.id},timing=>{
       if(timing.stages.stop_process||timing.stages.start_replacement)store.event('codex.restart.timing',timing);
     },async()=>{
     traceCodexRestartTarget(peer,endpoint);
-    const result=await this.engine.advance(incident,trigger,{
+    const result=await this.engine.advance(initialIncident,trigger,{
       ...host,guard,
-      authorityLost:(current,loss)=>this.notifyAuthorityLost(peer,current,loss),
+      authorityLost:(current,loss)=>{
+        if(currentCandidate())this.clearCandidate(peer.id);
+        this.notifyAuthorityLost(peer,current,loss);
+      },
       observe:async kind=>{
-        const evidence=await timeCodexRestart('recycle_evidence',()=>host.observe(kind,()=>readLedger().held.length>0));
-        if(evidence.kind==='held'&&sameCandidate&&running?.id===candidate.runtimeId&&running.pid===candidate.pid&&running.procStart===candidate.procStart
-          &&await host.inspectOld({runtimeId:running.id,endpoint:running.endpoint,pid:candidate.pid,procStart:candidate.procStart,bootId:running.bootId}).catch(()=>'unknown')==='dead')
-          return {kind:'natural'};
-        if(kind==='loaded_unleased'&&candidate?.trigger==='loaded_unleased'){
-          const current=store.setting<Candidate>(marker(peer.id));
-          if(current?.trigger==='loaded_unleased'&&current.runtimeId===candidate.runtimeId&&current.pairId===pair.id){
-            const idle=evidence.kind==='natural'&&evidence.idleLoaded;
-            const idleSince=idle?current.idleSince??Date.now():undefined;
-            if(current.idleSince!==idleSince)store.setSetting(marker(peer.id),{...current,idleSince});
-          }
-        }
+        const initial=firstObservation;firstObservation=undefined;
+        const evidence=await (initial?initial():observe(kind));
+        if(kind==='loaded_unleased')rememberIdle(evidence);
         return evidence;
       },
       stop:async(old,deadline,authorize,markSignal,force)=>{authorize();await this.services.noExternalHolder(peer);authorize();await timeCodexRestart('stop_process',()=>host.stop(old,deadline,authorize,markSignal,force));},
@@ -308,7 +358,10 @@ export class CodexRecycleControl {
         const pending=new Set(readLedger().uncertain.map(row=>row.id)),unknown=ready.attempt.ledger.uncertain.filter(row=>pending.has(row.id)).map(row=>row.id);
         const by=ready.attempt.acceptance?.by??(ready.attempt.acceptance?'partner':'auto'),work=codexRecycleWorkKind(ready.attempt.decision.work);
         const actionable=unknown.length>0||work!=='idle'&&by!=='auto',wake=actionable&&store.peer(owner.id).state==='ready';
-        const delivered=ready.attempt.ledger.held.filter(id=>['contextObserved','responded'].includes(store.message(id).state)).length;
+        const delivered=ready.attempt.ledger.held.filter(id=>{
+          const state=store.getMessage(id)?.state;
+          return state==='contextObserved'||state==='responded';
+        }).length;
         const userLine=stuckUserLine(by==='auto'?'auto_recovered':by==='partner'?'partner_recovered':'user_recovered',
           {peerName:peer.name,peerHost:'codex',trigger:copyTrigger(trigger),since:ready.attempt.decision.since,work});
         cancelDecisions();
@@ -335,7 +388,7 @@ export class CodexRecycleControl {
     if(!stage){
       cancelDecisions();
       delivery.cancelKind(pair.id,owner.id,'codex_recycle_held:'+peer.id);
-      if(trigger!=='loaded_unleased')store.setSetting(marker(peer.id),null);
+      if(trigger!=='loaded_unleased'&&currentCandidate())store.setSetting(marker(peer.id),null);
     }
     const exhausted=stage?.phase==='held'&&stage.observationGap?.exhausted;
     const lapsed=exhausted?stage?.observationGap?.lapsedRevision:undefined;

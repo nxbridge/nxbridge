@@ -64,10 +64,13 @@ export function observeCodexThreadIdentity(rpc:RpcClient,thread:CodexThread):voi
   if(observed.size>256)observed.delete(observed.keys().next().value!);
 }
 
+interface ThreadReadOptions {turnId?:string;turnIds?:readonly string[];timeout?:number;progress?:boolean;deadline?:number;requireSummary?:boolean}
 
-export function readCodexThread(rpc:RpcClient,threadId:string,options:{turnId?:string;timeout?:number;progress?:boolean;deadline?:number;requireSummary?:boolean}={}):Promise<CodexThread>{
+
+export function readCodexThread(rpc:RpcClient,threadId:string,options:ThreadReadOptions={}):Promise<CodexThread>{
   const timeout=()=>codexEvidenceTimeout(options.deadline,options.timeout??5000);
   const noSummary=()=>new BridgeError('native_work_unverified','读不到 Codex 会话最近一轮的状态。');
+  const targets=[...new Set(options.turnIds??(options.turnId?[options.turnId]:[]))].sort();
   const read=async()=>{
     const {thread}=await timeCodexRestart('native_thread_read',()=>rpc.request('thread/read',{threadId,includeTurns:false},{timeout:timeout()}));
     if(thread?.id!==threadId)throw new BridgeError('session_changed','原生证据返回了不同的线程。');
@@ -76,10 +79,27 @@ export function readCodexThread(rpc:RpcClient,threadId:string,options:{turnId?:s
       return{...thread,turns:[],...(options.progress?{progressEvidence:false}:{})};
     }
     try{
-      const page=await timeCodexRestart('native_turn_summary',()=>rpc.request('thread/turns/list',{threadId,limit:options.turnId?16:1,sortDirection:'desc',itemsView:'summary'},{timeout:timeout()}));
-      if(options.requireSummary&&!codexTurnSummaryPage(page))throw noSummary();
+      const deadline=performance.now()+timeout(),remaining=new Set(targets),cursors=new Set<string>(),turns:any[]=[],seen=new Set<string>();
+      let cursor:string|undefined;
+      for(let index=0;index<(targets.length?4:1);index++){
+        if(index&&performance.now()>=deadline)break;
+        const page=await timeCodexRestart('native_turn_summary',()=>rpc.request('thread/turns/list',{threadId,limit:targets.length?16:1,sortDirection:'desc',itemsView:'summary',...(cursor?{cursor}:{})},{timeout:codexEvidenceTimeout(deadline,5000)}));
+        if(options.requireSummary&&!codexTurnSummaryPage(page))throw noSummary();
+        if(!Array.isArray(page?.data)){if(page?.data!=null)throw noSummary();break;}
+        for(const turn of page.data){
+          if(!turn||typeof turn!=='object')throw noSummary();
+          if(typeof turn.id==='string'&&turn.id){
+            if(seen.has(turn.id))continue;
+            seen.add(turn.id);remaining.delete(turn.id);
+          }
+          turns.push(turn);
+        }
+        cursor=page.nextCursor;
+        if(!remaining.size||typeof cursor!=='string'||!cursor||cursors.has(cursor))break;
+        cursors.add(cursor);
+      }
 
-      const value={...thread,turns:[...(page.data??[])].reverse()};
+      const value={...thread,turns:turns.reverse()};
       return options.progress?await readProgress(rpc,value,codexEvidenceTimeout(options.deadline,options.timeout??3000)):value;
     }catch(error){
       if(codexThreadUnmaterialized(error as {code?:unknown;message?:string},threadId))return{...thread,turns:[],...(options.progress&&thread.status?.type==='active'?{progressEvidence:false}:{})};
@@ -91,7 +111,7 @@ export function readCodexThread(rpc:RpcClient,threadId:string,options:{turnId?:s
 
   if(options.deadline!==undefined||options.requireSummary)return read();
   let reads=pending.get(rpc);if(!reads){reads=new Map();pending.set(rpc,reads);}
-  const key=threadId+'|'+(options.turnId??'')+'|'+!!options.progress,active=reads.get(key);if(active)return active;
+  const key=JSON.stringify([threadId,targets,!!options.progress]),active=reads.get(key);if(active)return active;
   const work=read().finally(()=>reads!.delete(key));reads.set(key,work);return work;
 }
 

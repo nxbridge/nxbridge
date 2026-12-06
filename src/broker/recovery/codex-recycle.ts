@@ -149,6 +149,8 @@ export function recycleEvidenceReadFailure(source:string,error:unknown):Extract<
     reason:(error instanceof BridgeError?describeError(error):evidenceUnverifiedReason(source,describeError(error))).slice(0,1200)};
 }
 export const isCodexRecycleTransientObservation=(code:string)=>['timeout','rpc_backpressure','disconnected','restart_profile_pending_tail','process_census_incomplete'].includes(code);
+export const codexRecycleHasRequiredWork=(trigger:CodexRecycleTrigger,work:CodexRecycleWork,hasHeldInput:()=>boolean)=>
+  trigger!=='loaded_unleased'||work.activeTurnIds.length>0&&hasHeldInput();
 
 export class CodexRecycle {
   private operations=new Map<string,{id:string; work:Promise<CodexRecycleResult>}>();
@@ -294,7 +296,7 @@ export class CodexRecycle {
           }else hold(evidence.code,evidence.reason);
           return result(acceptance?'stale':'current');
         }
-        if(evidence.kind==='natural'||trigger==='loaded_unleased'&&(!evidence.work.activeTurnIds.length||!ports.ledger().held.length)){
+        if(evidence.kind==='natural'||!codexRecycleHasRequiredWork(trigger,evidence.work,()=>ports.ledger().held.length>0)){
           commit(undefined);return result(acceptance?'stale':'natural');
         }
         if(lapseIfOverdue(queued))return result(acceptance?'stale':'current');
@@ -352,7 +354,7 @@ export class CodexRecycle {
           return result(acceptance?'stale':'current');
         }
         const ledger=ports.ledger();
-        if(fresh.kind==='natural'||trigger==='loaded_unleased'&&(!fresh.work.activeTurnIds.length||!ledger.held.length)){
+        if(fresh.kind==='natural'||!codexRecycleHasRequiredWork(trigger,fresh.work,()=>ledger.held.length>0)){
           commit(undefined);return result(acceptance?'stale':'natural');
         }
         if(lapseIfOverdue(basis))return result(acceptance?'stale':'current');

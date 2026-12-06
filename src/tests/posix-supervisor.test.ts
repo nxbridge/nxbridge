@@ -31,6 +31,15 @@ for(const waitForNative of [false,true])for(const code of [0,23])test('POSIX 原
   assert.equal(await ownedRecordState(proof!),'dead');
 });
 
+for(const waitForNative of [false,true])test('POSIX 原生进程退出早于归属记录时，在排空期内仍能发布完成凭据，等待交接：'+waitForNative,options,async t=>{
+  const fixture=temporaryDirectory(),home=fixture.directory;
+  const child=spawnPosixSupervisor(process.execPath,['-e','process.stdout.write("ready")'],{stdio:['ignore','pipe','pipe'],waitForNative,home}),closed=once(child,'close');
+  let record:OwnedProcessRecord|undefined;t.after(async()=>{if(record)await releaseOwnedProcess(record);await fixture.cleanup();});
+  await once(child.stdout!,'data');await delay(200);
+  record=await rememberOwnedChild(home,child,'host-control',{posixGroup:true});assert.ok(record);
+  await closed;assert.equal(existsSync(record.completionFile!),true);
+});
+
 test('POSIX 启动归属尚未提交时丢失所有者，监督进程主动回收已启动的子进程',options,async t=>{
   const fixture=temporaryDirectory(),home=fixture.directory,ready=path.join(home,'started.json');
   const script="require('node:fs').writeFileSync(process.argv[1],JSON.stringify({pid:process.pid}));setInterval(()=>{},1000);";
@@ -87,13 +96,17 @@ test('POSIX 启动通道断开后其他进程可重复交接，错误代次或�
 test('POSIX 监督进程被强制结束后，只保留未知组，不能按数字组号杀死未登记后代',options,async t=>{
   const fixture=temporaryDirectory(),home=fixture.directory,evidence=path.join(home,'独立测试凭据'),ready=path.join(home,'ready.json');mkdirSync(evidence);
   const script="const{spawn}=require('node:child_process'),{writeFileSync}=require('node:fs');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});child.once('spawn',()=>writeFileSync(process.argv[1],JSON.stringify({native:process.pid,child:child.pid})));setInterval(()=>{},1000);";
-  const supervisor=spawnPosixSupervisor(process.execPath,['-e',script,ready],{stdio:'ignore'}),closed=once(supervisor,'close'),root=await rememberOwnedChild(home,supervisor,'host-control',{posixGroup:true});
+  const supervisor=spawnPosixSupervisor(process.execPath,['-e',script,ready],{stdio:'ignore',waitForNative:true,home}),root=await rememberOwnedChild(home,supervisor,'host-control',{posixGroup:true});
   const proofs:OwnedProcessRecord[]=[];
   t.after(async()=>{for(const proof of proofs.reverse())await releaseOwnedProcess(proof);if(root)await releaseOwnedProcess(root);await fixture.cleanup();});
   for(let i=0;!existsSync(ready)&&i<100;i++)await delay(20);
   const pids=JSON.parse(readFileSync(ready,'utf8')) as {native:number;child:number};
   for(const pid of [pids.native,pids.child])proofs.push(await recordOwnedProcess(evidence,{role:'host-control',identity:await processIdentity(pid),parent:root!.identity,proof:{kind:'spawn'}}));
-  supervisor.kill('SIGKILL');await closed;
-  assert.equal(await ownedRecordState(root!),'unknown');await assert.rejects(releaseOwnedProcess(root!),{code:'process_identity_unknown'});
+
+  supervisor.removeAllListeners('exit');supervisor.removeAllListeners('close');const closed=once(supervisor,'close');
+  assert.ok(existsSync(root!.posixControl!));supervisor.kill('SIGKILL');await closed;
+  assert.equal(existsSync(root!.posixControl!),true,'内核不会在线程强杀后移除路径');
+  assert.equal(await ownedRecordState(root!),'unknown');assert.equal(existsSync(path.dirname(root!.posixControl!)),false);
+  await assert.rejects(releaseOwnedProcess(root!),{code:'process_identity_unknown'});
   for(const proof of proofs)assert.equal(await ownedProcessState(proof.identity),'alive','业务账本没有这些代次，不能从仍存在的数字组号扩张停止权限');
 });

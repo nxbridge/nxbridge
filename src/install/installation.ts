@@ -32,7 +32,11 @@ export function matchesManagedMarker(owner:unknown,home:string):boolean{
   return path.isAbsolute(recorded)&&sameDirectory(recorded,home);
 }
 export function ownsFile(filename:string,home:string):boolean{
-  try{const content=readFileSync(filename,'utf8');return path.extname(filename)==='.json'?JSON.parse(content).owner===managedMarker(home):content.split(/\r?\n/).slice(0,3).some(line=>line.includes(managedMarker(home)));}catch{return false;}
+  try{
+    const content=readFileSync(filename,'utf8');
+    if(path.extname(filename).toLowerCase()==='.json')return matchesManagedMarker(JSON.parse(content).owner,home);
+    return content.split(/\r?\n/).slice(0,3).some(line=>matchesManagedMarker(line.replace(/^(?:#|\/\/|::) /,''),home));
+  }catch{return false;}
 }
 
 export function toolSpecificBin(directory:string):boolean{
@@ -159,7 +163,7 @@ export function removeManagedFiles(files:ManagedFile[],home:string,dryRun=false)
 
 export function markMarketplace(root:string,home:string):void{atomicJson(path.join(root,'.nxbridge-owned.json'),{owner:managedMarker(home)});}
 export function ownsMarketplace(root:string,home:string):boolean{
-  try{return inside(home,root)&&readJson<{owner:string}>(path.join(root,'.nxbridge-owned.json')).owner===managedMarker(home);}catch{return false;}
+  try{return inside(home,root)&&matchesManagedMarker(readJson<{owner:string}>(path.join(root,'.nxbridge-owned.json')).owner,home);}catch{return false;}
 }
 
 function cacheDirectory(realRoot:string,directory:string,host:'claude'|'codex'):boolean{
@@ -182,6 +186,19 @@ export function cacheBelongsTo(directory:string,host:'claude'|'codex',home:strin
     if(!sameDirectory(root,path.join(hostHome,'plugins','cache','nxbridge-local','nxbridge')))return false;
     const realRoot=realpathSync.native(root);
     return inside(realpathSync.native(hostHome),realRoot)&&cacheDirectory(realRoot,directory,host)&&sameDirectory(readJson<{home:string}>(path.join(directory,'runtime.json')).home,home);
+  }catch{return false;}
+}
+
+
+export function ownsModComposerEntry(home:string,filename:string):boolean{
+  try{
+    if(sameDirectory(filename,path.join(home,'bin','nxbridge.cjs'))){
+      const state=readJson<{managedFiles?:ManagedFile[]}>(path.join(home,'setup-state.json'));
+      return!!state.managedFiles?.some(file=>sameDirectory(file.file,filename))&&ownsFile(filename,home);
+    }
+    const receipt=readJson<{owner:string;roots:{directory:string;files:Record<string,string>}[]}>(path.join(home,'install-manifest.json'));
+    if(!matchesManagedMarker(receipt.owner,home))return false;
+    return receipt.roots.some(root=>Object.keys(root.files).some(relative=>(relative==='plugins/claude/bridge.cjs'||relative==='bridge.cjs'&&cacheBelongsTo(root.directory,'claude',home))&&sameDirectory(path.join(root.directory,relative),filename)));
   }catch{return false;}
 }
 

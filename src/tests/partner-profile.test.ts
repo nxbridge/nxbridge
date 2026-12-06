@@ -351,8 +351,8 @@ test('Codex 设置回读只使用对应原生证据；缺报时清除旧档位�
     writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:peer.sessionId}})+'\n'+line({...nativeSettings,service_tier:'previous-tier'})+latest,'utf8');
     const adapter=new CodexAdapter(DEFAULT_CONFIG,home);t.after(()=>adapter.close());
     const calls:{method:string;params:any}[]=[];
-    const rpc={closed:false,close:()=>{},request:async(method:string,params:any,options?:{beforeSend?:()=>void})=>{
-      options?.beforeSend?.();
+    const rpc={closed:false,close:()=>{},request:async(method:string,params:any,options?:{beforeSend?:()=>void;writeAhead?:()=>void})=>{
+      options?.beforeSend?.();options?.writeAhead?.();
       calls.push({method,params});
       if(method==='thread/settings/update')appendFileSync(file,latest,'utf8');
       return{thread:{id:peer.sessionId,path:file,status:{type:'idle'},model:'chosen',reasoningEffort:'high'},model:'chosen',reasoningEffort:'high',serviceTier:null,approvalPolicy:'never'};
@@ -401,8 +401,8 @@ test('Codex 长会话设置只读取摘要；提交前失败不暂停，提交�
   saveManagedRuntime(home,{id:endpoint.runtimeId,peerId:peer.id,owner:managedMarker(home),kind:'owned',state:'ready',endpoint:endpoint.address,pid:endpoint.pid!,procStart:endpoint.procStart!,createdAt:Date.now()});
   const adapter=new CodexAdapter(DEFAULT_CONFIG,home);t.after(()=>adapter.close());
   const calls:{method:string;params:any}[]=[];let fail:'pre'|'post'|undefined,rejected=false;
-  const rpc={closed:false,close:()=>{},request:async(method:string,params:any,options?:{beforeSend?:()=>void})=>{
-    options?.beforeSend?.();
+  const rpc={closed:false,close:()=>{},request:async(method:string,params:any,options?:{beforeSend?:()=>void;writeAhead?:()=>void})=>{
+    options?.beforeSend?.();options?.writeAhead?.();
     calls.push({method,params});if(method==='thread/read'&&(fail==='pre'||fail==='post'&&calls.some(call=>call.method==='thread/settings/update')))throw new DeliveryError(rejected?'-32602':'timeout','宿主回读失败');
     return{thread:{id:peer.sessionId,status:{type:'idle'},model:'chosen',reasoningEffort:'high'}};
   }};
@@ -518,6 +518,30 @@ test('新 Codex 的身份登记晚于创建，后台阶段仍可只读核验并�
   let reads=0;(f.codex as any).readProfile=async()=>{reads++;return{model:'chosen',effort:'high',serviceTier:'standard'};};
   await (f.broker as any).profileCoordination.verifyInitial(f.store.peer(peer.id));
   assert.equal(reads,1);assert.equal(f.broker.profiles.blocks(f.store.peer(peer.id)),false);
+});
+
+test('首次 Codex 登记缺少服务档位仍可核验模型和强度',t=>{
+  const f=owned(t),peer=f.store.placeholder('codex',f.c.cwd);
+  f.broker.profiles.set(peer,{model:'chosen',effort:'high',serviceTier:'standard'});
+  const current=f.store.adopt(peer.id,registration('codex','startup-optional-tier',{model:'chosen',effort:'high'}));
+  f.broker.profiles.observed(current,{model:'chosen',effort:'high'});
+  assert.equal(f.broker.profiles.intent(current)?.status,'applied');
+  assert.equal(f.broker.profiles.blocks(current),false);
+});
+
+test('旧 Codex 设置核对的成功和失败都不能改写新的用户选择',async t=>{
+  for(const outcome of ['success','timeout','profile_verification_failed'] as const){
+    const f=owned(t),peer=f.store.peer(f.x.id),profiles=f.broker.profiles;
+    profiles.set(peer,{model:'first'});profiles.failed(peer,profileChangeFailure(new DeliveryError('timeout','等待第一次设置'),true));
+    let finish!:()=>void;
+    (f.codex as any).readProfile=()=>new Promise((resolve,reject)=>{finish=()=>outcome==='success'?resolve({model:'first'}):reject(new DeliveryError(outcome,'旧核验结果',true));});
+    const run=(f.broker as any).profileCoordination.reconcile(peer);
+    profiles.set(peer,{model:'new-choice',effort:'high'});
+    const expected=profiles.intent(peer);
+    finish();await run;
+    assert.deepEqual(profiles.intent(peer),expected);
+    assert.equal(f.store.peer(peer.id).model,'old');
+  }
 });
 
 test('首次设置回读的拥塞或能力错误保持等待，不能误报为宿主拒绝切换',async t=>{

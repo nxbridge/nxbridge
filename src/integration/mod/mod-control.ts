@@ -15,6 +15,7 @@ import { queueRuntimeNotice } from '../../broker/health/runtime-notice-delivery.
 import { claudeObservedPermission } from '../../hosts/claude/claude-inbound.js';
 import { disabledMember, memberOffResult } from '../../broker/member-control.js';
 import { preSubmitError } from '../../storage/storage-errors.js';
+import {waitForPartnerQuestion} from '../mcp/question-wait.js';
 
 
 const OFF_ALLOWED=['switch','status','status-human'];
@@ -23,7 +24,7 @@ const offValue=(operation:string)=>['monitor','monitor-prepare'].includes(operat
 function switchParams(input:any){
   const enabled=z.boolean().parse(input.enabled),target=z.enum(['self','partner']).parse(input.target),human=input.origin==='composer'&&!input.agentId;
   if(enabled&&!human)throw new BridgeError('member_enable_human_required','开启 nxbridge 需要用户在原生输入框输入 /nxbridge on，或在独立终端运行 nxbridge on。');
-  return{target,enabled,user_requested:true as const,...(human?{origin:'composer' as const}:{})};
+  return{target,enabled,user_requested:true as const,...(human?{origin:'composer' as const,composer_credential:input.composer_credential}:{})};
 }
 
 export interface ModExecution {home:string;configHome:string;identity:Awaited<ReturnType<typeof claudeIdentity>>;request:typeof brokerCall}
@@ -41,12 +42,15 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     if(receipt&&receipt.sessionId===input.sessionId)return{notices:await collectRuntimeNotices(bridgeHome(),'claude',receipt.sessionId,receipt.native,undefined,input.mod_version,receipt.revision,{admit:false,...(input.binding?{binding:input.binding}:{})})};
   }
   const identity=execution?.identity??await claudeIdentity(z.string().parse(input.sessionId));
-  if(input.operation==='control-open')return{credential:await openModReadReceipt(bridgeHome(),claudeHome(),identity,input.mod_revision)};
+  if(input.operation==='control-open'){
+    const credential=await openModReadReceipt(home,configHome,identity,input.mod_revision);
+    return{credential,...(readModReadReceipt(home,credential).composer?{composer:true}:{})};
+  }
   const registration=claudeRegistration(identity,z.string().min(1).parse(input.inbox),true,execution?{configHome}:undefined);
   const disabled=disabledMember(home,{host:'claude',sessionId:identity.record.sessionId,pid:identity.pid,procStart:registration.endpoint.procStart??undefined,configHome});
   if(disabled){
     if(!OFF_ALLOWED.includes(input.operation))return offValue(input.operation);
-    const actor:Actor={host:'claude',memberId:disabled.peerId,sessionId:identity.record.sessionId,callId:typeof input.callId==='string'?input.callId:randomUUID()};
+    const actor:Actor={host:'claude',memberId:disabled.peerId,sessionId:disabled.sessionId??identity.record.sessionId,callId:typeof input.callId==='string'?input.callId:randomUUID()};
     if(input.operation==='switch')return rawRequest('member.switch',{actor,...switchParams(input)},{mutation:true});
     const status=await rawRequest<object>('status',{actor,model_view:input.model_view===true});
     return input.operation==='status-human'?{text:`${memberOffResult.message}\n${formatStatus(status)}`}:{...status,...memberOffResult};
@@ -98,6 +102,11 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     actor.sessionId=identity.record.sessionId+'#'+input.via;actor.via=input.via;
   }
   const execute=async()=>{switch(input.operation){
+    case'question-create':case'question-get':case'question-answer':case'question-answer_user':case'question-cancel':case'question-cancel_turn':case'question-origin':case'question-wait':{
+      const operation=input.operation.slice('question-'.length) as 'create'|'get'|'answer'|'answer_user'|'cancel'|'cancel_turn'|'origin'|'wait';
+      const params={actor,...(input.form_lease?{form_lease:input.form_lease}:{}),...(operation==='create'?{questions:input.questions,turn_id:input.turn_id,tool_use_id:input.tool_use_id,task_message_id:input.task_message_id}:operation==='origin'?{message_id:input.message_id}:operation==='cancel_turn'?{turn_id:input.turn_id}:operation==='answer'||operation==='answer_user'?{input:input.input}:{request_id:input.request_id})};
+      return operation==='wait'?waitForPartnerQuestion(params,home):request('question.'+operation,params,{mutation:['create','answer','answer_user','cancel','cancel_turn'].includes(operation)});
+    }
     case'checkpoint':return request('checkpoint',{actor,input:input.input},{mutation:true});
     case'recovery':return request('recovery.facts',{actor},{start:false,timeout:2000});
     case'read-messages':return request('messages.read',{actor,message_ids:input.message_ids});
@@ -111,7 +120,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     case'partner-recover':{const action=input.action??'preview';return request('partner.recover',{actor,action,incident_id:input.incident_id,evidence_revision:input.evidence_revision,reason:input.reason},
       {mutation:action==='retry'||action==='recycle',timeout:action==='recycle'?75000:45000});}
     case'pair-code':return request('pair.code',{actor});
-    case'pair-code-commit':{if(input.origin!=='composer'||input.agentId)throw new BridgeError('pairing_human_origin_required','配对码必须由本窗口用户输入。');return request('pair.code.commit',{actor,code:input.code,origin:'composer'},{mutation:true});}
+    case'pair-code-commit':{if(input.origin!=='composer'||input.agentId)throw new BridgeError('pairing_human_origin_required','配对码必须由本窗口用户输入。');return request('pair.code.commit',{actor,code:input.code,origin:'composer',composer_credential:input.composer_credential},{mutation:true});}
     case'switch':return request('member.switch',{actor,...switchParams(input)},{mutation:true});
     case'status':return request('status',{actor,model_view:input.model_view===true});
     case'status-human':return{text:formatStatus(await request('status',{actor}))};
@@ -120,7 +129,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     case'prompt':{
       const {human_origin,human_turn_id,human_input_at}=input;
       const human=human_origin!==undefined||human_turn_id!==undefined||human_input_at!==undefined?claudeHumanPromptSchema.parse({human_origin,human_turn_id,human_input_at}):{};
-      return request('peer.prompt',{actor,...human},{mutation:true});
+      return request('peer.prompt',{actor,...human,composer_credential:input.composer_credential},{mutation:true});
     }
     case'turn-stop-check':return request('peer.turn.stop',{actor,...stop},{mutation:true,timeout:1500,start:false});
     case'turn-completed':{
@@ -130,7 +139,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     case'config':{
       if(input.origin!=='composer'||input.agentId)throw new BridgeError('config_human_origin_required','配置命令必须由本窗口用户在 Claude 原生输入框提交。');
       const args=configurationArguments(z.string().parse(input.args));
-      return request('config.human',{actor,origin:'composer',args},{mutation:true});
+      return request('config.human',{actor,origin:'composer',args,composer_credential:input.composer_credential},{mutation:true});
     }
 
     case'human-refused':return request('config.human.refused',{actor,command:z.enum(['config','pair','switch']).parse(input.command),origin:z.string().max(64).parse(input.origin),surfaces:z.array(z.string().max(32)).max(8).parse(input.surfaces)},{mutation:true});

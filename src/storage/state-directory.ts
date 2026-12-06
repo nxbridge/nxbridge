@@ -1,19 +1,31 @@
 import {closeSync,fsyncSync,mkdirSync,openSync} from 'node:fs';
+import {open} from 'node:fs/promises';
 import path from 'node:path';
 
 const pendingDirectories=new Map<string,string>();
+
+function directorySyncFailure(directory:string,error:unknown):void{
+
+  if(['EACCES','EPERM','EINVAL','ENOTSUP','EOPNOTSUPP','ENOSYS'].includes((error as NodeJS.ErrnoException).code??''))return;
+  if(error instanceof Error)error.message='状态目录无法同步 '+directory+'：'+error.message;
+  throw error;
+}
 
 
 export function syncDirectory(directory:string):void{
   if(process.platform==='win32')return;
   let descriptor:number|undefined;
   try{descriptor=openSync(directory,'r');fsyncSync(descriptor);}
-  catch(error){
+  catch(error){directorySyncFailure(directory,error);}
+  finally{if(descriptor!==undefined)closeSync(descriptor);}
+}
 
-    if(['EACCES','EPERM','EINVAL','ENOTSUP','EOPNOTSUPP','ENOSYS'].includes((error as NodeJS.ErrnoException).code??''))return;
-    if(error instanceof Error)error.message='状态目录无法同步 '+directory+'：'+error.message;
-    throw error;
-  }finally{if(descriptor!==undefined)closeSync(descriptor);}
+export async function syncDirectoryAsync(directory:string):Promise<void>{
+  if(process.platform==='win32')return;
+  let handle:Awaited<ReturnType<typeof open>>|undefined;
+  try{handle=await open(directory,'r');await handle.sync();}
+  catch(error){directorySyncFailure(directory,error);}
+  finally{await handle?.close();}
 }
 
 

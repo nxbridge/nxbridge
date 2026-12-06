@@ -305,7 +305,7 @@ test('不可逆封存期间出错也关闭旧写入句柄，问题连续性只�
     new Questions(restarted,DEFAULT_CONFIG).recoverAfterStart();
     assert.equal(restarted.question(created.request_id).status,'pending');
     assert.equal(new Date(restarted.question(created.request_id).expiresAt).toISOString(),created.expires_at);
-    assert.equal(restarted.setting('questionContinuity'),null);
+    assert.equal(restarted.setting('questionContinuity'),undefined);
     new Questions(restarted,DEFAULT_CONFIG).recoverAfterStart();
     assert.equal(restarted.question(created.request_id).terminalReason,'broker_restarted');
   }finally{restarted.close();}
@@ -436,7 +436,7 @@ test('首次回执核对只读到一片时，后续协调器对账沿同一游�
   assert.equal(f.codex.woken.length,0);assert.equal(f.codex.injected.length,0);assert.equal(f.codex.created.length,0);
 });
 
-test('普通重启的完成核对不阻止投递、全局回执对账和下一次交接，悬挂读取在封存后不写旧库',async t=>{
+test('普通重启的完成核对不阻止投递，新的原生轮次撤掉门禁后交接仍等待旧读取退出',async t=>{
   const f=fixture(t),entered=barrier(),resume=barrier();
   f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'ready'});
   const runtimeId=randomUUID(),previous=f.store.endpoint(f.x.id)!;
@@ -447,7 +447,7 @@ test('普通重启的完成核对不阻止投递、全局回执对账和下一�
     peerId:peer.id,sessionId:peer.sessionId!,pid:endpoint.pid!,procStart:endpoint.procStart!,configHome:f.home,createdAt:Date.now()});
   f.store.setSetting('turnEndFact:'+peer.id,{version:1,pairId:f.pair.id,sessionId:peer.sessionId,scope:turnNativeScope(peer,endpoint),state:'completed',turnId:'before-restart',at:Date.now(),reason:'unverified'});
   const reader=f.broker.turnEnds as unknown as {read(peer:typeof f.x,current?:()=>boolean):Promise<boolean>};
-  t.mock.method(reader,'read',async()=>{entered.open();await resume.wait;return true;});
+  t.mock.method(reader,'read',async(_peer:typeof f.x,current?:()=>boolean)=>{entered.open();await resume.wait;assert.equal(current?.(),false);return true;});
   const old=f.store.accept(f.pair,f.c,'旧回执','receipt-before-check');f.store.claim(old.id);
   f.codex.reconcile=async()=>[{messageId:old.id,turnId:'before-restart',itemId:'persisted-receipt'}];
   const start=f.broker.start();await Promise.all([start,entered.wait]);
@@ -459,8 +459,33 @@ test('普通重启的完成核对不阻止投递、全局回执对账和下一�
     await f.broker.pump();await f.broker.reconcile();
     assert.equal(f.store.message(saved.message_id).attempts,1);assert.equal(f.store.message(old.id).state,'contextObserved');
     assert.equal(f.broker.turnEnds.startupStatus().length,1);
-    const parked=await f.broker.sealForHandoff({updateId:'completion-still-checking',signal:new AbortController().signal,commit:()=>{}});parked.close();
+    assert.equal(f.broker.turnEnds.begin(f.store.peer(f.x.id),'new-turn'),true);
+    assert.deepEqual(f.broker.turnEnds.startupStatus(),[]);
+    let committed=false;
+    const sealing=f.broker.sealForHandoff({updateId:'completion-still-checking',signal:new AbortController().signal,commit:()=>{committed=true;}});
+    await delay(30);
+    try{assert.equal(committed,false);}finally{resume.open();(await sealing).close();}
+    assert.equal(committed,true);
   }finally{resume.open();await start;}
+});
+
+test('关闭协调器等待正在进行的原生路由补证',async t=>{
+  const f=fixture(t),requested=barrier(),resume=barrier(),runtimeId=randomUUID();
+  f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'ready'});
+  const endpoint={...f.store.endpoint(f.x.id)!,configHome:f.home,runtimeId};
+  f.store.saveEndpoint(endpoint);
+  saveManagedRuntime(f.home,{id:runtimeId,owner:managedMarker(f.home),kind:'owned',state:'ready',dedicated:true,endpoint:endpoint.address,
+    peerId:f.x.id,sessionId:f.x.sessionId!,pid:endpoint.pid!,procStart:endpoint.procStart!,configHome:f.home,createdAt:Date.now()});
+  const b=f.broker as unknown as {startupRoutes:StartupRoutes;runtimeHealth:BrokerHealthCoordinator;catchUpOwnedRoutes(ids:Iterable<string>):Promise<void>};
+  b.startupRoutes.begin([f.x.id]);
+  t.mock.method(b.runtimeHealth,'probeTurnHealth',async()=>{requested.open();await resume.wait;f.store.setSetting('startup-test','finished');});
+  const catching=b.catchUpOwnedRoutes([f.x.id]);
+  await requested.wait;
+  let closed=false;
+  const stopping=f.broker.stop().then(()=>{closed=true;});
+  await delay(30);
+  try{assert.equal(closed,false);}finally{resume.open();await catching;await stopping;}
+  assert.equal(f.store.setting('startup-test'),'finished');
 });
 
 test('补证连续失败在硬期限前保持排队，降级后仍取通知、检查静默并处理原生完成，稍后成功才解除完成门禁',async t=>{

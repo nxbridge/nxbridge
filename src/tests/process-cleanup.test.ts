@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { existsSync,readFileSync } from 'node:fs';
+import { existsSync,mkdirSync,readFileSync,writeFileSync } from 'node:fs';
 import { releaseOwnedOfflineStatus,retireUnconfirmedContainers } from '../process/process-cleanup.js';
 import { managedRuntimes,saveManagedRuntime,runtimeFor,removeManagedRuntime } from '../hosts/managed-runtimes.js';
 import { forgetOwnedProcess,ownedProcesses,ownedRecordState,processRegistryDirectory,processRegistryRoot } from '../process/owned-processes.js';
@@ -14,6 +14,15 @@ import {type Endpoint} from '../types.js';
 import { temporaryDirectory } from './support/temporary.js';
 import { unknownContainerFixture } from './unknown-container-fixture.js';
 import { saveNativeOwnership,forgetNativeOwnership,nativeOwnership,type NativeOwnership } from '../process/owned-native.js';
+
+test('离线清理只报告无法核验归属的旧套接字，不影响已退出运行时的回收',async t=>{
+  const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),other=path.join(temp.directory,'other'),socket=path.join(other,'old.sock');
+  t.after(temp.cleanup);mkdirSync(other);writeFileSync(socket,'原有文件','utf8');
+  const id=randomUUID();saveManagedRuntime(home,{id,owner:managedMarker(home),kind:'owned',state:'failed',launchSettled:true,createdAt:Date.now(),endpoint:'unix://'+socket});
+  const result=await releaseOwnedOfflineStatus(home,DEFAULT_CONFIG);
+  assert.equal(result.pending,false);assert.equal(result.notes.length,1);assert.match(result.notes[0]!,/没能核实归属/);
+  assert.equal(readFileSync(socket,'utf8'),'原有文件');assert.equal(runtimeFor(home,{id}),undefined);
+});
 
 test('自动离线清理保留未知容器；显式 purge 仅撤销归属且不伪造完成凭据',{skip:process.platform!=='win32'},async t=>{
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),peerId=randomUUID(),record=await unknownContainerFixture(home,peerId);

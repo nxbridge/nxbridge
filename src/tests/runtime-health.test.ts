@@ -148,6 +148,18 @@ test('健康事件与通知共用账本外元数据，暂停、换配对和身�
   assert.equal(store.messages().length,1);
 });
 
+test('离线健康快照核对通知绑定的接收方与主体会话',async t=>{
+  const temp=temporaryDirectory(),home=temp.directory,store=new Store(path.join(home,'nxbridge.db'));t.after(async()=>{store.close();await temp.cleanup();});
+  const native=await processIdentity(process.pid),registrationInput=registration('codex','scoped-root');
+  registrationInput.endpoint={mode:'embedded',address:'',epoch:'scoped-root',pid:process.pid,procStart:native.startedAt};
+  const x=store.register(registrationInput),c=store.register(registration('claude','subject')),pair=store.pair(c.id,x.id),health=new DeliveryHealth(store);
+  const enqueue=(id:string,recipientSessionId=x.sessionId!)=>health.enqueue(pair.id,x.id,{id,source:'takeover_permission_result',kind:id,message:'当前会话才能读取',tier:4,state:'pending',recipientSessionId,subjectSession:{id:c.id,sessionId:c.sessionId!}});
+  const prepare=(id:string)=>updateHealthSnapshot(home,'codex',x.sessionId!,undefined,(monitor,value)=>monitor.prepare(value.pair.id,value.sender.id,id,value.scope));
+  enqueue('current');assert.equal(prepare('current')?.id,'current');
+  enqueue('wrong-recipient','other-root');assert.equal(prepare('wrong-recipient'),undefined);
+  enqueue('old-subject');store.updatePeer(c.id,{sessionId:'new-subject'});assert.equal(prepare('old-subject'),undefined);
+});
+
 test('协调器离线时已读但明确待回复的依赖仍保留原时钟，回复后撤回未提交通知',async t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
   const temp=temporaryDirectory(),home=temp.directory,store=new Store(path.join(home,'nxbridge.db'));t.after(async()=>{store.close();await temp.cleanup();});

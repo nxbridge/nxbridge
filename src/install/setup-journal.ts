@@ -166,33 +166,36 @@ function commit(home:string,intent:Omit<FilesIntent,'process'|'version'|'owner'>
   apply(home,value,checkpoint,cached);
 }
 
-export async function recoverSetup(home:string,dryRun=false):Promise<string[]>{
-  if(!existsSync(pendingFile(home)))return[];
+export async function withSetupRecoveryLock<T>(home:string,work:()=>Promise<T>):Promise<T>{
 
 
   let lock:DatabaseSync|undefined;
-  if(!dryRun){
-    const file=path.join(home,'setup-recovery.db');
-    try{const {DatabaseSync:RecoveryDatabase}=await import('node:sqlite');lock=new RecoveryDatabase(file);lock.exec(                          embeddedSource("sql", `BEGIN EXCLUSIVE`));}
-    catch(error){lock?.close();if((error as {errcode?:number}).errcode===5)throw new BridgeError('setup_in_progress','另一个进程正在恢复安装，请等它结束后重试；没有停止该进程。');throw new BridgeError('setup_recovery_lock',`无法取得安装恢复锁 ${file}：${error instanceof Error?error.message:String(error)}。请先关闭正在恢复的 setup/update，再运行一次同样的命令；未修改配置或权限。`);}
-  }
-  try{
+  const file=path.join(home,'setup-recovery.db');
+  try{const {DatabaseSync:RecoveryDatabase}=await import('node:sqlite');lock=new RecoveryDatabase(file);lock.exec(                          embeddedSource("sql", `BEGIN EXCLUSIVE`));}
+  catch(error){lock?.close();if((error as {errcode?:number}).errcode===5)throw new BridgeError('setup_in_progress','另一个进程正在维护安装，请等它结束后重试。');throw new BridgeError('setup_recovery_lock',`无法取得安装恢复锁 ${file}：${error instanceof Error?error.message:String(error)}。请先关闭正在恢复的 setup/update，再运行一次同样的命令；未修改配置或权限。`);}
+  try{return await work();}finally{lock.close();}
+}
 
+export async function recoverSetup(home:string,dryRun=false):Promise<string[]>{
   if(!existsSync(pendingFile(home)))return[];
-  let intent:Intent;try{intent=JSON.parse(readFileSync(pendingFile(home),'utf8'));}catch{conflict([pendingFile(home)],'恢复记录无法读取，请从备份恢复该记录后重试');}
+  const recover=async()=>{
 
-  const knownVersion=intent?.version===1||intent?.version===2&&intent.kind==='cache'&&intent.host==='codex'&&
-    typeof intent.temporaryToken==='string'&&!!intent.userHookContent&&sameDirectory(intent.userHookContent.configHome,intent.hostHome)&&
-    Array.isArray(intent.userHookContent.windows)&&Number.isFinite(intent.userHookContent.at);
-  if(!knownVersion||!matchesManagedMarker(intent.owner,home))conflict([pendingFile(home)],'恢复记录版本或归属无效，请使用对应版本恢复后重试');
-  if(intent.process.pid!==process.pid&&liveProcess(intent.process.pid)){
-    let live=false;try{live=(await processIdentity(intent.process.pid)).startedAt===intent.process.startedAt;}catch(error){if((error as BridgeError).code!=='process_missing')throw error;}
-    if(live)throw new BridgeError('setup_in_progress',`进程 ${intent.process.pid} 正在安装，请等待它结束后重试；没有停止该进程。`);
-  }
-  if(dryRun)throw new BridgeError('setup_recovery_pending',`检测到中断的安装（${pendingFile(home)}）。去掉 --dry-run 再运行一次同样的命令，就会接着装完；这次没有写入任何内容。`);
-  apply(home,intent);
-  return['已自动完成中断的安装提交，保留原来的配对和用户配置。'];
-  }finally{lock?.close();}
+    if(!existsSync(pendingFile(home)))return[];
+    let intent:Intent;try{intent=JSON.parse(readFileSync(pendingFile(home),'utf8'));}catch{conflict([pendingFile(home)],'恢复记录无法读取，请从备份恢复该记录后重试');}
+
+    const knownVersion=intent?.version===1||intent?.version===2&&intent.kind==='cache'&&intent.host==='codex'&&
+      typeof intent.temporaryToken==='string'&&!!intent.userHookContent&&sameDirectory(intent.userHookContent.configHome,intent.hostHome)&&
+      Array.isArray(intent.userHookContent.windows)&&Number.isFinite(intent.userHookContent.at);
+    if(!knownVersion||!matchesManagedMarker(intent.owner,home))conflict([pendingFile(home)],'恢复记录版本或归属无效，请使用对应版本恢复后重试');
+    if(intent.process.pid!==process.pid&&liveProcess(intent.process.pid)){
+      let live=false;try{live=(await processIdentity(intent.process.pid)).startedAt===intent.process.startedAt;}catch(error){if((error as BridgeError).code!=='process_missing')throw error;}
+      if(live)throw new BridgeError('setup_in_progress',`进程 ${intent.process.pid} 正在安装，请等待它结束后重试；没有停止该进程。`);
+    }
+    if(dryRun)throw new BridgeError('setup_recovery_pending',`检测到中断的安装（${pendingFile(home)}）。去掉 --dry-run 再运行一次同样的命令，就会接着装完；这次没有写入任何内容。`);
+    apply(home,intent);
+    return['已自动完成中断的安装提交，保留原来的配对和用户配置。'];
+  };
+  return dryRun?recover():withSetupRecoveryLock(home,recover);
 }
 
 export async function commitActivation(home:string,state:{managedFiles?:ManagedFile[];[key:string]:any},files:ManagedFile[],receipt:InstallReceipt,checkpoint?:Checkpoint,hookRefreshHomes:string[]=[]):Promise<void>{

@@ -102,6 +102,22 @@ test('fork 只在父线程正式结束且后继唯一时继承，活父或多个
   await f.client.applySnapshot(f.domain,[]);assert.equal(f.store.pairFor(root.id)?.id,pair.id);assert.equal(f.store.message(message.id).state,'accepted');
 });
 
+test('唯一 fork 继承其当前权限，旧 daemon 谱系不能覆盖原生列表',async t=>{
+  const f=await setup(t),parent=thread('parent'),link=thread('link',{source:'exec',forkedFromId:parent.id}),fork=thread('fork',{forkedFromId:link.id});
+  const parentInput=daemonRegistration(parent,f.domain),forkInput=daemonRegistration(fork,f.domain);
+  Object.assign(parentInput.endpoint.daemon!,{approval:'bypass',sandbox:'danger-full-access'});
+  Object.assign(forkInput.endpoint.daemon!,{approval:'prompting',sandbox:'workspace-write',autoReview:true});
+  const root=await (f.broker as any).register(parentInput),successor=await (f.broker as any).register(forkInput);
+  const pair=f.store.pair(f.c.id,root.id);
+  await f.client.applySnapshot({...f.domain,procStart:'old'},[thread(link.id,{forkedFromId:'unrelated'})]);
+  await f.client.applySnapshot(f.domain,[link,fork]);
+  assert.equal(f.store.pairFor(f.c.id)?.id,pair.id);
+  assert.equal(f.store.peer(root.id).sessionId,fork.id);
+  assert.equal(f.store.peer(root.id).permission,'prompting');
+  assert.deepEqual(f.store.endpoint(root.id)?.codexPermission,{sandbox:'workspace-write',approval:'prompting',autoReview:true});
+  assert.equal(f.store.getPeer(successor.id),undefined);
+});
+
 test('结束 hook 与卸载扫描交叠仍结束当前线程，不重复解析已切换上下文',async t=>{
   const f=await setup(t);await f.client.applySnapshot(f.domain,[thread('ending')]);
   const peer=f.store.find('codex','ending')!,binding=f.store.bindings.current(peer.id)!,pair=f.store.pair(f.c.id,peer.id),message=f.store.accept(pair,f.c,'原线程结束后保留','end-overlap');
@@ -197,6 +213,36 @@ test('旧连接快照不能借用新连接相同的修订号，过时代次不�
   assert.equal(rpc.closed,false,'过时调用者不能替换或关闭已核验的共享连接');assert.equal((f.client as any).clients.get(normalizedHome(f.domain.configHome)),current);
   const [stale,valid]=await Promise.allSettled([f.client.registration(f.domain.configHome,{...f.domain,pid:f.domain.pid+1},root.id),f.client.registration(f.domain.configHome,f.domain,root.id)]);
   assert.equal(stale.status,'rejected');assert.equal((stale as PromiseRejectedResult).reason.code,'daemon_identity_changed');assert.equal(valid.status,'fulfilled');
+
+  let scans=0;
+  t.mock.method(rpc,'request',async(method:string)=>{
+    if(method==='thread/loaded/list'){scans++;return {data:[root.id]};}
+    return {thread:root};
+  });
+  const expired=f.client.scan(f.domain.configHome,{...f.domain,procStart:'expired'},true);
+  const verified=f.client.scan(f.domain.configHome,f.domain,true);
+  await assert.rejects(expired,{code:'daemon_identity_changed'});
+  assert.equal(await verified,current);
+  assert.equal(scans,1);
+});
+
+for(const defect of ['cursor','identity','deadline'] as const)test(`不完整的 daemon 列表不能结束当前的租约：${defect}`,async t=>{
+  const f=await setup(t),root=thread('live-lease');await f.client.applySnapshot(f.domain,[root]);
+  const peer=f.store.find('codex',root.id)!,binding=f.store.bindings.current(peer.id);
+  let clock=0,calls=0;
+  t.mock.method(performance,'now',()=>clock);
+  const rpc={closed:false,close(){this.closed=true;},request:async(method:string)=>{
+    calls++;
+    if(method==='thread/read')return {thread:thread('unrelated')};
+    if(defect==='deadline')clock+=30_001;
+    return {data:[],nextCursor:'next',...(defect==='identity'?{data:['listed'],nextCursor:null}:{})};
+  }};
+  const connection={...f.domain,rpc,at:0,revision:0,threads:[root]};
+  (f.client as any).clients.set(normalizedHome(f.domain.configHome),connection);
+  await assert.rejects(f.client.scan(f.domain.configHome,f.domain,true),{code:'daemon_snapshot_incomplete'});
+  assert.equal(calls,defect==='deadline'?1:2);
+  assert.deepEqual(f.store.bindings.current(peer.id),binding);
+  assert.equal(connection.at,0);
 });
 
 test('持续连接扫描复用已核验原生代次，断线或调用代次变化仍重新核验',async t=>{
@@ -240,6 +286,37 @@ test('daemon 已死且端点先被停用仍结束持久租约；同一线程新�
   f.store.deactivate(peer.id);await (f.client as any).endDead(f.domain.configHome,f.domain);
   assert.equal(f.store.bindings.current(peer.id),undefined);assert.equal(f.store.pairFor(peer.id)?.id,pair.id);assert.equal(f.store.message(message.id).state,'accepted');
   await f.client.applySnapshot(f.domain,[root]);assert.equal(f.store.find('codex',root.id)!.id,peer.id);assert.equal(f.store.pairFor(peer.id)?.id,pair.id);assert.equal(f.store.message(message.id).state,'accepted');
+});
+
+test('旧代次结束只关闭原租约，较新的共享连接和线程保持可用',async t=>{
+  const f=await setup(t),root=thread('old-thread'),active=thread('active-thread'),old={...f.domain,procStart:'0'};
+  await f.client.applySnapshot(old,[root]);
+  await f.client.applySnapshot(f.domain,[active]);
+  const peer=f.store.find('codex',root.id)!,current=f.store.find('codex',active.id)!;
+  const rpc={closed:false,close(){this.closed=true;},request:async()=>({thread:active})};
+  const connection={...f.domain,rpc,at:Date.now(),revision:0,threads:[active]};
+  (f.client as any).clients.set(normalizedHome(f.domain.configHome),connection);
+  await f.client.ended(peer);
+  assert.equal(f.store.bindings.current(peer.id),undefined);
+  assert.equal(f.store.peer(peer.id).state,'offline');
+  assert.equal(connection.revision,0);
+  assert.ok(connection.at);
+  assert.equal((await f.client.registration(f.domain.configHome,f.domain,active.id)).sessionId,active.id);
+  assert.ok(f.store.bindings.current(current.id));
+});
+
+test('旧代次死亡探测迟到时不写入新租约的连续性记录',async t=>{
+  const f=await setup(t),root=thread('moving-thread'),old={...f.domain,procStart:'0'};
+  await f.client.applySnapshot(old,[root]);
+  const peer=f.store.find('codex',root.id)!;
+  f.store.pair(f.c.id,peer.id);
+  const checking=(f.client as any).endDead(f.domain.configHome,f.domain);
+  f.store.adopt(peer.id,daemonRegistration(root,f.domain));
+  const current=f.store.bindings.current(peer.id);
+  await checking;
+  assert.ok(current);
+  assert.deepEqual(f.store.bindings.current(peer.id),current);
+  assert.equal(f.store.setting('daemonContinuity:'+peer.id),undefined);
 });
 
 test('未变化 daemon 快照不写数据库；其他线程结束不误拒当前入站，结束墓碑阻止旧列表复活',async t=>{

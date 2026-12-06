@@ -106,6 +106,16 @@ test('损坏、轮换或超过读取上限的父会话历史保留待确认项',
   assert.deepEqual(f.read(rotated),[]);
 });
 
+test('长会话头、空白和损坏行不会抹掉缺口后重新建立的子代理读取证明',t=>{
+  const f=fixture(t),head={...meta,payload:{...meta.payload,base_instructions:'很长的指令😀'.repeat(12000)}};
+  writeFileSync(f.file,' \r\n'+JSON.stringify(head)+'\r\n');f.append(event('task_started'));
+  const before=f.completion('before');f.append(v1(),output());
+  appendFileSync(f.file,'\t\r\n');assert.deepEqual(f.read(before),[before.key]);
+  appendFileSync(f.file,'{缺口}\r\n');f.append(event('task_started'));
+  const after=f.completion('after');f.append(v1(),output());
+  assert.deepEqual(f.read(before,after),[after.key]);
+});
+
 test('长轮次可分别确认同一子代理的两次完成',async t=>{
   const f=fixture(t),expired=f.completion('expired');
   f.append(nativeCompleted(expired.childTurnId),v2Meta,nativeResult(1),sampled(1));

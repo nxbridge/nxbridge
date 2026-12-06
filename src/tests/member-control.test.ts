@@ -21,9 +21,10 @@ import { processIdentity } from '../process/process.js';
 import { recordOwnedProcess, releaseOwnedProcess, type OwnedProcessRecord } from '../process/owned-processes.js';
 import { CodexDirectDelivery } from '../hosts/codex/codex-direct.js';
 import { listenBroker } from '../ipc/ipc.js';
+import {composerAuthority} from './support/composer.js';
 
 const actor=(host:Host,sessionId:string):Actor=>({host,sessionId,callId:'control'});
-const change=(broker:Broker,who:Actor,target:'self'|'partner',enabled:boolean,human=false)=>broker.dispatch('member.switch',{actor:who,target,enabled,user_requested:true,...(human?{origin:'composer'}:{})});
+const change=async(broker:Broker,who:Actor,target:'self'|'partner',enabled:boolean,human=false)=>broker.dispatch('member.switch',{...(human&&who.host==='claude'?await composerAuthority(broker,who):{actor:who}),target,enabled,user_requested:true,...(human?{origin:'composer'}:{})});
 
 for(const host of ['codex','claude'] as const)test(host+' 关闭后保留配对和消息，拒绝新发送、窗口退出不恢复，自己开启后继续原消息',async t=>{
   const f=fixture(t),target=host==='codex'?f.x:f.c,source=host==='codex'?f.c:f.x,pair=f.store.pair(f.c.id,f.x.id),message=f.store.accept(pair,source,'关闭前的原消息','before');

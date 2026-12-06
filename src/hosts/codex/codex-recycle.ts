@@ -15,6 +15,7 @@ import { managedRuntimeNativeState, managedRuntimeState, removeManagedRuntime, r
 import type { CodexThread } from './adapter.js';
 import { catalogCodexThreads } from './codex-evidence.js';
 import { codexServerVersion } from './codex-client-identity.js';
+import { hostVersion } from '../host-version.js';
 import { verifyCodexNativeGeneration, verifyDedicatedCodex } from './codex-isolation.js';
 import { codexParent, codexSubagent } from './codex-lineage.js';
 import { loadedCodexThreads } from './codex-restart.js';
@@ -187,7 +188,7 @@ export async function collectCodexRecycleEvidence(options:CollectOptions):Promis
       &&(record.native?.pid===old.pid&&record.native.startedAt===old.procStart||record.identity.pid===old.pid&&record.identity.startedAt===old.procStart)))
       throw authorityError();
     evidenceSource='process';
-    const native=await verifyCodexNativeGeneration(runtime);
+    const native=await verifyCodexNativeGeneration(runtime,home);
     await verifyDedicatedCodex(runtime.endpoint,native);
     const observedHome=await nativeConfigHome(native,'codex');
     if(observedHome&&!sameDirectory(observedHome,runtime.configHome))throw new BridgeError('original_home_changed','当前原生后台与记录的原配置目录不一致。');
@@ -195,7 +196,7 @@ export async function collectCodexRecycleEvidence(options:CollectOptions):Promis
     rpc??=await options.connect(runtime.endpoint);
     const connection=rpc;
     const version=codexServerVersion(rpc);
-    if(!version||runtime.version&&!runtime.version.includes(version))throw new BridgeError('profile_version_unsupported','原原生代次未能确认原安装版本。');
+    if(!version||runtime.version&&hostVersion(runtime.version)!==version)throw new BridgeError('profile_version_unsupported','原原生代次未能确认原安装版本。');
     runtime.version=version;
     loaded??=await loadedCodexThreads(rpc);
     const registry=loaded;
@@ -281,7 +282,7 @@ export async function stopCodexRecycleOld(home:string,old:CodexRecycleGeneration
   const boot=currentLinuxBootId();
   if(old.bootId&&boot&&old.bootId!==boot)throw authorityError();
   if(!record||!owners(home,old).length)throw authorityError();
-  const native=await verifyCodexNativeGeneration(record.value);
+  const native=await verifyCodexNativeGeneration(record.value,home);
   await verifyDedicatedCodex(record.value.endpoint,native);
   await stopOwnedProcess(native,{deadline,force,beforeSignal:()=>{
     if(Date.now()>=deadline||!exactOld(home,old)||!owners(home,old).length)throw authorityError();
@@ -290,7 +291,7 @@ export async function stopCodexRecycleOld(home:string,old:CodexRecycleGeneration
 }
 
 
-export async function retireCodexRecycleOld(home:string,old:CodexRecycleGeneration,guard:()=>void,work?:CodexRecycleWork):Promise<void> {
+export async function retireCodexRecycleOld(home:string,old:CodexRecycleGeneration,guard:()=>void,work?:CodexRecycleWork):Promise<string|undefined> {
   if(await inspectCodexRecycleOld(home,old)!=='dead')throw authorityError();
   const record=exactOld(home,old);
   const scope=owners(home,old);
@@ -309,7 +310,7 @@ export async function retireCodexRecycleOld(home:string,old:CodexRecycleGenerati
         &&current.windowsHolder?.startedAt===owner.windowsHolder?.startedAt))throw authorityError();
     });
   }
-  if(record){guard();await removeOwnedSocket(home,record.value.endpoint);guard();removeManagedRuntime(record);}
+  if(record){guard();const note=await removeOwnedSocket(home,record.value.endpoint);guard();removeManagedRuntime(record);return note;}
 }
 
 export async function inspectCodexRecycleLaunch(home:string,peer:Peer,intent:CodexRecycleLaunch):Promise<
@@ -327,6 +328,6 @@ export async function inspectCodexRecycleLaunch(home:string,peer:Peer,intent:Cod
   const fresh=codexRecycleRuntimeGeneration(runtime),scope=owners(home,fresh);
   if(!scope.some(owner=>owner.peerId===peer.id&&(owner.native?.pid===fresh.pid&&owner.native.startedAt===fresh.procStart
     ||owner.identity.pid===fresh.pid&&owner.identity.startedAt===fresh.procStart)))return {kind:'unknown'};
-  await verifyDedicatedCodex(runtime.endpoint,await verifyCodexNativeGeneration(runtime));
+  await verifyDedicatedCodex(runtime.endpoint,await verifyCodexNativeGeneration(runtime,home));
   return {kind:'matched',fresh};
 }

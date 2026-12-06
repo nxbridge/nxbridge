@@ -5,7 +5,7 @@ import { call, read, captureContext, markContextEnd, setModVersion, observePermi
 import { observeAutoDecision, autoModeText } from './auto-mode.js';
 import { switchStart, switchCall, switchCommand, SWITCH_COMMAND } from './switch.js';
 import { pairingStart, pairingCall, partnerProfileCall, pairingCommand, choosePartner, lostReasonText, lostPartnerName, openPartnerCall, setPairingInteractive, pickInChat, pairingModelResult, noPairOptionsText } from './pairing.js';
-import { nativeFormCall, nativeFormFailure } from './native-form.js';
+import { nativeFormCall, nativeFormFailure, isNativeForm } from './native-form.js';
 import { recoveryStart, recoveryCall, recoveryCompact, compactions } from './recovery.js';
 import { MOD_REVISION } from './integration-revision.js';
 import { deliverNotice, noticePrompt, noticeFailure, isMonitorRecipient, preSubmitBusy, retryable, hasHeld, takeHeld, settleHeld, noticePickup, upgradeHeld } from './notices.js';
@@ -36,6 +36,17 @@ const INTEGRATION_TEXT = {
     nxbridge: 'Codex 已信任新版 hooks，但这个后台 Codex 会话还在用旧版：nxbridge 会在它空闲时自动按原会话重启，不用你操作',
     user: issue => `Codex 已信任新版 hooks，但你开的这个 Codex 窗口${issueName(issue)}还在用旧版：等它空闲后退出，再${resumeStep(issue)}`,
     unknown: 'Codex 已信任新版 hooks，但该会话还在用旧版：nxbridge 后台的 Codex 会在空闲时自动按原会话重启；你自己开的 Codex 窗口请退出后恢复原会话',
+  },
+
+  legacy_ipc_retired: {
+
+    nxbridge: issue => !issue ? '有 nxbridge 后台会话还在用升级前的旧组件，已和新版断开：按 /nxbridge 里的命令处理'
+      : issue.host === 'claude' ? `后台 Claude 里的 nxbridge 备用组件还是升级前的旧版，已和新版断开：运行 nxbridge open claude --member ${issue.peerId} 接到前台，关闭后用 /resume 重新打开`
+      : '后台 Codex 还在用升级前的旧组件，已和新版 nxbridge 断开：等它空闲后在 Codex 之外的终端运行 '+(typeof issue.peerId === 'string' && issue.peerId ? `nxbridge restart codex --member ${issue.peerId}` : 'nxbridge restart codex（多个配对时加 --member，成员 ID 见 /nxbridge）')+'，按原会话重启它',
+    user: issue => !issue ? '你开的几个窗口还在用升级前的 nxbridge 旧组件，已和新版断开：逐个按 /nxbridge 里的说明处理'
+      : issue.host === 'claude' ? `你开的 Claude 窗口${issueName(issue)}里的 nxbridge 备用组件还是升级前的旧版，已和新版断开：把那个窗口关闭后重新打开（/resume 可回到原会话）`
+      : `你开的 Codex 窗口${issueName(issue)}还在用升级前的旧组件，已和新版 nxbridge 断开：等它空闲后退出，再${resumeStep(issue)}`,
+    unknown: '有会话还在用升级前的 nxbridge 旧组件，已和新版断开：你自己开的窗口关闭后恢复原会话；nxbridge 后台的按 /nxbridge 里的命令处理',
   },
 
 
@@ -396,6 +407,9 @@ const ROUTING_NOTE = [
   "pair turn end: partner sees only your msgs, not your final text -> report results by msg before ending. you own open authorized work -> keep going, never end on a bare ack. waiting on partner -> [reply] msg naming next step + who acts; blocked -> say blocker + who must act",
   "continuity: after compact/resume keep latest partner tasks/decisions as faithfully as user prompts (goal, bar, remaining work, status proposed/implemented/verified, next step, approvals/revocations + full msg ids). long task: CURRENT file outside repo (register path: checkpoint tool) = latest state only, rewrite dont append (drop finished narrative, keep evidence refs next steps rely on, short); update at stage changes + at once on a new partner task/decision/approval; after compact read it + re-read msg ids from recovery facts / CURRENT via nxbridge read_messages before acting/stopping; ask for resend only if still missing. state/msgs unreadable -> hold only steps relying on lost approval/budget/ownership, rest goes on",].join('\n');
 
+
+
+async function rootOnlyFallback($,e,next){return e.agentId?{deny:'nxbridge '+e.tool.slice('mcp__plugin_nxbridge_codex__'.length)+': root session only'}:next(e);}
 export function register(on) {
   const turns=new Map();
   const humanTurns=new HumanTurns();
@@ -516,7 +530,8 @@ export function register(on) {
     const before=human?humanInput?.before:undefined;
     let result;
     try{result=await noticePrompt($,e,async changed=>questionSubmit($,wake?await attachHeld(changed):changed,next),completion,input);}
-    catch(error){if(context)completion.dropped(context,input);if(entries.length)await settleHeld($,entries,heldContext,'unknown',String(error?.message??error));throw error;}
+    catch(error){if(context)completion.dropped(context,input);if(humanInput&&!human)humanTurns.yieldTo(context,humanInput,e.text);if(entries.length)await settleHeld($,entries,heldContext,'unknown',String(error?.message??error));throw error;}
+    if(humanInput&&!human)humanTurns.yieldTo(context,humanInput,typeof result?.text==='string'?result.text:e.text);
     if(context&&result?.drop!==undefined)completion.dropped(context,input);
     if(entries.length){
 
@@ -533,8 +548,11 @@ export function register(on) {
     return nativeFormCall($,e,next);
   }).catch(nativeFormFailure);
   on('tool.call',async($,e,next)=>{
-    const health=await healthFor($,e,turns,agentProgress),context=health?.context,turnId=health?.turnId,work=!/receive_messages$/.test(e.tool??'');
-    const value=health&&(e.agentId?health:{context,turnId,toolId:e.tool_use_id});
+    const health=await healthFor($,e,turns,agentProgress),turnId=health?.turnId,work=!/receive_messages$/.test(e.tool??'');
+
+
+    const own=isNativeForm(e),context=own&&!turnId?undefined:health?.context;
+    const value=context&&(e.agentId?health:{context,turnId,toolId:e.tool_use_id});
     const bridgeSend=e.tool==='SendMessage'&&typeof e.to==='string'&&e.to.trim().toLowerCase()===ADDRESS;
     if(context&&turnId)completion.action(completion.current(context,turnId),e.tool,e.tool_use_id,bridgeSend);
     if(value&&e.tool_use_id)activeCalls.set(e.tool_use_id,{...value,delegation:['Agent','Task'].includes(e.tool)});
@@ -543,6 +561,7 @@ export function register(on) {
     if(context&&syncContext!==context){syncContext=context;syncCheckedAt=Date.now();}
     let result;
     try{result=await questionCall($,e,next);}finally{if(e.tool_use_id)activeCalls.delete(e.tool_use_id);if(context&&turnId&&!e.agentId)completion.finished(completion.current(context,turnId),e.tool,bridgeSend);if(context&&(!e.agentId||currentProgress(health,turns)))progress(context,turnId,e.agentId?'progress':'tool_end',e.agentId?undefined:e.tool_use_id,work);}
+    if(own)return result;
     if(!result?.deny){const note=receiptNote(e);if(note)result={...result,context:[...(result?.context??[]),note]};}
 
     if(!e.agentId&&!result?.deny&&hasHeld()){
@@ -567,6 +586,17 @@ export function register(on) {
   on('tool.call', {tool:'mcp__nxbridge__recover_partner'}, recoveryCall);
   on('tool.call', {tool:'mcp__nxbridge__set_enabled'}, switchCall);
   on('tool.call', {tool:'mcp__nxbridge__reload_plugins'}, async ($, e, next) => reloadCall($, e, next, () => receiptCause(receiptState)));
+
+
+  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__read_messages'}, rootOnlyFallback);
+  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__receive_messages'}, rootOnlyFallback);
+  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__checkpoint'}, rootOnlyFallback);
+  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__recover_partner'}, rootOnlyFallback);
+  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__set_enabled'}, rootOnlyFallback);
+  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__config'}, rootOnlyFallback);
+  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__choose_partner'}, rootOnlyFallback);
+  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__select_partner'}, rootOnlyFallback);
+  on('tool.call', {tool:'mcp__plugin_nxbridge_codex__partner_profile'}, rootOnlyFallback);
   on('session.compact', recoveryCompact);
   on('session.start', async ($, e, next) => {
     interactive=e.isInteractive===true;setPairingInteractive(interactive);
@@ -596,7 +626,7 @@ export function register(on) {
       let monitoring = false;
       let checkingStatus = false;
       let inboundTicks = 0;
-      let noticeFailureText,shownStuckSession;
+      let noticeFailureText,noticeDenied=false,shownStuckSession;
       const provided=new Map(),outageClaims=new Map();
 
 
@@ -604,7 +634,7 @@ export function register(on) {
 
 
       const retries=new Map();let failedNotice;
-      const showFailure=(id,text)=>{noticeFailureText=text;failedNotice=id;$.ui.status(text);};
+      const showFailure=(id,text)=>{noticeFailureText=text;noticeDenied=false;failedNotice=id;$.ui.status(text);};
       const reportNotice=(id,state,error)=>{
 
         if(state==='cancelled'){provided.delete(id);retries.delete(id);return;}
@@ -621,7 +651,7 @@ export function register(on) {
         if(state==='submitted')return;
 
         noticeFailureText=`运行时通知${state==='denied'?'被宿主策略拒绝':'未确认'}${error?'：'+error:''}`;
-        failedNotice=state!=='denied'?id:undefined;
+        failedNotice=state!=='denied'?id:undefined;noticeDenied=state==='denied';
         $.ui.status(noticeFailureText);
       };
       $.clock.every(15_000, async () => {
@@ -690,7 +720,7 @@ export function register(on) {
 
         const currentTurn=completion.current(await captureContext($));
         if(status?.integrationAction&&!currentTurn?.pendingCompletion&&!currentTurn?.pendingConfirmation)await autoReload($,status.integrationAction,async action=>call($,'reload-attempt',{attempt_id:action.attemptId,target_revision:action.targetRevision,context:await captureContext($)}));
-        $.ui.status(noticeFailureText??receiptState.text??(!status ? (strikes >= 2 ? '获取不到 nxbridge 状态，后台服务可能停了：持续 2 分钟会自动请一个 AI 处理（也可自己运行 nxbridge bootstrap）' : undefined)
+        const actionable=receiptState.text??(!status ? (strikes >= 2 ? '获取不到 nxbridge 状态，后台服务可能停了：持续 2 分钟会自动请一个 AI 处理（也可自己运行 nxbridge bootstrap）' : undefined)
           : !status.paired && status.pair_lost ? lostStatusText(status.pair_lost)
           : status.partner?.enabled === false ? 'Codex 的 nxbridge 已关闭，不会向它投递或拉起它（输入 /nxbridge on codex 打开）'
           : status.paused ? '配对已暂停（运行 nxbridge resume' + (status.self?.id ? ' --member ' + status.self.id : '') + ' 恢复）'
@@ -731,7 +761,10 @@ export function register(on) {
           : hostingHoldText(status.partner?.hosting) ? hostingHoldText(status.partner.hosting)
           : strikes >= 8 ? 'Codex 离线超过 2 分钟（运行 nxbridge status 查看）'
 
-          : permissionChangeText(status.partner) || status.partner?.partner_profile?.tier_notice?.message));
+          : undefined);
+        const informational=status?permissionChangeText(status.partner)||status.partner?.partner_profile?.tier_notice?.message:undefined;
+
+        $.ui.status(noticeFailureText&&!(noticeDenied&&actionable)?noticeFailureText:actionable??informational);
         }finally{checkingStatus=false;}
       });
     return next(e);

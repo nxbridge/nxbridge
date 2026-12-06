@@ -1,5 +1,6 @@
-import {activeRuntime,ownsRuntime,runtimeManifest} from '../install/runtime-install.js';
+import {activeRuntime,legacyBrokerRuntime,ownsRuntime,runtimeManifest} from '../install/runtime-install.js';
 import {connectLocalRpc} from '../ipc/ipc.js';
+import {connectLegacyMigrationRpc} from '../ipc/legacy-upgrade.js';
 import type {RpcClient} from '../ipc/rpc.js';
 import {processIdentity,probeProcesses} from '../process/process.js';
 import {BridgeError} from '../shared/errors.js';
@@ -10,8 +11,20 @@ import type {CustodyAcquisition,CustodyOffer} from './broker-custody.js';
 import {startupReservationDeadline} from './broker-startup.js';
 import {custodyAddress,custodyDeadlines,CUSTODY_MANIFEST_ENTRY,emptyCustodyResult,sameGeneration,type CustodyDescriptor,type CustodyGeneration,type CustodyResult} from './custody-protocol.js';
 
-export async function custodyCall<T>(home:string,descriptor:CustodyDescriptor,method:string,deadline:number,timeout=1500):Promise<T>{
-  const rpc=await connectLocalRpc(custodyAddress(home,descriptor.updateId),descriptor.ticket,remainingTime(deadline,2000),2*1024*1024);
+async function connectCustody(home:string,descriptor:CustodyDescriptor,deadline:number):Promise<RpcClient>{
+  const address=custodyAddress(home,descriptor.updateId);
+  try{return await connectLocalRpc(address,descriptor.ticket,remainingTime(deadline,2000),2*1024*1024);}
+  catch(error){
+    if((error as {code?:string}).code!=='ipc_peer_closed')throw error;
+
+    const legacy=await legacyBrokerRuntime(home,deadline);
+    if(!legacy||!sameGeneration(legacy,descriptor.expected))throw error;
+    return connectLegacyMigrationRpc(home,address,descriptor.ticket,descriptor.expected,remainingTime(deadline,5000));
+  }
+}
+
+export async function custodyCall<T>(home:string,descriptor:CustodyDescriptor,method:'status'|'seal'|'abort',deadline:number,timeout=1500):Promise<T>{
+  const rpc=await connectCustody(home,descriptor,deadline);
   try{return await rpc.request<T>(method,{}, {timeout:remainingTime(deadline,timeout)});}finally{rpc.close();}
 }
 
@@ -56,7 +69,7 @@ export class SuccessorCustody implements CustodyAcquisition {
     const {acquisitionDeadline}=custodyDeadlines(descriptor.expiresAt);
     let rpc:RpcClient|undefined;
     try{
-      rpc=await connectLocalRpc(custodyAddress(home,descriptor.updateId),descriptor.ticket,remainingTime(acquisitionDeadline,2000),2*1024*1024);
+      rpc=await connectCustody(home,descriptor,acquisitionDeadline);
       const {offers}=await rpc.request<{offers:CustodyOffer[]}>('claim',{identity,buildId:descriptor.buildId},{timeout:remainingTime(acquisitionDeadline,3000)});
       return new SuccessorCustody(descriptor,rpc,offers);
     }catch{rpc?.close();return;}

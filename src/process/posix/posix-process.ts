@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, readlinkSync, readdirSync } from 'node:fs';
+import {setImmediate as yieldToIo} from 'node:timers/promises';
 import path from 'node:path';
 import {BridgeError} from '../../shared/errors.js';
 import { remainingTime } from '../../shared/time-budget.js';
 import type { ProcessAncestry, ProcessIdentity } from '../process.js';
+import {parseLsofFields} from './darwin-native.js';
 
 const execute=promisify(execFile);
 export const psEnvironment=(platform=process.platform):NodeJS.ProcessEnv=>{
@@ -15,17 +17,49 @@ export const psEnvironment=(platform=process.platform):NodeJS.ProcessEnv=>{
 };
 
 export const PS_IDENTITY_FIELDS='pid=,ppid=,stat=,lstart=,comm=';
+
+export const normalizePsStart=(start:string)=>/^\s*[A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d+:\d+:\d+\s+\d{4}\s*$/.test(start)?
+  start.trim().split(/\s+/).map((value,index)=>index===2?value.padStart(2,' '):value).join(' '):start;
 export function parsePsProcess(line:string):ProcessIdentity|undefined{
   const match=/^\s*(\d+)\s+(\d+)\s+(\S+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d+:\d+:\d+\s+\d{4})\s+(.+?)\s*$/.exec(line);
   if(!match||!Number.isFinite(Date.parse(match[4]+' UTC')))return;
-  const image=match[5]!,startedAt=match[4]!;
+  const image=match[5]!,startedAt=normalizePsStart(match[4]!);
   return{pid:Number(match[1]),parentPid:Number(match[2]),state:match[3]![0],name:path.posix.basename(image),startedAt,procStart:startedAt,...(path.posix.isAbsolute(image)?{image}:{})};
 }
-export function parseProcProcess(pid:number,stat:string,image?:string):ProcessIdentity{
+export interface LinuxProcess extends ProcessIdentity {group:number;session:number}
+export function parseProcMetadata(pid:number,stat:string,image?:string):LinuxProcess{
 
   const start=stat.indexOf('('),end=stat.lastIndexOf(')'),fields=stat.slice(end+2).trim().split(/\s+/),parentPid=Number(fields[1]),generation=fields[19];
   if(start<0||end<start||Number(stat.slice(0,start).trim())!==pid||!/^\d+$/.test(generation??'')||!Number.isSafeInteger(parentPid)||parentPid<0||!fields[0])throw new BridgeError('process_identity_invalid','无法解析 Linux 原生进程身份。');
-  return{pid,parentPid,name:stat.slice(start+1,end),startedAt:generation!,procStart:generation!,state:fields[0],...(image?{image}:{})};
+  const group=Number(fields[2]),session=Number(fields[3]);
+  if(!Number.isSafeInteger(group)||group<0||!Number.isSafeInteger(session)||session<0)throw new BridgeError('process_identity_invalid','无法解析 Linux 原生进程组。');
+  return{pid,parentPid,name:stat.slice(start+1,end),startedAt:generation!,procStart:generation!,state:fields[0],group,session,...(image?{image}:{})};
+}
+export function parseProcProcess(pid:number,stat:string,image?:string):ProcessIdentity{
+  const {group:_group,session:_session,...identity}=parseProcMetadata(pid,stat,image);return identity;
+}
+
+const linuxStat=(pid:number)=>readFileSync('/proc/'+pid+'/stat','utf8');
+
+const linuxImage=(pid:number)=>readlinkSync('/proc/'+pid+'/exe');
+export function readLinuxProcess(pid:number,includeImage=true):LinuxProcess|undefined{
+  let source:string;try{source=linuxStat(pid);}catch(error){if(missing(error))return;throw error;}
+  let image:string|undefined;if(includeImage)try{image=linuxImage(pid);}catch{                            }
+  return parseProcMetadata(pid,source,image);
+}
+
+
+export async function selectLinuxProcesses(select:(value:LinuxProcess)=>boolean,deadline:number,includeImage=true):Promise<LinuxProcess[]>{
+  const rows:LinuxProcess[]=[];let batch=0;
+  for(const name of readdirSync('/proc')){
+    if(!/^\d+$/.test(name))continue;
+    if(batch++%64===0){remainingTime(deadline,2000);await yieldToIo();}
+    const row=readLinuxProcess(Number(name),false);
+    if(!row||ended(row)||!select(row))continue;
+    if(includeImage)try{row.image=linuxImage(row.pid);}catch{                       }
+    rows.push(row);
+  }
+  return rows;
 }
 
 interface PosixReader {
@@ -34,7 +68,7 @@ interface PosixReader {
   stat:(pid:number)=>string;
   image:(pid:number)=>string;
 }
-const reader:PosixReader={platform:process.platform,ps:execute,stat:pid=>readFileSync('/proc/'+pid+'/stat','utf8'),image:pid=>realpathSync('/proc/'+pid+'/exe')};
+const reader:PosixReader={platform:process.platform,ps:execute,stat:linuxStat,image:linuxImage};
 const missing=(error:unknown)=>['ENOENT','ESRCH'].includes((error as NodeJS.ErrnoException).code??'');
 const ended=(row:ProcessIdentity)=>['Z','X'].includes(row.state??'');
 export async function readPosixAncestry(pid:number,depth:number,deadline:number,io:PosixReader=reader):Promise<ProcessAncestry>{
@@ -73,22 +107,17 @@ export async function readPosixAncestry(pid:number,depth:number,deadline:number,
     let stdout:string;
     try{({stdout}=await io.ps('/usr/sbin/lsof',['-nP','-a','-p',pids.join(','),'-d','txt','-F0pftn'],{timeout:remainingTime(deadline,2000),env:psEnvironment('darwin'),maxBuffer:1024*1024}));}
     catch(error){const value=error as {code?:number;stdout?:string;signal?:unknown;killed?:boolean};if(value.code!==1||value.signal||value.killed)throw error;stdout=value.stdout??'';}
-    const images=new Map<number,Set<string>>();let pid=0,fd='',type='';
-    for(const field of stdout.split('\0')){
-      const line=field.replace(/^\n+/,''),value=line.slice(1);
-      if(line[0]==='p'){pid=Number(value);fd='';type='';}
-      else if(line[0]==='f'){fd=value;type='';}
-      else if(line[0]==='t')type=value;
-      else if(line[0]==='n'&&fd==='txt'&&type==='REG'&&path.posix.isAbsolute(value)&&path.posix.basename(value)===kernel.get(pid)?.name){
-        const candidates=images.get(pid)??new Set<string>();candidates.add(value);images.set(pid,candidates);
-      }
+    const images=new Map<number,Set<string>>();
+    for(const {pid,fd,type,name} of parseLsofFields(stdout)){
+      if(fd!=='txt'||type!=='REG'||!name||!path.posix.isAbsolute(name)||!matchesKernelName(kernel.get(pid)?.name,path.posix.basename(name)))continue;
+      const candidates=images.get(pid)??new Set<string>();candidates.add(name);images.set(pid,candidates);
     }
     for(const value of renamed){
       const native=kernel.get(value.pid);if(!native)continue;
       if(native.startedAt!==value.startedAt)throw new BridgeError('process_identity_unknown','进程代次在程序映像核验期间变化。');
 
-      if(/\s/.test(value.name))value.name=native.name;
       const candidates=images.get(value.pid);if(candidates?.size===1)value.image=[...candidates][0];
+      if(/\s/.test(value.name)||value.name===native.name&&value.image)value.name=value.image?path.posix.basename(value.image):native.name;
     }
   }
 
@@ -107,4 +136,10 @@ export async function readPosixAncestry(pid:number,depth:number,deadline:number,
     }
   }
   return{ancestors,complete,reason,source:io.platform==='linux'?'proc':'ps'};
+}
+
+function matchesKernelName(kernel:string|undefined,name:string):boolean{
+
+  if(kernel===undefined)return false;
+  return name===kernel||Buffer.byteLength(kernel)===16&&name.startsWith(kernel);
 }

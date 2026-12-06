@@ -72,7 +72,7 @@ for(const host of ['codex','claude'] as const)test(host+' 错误身份、未完�
   fs.writeFileSync(f.file,body(host,'wrong-session'),'utf8');f.record();assert.equal(await f.state(),'unknown');
   fs.writeFileSync(f.file,body(host,'history'),'utf8');f.record();assert.equal(await f.state(),'present');
   fs.writeFileSync(f.file,body(host,'wrong-session'),'utf8');assert.equal(await f.state(),'unknown');f.record();fs.unlinkSync(f.file);assert.equal(await f.state(),'unknown');
-  fs.writeFileSync(f.file,'{"session','utf8');f.record();assert.equal(f.store.setting(sessionHistoryKey(f.peer.id)),null);fs.unlinkSync(f.file);
+  fs.writeFileSync(f.file,'{"session','utf8');f.record();assert.equal(f.store.setting(sessionHistoryKey(f.peer.id)),undefined);fs.unlinkSync(f.file);
   fs.mkdirSync(f.file);f.record();assert.equal(await f.state(),'unknown');
 });
 
@@ -285,7 +285,7 @@ test('异步核验期间凭据失效时不能恢复旧凭据或返回删除证�
     if(!changed){changed=true;f.store.setSetting(sessionHistoryKey(f.peer.id),null);}
     return entries;
   }) as typeof fs.promises.readdir);
-  assert.equal(await f.state(),'unknown');assert.equal(f.store.setting(sessionHistoryKey(f.peer.id)),null);
+  assert.equal(await f.state(),'unknown');assert.equal(f.store.setting(sessionHistoryKey(f.peer.id)),undefined);
 });
 
 test('低成本核验门槛仅接受有作用域凭据且已知路径缺失的成员',t=>{

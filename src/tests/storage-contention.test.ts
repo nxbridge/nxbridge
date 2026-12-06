@@ -33,6 +33,48 @@ test('健康写入跨进程等候短暂写锁，WAL 读取不受写事务阻塞'
   assert.ok(performance.now()-began>=400,'必须真正等待超过旧版 300ms 限制');assert.equal(f.store.setting('contention-proof'),true);
 });
 
+test('结构已迁移且没有悬空记录时可以在其他进程持写锁期间打开账本',async t=>{
+  const f=healthFixture(t),{release}=await holdWriter(t,f.filename);
+  try{const reader=new Store(f.filename);try{assert.equal(reader.pairFor(f.x.id)?.id,f.pair.id);}finally{reader.close();}}
+  finally{await release();}
+});
+
+test('保存点丢弃局部通知，已提交的通知故障不覆盖写入结果，SQLite 自行回滚保留触发错误',t=>{
+  const f=healthFixture(t),sql=(f.store as any).db as DatabaseSync;
+  const effects:string[]=[];
+  f.store.onCooperationChange=()=>effects.push('合作状态');
+  f.store.onPeerReady=peer=>effects.push('就绪:'+peer.id);
+  f.store.updatePeer(f.x.id,{state:'busy'});effects.length=0;
+  f.store.transaction(()=>{
+    assert.throws(()=>f.store.transaction(()=>{f.store.updatePeer(f.x.id,{state:'ready'});throw Error('内层回滚');}),/内层回滚/);
+    f.store.afterCommit('observer_failure',()=>{throw Error('通知诊断');});
+    f.store.updatePeer(f.x.id,{state:'ready'});
+    assert.deepEqual(effects,[]);
+  });
+  assert.deepEqual(effects,['合作状态','就绪:'+f.x.id]);assert.equal(f.store.peer(f.x.id).state,'ready');
+  assert.ok(f.store.faults.status().some(row=>row.stage==='after_commit:observer_failure'));
+  sql.exec("CREATE TRIGGER fixture_rollback BEFORE INSERT ON settings WHEN NEW.key='rollback-proof' BEGIN SELECT RAISE(ROLLBACK,'原始约束错误'); END");
+  effects.length=0;
+  assert.throws(()=>f.store.transaction(()=>{f.store.updatePeer(f.x.id,{state:'busy'});f.store.transaction(()=>f.store.setSetting('rollback-proof',true));}),/原始约束错误/);
+  assert.deepEqual(effects,[]);assert.equal(f.store.peer(f.x.id).state,'ready');
+  for(const nested of [true,false])assert.throws(()=>f.store.transaction(()=>{
+    f.store.setSetting('rollback-before',true);
+    const abort=()=>f.store.setSetting('rollback-proof',true);
+
+    assert.throws(()=>nested?f.store.transaction(abort):abort(),/原始约束错误/);
+    assert.throws(()=>f.store.setSetting('rollback-after',true),{code:'storage_transaction_rolled_back'});
+    assert.throws(()=>f.store.selections.invalidate(f.x.id),{code:'storage_transaction_rolled_back'});
+  }),{code:'storage_transaction_rolled_back'});
+  assert.equal(f.store.setting('rollback-before'),undefined);assert.equal(f.store.setting('rollback-after'),undefined);
+  assert.throws(()=>updateHealthSnapshot(f.home,'codex','storage-root',undefined,(_health,_value,view)=>{
+    view.setSetting('rollback-before',true);
+    assert.throws(()=>view.setSetting('rollback-proof',true),/原始约束错误/);
+    assert.throws(()=>view.event('rollback-after',{}),{code:'storage_transaction_rolled_back'});
+  }),{code:'storage_transaction_rolled_back'});
+  assert.equal(f.store.setting('rollback-before'),undefined);assert.ok(!f.store.events().some(row=>row.type==='rollback-after'));
+  f.store.transaction(()=>f.store.setSetting('after-rollback',true));assert.equal(f.store.setting('after-rollback'),true);
+});
+
 test('长期写锁有界退出，数字 busy 类型穿过 IPC 后仍只允许明确提交前重试',async t=>{
   const f=healthFixture(t),{release}=await holdWriter(t,f.filename);
 

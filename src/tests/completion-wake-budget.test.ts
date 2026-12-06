@@ -11,6 +11,15 @@ function setup(){
 }
 const peer='foreground',scope='native-scope';
 
+test('人工输入补额不丢弃在途预约，旧预约结算不退还新批次的额度',t=>{
+  t.mock.timers.enable({apis:['Date'],now:100});const {budget}=setup();
+  assert.ok(budget.admit(peer,'queued-before-human',scope));t.mock.timers.tick(10);
+  assert.ok(budget.human(peer,{id:'new-human',at:110}));assert.equal(budget.status(peer).awaitingProof,1);assert.equal(budget.status(peer).used,0);
+  assert.ok(budget.admit(peer,'new-notice',scope));assert.ok(budget.reservedAllowed(peer,'queued-before-human',scope));
+  assert.ok(budget.started(peer,'queued-before-human',scope,'late-turn'));assert.equal(budget.completed(peer,'queued-before-human',scope,'late-turn',true),false);
+  assert.equal(budget.status(peer).used,1);assert.equal(budget.status(peer).awaitingProof,1);
+});
+
 test('确认、承诺和只读工具形成的连续回合不能补充自动完成提醒额度',()=>{
   for(const kind of ['确认消息','继续工作的承诺','只读工具']){
     const f=setup();
@@ -178,7 +187,7 @@ test('有界预约轨迹在每个动作之间重建后仍精确扣额、返还�
     [
       {run:admit(),result:true,used:1,waiting:1},
       {run:b=>b.started(peer,'one',scope,'old-turn'),result:true,used:1,waiting:1},
-      {run:b=>b.human(peer,{id:'fresh-human',at:Date.now()}),result:true,used:0,waiting:0},
+      {run:b=>b.human(peer,{id:'fresh-human',at:Date.now()}),result:true,used:0,waiting:1},
       {run:b=>b.completed(peer,'one',scope,'old-turn',true),result:false,used:0,waiting:0},
       {run:b=>b.human(peer,{id:'fresh-human',at:Date.now()}),result:false,used:0,waiting:0},
       {run:admit('next'),result:true,used:1,waiting:1},

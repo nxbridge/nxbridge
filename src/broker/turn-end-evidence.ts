@@ -15,6 +15,9 @@ const bridge=(item:any)=>['claude','codex'].includes(item?.server??item?.namespa
 export class TurnEndEvidence {
   private traces=new Map<string,TurnTrace>();
   private partners=new Map<string,{scope:string;turnId:string;ids:string[]}>();
+  prune(peers:ReadonlyMap<string,unknown>):void{
+    for(const records of [this.traces,this.partners])for(const id of records.keys())if(!peers.has(id))records.delete(id);
+  }
   observe(peer:Peer,endpoint:Endpoint,message:RpcMessage):void {
     const p=message.params??{},turnId=p.turn?.id??p.turnId,method=message.method;
     let value=this.traces.get(peer.id);

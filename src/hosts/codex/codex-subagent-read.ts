@@ -1,55 +1,16 @@
-import { closeSync, fstatSync, openSync, readSync, statSync, type BigIntStats } from 'node:fs';
-import { open, stat } from 'node:fs/promises';
+import {type BigIntStats} from 'node:fs';
+import {open} from 'node:fs/promises';
+import {currentRollout,matchesRolloutPosition,matchesRolloutSeam,parseCodexRolloutRecord,readRolloutBytesSync,readRolloutSeam,readRolloutSeamSync,rolloutHeader,rolloutPosition,rolloutReads,rolloutSeamDigest,RolloutFrames,sameRollout,sameRolloutVersion,scanRollout,withRolloutSync,type RolloutPosition,type RolloutSeam} from './codex-rollout.js';
 
-export interface CodexSubagentReadFloor {dev:number;ino:number;offset:number;exactIno?:string}
+export type CodexSubagentReadFloor=RolloutPosition;
 export interface CodexSubagentReadCandidate {key:string;agentId:string;childTurnId:string;agentPath?:string;floor:CodexSubagentReadFloor}
 export interface CodexSubagentContinuation {verified:boolean;read:ReadonlySet<string>;continued:ReadonlySet<string>;openTurnId?:string;closedTurnId?:string;lastProgressAt?:number}
 
-const HEADER_BYTES=64*1024,TAIL_BYTES=1024*1024;
-
-function transcriptFloor({dev,ino,size}:BigIntStats):CodexSubagentReadFloor{
-
-  return{dev:Number(dev),ino:Number(ino),offset:Number(size),exactIno:ino.toString()};
-}
-
-function sameTranscript(saved:CodexSubagentReadFloor,current:CodexSubagentReadFloor,allowRoundedIno=false):boolean{
-  return saved.dev===current.dev&&(saved.exactIno===undefined
-    ?(allowRoundedIno||Number.isSafeInteger(saved.ino))&&saved.ino===current.ino:saved.exactIno===current.exactIno);
-}
-
-const transcriptIdentity=({dev,ino,birthtimeNs}:BigIntStats)=>[dev,ino,birthtimeNs].join(':');
-const transcriptStamp=(value:BigIntStats)=>[transcriptIdentity(value),value.size,value.mtimeNs,value.ctimeNs].join(':');
-
-function readBytes(fd:number,offset:number,size:number):Buffer{
-  const buffer=Buffer.allocUnsafe(size);
-  let read=0;
-  while(read<size){
-    const count=readSync(fd,buffer,read,size-read,offset+read);
-    if(!count)break;
-    read+=count;
-  }
-  return buffer.subarray(0,read);
-}
-
-function withTranscript<T>(file:unknown,sessionId:string,work:(fd:number,floor:CodexSubagentReadFloor)=>T):T|undefined{
-  if(typeof file!=='string'||!file||!sessionId)return;
-  let fd:number|undefined;
-  try{
-    fd=openSync(file,'r');
-    const snapshot=fstatSync(fd,{bigint:true}),floor=transcriptFloor(snapshot),{offset}=floor;
-    const head=readBytes(fd,0,Math.min(offset,HEADER_BYTES)),end=head.indexOf(10);
-    if(end<0)return;
-    const row=JSON.parse(head.subarray(0,end).toString('utf8'));
-    if(row.type!=='session_meta'||row.payload?.id!==sessionId)return;
-    const value=work(fd,floor);
-    if(transcriptStamp(statSync(file,{bigint:true}))===transcriptStamp(snapshot))return value;
-  }catch{return;}
-  finally{if(fd!==undefined)closeSync(fd);}
-}
+const TAIL_BYTES=1024*1024;
 
 
 export function captureCodexSubagentReadFloor(file:unknown,sessionId:string):CodexSubagentReadFloor|undefined{
-  return withTranscript(file,sessionId,(_fd,floor)=>floor);
+  return withRolloutSync(file,sessionId,(fd,stat)=>rolloutPosition(stat,readRolloutSeamSync(fd,Number(stat.size))));
 }
 
 const sequence=(value:unknown):number|undefined=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0?value:undefined;
@@ -64,7 +25,7 @@ function v1Result(item:any):string|undefined{
   if(content?.type!=='input_text'||typeof content.text!=='string')return;
   const match=/^<subagent_notification>\n([\s\S]+)\n<\/subagent_notification>$/.exec(content.text);
   if(!match)return;
-  const notice=JSON.parse(match[1]!);
+  let notice:any;try{notice=JSON.parse(match[1]!);}catch{return;}
   if(typeof notice?.agent_path==='string'&&notice.status&&Object.hasOwn(notice.status,'completed'))return notice.agent_path;
 }
 
@@ -79,11 +40,11 @@ function v2Result(item:any):string|undefined{
 export const codexQueuedAgentMetadata=(row:any):boolean=>row.type==='inter_agent_communication_metadata'&&row.payload?.trigger_turn===false;
 export const codexChildResult=(item:any,queued:boolean):string|undefined=>v1Result(item)??(queued?v2Result(item):undefined);
 
-const SAMPLE_WINDOW_BYTES=32*1024*1024,SAMPLE_CHUNK_BYTES=256*1024,MAX_SAMPLE_LINE_BYTES=4*1024*1024,APPEND_SEAM_BYTES=128;
+const SAMPLE_WINDOW_BYTES=32*1024*1024;
 const MODEL_TOOL_TYPES=new Set(['function_call','custom_tool_call','local_shell_call','web_search_call','image_generation_call','computer_call']);
 const START_EVENTS=new Set(['task_started','turn_started']),END_EVENTS=new Set(['task_complete','turn_complete','turn_aborted']);
 const COMPLETION_PREFIX='subagent-completed-';
-const continuationCache=new Map<string,{descriptor:BigIntStats;input:string;cursor:ContinuationCursor;seam:Buffer;proof:CodexSubagentContinuation}>();
+const continuationCache=new Map<string,{descriptor:BigIntStats;input:string;cursor:ContinuationCursor;frames:RolloutFrames;seam:RolloutSeam;proof:CodexSubagentContinuation;headerEnd:number;digests:Map<number,string>}>();
 
 interface SampledChildResult {key:string;sequence:number;turnId?:string}
 interface ChildCompletionInterval {
@@ -94,7 +55,7 @@ interface ChildCompletionInterval {
 }
 
 interface ContinuationCursor {
-  offset:number;start:number;skippingLine:boolean;queued:boolean;mayInfer:boolean;inferredOpen:boolean;
+  start:number;queued:boolean;mayInfer:boolean;inferredOpen:boolean;
   openTurnId?:string;closedTurnId?:string;lastProgressAt?:number;
   read:Set<string>;continued:Set<string>;waitingForTool:Map<string,SampledChildResult>;
   unsampled:Map<string,SampledChildResult>;intervals:Map<string,ChildCompletionInterval>;
@@ -142,42 +103,37 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
   const fd=await open(file,'r').catch(()=>undefined);
   if(!fd)return empty();
   try{
-    const descriptor=await fd.stat({bigint:true}),snapshot=transcriptFloor(descriptor),size=snapshot.offset;
-    const stamp=transcriptStamp(descriptor),cacheKey=JSON.stringify([file,sessionId,expectedTurn]);
+    const descriptor=await fd.stat({bigint:true}),size=Number(descriptor.size),readAt=rolloutReads(fd);
+    if(!descriptor.isFile()||!Number.isSafeInteger(size))return empty();
+    const cacheKey=JSON.stringify([file,sessionId,expectedTurn]);
     const input=JSON.stringify(pending.map(({key,agentId,childTurnId,agentPath,floor})=>[key,agentId,childTurnId,agentPath,floor]));
     const cached=continuationCache.get(cacheKey);
-    const stillCurrent=async()=>transcriptStamp(await stat(file,{bigint:true}))===stamp;
-    if(cached&&cached.input===input&&transcriptStamp(cached.descriptor)===stamp)return await stillCurrent()?cached.proof:empty();
-    const seamAt=async(offset:number)=>{
-      const seam=Buffer.alloc(Math.min(APPEND_SEAM_BYTES,offset));
-      const {bytesRead}=await fd.read(seam,0,seam.length,offset-seam.length);
-      return bytesRead===seam.length?seam:undefined;
-    };
+    if(cached&&cached.input===input&&sameRolloutVersion(cached.descriptor,descriptor)){currentRollout(file,descriptor);return cached.proof;}
 
-    const prior=cached&&cached.input===input&&transcriptIdentity(cached.descriptor)===transcriptIdentity(descriptor)
+    const prior=cached&&cached.input===input&&sameRollout(cached.descriptor,descriptor)
       &&descriptor.size>cached.descriptor.size&&size-cached.cursor.start<=SAMPLE_WINDOW_BYTES+1
-      &&(await seamAt(cached.cursor.offset))?.equals(cached.seam)?cached.cursor:undefined;
+      &&await matchesRolloutSeam(readAt,cached.seam)?cached:undefined;
     const candidates=new Map<number,CodexSubagentReadCandidate[]>();
-    let end=-1;
-    if(!prior){
-      const header=Buffer.alloc(Math.min(size,HEADER_BYTES)),head=await fd.read(header,0,header.length,0);
-      end=header.subarray(0,head.bytesRead).indexOf(10);
-      if(end<0)return empty();
-      const meta=JSON.parse(header.subarray(0,end).toString('utf8'));
-      if(meta.type!=='session_meta'||meta.payload?.id!==sessionId)return empty();
-    }
-    let start=prior?.start??Math.max(end+1,size-TAIL_BYTES)-1;
+    const headerEnd=prior?.headerEnd??(await rolloutHeader(readAt,size,sessionId))?.end;
+    if(headerEnd===undefined)return empty();
+    let start=prior?.cursor.start??Math.max(headerEnd,size-TAIL_BYTES);
+    const digests=new Map(prior?.digests);
     for(const candidate of pending){
       const {floor}=candidate;
-      if(sameTranscript(floor,snapshot,true)&&Number.isSafeInteger(floor.offset)&&floor.offset>end&&floor.offset<size&&size-floor.offset<=SAMPLE_WINDOW_BYTES){
+      if(matchesRolloutPosition(floor,descriptor,true)&&floor.offset>=headerEnd&&floor.offset<size&&size-floor.offset<=SAMPLE_WINDOW_BYTES){
+        if(floor.seam!==undefined){
+          let digest=digests.get(floor.offset);
+          if(digest===undefined){digest=rolloutSeamDigest(prior?.seam.end===floor.offset?prior.seam:await readRolloutSeam(readAt,floor.offset));digests.set(floor.offset,digest);}
+          if(digest!==floor.seam)continue;
+        }
         const atFloor=candidates.get(floor.offset);
         if(atFloor)atFloor.push(candidate);else candidates.set(floor.offset,[candidate]);
-        if(!prior)start=Math.min(start,floor.offset-1);
+        if(!prior)start=Math.min(start,floor.offset);
       }
     }
-    const cursor:ContinuationCursor=prior?structuredClone(prior):{offset:start,start,skippingLine:true,queued:false,mayInfer:start>end,inferredOpen:false,
+    const frames=prior?prior.frames.clone():new RolloutFrames(start,undefined,start>headerEnd&&(await readAt(start-1,1))[0]!==10);
+    const cursor:ContinuationCursor=prior?structuredClone(prior.cursor):{start,queued:false,mayInfer:start>headerEnd,inferredOpen:false,
       read:new Set(),continued:new Set(),waitingForTool:new Map(),unsampled:new Map(),intervals:new Map(),taintedAgents:new Set()};
-    let position=cursor.offset,lineOffset=position,tail=Buffer.alloc(0);
     const {read,continued,waitingForTool,intervals,unsampled,taintedAgents}=cursor;
     const candidateFloors=[...candidates].sort(([left],[right])=>left-right);
     let candidateIndex=0;
@@ -273,44 +229,26 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
         interval.result={key,sequence:resultSequence,turnId:typeof turnId==='string'&&turnId?turnId:undefined};
         if(candidate&&interval.result.turnId){
           waitingForTool.set(key,interval.result);
-          if(sameTranscript(candidate.floor,snapshot))unsampled.set(key,interval.result);
+          if(matchesRolloutPosition(candidate.floor,descriptor))unsampled.set(key,interval.result);
         }
         return;
       }
       const model=modelActivity(row);
       if(model&&(model.sampled!==undefined||model.turnId===cursor.openTurnId))activity(model.turnId,{...model,canInfer:model.sampled!==undefined,at});
     };
-    while(position<size){
-      const chunk=Buffer.allocUnsafe(Math.min(SAMPLE_CHUNK_BYTES,size-position));
-      const {bytesRead}=await fd.read(chunk,0,chunk.length,position);
-      if(!bytesRead)return empty();
-      const buffer=tail.length?Buffer.concat([tail,chunk.subarray(0,bytesRead)]):chunk.subarray(0,bytesRead);
-      let offset=0;
-
-      if(cursor.skippingLine){
-        const newline=buffer.indexOf(10);
-        cursor.skippingLine=newline<0;offset=cursor.skippingLine?buffer.length:newline+1;
-        taintCandidatesBefore(lineOffset+offset);
-      }
-      for(let next;(next=buffer.indexOf(10,offset))>=0;offset=next+1){
-        let row:any;
-        if(next-offset<=MAX_SAMPLE_LINE_BYTES)try{row=JSON.parse(buffer.subarray(offset,next).toString('utf8'));}catch{                   }
-        if(typeof row?.type==='string')accept(row,lineOffset+offset);
-        else evidenceGap(lineOffset+next+1);
-      }
-      if(buffer.length-offset>MAX_SAMPLE_LINE_BYTES){
-        offset=buffer.length;evidenceGap(lineOffset+offset);cursor.skippingLine=true;
-      }
-      tail=Buffer.from(buffer.subarray(offset));
-      position+=bytesRead;lineOffset+=offset;
-    }
-    cursor.offset=lineOffset;
-    const seam=await seamAt(cursor.offset);
-    if(!seam||!await stillCurrent())return empty();
+    await scanRollout(readAt,frames,size,frame=>{
+      if(frame.kind==='prefix'){taintCandidatesBefore(frame.end);return;}
+      const row=frame.kind==='line'?parseCodexRolloutRecord(frame.bytes):null;
+      if(row===undefined)return;
+      if(typeof row?.type==='string')accept(row,frame.start);
+      else evidenceGap(frame.end);
+    });
+    const seam=await readRolloutSeam(readAt,frames.offset);
+    currentRollout(file,descriptor);
     const {openTurnId,closedTurnId,lastProgressAt}=cursor;
-    const proof=tail.length||cursor.skippingLine?empty():{verified:true,read,continued,...(openTurnId?{openTurnId}:{}),...(closedTurnId?{closedTurnId}:{}),
+    const proof=frames.partial?empty():{verified:true,read,continued,...(openTurnId?{openTurnId}:{}),...(closedTurnId?{closedTurnId}:{}),
       ...(lastProgressAt===undefined?{}:{lastProgressAt})};
-    continuationCache.delete(cacheKey);continuationCache.set(cacheKey,{descriptor,input,cursor,seam,proof});
+    continuationCache.delete(cacheKey);continuationCache.set(cacheKey,{descriptor,input,cursor,frames,seam,proof,headerEnd,digests});
     if(continuationCache.size>16)continuationCache.delete(continuationCache.keys().next().value!);
     return proof;
   }catch{return empty();}
@@ -320,17 +258,24 @@ async function readContinuation(file:unknown,sessionId:string,pending:readonly C
 
 export function readCodexSubagentCompletions(file:unknown,sessionId:string,parentTurnId:string,pending:readonly CodexSubagentReadCandidate[]):ReadonlySet<string>{
   if(!parentTurnId||!pending.length)return new Set();
-  return withTranscript(file,sessionId,(fd,end)=>{
-    const candidates=pending.filter(({floor})=>sameTranscript(floor,end)&&Number.isSafeInteger(floor.offset)&&floor.offset>=0&&floor.offset<end.offset);
+  return withRolloutSync(file,sessionId,(fd,stat,header)=>{
+    const size=Number(stat.size);
+    const candidates=pending.filter(({floor})=>matchesRolloutPosition(floor,stat)&&floor.offset>=header.end&&floor.offset<size
+      &&(floor.seam===undefined||floor.seam===rolloutSeamDigest(readRolloutSeamSync(fd,floor.offset))));
     if(!candidates.length)return new Set<string>();
-    const start=Math.max(0,end.offset-TAIL_BYTES),buffer=readBytes(fd,start,end.offset-start);
+    const start=Math.max(header.end,size-TAIL_BYTES),buffer=readRolloutBytesSync(fd,start,size-start);
+    if(buffer.length!==size-start)return new Set<string>();
+    const frames=new RolloutFrames(start,undefined,start>header.end&&readRolloutBytesSync(fd,start-1,1)[0]!==10);
     const matches=new Map<string,{historySequence?:number;read:boolean}>(),ambiguous=new Set<string>();
-    let turn:string|undefined,queuedAgentMetadata=false;
+    let turn:string|undefined,queuedAgentMetadata=false,evidenceFloor=header.end;
+    frames.push(buffer,frame=>{
+      if(frame.kind==='prefix')return;
+      const row=frame.kind==='line'?parseCodexRolloutRecord(frame.bytes):null;
+      if(row===undefined)return;
+      if(!row||typeof row.type!=='string'){
 
-    let offset=start?buffer.indexOf(10)+1:0;
-    if(start&&!offset)return new Set<string>();
-    for(let next;(next=buffer.indexOf(10,offset))>=0;offset=next+1){
-      const row=JSON.parse(buffer.subarray(offset,next).toString('utf8'));
+        matches.clear();ambiguous.clear();queuedAgentMetadata=false;turn=undefined;evidenceFloor=frame.end;return;
+      }
       const payload=row.payload,queued=queuedAgentMetadata;
       queuedAgentMetadata=codexQueuedAgentMetadata(row);
       if(row.type==='event_msg'){
@@ -340,11 +285,12 @@ export function readCodexSubagentCompletions(file:unknown,sessionId:string,paren
         if(['task_complete','turn_complete','turn_aborted','thread_rolled_back'].includes(payload?.type))turn=undefined;
         if(payload?.type==='thread_rolled_back'){matches.clear();ambiguous.clear();}
       }
-      if(row.type==='compacted'){matches.clear();ambiguous.clear();continue;}
-      if(row.type!=='response_item'||!payload)continue;
+      if(row.type==='compacted'){matches.clear();ambiguous.clear();return;}
+      if(row.type!=='response_item'||!payload)return;
       const reference=codexChildResult(payload,queued);
       if(reference){
-        const compatible=candidates.filter(candidate=>start+offset>=candidate.floor.offset&&(candidate.agentId===reference||candidate.agentPath===reference));
+        const compatible=candidates.filter(candidate=>candidate.floor.offset>=evidenceFloor&&frame.start>=candidate.floor.offset
+          &&(candidate.agentId===reference||candidate.agentPath===reference));
         for(const candidate of compatible){
           if(compatible.length!==1||matches.has(candidate.key))ambiguous.add(candidate.key);
           else matches.set(candidate.key,{historySequence:sequence(row.metadata?.history_sequence),read:false});
@@ -356,7 +302,7 @@ export function readCodexSubagentCompletions(file:unknown,sessionId:string,paren
           if(match.historySequence===undefined?sampled===undefined:sampled!==undefined&&sampled>=match.historySequence)match.read=true;
         }
       }
-    }
-    return new Set(turn===parentTurnId?[...matches].filter(([key,match])=>match.read&&!ambiguous.has(key)).map(([key])=>key):[]);
+    });
+    return new Set(!frames.partial&&turn===parentTurnId?[...matches].filter(([key,match])=>match.read&&!ambiguous.has(key)).map(([key])=>key):[]);
   })??new Set();
 }

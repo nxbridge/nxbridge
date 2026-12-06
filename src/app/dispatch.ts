@@ -220,6 +220,7 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
       print(removeWrapper({file}));
       break;
     }
-    default:process.stdout.write(HELP_BODY+'\n'+RECOVERY_HELP+'\n');
+
+    default:process.stderr.write(HELP_BODY+'\n'+RECOVERY_HELP+'\n');throw new BridgeError('unknown_command','未知命令：'+command+'。可用命令见上方说明。');
   }
 }

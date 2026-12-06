@@ -1,4 +1,4 @@
-import { existsSync, globSync } from 'node:fs';
+import {lstatSync,opendirSync,statSync,promises} from 'node:fs';
 import path from 'node:path';
 import type { Store } from '../../storage/store.js';
 import type { BridgeConfig, Peer } from '../../types.js';
@@ -12,13 +12,21 @@ import { hostingKey, type HostingRecord } from '../recovery/session-hosting.js';
 export { partnerConfigHome } from './partner-home.js';
 
 export type RestoreState='resumable'|'gone'|'unverified';
-const histories=new WeakMap<Store,Map<string,RestoreState>>();
+type Observation={state:RestoreState;file?:string;at:number;stale?:true;pending?:true};
+interface RestoreProbe {state:RestoreState;file?:string;continueScan?:true}
+interface RestoreScope {home:string;host:Peer['host'];sessionId:string}
+interface RestoreTarget {sessionId:string;observation:Observation}
+interface RestoreWork {targets:Map<string,RestoreTarget>;done:Promise<void>}
+interface RestoreCache {observations:Map<string,Observation>;background:Map<string,RestoreWork>}
+const caches=new WeakMap<Store,RestoreCache>();
+const observationTtl=30000,cacheLimit=256,syncEntries=256;
+const scopes=(host:Peer['host'])=>host==='codex'?['sessions','archived_sessions']:['projects'];
+const absent=(error:unknown)=>(error as NodeJS.ErrnoException).code==='ENOENT';
 export function refreshRestoreObservations(store:Store,unavailableOnly=false):void{
-  if(!unavailableOnly){histories.delete(store);return;}
-  const cached=histories.get(store);if(cached)for(const [key,state] of cached)if(state!=='resumable')cached.delete(key);
+  for(const current of caches.get(store)?.observations.values()??[])if(!current.pending&&(!unavailableOnly||current.state!=='resumable'))current.stale=true;
 }
 
-export function restorableOwnedPartner(store:Store,peer:Peer,home=partnerConfigHome(store,peer),fresh=false):boolean{
+export function restorableOwnedPartner(store:Store,peer:Peer,home=partnerConfigHome(store,peer),fresh=false,waiting?:Set<Promise<void>>):boolean{
   if(peer.owner!=='nxbridge'||peer.enabled===false||!['root','fork'].includes(peer.kind)||!peer.sessionId||store.pairFor(peer.id)||store.bindings.current(peer.id)?.transitioning)return false;
   const hosting=store.setting<HostingRecord>(hostingKey(peer.id)),auto=store.setting<ClaudeAutoFallback>(claudeAutoKey(peer.id));
 
@@ -26,24 +34,125 @@ export function restorableOwnedPartner(store:Store,peer:Peer,home=partnerConfigH
   if(store.peersForSession(peer.host,peer.sessionId).some(other=>other.id!==peer.id&&store.pairFor(other.id)&&(!home||!partnerConfigHome(store,other)||sameDirectory(home,partnerConfigHome(store,other)!))))return false;
   const endpoint=store.endpoints(peer.id).filter(value=>value.configHome&&home&&sameDirectory(value.configHome,home)).sort((a,b)=>b.seenAt-a.seenAt)[0];
   if(endpoint&&sessionHistoryPath(store,peer,endpoint))return true;
-  let cached=histories.get(store);if(!cached){cached=new Map();histories.set(store,cached);}
-  const key=JSON.stringify([peer.id,peer.sessionId,home&&path.resolve(home)]);
-  if(fresh||!cached.has(key)){cached.set(key,restoreState(peer,home));if(cached.size>256)cached.delete(cached.keys().next().value!);}
-  return cached.get(key)==='resumable';
+  return observeRestore(store,peer,home,fresh,waiting)==='resumable';
 }
-const observations=new Map<string,RestoreState>();
-export function restoreState(peer:Peer,configHome?:string):RestoreState{
-  if(!peer.sessionId)return'gone';
-  if(peer.owner==='user')return'unverified';
-  if(!configHome||!existsSync(configHome))return'unverified';
 
-  if(!/^[a-zA-Z0-9_-]+$/.test(peer.sessionId))return'unverified';
-  try{
-    const patterns=peer.host==='codex'?['sessions/**/rollout-*-'+peer.sessionId+'.jsonl','sessions/'+peer.sessionId+'.jsonl','archived_sessions/**/rollout-*-'+peer.sessionId+'.jsonl']:['projects/**/'+peer.sessionId+'.jsonl'];
-    return patterns.some(pattern=>globSync(pattern,{cwd:configHome}).length)?'resumable':'gone';
-  }catch{return'unverified';}
+export async function verifyOwnedPartnerHistories(store:Store,peers:Peer[],homes?:ReadonlyMap<string,string>):Promise<void>{
+  const waiting=new Set<Promise<void>>();
+  for(const peer of peers)if(peer.owner==='nxbridge')restorableOwnedPartner(store,peer,partnerConfigHome(store,peer,homes?.get(peer.id)),true,waiting);
+  await Promise.all(waiting);
 }
-export function pairLossView(store:Store,peer:Peer,config?:BridgeConfig,fresh=false):(PairLoss&{restore_state:RestoreState})|undefined{
+
+function restoreScope(peer:Peer,home?:string):RestoreScope|undefined{
+  if(peer.owner==='user'||!peer.sessionId||!home||!path.isAbsolute(home)||!/^[a-zA-Z0-9_-]+$/.test(peer.sessionId))return;
+  return{home:path.resolve(home),host:peer.host,sessionId:peer.sessionId};
+}
+function matchesHistory(host:Peer['host'],sessionId:string,base:string,flatSessions:boolean):boolean{
+  if(host==='claude')return base===sessionId+'.jsonl';
+  return flatSessions&&base===sessionId+'.jsonl'||base.startsWith('rollout-')&&base.endsWith('-'+sessionId+'.jsonl');
+}
+const rootsFor=({host,home}:RestoreScope)=>scopes(host).map(name=>path.join(home,name)).reverse();
+
+
+function probeRestore(scope:RestoreScope):RestoreProbe{
+  const {home,host,sessionId}=scope,todo=rootsFor(scope),flat=path.join(home,'sessions'),deadline=performance.now()+10;
+  let examined=0;
+  try{
+    if(!statSync(home).isDirectory())return{state:'unverified'};
+    while(todo.length){
+      const directory=todo.pop()!;let handle:ReturnType<typeof opendirSync>;
+      try{handle=opendirSync(directory,{bufferSize:16});}catch(error){if(absent(error))continue;throw error;}
+      try{
+        let entry;while((entry=handle.readSync())!==null){
+          const filename=path.join(directory,entry.name);
+          if(entry.isFile()&&matchesHistory(host,sessionId,entry.name,directory===flat))return{state:'resumable',file:filename};
+          if(entry.isDirectory())todo.push(filename);
+          if(++examined>=syncEntries||examined%16===0&&performance.now()>=deadline)return{state:'unverified',continueScan:true};
+        }
+      }finally{handle.closeSync();}
+    }
+    return{state:'gone'};
+  }catch{return{state:'unverified'};}
+}
+
+async function scanRestore(scope:RestoreScope,ids:Iterable<string>):Promise<{files:Map<string,string>;failed:boolean}>{
+  const {host,home}=scope,todo=rootsFor(scope),flat=path.join(home,'sessions'),remaining=new Set(ids),files=new Map<string,string>();
+  let failed=false;
+  try{
+    if(!(await promises.stat(home)).isDirectory())return{files,failed:true};
+    while(todo.length&&remaining.size){
+      const directory=todo.pop()!;
+      let handle:Awaited<ReturnType<typeof promises.opendir>>;
+      try{handle=await promises.opendir(directory);}catch(error){if(!absent(error))failed=true;continue;}
+      for await(const entry of handle){
+        const file=path.join(directory,entry.name);
+        if(entry.isDirectory()){todo.push(file);continue;}
+        if(!entry.isFile()||!entry.name.endsWith('.jsonl'))continue;
+        for(const sessionId of remaining)if(matchesHistory(host,sessionId,entry.name,directory===flat)){
+          files.set(sessionId,file);remaining.delete(sessionId);
+        }
+        if(!remaining.size)break;
+      }
+    }
+  }catch{failed=true;}
+  return{files,failed};
+}
+
+export async function restoreState(peer:Peer,configHome?:string):Promise<RestoreState>{
+  if(!peer.sessionId)return'gone';
+  const scope=restoreScope(peer,configHome);if(!scope)return'unverified';
+  const {files,failed}=await scanRestore(scope,[scope.sessionId]);
+  return files.has(scope.sessionId)?'resumable':failed?'unverified':'gone';
+}
+
+function queueRestore(cache:RestoreCache,group:string,key:string,scope:RestoreScope,observation:Observation):Promise<void>{
+  let work=cache.background.get(group);
+  if(!work){
+    const queued=new Map<string,RestoreTarget>();
+    const done=Promise.resolve().then(async()=>{
+      try{
+        while(queued.size){
+          const targets=[...queued].filter(([key,{observation}])=>cache.observations.get(key)===observation);
+          queued.clear();if(!targets.length)continue;
+          const {files,failed}=await scanRestore(scope,targets.map(([,target])=>target.sessionId));
+          for(const [key,{sessionId,observation}] of targets){
+            if(cache.observations.get(key)!==observation)continue;
+            const file=files.get(sessionId);
+            cache.observations.set(key,{state:file?'resumable':failed?'unverified':'gone',file,at:Date.now()});
+          }
+        }
+      }finally{
+        cache.background.delete(group);
+      }
+    });
+    work={targets:queued,done};cache.background.set(group,work);
+  }
+  work.targets.set(key,{sessionId:scope.sessionId,observation});
+  return work.done;
+}
+
+function observeRestore(store:Store,peer:Peer,home:string|undefined,fresh:boolean,waiting?:Set<Promise<void>>):RestoreState{
+  if(!peer.sessionId)return'gone';
+  const scope=restoreScope(peer,home);if(!scope)return'unverified';
+  let cache=caches.get(store);if(!cache){cache={observations:new Map(),background:new Map()};caches.set(store,cache);}
+  const group=JSON.stringify([scope.host,scope.home]),key=JSON.stringify([group,scope.sessionId]),before=cache.observations.get(key),now=Date.now();
+  if(before?.pending){
+    if(waiting)waiting.add(cache.background.get(group)!.done);
+    return'unverified';
+  }
+  if(before&&!fresh&&!before.stale&&now-before.at<observationTtl)return before.state;
+  if(before?.file)try{
+    if(lstatSync(before.file).isFile()){before.at=now;delete before.stale;return'resumable';}
+  }catch(error){if(!absent(error))return'unverified';}
+  const probe:RestoreProbe=cache.background.has(group)?{state:'unverified',continueScan:true}:probeRestore(scope);
+  const pending=probe.continueScan===true;
+  const observation:Observation={state:probe.state,file:probe.file,at:now,...(pending?{pending:true}:{})};
+  cache.observations.delete(key);cache.observations.set(key,observation);
+  if(cache.observations.size>cacheLimit)cache.observations.delete(cache.observations.keys().next().value!);
+  if(pending){const done=queueRestore(cache,group,key,scope,observation);waiting?.add(done);}
+  return probe.state;
+}
+export function pairLossView(store:Store,peer:Peer,config?:BridgeConfig,fresh=false,waiting?:Set<Promise<void>>):(PairLoss&{restore_state:RestoreState})|undefined{
   const loss=pairLoss(store,peer);if(!loss)return;
   const partner=store.getPeer(loss.partner_id);if(!partner)return{...loss,restore_state:'gone'};
   if(loss.reason==='session_deleted'){
@@ -51,10 +160,6 @@ export function pairLossView(store:Store,peer:Peer,config?:BridgeConfig,fresh=fa
     return{...loss,restore_state:partner.sessionId===loss.partner_session_id&&endpoint&&sessionHistoryPath(store,partner,endpoint,{fresh})?'resumable':'gone'};
   }
   const home=partnerConfigHome(store,partner,loss.partner_config_home)??(partner.host==='codex'?config?.codexHome??codexHome():config?.claudeHome??claudeHome());
-  const key=JSON.stringify([loss.id,partner.sessionId,home]);let state=observations.get(key);
-  if(fresh||!state){
-    state=partner.owner==='user'||partner.sessionId===loss.partner_session_id?restoreState(partner,path.resolve(home)):'gone';
-    observations.set(key,state);if(observations.size>256)observations.delete(observations.keys().next().value!);
-  }
+  const state=partner.owner==='user'||partner.sessionId===loss.partner_session_id?observeRestore(store,partner,home,fresh,waiting):'gone';
   return{...loss,restore_state:state};
 }

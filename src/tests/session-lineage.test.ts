@@ -35,13 +35,13 @@ test('会话迁移保留旧配对、成员、消息及调用幂等，重复打�
   assert.equal(store.pairs().length,2);assert.throws(()=>store.currentPair(),{code:'pair_selector_required'});
 });
 
-test('失败迁移整笔回滚，解除故障后可重新迁移',t=>{
+for(const action of ['ABORT','ROLLBACK'])test('失败迁移整笔回滚，解除故障后可重新迁移：'+action,t=>{
   const temp=temporaryDirectory(),file=path.join(temp.directory,'rollback.db'),{DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
   let db=new DatabaseSync(file);
   db.exec(`CREATE TABLE peers(id TEXT PRIMARY KEY,host TEXT,session_id TEXT,data TEXT,UNIQUE(host,session_id));
     CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER DEFAULT 0);
     INSERT INTO settings VALUES('keep','42',0);
-    CREATE TRIGGER fail_migration BEFORE UPDATE ON settings BEGIN SELECT RAISE(ABORT,'fixture failure'); END;
+    CREATE TRIGGER fail_migration BEFORE UPDATE ON settings BEGIN SELECT RAISE(${action},'fixture failure'); END;
     PRAGMA user_version=4`);db.close();
   assert.throws(()=>new Store(file),/fixture failure/);
   db=new DatabaseSync(file);assert.equal(db.prepare('PRAGMA user_version').get()?.user_version,4);
@@ -186,7 +186,7 @@ test('发送竞态保留不确定证据，未提交入站留给新上下文且�
 });
 
 test('两组配对可分别挂起问题，回答方切换保留请求和截止时间，提问方切换取消',t=>{
-  const store=new Store(':memory:');t.after(()=>store.close());const questions=new Questions(store,DEFAULT_CONFIG);store.onRotation=r=>questions.rotate(r);
+  const store=new Store(':memory:');t.after(()=>store.close());const questions=new Questions(store,DEFAULT_CONFIG);store.applyRotation=r=>questions.rotate(r);
   const c=store.register(window('claude','c',10)),x=store.register(window('codex','x',11)),c2=store.register(window('claude','c2',20)),x2=store.register(window('codex','x2',21));
   const p1=store.pair(c.id,x.id),p2=store.pair(c2.id,x2.id),input={questions:[{id:'q',header:'选项',question:'选择哪项？',options:[{label:'甲',description:'甲'},{label:'乙',description:'乙'}]}]};
   const q1=questions.create(p1,x,actor(store,x.id),input) as any,q2=questions.create(p2,x2,actor(store,x2.id),input) as any;
@@ -198,6 +198,29 @@ test('两组配对可分别挂起问题，回答方切换保留请求和截止�
   assert.equal(store.question(q1.request_id).status,'answered');
   store.register(window('codex','new-x2',21));assert.equal(store.question(q2.request_id).status,'cancelled');
   assert.equal(store.question(q2.request_id).terminalReason,'origin_context_changed');assert.equal(store.question(q1.request_id).status,'answered');
+});
+
+test('上下文轮转的通知与问答变更在同一事务提交，外层回滚不派发',t=>{
+  const temp=temporaryDirectory(),file=path.join(temp.directory,'rotation.db'),{DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  const store=new Store(file),reader=new DatabaseSync(file,{readOnly:true}),questions=new Questions(store,DEFAULT_CONFIG);
+  t.after(async()=>{reader.close();store.close();await temp.cleanup();});
+  const c=store.register(window('claude','commit-c',10)),x=store.register(window('codex','commit-x',11)),pair=store.pair(c.id,x.id);
+  const question=questions.create(pair,x,actor(store,x.id),{questions:[{id:'q',header:'输入',question:'请输入内容'}]}) as {request_id:string};
+  store.applyRotation=r=>questions.rotate(r);
+  const observed:string[]=[];
+  store.onRotation=r=>{
+    assert.deepEqual(r.cancelledQuestions,[question.request_id]);
+    assert.equal(reader.prepare('SELECT session_id FROM peers WHERE id=?').get(x.id)?.session_id,'commit-x-next');
+    assert.equal(reader.prepare('SELECT status FROM questions WHERE id=?').get(question.request_id)?.status,'cancelled');
+    const notice=reader.prepare('SELECT data FROM context_notices WHERE id=?').get(r.id);
+    assert.deepEqual(JSON.parse(String(notice?.data)).cancelledQuestions,[question.request_id]);
+    observed.push(r.sessionId);
+  };
+  const rotate=()=>store.register(window('codex','commit-x-next',11,{contextStart:true,contextReason:'reset'}));
+  assert.throws(()=>store.transaction(()=>{rotate();assert.equal(store.question(question.request_id).status,'cancelled');assert.deepEqual(observed,[]);throw Error('外层回滚');}),/外层回滚/);
+  assert.equal(store.question(question.request_id).status,'pending');assert.deepEqual(store.contextNotices(c.id),[]);assert.deepEqual(observed,[]);
+  store.transaction(()=>{rotate();assert.deepEqual(observed,[]);});
+  assert.deepEqual(observed,['commit-x-next']);
 });
 
 test('配对暂停和全局重启分别作用于正确问题，所有组的安全队列保留',t=>{

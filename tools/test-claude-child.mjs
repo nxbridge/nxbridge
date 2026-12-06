@@ -49,7 +49,11 @@ const model=http.createServer(async(req,res)=>{try{
  for(const e of [{type:'message_start',message:{id:'owned-'+requests.length,type:'message',role:'assistant',model:body.model,content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:1,output_tokens:1}}},{type:'content_block_start',index:0,content_block:tool?{type:'tool_use',id,name:tool,input:{}}:{type:'text',text:''}},{type:'content_block_delta',index:0,delta:tool?{type:'input_json_delta',partial_json:JSON.stringify(input)}:{type:'text_delta',text:'done'}},{type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:tool?'tool_use':'end_turn',stop_sequence:null},usage:{output_tokens:1}},{type:'message_stop'}])res.write('event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n');res.end();
 }catch(e){errors.push(String(e));res.end();}});await new Promise(r=>model.listen(0,'127.0.0.1',r));
 const key='child-lifecycle-fake',url='http://127.0.0.1:'+model.address().port;env.ANTHROPIC_API_KEY=key;env.ANTHROPIC_BASE_URL=url;Object.assign(process.env,env);writeFileSync(claudehome+'/settings.json',JSON.stringify({crossSessionInbound:'accept',...(profileOnly?{skipDangerousModePermissionPrompt:true}:{}),env:{ANTHROPIC_API_KEY:key,ANTHROPIC_BASE_URL:url,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'}}));writeFileSync(claudehome+'/.claude.json',JSON.stringify({hasCompletedOnboarding:true,customApiKeyResponses:{approved:[key.slice(-20)],rejected:[]},projects:{[directory]:{hasTrustDialogAccepted:true}}}));
-const {preparePlugins}=await import(base+'install/setup.js'),{brokerCall}=await import(base+'ipc/ipc.js'),{processIdentity,liveProcess}=await import(base+'process/process.js'),{saveClaudeBackground}=await import(base+'hosts/claude/claude-capability.js'),{claudeChild}=await import(base+'hosts/claude/claude-child.js');
+const {preparePlugins}=await import(base+'install/setup.js'),{brokerCall:authenticatedBrokerCall}=await import(base+'ipc/ipc.js'),{processIdentity,liveProcess}=await import(base+'process/process.js'),{saveClaudeBackground}=await import(base+'hosts/claude/claude-capability.js'),{childCall,claudeChild}=await import(base+'hosts/claude/claude-child.js');
+const {IPC_AUTH_MANIFEST_ENTRY,legacyBrokerRuntime,verifyPublish}=await import(base+'install/runtime-install.js');
+const legacyIpc=migrationProof&&!verifyPublish(path.dirname(legacyPublish)).files[IPC_AUTH_MANIFEST_ENTRY];
+let oldBroker;
+const brokerCall=(method,params,options)=>oldBroker?oldBroker.request(method,params,{timeout:10000}):authenticatedBrokerCall(method,params,options);
 const {persistentSocketDirectory}=await import(base+'process/posix/persistent-socket-directory.js');
 const {managedRecoveryKey}=await import(base+'broker/recovery/managed-recovery.js'),{Store}=await import(base+'storage/store.js');
 function inboxPath(record){
@@ -59,8 +63,10 @@ function inboxPath(record){
  assert.ok(lstatSync(address).isSocket());return address;
 }
 const {registerTestDirectory,cleanupTestProcesses}=await import(base+'process/test-processes.js'),{stopOwnedProcess}=await import(base+'process/process-stop.js');registerTestDirectory(directory);
-const plugin=(await preparePlugins(bridge))+'/plugins/claude',wrapper=directory+'/wrapper.mjs',nativeErrors=directory+'/native-stderr.log',nativeOutput=directory+'/native-stdout.log',nativeDebug=directory+'/native-debug.log';writeFileSync(wrapper,`import{spawn}from'node:child_process';import{appendFileSync}from'node:fs';const args=process.argv.slice(2);if(args[0]==='agents'||args.includes('--bg'))process.exit(2);const launch=args[0]==='plugin'||args.includes('--version')?args:[...args,'--plugin-dir',${JSON.stringify(plugin)},'--debug-file',${JSON.stringify(nativeDebug)}];const c=spawn(${JSON.stringify(claude.command)},[...${JSON.stringify(claude.prefix)},...launch],{stdio:args.includes('-p')?['inherit','pipe','pipe']:'inherit',env:process.env});c.stdout?.on('data',data=>{appendFileSync(${JSON.stringify(nativeOutput)},data);process.stdout.write(data);});c.stderr?.on('data',data=>appendFileSync(${JSON.stringify(nativeErrors)},data));for(const s of ['SIGTERM','SIGINT'])process.on(s,()=>c.kill(s));c.once('exit',(code)=>process.exit(code??1));`);
-const stopProofFile=directory+'/native-stop-proof.json',legacyInbox=home+'/.run/legacy.sock',legacyControl=home+'/.run/worker.sock',legacyLaunch=directory+'/legacy-launch';
+
+const marketplace=process.argv[3]?path.join(bridge,'marketplace'):await preparePlugins(bridge);
+const plugin=path.join(marketplace,'plugins','claude'),wrapper=directory+'/wrapper.mjs',nativeErrors=directory+'/native-stderr.log',nativeOutput=directory+'/native-stdout.log',nativeDebug=directory+'/native-debug.log';writeFileSync(wrapper,`import{spawn}from'node:child_process';import{appendFileSync}from'node:fs';const args=process.argv.slice(2);if(args[0]==='agents'||args.includes('--bg'))process.exit(2);const launch=args[0]==='plugin'||args.includes('--version')?args:[...args,'--plugin-dir',${JSON.stringify(plugin)},'--debug-file',${JSON.stringify(nativeDebug)}];const c=spawn(${JSON.stringify(claude.command)},[...${JSON.stringify(claude.prefix)},...launch],{stdio:args.includes('-p')?['inherit','pipe','pipe']:'inherit',env:process.env});c.stdout?.on('data',data=>{appendFileSync(${JSON.stringify(nativeOutput)},data);process.stdout.write(data);});c.stderr?.on('data',data=>appendFileSync(${JSON.stringify(nativeErrors)},data));for(const s of ['SIGTERM','SIGINT'])process.on(s,()=>c.kill(s));c.once('exit',(code)=>process.exit(code??1));`);
+const stopProofFile=directory+'/native-stop-proof.json',legacyInbox=home+'/.run/legacy.sock',legacyLaunch=directory+'/legacy-launch';let legacyControl;
 if(stopProofOnly||migrationProof){
  const proofPlugin=directory+'/stop-proof',mcpConfig=directory+(migrationProof?'/.mcp.json':'/stop-proof-mcp.json');
  mkdirSync(proofPlugin+'/.claude-plugin',{recursive:true});mkdirSync(proofPlugin+'/hooks');
@@ -77,7 +83,7 @@ if(stopProofOnly||migrationProof){
    return next(e);
   });
  }`);
- writeFileSync(mcpConfig,JSON.stringify({mcpServers:{'stop-proof':{command:node,args:[base+'mcp-entry.js','mcp','--host','claude']}}}));
+ writeFileSync(mcpConfig,JSON.stringify({mcpServers:{'stop-proof':{command:node,args:[legacyIpc?legacyPublish:base+'mcp-entry.js','mcp','--host','claude']}}}));
  let source=readFileSync(wrapper,'utf8').replace("'--debug-file',","'--plugin-dir',"+JSON.stringify(proofPlugin)+",'--mcp-config',"+JSON.stringify(mcpConfig)+",'--debug-file',");
  if(migrationProof)source=source.replace("{appendFileSync}","{appendFileSync,existsSync,writeFileSync}")
   .replace("const launch=args[0]",`const i=args.indexOf('--messaging-socket-path');if(args.includes('-p')&&!existsSync(${JSON.stringify(legacyLaunch)})){if(i<0)process.exit(72);writeFileSync(${JSON.stringify(legacyLaunch)},args[i+1]);args[i+1]=${JSON.stringify(legacyInbox)};}const launch=args[0]`);
@@ -138,6 +144,14 @@ async function failureFacts(){
 }
 try{
  if(process.argv[3]){const {stdout}=await promisify(execFile)(node,[migrationProof?legacyPublish:process.argv[3],'setup','--claude-command',node,'--claude-command-arg',wrapper,...(profileOnly?['--claude-command-arg','--settings','--claude-command-arg',JSON.stringify({env:{NXBRIDGE_PROFILE_SENTINEL:'preserved'}})]:[]),'--claude-home',claudehome,'--codex-home',home+'/.codex'],{env,cwd:directory,timeout:80000,maxBuffer:8*1024*1024});const installed=JSON.parse(stdout);assert.equal(installed.installed,true);report.buildId=installed.runtime.buildId;report.steps.push('共享 ZIP 独立安装并通过实际发布入口启动托管后端');}
+ if(legacyIpc){
+  const {connectLegacyMigrationRpc}=await import(base+'ipc/legacy-upgrade.js'),{ipcToken,ipcAuthTokenFile}=await import(base+'ipc/token.js'),{ipcAddress}=await import(base+'shared/local-paths.js');
+  assert.equal(existsSync(ipcAuthTokenFile(bridge)),false,'旧版必须独立建立安装及凭据');
+  const generation=await legacyBrokerRuntime(bridge,performance.now()+5000);
+  assert.equal(generation?.buildId,report.buildId);
+
+  oldBroker=await connectLegacyMigrationRpc(bridge,ipcAddress(bridge),ipcToken(bridge),generation,5000);
+ }
  const native=await processIdentity(process.pid),source=await brokerCall('register',{host:'codex',sessionId:actor.sessionId,cwd:directory,name:'验收发送方',kind:'root',permission:'prompting',endpoint:{mode:'embedded',address:'',epoch:'child-lifecycle',pid:native.pid,procStart:native.startedAt}});
  if(profileOnly){
   const selection=await brokerCall('pair.code',{actor});await brokerCall('pair.selection.commit',{actor,selection_id:selection.selection_id,action:'create'});
@@ -151,6 +165,7 @@ try{
 
     const file=claudeChildFile(bridge,legacy.id),intent=JSON.parse(readFileSync(file,'utf8'));
     assert.equal(intent.phase,'starting');assert.equal(intent.worker,undefined);
+    legacyControl=path.join(home,'.run',path.basename(intent.address));
     writeFileSync(file,JSON.stringify({...intent,address:legacyControl}));
    }:undefined;
    const child=await ensureClaudeChild(bridge,config,legacy,undefined,undefined,legacyControlIntent,migrationProof?{model:'sonnet',effort:'low'}:undefined);
@@ -160,7 +175,7 @@ try{
  if(profileOnly){await wait(async()=>(await brokerCall('partner.profile',{actor,action:'get'})).status==='applied');const initial=await brokerCall('partner.profile',{actor,action:'get'});assert.equal(initial.requested.model,'sonnet');assert.equal(initial.effective.effort,'low');report.initialProfile=initial.effective;const changed=await brokerCall('partner.profile',{actor,action:'set',effort:'medium'});assert.equal(changed.status,'applied',JSON.stringify(changed));assert.equal(changed.effective.effort,'medium');assert.equal(requests.length,0);report.steps.push('首份任务前回读启动别名与推理强度，并在无 turn 快照时切换设置，未发模型请求');}
  await send();await ready();let record=claudeChild(bridge,peerId);assert.equal(record.phase,'active');const initialInbox=migrationProof?record.registration.endpoint.address:inboxPath(record);assert.notEqual(record.worker.pid,record.native.pid);assert.equal(record.native.parentPid,record.wrapper.pid);const reference=readdirSync(bridge+'/run').find(n=>n.startsWith('runtime-'+record.worker.pid+'-'));assert.ok(reference);if(report.buildId)assert.equal(JSON.parse(readFileSync(bridge+'/run/'+reference,'utf8')).buildId,report.buildId);report.sessionId=sessionId;report.pairId=(await status()).pair.id;report.steps.push('包装器拒绝 native bg，托管 worker 发布 inbox 并完成真实模型→Mod 回信；工作进程登记运行时引用');
  if(migrationProof){
-  assert.equal(initialInbox,legacyInbox);assert.ok(lstatSync(initialInbox).isSocket());assert.equal(record.idleStop,undefined,'迁移必须覆盖旧版 worker 的结束接口');
+  assert.equal(initialInbox,legacyInbox);assert.ok(lstatSync(initialInbox).isSocket());
   assert.equal(record.address,legacyControl);assert.ok(lstatSync(legacyControl).isSocket());
   await nativeStopProof(record);
   const old=record,initial=await status(),initialPeer=initial.peers.find(p=>p.id===peerId);
@@ -178,10 +193,15 @@ try{
   phase++;toolMode='CronCreate';await send();await wait(async()=>{assert.deepEqual(errors,[]);return !!scheduledId&&(await oldEndpoint())?.nativeBackground?.crons===1;});
   report.steps.push('真实托管 Claude 调用 CronCreate，原生 Stop 如实发布一个会话定时任务');
   phase++;toolMode='reply';hold=true;await send();await wait(async()=>typeof release==='function'&&(await status()).peers.find(p=>p.id===peerId)?.state==='busy');
-  const originalBusy=await status(),newEntry=process.argv[3],ping=await brokerCall('ping');
+  const originalBusy=await status(),newEntry=process.argv[3],ping=await brokerCall('ping'),heldRequests=requests.length;
+  oldBroker?.close();oldBroker=undefined;
   const {stdout}=await promisify(execFile)(node,[newEntry,'update','--from',path.dirname(newEntry)],{env,cwd:directory,timeout:80000,maxBuffer:8*1024*1024});
   const upgraded=JSON.parse(stdout);assert.equal(upgraded.installed,true);assert.notEqual(upgraded.runtime.buildId,report.buildId);assert.equal(upgraded.runtime.previous?.buildId,report.buildId);assert.notEqual((await brokerCall('ping')).pid,ping.pid);
+  if(legacyIpc){const {readLegacyAdmission}=await import(base+'ipc/legacy-admission.js');assert.equal(readLegacyAdmission(bridge)?.closed,false);}
   assert.equal((await status()).pair.id,originalBusy.pair.id);assert.ok(liveProcess(old.worker.pid)&&liveProcess(old.native.pid));
+  const workerStatus=await childCall(bridge,old,'status');
+  assert.equal(workerStatus.worker.startedAt,old.worker.startedAt);assert.equal(workerStatus.native.startedAt,old.native.startedAt);
+  assert.equal(requests.length,heldRequests,'协调器升级未重复提交正在运行的真实轮次');
   await wait(()=>migration()?.code==='session_busy');assert.equal(migration().attempts,0);report.steps.push('从真实旧版升级，忙碌轮次和原 worker/native 保持运行，未消费迁移额度');
   hold=false;release();release=undefined;await ready();
   await wait(()=>migration()?.code==='claude_inbox_scheduled_work');
@@ -206,7 +226,7 @@ try{
   assert.equal(requests.findLast(r=>r.tools?.some(t=>t.name==='ListAgents')).model,originalRequest.model);
   assert.equal(requests.findLast(r=>r.tools?.some(t=>t.name==='ListAgents')).output_config?.effort,'low');
   assert.equal(migration().attempts,1);
-  report.migration={before:old.native.pid,after:current.native.pid,attempts:settled.attempts,crashAttempts:crashBefore.length};report.steps.push('原生空闲后只迁移一次，旧进程退出，原会话、配对、历史、权限和消息账本保持，下一条来信正常送达');
+  report.migration={before:old.native.pid,after:current.native.pid,attempts:settled.attempts,crashAttempts:crashBefore.length,legacyIpc};report.steps.push('原生空闲后只迁移一次，旧进程退出，原会话、配对、历史、权限和消息账本保持，下一条来信正常送达');
  }else if(stopProofOnly){
   await nativeStopProof(record);
  }else if(profileOnly){

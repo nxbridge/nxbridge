@@ -5,11 +5,19 @@ import { fixture } from './support/broker-fixture.js';
 import { registration } from './support/registration.js';
 import type { Actor, Host } from '../types.js';
 import type { Store } from '../storage/store.js';
+import type { DatabaseSync } from 'node:sqlite';
 import { daemonWakeAuthorized } from '../hosts/codex/daemon-wake.js';
 import { changeNotices } from '../broker/pairing/pair-changes.js';
 
 function foreground(store:Store,host:Host,id:string,pid:number){return store.register(registration(host,id,{endpoint:{mode:host==='codex'?'embedded':'claude-inbox',address:host==='codex'?'':'inbox-'+pid,epoch:id,pid,procStart:'generation-'+pid,configHome:path.resolve('/isolated',host)}}));}
 function actor(store:Store,id:string,callId='selection'):Actor{const p=store.peer(id),b=store.bindings.current(id);return{host:p.host,sessionId:p.sessionId!,callId,...(b?{binding:{key:b.key,epoch:b.epoch}}:{})};}
+const database=(store:Store)=>(store as unknown as {db:DatabaseSync}).db;
+
+test('留存已清理原搭档时仍可列出其他现有候选',t=>{
+  const f=fixture(t);
+  f.store.setSetting('pairLoss:'+f.c.id,{partner_id:'retired',partner_host:'codex',partner_session_id:'retired-session',reason:'window_exit'});
+  assert.deepEqual(f.store.selections.candidates(f.c).map(candidate=>candidate.member_id),[f.x.id]);
+});
 
 test('已配对窗口可原地改绑：取消保留，切换终止未投递消息且未知项不重发，不抢占其他配对',async t=>{
   const f=fixture(t,{compatibilityWake:'strict'}),old=f.store.pair(f.c.id,f.x.id),next=f.store.register(registration('codex','next'));
@@ -149,6 +157,63 @@ test('配对码只由已核验对方窗口提交且单次有效，消息仍来�
   assert.deepEqual(store.selections.view(a,s.selection_id,broker.config),sent);assert.equal(store.messages().length,1);
   assert.throws(()=>store.selections.commitCode(actor(store,same.id),s.pairing_code,i=>broker.send(i)),{code:'pairing_code_invalid'});
   assert.equal(store.messages().length,1);
+});
+
+test('只接受提供配对码的表单；旧版特殊表单保存的数字也不能提交',t=>{
+  for(const reason of ['hosting','lineage_unverified','lineage_choice','pair_lost','launch_precondition'] as const){
+    const {store,broker}=fixture(t),c=foreground(store,'claude','source',111),x=foreground(store,'codex','target',222),a=actor(store,c.id),target=actor(store,x.id);
+    if(reason==='hosting')store.pair(c.id,x.id);
+    if(reason==='pair_lost')store.unpair(store.pair(c.id,x.id).id,{reason:'window_exit'});
+    const originalPair=store.pairFor(c.id)?.id;
+    const view=store.selections.create(c,a,broker.config,undefined,reason,Date.now()+60000) as {selection_id:string;pairing_code?:string};
+    assert.equal(view.pairing_code,undefined);
+    database(store).prepare("UPDATE pair_selections SET code=?,data=json_set(data,'$.code',?) WHERE id=?").run('0042','0042',view.selection_id);
+    assert.throws(()=>store.selections.codeRequester('0042'),{code:'pairing_code_invalid'});
+    if(reason==='hosting'){
+      const next=foreground(store,'codex','next',333);
+      assert.throws(()=>store.selections.commitCode(actor(store,next.id),'0042',()=>assert.fail('不应发信')),{code:'pairing_code_invalid'});
+    }else assert.throws(()=>store.selections.commitCode(target,'0042',()=>assert.fail('不应发信')),{code:'pairing_code_invalid'});
+    assert.equal(store.pairFor(c.id)?.id,originalPair);
+  }
+});
+
+test('配对码复用时，旧窗口探测结果无法提交新选择',t=>{
+  const {store,broker}=fixture(t),c=foreground(store,'claude','source',111),x=foreground(store,'codex','target',222),a=actor(store,c.id),target=actor(store,x.id);
+  const first=store.selections.create(c,a,broker.config) as {selection_id:string;pairing_code:string};
+  const request=store.selections.codeRequester(first.pairing_code);
+  database(store).prepare("UPDATE pair_selections SET expires_at=0,data=json_set(data,'$.expiresAt',0) WHERE id=?").run(first.selection_id);
+  const second=store.selections.create(c,actor(store,c.id,'replacement'),broker.config) as {selection_id:string};
+  database(store).prepare("UPDATE pair_selections SET code=?,data=json_set(data,'$.code',?) WHERE id=?").run(first.pairing_code,first.pairing_code,second.selection_id);
+  assert.throws(()=>store.selections.commitCode(target,first.pairing_code,()=>assert.fail('不应发信'),request.selectionId),{code:'pairing_code_invalid'});
+  assert.equal(store.pairFor(c.id),undefined);
+  const next=store.selections.codeRequester(first.pairing_code);
+  store.selections.commitCode(target,first.pairing_code,()=>assert.fail('没有草稿'),next.selectionId);
+  assert.equal(store.pairFor(c.id)?.codex,x.id);
+});
+
+test('窗口清单报告自身权限事实，具体配对选择才计算跨宿主提示',t=>{
+  const {store,c,x}=fixture(t),endpoint=store.endpoint(c.id)!;
+  store.saveEndpoint({...endpoint,nativeInbound:{policy:'hold',source:'project',permission:'prompting',observedAt:Date.now()}});
+  const claude=store.selections.inventory().find(candidate=>candidate.member_id===c.id);
+  assert.deepEqual(claude?.permission_facts,{class:'prompting',inbound_policy:'hold',inbound_source:'project'});
+  assert.equal(claude?.permission_guidance,undefined);
+  assert.equal(store.selections.candidates(x).find(candidate=>candidate.member_id===c.id)?.permission_guidance?.state,'held');
+});
+
+test('谱系选择过期后清理已发送与已取消草稿，保留仍待恢复的原文',t=>{
+  const {store,broker,x}=fixture(t),create=(name:string)=>{
+    const peer=foreground(store,'claude',name,111+name.length),a=actor(store,peer.id,name);
+    const view=store.selections.create(peer,a,broker.config,{actor:a,message:'原稿 '+name},'lineage_choice') as {selection_id:string;candidates:{key:string;member_id:string}[]};
+    return{view,a};
+  };
+  const sent=create('sent'),cancelled=create('cancelled'),waiting=create('waiting');
+  store.selections.commit(sent.a,{selection_id:sent.view.selection_id,key:sent.view.candidates.find(candidate=>candidate.member_id===x.id)!.key},broker.config,intent=>broker.send(intent));
+  store.selections.commit(cancelled.a,{selection_id:cancelled.view.selection_id,action:'cancel'},broker.config,()=>assert.fail('不应发信'));
+  const db=database(store);
+  db.prepare("UPDATE pair_selections SET expires_at=0,data=json_set(data,'$.expiresAt',0)").run();
+  store.selections.maintain();
+  const saved=db.prepare("SELECT id,status,json_extract(data,'$.draft.message') AS message FROM pair_selections").all().map(row=>({...row}));
+  assert.deepEqual(saved,[{id:waiting.view.selection_id,status:'expired',message:'原稿 waiting'}]);
 });
 
 test('两项目并行首次发信均先选择；明确配对后双向发送共用一组',async t=>{

@@ -110,6 +110,20 @@ test('其他入口撤销归属后，旧快照没有停止权限，也不伪造�
   assert.equal(await ownedProcessState(identity),'alive');assert.equal(ownedContainerComplete(record),false);
 });
 
+test('停止前记录消失时，仅原进程已退出才视为回收完成',async t=>{
+  const {home,identity,parent,closed}=await scope(t),input={role:'proxy' as const,identity,parent,proof:{kind:'spawn' as const}};
+  const revoked=await recordOwnedProcess(home,input);
+  await assert.rejects(releaseOwnedProcess(revoked,()=>forgetOwnedProcess(revoked,'authority-revoked')),{code:'process_record_changed'});
+  assert.equal(await ownedProcessState(identity),'alive');
+
+  const retiring=await recordOwnedProcess(home,input);
+  await stopOwnedProcess(identity);await closed;
+
+  await releaseOwnedProcess(retiring,()=>forgetOwnedProcess(retiring,'child-exited'));
+  assert.equal(await ownedProcessState(identity),'dead');
+  assert.deepEqual(ownedProcesses(home).records,[]);
+});
+
 test('Windows 停止持有器前记录已退休则正常结束，变更或转交则保留持有器',{skip:process.platform!=='win32'},async t=>{
   const {home,identity}=await scope(t),holder={pid:identity.pid,startedAt:identity.startedAt};
   for(const change of ['退休','替换','转交'] as const){

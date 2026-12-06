@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {createRequire,syncBuiltinESMExports} from 'node:module';
 import path from 'node:path';
-import { atomicWriteText, retryWindowsFileOperation } from '../storage/atomic-file.js';
+import { atomicWriteFileAsync, atomicWriteText, retryWindowsFileOperation } from '../storage/atomic-file.js';
 import { windowsFileLockOwners } from '../process/windows/windows-file-lock.js';
 import {windowsPowerShell} from '../shared/windows-tools.js';
 import { temporary } from './support/temporary.js';
@@ -38,6 +38,20 @@ test('原子发布不覆盖已有意图，失败后旧内容保留且本次临�
   atomicWriteText(file,'完整新内容');assert.equal(readFileSync(file,'utf8'),'完整新内容');
   const exclusive=path.join(directory,'意图.json');atomicWriteText(exclusive,'完整意图',{exclusive:true});
   assert.equal(readFileSync(exclusive,'utf8'),'完整意图');assert.equal(readdirSync(directory).some(name=>name.endsWith('.tmp')),false);
+});
+
+test('同步与异步写入均保留预先占用的暂存文件和原目标',async t=>{
+  const directory=temporary(t),filename=path.join(directory,'状态.json'),temporaryToken='本轮意图',staged=`${filename}.${temporaryToken}.tmp`;
+  writeFileSync(filename,'原目标','utf8');writeFileSync(staged,'另一条写入的暂存内容','utf8');
+  assert.throws(()=>atomicWriteText(filename,'新目标',{temporaryToken}),{code:'EEXIST'});
+  await assert.rejects(atomicWriteFileAsync(filename,'新目标',{temporaryToken}),{code:'EEXIST'});
+  assert.equal(readFileSync(staged,'utf8'),'另一条写入的暂存内容');
+  assert.equal(readFileSync(filename,'utf8'),'原目标');
+  const options={preservePermissions:true,temporaryToken};
+  assert.throws(()=>atomicWriteText(filename,'新目标',options));
+  await assert.rejects(atomicWriteFileAsync(filename,'新目标',options));
+  assert.equal(readFileSync(staged,'utf8'),'另一条写入的暂存内容');
+  assert.equal(readFileSync(filename,'utf8'),'原目标');
 });
 
 test('JSON 状态默认刷新数据后发布并提交目录，可重建观测才显式使用缓冲',t=>{
@@ -184,4 +198,25 @@ test('Windows 无 share-delete 读锁：短暂占用自动恢复，持续占用�
   assert.ok(Date.now()-started>=1200);assert.equal(readFileSync(file,'utf8'),'短暂占用后的完整内容');
   assert.equal(readdirSync(directory).some(name=>name.endsWith('.tmp')),false);await persistent.release();
   atomicWriteText(file,'关闭占用后的完整内容');assert.equal(existsSync(file),true);assert.equal(readFileSync(file,'utf8'),'关闭占用后的完整内容');
+});
+
+test('Windows 异步原子替换等待真实读锁期间，当前进程仍能释放句柄与执行定时器',{skip:process.platform!=='win32'},async t=>{
+  const directory=temporary(t),filename=path.join(directory,'状态.json');writeFileSync(filename,'原目标','utf8');
+  let descriptor:number|undefined=openSync(filename,'r');
+  const release=setTimeout(()=>{closeSync(descriptor!);descriptor=undefined;},250);
+  try{await atomicWriteFileAsync(filename,'解除锁定后发布');}
+  finally{clearTimeout(release);if(descriptor!==undefined)closeSync(descriptor);}
+  assert.equal(descriptor,undefined);
+  assert.equal(readFileSync(filename,'utf8'),'解除锁定后发布');
+
+  const locked=openSync(filename,'r');let timerRan=false;
+  const timer=setTimeout(()=>{timerRan=true;},100);
+  try{
+    await assert.rejects(atomicWriteFileAsync(filename,'不覆盖锁定目标'),error=>
+      ['EPERM','EACCES','EBUSY'].includes((error as NodeJS.ErrnoException).code??'')&&
+      String(error).includes(filename)&&String(error).includes('PID '+process.pid));
+    assert.equal(timerRan,true);
+    assert.equal(readFileSync(filename,'utf8'),'解除锁定后发布');
+    assert.deepEqual(readdirSync(directory),[path.basename(filename)]);
+  }finally{clearTimeout(timer);closeSync(locked);}
 });

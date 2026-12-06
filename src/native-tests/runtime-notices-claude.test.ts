@@ -205,8 +205,11 @@ test('官方 Claude：被动事实不启动空闲轮次、正常下一轮可见�
 
   const first=main().slice(wakeBaseline).find(r=>JSON.stringify(r.body.messages).includes(failedTurn));
   assert.match(JSON.stringify(first?.body.messages),/remain accepted for 2\+ min/,'告知随同一次唤醒附上');
-  const ledger=(setting('turnHealthDelivery:'+pairId+':'+sourceId)?.notices??[]).filter((n:any)=>/:(?:turn_failed|delivery_accepted)$/.test(n.kind??''));
-  assert.deepEqual(ledger.map((n:any)=>[n.kind.split(':').at(-1),n.state]).sort(),[['delivery_accepted','submitted'],['turn_failed','submitted']]);
+
+
+  const ledger=()=>(setting('turnHealthDelivery:'+pairId+':'+sourceId)?.notices??[]).filter((n:any)=>/:(?:turn_failed|delivery_accepted)$/.test(n.kind??''));
+  await waitUntil(()=>ledger().length===2&&ledger().every((n:any)=>n.state!=='unknown'),10000);
+  assert.deepEqual(ledger().map((n:any)=>[n.kind.split(':').at(-1),n.state]).sort(),[['delivery_accepted','submitted'],['turn_failed','submitted']]);
   assert.equal((await brokerCall('status')).messages.length,messagesBefore,'失败事实不能伪造搭档消息');
   mark('等待被动故障通知');
 

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {fixture, lifecycle} from './support/broker-fixture.js';
@@ -9,7 +9,7 @@ import { registration } from './support/registration.js';
 import { recordFixtureLaunch } from './support/native-launch.js';
 import { formatPairInventory, resolvePairMember } from '../app/commands/pair-command.js';
 import { pairLoss, pairLossKey } from '../broker/pairing/pair-loss.js';
-import { restorableOwnedPartner, partnerConfigHome } from '../broker/pairing/pair-restore.js';
+import { pairLossView, refreshRestoreObservations, restorableOwnedPartner, restoreState, partnerConfigHome } from '../broker/pairing/pair-restore.js';
 import { forgetNativeOwnership, nativeOwnership } from '../process/owned-native.js';
 import {BridgeError} from '../shared/errors.js';
 import {type Host,type Peer} from '../types.js';
@@ -130,7 +130,7 @@ test('普通切换回收 Claude 前保存原启动来源，无删除凭据也能
   await f.broker.dispatch('pair',{claude:next.id,codex:f.x.id,replace:true});await lifecycle(f.broker).waitForRelease(f.c.id);
   const saved=f.store.setting<any>('managedLaunchProof:'+f.c.id);assert.equal(saved.nativeLaunchId,ownership.id);assert.equal(saved.configHome,ownership.configHome);
   assert.equal(nativeOwnership(f.broker.home,f.c.id),undefined);
-  await f.broker.dispatch('pair',{claude:f.c.id,codex:f.x.id,replace:true});assert.equal(f.store.peer(f.c.id).sessionId,f.c.sessionId);assert.equal(f.store.setting('managedLaunchProof:'+f.c.id),null);
+  await f.broker.dispatch('pair',{claude:f.c.id,codex:f.x.id,replace:true});assert.equal(f.store.peer(f.c.id).sessionId,f.c.sessionId);assert.equal(f.store.setting('managedLaunchProof:'+f.c.id),undefined);
 });
 
 for(const host of ['codex','claude'] as Host[])for(const entry of ['picker','rpc','restore'] as const)test('恢复已提交后启动失败仍返回原配对与消息回执：'+host+'/'+entry,async t=>{
@@ -171,6 +171,52 @@ test('历史扫描观察可复用；提交与显式重新打开列表会刷新�
   writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:f.x.sessionId}})+'\n','utf8');
   assert.equal(restorableOwnedPartner(f.store,f.store.peer(f.x.id)),false);
   assert.ok((await f.broker.dispatch('pair.inventory',{}) as any).previous_partners.some((candidate:any)=>candidate.member_id===f.x.id));
+});
+
+test('显式刷新使配对丢失记录与历史候选共用最新观察',t=>{
+  const f=fixture(t),file=history(f,f.x),pair=f.store.pair(f.c.id,f.x.id);f.store.unpair(pair.id,{reason:'broker_shutdown'});f.store.deactivate(f.x.id);
+  assert.equal(pairLossView(f.store,f.c)?.restore_state,'resumable');
+  rmSync(file);
+  assert.equal(pairLossView(f.store,f.c)?.restore_state,'resumable');
+  refreshRestoreObservations(f.store);
+  assert.equal(pairLossView(f.store,f.c)?.restore_state,'gone');
+  assert.equal(restorableOwnedPartner(f.store,f.store.peer(f.x.id)),false);
+  writeFileSync(file,'{}\n','utf8');
+  refreshRestoreObservations(f.store,true);
+  assert.equal(restorableOwnedPartner(f.store,f.store.peer(f.x.id)),true);
+  assert.equal(pairLossView(f.store,f.c)?.restore_state,'resumable');
+});
+
+test('大历史目录异步找到原会话，首次发信显示恢复候选且提交重验已定位文件',async t=>{
+  const f=fixture(t,{implicit:'on-demand'}),file=history(f,f.x),pair=f.store.pair(f.c.id,f.x.id);
+  f.store.unpair(pair.id);f.store.deactivate(f.x.id);
+  const archive=path.join(f.broker.home,'archived_sessions','rollout-2026-'+f.x.sessionId+'.jsonl');
+  mkdirSync(path.dirname(archive),{recursive:true});renameSync(file,archive);
+  for(let i=0;i<270;i++)writeFileSync(path.join(path.dirname(file),'other-'+i+'.jsonl'),'{}\n','utf8');
+  const target=f.store.peer(f.x.id);
+  assert.equal(restorableOwnedPartner(f.store,target),false,'同步扫描只处理有限目录项');
+  const a=actor(f.c,'large-history'),view=await f.broker.dispatch('send',{actor:a,message:'继续原会话'}) as any;
+  assert.equal(view.status,'selection_required');
+  const former=view.candidates.find((value:any)=>value.member_id===target.id);
+  assert.equal(former?.restore_state,'resumable');assert.equal(f.codex.created.length,0);
+  assert.equal(await restoreState(target,f.broker.home),'resumable');
+  const picker=actor(f.c,'large-history-picker'),opened=await f.broker.dispatch('pair.code',{actor:picker}) as any;
+  assert.equal(opened.candidates.find((value:any)=>value.member_id===target.id)?.restore_state,'resumable');
+  const moved=path.join(path.dirname(archive),'rollout-2027-'+f.x.sessionId+'.jsonl');
+  renameSync(archive,moved);
+  const refreshed=await f.broker.dispatch('pair.selection.refresh',{actor:picker,selection_id:opened.selection_id}) as any;
+  const chosen=refreshed.candidates.find((value:any)=>value.member_id===target.id);
+  assert.equal(chosen?.restore_state,'resumable');
+
+  const selected=await f.broker.dispatch('pair.selection.commit',{actor:picker,selection_id:opened.selection_id,key:chosen.key}) as any;
+  assert.equal(selected.restored_previous_partner,true);
+  const selectedPair=f.store.pairFor(f.c.id)!;
+  f.store.unpair(selectedPair.id,{reason:'broker_shutdown'});f.store.deactivate(f.x.id);
+  renameSync(moved,archive);
+  const restored=await f.broker.dispatch('pair.restore',{pair_id:selectedPair.id}) as any;
+  assert.equal(restored.restored,true);assert.equal(f.store.pairFor(f.c.id)?.id,selectedPair.id);
+  rmSync(archive);
+  assert.equal(await restoreState(target,f.broker.home),'gone');
 });
 
 test('无关丢失提示被清除不阻止选择另一个历史后台',async t=>{

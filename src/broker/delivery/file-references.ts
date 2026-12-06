@@ -2,16 +2,32 @@ import type { Message, Peer } from '../../types.js';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { homedir } from 'node:os';
+import {markdownInline,markdownProse} from './markdown-spans.js';
 
 export interface FileReference { path:string; start?:number; end?:number }
 export type DeliveryMessage = Message & { hint?:string;notice?:boolean;noticeSource?:string;beforeSubmit?:(deadline?:number)=>Promise<boolean>;senderSnapshot?:()=>Peer };
 
+function unsafeWindowsPath(value:string):boolean{
+  const windows=value.replaceAll('/','\\');
 
-export function parseFileReferences(body:string,cwd=process.cwd()):FileReference[]{
-  const found=new Map<string,FileReference>();
+  return /^\\{2,}|^\\(?:\?\?|Device|Global\?\?)(?:\\|$)/i.test(windows)||windows.split('\\').some(component=>{
+    const base=component.split(/[.:]/,1)[0]!.trimEnd();
+    return /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$|(?:COM|LPT)[1-9¹²³])$/i.test(base);
+  });
+}
+interface FileReferenceIo {platform:NodeJS.Platform;exists:(file:string)=>boolean;home:()=>string}
+const defaultIo:FileReferenceIo={platform:process.platform,exists:existsSync,home:homedir};
+const MAX_PROBES=256;
+
+
+export function parseFileReferences(body:string,cwd=process.cwd(),io:FileReferenceIo=defaultIo):FileReference[]{
+  const windows=io.platform==='win32',filesystem=windows?path.win32:path.posix;
+  const found=new Map<string,FileReference>(),probes=new Map<string,boolean>();
   const add=(raw:string)=>{
     let filename=raw.trim().replace(/[.,;!?，；。！？]+$/u,'');
-    if(!filename||/^[a-z][a-z\d+.-]*:\/\//i.test(filename)||/^(?:www\.|mailto:)/i.test(filename)||/^[^/\\\s]+@[^/\\\s]+\.[^/\\\s]+$/.test(filename))return;
+    if(!filename||/^[a-z][a-z\d+.-]*:\/\//i.test(filename)||/^(?:www\.|mailto:)/i.test(filename))return;
+    const address=filename.indexOf('@',1),dot=filename.lastIndexOf('.');
+    if(address!==-1&&dot>address+1&&dot<filename.length-1&&!/[/\\\s]/.test(filename))return;
     let start:number|undefined,end:number|undefined;
     const range=/(?::([1-9]\d*)(?:-([1-9]\d*))?|#L([1-9]\d*)(?:-L?([1-9]\d*))?)$/i.exec(filename);
     if(range){
@@ -27,24 +43,28 @@ export function parseFileReferences(body:string,cwd=process.cwd()):FileReference
     const leaf=normalized.replace(/\/$/,'').split('/').at(-1)!;
     if(!/^[\p{L}\p{N}_.@~ /+\-:]+$/u.test(normalized)||!/[\p{L}\p{N}_]/u.test(leaf))return;
     if(!normalized.includes('/')&&!/\.[\p{L}\d]+$/u.test(leaf)&&start===undefined)return;
-    const target=/^~[\\/]/.test(filename)?path.join(homedir(),filename.slice(2)):path.isAbsolute(filename)||path.win32.isAbsolute(filename)?filename:path.resolve(cwd,filename);
-    if(!existsSync(target))return;
+    if(windows&&unsafeWindowsPath(filename))return;
+    const resolved=/^~[\\/]/.test(filename)?filesystem.join(io.home(),filename.slice(2)):filename;
+    const target=windows||!path.win32.isAbsolute(resolved)?filesystem.resolve(cwd,resolved):resolved;
+    if(windows&&unsafeWindowsPath(target))return;
     const ref={path:filename,...(start===undefined?{}:{start}),...(end===undefined?{}:{end})};
-    const pathKey=path.resolve(target).replaceAll('\\','/').replace(/\/$/,'');
-    const key=JSON.stringify([process.platform==='win32'?pathKey.toLowerCase():pathKey,start,end??start]);
+    const normalizedTarget=filesystem.resolve(cwd,target).replaceAll('\\','/').replace(/\/$/,''),pathKey=windows?normalizedTarget.toLowerCase():normalizedTarget;
+    let exists=probes.get(pathKey);
+    if(exists===undefined){if(probes.size>=MAX_PROBES)return;exists=io.exists(target);probes.set(pathKey,exists);}
+    if(!exists)return;
+    const key=JSON.stringify([pathKey,start,end??start]);
     if(!found.has(key))found.set(key,ref);
   };
-  let fence:{char:string;length:number}|undefined;
-  const prose=body.split(/\r?\n/).map(line=>{
-    const marker=/^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if(fence){if(marker&&marker[1]![0]===fence.char&&marker[1]!.length>=fence.length&&!marker[2]!.trim())fence=undefined;return '';}
-    if(marker){fence={char:marker[1]![0]!,length:marker[1]!.length};return '';}
-    return line;
-  }).join('\n');
-  let rest=prose.replace(/\[[^\]\r\n]*\]\(\s*(?:<([^>\r\n]+)>|([^\s()]+))(?:\s+["'][^\r\n]*?["'])?\s*\)/g,(_all,angle:string|undefined,target:string|undefined)=>{add(angle??target!);return ' ';});
-  rest=rest.replace(/(`+)([^`\r\n]+)\1/g,(_all,_ticks:string,code:string)=>{add(code);return ' ';});
-  rest=rest.replace(/\b(?:[a-z][a-z\d+.-]*:\/\/|www\.)[^\s<>]+/gi,' ');
-  for(const token of rest.match(/[^\s`<>"'()[\]{},;，；。！？]+/gu)??[])add(token);
+  const prose:string[]=[];
+  for(const range of markdownProse(body))prose.push(body.slice(range.start,range.end));
+  const rest=prose.join('\n').replace(/\[[^\[\]\r\n]*\]\(\s*(?:<([^<>\r\n]+)>|([^\s()]+))(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)/g,(_all,angle:string|undefined,target:string|undefined)=>{add(angle??target!);return ' ';});
+  const parts:string[]=[];let offset=0;
+  for(const span of markdownInline(rest,{start:0,end:rest.length})){
+    add(rest.slice(span.contentStart,span.contentEnd));parts.push(rest.slice(offset,span.start));offset=span.end;
+  }
+  parts.push(rest.slice(offset));
+  const bare=parts.join(' ').replace(/\b(?:[a-z][a-z\d+.-]*:\/\/|www\.)[^\s<>]+/gi,' ');
+  for(const token of bare.match(/[^\s`<>"'()[\]{},;，；。！？]+/gu)??[])add(token);
   return [...found.values()];
 }
 

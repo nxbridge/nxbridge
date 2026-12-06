@@ -1,7 +1,8 @@
 import {createHash} from 'node:crypto';
 import {lstatSync,readFileSync,readdirSync,readlinkSync,realpathSync,type Stats} from 'node:fs';
 import path from 'node:path/posix';
-import {parseLsofFields,readMacProcessOutput} from '../hosts/macos-tui.js';
+import {readMacProcessOutput} from '../hosts/macos-tui.js';
+import {parseLsofFields,readDarwinListeners} from '../process/posix/darwin-native.js';
 import {processIdentity,type ProcessIdentity} from '../process/process.js';
 import {BridgeError,describeError} from '../shared/errors.js';
 
@@ -36,15 +37,19 @@ export function linuxSocketListener(table:string,fds:string[],filename:string,ca
     try{return canonical(row[4]!)===filename;}catch{return false;}
   });
 }
+export async function macSocketListener(filename:string,pid:number,read=readMacProcessOutput,inspect=readDarwinListeners,canonical:(file:string)=>string=realpathSync.native):Promise<boolean>{
+  const files=parseLsofFields(await read('/usr/sbin/lsof',['-nP','-a','-p',String(pid),'-U','-F0pft']));
+  const descriptors=files.flatMap(file=>file.pid===pid&&file.type==='unix'&&/^\d+$/.test(file.fd)?[Number(file.fd)]:[]);
+
+  const listeners=await inspect(pid,[...new Set(descriptors)]);
+  return listeners.some(file=>{try{return canonical(file)===filename;}catch{return false;}});
+}
 export async function unixSocketListener(filename:string,pid:number):Promise<boolean>{
   if(process.platform==='linux'){
     const directory='/proc/'+pid+'/fd',fds=readdirSync(directory).flatMap(name=>{try{return[readlinkSync(path.join(directory,name))];}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return[];throw error;}});
     return linuxSocketListener(readFileSync('/proc/net/unix','utf8'),fds,filename);
   }
-  if(process.platform==='darwin'){
-    const files=parseLsofFields(await readMacProcessOutput('/usr/sbin/lsof',['-nP','-a','-p',String(pid),'-U','-F','pftn']));
-    return files.some(file=>file.pid===pid&&file.type==='unix'&&(file.name===filename||file.name===filename+' type=STREAM'||file.name?.startsWith(filename+'->')));
-  }
+  if(process.platform==='darwin')return macSocketListener(filename,pid);
   return false;
 }
 

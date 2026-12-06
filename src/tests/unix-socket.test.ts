@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {codexSocketTarget,codexSocketTargetMissing,currentCodexSocketAlias,proveUnixCodexSocket,linuxSocketListener,type UnixSocketIo} from '../ipc/unix-socket.js';
-import {symlinkSync,lstatSync,writeFileSync} from 'node:fs';
+import {codexSocketTarget,codexSocketTargetMissing,currentCodexSocketAlias,proveUnixCodexSocket,linuxSocketListener,macSocketListener,type UnixSocketIo} from '../ipc/unix-socket.js';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createServer} from 'node:net';
+import {symlinkSync,lstatSync,writeFileSync,realpathSync} from 'node:fs';
 import path from 'node:path';
 import {ensureHome,removeDanglingCodexSockets,removeOwnedSocket} from '../ipc/home.js';
 import { temporary } from './support/temporary.js';
+import {readDarwinListeners} from '../process/posix/darwin-native.js';
 
 const filename='/var/bridge/run/cx-own.sock',native={pid:42,parentPid:1,name:'codex',image:'/Applications/ChatGPT.app/codex',startedAt:'Thu Nov 12 02:11:01 2026'};
 function fixture(){
@@ -72,6 +76,33 @@ test('Linux 监听证明连接 inode 与当前进程 FD；客户端、别的 ino
   assert.equal(linuxSocketListener(row,['socket:[67890]'],'/private/tmp/own socket',canonical),false);
   assert.equal(linuxSocketListener(row.replace('00010000','00000000'),['socket:[12345]'],'/private/tmp/own socket',canonical),false);
   assert.equal(linuxSocketListener(row,['socket:[12345]'],'/private/tmp/foreign',canonical),false);
+});
+
+test('Darwin 监听证明使用相同 PID 的内核 FD；连接、仅绑定和非流式 FD 都不算',async()=>{
+  const reply=(options:number,kind=3,type=1,name=filename)=>{
+    const info=Buffer.alloc(792);info.writeInt32LE(type,176);info.writeInt32LE(1,184);info.writeUInt16LE(options,188);info.writeInt32LE(kind,256);
+    info[280]=Buffer.byteLength(name)+2;info[281]=1;info.write(name,282);return info.toString('base64');
+  };
+  const lsof=async()=>`p8\0\nf0\0tunix\0n${filename}->0x211\0\nf4\0tunix\0n${filename}\0\nf5\0tREG\0npid\0\np9\0\nf4\0tunix\0`;
+  let includeListener=false;
+  const inspect=(pid:number,fds:number[])=>readDarwinListeners(pid,fds,async(command,args)=>{
+    assert.equal(command,'/usr/bin/osascript');assert.deepEqual(args.slice(-4),['8','792','0','4']);
+    return{stdout:[reply(0),reply(0,3,1),reply(2,3,2),reply(2,2),reply(2,3,1,filename+'.other'),...(includeListener?[reply(2)]:[])].join('\n')};
+  });
+  assert.equal(await macSocketListener(filename,8,lsof,inspect,file=>file),false);
+  includeListener=true;assert.equal(await macSocketListener(filename,8,lsof,inspect,file=>file),true);
+});
+
+test('Darwin 实际 Unix 活监听与客户端的 FD 分开取证',{skip:process.platform!=='darwin'},async t=>{
+  const address=path.join(temporary(t),'e.sock'),server=createServer(socket=>socket.on('end',()=>socket.destroy()));
+  await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(address,resolve);});
+  const child=spawn(process.execPath,['-e',`const socket=require('node:net').createConnection(process.argv[1]);socket.once('connect',()=>process.send('ready'));`,address],{stdio:['ignore','ignore','ignore','ipc']});
+  const closed=once(child,'close');
+  try{
+    await once(child,'message');const socket=realpathSync.native(address);
+    assert.equal(await macSocketListener(socket,process.pid),true);
+    assert.equal(await macSocketListener(socket,child.pid!),false);
+  }finally{child.kill();await closed;await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });
 test('自有目录清理原生死链，保留任意目标链接和被替换的普通文件',{skip:process.platform==='win32'},async t=>{
   const home=temporary(t);await ensureHome(home);
