@@ -48,8 +48,9 @@ export const codexTerminalVariables=['TERM_PROGRAM','TERM_PROGRAM_VERSION','GHOS
 export function selectHostLaunch(host:Host,config:BridgeConfig,options:HostLaunchOptions={},state=profileState(options.home??bridgeHome())):HostLaunch{
   const home=options.home??bridgeHome(),cwd=path.resolve(options.cwd??process.cwd()),current=options.current??process.env,live=options.foreground?foregroundEnvironment(current):undefined,base=options.baseline??live?.env??persistentEnvironment();
   const observations=state.observations??[],matches=options.sessionId?observations.filter(value=>value.host===host&&value.sourceSession===options.sessionId&&(!options.configHome||sameDirectory(value.configHome,options.configHome))):[];
-  const affinity=[...observations,...state.profiles].filter(value=>value.host===host&&(!options.configHome||sameDirectory(value.configHome,options.configHome))&&(!options.executable||sameHostImage(value.exe,options.executable,host)));
-  const bound=options.record??(options.profileId?affinity.find(value=>value.id===options.profileId):matches.sort((a,b)=>b.capturedAt-a.capturedAt)[0]);
+  const bound=options.record??(options.profileId
+    ?[...observations,...state.profiles].find(value=>value.id===options.profileId&&value.host===host&&(!options.configHome||sameDirectory(value.configHome,options.configHome))&&(!options.executable||sameHostImage(value.exe,options.executable,host)))
+    :matches.sort((a,b)=>b.capturedAt-a.capturedAt)[0]);
   const command=config[commandKey(host)],binary=config[binaryKey(host)],pinHome=config[homeKey(host)];
   const mismatch=options.record&&(options.record.host!==host||options.configHome&&!sameDirectory(options.record.configHome,options.configHome)||options.executable&&!sameHostImage(options.record.exe,options.executable,host));
   if(!command&&!binary&&(mismatch||options.profileId&&!bound&&!options.executable))throw new BridgeError('launch_profile_missing',`原来选定的 ${host} 启动记录和现在的配置目录或程序对不上，没有改用别的记录。在系统终端运行 nxbridge config set hosts.${host}.binary <程序完整路径> 指定程序；或者另选搭档。`);
