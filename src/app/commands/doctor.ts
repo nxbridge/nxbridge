@@ -137,6 +137,7 @@ export async function diagnose(home=bridgeHome()):Promise<Record<string,unknown>
     }],
     ['bridge',async()=>{
       const [s,identity]=await Promise.all([brokerCall('status',{}, {home,start:false}),brokerCall('ping',{}, {home,start:false})]),current=activeRuntime(home);
+      result.managedRecovery=s.capabilities?.managedRecovery??[];
       result.retirements=s.capabilities?.retirements??[];const rawIssues=s.capabilities?.integrationIssues??s.integrationIssues??[],integrationIssues=rawIssues.map((issue:any)=>{
 
         if(issue.scope==='config'&&issue.code==='hooks_trust_required'&&issue.config_home)

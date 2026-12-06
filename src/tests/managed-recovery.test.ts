@@ -15,11 +15,15 @@ import type {Endpoint,Peer} from '../types.js';
 import {saveManagedRuntime} from '../hosts/managed-runtimes.js';
 import {managedMarker} from '../install/installation.js';
 import type {CodexRestartOptions} from '../hosts/codex/adapter.js';
+import path from 'node:path';
+import {MOD_REVISION} from '../mod-revision.js';
 
-test('停止前的文件等待不花恢复额度，真正提交停止前同步保留预约',async t=>{
+for(const previous of [false,true])test('停止前的文件等待不花恢复额度，真正提交停止前同步保留预约：'+(previous?'已有完成预约':'首次预约'),async t=>{
   let now=Date.now();t.mock.method(Date,'now',()=>now);
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),peer=f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'ready'}),endpoint=f.store.endpoint(peer.id)!;
   saveManagedRuntime(f.broker.home,{id:randomUUID(),owner:managedMarker(f.broker.home),peerId:peer.id,sessionId:peer.sessionId!,kind:'owned',state:'ready',endpoint:endpoint.address,createdAt:now});
+  const engine=f.broker.managedRecovery,used=previous?1:0;
+  if(previous){const ready=engine.observe(peer,pair,endpoint);engine.claim(ready);engine.settled(ready);}
   const members=lifecycle(f.broker) as unknown as {
     hooks:{restartCodexTransport(peer:Peer,endpoint:Endpoint,options:CodexRestartOptions):Promise<unknown>};
     restartCodexTransport(peer:Peer,endpoint:Endpoint):Promise<void>;
@@ -27,9 +31,9 @@ test('停止前的文件等待不花恢复额度，真正提交停止前同步�
   let submitting=false,pendingCode='history_read_unverified';
   t.mock.method(members.hooks,'restartCodexTransport',async(_peer:Peer,_endpoint:Endpoint,options:CodexRestartOptions)=>{
     await options.beforeStop?.();
-    assert.equal(f.broker.managedRecovery.get(peer.id)?.attempts.length,0);
+    assert.equal(engine.get(peer.id)?.attempts.length,used);
     if(!submitting)throw new RuntimeRecoveryHold(pendingCode,'原记录尚未发布完整');
-    options.onStopSubmitted?.();
+    options.claimStop?.();
     const saved=f.broker.managedRecovery.get(peer.id)!;
     assert.equal(saved.pairId,pair.id);assert.equal(saved.state,'recovering');assert.equal(saved.attempts.at(-1)?.state,'claimed');
     throw new BridgeError('timeout','隔离停止回执暂未确认');
@@ -37,11 +41,11 @@ test('停止前的文件等待不花恢复额度，真正提交停止前同步�
   for(const code of ['history_read_unverified','restart_profile_pending_tail']){
     pendingCode=code;await members.restartCodexTransport(peer,endpoint);
     const incident=f.broker.managedRecovery.get(peer.id)!;
-    assert.equal(incident.attempts.length,0);assert.equal(incident.preconditionCode,code);assert.equal(incident.state,'blocked');now+=31000;
+    assert.equal(incident.attempts.length,used);assert.equal(incident.preconditionCode,code);assert.equal(incident.state,'blocked');now+=31000;
   }
   submitting=true;await members.restartCodexTransport(peer,endpoint);
   const incident=f.broker.managedRecovery.get(peer.id)!;
-  assert.equal(incident.state,'unknown');assert.equal(incident.attempts.length,1);assert.equal(incident.attempts[0]?.state,'unknown');
+  assert.equal(incident.state,'unknown');assert.equal(incident.attempts.length,used+1);assert.equal(incident.attempts.at(-1)?.state,'unknown');
   assert.equal(f.store.peer(peer.id).sessionId,peer.sessionId);assert.equal(f.codex.ensured,0);assert.equal(f.codex.created.length,0);
 });
 
@@ -69,6 +73,12 @@ test('原生登记晚到时复核同一启动，反复等待不耗尽额度；�
   const verified=engine.get(peer.id)!;
   assert.equal(verified.state,'ready');assert.equal(verified.attempts.length,1);assert.equal(verified.attempts[0]?.state,'ready');assert.equal(launches,1);
 
+  published=false;f.store.deactivate(peer.id);f.store.updatePeer(peer.id,{state:'offline'});now+=1000;
+  assert.equal(await members.recover(f.store.peer(peer.id)),false);
+  const waiting=engine.get(peer.id)!;
+  assert.equal(waiting.state,'blocked');assert.equal(waiting.preconditionCode,'claude_session_unverified');assert.equal(waiting.attempts[0]?.state,'ready');assert.equal(waiting.attempts.length,1);
+  published=true;now+=31000;assert.equal(await members.recover(f.store.peer(peer.id)),true);assert.equal(launches,1);
+
   spawned=false;published=false;f.store.deactivate(peer.id);f.store.updatePeer(peer.id,{state:'offline'});now+=121000;
   assert.equal(await members.recover(f.store.peer(peer.id)),false);
   assert.equal(launches,2);assert.equal(engine.get(peer.id)?.attempts.length,2);assert.equal(engine.get(peer.id)?.attempts[0]?.state,'ready');
@@ -80,7 +90,7 @@ test('原生登记晚到时复核同一启动，反复等待不耗尽额度；�
 
 test('订阅等待展示区分空闲与冷恢复未确认，旧通知不能覆盖当前操作提示',t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),engine=f.broker.managedRecovery,members=lifecycle(f.broker);
-  const peer=f.store.updatePeer(f.x.id,{owner:'nxbridge'}),incident=engine.observe(peer,pair);
+  const peer=f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'offline'}),incident=engine.observe(peer,pair);
   const reason='原来的进程和消息都保留着，请由 Claude 核对恢复记录';
   for(const [evidence,expected] of [[undefined,'owned_subscription_waiting'],['loaded_unleased','owned_subscription_waiting_idle'],['cold_exhausted','owned_cold_resume_unconfirmed']] as const){
     engine.blocked(incident,Object.assign(new RuntimeRecoveryHold('owned_subscription_waiting',reason),{recycleEvidence:evidence}));
@@ -101,6 +111,35 @@ test('订阅等待展示区分空闲与冷恢复未确认，旧通知不能覆�
   }
   engine.blocked(incident,new BridgeError('precondition_failed','未知的启动条件'));
   assert.equal(members.recoveryStatus(peer)?.user_step,'运行 nxbridge doctor 查看详情');
+});
+
+for(const state of ['busy','ready'] as const)test('存活会话的订阅等待不误报掉线，状态投影一致并保留诊断：'+state,async t=>{
+  let now=Date.now();t.mock.method(Date,'now',()=>now);
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),peer=f.store.updatePeer(f.x.id,{owner:'nxbridge',state}),engine=f.broker.managedRecovery,members=lifecycle(f.broker);
+  const incident=engine.observe(peer,pair),endpoint=f.store.endpoint(peer.id)!;
+  const binding=f.store.bindings.activate({host:'claude',configHome:path.resolve('/recovery-status'),pid:101,procStart:'native'},f.c.id,'c','verified');
+  const own={...f.store.endpoint(f.c.id)!,pid:binding.pid,procStart:binding.procStart,modRevision:MOD_REVISION};f.store.saveEndpoint(own);
+  const actor={host:'claude' as const,sessionId:'c',callId:'recovery-status',binding:{key:binding.key,epoch:binding.epoch}},receipt={sessionId:'c',native:{pid:binding.pid,procStart:binding.procStart},revision:MOD_REVISION};
+  for(const evidence of [undefined,'loaded_unleased']){
+    engine.blocked(incident,Object.assign(new RuntimeRecoveryHold('owned_subscription_waiting','订阅待重接'),{recycleEvidence:evidence}));
+    const before=engine.get(peer.id)!;
+    assert.equal(members.recoveryStatus(peer),undefined);
+    const all=f.broker.status() as any,scoped=f.broker.status(actor) as any,fast=await(f.broker as any).modRead(actor,'status',receipt,own.epoch);
+    assert.equal(all.peers.find((row:Peer)=>row.id===peer.id).recovery,undefined);
+    assert.equal(scoped.partner.recovery,undefined);assert.equal(fast.partner.recovery,undefined);
+    assert.equal(scoped.capabilities?.managedRecovery,undefined);
+    assert.deepEqual(all.capabilities.managedRecovery,[{peer_id:peer.id,state:'blocked',precondition:before.preconditionCode,attempts:0,since:before.openedAt}]);
+    assert.deepEqual(engine.get(peer.id),before);
+    assert.equal(members.recoveryStatus({...peer,state:'offline'})?.precondition,before.preconditionCode);
+    f.store.saveEndpoint({...endpoint,native:{pid:2147483647,procStart:'dead'}});
+    assert.equal(members.recoveryStatus(peer)?.precondition,before.preconditionCode,'原生进程已退出，不能借存活包装进程隐藏故障');
+    f.store.deactivate(peer.id);assert.equal(members.recoveryStatus(peer)?.precondition,before.preconditionCode);
+    f.store.saveEndpoint(endpoint);
+  }
+  engine.blocked(incident,Object.assign(new RuntimeRecoveryHold('owned_subscription_waiting','冷恢复未确认'),{recycleEvidence:'cold_exhausted'}));
+  assert.equal(members.recoveryStatus(peer)?.precondition,'owned_cold_resume_unconfirmed');
+  now+=31000;engine.claim(incident);engine.settled(incident,new BridgeError('timeout','停止结果未知'),true);
+  assert.equal(members.recoveryStatus(peer)?.state,'unknown');
 });
 
 test('过期的恢复快照不能重置新的前置条件或结算新启动',t=>{

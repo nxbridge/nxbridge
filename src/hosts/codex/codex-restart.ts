@@ -34,7 +34,7 @@ export type {CodexChildWorkControl,CodexChildWorkMethod,CodexChildWorkPage,Codex
 interface Runtime {endpoint:string;pid:number;procStart?:string}
 interface CodexStopOptions extends SessionProfileReadOptions {
   peer:Peer;endpoint:Endpoint;home:string;connect:(address:string)=>Promise<RpcClient>;guard:(stage?:'prepare')=>void;
-  profileReadGuard?:()=>void;
+  profileReadGuard?:()=>void;claimStop?:()=>void;
   profile?:SessionProfile;inspect?:(address:string)=>Promise<RpcClient>;verifyDelivery?:(thread:any)=>Promise<void>;observeThread?:(thread:any)=>void;onStopped?:()=>void;onStopSubmitted?:()=>void;
   acquire?: (rpc:RpcClient,runtime:ManagedRuntime)=>Promise<SessionProfile>;
   borrowLostSocket?:(saved:ManagedRuntime,native:ProcessIdentity)=>Promise<RpcClient>;
@@ -200,6 +200,8 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
     options.signal?.throwIfAborted();
     if(options.deadline!==undefined)remainingTime(options.deadline,Infinity);
     if(rpc.closed)throw new BridgeError('disconnected','原生连接在停止前断开，未停止原会话。');
+
+    options.claimStop?.();
     preserve?.();
     options.onStopSubmitted?.();
     stopSubmitted=true;

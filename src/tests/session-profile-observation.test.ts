@@ -11,6 +11,58 @@ import {temporary} from './support/temporary.js';
 
 const row=(type:string,payload:object)=>JSON.stringify({type,payload})+'\n';
 const history=(id:string,model='fixture')=>row('session_meta',{id})+row('turn_context',{model,permission_profile:{type:'disabled'}});
+const multiChunkHistory=(id:string,records=512)=>history(id)+row('response_item',{type:'message',content:'x'.repeat(8192)}).repeat(records);
+
+test('冷扫描的昂贵围栏调用次数不随历史块数增长，完整缓存仍不重读正文',async t=>{
+  const directory=temporary(t),read=fs.read;let reads=0;
+  t.mock.method(fs,'read',((...args:any[])=>{reads++;return Reflect.apply(read,fs,args);}) as typeof read);syncBuiltinESMExports();
+  try{
+    const guardCounts:number[]=[];
+    for(const records of [16,512]){
+      const id='guard-count-'+records,file=path.join(directory,id+'.jsonl');writeFileSync(file,multiChunkHistory(id,records),'utf8');let guards=0;reads=0;
+      const options={guard:()=>{guards++;}},profile=await readSessionProfile(file,id,options);
+      assert.equal(profile.complete,true);assert.equal(profile.verified,true);
+      assert.ok(reads>(records===512?32:1));assert.ok(guards<=4);guardCounts.push(guards);
+      guards=0;reads=0;assert.equal((await readSessionProfile(file,id,options)).offset,profile.offset);
+      assert.equal(reads,0);assert.ok(guards<=3);
+    }
+    assert.equal(guardCounts[0],guardCounts[1]);
+  }finally{t.mock.restoreAll();syncBuiltinESMExports();}
+});
+
+for(const interruption of ['signal','deadline'] as const)test('多块冷扫描只用廉价检查及时响应'+interruption,async t=>{
+  const id='bounded-'+interruption,file=path.join(temporary(t),id+'.jsonl');writeFileSync(file,multiChunkHistory(id),'utf8');
+  const read=fs.read,controller=new AbortController(),reason=new BridgeError('session_changed','扫描期间已取消');let reads=0,guards=0,deadline=Infinity;
+  t.mock.method(fs,'read',((...args:any[])=>{
+    const callback=args.pop(),index=++reads;return Reflect.apply(read,fs,[...args,(...result:any[])=>{
+      if(index!==6){callback(...result);return;}
+      if(interruption==='signal'){controller.abort(reason);callback(...result);}
+      else setTimeout(()=>callback(...result),Math.max(1,deadline-performance.now()+5));
+    }]);
+  }) as typeof read);syncBuiltinESMExports();
+  try{
+    deadline=performance.now()+300;
+    const pending=readSessionProfile(file,id,{guard:()=>{guards++;},...(interruption==='signal'?{signal:controller.signal}:{deadline})});
+    await assert.rejects(pending,interruption==='signal'?(error:unknown)=>error===reason:{code:'timeout'});
+    assert.ok(reads>1&&reads<=6);assert.ok(guards<=2);
+  }finally{t.mock.restoreAll();syncBuiltinESMExports();}
+  assert.equal((await readSessionProfile(file,id)).verified,true);
+});
+
+test('扫描期间归属变化在缓存及结果采用前拒绝，不把被拒绝快照放进缓存',async t=>{
+  const id='guard-admission',file=path.join(temporary(t),id+'.jsonl');writeFileSync(file,multiChunkHistory(id),'utf8');
+  const read=fs.read,reason=new BridgeError('session_changed','快照归属已失效');let reads=0,current=true,revoke=true,guards=0;
+  const guard=()=>{guards++;if(!current)throw reason;};
+  t.mock.method(fs,'read',((...args:any[])=>{
+    const callback=args.pop();return Reflect.apply(read,fs,[...args,(...result:any[])=>{if(++reads===6&&revoke)current=false;callback(...result);}]);
+  }) as typeof read);syncBuiltinESMExports();
+  try{
+    await assert.rejects(readSessionProfile(file,id,{guard}),error=>error===reason);
+    assert.ok(reads>32);assert.ok(guards<=4);
+    current=true;revoke=false;const before=reads;
+    assert.equal((await readSessionProfile(file,id,{guard})).verified,true);assert.ok(reads-before>32);
+  }finally{t.mock.restoreAll();syncBuiltinESMExports();}
+});
 
 test('已有空历史等待首条记录发布，超时仍保留待写入分类',async t=>{
   const file=path.join(temporary(t),'empty.jsonl'),id='empty';writeFileSync(file,'','utf8');

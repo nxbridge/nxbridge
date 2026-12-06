@@ -34,6 +34,9 @@ export interface ManagedIncident {
   recyclePublication?:CodexRecycleDecision;
 }
 export const managedRecoveryKey=(peerId:string)=>'managedRecovery:'+peerId;
+export function recoveryAttemptUnsettled(value:Pick<ManagedIncident,'attempts'>):boolean{
+  const state=value.attempts.at(-1)?.state;return state==='claimed'||state==='unknown';
+}
 const blocksOrdinary=(value:ManagedIncident|undefined)=>!!value?.recycle&&value.recycle.phase!=='handback'&&!codexRecycleCompleted(value);
 const delays=[0,30000,120000];
 const preconditions=new Set(['launch_proxy_unavailable','launch_probe_unavailable','bootstrap_required','claude_background_unavailable','claude_bypass_consent_required','claude_bypass_disabled','claude_inbound_restricted','claude_policy_unverified','claude_native_recovery_waiting','foreground_active','session_changed']);

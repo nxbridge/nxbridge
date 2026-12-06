@@ -48,14 +48,18 @@ test('显式会话不能绕过预检固定的成员或配对',async t=>{
 
 for(const submitted of [false,true])test('停止前拒绝凭证来自停止边界并保存到请求回执：'+submitted,async t=>{
   const f=fixture(t);f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});
-  (f.codex as any).restart=async(_peer:Peer,_endpoint:Endpoint,guard:()=>void,options:{onStopSubmitted?:()=>void})=>{
-    guard();if(submitted)options.onStopSubmitted?.();
+  let claimed=0;
+  const restart=(f.broker as any).restartCodexInner.bind(f.broker);
+  t.mock.method(f.broker as any,'restartCodexInner',(selector:unknown)=>restart(selector,{endpoint:f.store.endpoint(f.x.id),options:{claimStop:()=>{claimed++;}}}));
+  (f.codex as any).restart=async(_peer:Peer,_endpoint:Endpoint,guard:()=>void,options:{claimStop?:()=>void;onStopSubmitted?:()=>void})=>{
+    guard();options.claimStop?.();if(submitted)options.onStopSubmitted?.();
 
     throw new BridgeError('session_busy','原生状态发生变化');
   };
   const requestId='stop-phase-'+submitted,expected=submitted?undefined:'before_stop';
   const check=(error:any)=>{assert.equal(error.code,'session_busy');assert.equal(error.restartPhase,expected);assert.equal(Object.hasOwn(modelError(error),'restartPhase'),false);return true;};
   await assert.rejects(f.broker.dispatch('codex.restart',{peer_id:f.x.id,request_id:requestId}),check);
+  assert.equal(claimed,1,'领取额度不能冒充停止已经提交，保存失败仍须留下停止前凭证');
   assert.equal(f.store.restartRequest(requestId)?.error?.restartPhase,expected);
   await assert.rejects(f.broker.dispatch('codex.restart.result',{request_id:requestId}),check);
 });
@@ -63,10 +67,10 @@ for(const submitted of [false,true])test('停止前拒绝凭证来自停止边�
 test('自动停止的记账拒绝会在提交标记前返回，不丢掉调用方的同步钩子',async t=>{
   const f=fixture(t);f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});
   let requested=0;
-  (f.codex as any).restart=async(_peer:Peer,_endpoint:Endpoint,guard:()=>void,options:{onStopSubmitted:()=>void})=>{
-    guard();options.onStopSubmitted();requested++;
+  (f.codex as any).restart=async(_peer:Peer,_endpoint:Endpoint,guard:()=>void,options:{claimStop:()=>void})=>{
+    guard();options.claimStop();requested++;
   };
-  await assert.rejects((f.broker as any).restartCodex({peer_id:f.x.id},{endpoint:f.store.endpoint(f.x.id),options:{onStopSubmitted:()=>{throw new BridgeError('recovery_exhausted','隔离额度拒绝');}}}),{code:'recovery_exhausted',restartPhase:'before_stop'});
+  await assert.rejects((f.broker as any).restartCodex({peer_id:f.x.id},{endpoint:f.store.endpoint(f.x.id),options:{claimStop:()=>{throw new BridgeError('recovery_exhausted','隔离额度拒绝');}}}),{code:'recovery_exhausted',restartPhase:'before_stop'});
   assert.equal(requested,0);
 });
 

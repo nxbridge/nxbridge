@@ -83,21 +83,24 @@ async function readSessionProfileInner(file:unknown,sessionId:string,options:Rea
   }
   const work=readProfile(file,sessionId,key,fd,stat,options).finally(()=>{if(shared)pendingProfiles.delete(key);});
   if(shared)pendingProfiles.set(key,{stat,work});
-  return structuredClone(await work);
+  const profile=await work;checkProfileRead(options);return structuredClone(profile);
 }
 const emptyProfile=(sessionId:string):SessionProfile=>({sessionId,offset:0,complete:true,verified:false,meta:{},settings:{}});
-function checkProfileRead(options:SessionProfileReadOptions):void{
-  options.signal?.throwIfAborted();options.guard?.();
+function checkProfileBudget(options:SessionProfileReadOptions):void{
+  options.signal?.throwIfAborted();
   if(options.deadline!==undefined)remainingTime(options.deadline,Infinity);
 }
+function checkProfileRead(options:SessionProfileReadOptions):void{options.signal?.throwIfAborted();options.guard?.();checkProfileBudget(options);}
 async function readProfile(file:string,sessionId:string,key:string,fd:number,stat:BigIntStats,options:ReadProfileOptions):Promise<SessionProfile>{
   const {trackWork,abandonedTail}=options;
   const empty=()=>emptyProfile(sessionId);
   let interrupted=false;
-  const check=()=>{try{checkProfileRead(options);}catch(error){interrupted=true;throw error;}};
+  const check=(admit=false)=>{try{if(admit)checkProfileRead(options);else checkProfileBudget(options);}catch(error){interrupted=true;throw error;}};
   try{
     const size=Number(stat.size),previous=caches.get(key),source=rolloutReads(fd);
-    const read:ReturnType<typeof rolloutReads>=async(position,length)=>{check();const bytes=await source(position,length);check();return bytes;};
+
+    const read:ReturnType<typeof rolloutReads>=options.signal||options.deadline!==undefined?
+      async(position,length)=>{check();const bytes=await source(position,length);check();return bytes;}:source;
     if(!stat.isFile()||!Number.isSafeInteger(size))return{...empty(),file,complete:false,readFailure:'unavailable'};
     if(previous&&sameRolloutVersion(previous.stat,stat)){
       currentRollout(file,stat);return previous.invalid?{...empty(),file,complete:previous.profile.complete}:previous.profile;
@@ -221,7 +224,7 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
     check();
     if(abandonedTail&&frames.partial&&frames.offset===size)frames.finish(settle);
     const current=abandonedTail?currentRollout(file,stat):await settleRollout(file,stat,read,seam);
-    check();
+    check(true);
 
     cache.complete=size>0&&cache.offset===size&&current.size===stat.size;
     if(cache.complete)delete cache.pendingTail;else cache.pendingTail=true;

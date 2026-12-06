@@ -9,7 +9,7 @@ import type {CodexDaemons} from '../../hosts/codex/codex-daemon.js';
 import type {TakeoverReturn,Takeovers} from '../recovery/takeover.js';
 import type {TakeoverPermissions} from '../recovery/takeover-permission.js';
 import {hostingRecord,writeHosting,closeHostedWindow,type SessionTransfers} from '../recovery/session-hosting.js';
-import {managedRecoveryKey,recoveryPrecondition,recoveryResultUncertain,recoveryUserStep,type ManagedRecovery,type ManagedIncident,type RecoveryAuthorization} from '../recovery/managed-recovery.js';
+import {managedRecoveryKey,recoveryAttemptUnsettled,recoveryPrecondition,recoveryResultUncertain,recoveryUserStep,type ManagedRecovery,type ManagedIncident,type RecoveryAuthorization} from '../recovery/managed-recovery.js';
 import {returnLegacyTakeover} from '../recovery/legacy-takeover.js';
 import {type ManagedConflict,clearManagedConflict} from '../recovery/managed-conflicts.js';
 import {reconcileManagedCodexConflict} from '../../hosts/managed-registration.js';
@@ -344,7 +344,7 @@ export class BrokerLifecycleCoordinator {
         if(failure instanceof RuntimeRecoveryHold&&store.pairFor(peer.id)){
           if(!migration)this.codexRecycle.noteHold(peer,failure);
           const incident=this.recoveryIncident(peer);
-          if(sessionObservationPending(failure.code)&&['claimed','unknown'].includes(incident.attempts.at(-1)?.state??''))this.services.managedRecovery.settled(incident,failure,true);
+          if(sessionObservationPending(failure.code)&&recoveryAttemptUnsettled(incident))this.services.managedRecovery.settled(incident,failure,true);
           else this.services.managedRecovery.blocked(incident,failure);
           this.publishRecovery(incident,peer,describeError(failure));
           throw failure;
@@ -464,7 +464,9 @@ export class BrokerLifecycleCoordinator {
         if(recoveryPrecondition(error))this.services.managedRecovery.blocked(incident,error,parkLaunchFailure(error,this.environment.home,this.environment.config,peer,incident.configHome,incident.proof));
         else if(!['recovery_backoff','recovery_exhausted','recovery_rate_limited','recovery_not_exhausted'].includes((error as BridgeError).code)){
           const migration=this.transportMigrations.get(peer.id),interrupted=migration?.sessionId===peer.sessionId&&migration.attempts>0&&['unknown','restarting'].includes(migration.state);
-          this.services.managedRecovery.settled(incident,error,(!!incident.attempts.length||interrupted)&&recoveryResultUncertain(error));
+          const unsettled=recoveryAttemptUnsettled(incident)||interrupted;
+          if(!unsettled&&sessionObservationPending((error as BridgeError).code))this.services.managedRecovery.blocked(incident,error);
+          else this.services.managedRecovery.settled(incident,error,unsettled&&recoveryResultUncertain(error));
         }
         this.publishRecovery(incident,peer,'recovery held: '+describeError(error));return false;
       }
@@ -535,6 +537,11 @@ export class BrokerLifecycleCoordinator {
     const legacy=store.setting<{sessionId:string;user_step:string}>('legacyTakeoverNeedsUser:'+peer.id);if(legacy?.sessionId===peer.sessionId)return{incident_id:'legacy:'+peer.id,state:'blocked',attempts_used:0,attempts_max:3,precondition:'legacy_takeover_unverified',user_step:legacy.user_step,held:0,uncertain:0};
     const adopted=store.setting<{at:number;sessionId:string}>('managedAdopted:'+peer.id);if(adopted?.sessionId===peer.sessionId&&Date.now()-adopted.at<60000)return{incident_id:'adopted:'+peer.id,state:'ready',attempts_used:0,attempts_max:3,held:0,uncertain:0,adopted:true};
     const value=this.services.managedRecovery.get(peer.id);if(!value||value.sessionId!==peer.sessionId||value.state==='closed')return undefined;
+    if(value.state==='blocked'&&['owned_subscription_waiting','owned_subscription_waiting_idle'].includes(value.preconditionCode??'')&&['busy','ready'].includes(peer.state)){
+      const endpoint=store.endpoint(peer.id),pid=endpoint?.native?.pid??endpoint?.pid;
+
+      if(endpoint?.active&&pid&&liveProcess(pid))return undefined;
+    }
     const pair=store.pairFor(peer.id),counts=pair?store.deliveryCounts(value.pairId,pair[otherHost(peer.host)]):undefined;
     const userStep=recoveryUserStep(peer,value);
     return{incident_id:value.id,state:value.state==='pending'?'recovering':value.state,attempts_used:value.attempts.filter(row=>!row.extra&&!row.user).length,attempts_max:3,extra_used:value.attempts.some(row=>row.extra),next_at:value.nextAt||undefined,precondition:value.preconditionCode,user_step:userStep,held:(counts?.held??0)+(counts?.accepted??0),uncertain:(counts?.unknown??0)+(counts?.sending??0)+(counts?.runtimeQueued??0),
@@ -879,7 +886,7 @@ export class BrokerLifecycleCoordinator {
       await this.hooks.restartCodexTransport(peer,endpoint,{
         lostSocketRecovery:!migration,
         beforeStop,
-        onStopSubmitted:()=>{
+        claimStop:()=>{
 
           beforeStop();
           if(migration)this.transportMigrations.claim(migration,store.peer(peer.id),store.endpoint(peer.id)!,pair.id);else engine.claim(incident!,extraReason);
@@ -896,7 +903,7 @@ export class BrokerLifecycleCoordinator {
     }catch(error){
       if(migration)this.transportMigrations.failed(migration,error);
       else{
-        if(incident!.attempts.length&&(recoveryResultUncertain(error)||(error as BridgeError).code==='restart_incomplete'))engine.settled(incident!,error,true);
+        if(recoveryAttemptUnsettled(incident!)&&(recoveryResultUncertain(error)||(error as BridgeError).code==='restart_incomplete'))engine.settled(incident!,error,true);
         else if(!['recovery_exhausted','recovery_rate_limited','recovery_uncertain','recovery_not_exhausted'].includes((error as BridgeError).code))engine.blocked(incident!,error);
         this.publishRecovery(incident!,store.peer(peer.id),'Codex socket recovery held: '+describeError(error));
       }
@@ -962,7 +969,7 @@ export class BrokerLifecycleCoordinator {
     }catch(error){
       if(migration){if((error as BridgeError).code==='claude_inbox_migration_unsupported')blocked((error as BridgeError).code,describeError(error));else this.transportMigrations.failed(migration,error);}
       else{
-        if(!incident!.attempts.length||recoveryPrecondition(error)||['runtime_workload_active','runtime_workload_unverified','session_busy'].includes((error as BridgeError).code))engine.blocked(incident!,error);
+        if(!recoveryAttemptUnsettled(incident!)||recoveryPrecondition(error)||['runtime_workload_active','runtime_workload_unverified','session_busy'].includes((error as BridgeError).code))engine.blocked(incident!,error);
         else if(!['recovery_exhausted','recovery_rate_limited','recovery_uncertain'].includes((error as BridgeError).code))engine.settled(incident!,error,recoveryResultUncertain(error));
         this.publishRecovery(incident!,store.peer(peer.id),'message connection recovery held: '+describeError(error));
       }
