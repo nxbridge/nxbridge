@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Store } from '../../storage/store.js';
-import type { Actor, Host, Pair, Peer } from '../../types.js';
+import { partnerOf, type Actor, type Host, type Pair, type Peer } from '../../types.js';
 import type {HealthStorage,RuntimeNotice} from '../health/contracts.js';
 import { HealthNoticePolicy } from '../health/notice-policy.js';
 import { partnerConfigHome } from './partner-home.js';
@@ -24,7 +24,7 @@ export function pairLoss(store:Store,peer:Peer):PairLoss|undefined{
 }
 export function recordPairLoss(store:Store,pair:Pair,cause:PairLossCause):void{
   for(const id of [pair.claude,pair.codex]){
-    const peer=store.peer(id),partner=store.peer(id===pair.claude?pair.codex:pair.claude),binding=store.bindings.current(id),configHome=partnerConfigHome(store,partner);
+    const peer=store.peer(id),partner=store.peer(partnerOf(pair,id)),binding=store.bindings.current(id),configHome=partnerConfigHome(store,partner);
     const loss:PairLoss={...cause,id:randomUUID(),pair_id:pair.id,partner_id:partner.id,partner_name:partner.name,partner_host:partner.host,partner_session_id:partner.sessionId,...(configHome?{partner_config_home:configHome}:{}),session_id:peer.sessionId,...(binding?{binding:{key:binding.key,epoch:binding.epoch}}:{}),at:Date.now(),state:'pending',restore_command:'nxbridge pair --restore '+pair.id};
     store.setSetting(pairLossKey(id),loss);
   }

@@ -6,7 +6,7 @@ import { Store } from '../../storage/store.js';
 import { memberEnabled } from '../../broker/member-control.js';
 import {BridgeError} from '../../shared/errors.js';
 import {QUESTION_ROUTING_INSTRUCTIONS} from '../instructions.js';
-import {type Actor,type BridgeConfig,type ContextRotation,type Host,type Pair,type Peer} from '../../types.js';
+import {partnerOf,type Actor,type BridgeConfig,type ContextRotation,type Host,type Pair,type Peer} from '../../types.js';
 
 const text=z.string().min(1).max(262144);
 const option=z.object({label:text,description:z.string(),preview:z.string().optional()}).strict();
@@ -68,7 +68,7 @@ export class Questions {
       const q=raw as any;return{id:sender.host==='codex'?q.id:'q'+(index+1),header:q.header,question:q.question,isOther:sender.host==='codex'?q.isOther:true,options:q.options,multiSelect:sender.host==='claude'&&q.multiSelect};
     });
     if(new Set(items.map(q=>q.id)).size!==items.length||new Set(items.map(q=>q.question)).size!==items.length)throw new BridgeError('ambiguous_questions','题目 id 和问题文本不能重复。');
-    const now=Date.now(),q:PartnerQuestion={id:'q-'+randomUUID(),pairId:pair.id,from:sender.id,to:pair[sender.host==='codex'?'claude':'codex'],format:sender.host,actorKey:key,original,items,createdAt:now,expiresAt:now+(this.config.questionTimeoutMs??600000),status:'pending',messageId:'',turnId:input.turn_id,toolUseId:input.tool_use_id};
+    const now=Date.now(),q:PartnerQuestion={id:'q-'+randomUUID(),pairId:pair.id,from:sender.id,to:partnerOf(pair,sender.id),format:sender.host,actorKey:key,original,items,createdAt:now,expiresAt:now+(this.config.questionTimeoutMs??600000),status:'pending',messageId:'',turnId:input.turn_id,toolUseId:input.tool_use_id};
     q.originEpoch=this.store.bindings.current(sender.id)?.epoch;
     q.respondentEpoch=this.store.bindings.current(q.to)?.epoch;
     return this.store.transaction(()=>{

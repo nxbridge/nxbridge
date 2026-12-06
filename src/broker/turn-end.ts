@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import type {Endpoint,Host,Pair,Peer} from '../types.js';
+import {partnerOf,type Endpoint,type Host,type Pair,type Peer} from '../types.js';
 import type {Store} from '../storage/store.js';
 import {catchUpCodexTurnEvidence,readCodexTurnEvidence} from '../hosts/codex/codex-turn-evidence.js';
 import type {CodexTurnCause,CodexTurnOrigin} from '../hosts/codex/codex-turn-origin.js';
@@ -314,7 +314,7 @@ export class TurnEndCoordinator {
     if(!role){
       for(const id of [pair.claude,pair.codex]){
         const background=this.store.peer(id),fact=this.fact(background);
-        const foreground=this.store.peer(id===pair.claude?pair.codex:pair.claude);
+        const foreground=this.store.peer(partnerOf(pair,id));
         if(fact?.noticeId){
           const retry=this.notices.get(pair.id,foreground.id,fact.noticeId);if(retry?.retryBeforeSubmit)this.notSubmitted(foreground,[retry]);
           this.notices.cancel(pair.id,foreground.id,fact.noticeId);

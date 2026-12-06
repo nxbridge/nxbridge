@@ -32,7 +32,7 @@ import { brokerOutageState, brokerOutageDiagnostic } from '../../broker/broker-o
 import { windowsHelperStatus } from '../../process/windows/windows-hook-identity.js';
 import { containedCommandStatus } from '../../process/contained-command.js';
 import { redactDiagnosticView } from '../../shared/diagnostic-redaction.js';
-import type { Host } from '../../types.js';
+import { hostLabel, type Host } from '../../types.js';
 
 export async function diagnoseCodexCapabilities(config:ReturnType<typeof loadConfig>,home:string,cwd:string):Promise<Record<string,unknown>>{
 
@@ -158,6 +158,6 @@ export async function diagnose(home=bridgeHome()):Promise<Record<string,unknown>
   result.claudeBackground=await section(()=>probeClaudeBackground(args=>runCli('claude',args,{config,home})));
   result.compatibility={platform:platformCompatibility(),hosts:Object.fromEntries((['codex','claude'] as const).map(host=>[host,compatibility[host]??{status:'unavailable'}]))};
   result.localIpc={tokenPresent:existsSync(path.join(home,'run','token')),directoryMode:existsSync(home)&&process.platform!=='win32'?(statSync(home).mode&0o777).toString(8):null};
-  result.notes=[`已验证版本：${(['codex','claude'] as const).map(host=>`${host==='codex'?'Codex':'Claude'} ${TESTED_VERSIONS[host].join('、')}`).join('；')}。其他版本以能力检查与实际测试为准。`,'控制面工具列表不等同于已有线程已加载新插件；首轮工具可用性由原生集成测试验证。','Claude 会话登记本身不证明 Mod 已加载；实际工具回执与上下文观察才能提供更强证据。组织限制、项目信任和原生入站审批均沿用宿主。','unknown 表示接受情况不确定，不表示发送失败；显式窗口存在性无法核实时保持未知。'];
+  result.notes=[`已验证版本：${(['codex','claude'] as const).map(host=>`${hostLabel(host)} ${TESTED_VERSIONS[host].join('、')}`).join('；')}。其他版本以能力检查与实际测试为准。`,'控制面工具列表不等同于已有线程已加载新插件；首轮工具可用性由原生集成测试验证。','Claude 会话登记本身不证明 Mod 已加载；实际工具回执与上下文观察才能提供更强证据。组织限制、项目信任和原生入站审批均沿用宿主。','unknown 表示接受情况不确定，不表示发送失败；显式窗口存在性无法核实时保持未知。'];
   return redactDiagnosticView(result);
 }

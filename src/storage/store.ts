@@ -8,7 +8,7 @@ import { pairLossKey, recordPairLoss, type PairLossCause } from '../broker/pairi
 import {BridgeError} from '../shared/errors.js';
 import type {CodexNativeWorkBlocker} from '../shared/codex-native-work.js';
 import {DEFAULT_RETENTION} from '../config/defaults.js';
-import {type Actor,type ContextChangeReason,type ContextRotation,type RetentionConfig,type DeliveryState,type Endpoint,type Host,type Message,type Pair,type Peer,type RegisterInput} from '../types.js';
+import {partnerOf,type Actor,type ContextChangeReason,type ContextRotation,type RetentionConfig,type DeliveryState,type Endpoint,type Host,type Message,type Pair,type Peer,type RegisterInput} from '../types.js';
 import { pruneHistory } from './retention.js';
 import {sameDirectory} from '../shared/files.js';
 import { liveProcess } from '../process/process.js';
@@ -316,12 +316,12 @@ export class Store {
     return peer;
   }
   rotateContext(peerId:string,before:{sessionId:string;epoch:string},reason:ContextChangeReason):void{
-    const peer=this.peer(peerId),current=this.bindings.current(peerId);if(!current)throw new BridgeError('context_changed','上下文接续缺少当前租约。');
+    this.peer(peerId);const current=this.bindings.current(peerId);if(!current)throw new BridgeError('context_changed','上下文接续缺少当前租约。');
     const pair=this.pairFor(peerId),messages=pair?this.messagesFor(pair.id).filter(m=>m.to===peerId):[];
     const rotation:ContextRotation={id:randomUUID(),peerId,...(pair?{pairId:pair.id}:{}),oldSessionId:before.sessionId,sessionId:current.sessionId,oldEpoch:before.epoch,epoch:current.epoch,reason,at:Date.now(),unanswered:messages.filter(m=>['runtimeQueued','contextObserved','held'].includes(m.state)).map(m=>m.id),uncertain:messages.filter(m=>['sending','unknown'].includes(m.state)).map(m=>m.id)};
     for(const message of messages)if(message.state==='sending')this.transition(message.id,'unknown','目标对话切换，传输结果待核对');
     this.selections.invalidate(peerId);this.applyRotation?.(rotation);this.event('context.rotated',rotation);
-    if(pair)statement(this.db,'INSERT INTO context_notices(id,pair_id,recipient,data) VALUES(?,?,?,?)').run(rotation.id,pair.id,pair[peer.host==='claude'?'codex':'claude'],JSON.stringify(rotation));
+    if(pair)statement(this.db,'INSERT INTO context_notices(id,pair_id,recipient,data) VALUES(?,?,?,?)').run(rotation.id,pair.id,partnerOf(pair,peerId),JSON.stringify(rotation));
     if(this.onRotation)this.afterCommit('context_rotated',()=>this.onRotation?.(rotation));
   }
   saveEndpoint(endpoint: Endpoint): void { statement(this.db,'INSERT INTO endpoints(peer_id,epoch,data) VALUES(?,?,?) ON CONFLICT(peer_id,epoch) DO UPDATE SET data=excluded.data').run(endpoint.peerId,endpoint.epoch,JSON.stringify(endpoint)); }

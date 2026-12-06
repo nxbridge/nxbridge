@@ -3,7 +3,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Store } from '../../storage/store.js';
 import {BridgeError,describeError} from '../../shared/errors.js';
-import {otherHost,type Actor,type BridgeConfig,type Host,type Peer} from '../../types.js';
+import {hostLabel,otherHost,partnerOf,type Actor,type BridgeConfig,type Host,type Peer} from '../../types.js';
 import { candidateDescription, candidateLabel } from './pair-presentation.js';
 import { pairLossView, restorableOwnedPartner, refreshRestoreObservations, partnerConfigHome } from './pair-restore.js';
 import { daemonCandidateNotice, daemonDelivery } from '../delivery/delivery-guidance.js';
@@ -143,17 +143,20 @@ export class PairSelections {
       return conflict&&pair?.id===conflict.pairId?{old,conflict,pair}:undefined;
     }).filter(value=>!!value);
     for(const {old,conflict,pair} of conflicts){
-      if(conflict.memberId===peer.id){const partner=this.store.getPeer(pair[otherHost(old.host)]);if(partner&&!peers.some(value=>value.id===partner.id))peers.unshift(partner);}
+      if(conflict.memberId===peer.id){const partner=this.store.getPeer(partnerOf(pair,old.id));if(partner&&!peers.some(value=>value.id===partner.id))peers.unshift(partner);}
     }
     const previous=new Map<string,number>();
     for(const pair of this.store.pairHistory(peer.id)){
       if(!pair.archived)continue;
-      const target=this.store.getPeer(pair[otherHost(peer.host)]);
+      const target=this.store.getPeer(partnerOf(pair,peer.id));
       if(!target||previous.has(target.id)||!restorableOwnedPartner(this.store,target,undefined,false,waiting))continue;
       previous.set(target.id,pair.createdAt);if(!peers.some(value=>value.id===target.id))peers.push(target);
     }
     if(former&&availableFormer&&!(loss?.reason==='session_deleted'&&loss.restore_state==='gone')&&!this.store.pairFor(former.id)&&!peers.some(p=>p.id===former.id))peers.unshift(former);
-    return this.present(peers,peer,previous,loss,target=>conflicts.find(({old,conflict,pair})=>conflict.memberId===peer.id&&pair[otherHost(old.host)]===target.id||conflict.memberId===target.id&&pair[otherHost(old.host)]===peer.id)?.old.id);
+    return this.present(peers,peer,previous,loss,target=>conflicts.find(({old,conflict,pair})=>{
+      const partner=partnerOf(pair,old.id);
+      return conflict.memberId===peer.id&&partner===target.id||conflict.memberId===target.id&&partner===peer.id;
+    })?.old.id);
   }
   private present(peers:Peer[],peer?:Peer,previous=new Map<string,number>(),loss?:PairLoss&{restore_state:PairCandidate['restore_state']},continuation?:(target:Peer)=>string|undefined):PairCandidate[]{
     const candidates=peers.map(p=>{
@@ -261,7 +264,7 @@ export class PairSelections {
       return{status:'selection_required',reason:'hosting',selection_id:s.id,current_pair_id:pair!.id,...(s.messageId?{message_id:s.messageId}:{}),hosting:this.hostingView(target),allowed_actions:config.implicit==='never'?['adopt','wait','unpair','cancel']:['adopt','wait','create','unpair','cancel'],expires_at:s.expiresAt,candidates:[],message:'message saved; user chooses background hosting of the original session, waiting for its window, a new partner, or unpair. Never choose for user; no old message replay.'};
     }
     if(s.currentPairId){
-      const pair=this.store.pairById(s.currentPairId)!,partner=this.store.peer(pair[otherHost(actor.host)]);
+      const pair=this.store.pairById(s.currentPairId)!,partner=this.store.peer(partnerOf(pair,s.peerId));
       return{status:'selection_required',mode:'change',current_pair_id:pair.id,current_partner:{member_id:partner.id,host:partner.host,name:partner.name,owner:partner.owner,state:partner.state,session_id:partner.sessionId},selection_id:s.id,pairing_code:publicCode(s),expires_at:s.expiresAt,host:otherHost(actor.host),candidates:s.candidates,allowed_actions:config.implicit==='never'?['choose','unpair','cancel']:['choose','create','unpair','cancel'],message:'open native partner selection; current pairing stays until user chooses. cancel keeps it; unpair ends it; choose/create replaces it. Never choose for user; do not replay old msgs.'};
     }
     if(s.reason==='pair_lost'){
@@ -315,7 +318,7 @@ export class PairSelections {
           const adopted=this.store.adopt(old.id,conflict.input,conflict.memberId);this.store.setSetting(key,null);if(old.owner==='nxbridge'||hostingRecord(this.store,old)?.background)recordManagedAdoption(this.store,adopted,conflict.input,original);else if(hostingRecord(this.store,adopted))writeHosting(this.store,adopted,{phase:undefined,reason:undefined,verified:true});
           const incident=this.store.setting<Record<string,unknown>>('managedRecovery:'+old.id);if(incident)this.store.setSetting('managedRecovery:'+old.id,{...incident,state:'closed'});
           if(peer.id===conflict.memberId){s.peerId=adopted.id;if(s.draft)s.draft.actor={...s.draft.actor,memberId:adopted.id};}
-          const result=s.draft?send(s.draft):{};s.status='committed';s.receipt={...(result as object),status:'paired',pair_id:pair.id,partner_name:this.store.peer(pair[otherHost(peer.host)]).name,continued_same_session:true,message:'same session + original pair continued; held msgs kept; unknown msgs not replayed'};this.save(s);this.store.event('context.managed.selected',{peerId:old.id,pairId:pair.id});return s.receipt;
+          const result=s.draft?send(s.draft):{};s.status='committed';s.receipt={...(result as object),status:'paired',pair_id:pair.id,partner_name:this.store.peer(partnerOf(pair,s.peerId)).name,continued_same_session:true,message:'same session + original pair continued; held msgs kept; unknown msgs not replayed'};this.save(s);this.store.event('context.managed.selected',{peerId:old.id,pairId:pair.id});return s.receipt;
         }
         const loss=candidate.former_partner&&s.lossId?pairLossView(this.store,peer,config,true):undefined;
         if(loss?.partner_id===candidate.member_id&&(loss.id!==s.lossId||loss.restore_state==='gone'))throw new BridgeError('pair_restore_unavailable','原搭档会话已不存在或配对记录已改变，未创建新会话。');
@@ -353,7 +356,7 @@ export class PairSelections {
       requireMemberEnabled(this.store,target);
       if(this.store.pairFor(target.id))throw new BridgeError('target_paired','这个窗口已有搭档，配对没有改变。');
       const {selection,peer}=this.codeSelection(code,expectedId);
-      if(peer.host===target.host)throw new BridgeError('pairing_code_host','配对码要在 '+(peer.host==='claude'?'Codex':'Claude')+' 窗口里输入。');
+      if(peer.host===target.host)throw new BridgeError('pairing_code_host','配对码要在 '+hostLabel(otherHost(peer.host))+' 窗口里输入。');
       return this.complete(selection,peer,target,send,'code in target window');
     });
   }

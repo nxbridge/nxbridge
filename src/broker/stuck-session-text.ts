@@ -1,3 +1,4 @@
+import {hostLabel,type Host} from '../types.js';
 
 
 
@@ -26,7 +27,6 @@ export type StuckWork='active_turn'|'unknown_work'|'idle';
 export type RecycleStage='preflight'|'stop'|'launch'|'verify';
 export type RecycleBy='auto'|'partner'|'user';
 export type StaleChange='progress_resumed'|'turn_changed'|'process_changed'|'authority_changed'|'preflight_changed'|'target_changed';
-type Host='claude'|'codex';
 
 
 function clock(at:number|string|undefined):string|undefined{
@@ -42,11 +42,10 @@ function age(at:number|string|undefined,now=Date.now()):string|undefined{
   const m=Math.round(s/60);if(m<90)return`${m}m`;
   return`${Math.floor(m/60)}h${m%60?`${m%60}m`:''}`;
 }
-const hostName=(host:Host)=>host==='codex'?'Codex':'Claude';
 
-const peerLabel=(host:Host,name:string)=>name.toLowerCase()===host?hostName(host):`${hostName(host)} "${name}"`;
+const peerLabel=(host:Host,name:string)=>name.toLowerCase()===host?hostLabel(host):`${hostLabel(host)} "${name}"`;
 
-const userPeer=(host:Host,name:string)=>name.toLowerCase()===host?`后台 ${hostName(host)} `:`后台 ${hostName(host)}「${name}」`;
+const userPeer=(host:Host,name:string)=>name.toLowerCase()===host?`后台 ${hostLabel(host)} `:`后台 ${hostLabel(host)}「${name}」`;
 
 const tool=(recipient:Host)=>recipient==='claude'?'recover_partner (deferred: ToolSearch select:mcp__nxbridge__recover_partner)':'claude.recover_partner';
 

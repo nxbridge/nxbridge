@@ -4,7 +4,7 @@ import {existsSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import type {DatabaseSync} from 'node:sqlite';
 import {BridgeError} from '../../shared/errors.js';
-import {type Actor,type Endpoint,type Host,type Pair,type Peer} from '../../types.js';
+import {partnerOf,type Actor,type Endpoint,type Host,type Pair,type Peer} from '../../types.js';
 import {assertClaudeSession} from '../../hosts/claude/claude-session.js';
 import {pairLossKey,type PairLoss} from '../pairing/pair-loss.js';
 import {pairChangeKey,type PairChange} from '../pairing/pair-changes.js';
@@ -39,7 +39,8 @@ function snapshot(db:DatabaseSync,host:Host,sessionId:string,contextKey?:string,
   }
   if(!pairRow||pairRow.paused&&!pairRow.archived||!['root','fork'].includes(sender.kind))return;
   if(contextKey){const key=db.prepare(                          embeddedSource("sql", `SELECT value FROM settings WHERE key=?`)).get('hookContext:'+contextKey);if(!key||JSON.parse(key.value as string)!==sessionId)return;}
-  const partnerRow=db.prepare(                          embeddedSource("sql", `SELECT data FROM peers WHERE id=?`)).get(pairRow[host==='codex'?'claude':'codex'] as string);if(!partnerRow)return;
+  const pair:Pair={id:pairRow.id as string,claude:pairRow.claude as string,codex:pairRow.codex as string,paused:false,archived:!!pairRow.archived,createdAt:Number(pairRow.created_at)};
+  const partnerRow=db.prepare(                          embeddedSource("sql", `SELECT data FROM peers WHERE id=?`)).get(partnerOf(pair,sender.id));if(!partnerRow)return;
   const partner=JSON.parse(partnerRow.data as string) as Peer;
   const route=(id:string)=>{
     const endpoints=db.prepare(                          embeddedSource("sql", `SELECT data FROM endpoints WHERE peer_id=? ORDER BY rowid`)).all(id).map(r=>JSON.parse(r.data as string) as Endpoint);
@@ -49,7 +50,7 @@ function snapshot(db:DatabaseSync,host:Host,sessionId:string,contextKey?:string,
     if(selected.length>1)return undefined;
     return selected[0]??endpoints.at(-1);
   };
-  const pair={id:pairRow.id as string,claude:pairRow.claude as string,codex:pairRow.codex as string,paused:false,archived:!!pairRow.archived,createdAt:Number(pairRow.created_at)},bindingFor=(id:string)=>{const row=db.prepare(                          embeddedSource("sql", `SELECT data FROM window_bindings WHERE peer_id=? AND active=1`)).get(id);return row?JSON.parse(row.data as string):undefined;},binding=bindingFor(sender.id);
+  const bindingFor=(id:string)=>{const row=db.prepare(                          embeddedSource("sql", `SELECT data FROM window_bindings WHERE peer_id=? AND active=1`)).get(id);return row?JSON.parse(row.data as string):undefined;},binding=bindingFor(sender.id);
   if(loss&&(loss.binding?.key!==binding?.key||loss.binding?.epoch!==binding?.epoch||partner.id!==loss.partner_id))return;
   const validChange=change?.session_id===sender.sessionId&&change.binding?.key===binding?.key&&change.binding?.epoch===binding?.epoch?change:undefined;
   return{pair,sender,partner,senderEndpoint:route(sender.id),endpoint:route(partner.id),scope:noticeScope(pair,sender,partner,binding?.epoch,bindingFor(partner.id)?.epoch),...(binding?{binding:{key:binding.key,epoch:binding.epoch}}:{}),...(loss?{loss}:{}),...(validChange?{change:validChange}:{})};

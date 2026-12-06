@@ -7,7 +7,7 @@ import { References } from './delivery/references.js';
 import { sessionHistoryState, recordSessionHistory, verifySessionHistory, sessionHistoryNeedsVerification } from './recovery/session-history.js';
 import { hostingRecord } from './recovery/session-hosting.js';
 import {BridgeError,DeliveryError,describeError} from '../shared/errors.js';
-import {otherHost,type BridgeConfig,type Endpoint,type Pair,type Peer} from '../types.js';
+import {otherHost,partnerOf,type BridgeConfig,type Endpoint,type Pair,type Peer} from '../types.js';
 import { recoveryPrecondition } from './recovery/managed-recovery.js';
 import { probeProcesses } from '../process/process.js';
 import {bridgeHome} from '../shared/local-paths.js';
@@ -87,12 +87,12 @@ export class DeletedSessions {
 
   bootstrapSelected(peer:Peer):void{
     const claim=this.store.setting<Replacement>(replacementKey(peer.id)),pair=this.store.pairFor(peer.id);
-    if(!claim?.loss||claim.state==='ready'||claim.sessionId!==peer.sessionId||pair?.[otherHost(peer.host)]!==claim.memberId||pair.paused||!memberEnabled(this.store,peer)||!memberEnabled(this.store,this.store.peer(claim.memberId)))return;
+    if(!claim?.loss||claim.state==='ready'||claim.sessionId!==peer.sessionId||!pair||partnerOf(pair,peer.id)!==claim.memberId||pair.paused||!memberEnabled(this.store,peer)||!memberEnabled(this.store,this.store.peer(claim.memberId)))return;
     this.queueBootstrap(peer,claim.loss,claim,pair);
   }
   markSelectedCreation(targetId:string):void{
     const pair=this.store.pairFor(targetId);if(!pair)return;
-    const target=this.store.peer(targetId),source=this.store.peer(pair[otherHost(target.host)]),claim=this.store.setting<Replacement>(replacementKey(source.id));
+    const target=this.store.peer(targetId),source=this.store.peer(partnerOf(pair,targetId)),claim=this.store.setting<Replacement>(replacementKey(source.id));
     if(!claim?.loss||claim.memberId!==targetId||claim.sessionId!==source.sessionId)return;
     if(pair.paused||!memberEnabled(this.store,source)||!memberEnabled(this.store,target)||claim.creationPending)throw new BridgeError('session_changed','删除恢复预约已改变或仍在等待创建确认。');
     this.store.setSetting(replacementKey(source.id),{...claim,creationPending:true});
@@ -115,7 +115,7 @@ export class DeletedSessions {
     for(const source of this.store.peers())try{
       const key=replacementKey(source.id),claim=this.store.setting<Replacement>(key);if(!claim||claim.state==='ready'||this.ownsReservation(source.id,claim.memberId))continue;
       const selected=this.store.pairFor(source.id);
-      if(selected?.[otherHost(source.host)]===claim.memberId&&claim.loss){
+      if(selected&&partnerOf(selected,source.id)===claim.memberId&&claim.loss){
         if(source.sessionId===claim.sessionId){
           this.bootstrapSelected(source);
           if(this.store.getPeer(claim.memberId)?.sessionId)this.complete(source,claim.loss,claim,selected);
@@ -203,7 +203,7 @@ export class DeletedSessions {
     this.store.setSetting('implicitPartner:'+peer.id,{peerId:target.id,sessionId:peer.sessionId});
     const guard=(allowHandoff=false)=>{
       const current=this.store.peer(peer.id),fresh=pairLoss(this.store,current),saved=this.store.setting<Replacement>(key),pair=this.store.pairFor(peer.id);
-      const selected=allowHandoff&&pair?.[otherHost(peer.host)]===target.id&&!pair.paused&&this.allowed(current)&&memberEnabled(this.store,this.store.peer(target.id));
+      const selected=allowHandoff&&pair&&partnerOf(pair,peer.id)===target.id&&!pair.paused&&this.allowed(current)&&memberEnabled(this.store,this.store.peer(target.id));
       if(!selected&&(!fresh||!this.eligible(current,fresh)||fresh.id!==loss.id)||saved?.memberId!==target.id||saved.lossId!==loss.id||sourceScope()!==scope)throw new BridgeError('session_changed','删除恢复期间窗口或选择已改变，未创建另一个搭档。');
     };
     try{
@@ -215,7 +215,7 @@ export class DeletedSessions {
         guard();this.complete(peer,loss,claim!);
       });
     }catch(error){
-      const selected=this.store.pairFor(peer.id),handoff=selected?.[otherHost(peer.host)]===target.id;
+      const selected=this.store.pairFor(peer.id),handoff=!!selected&&partnerOf(selected,peer.id)===target.id;
       if(handoff&&this.store.peer(target.id).sessionId){this.complete(peer,loss,claim,selected);return;}
       const fresh=pairLoss(this.store,this.store.peer(peer.id))??(handoff?loss:undefined);
       if(fresh?.id===loss.id){
@@ -241,7 +241,7 @@ export class DeletedSessions {
         if(saved.state==='ready')return;
         const replacement=this.store.peer(claim.memberId);if(!replacement.sessionId)throw new BridgeError('session_unverified','新搭档身份尚未核验。');
         const current=this.store.pairFor(peer.id);
-        if(selected&&(current?.id!==selected.id||selected[otherHost(peer.host)]!==replacement.id)||peer.sessionId!==this.store.peer(peer.id).sessionId||!memberEnabled(this.store,this.store.peer(peer.id))||!memberEnabled(this.store,replacement))throw new BridgeError('session_changed','恢复简报所属配对已经改变。');
+        if(selected&&(current?.id!==selected.id||partnerOf(selected,peer.id)!==replacement.id)||peer.sessionId!==this.store.peer(peer.id).sessionId||!memberEnabled(this.store,this.store.peer(peer.id))||!memberEnabled(this.store,replacement))throw new BridgeError('session_changed','恢复简报所属配对已经改变。');
         const pair=selected??this.store.pair(peer.host==='claude'?peer.id:replacement.id,peer.host==='codex'?peer.id:replacement.id);
         const queued=this.queueBootstrap(peer,loss,saved,pair);
         this.store.setSetting(replacementKey(peer.id),{...queued,state:'ready',creationPending:false,nextAt:0});this.store.setSetting('implicitPartner:'+peer.id,null);this.store.setSetting(pairLossKey(peer.id),null);

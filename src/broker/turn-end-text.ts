@@ -1,3 +1,4 @@
+import {hostLabel,type Host} from '../types.js';
 
 
 
@@ -8,7 +9,6 @@
 export type TurnEndTipKind='background_zero'|'background_unreported'|'foreground_completed';
 export type CompletionReason='no_tools'|'work_after_message'|'unverified'|'reported';
 export type CompletionHold='foreground_busy'|'background_busy'|'pending_user'|'paused'|'disabled'|'runtime_unavailable'|'native_state_unverified'|'wake_budget_exhausted'|'no_foreground'|'notice_cooldown'|'budget_unavailable'|'notice_retry_held'|'foreground_tip_pending';
-type Host='claude'|'codex';
 export interface TurnEndTipFields {peerName:string;peerHost:Host;recipientHost:Host;completedAt?:number|string;reason?:CompletionReason;remaining:number;limit:number}
 export interface CompletionGuardView {
   background_id?:string;foreground_id?:string;state:'not_applicable'|'running'|'completed'|'pending'|'limited'|'unavailable';
@@ -45,7 +45,7 @@ const holdText:Record<Exclude<CompletionHold,'wake_budget_exhausted'|'native_sta
 
 
 export function completionGuardText(view:CompletionGuardView):string|undefined{
-  const who=view.background_host?`后台 ${view.background_host==='codex'?'Codex':'Claude'}`:'后台搭档';
+  const who=view.background_host?`后台 ${hostLabel(view.background_host)}`:'后台搭档';
   const at=clock(view.completed_at),stopped=`${who}${at?' '+at+' ':''}做完一轮停下了${view.reason?`（${reasonText[view.reason]}）`:''}`;
 
   if(view.hold==='budget_unavailable')return`${stopped}；自动提醒的次数记录读不懂（可能装过别的版本），已暂停自动提醒（运行 nxbridge doctor 查看）`;

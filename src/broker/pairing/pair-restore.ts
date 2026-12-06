@@ -7,6 +7,7 @@ import { pairLoss, type PairLoss } from './pair-loss.js';
 import { sessionHistoryPath } from '../recovery/session-history.js';
 import {sameDirectory} from '../../shared/files.js';
 import { partnerConfigHome } from './partner-home.js';
+import { historyStores } from '../../hosts/history-layout.js';
 import { claudeAutoKey, claudeAutoPhaseHolds, type ClaudeAutoFallback } from '../../hosts/claude/claude-auto-mode.js';
 import { hostingKey, type HostingRecord } from '../recovery/session-hosting.js';
 export { partnerConfigHome } from './partner-home.js';
@@ -20,7 +21,6 @@ interface RestoreWork {targets:Map<string,RestoreTarget>;done:Promise<void>}
 interface RestoreCache {observations:Map<string,Observation>;background:Map<string,RestoreWork>}
 const caches=new WeakMap<Store,RestoreCache>();
 const observationTtl=30000,cacheLimit=256,syncEntries=256;
-const scopes=(host:Peer['host'])=>host==='codex'?['sessions','archived_sessions']:['projects'];
 const absent=(error:unknown)=>(error as NodeJS.ErrnoException).code==='ENOENT';
 export function refreshRestoreObservations(store:Store,unavailableOnly=false):void{
   for(const current of caches.get(store)?.observations.values()??[])if(!current.pending&&(!unavailableOnly||current.state!=='resumable'))current.stale=true;
@@ -51,7 +51,7 @@ function matchesHistory(host:Peer['host'],sessionId:string,base:string,flatSessi
   if(host==='claude')return base===sessionId+'.jsonl';
   return flatSessions&&base===sessionId+'.jsonl'||base.startsWith('rollout-')&&base.endsWith('-'+sessionId+'.jsonl');
 }
-const rootsFor=({host,home}:RestoreScope)=>scopes(host).map(name=>path.join(home,name)).reverse();
+const rootsFor=({host,home}:RestoreScope)=>historyStores[host].map(name=>path.join(home,name)).reverse();
 
 
 function probeRestore(scope:RestoreScope):RestoreProbe{

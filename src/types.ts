@@ -222,3 +222,8 @@ export const isEmbeddedWake=(prompt:unknown):boolean=>prompt===WAKE_NOTICE||prom
 
 export function otherHost(host: Host): Host { return host === 'claude' ? 'codex' : 'claude'; }
 
+export function hostLabel(host: Host) { return host === 'codex' ? 'Codex' : 'Claude'; }
+
+
+export function partnerOf(pair:Pair,peerId:string):string {return pair.claude===peerId?pair.codex:pair.claude;}
+

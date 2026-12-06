@@ -2,9 +2,9 @@ import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { brokerCall } from '../../ipc/ipc.js';
 import {BridgeError} from '../../shared/errors.js';
-import {type Host,type Peer} from '../../types.js';
+import {hostLabel,type Host,type Peer} from '../../types.js';
 import {sameDirectory} from '../../shared/files.js';
-import { candidateLabel, hostLabel } from '../../broker/pairing/pair-presentation.js';
+import { candidateLabel } from '../../broker/pairing/pair-presentation.js';
 import type { PairCandidate } from '../../broker/pairing/pair-selection.js';
 import { terminalText } from '../../integration/mcp/presentation.js';
 

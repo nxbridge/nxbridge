@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Store } from '../../storage/store.js';
 import type { Endpoint, Host, Peer } from '../../types.js';
+import { historyStores } from '../../hosts/history-layout.js';
 
 export type SessionHistoryState='present'|'missing'|'unknown';
 export interface SessionHistoryOptions {fresh?:boolean}
@@ -21,7 +22,6 @@ const scans=new WeakMap<Store,Map<string,HistoryCache>>();
 const verifications=new WeakMap<Store,Map<string,Promise<SessionHistoryState>>>();
 const pathKey=(value:string)=>process.platform==='win32'?path.resolve(value).toLowerCase():path.resolve(value);
 const missing=(error:unknown)=>(error as NodeJS.ErrnoException)?.code==='ENOENT';
-const storesFor=(host:Host)=>host==='codex'?['sessions','archived_sessions']:['projects'];
 const nativeFile=(endpoint:Endpoint)=>(endpoint as NativeEndpoint).nativeSession?.transcriptPath;
 const within=(root:string,file:string)=>{const relative=path.relative(root,file);return !!relative&&!path.isAbsolute(relative)&&relative!=='..'&&!relative.startsWith('..'+path.sep);};
 
@@ -61,7 +61,7 @@ function historyIdentity(file:string,host:Host,sessionId:string):Identity{
 
 function accessibleStores(home:string,host:Host,previous:string[]=[]):AccessibleStores|undefined{
   const names:string[]=[],paths:Record<string,string>={},identities:Record<string,DirectoryIdentity>={};
-  for(const name of storesFor(host)){
+  for(const name of historyStores[host]){
     const directory=path.join(home,name);let stat:fs.BigIntStats;
     try{stat=fs.statSync(directory,{bigint:true});}
     catch(error){if(name==='archived_sessions'&&missing(error)&&!previous.includes(name))continue;throw error;}

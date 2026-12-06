@@ -1,7 +1,7 @@
 import { brokerCall } from '../../ipc/ipc.js';
 import {delay} from '../../shared/time.js';
 import {describeError} from '../../shared/errors.js';
-import {type DeliveryState,type Message,type Peer} from '../../types.js';
+import {hostLabel,type DeliveryState,type Host,type Message,type Peer} from '../../types.js';
 import type { PartnerQuestion } from './questions.js';
 import {completionGuardText} from '../../broker/turn-end-text.js';
 import {configHomeKey,configHookTrustMessage,hookRefreshMessage,hookRefreshUnavailableMessage,hookRefreshUnavailableReason,hookRefreshWorkBlocker,mcpCleanupMessage,isStaleUserWindows,staleUserWindowsMessage,userWindowReloadText,type HookRefreshState} from '../../hosts/codex/codex-hook-text.js';
@@ -88,7 +88,7 @@ function restartPauseNotice(member:any):string[]{
 }
 
 function profileNotice(member:any):string[]{
-  const view=member?.partner_profile,wanted=profileText(view?.requested),who='后台 '+(member?.host==='codex'?'Codex':'Claude');
+  const view=member?.partner_profile,wanted=profileText(view?.requested),who='后台 '+hostLabel(member?.host);
   if(view?.tier_notice&&!view.delivery_held)return[view.tier_notice.message];
   if(!view||!wanted||!view.delivery_held&&view.status!=='failed'||!['pending','failed','applied'].includes(view.status))return[];
   const reason=String(view.error?.message??'原因未知').trim().replace(/[。.]+$/,'');
@@ -112,7 +112,7 @@ export function formatStatus(status:any):string{
   const recoveryExhausted=(p:any)=>p.recovery?.state==='exhausted';
 
   const historyRecovery=(p:any)=>{const r=p?.hosting?.history_recovery;return Number.isSafeInteger(r?.fragments)&&r.fragments>0
-    ?[`后台 ${p.host==='claude'?'Claude':'Codex'} 的会话记录里${r.fragments>1?`有 ${r.fragments} 段`:'有一段'}是以前意外中断（比如机器重启或进程被结束）时没写完的内容，恢复时和 Codex 自己一样跳过了；会话按最后一份完整的记录接着跑，当时还没保存好的进度可能已经丢了。`]:[];};
+    ?[`后台 ${hostLabel(p.host)} 的会话记录里${r.fragments>1?`有 ${r.fragments} 段`:'有一段'}是以前意外中断（比如机器重启或进程被结束）时没写完的内容，恢复时和 Codex 自己一样跳过了；会话按最后一份完整的记录接着跑，当时还没保存好的进度可能已经丢了。`]:[];};
   const line=(title:string,p:any)=>`${title}：${p.name} · ${labels[p.state]??p.state}${p.launchFailure&&!recoveryExhausted(p)?(UNRETRYABLE_LAUNCH.has(p.launchFailure.code)?' · 没法自动恢复：'+p.launchFailure.message+'；消息已保留':' · 启动失败：'+p.launchFailure.message+'；消息已保留。修复后重试：nxbridge open '+p.host+' --member '+p.id):''}${p.context?.transitioning?' · 正在切换对话，消息等新对话开始后送达':''}${p.model?' · '+p.model:''}${p.effort!==undefined?' / '+p.effort:''}${p.serviceTier!==undefined?' / 服务档位 '+(p.serviceTier??'未指定'):''}${profileSourceText(p)}${health(p)}${p.backgroundMode==='child'?' · 托管子进程'+(recoveryExhausted(p)?'':'；接管：'+p.takeoverCommand):''}`;
   const summary=!status.paired?(status.pair_lost?'原配对 '+status.pair_lost.pair_id+' 被意外解除；原搭档「'+status.pair_lost.partner_name+'」。原因：'+lossReason(status.pair_lost.reason)+(status.pair_lost.actor?'（'+status.pair_lost.actor+'）':'')+'。\n'+lossRestore(status.pair_lost)+'\n不再需要时清除提示：nxbridge unpair --member '+status.self.id:'待配对。首次发信按需配对。'):[
     `${status.paused?'配对已暂停（nxbridge resume'+(status.self?.id?' --member '+status.self.id:'')+' 恢复）':'已配对'}`,
@@ -124,7 +124,7 @@ export function formatStatus(status:any):string{
     ...(status.self.enabled===false?['本窗口的 nxbridge 已关闭；窗口和配对保留。']:[]),
     ...(status.partner.enabled===false?['搭档的 nxbridge 已关闭；发信已停用，不会自动启动替代窗口。']:[]),
     ...(status.partner.retryBudget?.warning?[status.partner.retryBudget.warning]:[]),
-    ...[status.self,status.partner].flatMap(p=>recoveryExhausted(p)?[`后台 ${p.host==='codex'?'Codex':'Claude'} 已停止自动恢复。`,p.recovery.error,p.recovery.user_step].filter(Boolean):[]),
+    ...[status.self,status.partner].flatMap(p=>recoveryExhausted(p)?[`后台 ${hostLabel(p.host)} 已停止自动恢复。`,p.recovery.error,p.recovery.user_step].filter(Boolean):[]),
     ...[status.self,status.partner].flatMap(profileNotice),
     ...[status.self,status.partner].flatMap(permissionChangeNotice),
     ...[status.self,status.partner].flatMap(restartPauseNotice),
@@ -163,7 +163,7 @@ export function formatGlobalStatus(status:any):string{
     terminalText('会话核对：「'+(status.peers.find((peer:Peer)=>peer.id===route.memberId)?.name??route.memberId)+'」'+route.reason)));
   const lost=[...new Map((status.lostPairs??[]).map((loss:any)=>[loss.pair_id,loss])).values()] as any[];
   sections.push(...lost.map(loss=>terminalText('原配对 '+loss.pair_id+' 被意外解除：「'+loss.member_name+'」与「'+loss.partner_name+'」，原因：'+lossReason(loss.reason)+(loss.actor?'（'+loss.actor+'）':'')+'。\n'+lossRestore(loss))));
-  sections.push(...Object.entries(status.capabilities?.frozen_profiles??{}).flatMap(([host,profile]:[string,any])=>profileText(profile)?[`新建的后台 ${host==='codex'?'Codex':'Claude'} 固定用：${profileText(profile)}（${new Date(profile.at).toLocaleString('zh-CN',{hour12:false})} 记下）`]:[]));
+  sections.push(...Object.entries(status.capabilities?.frozen_profiles??{}).flatMap(([host,profile]:[string,any])=>profileText(profile)?[`新建的后台 ${hostLabel(host as Host)} 固定用：${profileText(profile)}（${new Date(profile.at).toLocaleString('zh-CN',{hour12:false})} 记下）`]:[]));
   sections.push(...(status.capabilities?.profile_warnings??[]).map((warning:string)=>terminalText('搭档默认设置：'+warning)));
   sections.push(...hookNotices(status.capabilities?.integrationIssues,id=>status.peers.find((peer:Peer)=>peer.id===id)?.name));
   sections.push(...retirementNotices(status));

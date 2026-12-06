@@ -1,6 +1,6 @@
 import type { Store } from '../../storage/store.js';
 import {BridgeError,describeError} from '../../shared/errors.js';
-import {type Endpoint,type Peer,type BridgeConfig} from '../../types.js';
+import {partnerOf,type Endpoint,type Peer,type BridgeConfig} from '../../types.js';
 import type { SessionPolicy } from '../../hosts/codex/codex-session-profile.js';
 import { assertSessionProfileAvailable, waitForSessionProfile, sessionFile } from '../../hosts/codex/codex-session-profile.js';
 import { timeCodexRestart, traceCodexRestartTarget, withCodexRestartTiming } from '../../hosts/codex/codex-restart-timing.js';
@@ -69,7 +69,7 @@ export function hostingStatus(store:Store,peer:Peer,deliveryHold?:CodexDeliveryH
   const verifying=verificationPending(peer,value),verificationError=verifying?value?.verificationError:undefined;
   const steadyPhase=peer.owner==='user'&&(!endpoint||peer.state==='offline')?'window_closed':peer.owner==='nxbridge'&&preference==='bg'&&!binding&&!lease?'background':'foreground';
   const phase=conflict||verificationError||peer.owner==='nxbridge'&&value?.reason==='bootstrap_policy_unsupported'||value?.reason&&['adopting','releasing'].includes(value.phase??'')?'blocked':value?.phase??(verifying?'verifying':steadyPhase);
-  const pair=store.pairFor(peer.id)!,counts=store.deliveryCounts(pair.id,pair.claude===peer.id?pair.codex:pair.claude);
+  const pair=store.pairFor(peer.id)!,counts=store.deliveryCounts(pair.id,partnerOf(pair,peer.id));
   const held=!!hold;
   return{preference,phase,verifying:verifying&&!verificationError,name:peer.name,pair_id:store.pairFor(peer.id)!.id,member_id:peer.id,session_id:peer.sessionId,config_home:value?.configHome??endpoint?.configHome??store.endpoints(peer.id).find(ep=>ep.configHome)?.configHome,cwd:peer.cwd,wake_capable:!!endpoint&&(endpoint.mode==='app-server'&&!endpoint.daemon||endpoint.mode==='embedded'&&!!endpoint.bridge),...(holder?{holder:{mode:endpoint?.daemon?'daemon':endpoint?.mode??'foreground',pid:holder.pid,generation:holder.procStart}}:{}),held_unsent:held?counts.accepted:0,uncertain:counts.unknown+counts.sending+counts.runtimeQueued,...(deliveryHold?{delivery_hold:{...deliveryHold}}:{}),...(value?.policy?{policy:value.policy}:{}),...(value?.historyRecovery?{history_recovery:value.historyRecovery}:{}),...(conflict?{reason:'session_conflict'}:verificationError?{reason:verificationError.code,user_step:verificationError.message}:value?.reason?{reason:value.reason}:{}),...(!verificationError&&value?.userStep?{user_step:value.userStep}:{})};
 }

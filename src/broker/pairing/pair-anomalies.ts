@@ -6,7 +6,7 @@ import type { TurnHealth } from '../health/turn-health.js';
 import { SILENCE_MS } from '../health/turn-health.js';
 import { providerBlocked, modelRequestText } from '../../hosts/codex/codex-model-request.js';
 import type { SyncReminder } from '../delivery/communication-tips.js';
-import type {Endpoint,Pair,Peer} from '../../types.js';
+import {partnerOf,type Endpoint,type Pair,type Peer} from '../../types.js';
 import { MOD_REVISION } from '../../mod-revision.js';
 import { resourceEvidence, type ResourceHealth } from '../health/resource-health.js';
 import { HEALTH_UNVERIFIED_MS } from '../health/notice-policy.js';
@@ -279,7 +279,7 @@ export class PairAnomalies {
     this.store.transaction(()=>{
       const eligible=!pair.paused&&!['paused','needsHuman','offline','starting'].includes(peer.state);
       const binding=this.store.bindings.current(peer.id),peerScope=JSON.stringify([peer.sessionId,binding?.epoch]),scope=JSON.stringify([pair.id,peerScope]);
-      const key='pairIssues:'+peer.id,previous=this.store.setting<Incidents>(key),recipient=pair[peer.host==='codex'?'claude':'codex'],partner=this.store.peer(recipient),partnerBinding=this.store.bindings.current(recipient),endpoint=this.store.endpoint(peer.id),now=Date.now();
+      const key='pairIssues:'+peer.id,previous=this.store.setting<Incidents>(key),recipient=partnerOf(pair,peer.id),partner=this.store.peer(recipient),partnerBinding=this.store.bindings.current(recipient),endpoint=this.store.endpoint(peer.id),now=Date.now();
       const integration=this.currentEvidence(peer,peerScope),direct=this.store.setting<{scope?:string;continuation?:{anchor:string;attempts:number;uncertain?:boolean;error?:string}}>('codexDirect:'+peer.id),lastMessage=this.store.lastMessageFacts(pair.id,peer.id),messages=eligible?this.store.deliveryIssueFacts(pair.id,peer.id):[];
       const value:Incidents={scope,issues:pairIssues({deliveryHold:this.deliveryHold?.(peer),nativeHistory:this.store.setting('codexHistoryCompatibility:'+peer.id),continuation:direct?.continuation?{...direct.continuation,scope:direct.scope}:undefined,pair,peer,endpoint,partnerPermission:partner.permission,home:this.home,now,messages,transitioning:binding?.transitioning??false,questionPending:this.store.questions(true).some(q=>q.from===peer.id||q.to===peer.id),health,integration,version:this.version,modRevision:MOD_REVISION,replyContractActive:!!this.store.setting('replyContract:'+peer.id),syncReminder,unanswered:syncReminder?this.store.seenSinceLastSendFacts(pair.id,peer.id,binding?.activatedAt??pair.createdAt):undefined,lastMessage:syncReminder?lastMessage:undefined}),notices:[]};
       const receipt=this.store.setting<{sessionId?:string;reportedAt?:number;diagnostic:{consecutive:number;last_error:{at:number}}}>('modReceiptDiagnostic:'+peer.id);

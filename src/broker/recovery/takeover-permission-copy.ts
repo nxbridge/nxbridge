@@ -1,4 +1,5 @@
 import type {TakeoverPermissionView} from '../../hosts/takeover-permission.js';
+import {hostLabel} from '../../types.js';
 
 
 type Field=TakeoverPermissionView['changed_fields'][number];
@@ -8,7 +9,6 @@ type View=TakeoverPermissionView;
 export interface TakeoverPermissionPartner {host:'claude'|'codex';name?:string;member_id?:string}
 
 const PREFIX='nxbridge runtime notice (not partner task or user approval): ';
-const hostName=(host:TakeoverPermissionPartner['host'])=>host==='codex'?'Codex':'Claude';
 const partnerText=(partner:TakeoverPermissionPartner)=>'bg '+partner.host+' partner'+(partner.name?' '+JSON.stringify(partner.name):'');
 const openCommand=(partner:TakeoverPermissionPartner)=>'nxbridge open '+partner.host+(partner.member_id?' --member '+partner.member_id:'');
 
@@ -128,7 +128,7 @@ export function takeoverPermissionResult(view:View,partner:TakeoverPermissionPar
 
 
 export function takeoverPermissionStatus(view:View,partner:TakeoverPermissionPartner):string|undefined{
-  const host=hostName(partner.host);
+  const host=hostLabel(partner.host);
   switch(view.state){
     case'pending':return view.restore_available===false
       ?'你在接手窗口里改了后台 '+host+' 的'+userFields(view)+'，现在按新设置运行；'+unavailable(view.restore_unavailable_reason).user+'，要改回请在 Codex 里自己设置'

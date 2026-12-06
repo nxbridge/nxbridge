@@ -1,11 +1,12 @@
 import type { Store } from '../../storage/store.js';
-import type { BridgeConfig, ModelProfile, Peer } from '../../types.js';
+import type { BridgeConfig, Host, ModelProfile, Peer } from '../../types.js';
 import type { CodexAdapter } from '../../hosts/codex/adapter.js';
 import type { ClaudeAdapter } from '../../hosts/claude/adapter.js';
 import { claudeChild } from '../../hosts/claude/claude-child.js';
 import { nativeProfileEffort } from '../../integration/mod/mod-protocol.js';
 import { BridgeError, describeError } from '../../shared/errors.js';
 import { delay } from '../../shared/time.js';
+import type { CommonHostOps } from '../coordinator.js';
 import { hostingGate } from '../recovery/session-hosting.js';
 import { PartnerProfiles, codexProfileSchema, hasProfile, profileMatches, type EffectiveModelProfile, type PartnerProfileIntent } from './partner-profile.js';
 import { syncFrozenProfiles } from './frozen-profile.js';
@@ -13,9 +14,9 @@ import { syncFrozenProfiles } from './frozen-profile.js';
 interface ProfileEnvironment {
   readonly store:Store;
   readonly config:BridgeConfig;
-  readonly adapters:{
-    readonly codex:Pick<CodexAdapter,'modelProfile'|'setProfile'|'readProfile'>;
-    readonly claude:Pick<ClaudeAdapter,'modelProfile'|'setProfile'|'readProfile'>;
+  readonly adapters:Readonly<Record<Host,Pick<CommonHostOps,'modelProfile'|'setProfile'>>>&{
+    readonly codex:Pick<CodexAdapter,'readProfile'>;
+    readonly claude:Pick<ClaudeAdapter,'readProfile'>;
   };
   readonly home:string;
 }
@@ -36,7 +37,8 @@ export class PartnerProfileCoordination {
   constructor(private readonly environment:ProfileEnvironment,private readonly hooks:ProfileHooks){
     const {store,home,config,adapters}=environment;
     syncFrozenProfiles(home,config);this.profiles=new PartnerProfiles(store,home,config);this.profiles.syncConfiguration();
-    adapters.codex.modelProfile=peer=>this.profiles.requested(peer);adapters.claude.modelProfile=peer=>this.profiles.requested(peer);
+    const requestedProfile=(peer:Peer)=>this.profiles.requested(peer);
+    adapters.codex.modelProfile=requestedProfile;adapters.claude.modelProfile=requestedProfile;
   }
   prune(peers:ReadonlyMap<string,unknown>):void{
     for(const id of this.profileChecks.keys())if(!peers.has(id))this.profileChecks.delete(id);

@@ -1,5 +1,5 @@
 import type {Store} from '../../storage/store.js';
-import type {Endpoint,Pair,Peer} from '../../types.js';
+import {partnerOf,type Endpoint,type Pair,type Peer} from '../../types.js';
 import {sameTakeoverPermission,sameTakeoverHistory,sameTakeoverScope,sameTakeoverModelSettings,takeoverActualPolicy,takeoverPermissionFields,type TakeoverPermissionEvidence,type TakeoverPermissionState,type TakeoverPermissionView,type AcceptedTakeoverPermission,type TakeoverRestoreIntent,type TakeoverRestoreUnavailable} from '../../hosts/takeover-permission.js';
 import {BridgeError,DeliveryError,RuntimeRecoveryHold} from '../../shared/errors.js';
 import {sameDirectory} from '../../shared/files.js';
@@ -148,7 +148,7 @@ export class TakeoverPermissions {
   }
   private recipient(peer:Peer):Recipient|undefined{
     const pair=this.store.pairFor(peer.id);if(!pair)return;
-    const id=pair[peer.host==='codex'?'claude':'codex'],sessionId=this.store.getPeer(id)?.sessionId;
+    const id=partnerOf(pair,peer.id),sessionId=this.store.getPeer(id)?.sessionId;
     if(sessionId)return{pairId:pair.id,id,sessionId};
   }
   private notify(recipient:Recipient|undefined,peer:Peer,choice:Choice,result=false,flight?:InFlight):NoticeRef|undefined{
@@ -165,7 +165,7 @@ export class TakeoverPermissions {
   private resultRecipient(peer:Peer,requestPair?:string):Recipient|undefined{
     const pair=this.store.pairFor(peer.id);
     if(!pair||requestPair!==undefined&&pair.id!==requestPair)return;
-    const id=pair[peer.host==='codex'?'claude':'codex'];
+    const id=partnerOf(pair,peer.id);
     return {pairId:pair.id,id,sessionId:this.store.getPeer(id)?.sessionId??''};
   }
   private notifyResult(peer:Peer,choice:Choice,submitted=false):void{

@@ -161,6 +161,7 @@ for(const fromPartner of [false,true])test(`托管仍活时暂停路由，${from
   const source=fromPartner?partner:fresh,sourceActor=fromPartner?actor(store,source.id):{host:'codex' as const,memberId:source.id,sessionId:source.sessionId!,callId:'pick'},selection=store.selections.create(source,sourceActor,{...DEFAULT_CONFIG,implicit:'never'}) as any;
   const candidate=selection.candidates.find((value:any)=>value.member_id===(fromPartner?fresh.id:partner.id));assert.ok(candidate?.continuation_of);
   const result=await broker.dispatch('pair.selection.commit',{actor:sourceActor,selection_id:selection.selection_id,key:candidate.key,action:'choose'}) as any;
+  assert.equal(result.partner_name,fromPartner?store.peer(original.id).name:partner.name);
   assert.equal(result.continued_same_session,true);assert.equal(store.pairFor(original.id)!.id,pair.id);assert.equal(store.peer(original.id).owner,'user');assert.equal(store.message(pending.id).state,'accepted');assert.equal(store.setting('managedSessionConflict:'+original.id),undefined);assert.equal(store.peers().some(peer=>peer.id===fresh.id),false);
   assert.equal(store.setting<Record<string,unknown>>('windowRecoveryPending')?.[fresh.id],undefined);
   assert.equal(store.rawSetting('modReload:'+fresh.id),undefined);

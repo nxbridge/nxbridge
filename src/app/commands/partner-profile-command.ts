@@ -2,8 +2,7 @@ import { z } from 'zod';
 import { administrativeTarget } from '../../broker/pairing/admin-target.js';
 import { brokerCall } from '../../ipc/ipc.js';
 import {BridgeError} from '../../shared/errors.js';
-import {type Host,type ModelProfile} from '../../types.js';
-import { hostLabel } from '../../broker/pairing/pair-presentation.js';
+import {hostLabel,type Host,type ModelProfile} from '../../types.js';
 
 export async function partnerProfileCommand(args:string[]):Promise<unknown>{
   const host=z.enum(['codex','claude']).parse(args[0]),target:string[]=[],profile:ModelProfile={};let reset=false;

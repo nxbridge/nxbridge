@@ -7,7 +7,7 @@ import {readMcpCleanup,refreshMcpCleanup} from './mcp-cleanup.js';
 import {Store} from '../../storage/store.js';
 import {brokerRecoveryNotice} from '../broker-outage.js';
 import {BridgeError,DeliveryError,describeError} from '../../shared/errors.js';
-import {otherHost,type Actor,type BridgeConfig,type Endpoint,type Peer,type Pair} from '../../types.js';
+import {partnerOf,type Actor,type BridgeConfig,type Endpoint,type Peer,type Pair} from '../../types.js';
 import {codexHome} from '../../shared/local-paths.js';
 import {sameDirectory} from '../../shared/files.js';
 import {Questions} from '../../integration/mcp/questions.js';
@@ -110,7 +110,7 @@ export class BrokerHealthCoordinator {
   deliveryGuidance(peer:Peer,pending?:number){
     const {store}=this.environment;
       const endpoint=store.endpoint(peer.id),pair=store.pairFor(peer.id);
-      const count=pending??(pair?.paused?store.deliveryCounts(pair.id,pair[otherHost(peer.host)]).accepted:store.pendingCount(peer.id));
+      const count=pending??(pair?.paused?store.deliveryCounts(pair.id,partnerOf(pair,peer.id)).accepted:store.pendingCount(peer.id));
       const hosting=this.hooks.hostingStatus(peer);
       const pauseDetail=peer.state==='paused'&&peer.pauseReason==='restart_incomplete'&&hosting?.phase==='blocked'?hostingRecord(store,peer)?.verificationError?.pauseDetail:undefined;
       const auto=claudeAutoStatus(store,peer);
@@ -200,7 +200,7 @@ export class BrokerHealthCoordinator {
   }
 
   noticeScope(pair:Pair,sender:Peer):string{
-      const partner=this.environment.store.peer(pair[otherHost(sender.host)]);
+      const partner=this.environment.store.peer(partnerOf(pair,sender.id));
       return noticeScope(pair,sender,partner,this.environment.store.bindings.current(sender.id)?.epoch,this.environment.store.bindings.current(partner.id)?.epoch);
     }
 
@@ -237,7 +237,7 @@ export class BrokerHealthCoordinator {
 
       const selectedPending=ids?ids.some(id=>!!this.services.deliveryHealth.get(pair.id,sender.id,id)):this.services.deliveryHealth.due(pair.id,sender.id);
       if(!selectedPending&&!this.services.deliveryHealth.active(pair.id,sender.id))return[];
-      const scope=this.noticeScope(pair,sender),partner=store.peer(pair[otherHost(sender.host)]),availability=await this.deliveryAvailability(sender,partner);
+      const scope=this.noticeScope(pair,sender),partner=store.peer(partnerOf(pair,sender.id)),availability=await this.deliveryAvailability(sender,partner);
       const turnIncident=store.setting<{id:string;recoveryId?:string}>('turnHealthIncident:'+pair.id);
       if(turnIncident)await this.checkPairTurnHealth(pair);
       const current=store.pairFor(sender.id);
@@ -310,7 +310,7 @@ export class BrokerHealthCoordinator {
   deliveryAdmission(peer:Peer,pair:Pair){
     const {store}=this.environment;
       const permission=permissionGuidance(store.peer(pair.codex),store.peer(pair.claude),store.endpoint(pair.claude));
-      return{inbound:store.deliveryAdmissionCounts(pair.id,pair[otherHost(peer.host)]),outbound:store.deliveryAdmissionCounts(pair.id,peer.id),approval_required:permission?.state==='class_mismatch'};
+      return{inbound:store.deliveryAdmissionCounts(pair.id,partnerOf(pair,peer.id)),outbound:store.deliveryAdmissionCounts(pair.id,peer.id),approval_required:permission?.state==='class_mismatch'};
     }
 
   peerHealth(peer:Peer):TurnHealth|undefined{
@@ -366,7 +366,7 @@ export class BrokerHealthCoordinator {
 
   deliverySucceeded(peer:Peer,endpoint=this.runtimeEndpoint(peer.id)):void{
       const now=Date.now();this.environment.store.setSetting('functionalDelivery:'+peer.id,now);this.services.incidents.succeeded(peer,endpoint);
-      const pair=this.environment.store.pairFor(peer.id);if(pair)this.services.deliveryHealth.succeeded(pair.id,pair[otherHost(peer.host)],now);
+      const pair=this.environment.store.pairFor(peer.id);if(pair)this.services.deliveryHealth.succeeded(pair.id,partnerOf(pair,peer.id),now);
     }
 
   async probeTurnHealth(peer:Peer,endpoint:Endpoint):Promise<TurnHealth|undefined>{
@@ -414,7 +414,7 @@ export class BrokerHealthCoordinator {
   private async healthNotice(pairId:string,peer:Peer,id:string,message:string,source?:RuntimeNotice['source']):Promise<'submitted'|'pending'|'unknown'|'denied'>{
     const {store}=this.environment;
       const pair=store.pairById(pairId);if(!pair||pair.archived||pair.paused)return'pending';
-      const target=store.peer(pair[otherHost(peer.host)]),endpoint=store.endpoint(target.id);if(!endpoint||!target.sessionId||['paused','needsHuman','offline'].includes(target.state))return'pending';
+      const target=store.peer(partnerOf(pair,peer.id)),endpoint=store.endpoint(target.id);if(!endpoint||!target.sessionId||['paused','needsHuman','offline'].includes(target.state))return'pending';
       if(this.noticeBlocked(pair,target))return'pending';
       if(!this.hooks.ownedClaudeLaunchReady(target)||this.services.profiles.blocks(target))return'pending';
       const actor:Actor={host:target.host,memberId:target.id,sessionId:target.sessionId,callId:randomUUID(),...(store.bindings.current(target.id)?{binding:{key:store.bindings.current(target.id)!.key,epoch:store.bindings.current(target.id)!.epoch}}:{})};
@@ -460,7 +460,7 @@ export class BrokerHealthCoordinator {
       if(Date.now()-this.deliveryHealthCheckedAt<5000)return;this.deliveryHealthCheckedAt=Date.now();
       const monitor=Date.now()-this.unqueuedHealthCheckedAt>=30000;if(monitor)this.unqueuedHealthCheckedAt=Date.now();
       await Promise.allSettled(store.pairs().filter(pair=>!pair.paused).flatMap(pair=>[pair.codex,pair.claude].map(id=>({pair,id}))).map(({pair,id})=>this.hooks.pumpStage('delivery_health:'+id,async()=>{
-        const sender=store.peer(id),partner=store.peer(pair[sender.host==='codex'?'claude':'codex']),counts=store.deliveryCounts(pair.id,id);
+        const sender=store.peer(id),partner=store.peer(partnerOf(pair,id)),counts=store.deliveryCounts(pair.id,id);
         if(this.hooks.startupPending?.(id))return;
         if(!this.hooks.enabled(id)||!this.hooks.enabled(partner.id))return;
         if(!monitor&&!unsettledCount(counts)&&!this.services.deliveryHealth.active(pair.id,id)&&!this.services.deliveryHealth.hasPending(pair.id,id))return;

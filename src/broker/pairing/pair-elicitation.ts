@@ -1,7 +1,7 @@
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type { PairCandidate } from './pair-selection.js';
-import { hostLabel } from './pair-presentation.js';
+import { hostLabel } from '../../types.js';
 
 interface SelectionView {status:string;selection_id:string;host:'claude'|'codex';candidates:PairCandidate[];allowed_actions:string[];pairing_code?:string;expires_at:number;mode?:'change';current_partner?:{name:string;owner:string;state:string}}
 type SelectionRpc=(method:string,params:Record<string,unknown>)=>Promise<any>;
