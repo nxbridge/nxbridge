@@ -101,8 +101,10 @@ export async function processDescendants(root:Pick<ProcessIdentity,'pid'|'starte
     const group=container?.posixGroup?String(root.pid):(await execute(ps(),['-o','pgid=','-p',String(root.pid)],{env:psEnvironment(),timeout:3000})).stdout.trim();
     if(!/^\d+$/.test(group))throw unavailable();
     try{
-      const members=(await execute('/usr/bin/pgrep',['-g',group],{env:psEnvironment(),timeout:3000})).stdout.trim().split(/\s+/).join(',');
-      const {stdout}=await execute(ps(),['-ww','-p',members,'-o','pgid=,'+PS_IDENTITY_FIELDS],{env:psEnvironment(),timeout:3000});
+
+      const members=new Set((await execute('/usr/bin/pgrep',['-g',group],{env:psEnvironment(),timeout:3000})).stdout.trim().split(/\s+/).filter(Boolean));
+      members.add(String(root.pid));
+      const {stdout}=await execute(ps(),['-ww','-p',[...members].join(','),'-o','pgid=,'+PS_IDENTITY_FIELDS],{env:psEnvironment(),timeout:3000});
       rows=stdout.split('\n').flatMap(line=>{const match=/^\s*(\d+)\s+(.+)$/.exec(line),value=match?.[1]===group?parsePsProcess(match[2]!):undefined;return value&&!['Z','X'].includes(value.state??'')?[value]:[];});
     }catch(error){if((error as {code?:number}).code===1)return[];throw error;}
     if(!rows.some(value=>value.pid===root.pid&&value.startedAt===identity.startedAt))throw unavailable();

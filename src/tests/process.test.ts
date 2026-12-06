@@ -34,7 +34,12 @@ test('Darwin 参数按内核边界读取，并区分退出、换代和查询失�
   assert.deepEqual(await verify([{...found,startedAt:found.startedAt.replace('Nov  4','Nov 4')}]),expected);
   await assert.rejects(verify([]),{code:'process_missing'});
   await assert.rejects(verify([{...found,startedAt:found.startedAt.replace('03:24:30','03:24:31')}]),{code:'process_identity_unknown'});
-  await assert.rejects(verify([found],async()=>readDarwinArguments(found.pid,1500,async()=>({stdout:''}))),{code:'process_identity_unknown'});
+  await assert.rejects(verify([found],async()=>readDarwinArguments(found.pid,1500,async()=>({stdout:''}))),{code:'process_identity_unknown',phase:'decode'});
+  await assert.rejects(readDarwinArguments(found.pid,1500,async()=>{throw Object.assign(Error('SECRET=environment'),{stdout:'SECRET=environment'});}),error=>{
+    assert.equal((error as {phase:string}).phase,'query');
+    assert.doesNotMatch(String(error)+JSON.stringify(error),/SECRET/);
+    return (error as {code:string}).code==='process_identity_unknown';
+  });
 });
 
 test('Darwin 原生参数查询在子进程退出后报告缺失',{skip:process.platform!=='darwin'},async()=>{

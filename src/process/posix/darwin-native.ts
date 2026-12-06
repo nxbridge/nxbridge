@@ -23,7 +23,8 @@ export function parseLsofFields(text:string):LsofFile[]{
 
 const argumentQuery=                                 embeddedSource("javascript", `
 function run(args) {
- ObjC.import('Foundation');ObjC.import('sys/sysctl');
+ ObjC.import('Foundation');
+ ObjC.bindFunction('sysctl',['int',['void *','unsigned int','void *','unsigned long *','void *','unsigned long']]);
  var mib=$.NSData.alloc.initWithBase64EncodedStringOptions(args[0],0),size=Ref();
  if($.sysctl(mib.bytes,3,null,size,null,0)!==0)return '';
  var length=Number(size[0]);if(!Number.isSafeInteger(length)||length<5||length>4194304)return '';
@@ -52,11 +53,13 @@ export function parseDarwinArguments(bytes:Buffer):string[]|undefined{
 
 export async function readDarwinArguments(pid:number,timeout:number,run:Run=execute):Promise<string[]>{
   const mib=Buffer.alloc(12);mib.writeInt32LE(1,0);mib.writeInt32LE(49,4);mib.writeInt32LE(pid,8);
+  let phase:'query'|'decode'='query';
   try{
     const {stdout}=await run('/usr/bin/osascript',['-l','JavaScript','-e',argumentQuery,'--',mib.toString('base64')],{encoding:'utf8',timeout,maxBuffer:6*1024*1024});
+    phase='decode';
     const args=parseDarwinArguments(Buffer.from(stdout.trim(),'base64'));if(args)return args;
   }catch{                                                  }
-  throw unverified();
+  throw Object.assign(unverified(),{phase});
 }
 
 
