@@ -45,7 +45,8 @@ test('私有主目录保存并逐字重放启动环境，选用记录的公开�
   if(process.platform==='win32'){
     const script=`$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
       foreach($p in @($env:NXBRIDGE_PROFILE_TEST_HOME,$env:NXBRIDGE_PROFILE_TEST_FILE)){
-        $rules=(Get-Acl -LiteralPath $p).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+        $item=if([IO.Directory]::Exists($p)){[IO.DirectoryInfo]::new($p)}else{[IO.FileInfo]::new($p)}
+        $rules=$item.GetAccessControl([Security.AccessControl.AccessControlSections]::Access).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
         if(!$rules -or @($rules|Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference -ne $sid }).Count -gt 0){exit 1}
       }`;
     await promisify(execFile)(windowsPowerShell(),['-NoLogo','-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,env:{...process.env,NXBRIDGE_PROFILE_TEST_HOME:home,NXBRIDGE_PROFILE_TEST_FILE:file}});
