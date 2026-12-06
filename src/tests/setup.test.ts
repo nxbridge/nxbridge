@@ -184,7 +184,7 @@ test('后台服务没能换成新版时不说“更新完成”，说明旧版�
   assert.match(updateGuidance({claude:false,codex:false},false,undefined,false,{reason:'交接结果未结算',serving:'new'}).notice,/新版后台服务已经在运行，但这次交接的结果没能确认/);
   assert.doesNotMatch(partial.notice,/^更新完成/);
   assert.match(partial.notice,/^更新没有全部完成：新版运行文件和插件已经装好，但正在运行的 nxbridge 后台服务没能换成新版（原协调器拒绝了交接准备），仍由旧版照常工作，会话和消息不受影响/);
-  assert.match(partial.next.at(-1)!,/再运行一次 nxbridge update；还是不行就运行 nxbridge doctor 查看详情（这次的过程记录在 \/h\/run\/broker-update\.log）/);
+  assert.match(partial.next.find(value=>value.includes('再运行一次 nxbridge update'))!,/再运行一次 nxbridge update；还是不行就运行 nxbridge doctor 查看详情（这次的过程记录在 \/h\/run\/broker-update\.log）/);
   assert.match(updateGuidance({claude:false,codex:false},false,undefined,false).notice,/^更新完成/);
 });
 
@@ -203,7 +203,8 @@ test('协调器交接失败不会把安装留在“没装完”状态：恢复�
     assert.equal(result.brokerUpdateFailure.code,'EPERM');assert.equal(result.brokerUpdateFailure.message,'无法核验本次协调器交接。');
     assert.equal(typeof result.brokerUpdateFailure.phase,'string');assert.doesNotMatch(JSON.stringify(result.brokerUpdateFailure),/交接失败/);
     assert.match(result.notice,/^更新没有全部完成：.*没能换成新版（无法核验本次协调器交接）；后台服务现在是哪个版本、能不能连上暂时确认不了/);
-    assert.match(result.next.at(-1),/broker-update\.log/);assert.equal(result.notes.some((value:string)=>value.includes('broker 更新状态')),false);
+
+    assert.ok(result.next.some((value:string)=>/再运行一次 nxbridge update.*broker-update\.log/.test(value)),result.next.join('\n'));assert.equal(result.notes.some((value:string)=>value.includes('broker 更新状态')),false);
   }
 });
 
