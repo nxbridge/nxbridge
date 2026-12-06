@@ -21,7 +21,7 @@ import { normalizedHome } from '../../integration/hooks/session-bindings.js';
 import {delay} from '../../shared/time.js';
 import {removeOwnedSocket,socketDirectory} from '../../ipc/home.js';
 import {codexSocketTargetMissing,currentCodexSocketAlias,proveUnixCodexSocket,type UnixSocketProof} from '../../ipc/unix-socket.js';
-import {spawnCli} from '../../process/host-command.js';
+import {spawnCli,type Executable} from '../../process/host-command.js';
 import {processIdentity,type ProcessIdentity} from '../../process/process.js';
 import { restartCodexRuntime, type CodexRestartResult } from './codex-restart.js';
 import { assertCodexRuntimeScope, codexThreadLoaded, codexHookRestartReadiness, forgetAbsentChildControls, loadedCodexThreads, type CodexChildWorkMethod, type CodexChildWorkPage } from './codex-runtime-work.js';
@@ -69,7 +69,13 @@ interface PreparedRuntimeLaunch {launch:HostLaunch;authenticatedLoopback:boolean
 type RecycleObservation=Extract<CodexRecycleObservation,{runtime:ManagedRuntime}>;
 type RecycleHostPorts=Pick<CodexRecyclePorts,'observe'|'persistProfile'|'inspectOld'|'stop'|'retireOld'|'prepareLaunch'|'launch'|'inspectLaunch'|'verify'>;
 interface RecycleAdmission {input:RegisterInput;rpc:RpcClient;runtime:ManagedRuntime;policy:SessionPolicy;receipts:HistoryEvidence['receipts'];revision:number}
-const recycleCommandKey=(launch:HostLaunch)=>createHash('sha256').update(JSON.stringify(launch.executable)).digest('hex');
+type RecycleLaunchProof=NonNullable<CodexRecycleProfileRef['launch']>;
+const recycleCommandKey=(executable:Executable)=>createHash('sha256').update(JSON.stringify(executable)).digest('hex');
+function sameRecycleLaunch(source:RecycleLaunchProof,current:Partial<Pick<RecycleLaunchProof,'configHome'|'executable'|'method'|'commandKey'>>):boolean{
+
+  return !!current.configHome&&sameDirectory(current.configHome,source.configHome)&&!!current.executable&&sameDirectory(current.executable,source.executable)
+    &&current.method===source.method&&current.commandKey===(source.commandKey||recycleCommandKey({command:current.executable,prefix:[]}));
+}
 export interface CodexRestartOptions {
   identityMigration?:boolean;verificationRecovery?:boolean;lostSocketRecovery?:boolean;requesterSession?:string;
   profileReadGuard?:()=>void;claimStop?:()=>void;
@@ -1364,12 +1370,13 @@ export class CodexAdapter extends EventEmitter {
   recycleHost(peer:Peer,endpoint:Endpoint,requesterSession?:string):RecycleHostPorts&{admission:(fresh:CodexRecycleGeneration)=>RecycleAdmission;prepareUnsubscribed:(fresh:CodexRecycleGeneration,source:CodexRecycleProfileRef)=>Promise<RegisterInput>;subscribe:(route:OwnedCodexRoute,receipt:RecycleAdmission)=>void}{
     const id=peer.sessionId!,home=this.home;
     let observed:RecycleObservation|undefined,prepared:PreparedRuntimeLaunch|undefined,planned:string|undefined,receipt:RecycleAdmission|undefined;
-    const exactLaunch=async(source:NonNullable<CodexRecycleProfileRef['launch']>)=>{
+    const exactLaunch=async(source:RecycleLaunchProof)=>{
       const candidate=await this.prepareRuntimeLaunch(peer.cwd,peer.id,id,source.configHome,requesterSession,source);
       const {launch}=candidate;
-      if(!sameDirectory(launch.configHome,source.configHome)||!sameDirectory(launch.executable.command,source.executable)
-        ||launch.method!==source.method||source.profileId!==launch.profile?.id
-        ||(source.commandKey?source.commandKey!==recycleCommandKey(launch):launch.executable.prefix.length>0))
+
+      const sameProfile=source.profileId===launch.profile?.id||launch.profile?.kind==='managed'&&launch.profile.sourceSession===id;
+      if(!sameProfile||!sameRecycleLaunch(source,{configHome:launch.configHome,executable:launch.executable.command,
+        method:launch.method,commandKey:recycleCommandKey(launch.executable)}))
         throw new BridgeError('launch_provenance_missing','原后台的安装入口或启动配置已经改变，未回收。');
       const version=launch.version&&hostVersion(launch.version);
       if(!version||hostVersion(source.version)!==version||!profileVersionSupported(version,'0.166.0'))
@@ -1488,9 +1495,9 @@ export class CodexAdapter extends EventEmitter {
         const runtime=getNew(fresh),launch=source.launch,proof=runtime.sessionVerification;
         const observed=await inspectCodexRecycleLaunch(home,peer,{runtimeId:fresh.runtimeId});
         if(observed.kind!=='matched'||observed.fresh.pid!==fresh.pid||observed.fresh.procStart!==fresh.procStart||observed.fresh.endpoint!==fresh.endpoint
-          ||!launch||!proof||proof.sessionId!==id||proof.restartSourceId!==source.sourceId||!runtime.configHome||!sameDirectory(runtime.configHome,launch.configHome)
-          ||!runtime.executable||!sameDirectory(runtime.executable,launch.executable)||runtime.launchMethod!==launch.method||runtime.launchCommandKey!==launch.commandKey
-          ||runtime.profileId!==launch.profileId||hostVersion(runtime.version??'')!==launch.version)
+          ||!launch||!proof||proof.sessionId!==id||proof.restartSourceId!==source.sourceId
+          ||!sameRecycleLaunch(launch,{configHome:runtime.configHome,executable:runtime.executable,method:runtime.launchMethod,commandKey:runtime.launchCommandKey})
+          ||hostVersion(runtime.version??'')!==launch.version)
           throw new BridgeError('codex_recycle_verify_unknown','无法核验替代后台的原生归属或原启动设置，已保留进程。');
         await verifyRestartProfileCurrent(proof.profile,{exact:true,guard:()=>{getNew(fresh);}});
         return {host:'codex',sessionId:id,cwd:peer.cwd,name:peer.name,kind:peer.kind,state:'offline',endpoint:{mode:'app-server',
@@ -1603,7 +1610,7 @@ export class CodexAdapter extends EventEmitter {
     if(sessionVerification)await timeCodexRestart('resume_prerequisites',()=>verifyCodexResumePrerequisites({home:this.home,configHome:launch.configHome,launch,profile:sessionVerification.profile}));
     const posixLaunchOwner=process.platform==='win32'?undefined:await processIdentity(process.pid).then(({pid,startedAt})=>({pid,startedAt}));
     await timeCodexRestart('before_launch',()=>beforeLaunch?.());
-    const saved:ManagedRuntime={id:runtimeId,...(peerId?{peerId}:{}),owner:managedMarker(this.home),kind:'owned',state:'starting',endpoint,configHome:launch.configHome,launchMethod:launch.method,createdAt:Date.now(),bootstrapRevision:backgroundState(this.home)?.revision,executable:launch.executable.command,launchCommandKey:recycleCommandKey(launch),version:launch.version??launch.profile?.version,profileId:launch.profile?.id,launchEnvironment:preparedLaunchEnvironment(launch.env),sessionId,threadUnloadDelaySecs:0,...(posixLaunchOwner?{posixLaunchOwner}:{}),...(authenticatedLoopback?{authenticatedLoopback:true}:{}),...(sessionVerification?{sessionVerification}:{})};
+    const saved:ManagedRuntime={id:runtimeId,...(peerId?{peerId}:{}),owner:managedMarker(this.home),kind:'owned',state:'starting',endpoint,configHome:launch.configHome,launchMethod:launch.method,createdAt:Date.now(),bootstrapRevision:backgroundState(this.home)?.revision,executable:launch.executable.command,launchCommandKey:recycleCommandKey(launch.executable),version:launch.version??launch.profile?.version,profileId:launch.profile?.id,launchEnvironment:preparedLaunchEnvironment(launch.env),sessionId,threadUnloadDelaySecs:0,...(posixLaunchOwner?{posixLaunchOwner}:{}),...(authenticatedLoopback?{authenticatedLoopback:true}:{}),...(sessionVerification?{sessionVerification}:{})};
     timeCodexRestart('reserve_runtime',()=>saveManagedRuntime(this.home,saved));traceCodexRestartReplacement(runtimeId);
     const logfile=path.join(this.home,'run','codex-'+runtimeId+'.log');
     let failure:unknown,spawnAttempted=false,wrapper:OwnedProcessRecord|undefined,child:ReturnType<typeof spawnSelectedHost>|undefined;

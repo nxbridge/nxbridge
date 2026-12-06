@@ -34,6 +34,8 @@ import {readSessionProfile} from '../hosts/codex/codex-session-profile.js';
 import { collectCodexRecycleEvidence } from '../hosts/codex/codex-recycle.js';
 import { codexServerVersion } from '../hosts/codex/codex-client-identity.js';
 import type { CodexRestartTiming } from '../hosts/codex/codex-restart-timing.js';
+import { launchProfilesFile, profileState, recordManagedSessionLaunch } from '../hosts/launch-profiles.js';
+import { resolveCli } from '../process/host-command.js';
 
 test('Windows 原生停止助手超过绝对期限时保留同代次隔离子进程',{skip:process.platform!=='win32'},async t=>{
   const temp=temporaryDirectory();
@@ -48,18 +50,19 @@ test('Windows 原生停止助手超过绝对期限时保留同代次隔离子进
   assert.equal(await ownedProcessState(owner.identity),'alive');
 });
 
-for(const sample of [false,true,'idle'] as const)test(sample==='idle'?'真实空闲 Windows 后台独立核验后自动回收原会话':
+for(const sample of [false,true,'idle'] as const)test(sample==='idle'?'真实空闲后台更换启动记录后自动回收原会话':
   '真实托管 Codex 安全重启原线程，保持历史/运行设置并加载新 MCP 和技能'+(sample?'（命名权限）':'（旧式权限）'),
-{timeout:180000,skip:sample==='idle'&&process.platform!=='win32'},async t=>{
+{timeout:180000,skip:sample==='idle'&&!['win32','linux'].includes(process.platform)},async t=>{
   const named=sample===true,clean=sample==='idle';
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),codexhome=path.join(temp.directory,'codex');
   mkdirSync(codexhome,{recursive:true});
   const env={NXBRIDGE_HOME:home,CODEX_HOME:codexhome,CLAUDE_CONFIG_DIR:path.join(temp.directory,'claude'),OPENAI_API_KEY:'nxbridge-local-restart-test'};
   const restoreEnvironment=overrideEnvironment(env);
   const pinned=process.env.NXBRIDGE_TEST_CODEX_BINARY;
-  const triple=process.arch==='arm64'?'aarch64-pc-windows-msvc':'x86_64-pc-windows-msvc';
-  const direct=clean&&pinned&&/\.js$/.test(pinned)?path.join(path.dirname(pinned),'..','..','codex-win32-'+process.arch,'vendor',triple,'bin','codex.exe'):undefined;
-  const config={...DEFAULT_CONFIG,codexHome:codexhome,...(pinned?{codexBinary:direct&&existsSync(direct)?direct:pinned}:{})};
+  const windows=process.platform==='win32',arch=process.arch==='arm64'?'aarch64':'x86_64';
+  const triple=arch+(windows?'-pc-windows-msvc':'-unknown-linux-musl');
+  const direct=clean&&pinned&&/\.js$/.test(pinned)?path.join(path.dirname(pinned),'..','..','codex-'+process.platform+'-'+process.arch,'vendor',triple,'bin',windows?'codex.exe':'codex'):undefined;
+  const config={...DEFAULT_CONFIG,...(!clean?{codexHome:codexhome,...(pinned?{codexBinary:pinned}:{})}:{})};
   const codex=new CodexAdapter(config,home),store=new Store(':memory:'),broker=new Broker(store,config,{codex,claude:new FakeAdapter()} as unknown as Adapters,home);
   const requests:any[]=[],pids=new Set<number>(),addresses=new Set<string>();let release!:()=>void,releaseDelivery=()=>{};
   const reasoning={type:'reasoning',id:named?'rs_00000000-0000-7000-8000-000000000001':'rs_0123456789abcdef0123456789abcdef',summary:[{type:'summary_text',text:'隔离的持久推理摘要'}],encrypted_content:'isolated-encrypted-restart-payload'};
@@ -72,7 +75,7 @@ for(const sample of [false,true,'idle'] as const)test(sample==='idle'?'真实空
       if(!req.url?.includes('/responses')){res.writeHead(200,{'content-type':'application/json'});res.end('{"data":[]}');return;}
       const request=JSON.parse(raw.toString());requests.push(request);if(requests.length===1)await held;
       if(JSON.stringify(request.input?.at(-1)).includes('隔离的活动回收轮次'))await activeReply;
-      if(!named&&(requests.length===2||requests.length===4)){res.writeHead(429,{'content-type':'application/json'});res.end(JSON.stringify({error:{message:'隔离的重启前限流',type:'rate_limit_error'}}));return;}
+      if(!named&&!clean&&(requests.length===2||requests.length===4)){res.writeHead(429,{'content-type':'application/json'});res.end(JSON.stringify({error:{message:'隔离的重启前限流',type:'rate_limit_error'}}));return;}
       const item={type:'message',id:'restart-answer-'+requests.length,role:'assistant',status:'completed',content:[{type:'output_text',text:requests.length===1?'重启前的持久答案':'重启后的答案'}]};
       const output=requests.length===1?[reasoning,item]:[item];
       res.writeHead(200,{'content-type':'text/event-stream'});
@@ -115,8 +118,13 @@ await server.connect(new StdioServerTransport());
   };
   writeFileSync(path.join(codexhome,'config.toml'),permissions(configText('gpt-6.1-sol','xhigh')),'utf8');
   await ensureHome(home);
+  if(clean){
+    const executable=resolveCli('codex',direct&&existsSync(direct)?direct:pinned).command;
+    recordManagedSessionLaunch(home,'previous-generation',temp.directory,{id:'previous-runtime',owner:'nxbridge',kind:'owned',state:'ready',
+      dedicated:true,endpoint:'previous-endpoint',createdAt:1,pid:1,procStart:'previous-generation',configHome:codexhome,executable});
+  }
 
-  const placeholder=store.placeholder('codex',temp.directory),initial=await codex.ensureEndpoint(temp.directory,placeholder.id);
+  const placeholder=store.placeholder('codex',temp.directory),initial=await codex.ensureEndpoint(temp.directory,placeholder.id,undefined,undefined,codexhome);
   addresses.add(initial);
   const runtimeRecord=managedRuntimes(home).find(record=>record.value.peerId===placeholder.id)!,child={pid:runtimeRecord.value.pid!};metadata=runtimeRecord.file;
   assert.equal(runtimeRecord.value.dedicated,true);pids.add(child.pid);
@@ -149,6 +157,17 @@ await server.connect(new StdioServerTransport());
 
   const originalRuntime=runtimeFor(home,{peerId:peer.id})!.value;
   saveManagedRuntime(home,{...originalRuntime,sessionId:peer.sessionId!,version:originalRuntime.version??codexServerVersion(rpc)});
+  if(clean){
+    const state=profileState(home),source=state.observations?.find(row=>row.id===originalRuntime.profileId);
+    assert.ok(source);assert.equal(originalRuntime.launchMethod,'profile');
+
+    source.sourceSession=peer.sessionId!;
+    atomicJson(launchProfilesFile(home),state);
+    recordManagedSessionLaunch(home,peer.sessionId!,peer.cwd,originalRuntime);
+    const rows=profileState(home).observations!;
+    assert.ok(!rows.some(row=>row.id===originalRuntime.profileId));
+    assert.ok(rows.some(row=>row.sourceSession===peer.sessionId&&row.sourcePid===originalRuntime.pid));
+  }
   try{
     const authoritative=(await rpc.request('thread/read',{threadId:peer.sessionId,includeTurns:false})).thread;
     const originalEndpoint=store.endpoint(peer.id)!;
@@ -166,24 +185,89 @@ await server.connect(new StdioServerTransport());
     if(observation.evidence.kind==='available'){
       assert.equal(observation.evidence.old.pid,child.pid);
       assert.deepEqual(observation.evidence.work.activeTurnIds,[]);
+      if(clean){
+        const source=observation.evidence.profile,host=codex.recycleHost(peer,store.endpoint(peer.id)!);
+        assert.ok(source.launch?.commandKey);
+        await assert.rejects(host.prepareLaunch({
+          ...source,launch:{...source.launch,commandKey:'旧启动命令的参数不同'},
+        }),{code:'launch_provenance_missing'});
+        const legacy={...source,launch:{...source.launch,commandKey:undefined}};
+        await host.prepareLaunch(legacy);
+        config.codexCommand=[source.launch.executable,'-c','check_for_update_on_startup=false'];
+        try{await assert.rejects(host.prepareLaunch({
+          ...legacy,launch:{...legacy.launch,method:'command',profileId:undefined},
+        }),{code:'launch_provenance_missing'});}
+        finally{delete config.codexCommand;}
+        const state=profileState(home);
+        atomicJson(launchProfilesFile(home),{...state,observations:state.observations!.map(row=>row.sourceSession===peer.sessionId?
+          {...row,kind:undefined,owned:false}:row)});
+        try{await assert.rejects(host.prepareLaunch(source),{code:'launch_provenance_missing'});}
+        finally{atomicJson(launchProfilesFile(home),state);}
+      }
     }
     assert.equal(requests.length,1,'独立核验不提交恢复请求或模型输入');
   }finally{if(!clean)saveManagedRuntime(home,originalRuntime);}
   if(clean){
-    const lifecycle=(broker as any).memberLifecycle,wedge=t.mock.method(codex,'attach',async()=>{
+    const lifecycle=(broker as any).memberLifecycle;
+    const wedge=t.mock.method(codex,'attach',async()=>{
       throw new RuntimeRecoveryHold('native_thread_wedged','隔离测试：原生串行队列不可用');
     });
     try{await assert.rejects(lifecycle.prepare(store.peer(peer.id)),{code:'native_thread_wedged'});}finally{wedge.mock.restore();}
     let status:any;
-    try{await wait(async()=>{await broker.pump();status=lifecycle.recoveryStatus(store.peer(peer.id));return status?.recycle?.phase==='ready';});}
+    let verifiedHandback=false;
+    const recycleHost=codex.recycleHost.bind(codex);
+    t.mock.method(codex,'recycleHost',(...args:Parameters<typeof codex.recycleHost>)=>{
+      const host=recycleHost(...args);
+      return {...host,verify:async(...verification:Parameters<typeof host.verify>)=>{
+        await host.verify(...verification);
+        const [fresh,source]=verification;
+        assert.ok(source.launch);
+        assert.notEqual(runtimeFor(home,{id:fresh.runtimeId})?.value.profileId,source.launch.profileId);
+        for(const launch of [source.launch,{...source.launch,commandKey:undefined}]){
+          const handback=await host.prepareUnsubscribed(fresh,{...source,launch});
+          assert.equal(handback.sessionId,peer.sessionId);
+          assert.equal(handback.endpoint?.procStart,fresh.procStart);
+        }
+        verifiedHandback=true;
+      }};
+    });
+    const pump=async()=>{await broker.pump();status=lifecycle.recoveryStatus(store.peer(peer.id));};
+
+    config.codexBinary=originalRuntime.executable;
+    try{
+      await wait(async()=>{await pump();return status?.recycle?.phase==='held';});
+      assert.equal(status.precondition,'launch_provenance_missing');
+      assert.equal(broker.managedRecovery.get(peer.id)?.launchPark,undefined);
+      assert.equal(status.attempts_used,0);
+      assert.equal(await ownedProcessState({pid:child.pid,startedAt:originalRuntime.procStart!}),'alive');
+    }finally{delete config.codexBinary;}
+    const incidentId=status.incident_id;
+    const {turn:active}=await rpc.request('turn/start',{threadId:peer.sessionId,input:[{type:'text',text:'隔离的活动回收轮次'}]});
+    await wait(()=>requests.length===2&&store.peer(peer.id).state==='busy');
+    const duringWork=await codex.recycleHost(peer,store.endpoint(peer.id)!).observe('loaded_unleased',()=>true);
+    assert.equal(duringWork.kind,'available',JSON.stringify(duringWork));
+    assert.deepEqual(duringWork.work.activeTurnIds,[active.id]);
+    await wait(async()=>{await pump();return ['awaiting_partner','held'].includes(status?.recycle?.phase)&&status.recycle.work?.activeTurnIds.includes(active.id);});
+    assert.equal(status.incident_id,incidentId);
+    assert.equal(store.endpoint(peer.id)?.runtimeId,originalRuntime.id);
+    assert.equal(await ownedProcessState({pid:child.pid,startedAt:originalRuntime.procStart!}),'alive');
+    assert.equal(requests.length,2,'核验中的活动线程不能被重复提交输入');
+    releaseActive();await wait(()=>completed.has(active.id)&&store.peer(peer.id).state==='ready');
+
+    try{await wait(async()=>{await pump();return status?.recycle?.phase==='ready';});}
     catch(error){t.diagnostic(JSON.stringify({status,original:initial,rootPid:child.pid,wrapperPid:originalRuntime.wrapperPid}));throw error;}
     const current=store.endpoint(peer.id)!;pids.add(current.pid!);addresses.add(current.address);
-    assert.notEqual(current.pid,child.pid);assert.equal(store.peer(peer.id).sessionId,peer.sessionId);
+    assert.equal(status.incident_id,incidentId);
+    assert.notEqual(current.runtimeId,originalRuntime.id);assert.equal(store.peer(peer.id).sessionId,peer.sessionId);
+    assert.equal(await ownedProcessState({pid:child.pid,startedAt:originalRuntime.procStart!}),'dead');
     assert.equal(codex.hasSubscription(store.peer(peer.id),current),true);
-    assert.equal(requests.length,1,'自动恢复不能启动额外模型轮次');
+    assert.equal(verifiedHandback,true);
+    assert.equal(requests.length,2,'自动恢复不能启动额外模型轮次');
     assert.equal(status.recycle.work.activeTurnIds.length,0);
     assert.deepEqual(status.recycle.work.roles,[]);
-    t.diagnostic(JSON.stringify({automatic:true,noTool:true,source:status.recycle.original_source.lineage,sameSession:true}));
+    t.diagnostic(JSON.stringify({automatic:true,realModelCalls:0,source:status.recycle.original_source.lineage,sameSession:true,
+      rotatedProfileId:true,refusedChangedLaunch:true,refusedChangedArguments:true,refusedUserRecord:true,verifiedLegacyCommand:true,
+      recheckedHeldIncident:true,protectedActiveTurn:true,verifiedHandback}));
     return;
   }
   if(!named){
