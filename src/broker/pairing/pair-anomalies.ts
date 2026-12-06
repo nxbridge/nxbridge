@@ -46,7 +46,7 @@ const FACT_KINDS=new Set(['turn_failed','continuation_failed','pickup_exhausted'
 
 
 const HOOK_BLOCKED_SETTLE_MS=3*60_000;
-export function hookPairIssues(issues:readonly {code:string;message:string;state?:string;request_id?:string;quarantined?:boolean;tier?:PairIssue['tier'];scope?:string;owner?:string}[]):PairIssue[]{
+export function hookPairIssues(issues:readonly {code:string;message:string;state?:string;request_id?:string;quarantined?:boolean;tier?:PairIssue['tier'];scope?:string;owner?:string}[],deferOutdatedServiceNotice?:()=>boolean):PairIssue[]{
   return issues.flatMap(issue=>{
 
     if(issue.scope==='config'&&issue.owner==='user')return[];
@@ -57,7 +57,7 @@ export function hookPairIssues(issues:readonly {code:string;message:string;state
     if(state==='held')return{kind:issue.code,message:issue.message,factKey:'held:'+(issue.request_id??''),terminal:true,tier:4};
 
     if(state==='blocked')return{kind:issue.code,message:issue.message,factKey:state,tier:3,settleMs:HOOK_BLOCKED_SETTLE_MS};
-    return{kind:issue.code,message:issue.message,factKey:state,tier:state==='bootstrap_required'||state==='service_outdated'?3:1};
+    return{kind:issue.code,message:issue.message,factKey:state,tier:state==='bootstrap_required'||state==='service_outdated'&&!deferOutdatedServiceNotice?.()?3:1};
   });
 }
 export interface PairObservation {

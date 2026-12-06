@@ -24,6 +24,7 @@ export class CustodyHolder {
   private current?:Offer;
   private closed=false;
   constructor(private home:string,private old:CustodyGeneration,private seal:Seal,private abandoned:()=>void){}
+  get inProgress():boolean{return this.pending||this.current!==undefined;}
   async prepare(raw:unknown):Promise<CustodyDescriptor>{
     if(this.closed||this.pending||this.current)throw new BridgeError('handoff_busy','协调器正在关闭或已有交接。');
 

@@ -114,7 +114,7 @@ export async function runService(home=bridgeHome()):Promise<void>{
     if(closing)return;
     const windowsIndependent=process.platform!=='win32'||ownedProcesses(home).records.some(value=>value.role==='broker'&&value.windowsIndependent&&value.identity.pid===process.pid&&value.identity.startedAt===ownership!.identity.startedAt);
     const resources=new ResourceHealth(resourceSampler(home));
-    broker=new Broker(store,config,{codex:new CodexAdapter(config,home,{pid:ownership.identity.pid,startedAt:ownership.identity.startedAt}),claude:new ClaudeAdapter(config,home)},home,origin,{entry:runtime.record.entry,generation:runtime.record.generation,buildId:runtime.record.buildId,windowsIndependent},resources,configurationReload);
+    broker=new Broker(store,config,{codex:new CodexAdapter(config,home,{pid:ownership.identity.pid,startedAt:ownership.identity.startedAt}),claude:new ClaudeAdapter(config,home)},home,origin,{entry:runtime.record.entry,generation:runtime.record.generation,buildId:runtime.record.buildId,windowsIndependent},resources,configurationReload,()=>holder?.inProgress===true);
     holder=new CustodyHolder(home,ownership.identity,options=>{
       if(closing||stopping)throw new BridgeError('stopping','协调器正在关闭。');
       const pending=(async()=>{

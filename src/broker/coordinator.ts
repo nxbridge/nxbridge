@@ -137,6 +137,7 @@ import { stopCodexRuntime } from '../hosts/codex/codex-restart.js';
 import { timeCodexRestart, traceCodexRestartHeld, traceCodexRestartReplacement, traceCodexRestartTarget, withCodexRestartTiming } from '../hosts/codex/codex-restart-timing.js';
 import { CodexForegroundWindows, matchingCodexForegroundWindows, type CodexForegroundWindow } from '../hosts/codex/codex-foreground.js';
 import type {CustodyAcquisition,CustodySeal,ParkedCustody} from './broker-custody.js';
+import {startupReservationPending} from './broker-startup.js';
 
 const RECEIVE_BATCH_BYTES=1024*1024;
 const receivedNotice=(notice:RuntimeNotice)=>({notice_id:notice.id,source:notice.source??'runtime_monitor',message:notice.message});
@@ -232,7 +233,8 @@ export class Broker {
   private providerRecovery:ProviderRecovery;
   private captureLaunch=captureUserLaunch;
   private launchPreferenceKey?:string;
-  constructor(readonly store:Store,readonly config:BridgeConfig,readonly adapters:Adapters,readonly home:string,readonly origin?:ServiceOrigin,readonly runtime?:{entry:string;generation:string;buildId?:string;windowsIndependent?:boolean},readonly resources?:ResourceHealth,configurationReload=new ConfigurationReload(home)){
+  private noticeStartupReservation?:boolean;
+  constructor(readonly store:Store,readonly config:BridgeConfig,readonly adapters:Adapters,readonly home:string,readonly origin?:ServiceOrigin,readonly runtime?:{entry:string;generation:string;buildId?:string;windowsIndependent?:boolean},readonly resources?:ResourceHealth,configurationReload=new ConfigurationReload(home),private readonly handoffInProgress=()=>false){
     this.selectionResolver=new SelectionResolver(store,config,{actor:(...args)=>this.actor(...args),syncPendingWindows:(...args)=>this.syncPendingWindows(...args),probeRuntime:(...args)=>this.runtimeHealth.probeRuntime(...args),sendWithHealth:(...args)=>this.sendWithHealth(...args),applySelection:(...args)=>this.applySelection(...args),retireImplicitPartner:(...args)=>this.retireImplicitPartner(...args)});
     this.profileCoordination=new PartnerProfileCoordination({store,config,adapters,home},{
       lifecycle:id=>({stopped:this.stopped,enabled:this.enabled(id),preparing:this.memberLifecycle.isPreparing(id),restarting:this.memberLifecycle.isRestarting(id),retiring:this.memberLifecycle.isRetiring(id),takingOver:!!this.takeovers.get(id)}),
@@ -350,7 +352,7 @@ export class Broker {
     this.idleNotices=new IdleNotices(store,this.deliveryHealth);
     this.pairAnomalies=new PairAnomalies(store,this.deliveryHealth,VERSION,resources,home,peer=>this.codexDelivery.hold(peer),peer=>hookPairIssues([
       ...this.codexHooks?.configIssues([peer.id])??[],...this.codexHooks?.runtimeIssues([peer.id])??[],
-    ]));
+    ],()=>this.deferOutdatedServiceNotice()));
     this.hookTrust=new CodexHookTrust((configHome,cwd)=>readCodexHookTrust(this.config,this.home,configHome,cwd));
     this.references=new References(store);
     this.communicationTips=new CommunicationTips(store,{
@@ -1678,6 +1680,15 @@ export class Broker {
       ...((action=>action?{integrationAction:action}:{})(reloadAction(this.store,peer.id,this.pairAnomalies.issues(peer.id).find(issue=>issue.kind==='mod_stale')?.firstSeenAt,MOD_REVISION)))};
     });
   }
+  private deferOutdatedServiceNotice():boolean{
+    if(this.handoffInProgress())return true;
+    if(this.noticeStartupReservation===undefined){
+
+      this.noticeStartupReservation=startupReservationPending(this.home);
+      setImmediate(()=>{this.noticeStartupReservation=undefined;}).unref();
+    }
+    return this.noticeStartupReservation;
+  }
   private integrationIssues(ids:readonly string[],includeMessage=false,global=false){
     const configs=this.codexHooks.configIssues(global?undefined:ids),runtimes=this.codexHooks.runtimeIssues(ids);
     const issues=this.store.faults.map('status_integration',[...ids],id=>id,peerId=>this.runtimeHealth.integrationIssues(peerId,includeMessage)).flat().filter(issue=>{
@@ -1895,7 +1906,7 @@ export class Broker {
   private async pumpStage(stage:string,work:()=>unknown|Promise<unknown>):Promise<boolean>{
     const result=await this.store.faults.run(stage,work);
 
-    if(this.startupActive)await yieldToIo();
+    if(this.startupActive||this.handoffInProgress())await yieldToIo();
     return result;
   }
   private async pumpOnce():Promise<void>{

@@ -3,6 +3,7 @@ import {reserveBrokerStartup,startupReservationDeadline,type StartupReservation}
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import {custodyCall} from '../broker/custody-client.js';
+import {custodyUpdaterUnconfirmed} from '../broker/custody-rejection.js';
 import {CUSTODY_MANIFEST_ENTRY,CUSTODY_PROTOCOL,custodyDeadlines,emptyCustodyResult,parseCustodyDescriptor,sameGeneration,type CustodyDescriptor,type CustodyGeneration,type CustodyResult} from '../broker/custody-protocol.js';
 import type {brokerCall} from '../ipc/ipc.js';
 import {processIdentity,probeProcesses} from '../process/process.js';
@@ -75,7 +76,19 @@ export async function updateBroker(home:string,{buildId,files}:RuntimeManifest,b
         result.handoff.supported=true;
         if(!files[CUSTODY_MANIFEST_ENTRY])throw brokerUpdateError('handoff_candidate_unsupported');
         checkpoint('prepare',{old:result.servingGeneration});
-        descriptor=parseCustodyDescriptor(await trace.measure(phase,'prepare',()=>broker('broker.handoff.prepare',{protocol:CUSTODY_PROTOCOL,expected:old,updater,buildId,startupToken:reservation!.token},{home,start:false,timeout:5000})));
+        const prepareDeadline=performance.now()+5000;
+        const prepareRequest={protocol:CUSTODY_PROTOCOL,expected:old,updater,buildId,startupToken:reservation.token};
+        const prepare=(operation:string)=>trace.measure(phase,operation,()=>broker('broker.handoff.prepare',prepareRequest,{home,start:false,deadline:prepareDeadline,timeout:remainingTime(prepareDeadline,5000)}));
+        let prepared:unknown;
+        try{prepared=await prepare('prepare');}
+        catch(error){
+          if(!custodyUpdaterUnconfirmed(error))throw error;
+          const current=await trace.measure(phase,'prepare_retry_ping',()=>broker<Ping>('ping',{}, {home,start:false,deadline:prepareDeadline,timeout:remainingTime(prepareDeadline,2000)}));
+          if(!sameGeneration({pid:current.pid,startedAt:current.runtime?.generation??''},old)||current.handoff?.protocol!==CUSTODY_PROTOCOL)throw brokerUpdateError('broker_changed');
+          await reservation.assertCurrent(prepareDeadline);
+          prepared=await prepare('prepare_retry');
+        }
+        descriptor=parseCustodyDescriptor(prepared);
         if(!sameGeneration(descriptor.expected,old)||!sameGeneration(descriptor.updater,updater)||descriptor.buildId!==buildId)
           throw brokerUpdateError('handoff_descriptor_invalid');
         const cutover=custodyDeadlines(descriptor.expiresAt);

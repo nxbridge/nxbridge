@@ -16,3 +16,9 @@ const messages=Object.fromEntries(Object.entries(reasons).map(([reason,message])
 const safeMessages=new Set(Object.values(messages));
 export const custodyPrepareRejected=(reason:keyof typeof reasons)=>new BridgeError('handoff_rejected',messages[reason]);
 export const custodyRejectionMessage=(message:unknown)=>typeof message==='string'&&safeMessages.has(message)?message:undefined;
+
+
+export function custodyUpdaterUnconfirmed(error:unknown):boolean{
+  const failure=error as {code?:unknown;message?:unknown}|null;
+  return failure?.code==='handoff_rejected'&&failure.message===messages.updater_unknown;
+}

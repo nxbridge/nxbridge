@@ -2,6 +2,7 @@ import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {Broker,type Adapters} from '../broker/coordinator.js';
+import {reserveBrokerStartup} from '../broker/broker-startup.js';
 import type {ParkedCustody} from '../broker/broker-custody.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {Questions} from '../integration/mcp/questions.js';
@@ -19,13 +20,17 @@ import {CodexAdapter} from '../hosts/codex/adapter.js';
 import {StartupRoutes} from '../broker/startup-routes.js';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {existsSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,writeFileSync} from 'node:fs';
+import {setImmediate as yieldToIo} from 'node:timers/promises';
 import {readCodexHistory} from '../hosts/codex/codex-history.js';
 import type {BrokerHealthCoordinator} from '../broker/health/coordinator.js';
 import type {BrokerLifecycleCoordinator} from '../broker/lifecycle/coordinator.js';
 import {turnNativeScope} from '../broker/turn-end-evidence.js';
 import {saveManagedRuntime} from '../hosts/managed-runtimes.js';
 import {managedMarker} from '../install/installation.js';
+import {processIdentity} from '../process/process.js';
+import {codexRuntimeRoute} from '../hosts/codex/codex-lineage.js';
+import type {CodexHooks} from '../broker/lifecycle/codex-hooks.js';
 import {randomUUID} from 'node:crypto';
 
 class HandoffAdapter extends FakeAdapter{
@@ -46,9 +51,9 @@ class HandoffAdapter extends FakeAdapter{
   }
 }
 
-function fixture(t:TestContext){
+function fixture(t:TestContext,handoffInProgress=()=>false,runtime?:ConstructorParameters<typeof Broker>[5]){
   const temp=temporaryDirectory(),home=temp.directory,file=path.join(home,'nxbridge.db'),store=new Store(file),codex=new HandoffAdapter(),claude=new FakeAdapter();
-  const broker=new Broker(store,{...DEFAULT_CONFIG,implicit:'never'},{codex,claude} as unknown as Adapters,home);
+  const broker=new Broker(store,{...DEFAULT_CONFIG,implicit:'never'},{codex,claude} as unknown as Adapters,home,undefined,runtime,undefined,undefined,handoffInProgress);
   const c=store.register(registration('claude','c')),x=store.register(registration('codex','x')),pair=store.pair(c.id,x.id);
 
   store.saveEndpoint({...store.endpoint(x.id)!,runtimeId:'custody-fixture'});
@@ -57,6 +62,43 @@ function fixture(t:TestContext){
   const question=()=>broker.dispatch('question.create',{actor:cx,questions:[{id:'one',header:'方向',question:'如何继续？',options:[{label:'甲',description:'说明甲'},{label:'乙',description:'说明乙'}]}]}) as Promise<{request_id:string;expires_at:string}>;
   return{home,file,broker,store,codex,claude,c,x,pair,cx,question};
 }
+
+test('交接预约与准备期间只暂缓过时协调器的模型提醒，状态和自动重启门禁保留',async t=>{
+  let offering=false;
+  const f=fixture(t,()=>offering,{entry:'fixture',generation:'old',buildId:'serving',windowsIndependent:true});
+  const {home,store,broker,pair,x}=f;
+  mkdirSync(path.join(home,'bin'));
+  writeFileSync(path.join(home,'bin','runtime.json'),JSON.stringify({owner:managedMarker(home),buildId:'installed'}));
+  const peer=store.updatePeer(x.id,{owner:'nxbridge'}),endpoint={...store.endpoint(x.id)!,configHome:home};
+  store.saveEndpoint(endpoint);
+  broker.pairAnomalies.integration(peer,{hookError:'hooks refresh',hookRuntime:codexRuntimeRoute(endpoint),hookTrustIssue:'hooks_restart_required'});
+  const guard=(broker as unknown as {codexHooks:CodexHooks}).codexHooks;
+  const status=()=>broker.status() as {capabilities:{integrationIssues:{state?:string;retry_command?:string}[]}};
+  const observe=()=>broker.pairAnomalies.observe(pair,peer);
+  const alertCount=()=>store.events().filter(event=>event.type==='health.pair.alert'&&(event.data as {factKey?:string}).factKey==='service_outdated').length;
+  const release=await reserveBrokerStartup(home,await processIdentity(process.pid));t.after(release);
+  observe();assert.equal(alertCount(),0);
+  assert.equal(broker.pairAnomalies.issues(peer.id).find(issue=>issue.factKey==='service_outdated')?.tier,1);
+  assert.ok(status().capabilities.integrationIssues.some(issue=>issue.state==='service_outdated'&&issue.retry_command==='nxbridge update'));
+  assert.throws(()=>guard.guard(peer,endpoint),{code:'service_outdated'});
+  await release();await yieldToIo();
+  observe();assert.equal(alertCount(),1);
+  offering=true;
+  observe();assert.equal(alertCount(),1);
+  assert.equal(broker.deliveryHealth.peek(pair.id,f.c.id).some(notice=>notice.factKey==='service_outdated'),false);
+  offering=false;
+  observe();observe();assert.equal(alertCount(),2);
+});
+
+test('交接进行时同步巡检阶段给身份查询留出 I/O，常态阶段不等待',async t=>{
+  let offering=false,io=false;
+  const {broker}=fixture(t,()=>offering);
+  const internal=broker as unknown as {pumpStage:(stage:string,work:()=>void)=>Promise<boolean>};
+  setImmediate(()=>{io=true;});
+  await internal.pumpStage('fixture_fast',()=>{});assert.equal(io,false);
+  offering=true;
+  await internal.pumpStage('fixture_handoff',()=>{});assert.equal(io,true);
+});
 
 const barrier=()=>{
   let open!:()=>void;

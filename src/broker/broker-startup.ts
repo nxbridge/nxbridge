@@ -7,12 +7,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import { processIdentity, probeProcesses } from '../process/process.js';
 import {delay} from '../shared/time.js';
 import {BridgeError} from '../shared/errors.js';
+import {remainingTime} from '../shared/time-budget.js';
 import {stateDirectory} from '../storage/state-directory.js';
 
 export type StartupOwner={pid:number;startedAt:string};
 type Owner=StartupOwner;
 type Reservation={pid:number;generation:string;token:string;expires_at?:number};
-export type StartupReservation=(()=>Promise<void>)&{token:string;assertCurrent:()=>Promise<void>};
+export type StartupReservation=(()=>Promise<void>)&{token:string;assertCurrent:(deadline?:number)=>Promise<void>};
 
 export const BROKER_STARTUP_LEASE_MS=120000;
 const filename=(home:string)=>path.join(home,'run','broker-startup.db');
@@ -25,18 +26,19 @@ function currentIdentity(){return ownIdentity??=processIdentity(process.pid).cat
 async function retryBusy<T>(work:()=>T,deadline:number):Promise<T>{
   for(;;)try{return work();}catch(error){
     if((error as {errcode?:number}).errcode!==5)throw error;
-    if(performance.now()>=deadline)throw new BridgeError('broker_startup_busy','协调器启动或交接仍在进行，未停止 Codex；请稍后重试。');
-    await delay(50);
+    const left=deadline-performance.now();
+    if(left<=0)throw new BridgeError('broker_startup_busy','协调器启动或交接仍在进行，未停止 Codex；请稍后重试。');
+    await delay(Math.min(50,left));
   }
 }
 
 
 
-async function locked<T>(home:string,work:(db:DatabaseSync)=>T|Promise<T>,prepareDirectory=true):Promise<T>{
+async function locked<T>(home:string,work:(db:DatabaseSync)=>T|Promise<T>,prepareDirectory=true,proofDeadline?:number):Promise<T>{
   const filename=path.join(home,'run','broker-startup.db');
   if(prepareDirectory)stateDirectory(path.dirname(filename),0o700);
   const {DatabaseSync:Database}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
-  const deadline=performance.now()+15000;
+  const deadline=Math.min(proofDeadline??Infinity,performance.now()+15000);
   const db=new Database(filename,{timeout:0});
   const exec=(sql:string)=>retryBusy(()=>db.exec(sql),deadline);
   try{
@@ -59,27 +61,31 @@ async function locked<T>(home:string,work:(db:DatabaseSync)=>T|Promise<T>,prepar
   finally{db.close();}
 }
 
-function snapshot(home:string):Reservation|undefined{
+function snapshot(home:string,readOnly=false):Reservation|undefined{
   if(!existsSync(filename(home)))return;
   const {DatabaseSync:Database}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
 
-  const db=new Database(filename(home),{timeout:0});
+  const db=new Database(filename(home),{timeout:0,readOnly});
   try{return db.prepare(                          embeddedSource("sql", `SELECT * FROM reservation WHERE slot=1`)).get() as Reservation|undefined;}
   catch(error){if((error as {errcode?:number}).errcode===5||/no such table: reservation/.test(String(error)))return;throw error;}
   finally{db.close();}
 }
 
-async function checked<T>(home:string,work:(db:DatabaseSync,row:Reservation|undefined)=>T|Promise<T>,trustedToken?:string):Promise<T>{
-  const deadline=performance.now()+15000;
+async function checked<T>(home:string,work:(db:DatabaseSync,row:Reservation|undefined)=>T|Promise<T>,trustedToken?:string,proofDeadline?:number):Promise<T>{
+  const deadline=Math.min(proofDeadline??Infinity,performance.now()+15000);
   for(;;){
     const observed=snapshot(home),expired=!!observed?.expires_at&&observed.expires_at<=Date.now();
     let state:'alive'|'dead'|'unknown'|undefined;
     if(observed&&!expired){
       if(trustedToken===observed.token)state='alive';
-      else if(observed.pid===process.pid)state=(await currentIdentity().catch(()=>undefined))?.startedAt===observed.generation?'alive':'unknown';
-      else state=(await probeProcesses([{pid:observed.pid,procStart:observed.generation}]))[0];
+
+      else if(proofDeadline===undefined){
+        if(observed.pid===process.pid)state=(await currentIdentity().catch(()=>undefined))?.startedAt===observed.generation?'alive':'unknown';
+        else state=(await probeProcesses([{pid:observed.pid,procStart:observed.generation}]))[0];
+      }
     }
     const result=await locked(home,db=>{
+      if(proofDeadline!==undefined)remainingTime(deadline,15000);
       let row=db.prepare(                          embeddedSource("sql", `SELECT * FROM reservation WHERE slot=1`)).get() as Reservation|undefined;
       if(row?.token!==observed?.token||(row?.expires_at??0)!==(observed?.expires_at??0))return changed;
       if(row){
@@ -92,7 +98,7 @@ async function checked<T>(home:string,work:(db:DatabaseSync,row:Reservation|unde
         }
       }
       return work(db,row);
-    });
+    },true,proofDeadline);
     if(result!==changed)return result as T;
     if(performance.now()>=deadline)throw new BridgeError('broker_startup_busy','协调器启动预约持续变化，请稍后重试。');
   }
@@ -107,10 +113,17 @@ export async function startupHeldElsewhere(home:string,timeout=1500):Promise<boo
 }
 
 
-export async function assertStartupReservation(home:string,token?:string):Promise<void>{
+export function startupReservationPending(home:string):boolean{
+  try{const row=snapshot(home,true);return !!row?.expires_at&&row.expires_at>Date.now()&&!leaked(row);}
+  catch{return false;}
+}
+
+
+export async function assertStartupReservation(home:string,token?:string,proofDeadline?:number):Promise<void>{
   const local=token?active.get(token):undefined;
   if(local&&performance.now()>=local.deadline)throw new BridgeError('broker_reservation_lost','协调器启动预约已到期，本次未继续交接。');
-  await checked(home,(_db,row)=>{if(row?.token!==token)throw new BridgeError('broker_reservation_lost','协调器启动预约已经改变，本次未继续交接。');},token);
+  if(proofDeadline!==undefined)remainingTime(proofDeadline,15000);
+  await checked(home,(_db,row)=>{if(row?.token!==token)throw new BridgeError('broker_reservation_lost','协调器启动预约已经改变，本次未继续交接。');},token,proofDeadline);
 }
 
 export async function startupReservationDeadline(home:string,token:string,owner:Owner):Promise<number>{
@@ -144,7 +157,7 @@ export async function reserveBrokerStartup(home:string,owner:Owner):Promise<Star
     }
   };
   const release=async()=>{active.delete(token);await remove(0);};
-  return Object.assign(release,{token,assertCurrent:()=>assertStartupReservation(home,token)});
+  return Object.assign(release,{token,assertCurrent:(deadline?:number)=>assertStartupReservation(home,token,deadline)});
 }
 
 export async function withBrokerStartup<T>(home:string,origin:Owner[],start:()=>Promise<T>,token?:string):Promise<T|undefined>{

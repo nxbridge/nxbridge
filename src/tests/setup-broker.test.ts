@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
-import {CUSTODY_MANIFEST_ENTRY,CUSTODY_PROTOCOL} from '../broker/custody-protocol.js';
+import {custodyAddress,custodyPrepareSchema,CUSTODY_MANIFEST_ENTRY,CUSTODY_PROTOCOL} from '../broker/custody-protocol.js';
 import {updateBroker} from '../install/setup-broker.js';
-import type {brokerCall} from '../ipc/ipc.js';
+import {localRpcServer,type brokerCall} from '../ipc/ipc.js';
+import {ensureHome} from '../ipc/home.js';
 import {BridgeError} from '../shared/errors.js';
 import {custodyPrepareRejected} from '../broker/custody-rejection.js';
 import {brokerUpdateDiagnostics,brokerUpdateFailure} from '../install/broker-update-diagnostics.js';
@@ -188,7 +189,7 @@ test('交接诊断记录原查询和准备的收发时间、类别及探测计�
   const broker=(async(method,params,options)=>{
     steps.push(method);assert.equal(options?.start,false);
     if(method==='broker.handoff.prepare'){
-      assert.equal(options?.timeout,5000);
+      assert.ok(options?.deadline&&options.timeout&&options.timeout<=5000);
       secret=(params as {startupToken:string}).startupToken;
       fault=new BridgeError('handoff_rejected','敏感异常：'+secret+' secret-ticket');throw fault;
     }
@@ -236,6 +237,67 @@ test('仅固定交接拒绝原因进入公开失败消息，其他异常正文�
     assert.equal(failure.code,'handoff_rejected');assert.equal(failure.message,error.message);
   }
   assert.deepEqual(brokerUpdateFailure('preflight',{code:'private-secret-token',message:'不应回显'}),{phase:'preflight',message:'无法核验本次协调器交接。'});
+});
+
+for(const failAfterSeal of [false,true])test(failAfterSeal?'封存后的身份错误不重发准备':'准备时仅一次身份未知可在同代次与预约下重新申请，实际凭据只封存一次',async t=>{
+  const home=temporary(t),updateId='ffeeddccbbaa9988',ticket='7'.repeat(64),calls:string[]=[];
+  let prepares=0,deadline:number|undefined;
+  await ensureHome(home);
+  const endpoint=localRpcServer(ticket,async method=>{calls.push(method);assert.equal(method,'seal');return{phase:'sealed',offered:0};},true);
+  await endpoint.listen(custodyAddress(home,updateId));t.after(endpoint.close);
+  const broker=(async(method,raw,options)=>{
+    calls.push(method);
+    if(method==='broker.handoff.prepare'){
+      if(++prepares===1){deadline=options?.deadline;assert.ok(deadline);throw custodyPrepareRejected('updater_unknown');}
+      assert.equal(options?.deadline,deadline);assert.ok(options?.timeout&&options.timeout<=5000);
+      const {protocol,expected,updater,buildId}=custodyPrepareSchema.parse(raw);
+      return{protocol,expected,updater,buildId,updateId,ticket,expiresAt:Date.now()+30000};
+    }
+    assert.equal(method,'ping');
+    if(options?.reserved){
+      if(failAfterSeal)throw custodyPrepareRejected('updater_unknown');
+      return{pid:process.pid,runtime:{generation:'successor',buildId:candidate.buildId},handoff:{protocol:CUSTODY_PROTOCOL,used:true,transferred:0,held:0}};
+    }
+    if(prepares===1)assert.equal(options?.deadline,deadline);
+    return{...old,handoff:{protocol:CUSTODY_PROTOCOL}};
+  }) as typeof brokerCall;
+  const result=await updateBroker(home,candidate,broker);
+  assert.equal(result.restarted,!failAfterSeal);
+  assert.deepEqual(calls,['ping','broker.handoff.prepare','ping','broker.handoff.prepare','seal','ping',...(failAfterSeal?['ping']:[])]);
+  const log=readFileSync(result.traceLog!,'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  assert.equal(log.find(row=>row.operation==='prepare'&&row.edge==='settled').outcome,'failed');
+  assert.equal(log.find(row=>row.operation==='prepare_retry'&&row.edge==='settled').outcome,'ok');
+});
+
+for(const [scenario,expectedCalls,expectedCode] of [
+  ['仍然未知',2,'handoff_rejected'],['其他拒绝',1,'handoff_rejected'],['只匹配错误码',1,'handoff_rejected'],['响应超时',1,'broker_timeout'],
+  ['后台换代',1,'broker_changed'],['预约改变',1,'broker_reservation_lost'],['原截止已到',1,'timeout'],['无效凭据',1,'handoff_descriptor_invalid'],
+] as const)test('不会重复申请交接或停止后台：'+scenario,async t=>{
+  const home=temporary(t),clock=performance.now.bind(performance);let prepares=0,pings=0,offset=0;
+  t.mock.method(performance,'now',()=>clock()+offset);
+  const broker=(async(method,_raw,options)=>{
+    assert.equal(options?.start,false);
+    if(method==='broker.handoff.prepare'){
+      prepares++;
+      if(scenario==='其他拒绝')throw custodyPrepareRejected('updater_dead');
+      if(scenario==='只匹配错误码')throw new BridgeError('handoff_rejected','身份未知');
+      if(scenario==='响应超时')throw new BridgeError('broker_timeout','未收到准备回执');
+      if(scenario==='无效凭据')return{invalid:true};
+      if(scenario==='原截止已到')offset+=6000;
+      throw custodyPrepareRejected('updater_unknown');
+    }
+    assert.equal(method,'ping');
+    if(++pings===2){
+      if(scenario==='后台换代')return{...old,runtime:{...old.runtime,generation:'changed'},handoff:{protocol:CUSTODY_PROTOCOL}};
+      if(scenario==='预约改变'){
+        const db=new DatabaseSync(path.join(home,'run','broker-startup.db'));
+        try{db.exec('DELETE FROM reservation');}finally{db.close();}
+      }
+    }
+    return{...old,handoff:{protocol:CUSTODY_PROTOCOL}};
+  }) as typeof brokerCall;
+  const result=await updateBroker(home,candidate,broker);
+  assert.equal(result.restarted,false);assert.equal(result.failure?.code,expectedCode);assert.equal(prepares,expectedCalls);
 });
 
 test('未取得更新预约的尝试不覆盖正在更新的过程记录，预约前记录在取得后补写',async t=>{
