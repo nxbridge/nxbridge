@@ -5,6 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {writeFileSync,appendFileSync} from 'node:fs';
 import {CodexAdapter} from '../hosts/codex/adapter.js';
 import {CodexNativeRpc} from '../hosts/codex/codex-native-rpc.js';
+import {codexRecycleRuntimeGeneration} from '../hosts/codex/codex-recycle.js';
 import {readSessionProfile} from '../hosts/codex/codex-session-profile.js';
 import {saveManagedRuntime} from '../hosts/managed-runtimes.js';
 import {managedMarker} from '../install/installation.js';
@@ -53,7 +54,7 @@ async function fixture(t:TestContext,kind:'warm'|'cold'|'recycle',event:'before'
   adapter.bindOwnedRoutes(memberId=>memberId===peer.id?{peer,endpoint}:undefined);
   t.mock.method(adapter as any,'verifyColdResumeRuntime',async()=>{});
   const unload=()=>rpc.receive({method:'thread/unloaded',params:{threadId:id}});
-  const fresh={runtimeId,endpoint:endpoint.address,pid:runtime.pid,procStart:runtime.procStart};
+  const fresh=codexRecycleRuntimeGeneration(runtime);
   const source={sourceId:'original-source',sessionId:id,file,settingsKey:'fixture'};
   return {adapter,peer,endpoint,rpc,calls,resumes,unload,fresh,source,profile,runtime};
 }
