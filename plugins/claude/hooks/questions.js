@@ -79,14 +79,13 @@ async function human($, next, run,context) {
   finally { if (!next.signal.aborted) try { await call($,'state',{state:'busy',context}); } catch {} }
 }
 
-const option = { type: 'object', properties: { label: { type: 'string' }, description: { type: 'string' }, preview: { type: 'string' } }, required: ['label', 'description'], additionalProperties: false };
-const question = { type: 'object', properties: { id: { type: 'string' }, question: { type: 'string' }, header: { type: 'string' }, options: { type: 'array', items: option }, multiSelect: { type: 'boolean' }, isOther: { type: 'boolean' } }, required: ['question', 'header'], additionalProperties: false };
 export const ANSWER_SPEC = {
   name: 'answer_question', isDeferred: false,
 
 
-  description: 'answer pending codex q: request_id, answers for every q {exact question text: answer}, rationale. user must decide -> action=ask_user, omit answers -> mod shows native form w/ saved questions. optional: questions (exact echo), annotations. no counter-ask',
-  inputSchema: { type: 'object', properties: { request_id: { type: 'string' }, questions: { type: 'array', items: question }, annotations: { type: 'object' }, action: { type: 'string', enum: ['answer', 'ask_user'] }, answers: { type: 'object', additionalProperties: { type: 'string' } }, rationale: { type: 'string' } }, required: ['request_id'], additionalProperties: false },
+
+  description: 'answer pending codex q: request_id, answers for every q {exact question text: answer}, rationale. user must decide -> action=ask_user, omit answers -> mod shows native form w/ saved questions. optional: annotations. no counter-ask',
+  inputSchema: { type: 'object', properties: { request_id: { type: 'string' }, annotations: { type: 'object' }, action: { type: 'string', enum: ['answer', 'ask_user'] }, answers: { type: 'object', additionalProperties: { type: 'string' } }, rationale: { type: 'string' } }, required: ['request_id'], additionalProperties: false },
 };
 
 const sources = new TurnSources();
@@ -100,7 +99,7 @@ export async function questionCall($, e, next) {
     if (answerTool && e.tool === answerTool) {
 
       if (e.agentId) return { deny: 'nxbridge answer_question: root session only' };
-      const args = Object.fromEntries(['request_id', 'questions', 'annotations', 'action', 'answers', 'rationale'].filter(key => e[key] !== undefined).map(key => [key, e[key]]));
+      const args = Object.fromEntries(['request_id', 'annotations', 'action', 'answers', 'rationale'].filter(key => e[key] !== undefined).map(key => [key, e[key]]));
       let escalating = false, nativeAnswers, nativeAnnotations,formLease;
       try {
 
