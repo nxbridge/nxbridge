@@ -10,6 +10,7 @@ import { CONFIG_FIELDS, configurationField, configValue, legacyDocument, normali
 import { configLocation, parseConfiguration } from '../storage/toml-document.js';
 import { freezesProfile, frozenProfileStatus, resolveProfileDefaults, syncFrozenProfiles } from '../broker/profiles/frozen-profile.js';
 import { redactCommand, redactDiagnosticText } from '../shared/diagnostic-redaction.js';
+import {displayTimestamp} from '../shared/time.js';
 
 export interface ConfigurationDocument {
   filename:string;userFile:string;source:'toml'|'legacy-json'|'default';text:string;userText:string;
@@ -90,11 +91,11 @@ export function commitConfiguration(prepared:PreparedConfiguration,origin:Config
   return persist(current,document,keys,origin);
 }
 export function configurationStatus(home:string){
-  const current=readConfiguration(home),frozen=frozenProfileStatus(home,current.config),captured=frozen.profiles,last=path.join(home,'config-last-change.json');let lastChange:unknown=null;
+  const current=readConfiguration(home),frozen=frozenProfileStatus(home,current.config),captured=Object.fromEntries(Object.entries(frozen.profiles).map(([host,profile])=>[host,{...profile,at:displayTimestamp(profile.at)}])),last=path.join(home,'config-last-change.json');let lastChange:unknown=null;
   const partnerDefaults=Object.fromEntries((['codex','claude'] as const).map(host=>[host,frozen.warnings.length&&freezesProfile(current.config,host)?null:resolveProfileDefaults(home,current.config,host)]));
   if(existsSync(last))try{
     const raw=JSON.parse(readFileSync(last,'utf8'));
-    if(raw&&typeof raw==='object')lastChange={at:typeof raw.at==='number'?raw.at:null,origin:['terminal','migration','setup','claude-user','codex-user','claude-model','codex-model'].includes(raw.origin)?raw.origin:null,keys:Array.isArray(raw.keys)?raw.keys.filter((key:unknown)=>typeof key==='string'&&CONFIG_FIELDS.some(field=>field.key===key)):[],migrated:raw.migrated===true};
+    if(raw&&typeof raw==='object')lastChange={at:typeof raw.at==='number'?displayTimestamp(raw.at):null,origin:['terminal','migration','setup','claude-user','codex-user','claude-model','codex-model'].includes(raw.origin)?raw.origin:null,keys:Array.isArray(raw.keys)?raw.keys.filter((key:unknown)=>typeof key==='string'&&CONFIG_FIELDS.some(field=>field.key===key)):[],migrated:raw.migrated===true};
   }catch{                             }
   return{file:current.filename,userFile:current.userFile,source:current.source,warnings:[...current.warnings,...frozen.warnings],lastChange,frozen_profiles:captured,partner_defaults:partnerDefaults,entries:CONFIG_FIELDS.map(field=>{
     const user=configValue(current.userDocument,field.key)!==undefined,managed=configValue(current.document,field.key);

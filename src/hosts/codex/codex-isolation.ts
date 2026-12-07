@@ -2,7 +2,7 @@ import { lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { HostLaunch } from '../host-launch.js';
+import { launchEnvironmentProfile, type HostLaunch } from '../host-launch.js';
 import { hostControlResult } from '../../shared/host-control-error.js';
 import {runCli} from '../../process/host-command.js';
 import { codexArguments, codexDedicatedEndpointArguments, processIdentity, type ProcessIdentity } from '../../process/process.js';
@@ -28,7 +28,7 @@ function launchFileIdentity(launch:HostLaunch):unknown[]|undefined{
 }
 export function restoreBootstrapKey(launch:HostLaunch):string|undefined{
   const identity=launchFileIdentity(launch);
-  return identity&&JSON.stringify([identity,launch.profile?.version]);
+  return identity&&JSON.stringify([identity,launchEnvironmentProfile(launch)?.version]);
 }
 export function bootstrapPolicyRejected(error:unknown):boolean{
   const native=hostControlResult(error);

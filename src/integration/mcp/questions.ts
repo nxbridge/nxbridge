@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import {QUESTION_POLL_HOLD_MS} from '../../shared/question-poll-budget.js';
+import {displayTimestamp} from '../../shared/time.js';
 import { Store } from '../../storage/store.js';
 import { memberEnabled } from '../../broker/member-control.js';
 import {BridgeError} from '../../shared/errors.js';
@@ -73,7 +74,7 @@ export class Questions {
     q.respondentEpoch=this.store.bindings.current(q.to)?.epoch;
     return this.store.transaction(()=>{
 
-      const body=JSON.stringify({type:'nxbridge.question',request_id:q.id,questions:q.items,expires_at:new Date(q.expiresAt).toISOString(),instruction:'answer_question: all answers+rationale; unsure -> escalate to user; no counter-ask'});
+      const body=JSON.stringify({type:'nxbridge.question',request_id:q.id,questions:q.items,expires_at:displayTimestamp(q.expiresAt),instruction:'answer_question: all answers+rationale; unsure -> escalate to user; no counter-ask'});
       q.messageId=this.store.accept(pair,sender,body,'question:'+q.id).id;this.store.saveQuestion(q);
       if(sender.host==='codex'&&this.store.endpoint(q.to)?.questionSupport===false){
         q.fallback='mod_unavailable';q.rationale='partner plugin unavailable';return this.finish(q,'needs_user');
@@ -126,7 +127,7 @@ export class Questions {
       this.store.saveQuestion(q);
       const message=this.store.message(q.messageId);if(message.state==='accepted')this.store.transition(message.id,'expired','问答已结束，不再投递旧问题');
       const pair=this.store.pairFor(q.from);
-      if(notifyOrigin&&q.format==='codex'&&pair?.id===q.pairId)this.store.accept(pair,this.store.peer(q.to),JSON.stringify({type:'nxbridge.question_result',...questionResult(q)}),'question-result:'+q.id,q.messageId);
+      if(notifyOrigin&&q.format==='codex'&&pair?.id===q.pairId)this.store.accept(pair,this.store.peer(q.to),JSON.stringify({type:'nxbridge.question_result',...receipt,expires_at:displayTimestamp(q.expiresAt)}),'question-result:'+q.id,q.messageId);
       return receipt;
     });this.changed(q.id);return result;
   }
@@ -142,9 +143,11 @@ export class Questions {
         q.status='pending';q.respondentEpoch=rotation.epoch;q.formLease=undefined;q.formTurnId=undefined;q.submissions={};
         const pair=this.store.pairFor(q.from);
         if(!pair||pair.id!==q.pairId){this.finish(q,'cancelled');continue;}
-        const body=JSON.stringify({type:'nxbridge.question',request_id:q.id,questions:q.items,expires_at:new Date(q.expiresAt).toISOString(),instruction:'q from partner, asked before your context changed; deadline unchanged; answer_question: all answers+rationale; unsure -> escalate to user; no counter-ask'});
-        const previous=this.store.message(q.messageId);if(previous.state==='accepted')this.store.transition(previous.id,'expired','回答方已切换上下文，问题在新上下文重新提供');
-        q.messageId=this.store.accept(pair,this.store.peer(q.from),body,'question-reoffer:'+q.id+':'+rotation.epoch).id;
+        const callId='question-reoffer:'+q.id+':'+rotation.epoch,previous=this.store.message(q.messageId);
+
+        const body=previous.callId===callId?previous.body:JSON.stringify({type:'nxbridge.question',request_id:q.id,questions:q.items,expires_at:displayTimestamp(q.expiresAt),instruction:'q from partner, asked before your context changed; deadline unchanged; answer_question: all answers+rationale; unsure -> escalate to user; no counter-ask'});
+        if(previous.state==='accepted')this.store.transition(previous.id,'expired','回答方已切换上下文，问题在新上下文重新提供');
+        q.messageId=this.store.accept(pair,this.store.peer(q.from),body,callId).id;
         this.store.saveQuestion(q);this.changed(q.id);
       }
     }

@@ -26,6 +26,7 @@ import { reserveBrokerStartup, startupHeldElsewhere, currentStartupToken, withWo
 import { remainingTime } from '../shared/time-budget.js';
 import {QUESTION_POLL_RPC_MS} from '../shared/question-poll-budget.js';
 import { CUSTODY_ENV, type CustodyDescriptor } from '../broker/custody-protocol.js';
+import { parseCustodyPrepareReason } from '../shared/custody-rejection.js';
 import { CLI_PATH } from '../shared/package-location.js';
 
 export type ServiceOrigin=Pick<ProcessIdentity,'pid'|'startedAt'|'name'>[];
@@ -239,8 +240,9 @@ export function localRpcServer(secret:string,handler:(method:string,params:unkno
         }
         const validation=error instanceof z.ZodError,detail=modelError(error),restartBlocker=(error as {restartBlocker?:{pid:number;procStart:string;image?:string}}|null)?.restartBlocker;
         const nativeWorkBlocker=(error as {nativeWorkBlocker?:unknown}|null)?.nativeWorkBlocker;
+        const handoffReason=request.method==='broker.handoff.prepare'&&error instanceof BridgeError&&error.code==='handoff_rejected'?parseCustodyPrepareReason((error as {handoffReason?:unknown}).handoffReason):undefined;
         if(!(error instanceof BridgeError)&&!validation)process.stderr.write(JSON.stringify({type:'rpc.error',method:request.method,error:error instanceof Error?error.stack:String(error)})+'\n');
-        send({jsonrpc:'2.0',id:request.id,error:{code:validation?'invalid_arguments':detail.code==='storage_busy'?detail.code:error instanceof BridgeError?error.code:'internal',message:validation?detail.message:describeError(error),data:{...(validation?{issues:error.issues}:{}),...(detail.enable_command?{enable_command:detail.enable_command}:{}),...(typeof detail.uncertain==='boolean'?{uncertain:detail.uncertain}:{}),...((error as {restartPhase?:unknown})?.restartPhase==='before_stop'?{restartPhase:'before_stop'}:{}),...(restartBlocker?{restartBlocker}:{}),...(nativeWorkBlocker?{nativeWorkBlocker}:{}),...(detail.phase?{phase:detail.phase}:{}),...(detail.operation?{operation:detail.operation}:{}),...(detail.sqliteCode===undefined?{}:{sqliteCode:detail.sqliteCode})}}});
+        send({jsonrpc:'2.0',id:request.id,error:{code:validation?'invalid_arguments':detail.code==='storage_busy'?detail.code:error instanceof BridgeError?error.code:'internal',message:validation?detail.message:describeError(error),data:{...(validation?{issues:error.issues}:{}),...(detail.enable_command?{enable_command:detail.enable_command}:{}),...(typeof detail.uncertain==='boolean'?{uncertain:detail.uncertain}:{}),...((error as {restartPhase?:unknown})?.restartPhase==='before_stop'?{restartPhase:'before_stop'}:{}),...(restartBlocker?{restartBlocker}:{}),...(nativeWorkBlocker?{nativeWorkBlocker}:{}),...(handoffReason?{handoffReason}:{}),...(detail.phase?{phase:detail.phase}:{}),...(detail.operation?{operation:detail.operation}:{}),...(detail.sqliteCode===undefined?{}:{sqliteCode:detail.sqliteCode})}}});
       }).catch(error=>{process.stderr.write('本地 RPC 响应写入失败：'+describeError(error)+'\n');socket.destroy();}).finally(()=>{inflight--;});
     },MAX_LINE);
   });

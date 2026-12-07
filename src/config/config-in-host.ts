@@ -60,7 +60,7 @@ export class InHostConfiguration {
   private pendingRequest(session:ConfigurationSession):unknown{
     this.sweep();const proposal=[...this.proposals.values()].find(proposal=>sameSession(proposal.session,session));
     if(!proposal){
-      const others=[...this.proposals.values()].map(value=>'窗口「'+(value.session.name??value.session.sessionId)+'」（'+value.session.host+'，会话 '+value.session.sessionId+(value.session.cwd?'，目录 '+value.session.cwd:'')+'），剩余 '+Math.ceil((value.expiresAt-this.now())/1000)+' 秒，在该窗口输入 '+(value.session.host==='claude'?'/':'')+'nxbridge config pending');
+      const others=[...this.proposals.values()].map(value=>'窗口「'+(value.session.name??value.session.sessionId)+'」（'+value.session.host+'，会话 '+value.session.sessionId+(value.session.cwd?'，目录 '+value.session.cwd:'')+'），剩余 '+Math.max(0,Math.floor((value.expiresAt-this.now())/1000))+' 秒，在该窗口输入 '+(value.session.host==='claude'?'/':'')+'nxbridge config pending');
       throw new BridgeError('config_proposal_missing','当前窗口没有待确认的配置提案。'+(others.length?'现有提案在：'+others.join('；')+'。':'提案可能已过期或协调器已重启，请让模型重新提出变更。'));
     }
     return{proposal_id:proposal.id,expiresAt:proposal.expiresAt,diff:proposal.diff,confirmation:(session.host==='claude'?'/':'')+'nxbridge config confirm '+proposal.token,notice:'请核对差异，确认后在本窗口输入上面的确认行。'};

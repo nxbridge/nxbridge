@@ -150,6 +150,39 @@ test('活动轮次、等待标记或未知状态保留原消息，并去重记�
   assert.equal((f.broker.status() as any).peers.find((peer:any)=>peer.id===f.x.id).delivery_wait,undefined);
 });
 
+test('批次只有已预约的通知时按原生核验间隔读取',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:100000});
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),endpoint=f.store.endpoint(f.x.id)!;
+  const notice={...f.store.accept(pair,f.c,'已预约通知','duplicate-notice'),notice:true};
+  const key='codexDirect:'+f.x.id,scope=JSON.stringify([pair.id,JSON.stringify([f.x.sessionId,endpoint.epoch])]);
+  f.store.setSetting(key,{scope,attempts:[{id:notice.id,callId:'nxbridge-'+notice.id,at:Date.now(),notice:true}]});
+  const direct=new CodexDirectDelivery(f.store,f.codex),read=t.mock.method(f.codex,'injectionState');
+  const deliver=()=>direct.deliver(f.x,endpoint,[notice],async()=>assert.fail('已预约通知不能重复注入'),()=>true,()=>{});
+  await deliver();await deliver();assert.equal(read.mock.callCount(),1);
+  t.mock.timers.tick(10000);await deliver();assert.equal(read.mock.callCount(),2);
+});
+
+test('零次续跑因准入变化延后，原生就绪可提前解除核验间隔',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:100000});
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),endpoint=f.store.endpoint(f.x.id)!;
+  const key='codexDirect:'+f.x.id,scope=JSON.stringify([pair.id,JSON.stringify([f.x.sessionId,endpoint.epoch])]);
+  f.store.setSetting(key,{scope,attempts:[],continuation:{anchor:'nxbridge-test',notice:false,attempts:0,at:0}});
+  const direct=new CodexDirectDelivery(f.store,f.codex),nativeRead=f.codex.injectionState.bind(f.codex);
+  let guarded=false,reads=0;
+  t.mock.method(f.codex,'injectionState',async(...args:Parameters<typeof nativeRead>)=>{
+    if(++reads===1)direct.nativeReady(f.x,endpoint,pair.id);
+    return nativeRead(...args);
+  });
+  const deliver=()=>direct.deliver(f.x,endpoint,[],async()=>undefined,()=>guarded,()=>{});
+  await deliver();assert.equal(direct.ready(f.x,endpoint,pair.id,false),true);
+  await deliver();await deliver();assert.equal(reads,2);
+  assert.equal(direct.status(f.x.id)?.continuation?.attempts,0);
+  direct.nativeReady(f.x,{...endpoint,epoch:'另一代次'},pair.id);
+  assert.equal(direct.ready(f.x,endpoint,pair.id,false),false);
+  direct.nativeReady(f.x,endpoint,pair.id);guarded=true;
+  await deliver();assert.equal(reads,3);assert.equal(f.codex.continuations.length,1);
+});
+
 for(const authenticated of [false,true])test('回环端点只有托管认证证明才使用本机注入与持久历史：'+authenticated,async t=>{
   const f=fixture(t),home=f.broker.home,pair=f.store.pair(f.c.id,f.x.id),endpoint={...f.store.endpoint(f.x.id)!,address:'ws://127.0.0.1:12345'},history=path.join(home,'history.jsonl');
   f.store.saveEndpoint(endpoint);

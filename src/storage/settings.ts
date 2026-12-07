@@ -16,7 +16,7 @@ const peerFamilies=[
   'codexRecycleAt','codexRecycleCandidate','codexRecycleDeliveredTurn','codexRecycleUserLine','codexTranscript',
   'codexWake','communicationTips','communicationTurn','completionWakeBudget','cooperation','cooperationUnpaired',
   'daemonContinuity','embeddedWake','functionalDelivery','healthNoticeAdmission','hookCallFailure','idleNotice',
-  'integration','legacyTakeoverReturned','modReceiptDiagnostic','modReload','ownedClaudePolicy','pairChange','pairIssues',
+  'integration','legacyTakeoverReturned','managedLaunchSourceReported','modReceiptDiagnostic','modReload','ownedClaudePolicy','pairChange','pairIssues',
   'partnerProfile','pendingHintTurn','providerRecovery','recoveryRevision','replyContract','runtimeIncident',
   'subagentCompletions','transportMigration','turnEndFact','turnEndForeground','turnEndIntervention',
   'turnEndOrigins','turnEndStop',

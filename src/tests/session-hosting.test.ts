@@ -26,8 +26,38 @@ import { bootstrapPolicyRejected, requireDedicatedCodex, restoreBootstrapKey } f
 import { selectHostLaunch } from '../hosts/host-launch.js';
 import { processIdentity } from '../process/process.js';
 import { Takeovers } from '../broker/recovery/takeover.js';
+import { selectSessionLaunch } from '../hosts/session-launch.js';
+import { launchProfileSource, launchProfilesFile, type LaunchProfile } from '../hosts/launch-profiles.js';
+import { atomicJson } from '../shared/files.js';
 
 const row=(type:string,payload:unknown)=>JSON.stringify({type,payload})+'\n';
+
+test('替代进程就绪即保存实际选用的来源，旧格式证明和重复登记不漏记也不重报',async t=>{
+  const f=fixture(t,{codexBinary:undefined,codexHome:undefined}),home=f.broker.home,sessionId=f.x.sessionId!;
+  f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});
+  const entry:LaunchProfile={id:'shared-template',host:'codex',exe:process.execPath,version:'codex 0.167.1',configHome:home,cwd:home,
+    env:{PROJECT_KEY:'隔离凭据'},sourceSession:'available-window',sourcePid:3,sourceGeneration:'capture',capturedAt:1,dropped:[]};
+  atomicJson(launchProfilesFile(home),{version:1,profiles:[entry],observations:[entry],preferred:{}});
+  const selected=await selectSessionLaunch('codex',f.broker.config,{home,cwd:home,sessionId,configHome:home,executable:entry.exe,profileId:entry.id,
+    profileSource:{sessionId:'unavailable-window',kind:'captured'}},{version:async()=>entry.version,writer:'0.167.1'});
+  assert.equal(selected.profileSourceDecision,'fallback');
+  const id=randomUUID(),event={peerId:f.x.id,sessionId,runtimeId:id},key='managedLaunchProof:'+f.x.id;
+  saveManagedRuntime(home,{id,peerId:f.x.id,sessionId,endpoint:'unix://replacement',pid:123,procStart:'replacement',kind:'owned',
+    owner:managedMarker(home),state:'ready',createdAt:Date.now(),configHome:home,executable:entry.exe,profileId:selected.profile?.id,
+    profileSource:launchProfileSource(selected.profile),profileSourceDecision:selected.profileSourceDecision});
+  f.store.setSetting(key,{sessionId,runtimeId:id,profileId:entry.id});
+  f.codex.emit('managedLaunchReady',{...event,runtimeId:'stale'});
+  assert.equal(f.store.setting<{profileSource?:unknown}>(key)?.profileSource,undefined);
+  f.codex.emit('managedLaunchReady',event);f.codex.emit('managedLaunchReady',event);
+  assert.deepEqual(f.store.setting<{profileSource?:unknown}>(key)?.profileSource,{sessionId:entry.sourceSession,kind:'captured'});
+
+  f.store.setSetting(key,{sessionId,configHome:home,adopted:true});
+  f.codex.emit('managedLaunchReady',event);
+  assert.deepEqual(f.store.setting<{profileSource?:unknown}>(key)?.profileSource,{sessionId:entry.sourceSession,kind:'captured'});
+  const events=f.store.events(0,1000).filter(value=>value.type==='launch.profile_fallback');
+  assert.equal(events.length,1);assert.deepEqual(events[0]?.data,event);
+  assert.doesNotMatch(JSON.stringify(runtimeFor(home,{id})?.value),/隔离凭据/);
+});
 
 test('接手的历史不存在时立即报告原会话缺失，不启动后台或等待文件凭空出现',async t=>{
   const home=temporary(t),store=new Store(':memory:');t.after(()=>store.close());

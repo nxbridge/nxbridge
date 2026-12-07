@@ -9,6 +9,7 @@ import { retryableRestartConfigFailure } from '../../hosts/launch-failure.js';
 import { codexRecycleCompleted, codexRecycleFenced, type CodexRecycleOperation, type CodexRecycleDecision } from './codex-recycle.js';
 import { RECOVER_PARTNER_DESCRIPTION, RECYCLE_CLEANUP_USER_STEP, RECYCLE_OLD_UNKNOWN_USER_STEP } from '../stuck-session-text.js';
 import { exitWaitingStep, unpairCommand } from '../../hosts/codex/codex-hook-text.js';
+import type { LaunchProfileAffinity } from '../../hosts/launch-profiles.js';
 
 
 export interface RecoveryNotice {
@@ -16,9 +17,9 @@ export interface RecoveryNotice {
   ai_action?:string;user_step?:string;msgs:{held:number;uncertain:number};wake:boolean;
   interrupted?:{turn_id?:string;tools:string[];children:string[];effects:string};
 }
-export interface RecoveryProof {
+export interface RecoveryProof extends LaunchProfileAffinity {
   endpoint?:string;runtimeId?:string;nativeLaunchId?:string;pid?:number|null;procStart?:string|null;configHome?:string;
-  executable?:string;version?:string;profileId?:string;
+  version?:string;
 }
 interface Attempt {id:string;at:number;state:'claimed'|'ready'|'failed'|'unknown';extra:boolean;reason?:string;error?:string;user?:boolean}
 export interface RecoveryAuthorization {peerId:string;sessionId:string;configHome:string;incidentId?:string;requestId:string}

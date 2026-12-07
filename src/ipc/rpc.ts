@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import {DeliveryError,describeError} from '../shared/errors.js';
 import {parseCodexNativeWorkBlocker} from '../shared/codex-native-work.js';
 import {preSubmitError} from '../storage/storage-errors.js';
+import {parseCustodyPrepareReason} from '../shared/custody-rejection.js';
 
 export interface RpcMessage { jsonrpc?: string; id?: string | number; method?: string; params?: any; result?: any; error?: {code: number|string;message:string;data?:unknown} }
 export interface RpcRequestOptions { timeout?:number;mutation?:boolean;maxBytes?:number;beforeSend?:()=>void;writeAhead?:()=>void;onResponse?:()=>void;onLateSuccess?:()=>void }
@@ -41,10 +42,12 @@ export class RpcClient extends EventEmitter {
       }
       if(message.error){
         if(pending.key&&String(message.error.code)==='-32601')circuits.set(pending.key,{code:String(message.error.code),message:message.error.message,until:Date.now()+900000});
-        const data=message.error.data as {uncertain?:boolean;issues?:unknown[];phase?:string;operation?:string;sqliteCode?:number;enable_command?:string;restartPhase?:string;restartBlocker?:{pid:number;procStart:string;image?:string};nativeWorkBlocker?:unknown}|undefined;
+        const data=message.error.data as {uncertain?:boolean;issues?:unknown[];phase?:string;operation?:string;sqliteCode?:number;enable_command?:string;restartPhase?:string;restartBlocker?:{pid:number;procStart:string;image?:string};nativeWorkBlocker?:unknown;handoffReason?:unknown}|undefined;
         const nativeWorkBlocker=parseCodexNativeWorkBlocker(data?.nativeWorkBlocker);
         const blocker=data?.restartBlocker,restartBlocker=blocker&&Number.isSafeInteger(blocker.pid)&&blocker.pid>0&&typeof blocker.procStart==='string'&&blocker.procStart?{pid:blocker.pid,procStart:blocker.procStart,...(typeof blocker.image==='string'?{image:blocker.image}:{})}:undefined;
-        pending.reject(Object.assign(new DeliveryError(String(message.error.code),message.error.message,data?.uncertain===true),Array.isArray(data?.issues)?{issues:data.issues}:{},{...(typeof data?.enable_command==='string'?{enable_command:data.enable_command}:{}),...(data?.restartPhase==='before_stop'?{restartPhase:data.restartPhase}:{}),...(restartBlocker?{restartBlocker}:{}),...(nativeWorkBlocker?{nativeWorkBlocker}:{}),...(data?.phase==='prepare'||data?.phase==='enqueue'?{phase:data.phase}:{}),...(data?.operation?{operation:data.operation}:{}),...(data?.sqliteCode===undefined?{}:{sqliteCode:data.sqliteCode})}));
+
+        const handoffReason=pending.method==='broker.handoff.prepare'&&message.error.code==='handoff_rejected'&&Object.hasOwn(data??{},'handoffReason')?parseCustodyPrepareReason(data?.handoffReason)??null:undefined;
+        pending.reject(Object.assign(new DeliveryError(String(message.error.code),message.error.message,data?.uncertain===true),Array.isArray(data?.issues)?{issues:data.issues}:{},{...(typeof data?.enable_command==='string'?{enable_command:data.enable_command}:{}),...(data?.restartPhase==='before_stop'?{restartPhase:data.restartPhase}:{}),...(restartBlocker?{restartBlocker}:{}),...(nativeWorkBlocker?{nativeWorkBlocker}:{}),...(handoffReason!==undefined?{handoffReason}:{}),...(data?.phase==='prepare'||data?.phase==='enqueue'?{phase:data.phase}:{}),...(data?.operation?{operation:data.operation}:{}),...(data?.sqliteCode===undefined?{}:{sqliteCode:data.sqliteCode})}));
       }else try{pending.onResponse?.();pending.resolve(message.result);}catch(error){pending.reject(error);}
     }else if(message.method)this.emit(message.id===undefined?'notification':'request',message);
   }

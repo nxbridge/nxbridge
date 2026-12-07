@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import {displayTimestamp} from '../../shared/time.js';
 import type { Store } from '../../storage/store.js';
 import { pairMemberIds, partnerOf, type Actor, type Host, type Pair, type Peer } from '../../types.js';
 import type {HealthStorage,RuntimeNotice} from '../health/contracts.js';
@@ -36,7 +37,7 @@ const replacementText=(loss:PairLoss)=>loss.replacement?.state==='uncertain'?' a
 export function pairLossText(loss:PairLoss):string{
 
   if(loss.reason==='session_deleted')return 'nxbridge notice (not partner task or user approval): pair '+loss.pair_id+' ended: former partner '+JSON.stringify(loss.partner_name)+' session history verified missing -> unavailable while missing (restore only if native history reappears: '+loss.restore_command+'). tell user in this window + offer native partner picker (create/select replacement or stay unpaired). nxbridge-owned headless session may get 1 fresh partner automatically unless nxbridge off/paused/user declined. old msgs not forwarded/replayed; uncertain deliveries stay uncertain. replacement = fresh identity, no shared context -> brief it (goal, state, CURRENT path).'+heldText(loss)+replacementText(loss);
-  return 'nxbridge notice (not partner reply or user msg): pair '+loss.pair_id+' ended; former '+loss.partner_host+' partner '+JSON.stringify(loss.partner_name)+' ('+loss.partner_id+'); cause '+loss.reason+(loss.actor?' / '+loss.actor:'')+' at '+new Date(loss.at).toISOString()+'. No new partner started. If the authorized task needs this partner, restore the same partner/session with '+loss.restore_command+' and tell the user; a NEW partner requires explicit user choice. History missing or identity changed -> stop and report; never substitute a new session. Nothing replayed; inspect prior progress before continuing.';
+  return 'nxbridge notice (not partner reply or user msg): pair '+loss.pair_id+' ended; former '+loss.partner_host+' partner '+JSON.stringify(loss.partner_name)+' ('+loss.partner_id+'); cause '+loss.reason+(loss.actor?' / '+loss.actor:'')+' at '+displayTimestamp(loss.at)+'. No new partner started. If the authorized task needs this partner, restore the same partner/session with '+loss.restore_command+' and tell the user; a NEW partner requires explicit user choice. History missing or identity changed -> stop and report; never substitute a new session. Nothing replayed; inspect prior progress before continuing.';
 }
 export function lossNotices(storage:HealthStorage,peer:Peer,loss:PairLoss,options:{admit?:boolean;noticeId?:string}={}):RuntimeNotice[]{
   const current=storage.setting<PairLoss|null>(pairLossKey(peer.id));if(!current||current.id!==loss.id)return[];loss=current;

@@ -5,10 +5,11 @@ import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {custodyAddress,custodyPrepareSchema,CUSTODY_MANIFEST_ENTRY,CUSTODY_PROTOCOL} from '../broker/custody-protocol.js';
 import {updateBroker} from '../install/setup-broker.js';
-import {localRpcServer,type brokerCall} from '../ipc/ipc.js';
+import {connectLocalRpc,localRpcServer,type brokerCall} from '../ipc/ipc.js';
+import {RpcClient} from '../ipc/rpc.js';
 import {ensureHome} from '../ipc/home.js';
 import {BridgeError} from '../shared/errors.js';
-import {custodyPrepareRejected} from '../broker/custody-rejection.js';
+import {custodyPrepareRejected,custodyUpdaterUnconfirmed} from '../shared/custody-rejection.js';
 import {brokerUpdateDiagnostics,brokerUpdateFailure} from '../install/broker-update-diagnostics.js';
 import {temporary} from './support/temporary.js';
 
@@ -237,6 +238,41 @@ test('仅固定交接拒绝原因进入公开失败消息，其他异常正文�
     assert.equal(failure.code,'handoff_rejected');assert.equal(failure.message,error.message);
   }
   assert.deepEqual(brokerUpdateFailure('preflight',{code:'private-secret-token',message:'不应回显'}),{phase:'preflight',message:'无法核验本次协调器交接。'});
+});
+
+test('准备拒绝在公开 RPC 保留旧文案，并单独携带可验证的原因',async t=>{
+  const home=temporary(t),ticket='8'.repeat(64),address=custodyAddress(home,'c90adf01fe123044');
+  await ensureHome(home);
+  const refusal=custodyPrepareRejected('updater_unknown');
+  const server=localRpcServer(ticket,async()=>{throw refusal;});
+  await server.listen(address);t.after(server.close);
+  const rpc=await connectLocalRpc(address,ticket,2000);t.after(()=>rpc.close());
+  await assert.rejects(rpc.request('broker.handoff.prepare'),error=>{
+    assert.deepEqual({code:(error as BridgeError).code,message:(error as Error).message},{code:'handoff_rejected',message:refusal.message});
+    assert.equal((error as {handoffReason?:unknown}).handoffReason,'updater_unknown');
+    return custodyUpdaterUnconfirmed(error);
+  });
+  await assert.rejects(rpc.request('ping'),error=>{
+    assert.equal((error as {handoffReason?:unknown}).handoffReason,undefined);return true;
+  });
+});
+
+test('明确的准备原因优先，只有原因缺省才识别旧版固定文案',async()=>{
+  const legacy='旧版后台服务拒绝了交接：旧版后台服务没能及时确认发起更新的程序（可能当时正忙）';
+  for(const [data,message,retry] of [
+    [{handoffReason:'updater_unknown'},'文案改动',true],
+    [undefined,legacy,true],
+    [{handoffReason:'holder_closed'},legacy,false],
+    [{handoffReason:'未来的原因值'},legacy,false],
+    [{handoffReason:'updater_unknown',uncertain:true},legacy,false],
+  ] as const){
+    const rpc=new RpcClient(request=>queueMicrotask(()=>rpc.receive({id:request.id,error:{code:'handoff_rejected',message,data}})),()=>{});
+    await assert.rejects(rpc.request('broker.handoff.prepare'),error=>{
+      assert.equal(custodyUpdaterUnconfirmed(error),retry);
+      if(retry)assert.equal(brokerUpdateFailure('prepare',error).message,legacy);
+      return true;
+    });
+  }
 });
 
 for(const failAfterSeal of [false,true])test(failAfterSeal?'封存后的身份错误不重发准备':'准备时仅一次身份未知可在同代次与预约下重新申请，实际凭据只封存一次',async t=>{

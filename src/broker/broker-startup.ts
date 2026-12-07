@@ -1,6 +1,6 @@
 import {embeddedSource} from "../shared/embedded-source.js";
 import { createRequire } from 'node:module';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -20,6 +20,7 @@ const filename=(home:string)=>path.join(home,'run','broker-startup.db');
 const active=new Map<string,{home:string;deadline:number}>();
 const leaked=(row:Reservation)=>row.pid===process.pid&&!active.has(row.token);
 const changed=Symbol('reservation_changed');
+const sqliteBusy=(error:unknown)=>(((error as {errcode?:number}|null)?.errcode??0)&0xff)===5;
 let ownIdentity:ReturnType<typeof processIdentity>|undefined;
 function currentIdentity(){return ownIdentity??=processIdentity(process.pid).catch(error=>{ownIdentity=undefined;throw error;});}
 
@@ -62,12 +63,17 @@ async function locked<T>(home:string,work:(db:DatabaseSync)=>T|Promise<T>,prepar
 }
 
 function snapshot(home:string,readOnly=false):Reservation|undefined{
-  if(!existsSync(filename(home)))return;
+  const file=filename(home);
+  const present=readOnly?statSync(file,{throwIfNoEntry:false})!==undefined:existsSync(file);
+  if(!present)return;
   const {DatabaseSync:Database}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
 
-  const db=new Database(filename(home),{timeout:0,readOnly});
+  const db=new Database(file,{timeout:0,readOnly});
   try{return db.prepare(                          embeddedSource("sql", `SELECT * FROM reservation WHERE slot=1`)).get() as Reservation|undefined;}
-  catch(error){if((error as {errcode?:number}).errcode===5||/no such table: reservation/.test(String(error)))return;throw error;}
+  catch(error){
+    if((!readOnly&&(error as {errcode?:number}).errcode===5)||/no such table: reservation/.test(String(error)))return;
+    throw error;
+  }
   finally{db.close();}
 }
 
@@ -113,9 +119,33 @@ export async function startupHeldElsewhere(home:string,timeout=1500):Promise<boo
 }
 
 
-export function startupReservationPending(home:string):boolean{
-  try{const row=snapshot(home,true);return !!row?.expires_at&&row.expires_at>Date.now()&&!leaked(row);}
-  catch{return false;}
+export function startupReservationNoticeObserver(home:string):()=>boolean{
+  let busyUntil:number|undefined;
+  return()=>{
+    try{
+      const row=snapshot(home,true);
+      busyUntil=undefined;
+      return reservationUnexpired(row);
+    }catch(error){
+      if(!sqliteBusy(error))return false;
+
+      const now=performance.now();
+      busyUntil??=now+BROKER_STARTUP_LEASE_MS;
+      return now<busyUntil;
+    }
+  };
+}
+
+function reservationUnexpired(row:Reservation|undefined):row is Reservation&{expires_at:number}{
+  return !!row?.expires_at&&row.expires_at>Date.now()&&!leaked(row);
+}
+
+
+export function observeStartupReservation(home:string,token:string,owner:Owner):'current'|'lost'|'busy'|'unverified'{
+  try{
+    const row=snapshot(home,true);
+    return reservationUnexpired(row)&&row.token===token&&row.pid===owner.pid&&row.generation===owner.startedAt?'current':'lost';
+  }catch(error){return sqliteBusy(error)?'busy':'unverified';}
 }
 
 

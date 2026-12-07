@@ -15,6 +15,7 @@ import {bridgeHome,codexHome} from '../../shared/local-paths.js';
 import { currentLaunchCapture } from '../../hosts/launch-profiles.js';
 import { ASK_TOOL, ANSWER_TOOL, codexAskSchema } from './questions.js';
 import { modelError } from './model-error.js';
+import { modelToolResult } from './model-output.js';
 import { CONFIGURATION_TOOL } from '../../config/config-in-host.js';
 import { processIdentity } from '../../process/process.js';
 import { elicitPartner } from '../../broker/pairing/pair-elicitation.js';
@@ -96,6 +97,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
   const maintain=()=>maintenance??=(async()=>{if(localContext)locallyDisabled=!!disabledMember(bridgeHome(),localContext);if(locallyDisabled)return;try{await connection.connect();if(!startupRegistered)await registerStartup();if(startupRegistered)retries=0;}catch{}})().finally(()=>{maintenance=undefined;if(!closing&&!locallyDisabled&&(!connection.connected||!startupRegistered))schedule();});
   connection.on('disconnected',()=>{startupRegistered=host!=='codex';schedule();});void maintain();
   const tools=host==='codex'?[...MESSAGE_TOOLS,ASK_TOOL,ANSWER_TOOL,CONFIGURATION_TOOL,CHECKPOINT_TOOL]:[...MESSAGE_TOOLS,CONFIGURATION_TOOL,CHECKPOINT_TOOL].map(tool=>['select_partner','partner_profile'].includes(tool.name)?{...tool,inputSchema:{...tool.inputSchema,properties:{...tool.inputSchema.properties,service_tier:{type:'string'}}}}:tool);
+  const profileFields={...modelProfileSchema.shape,...(host==='claude'?{service_tier:z.string().min(1).optional()}:{})};
   server.setRequestHandler(ListToolsRequestSchema,async()=>({tools}));
   server.setRequestHandler(CallToolRequestSchema,async(request,extra)=>{
     try{
@@ -147,8 +149,8 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
         case'answer_question':{if(host!=='codex')throw new BridgeError('unknown_tool','Claude 使用 Mod 注册的答题工具。');value=await brokerCall('question.answer',{actor,input:request.params.arguments},{mutation:true});break;}
         case'send_message':{const args=z.object({message:z.string().min(1),in_reply_to:z.string().optional(),reply_expected:z.boolean().optional()}).strict().parse(request.params.arguments);value=await brokerCall('send',{actor,...args},{mutation:true});if(host==='codex')value=await elicitPartner(server,value,(method,params)=>brokerCall(method,{actor,...params},{mutation:['pair.selection.commit','pair.selection.resolve'].includes(method)}),{signal:extra.signal,relatedRequestId:extra.requestId,timeout:600000});break;}
         case'choose_partner':{z.object({}).strict().parse(request.params.arguments??{});value=await brokerCall('pair.code',{actor},{mutation:true});if(host==='codex')value=await elicitPartner(server,value,(method,params)=>brokerCall(method,{actor,...params},{mutation:['pair.selection.commit','pair.selection.resolve'].includes(method)}),{signal:extra.signal,relatedRequestId:extra.requestId,timeout:600000});break;}
-        case'select_partner':{const {service_tier,...args}=z.object({selection_id:z.string(),key:z.string().optional(),action:z.enum(['choose','create','adopt','wait','unpair','cancel']).optional(),...modelProfileSchema.shape,service_tier:z.string().min(1).optional()}).strict().parse(request.params.arguments);value=await brokerCall('pair.selection.commit',{actor,...args,...(service_tier!==undefined?{serviceTier:service_tier}:{})},{mutation:true});break;}
-        case'partner_profile':{const {service_tier,...args}=modelProfileSchema.extend({action:partnerProfileAction,change_id:z.string().uuid().optional(),...(host==='claude'?{service_tier:z.string().min(1).optional()}:{})}).strict().parse(request.params.arguments??{});value=await brokerCall('partner.profile',{actor,...args,...(service_tier!==undefined?{serviceTier:service_tier}:{})},{mutation:args.action!=='get'});break;}
+        case'select_partner':{const {service_tier,...args}=z.object({selection_id:z.string(),key:z.string().optional(),action:z.enum(['choose','create','adopt','wait','unpair','cancel']).optional(),...profileFields}).strict().parse(request.params.arguments);value=await brokerCall('pair.selection.commit',{actor,...args,...(service_tier!==undefined?{serviceTier:service_tier}:{})},{mutation:true});break;}
+        case'partner_profile':{const {service_tier,...args}=z.object({...profileFields,action:partnerProfileAction,change_id:z.string().uuid().optional()}).strict().parse(request.params.arguments??{});value=await brokerCall('partner.profile',{actor,...args,...(service_tier!==undefined?{serviceTier:service_tier}:{})},{mutation:args.action!=='get'});break;}
         case'status':z.object({}).strict().parse(request.params.arguments??{});value=await brokerCall('status',{actor,model_view:true});break;
         case'receive_messages':z.object({}).strict().parse(request.params.arguments??{});value=await brokerCall('receive',actor,{mutation:true});break;
         default:throw new BridgeError('unknown_tool','未知的搭档工具。');
@@ -158,7 +160,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
         const hint=await brokerCall<Record<string,unknown>>('messages.pending-hint',{...actor,hint_deadline:Date.now()+450,...(typeof metadata?.turn_id==='string'?{turnId:metadata.turn_id}:{})},{timeout:500}).catch(error=>{process.stderr.write('nxbridge pending hint: '+String(error)+'\n');return{};});
         if(Object.keys(hint).length&&value&&typeof value==='object')value={...value,...hint};
       }
-      return{content:[{type:'text' as const,text:JSON.stringify(value)}]};
+      return{content:[{type:'text' as const,text:JSON.stringify(modelToolResult(request.params.name,value))}]};
     }catch(error){
       if(!(error instanceof BridgeError)&&!(error instanceof z.ZodError))process.stderr.write(JSON.stringify({type:'mcp.error',tool:request.params.name,error:error instanceof Error?error.stack:String(error)})+'\n');
       return{isError:true,content:[{type:'text' as const,text:JSON.stringify(modelError(error))}]};

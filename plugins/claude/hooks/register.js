@@ -1,10 +1,10 @@
 import { questionSubmit, questionCall, questionStart, questionAppend, questionTurn, questionComplete, questionReset, turnSource, QUESTION_NOTE } from './questions.js';
 import { modelMessage, referenceDeny, debugLog } from './errors.js';
 import { configurationStart, configurationCall, configurationCommand } from './configuration.js';
-import { call, read, OFF_TEXT, captureContext, markContextEnd, setModVersion, observePermission, noteReceiptFailure, observeInbound, observeProfile, beginEffortCommand, observeEffortAppend, scheduleProfileRead, ownedProfileContext, predictedHold, isOff, markContextStarted, publishFacts, observeDecision, observeInteractive } from './mod-control.js';
+import { call, read, OFF_TEXT, captureContext, markContextEnd, setModVersion, observePermission, noteReceiptFailure, observeInbound, observeProfile, beginEffortCommand, observeEffortAppend, scheduleProfileRead, ownedProfileContext, predictedHold, isOff, markContextStarted, publishFacts, observeDecision, observeInteractive, modelTime } from './mod-control.js';
 import { observeAutoDecision, autoModeText } from './auto-mode.js';
 import { switchStart, switchCall, switchCommand, SWITCH_COMMAND } from './switch.js';
-import { pairingStart, pairingCall, partnerProfileCall, pairingCommand, choosePartner, lostReasonText, lostPartnerName, openPartnerCall, setPairingInteractive, pickInChat, pairingModelResult, noPairOptionsText } from './pairing.js';
+import { pairingStart, pairingCall, partnerProfileCall, pairingCommand, choosePartner, lostReasonText, lostPartnerName, openPartnerCall, setPairingInteractive, pickInChat, pairingModelResult, noPairOptionsText, selectionModelJson } from './pairing.js';
 import { nativeFormCall, nativeFormFailure, isNativeForm } from './native-form.js';
 import { recoveryStart, recoveryCall, recoveryCompact, compactions } from './recovery.js';
 import { MOD_REVISION } from './integration-revision.js';
@@ -245,7 +245,7 @@ const lostProgress = lost => lost.replacement?.state === 'uncertain' ? '；自�
 const lostHeld = lost => Array.isArray(lost.held_message_ids) && lost.held_message_ids.length ? '；原搭档留下的 ' + lost.held_message_ids.length + ' 条未读消息已保留' : '';
 const lostStatusText = lost => `与 Codex 的配对被意外解除（${lostReasonText(lost)}），` + lostNext(lost) + lostProgress(lost) + lostHeld(lost);
 
-const lostModelLine = lost => `codex peer: none; former pair ${lost.pair_id ?? 'unknown'} (${lostPartnerName(lost)}) ended involuntarily: ${lost.reason ?? 'unknown'}${lost.actor ? ' by ' + lost.actor : ''}${lost.at ? ' at ' + new Date(lost.at).toISOString() : ''}; restore ${lost.restore_state ?? 'unverified'}${lost.restore_command ? ' via `' + lost.restore_command + '`' : ''}; next SendMessage to ${ADDRESS} asks user restore/new/cancel (never silently new). tell user`;
+const lostModelLine = lost => `codex peer: none; former pair ${lost.pair_id ?? 'unknown'} (${lostPartnerName(lost)}) ended involuntarily: ${lost.reason ?? 'unknown'}${lost.actor ? ' by ' + lost.actor : ''}${lost.at ? ' at ' + modelTime(lost.at) : ''}; restore ${lost.restore_state ?? 'unverified'}${lost.restore_command ? ' via `' + lost.restore_command + '`' : ''}; next SendMessage to ${ADDRESS} asks user restore/new/cancel (never silently new). tell user`;
 
 const KNOWN_MODES = new Set(['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions']);
 const profiles = new Map();
@@ -849,7 +849,7 @@ export function register(on) {
       if(response.status==='selection_required'&&response.reason==='hosting')return{result:{success:true,message:withTip(`saved, NOT delivered: partner Codex window closed (pair kept); ask user: continue original session in bg / wait for window / new partner / unpair; commit user's answer via select_partner selection_id=${response.selection_id} action=adopt|wait|create|unpair; never choose yourself; do not resend; message_id=${response.message_id}${hostingModel(response.hosting)?'; '+hostingModel(response.hosting):''}`,response),display:'消息已保存：搭档的 Codex 窗口已关闭，等你选择怎么处理'}};
 
       if((response.hosting?.verifying===true||response.hosting?.phase&&['window_closed','awaiting_window','adopting','verifying','releasing','blocked'].includes(response.hosting.phase))&&!['selection_required','selection_declined','bootstrap_required'].includes(response.status))return{result:{success:true,message:withTip(`saved, NOT delivered: ${hostingModel(response.hosting)}; delivers after hosting resolves; do not resend; message_id=${response.message_id??original.message_id}`,response),display:'消息已保存：'+(hostingText(response.hosting)??'等 Codex 会话接上后送达')}};
-      if(['selection_required','selection_declined','bootstrap_required'].includes(response.status))return{result:{success:false,message:response.status==='selection_required'?JSON.stringify(response):response.message,display:response.status==='selection_required'?(response.reason==='pair_lost'?'原配对已断开，等待选择恢复或新建':'等待选择搭档'):response.status==='selection_declined'?'未配对，消息未发送':'请先在普通 PowerShell 运行 nxbridge bootstrap'}};      if(response.status==='starting')return{result:{success:true,message:withTip(`${response.message}; message_id=${response.message_id}`,response),display:'消息已保存，正在启动搭档'}};
+      if(['selection_required','selection_declined','bootstrap_required'].includes(response.status))return{result:{success:false,message:response.status==='selection_required'?selectionModelJson(response):response.message,display:response.status==='selection_required'?(response.reason==='pair_lost'?'原配对已断开，等待选择恢复或新建':'等待选择搭档'):response.status==='selection_declined'?'未配对，消息未发送':'请先在普通 PowerShell 运行 nxbridge bootstrap'}};      if(response.status==='starting')return{result:{success:true,message:withTip(`${response.message}; message_id=${response.message_id}`,response),display:'消息已保存，正在启动搭档'}};
 
 
 

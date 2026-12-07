@@ -9,6 +9,7 @@ import { currentLaunchCapture } from '../../hosts/launch-profiles.js';
 import { collectRuntimeNotices, acknowledgeRuntimeNotice } from '../../broker/health/runtime-monitor.js';
 import { configurationArguments } from '../../config/config-in-host.js';
 import { formatStatus } from '../mcp/presentation.js';
+import { deliveryClockView, modelCheckpointResult, modelConfigResult, modelRecoveryResult, profileClockView } from '../mcp/model-output.js';
 import { claudeHumanPromptSchema, claudeTurnCompletedSchema, claudeTurnStopSchema, modContextSchema, modMonitorAdmission, modResponse } from './mod-protocol.js';
 import { openModReadReceipt, readModReadReceipt } from './mod-read-receipt.js';
 import { queueRuntimeNotice } from '../../broker/health/runtime-notice-delivery.js';
@@ -107,18 +108,18 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
       const params={actor,...(input.form_lease?{form_lease:input.form_lease}:{}),...(operation==='create'?{questions:input.questions,turn_id:input.turn_id,tool_use_id:input.tool_use_id,task_message_id:input.task_message_id}:operation==='origin'?{message_id:input.message_id}:operation==='cancel_turn'?{turn_id:input.turn_id}:operation==='answer'||operation==='answer_user'?{input:input.input}:{request_id:input.request_id})};
       return operation==='wait'?waitForPartnerQuestion(params,home):request('question.'+operation,params,{mutation:['create','answer','answer_user','cancel','cancel_turn'].includes(operation)});
     }
-    case'checkpoint':return request('checkpoint',{actor,input:input.input},{mutation:true});
+    case'checkpoint':return request('checkpoint',{actor,input:input.input},{mutation:true}).then(modelCheckpointResult);
     case'recovery':return request('recovery.facts',{actor},{start:false,timeout:2000});
     case'read-messages':return request('messages.read',{actor,message_ids:input.message_ids});
     case'register':case'context-start':return{registered:true,binding:registered.binding,owner:registered.owner};
     case'context-end':return request('context.end',{actor,reason:input.reason},{mutation:true});
-    case'send':return request('send',{actor,message:input.message,in_reply_to:input.in_reply_to,auto_reply_to:input.auto_reply_to,auto_reply_text:input.auto_reply_text,reply_expected:input.reply_expected},{mutation:true});
+    case'send':return request('send',{actor,message:input.message,in_reply_to:input.in_reply_to,auto_reply_to:input.auto_reply_to,auto_reply_text:input.auto_reply_text,reply_expected:input.reply_expected},{mutation:true}).then(deliveryClockView);
     case'selection-get':case'selection-refresh':return request(input.operation==='selection-get'?'pair.selection.get':'pair.selection.refresh',{actor,selection_id:input.selection_id});
-    case'selection-resolve':return request('pair.selection.resolve',{actor,selection_id:input.selection_id},{mutation:true});
-    case'selection-commit':return request('pair.selection.commit',{actor,selection_id:input.selection_id,key:input.key,action:input.action,...(input.model!==undefined?{model:input.model}:{}),...(input.effort!==undefined?{effort:input.effort}:{}),...(input.serviceTier!==undefined?{serviceTier:input.serviceTier}:{})},{mutation:true});
-    case'partner-profile':{const action=input.action??'get';return request('partner.profile',{actor,action,...(input.change_id!==undefined?{change_id:input.change_id}:{}),...(input.model!==undefined?{model:input.model}:{}),...(input.effort!==undefined?{effort:input.effort}:{}),...(input.serviceTier!==undefined?{serviceTier:input.serviceTier}:{})},{mutation:action!=='get'});}
+    case'selection-resolve':return request('pair.selection.resolve',{actor,selection_id:input.selection_id},{mutation:true}).then(deliveryClockView);
+    case'selection-commit':return request('pair.selection.commit',{actor,selection_id:input.selection_id,key:input.key,action:input.action,...(input.model!==undefined?{model:input.model}:{}),...(input.effort!==undefined?{effort:input.effort}:{}),...(input.serviceTier!==undefined?{serviceTier:input.serviceTier}:{})},{mutation:true}).then(deliveryClockView);
+    case'partner-profile':{const action=input.action??'get';return request('partner.profile',{actor,action,...(input.change_id!==undefined?{change_id:input.change_id}:{}),...(input.model!==undefined?{model:input.model}:{}),...(input.effort!==undefined?{effort:input.effort}:{}),...(input.serviceTier!==undefined?{serviceTier:input.serviceTier}:{})},{mutation:action!=='get'}).then(profileClockView);}
     case'partner-recover':{const action=input.action??'preview';return request('partner.recover',{actor,action,incident_id:input.incident_id,evidence_revision:input.evidence_revision,reason:input.reason},
-      {mutation:action==='retry'||action==='recycle',timeout:action==='recycle'?75000:45000});}
+      {mutation:action==='retry'||action==='recycle',timeout:action==='recycle'?75000:45000}).then(modelRecoveryResult);}
     case'pair-code':return request('pair.code',{actor});
     case'pair-code-commit':{if(input.origin!=='composer'||input.agentId)throw new BridgeError('pairing_human_origin_required','配对码必须由本窗口用户输入。');return request('pair.code.commit',{actor,code:input.code,origin:'composer',composer_credential:input.composer_credential},{mutation:true});}
     case'switch':return request('member.switch',{actor,...switchParams(input)},{mutation:true});
@@ -145,7 +146,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     case'human-refused':return request('config.human.refused',{actor,command:z.enum(['config','pair','switch']).parse(input.command),origin:z.string().max(64).parse(input.origin),surfaces:z.array(z.string().max(32)).max(8).parse(input.surfaces)},{mutation:true});
     case'config-model':{
       if(input.agentId)throw new BridgeError('subagent_denied','配置入口只接受独立根会话。');
-      return request('config.model',{actor,input:input.input},{mutation:true});
+      return request('config.model',{actor,input:input.input},{mutation:true}).then(modelConfigResult);
     }
     case'ref-expand':return request('ref.expand',{actor,text:input.text});
     case'tip-agent':return request('tip.agent',{actor,text:input.text});

@@ -10,6 +10,7 @@ import {atomicJson,readJson} from '../shared/files.js';
 import {CLI_PATH} from '../shared/package-location.js';
 import { activeRuntime,fileHashes } from '../install/runtime-install.js';
 import { withBrokerStartup } from '../broker/broker-startup.js';
+import { CUSTODY_PROTOCOL } from '../broker/custody-protocol.js';
 import { processIdentity } from '../process/process.js';
 import { listenBroker } from '../ipc/ipc.js';
 import { ownedSocketDirectory } from '../shared/local-paths.js';
@@ -126,7 +127,8 @@ test('插件更新按当前存活的 Codex 根会话给出确切重启或恢复�
   const f=fixture(t);await setup({home:f.home},f.services);
   const peers=[{id:'owned',host:'codex',name:'后台搭档',owner:'nxbridge',kind:'root',sessionId:'owned-session'},{id:'user',host:'codex',name:'用户窗口',owner:'user',kind:'root',sessionId:'user-session'},{id:'gone',host:'codex',name:'已结束窗口',owner:'user',kind:'root',sessionId:'gone-session'},{id:'child',host:'codex',name:'子代理',owner:'nxbridge',kind:'subagent',sessionId:'child-session'},{id:'off',host:'codex',name:'已关闭成员',owner:'nxbridge',kind:'root',enabled:false,sessionId:'off-session'}];
   let status={peers,endpoints:peers.map(peer=>({peerId:peer.id,active:peer.id!=='gone'}))};
-  f.services.broker=async(method)=>{if(method==='status')return status as any;throw Object.assign(Error('隔离 broker 不存在'),{code:'ENOENT'});};
+  const broker=f.services.broker!;
+  f.services.broker=async(method,params,options)=>method==='status'?status as any:broker(method,params,options);
   writeFileSync(path.join(f.cache('codex'),'bridge.cjs'),'待更新的原插件','utf8');
   const updated=await setup({home:f.home},f.services) as any,text=updated.next.join('\n');
   assert.match(text,/nxbridge restart codex --member owned/);assert.match(text,/你自己开的 Codex 窗口：/);assert.doesNotMatch(text,/「已结束窗口」|codex resume/);assert.doesNotMatch(text,/gone-session|child-session|off-session|<成员ID>|下一轮会自动恢复/);
@@ -140,7 +142,8 @@ test('新协调器会自动刷新时，后台 Codex 不再列手动命令；用�
   const f=fixture(t);await setup({home:f.home},f.services);
   const peers=[{id:'owned',host:'codex',name:'后台搭档',owner:'nxbridge',kind:'root',sessionId:'owned-session'},{id:'user',host:'codex',name:'用户窗口',owner:'user',kind:'root',sessionId:'user-session'}];
   const status={peers,endpoints:peers.map(peer=>({peerId:peer.id,active:true})),capabilities:{codexHookAutoRefresh:true}};
-  f.services.broker=async(method)=>{if(method==='status')return status as any;throw Object.assign(Error('隔离 broker 不存在'),{code:'ENOENT'});};
+  const broker=f.services.broker!;
+  f.services.broker=async(method,params,options)=>method==='status'?status as any:broker(method,params,options);
   for(const trust of ['modified','trusted'] as const){
     f.trust(trust);writeFileSync(path.join(f.cache('codex'),'bridge.cjs'),'自动刷新前的原插件 '+trust,'utf8');
     const updated=await setup({home:f.home},f.services) as any,text=updated.next.join('\n');
@@ -176,15 +179,15 @@ test('只是程序入口变了时，不要求信任也不承诺不报错；已�
   assert.match(updateGuidance({claude:false,codex:true},true,targets,true).next.join(' '),/先信任 hooks，再逐个退出再恢复原会话/);
 });
 
-test('后台服务没能换成新版时不说“更新完成”，说明旧版照常工作并给出原因和下一步',()=>{
+test('后台服务切换未确认时按正在运行的版本说明结果、原因和下一步',()=>{
   const partial=updateGuidance({claude:false,codex:false},false,undefined,false,{reason:'原协调器拒绝了交接准备。',log:'/h/run/broker-update.log',serving:'old'});
-
   const unknown=updateGuidance({claude:false,codex:false},false,undefined,false,{reason:'等待新服务就绪超时',serving:'unknown'}).notice;
-  assert.match(unknown,/没能换成新版（等待新服务就绪超时）；后台服务现在是哪个版本、能不能连上暂时确认不了，会话和消息记录都保留着/);assert.doesNotMatch(unknown,/照常工作/);
-  assert.match(updateGuidance({claude:false,codex:false},false,undefined,false,{reason:'交接结果未结算',serving:'new'}).notice,/新版后台服务已经在运行，但这次交接的结果没能确认/);
-  assert.doesNotMatch(partial.notice,/^更新完成/);
-  assert.match(partial.notice,/^更新没有全部完成：新版运行文件和插件已经装好，但正在运行的 nxbridge 后台服务没能换成新版（原协调器拒绝了交接准备），仍由旧版照常工作，会话和消息不受影响/);
-  assert.match(partial.next.find(value=>value.includes('再运行一次 nxbridge update'))!,/再运行一次 nxbridge update；还是不行就运行 nxbridge doctor 查看详情（这次的过程记录在 \/h\/run\/broker-update\.log）/);
+  const next=updateGuidance({claude:false,codex:false},false,undefined,false,{reason:'交接结果未结算',serving:'new'}).notice;
+  const suffix='。原工程目录可以移走或删除。插件内容没有变化，这次更新不需要已打开的 Claude 和 Codex 窗口额外操作；以前就有的 Codex hook 报错（如“plugin contents changed”）仍按 nxbridge status 里的清单处理。';
+  assert.equal(partial.notice,'更新没有全部完成：新版运行文件和插件已经装好，但没能确认 nxbridge 后台服务已换成新版（原协调器拒绝了交接准备），仍由旧版照常工作，会话和消息不受影响'+suffix);
+  assert.equal(next,'更新没有全部完成：新版运行文件和插件已经装好，但没能确认 nxbridge 后台服务已换成新版（交接结果未结算）；新版后台服务已经在运行，但这一步的结果没能完全确认，会话和消息记录都保留着'+suffix);
+  assert.equal(unknown,'更新没有全部完成：新版运行文件和插件已经装好，但没能确认 nxbridge 后台服务已换成新版（等待新服务就绪超时）；后台服务现在是哪个版本、能不能连上暂时确认不了，会话和消息记录都保留着'+suffix);
+  assert.deepEqual(partial.next,['后台服务换成新版的这一步没完成：等手头没有进行中的任务时，再运行一次 nxbridge update；还是不行就运行 nxbridge doctor 查看详情（这次的过程记录在 /h/run/broker-update.log）。']);
   assert.match(updateGuidance({claude:false,codex:false},false,undefined,false).notice,/^更新完成/);
 });
 
@@ -192,17 +195,25 @@ test('协调器交接失败不会把安装留在“没装完”状态：恢复�
   const f=fixture(t);await setup({home:f.home},f.services);
   const stateFile=path.join(f.home,'setup-state.json'),pending=()=>readJson<{pendingSetup?:unknown}>(stateFile).pendingSetup!==undefined;
 
-  for(const note of ['交接失败','失败后再次更新']){
-    writeFileSync(path.join(f.cache('codex'),'bridge.cjs'),'恢复标记检查 '+note,'utf8');
-    f.services.broker=async()=>{throw Object.assign(Error('交接失败'),{code:'EPERM'});};
+  for(const [phase,code] of [['reserved','EPERM'],['reserved','EPIPE'],['wait_ready','ENOENT'],['prepare','ECONNREFUSED'],['prepare','EPIPE']] as const){
+    writeFileSync(path.join(f.cache('codex'),'bridge.cjs'),'恢复标记检查 '+code,'utf8');
+    let oldProbes=0;
+    f.services.broker=async(method,_params,options)=>{
+      assert.ok(phase!=='reserved'||!options?.reserved,'首次探测失败后不能启动协调器');
+      if(method==='ping'&&options?.start===false){
+        if(phase==='prepare'&&oldProbes++===0)return{pid:2147483647,runtime:{generation:'old',buildId:'0.1.1-2441d4ab28d8'},handoff:{protocol:CUSTODY_PROTOCOL}} as any;
+        if(phase==='wait_ready')throw Object.assign(Error('隔离 broker 不存在'),{code:'ENOENT'});
+      }
+      throw Object.assign(Error('交接失败'),{code});
+    };
     const result=await setup({home:f.home},f.services) as any;
-    assert.equal(pending(),false,note);
+    assert.equal(pending(),false,code);
 
     assert.equal(result.installed,true);assert.equal(result.brokerRestarted,false);
 
-    assert.equal(result.brokerUpdateFailure.code,'EPERM');assert.equal(result.brokerUpdateFailure.message,'无法核验本次协调器交接。');
-    assert.equal(typeof result.brokerUpdateFailure.phase,'string');assert.doesNotMatch(JSON.stringify(result.brokerUpdateFailure),/交接失败/);
-    assert.match(result.notice,/^更新没有全部完成：.*没能换成新版（无法核验本次协调器交接）；后台服务现在是哪个版本、能不能连上暂时确认不了/);
+    assert.equal(result.brokerUpdateFailure.code,code);assert.equal(result.brokerUpdateFailure.message,'无法核验本次协调器交接。');
+    assert.equal(result.brokerUpdateFailure.phase,phase);assert.doesNotMatch(JSON.stringify(result.brokerUpdateFailure),/交接失败/);
+    assert.match(result.notice,/^更新没有全部完成：.*没能确认 nxbridge 后台服务已换成新版（无法核验本次协调器交接）；后台服务现在是哪个版本、能不能连上暂时确认不了/);
 
     assert.ok(result.next.some((value:string)=>/再运行一次 nxbridge update.*broker-update\.log/.test(value)),result.next.join('\n'));assert.equal(result.notes.some((value:string)=>value.includes('broker 更新状态')),false);
   }
@@ -225,7 +236,13 @@ test('安装预检拒绝 Node、命名空间、市场和命令冲突，检查失
 
 test('首次安装创建可撤销入口，重复 setup 同步缓存且保留两端禁用状态',async t=>{
   const f=fixture(t);writeFileSync(path.join(f.codex,'config.toml'),'[features]\ncode_mode=true\nother_feature=true\n','utf8');
+  const broker=f.services.broker!;
+  f.services.broker=async(method,params,options)=>{
+    if(method==='ping'&&options?.start===false)throw Object.assign(Error('隔离协调器尚未运行'),{code:'ECONNREFUSED'});
+    return broker(method,params,options);
+  };
   const first:any=await setup({home:f.home},f.services);assert.equal(first.command,'nxbridge');assert.equal(first.installed,true);
+  assert.equal(first.brokerRestarted,true);assert.equal(first.brokerUpdateFailure,undefined);assert.match(first.notice,/^更新完成/);
   const runtime=readJson<any>(path.join(f.home,'bin','runtime.json'));
   assert.ok(runtime.entry.startsWith(path.join(f.home,'runtime')+path.sep));assert.notEqual(runtime.entry,CLI_PATH);
   for(const host of ['claude','codex'] as const){f.registry[host].enabled=false;writeFileSync(path.join(f.cache(host),'skills','partner','SKILL.md'),'旧缓存','utf8');}
@@ -238,6 +255,15 @@ test('首次安装创建可撤销入口，重复 setup 同步缓存且保留两�
   const config:any=parse(readFileSync(path.join(f.codex,'config.toml'),'utf8'));assert.equal(config.features.other_feature,true);assert.equal(config.features.code_mode.enabled,true);
   const before=readFileSync(path.join(f.home,'setup-state.json'),'utf8');
   assert.equal((await setup({home:f.home,dryRun:true},f.services) as any).dryRun,true);assert.equal(readFileSync(path.join(f.home,'setup-state.json'),'utf8'),before);
+});
+
+test('只准备插件和预演均不会启动协调器',async t=>{
+  const f=fixture(t);let calls=0;
+  f.services.broker=async()=>{calls++;throw Error('不应调用协调器');};
+  assert.equal((await setup({home:f.home,dryRun:true},f.services) as {dryRun:boolean}).dryRun,true);
+  assert.equal((await setup({home:f.home,prepareOnly:true},f.services) as {prepared:boolean}).prepared,true);
+  assert.equal(calls,0);
+  assert.equal(existsSync(path.join(f.home,'run','broker-startup.db')),false);
 });
 
 for(const enabled of [true,false,undefined])test(`跨版本更新：Codex 启用状态 ${enabled} 决定官方登记更新或保留文件同步`,async t=>{
@@ -274,6 +300,7 @@ test('Windows 更新在旧协调器停止前预约，直到新协调器就绪才
   }) as SetupServices['broker'];
   const result:any=await setup({home:f.home},f.services);
   assert.equal(result.brokerRestarted,true);
+  assert.equal(result.brokerUpdateFailure,undefined);assert.match(result.notice,/^更新完成/);
   assert.deepEqual(steps,['ping:existing','shutdown:existing','ping:start','status:existing']);
   assert.deepEqual(result.handoff,{supported:false,used:false,transferred:0,held:0});
   assert.equal(await withBrokerStartup(f.home,[],async()=>true),true);

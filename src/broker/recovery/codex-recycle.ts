@@ -2,11 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { BridgeError, describeError, sessionObservationPending } from '../../shared/errors.js';
 import type { ManagedIncident, ManagedRecovery } from './managed-recovery.js';
 import { evidenceUnverifiedReason, type AuthorityLoss, type SuspendReason } from '../stuck-session-text.js';
+import type { LaunchProfileAffinity } from '../../hosts/launch-profiles.js';
 
 export type CodexRecycleTrigger = 'native_thread_wedged' | 'cold_exhausted' | 'loaded_unleased' | 'loaded_unleased_expired';
 export interface CodexRecycleGeneration { runtimeId:string; endpoint:string; pid:number; procStart:string; bootId?:string }
 export interface CodexRecycleProfileRef { sourceId:string; sessionId:string; file:string; settingsKey:string; lineage?:'native_catalog'|'saved_rollout';
-  launch?:{executable:string;version:string;configHome:string;method:string;profileId?:string;commandKey?:string};
+  launch?:LaunchProfileAffinity&{executable:string;version:string;configHome:string;method:string;commandKey?:string};
 }
 export interface CodexRecycleLaunch { runtimeId:string }
 export interface CodexRecycleInput { id:string; senderId:string }
@@ -148,7 +149,7 @@ export function recycleEvidenceReadFailure(source:string,error:unknown):Extract<
   return {kind:'held',code:error instanceof BridgeError?error.code:recycleEvidenceHeldCode,
     reason:(error instanceof BridgeError?describeError(error):evidenceUnverifiedReason(source,describeError(error))).slice(0,1200)};
 }
-export const isCodexRecycleTransientObservation=(code:string)=>sessionObservationPending(code)||['timeout','rpc_backpressure','disconnected','process_census_incomplete'].includes(code);
+export const isCodexRecycleTransientObservation=(code:string)=>sessionObservationPending(code)||['timeout','rpc_backpressure','disconnected','process_census_incomplete','launch_probe_unavailable'].includes(code);
 export const codexRecycleHasRequiredWork=(trigger:CodexRecycleTrigger,work:CodexRecycleWork,hasHeldInput:()=>boolean)=>
   trigger!=='loaded_unleased'||work.activeTurnIds.length>0&&hasHeldInput();
 

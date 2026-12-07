@@ -1,6 +1,6 @@
 import {appendFile, mkdir, writeFile} from 'node:fs/promises';
 import path from 'node:path';
-import {custodyRejectionMessage} from '../broker/custody-rejection.js';
+import {custodyRejectionMessage} from '../shared/custody-rejection.js';
 import {processProbeStatus} from '../process/process.js';
 import {BridgeError} from '../shared/errors.js';
 
@@ -30,7 +30,7 @@ function knownCode(error:unknown):string|undefined{
 }
 export type BrokerUpdateFailure={phase:string;code?:string;message:string};
 export function brokerUpdateFailure(phase:string,error:unknown):BrokerUpdateFailure{
-  const code=knownCode(error),message=code==='handoff_rejected'?custodyRejectionMessage((error as {message?:unknown}).message):undefined;
+  const code=knownCode(error),message=code==='handoff_rejected'?custodyRejectionMessage(error):undefined;
   const local=code&&Object.hasOwn(messages,code)?messages[code as keyof typeof messages]:undefined;
   return{phase,...(code?{code}:{}),message:message??local??'无法核验本次协调器交接。'};
 }

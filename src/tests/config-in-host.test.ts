@@ -220,6 +220,7 @@ test('协调器启动期间的配置改动在首轮热重载生效',async t=>{
 });
 
 test('给人看的配置命令附可读文字：列表、待确认差异与确认行、保存结果；秘密不进入文字，模型结果不带文字',t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-07T08:00:00.982Z')});
   const home=temporary(t),service=new InHostConfiguration(home),who=session('claude');
   const list=service.human(who,['list']) as any;
   assert.match(list.text,/^nxbridge 配置（/);assert.match(list.text,/\n- collaboration\.implicit = \S+（默认值/);assert.ok(Array.isArray(list.entries),'结构化字段保留');
@@ -231,4 +232,7 @@ test('给人看的配置命令附可读文字：列表、待确认差异与确�
   assert.match(pending.text,/^待确认的配置变更（还剩 10 分钟有效）：\n- hosts\.codex\.command：（未设置） → /);
   assert.match(pending.text,/核对无误后，在本窗口输入下面这一行确认：\n\/nxbridge config confirm [a-f0-9]{16}$/);
   assert.doesNotMatch(pending.text,/不能展示/);
+  assert.equal(pending.expiresAt,shown.expiresAt);
+  t.mock.timers.tick(9000);assert.match((service.human(who,['pending']) as any).text,/还剩 9 分钟有效/);
+  t.mock.timers.tick(9*60000);assert.match((service.human(who,['pending']) as any).text,/1 分钟内过期/);
 });

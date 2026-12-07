@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import type { Store } from '../../storage/store.js';
-import type { Endpoint, Pair, Peer, RegisterInput } from '../../types.js';
+import type { Endpoint, Pair, Peer } from '../../types.js';
 import type { CodexAdapter, CodexContextReceipt } from '../../hosts/codex/adapter.js';
 import { catchUpCodexHistory } from '../../hosts/codex/codex-history.js';
 import { timeCodexRestart, traceCodexRestartHeld, traceCodexRestartTarget, withCodexRestartTiming } from '../../hosts/codex/codex-restart-timing.js';
 import { runtimeFor } from '../../hosts/managed-runtimes.js';
+import { commitCodexLaunchProof } from './codex-launch-proof.js';
 import { BridgeError } from '../../shared/errors.js';
 import { sameDirectory } from '../../shared/files.js';
 import type { DeliveryHealth } from '../health/delivery.js';
@@ -275,7 +276,7 @@ export class CodexRecycleControl {
     }
     if(!incident)return false;
     const initialIncident=incident;
-    let unsubscribed:RegisterInput|undefined;
+    let unsubscribed:Awaited<ReturnType<typeof host.prepareUnsubscribed>>|undefined;
     return withCodexRestartTiming({kind:'recycle',incidentId:initialIncident.id},timing=>{
       if(timing.stages.stop_process||timing.stages.start_replacement)store.event('codex.restart.timing',timing);
     },async()=>{
@@ -315,9 +316,10 @@ export class CodexRecycleControl {
         return ()=>{const target=store.peer(peer.id);for(const receipt of receipts)this.services.fold(target,receipt);};
       },
       admitUnsubscribed:()=>{
-        const input=unsubscribed!;
+        const {runtime,...input}=unsubscribed!;
         for(const previous of store.endpoints(peer.id))if(previous.active&&previous.address!==input.endpoint.address)store.deactivate(peer.id,previous.epoch);
         const target=store.adopt(peer.id,input);
+        commitCodexLaunchProof(store,target,runtime);
         writeHosting(store,target,{verified:false,verifying:false,verificationError:undefined});
         cancelDecisions();store.setSetting(marker(peer.id),null);
       },
@@ -350,6 +352,7 @@ export class CodexRecycleControl {
         for(const previous of store.endpoints(peer.id))if(previous.active&&previous.address!==fresh.endpoint)store.deactivate(peer.id,previous.epoch);
         const target=store.adopt(peer.id,admitted.input),route=store.endpoint(peer.id);
         if(!route||route.runtimeId!==fresh.runtimeId)throw new BridgeError('runtime_changed','结果事务未登记同一替代后台。');
+        commitCodexLaunchProof(store,target,admitted.runtime);
         writeHosting(store,target,{policy:admitted.policy,verified:true,verifying:false,verificationError:undefined});
         for(const receipt of admitted.receipts)this.services.fold(target,receipt);
         host.subscribe({peer:target,endpoint:route},admitted);

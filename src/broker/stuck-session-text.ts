@@ -38,8 +38,8 @@ function clock(at:number|string|undefined):string|undefined{
 function age(at:number|string|undefined,now=Date.now()):string|undefined{
   if(at===undefined)return undefined;
   const ms=now-new Date(at).getTime();if(!Number.isFinite(ms)||ms<0)return undefined;
-  const s=Math.round(ms/1000);if(s<90)return`${s}s`;
-  const m=Math.round(s/60);if(m<90)return`${m}m`;
+  const s=Math.floor(ms/1000);if(s<90)return`${s}s`;
+  const m=Math.floor(s/60);if(m<90)return`${m}m`;
   return`${Math.floor(m/60)}h${m%60?`${m%60}m`:''}`;
 }
 

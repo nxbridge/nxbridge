@@ -89,6 +89,7 @@ import { preSubmitError } from '../storage/storage-errors.js';
 import { contextNotice } from './health/context-notices.js';
 import type { TargetSelector } from './pairing/admin-target.js';
 import {runtimeFor,localCodexEndpoint,saveManagedRuntime} from '../hosts/managed-runtimes.js';
+import {commitCodexLaunchProof} from './recovery/codex-launch-proof.js';
 import {completeRestartProfile} from '../hosts/codex/codex-restart-profile.js';
 import { Recovery } from './recovery/recovery.js';
 import { installedCacheStatus } from '../install/installation.js';
@@ -137,7 +138,7 @@ import { stopCodexRuntime } from '../hosts/codex/codex-restart.js';
 import { timeCodexRestart, traceCodexRestartHeld, traceCodexRestartReplacement, traceCodexRestartTarget, withCodexRestartTiming } from '../hosts/codex/codex-restart-timing.js';
 import { CodexForegroundWindows, matchingCodexForegroundWindows, type CodexForegroundWindow } from '../hosts/codex/codex-foreground.js';
 import type {CustodyAcquisition,CustodySeal,ParkedCustody} from './broker-custody.js';
-import {startupReservationPending} from './broker-startup.js';
+import {startupReservationNoticeObserver} from './broker-startup.js';
 
 const RECEIVE_BATCH_BYTES=1024*1024;
 const receivedNotice=(notice:RuntimeNotice)=>({notice_id:notice.id,source:notice.source??'runtime_monitor',message:notice.message});
@@ -234,6 +235,7 @@ export class Broker {
   private captureLaunch=captureUserLaunch;
   private launchPreferenceKey?:string;
   private noticeStartupReservation?:boolean;
+  private readonly observeStartupReservationNotice:()=>boolean;
   constructor(readonly store:Store,readonly config:BridgeConfig,readonly adapters:Adapters,readonly home:string,readonly origin?:ServiceOrigin,readonly runtime?:{entry:string;generation:string;buildId?:string;windowsIndependent?:boolean},readonly resources?:ResourceHealth,configurationReload=new ConfigurationReload(home),private readonly handoffInProgress=()=>false){
     this.selectionResolver=new SelectionResolver(store,config,{actor:(...args)=>this.actor(...args),syncPendingWindows:(...args)=>this.syncPendingWindows(...args),probeRuntime:(...args)=>this.runtimeHealth.probeRuntime(...args),sendWithHealth:(...args)=>this.sendWithHealth(...args),applySelection:(...args)=>this.applySelection(...args),retireImplicitPartner:(...args)=>this.retireImplicitPartner(...args)});
     this.profileCoordination=new PartnerProfileCoordination({store,config,adapters,home},{
@@ -350,6 +352,7 @@ export class Broker {
     };
     this.claudeInbound=new ClaudeInbound(store,this.deliveryHealth);
     this.idleNotices=new IdleNotices(store,this.deliveryHealth);
+    this.observeStartupReservationNotice=startupReservationNoticeObserver(home);
     this.pairAnomalies=new PairAnomalies(store,this.deliveryHealth,VERSION,resources,home,peer=>this.codexDelivery.hold(peer),peer=>hookPairIssues([
       ...this.codexHooks?.configIssues([peer.id])??[],...this.codexHooks?.runtimeIssues([peer.id])??[],
     ],()=>this.deferOutdatedServiceNotice()));
@@ -571,6 +574,14 @@ export class Broker {
       if(peer&&endpoint&&cause==='partner')this.turnEndEvidence.partner(peer,endpoint,turnId);
     });
     on(adapters.codex,'diagnostic',(message:string)=>this.store.event('diagnostic',{message}));
+    on(adapters.codex,'managedLaunchReady',({peerId,sessionId,runtimeId}:{peerId:string;sessionId:string;runtimeId:string})=>{
+      const peer=store.getPeer(peerId);
+      if(peer?.sessionId!==sessionId||peer.owner!=='nxbridge'||!this.enabled(peer.id))return;
+      store.faults.sync('codex_launch_proof:'+peer.id,()=>{
+        const runtime=runtimeFor(this.home,{peerId})?.value;
+        if(runtime?.kind==='owned'&&runtime.id===runtimeId)commitCodexLaunchProof(store,peer,runtime);
+      });
+    },true);
     on(adapters.codex,'handoffFailed',({memberId,stage,code}:CodexHandoffFailure)=>{
       this.store.faults.failed('handoff_'+stage+':'+memberId,new BridgeError(code,'原生订阅交接未完成，原任务已保留（'+code+'）。'));
     },true);
@@ -1580,7 +1591,7 @@ export class Broker {
     const disabled=this.disabledRegistration(input);if(disabled)return disabled;
     for(const managed of this.store.peers().filter(peer=>peer.owner==='nxbridge'&&peer.host===input.host&&peer.sessionId===input.sessionId)){
       const runtime=input.host==='codex'?runtimeFor(this.home,{peerId:managed.id})?.value:undefined;
-      if(runtime)this.store.setSetting('managedLaunchProof:'+managed.id,{sessionId:managed.sessionId,runtimeId:runtime.id,configHome:runtime.configHome,executable:runtime.executable,profileId:runtime.profileId,version:runtime.version});
+      if(runtime)commitCodexLaunchProof(this.store,managed,runtime);
     }
     let child:ReturnType<typeof findClaudeChild>;
     if(input.host==='claude'&&process.platform==='linux'){
@@ -1684,7 +1695,7 @@ export class Broker {
     if(this.handoffInProgress())return true;
     if(this.noticeStartupReservation===undefined){
 
-      this.noticeStartupReservation=startupReservationPending(this.home);
+      this.noticeStartupReservation=this.observeStartupReservationNotice();
       setImmediate(()=>{this.noticeStartupReservation=undefined;}).unref();
     }
     return this.noticeStartupReservation;

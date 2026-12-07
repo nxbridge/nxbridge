@@ -9,14 +9,18 @@ import {stateDirectory} from '../storage/state-directory.js';
 import { ownedProcesses, ownedRecordState, ownedRecordPredatesBoot, currentLinuxBootId, type OwnedProcessRecord } from '../process/owned-processes.js';
 import { ownedProcessState, type OwnedIdentity, type ProcessState } from '../process/process-stop.js';
 import type { SessionProfile } from './codex/codex-session-profile.js';
+import type { LaunchProfileAffinity, LaunchProfileDecision } from './launch-profiles.js';
 
-export interface ManagedRuntime {
+export interface ManagedRuntime extends LaunchProfileAffinity {
   id:string;peerId?:string;owner:string;kind:'owned'|'legacy';state:'starting'|'ready'|'failed';
   endpoint:string;pid?:number;procStart?:string;wrapperPid?:number;wrapperProcStart?:string;
   configHome?:string;launchMethod?:string;createdAt:number;error?:string;failureCode?:string;launchSettled?:boolean;bootstrapRevision?:string;
 
+  launchReady?:true;
+
   posixLaunchOwner?:OwnedIdentity;
-  dedicated?:boolean;executable?:string;launchCommandKey?:string;version?:string;sessionId?:string;profileId?:string;authenticatedLoopback?:boolean;
+  dedicated?:boolean;launchCommandKey?:string;version?:string;sessionId?:string;authenticatedLoopback?:boolean;
+  profileSourceDecision?:LaunchProfileDecision;
 
   launchEnvironment?:{path?:string;pathExt?:string};
   sessionVerification?:{sessionId:string;profile:SessionProfile;restartSourceId?:string};
@@ -26,6 +30,24 @@ export interface ManagedRuntime {
 }
 export interface RuntimeRecord {file:string;value:ManagedRuntime}
 
+
+export function provedManagedSessionLaunch(peerId:string|undefined,sessionId:string|undefined,prior:ManagedRuntime|undefined):boolean{
+  return !!(peerId&&sessionId&&prior?.peerId===peerId&&prior.sessionId===sessionId&&prior.kind==='owned'
+    &&(prior.state==='ready'||prior.launchReady===true)&&prior.dedicated&&prior.pid&&prior.procStart&&prior.executable&&prior.configHome);
+}
+
+export function managedSessionLaunchAffinity(peerId:string|undefined,sessionId:string|undefined,prior:ManagedRuntime|undefined,affinity?:LaunchProfileAffinity):LaunchProfileAffinity{
+  if(prior&&provedManagedSessionLaunch(peerId,sessionId,prior))
+    return {executable:prior.executable,profileId:prior.profileId,profileSource:prior.profileSource};
+  return {executable:affinity?.executable??prior?.executable,profileId:affinity?.profileId??prior?.profileId,profileSource:affinity?.profileSource};
+}
+
+function preserveRuntimeReadiness(runtime:ManagedRuntime):ManagedRuntime{
+  if(runtime.kind==='owned'&&runtime.state==='ready')runtime.launchReady=true;
+  return runtime;
+}
+
+
 export function preparedLaunchEnvironment(env:NodeJS.ProcessEnv):NonNullable<ManagedRuntime['launchEnvironment']>{
   const value=(name:string)=>Object.entries(env).find(([key])=>process.platform==='win32'?key.toUpperCase()===name:key===name)?.[1];
   const path=value('PATH'),pathExt=value('PATHEXT');
@@ -33,7 +55,7 @@ export function preparedLaunchEnvironment(env:NodeJS.ProcessEnv):NonNullable<Man
 }
 
 export function writeExistingRuntime({file,value}:RuntimeRecord):void{
-  if(value.kind==='owned'){atomicJson(file,value);return;}
+  if(value.kind==='owned'){atomicJson(file,preserveRuntimeReadiness(value));return;}
   const {id,owner,kind,state,...legacy}=value;
   atomicJson(file,legacy);
 }
@@ -71,7 +93,7 @@ export function runtimeFile(home:string,id:string):string{
 export function saveManagedRuntime(home:string,value:ManagedRuntime):void{
   const file=runtimeFile(home,value.id);
   if(!existsSync(file)&&value.bootId===undefined){const bootId=currentLinuxBootId();if(bootId)value.bootId=bootId;}
-  stateDirectory(runtimeDirectory(home),0o700);atomicJson(file,value);
+  stateDirectory(runtimeDirectory(home),0o700);atomicJson(file,preserveRuntimeReadiness(value));
 }
 export function managedRuntimes(home:string):RuntimeRecord[]{
   const directory=runtimeDirectory(home),result:RuntimeRecord[]=[];
@@ -80,7 +102,7 @@ export function managedRuntimes(home:string):RuntimeRecord[]{
     const file=path.join(directory,name);let value:ManagedRuntime;
     try{value=readJson<ManagedRuntime>(file);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw new BridgeError('runtime_record_invalid','运行时记录无法读取，请保留后检查：'+file);}
     if(value.id+'.json'!==name||value.owner!==managedMarker(home))throw new BridgeError('runtime_record_invalid','运行时记录身份不符，请保留后检查：'+file);
-    result.push({file,value});
+    result.push({file,value:preserveRuntimeReadiness(value)});
   }
   const legacy=path.join(home,'run','codex-runtime.json');
   if(existsSync(legacy)){

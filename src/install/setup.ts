@@ -239,10 +239,10 @@ export function updateGuidance(reloadRequired:Record<Host,boolean>,hookTrustRequ
   ];
 
   const serving=serviceNotSwitched?.serving==='old'?'，仍由旧版照常工作，会话和消息不受影响'
-    :serviceNotSwitched?.serving==='new'?'；新版后台服务已经在运行，但这次交接的结果没能确认，会话和消息记录都保留着'
+    :serviceNotSwitched?.serving==='new'?'；新版后台服务已经在运行，但这一步的结果没能完全确认，会话和消息记录都保留着'
     :'；后台服务现在是哪个版本、能不能连上暂时确认不了，会话和消息记录都保留着';
   const base=serviceNotSwitched
-    ?`更新没有全部完成：新版运行文件和插件已经装好，但正在运行的 nxbridge 后台服务没能换成新版（${serviceNotSwitched.reason.replace(/[。.]+$/,'')}）${serving}。原工程目录可以移走或删除。`
+    ?`更新没有全部完成：新版运行文件和插件已经装好，但没能确认 nxbridge 后台服务已换成新版（${serviceNotSwitched.reason.replace(/[。.]+$/,'')}）${serving}。原工程目录可以移走或删除。`
     :'更新完成，运行文件已复制到 nxbridge 私有目录，原工程目录可以移走或删除。';
   const notice=reloadRequired.claude||reloadRequired.codex?base+'插件内容有变化，已打开的窗口按下面的步骤操作后才会用上新版本。'
     :trust?base+'插件内容没有变化，但 Codex 里 nxbridge 的 hook 还没有重新信任，请按下面的步骤确认。'
@@ -516,7 +516,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
     codexTargets={...(typeof auto==='boolean'?{autoRestartAvailable:auto}:{}),owned:affected.filter(peer=>peer.owner==='nxbridge').map(({id,name})=>({id,name})),user:affected.filter(peer=>peer.owner==='user').map(({id,name,sessionId})=>({name,...(sessionId?{sessionId}:{}),...(configOf(id)?{configHome:configOf(id)}:{})}))};
   }catch{                                    }
 
-  const failure=brokerUpdate.failure,serviceFailed=!brokerUpdate.restarted&&failure!==undefined&&!['ENOENT','ECONNREFUSED','EPIPE'].includes(failure.code??'');
+  const failure=brokerUpdate.failure,serviceFailed=!brokerUpdate.restarted&&failure!==undefined;
   const servingBuild=brokerUpdate.servingGeneration?.buildId;
 
   const serviceNotSwitched:ServiceNotSwitched|undefined=serviceFailed?{reason:failure.message,serving:!servingBuild?'unknown':servingBuild===candidate.buildId?'new':'old',

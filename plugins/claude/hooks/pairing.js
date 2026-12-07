@@ -1,9 +1,16 @@
-import { call, captureContext, OFF_TEXT } from './mod-control.js';
+import { call, captureContext, OFF_TEXT, modelTime } from './mod-control.js';
 import { inputSource, attestedHuman, refuseHuman } from './human-origin.js';
 import { modelMessage } from './errors.js';
 import { nativeForm } from './native-form.js';
 import { hostingModel, hostingText, policyText } from './hosting.js';
 import { pairPermission } from './admission.js';
+
+const validMinutes = expiresAt => Math.max(0, Math.floor((expiresAt - Date.now()) / 60000));
+
+const timeFields = (value, keys) => Object.fromEntries(keys.filter(key => value[key] != null).map(key => [key, modelTime(value[key])]));
+export const selectionModelJson = s => JSON.stringify({ ...s, ...timeFields(s, ['expires_at', 'proof_deadline']),
+  ...(Array.isArray(s.candidates) ? { candidates: s.candidates.map(c => ({ ...c, ...timeFields(c, ['observed_at', 'activity_at', 'opened_at']) })) } : {}),
+  ...(s.pair_lost ? { pair_lost: { ...s.pair_lost, ...timeFields(s.pair_lost, ['at']), ...(s.pair_lost.replacement ? { replacement: { ...s.pair_lost.replacement, ...timeFields(s.pair_lost.replacement, ['next_at']) } } : {}) } } : {}) });
 
 const serviceTier={type:'string',description:'codex service tier, forwarded as-is: standard | fast | any native tier name (eg ultrafast); codex rejects unsupported ones itself'};
 const SPEC={name:'select_partner',isDeferred:false,description:"commit user's explicit partner choice only; never choose yourself. pass saved selection_id plus either key of the candidate the user picked (action=choose) or action: create = new bg partner, cancel; after partner window closed also adopt = continue original session in bg, wait = wait for user to reopen window, unpair. create may include model, effort and service_tier for the new Codex partner",inputSchema:{type:'object',properties:{selection_id:{type:'string'},key:{type:'string'},action:{type:'string',enum:['choose','create','cancel','adopt','wait','unpair']},model:{type:'string'},effort:{anyOf:[{type:'string'},{type:'number',minimum:0}]},service_tier:serviceTier},required:['selection_id'],additionalProperties:false}};
@@ -17,7 +24,7 @@ export const setPairingInteractive=value=>{interactiveWindow=value;};
 export async function pairingStart($){tool=(await $.tool.register(SPEC)).tool;openTool=(await $.tool.register(OPEN_SPEC)).tool;profileTool=(await $.tool.register(PROFILE_SPEC)).tool;}
 
 
-export const pickInChat=result=>`user chose a Codex partner from the list; ask user which one (list below; prev=earlier bg partner, resumes its own session+context), then call select_partner with selection_id=${result.selection_id} and the key user picked; never pick yourself; valid ~${Math.max(1,Math.ceil((result.expires_at-Date.now())/60000))} min${result.pairing_code?'; or user types nxbridge pair '+result.pairing_code+' in the target window':''}. candidates: `+JSON.stringify(result.candidates.map(c=>({key:c.key,name:c.label??c.name,info:c.description,...(c.former_partner&&c.owner==='nxbridge'?{prev:true}:{})})));
+export const pickInChat=result=>`user chose a Codex partner from the list; ask user which one (list below; prev=earlier bg partner, resumes its own session+context), then call select_partner with selection_id=${result.selection_id} and the key user picked; never pick yourself; valid ${validMinutes(result.expires_at)<1?'<1':'~'+validMinutes(result.expires_at)} min${result.pairing_code?'; or user types nxbridge pair '+result.pairing_code+' in the target window':''}. candidates: `+JSON.stringify(result.candidates.map(c=>({key:c.key,name:c.label??c.name,info:c.description,...(c.former_partner&&c.owner==='nxbridge'?{prev:true}:{})})));
 
 const startPending=result=>result.status==='launch_precondition'&&result.pair_id;
 const startReason=result=>(result.launch_precondition?.message??result.message??'原因未知').trim().replace(/[。.]+$/,'');
@@ -35,7 +42,7 @@ export async function openPartnerCall($,e,next){
 export async function pairingCall($,e,next){
   if(e.tool!==tool)return next(e);
   if(e.agentId)return{deny:'partner selection: root session only'};
-  try{return{result:JSON.stringify(await call($,'selection-commit',{selection_id:e.selection_id,key:e.key,action:e.action,...profileInput(e),callId:e.tool_use_id}))};}
+  try{return{result:selectionModelJson(await call($,'selection-commit',{selection_id:e.selection_id,key:e.key,action:e.action,...profileInput(e),callId:e.tool_use_id}))};}
   catch(error){return{deny:modelMessage(error)};}
 }
 const profileInput=e=>({...(e.model!==undefined?{model:e.model}:{}),...(e.effort!==undefined?{effort:e.effort}:{}),...(e.service_tier!==undefined?{serviceTier:e.service_tier}:{})});
@@ -78,7 +85,7 @@ function existingOption(candidates,prefix='现有窗口'){
   return{label:`${prefix}（${candidates.length} 个）`,description:'接下来 Claude 会在对话里问你选哪个',action:'chat',candidates};
 }
 
-const codeHint=(selection,prefix='也可以在')=>selection.pairing_code?`${prefix}要配对的那个 Codex 窗口里输入 nxbridge pair ${selection.pairing_code}（${Math.max(1,Math.ceil((selection.expires_at-Date.now())/60000))} 分钟内有效）。`:'';
+const codeHint=(selection,prefix='也可以在')=>selection.pairing_code?`${prefix}要配对的那个 Codex 窗口里输入 nxbridge pair ${selection.pairing_code}（${validMinutes(selection.expires_at)<1?'1 分钟内过期':validMinutes(selection.expires_at)+' 分钟内有效'}）。`:'';
 export const noPairOptionsText=result=>'没有可选的 Codex 搭档：现在没有可以配对的 Codex 窗口，当前配置也禁止新建后台搭档。'+(codeHint(result,'请在')||'打开要配对的 Codex 窗口后，再运行 /nxbridge pair。');
 const noPairOptionsModel=result=>'no selectable Codex partner: no eligible window, and the current configuration disables creating a background partner; '+(result.pairing_code?'tell user to type nxbridge pair '+result.pairing_code+' in the target Codex window':'tell user to open the target Codex window and run /nxbridge pair again');
 const STATE_TEXT={ready:'空闲',busy:'忙碌',needsHuman:'等待人工处理',paused:'已暂停',offline:'离线',starting:'启动中'};

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { profileState } from './launch-profiles.js';
+import { currentLaunchProfileSource, latestLaunchObservations, profileState, type LaunchProfileAffinity } from './launch-profiles.js';
 import { desktopHostImages, relaunchHostImage } from './host-image.js';
 import { sameHostImage } from './host-launch.js';
 import { executableStamp, sessionEvidenceFile } from './session-launch.js';
@@ -10,7 +10,7 @@ import type { BridgeConfig, Peer } from '../types.js';
 import { deterministicLaunchFailure, launchReadFailureNeedsRecheck } from './launch-failure.js';
 export { deterministicLaunchFailure, launchReadFailureNeedsRecheck } from './launch-failure.js';
 
-export interface LaunchPark {code:string;fingerprint:string;configHome?:string;proof?:{executable?:string;profileId?:string}}
+export interface LaunchPark {code:string;fingerprint:string;configHome?:string;proof?:LaunchProfileAffinity}
 const fileStamp=(file:string|undefined)=>{if(!file)return null;try{const s=statSync(file);return[file,s.size,s.mtimeMs];}catch{return[file,'missing'];}};
 const codexConfigInputs=(home:string,cwd:string)=>{
   const files=[fileStamp(path.join(home,'config.toml'))];
@@ -26,19 +26,21 @@ const claudePrerequisites=(home:string,cwd:string)=>{
   catch(error){return[(error as NodeJS.ErrnoException).code??'invalid'];}
 };
 
-export function launchInputFingerprint(home:string,config:BridgeConfig,peer:Pick<Peer,'host'|'sessionId'|'cwd'>,configHome:string,proof:{executable?:string;profileId?:string}={}):string{
-  const state=profileState(home),all=[...(state.observations??[]),...state.profiles].filter(value=>value.host===peer.host&&sameDirectory(value.configHome,configHome));
+export function launchInputFingerprint(home:string,config:BridgeConfig,peer:Pick<Peer,'host'|'sessionId'|'cwd'>,configHome:string,proof:LaunchProfileAffinity={}):string{
+  const state=profileState(home),all=[...latestLaunchObservations(state),...state.profiles].filter(value=>value.host===peer.host&&sameDirectory(value.configHome,configHome));
   const exact=all.filter(value=>value.sourceSession===peer.sessionId),records=exact.length?exact:proof.executable?all.filter(value=>value.id===proof.profileId||sameHostImage(value.exe,proof.executable!,peer.host)):all;
+  const source=currentLaunchProfileSource(state,peer.host,proof.profileSource,configHome);
+  if(source&&!records.includes(source))records.push(source);
   const binary=peer.host==='codex'?config.codexBinary:config.claudeBinary,command=peer.host==='codex'?config.codexCommand:config.claudeCommand,pinHome=peer.host==='codex'?config.codexHome:config.claudeHome;
   const executables=[proof.executable,binary,...(command??[]).slice(0,2),...records.map(value=>value.exe)].filter((value):value is string=>!!value);
   let history:unknown;try{history=fileStamp(peer.sessionId?sessionEvidenceFile(peer.host,configHome,peer.sessionId):undefined);}catch(error){history=[(error as {code?:string}).code??'history_unavailable'];}
   const successors=executables.map(value=>desktopHostImages(value,peer.host)).map(value=>value?[value.version,value.images.map(executableStamp)]:null);
   const present=(directory:string)=>{try{return statSync(directory).isDirectory();}catch{return false;}};
-  const input=[peer.host,peer.sessionId,peer.cwd,configHome,pinHome,binary,command,[proof.executable,proof.profileId],present(peer.cwd),present(configHome),records.map(value=>[value.id,value.exe,value.version,value.capturedAt]),executables.flatMap(value=>[executableStamp(value),executableStamp(relaunchHostImage(value,peer.host))]),successors,history,peer.host==='codex'?codexConfigInputs(configHome,peer.cwd):claudePrerequisites(configHome,peer.cwd),fileStamp(path.join(configHome,'settings.json')),fileStamp(path.join(home,'run','background-state.json'))];
+  const input=[peer.host,peer.sessionId,peer.cwd,configHome,pinHome,binary,command,[proof.executable,proof.profileId,...(proof.profileSource?[proof.profileSource]:[])],present(peer.cwd),present(configHome),records.map(value=>[value.id,value.exe,value.version,value.capturedAt]),executables.flatMap(value=>[executableStamp(value),executableStamp(relaunchHostImage(value,peer.host))]),successors,history,peer.host==='codex'?codexConfigInputs(configHome,peer.cwd):claudePrerequisites(configHome,peer.cwd),fileStamp(path.join(configHome,'settings.json')),fileStamp(path.join(home,'run','background-state.json'))];
   return createHash('sha256').update(JSON.stringify(input)).digest('hex');
 }
-export function parkLaunchFailure(error:unknown,home:string,config:BridgeConfig,peer:Pick<Peer,'host'|'sessionId'|'cwd'>,configHome:string,proof:{executable?:string;profileId?:string}={}):LaunchPark|undefined{
+export function parkLaunchFailure(error:unknown,home:string,config:BridgeConfig,peer:Pick<Peer,'host'|'sessionId'|'cwd'>,configHome:string,proof:LaunchProfileAffinity={}):LaunchPark|undefined{
   if(!deterministicLaunchFailure(error)||launchReadFailureNeedsRecheck((error as {code?:string})?.code))return;
-  const inputs={configHome,proof:{...(proof.executable?{executable:proof.executable}:{}),...(proof.profileId?{profileId:proof.profileId}:{})}};
+  const inputs={configHome,proof:{...(proof.executable?{executable:proof.executable}:{}),...(proof.profileId?{profileId:proof.profileId}:{}),...(proof.profileSource?{profileSource:proof.profileSource}:{})}};
   return{code:(error as {code:string}).code,...inputs,fingerprint:launchInputFingerprint(home,config,peer,inputs.configHome,inputs.proof)};
 }

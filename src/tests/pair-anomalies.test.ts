@@ -7,6 +7,7 @@ import { fixture } from './support/broker-fixture.js';
 import { registration } from './support/registration.js';
 import { MOD_REVISION } from '../mod-revision.js';
 import { VERSION } from '../version.js';
+import {deliveryHealthKey} from '../broker/health/contracts.js';
 
 test('单次或被成功 hook 清除的超时不冒充信任错误，连续三次才进状态栏（第 1 档，不排队给模型）',async t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
@@ -179,9 +180,17 @@ test('MCP 注册和监测使用同一同步提醒，不能撤回仍在等回复�
   t.mock.timers.tick(120000);assert.ok(tips.syncTip(f.c,1));t.mock.timers.tick(60000);
   const detect=()=>f.broker.pairAnomalies.observe(pair,f.store.peer(f.c.id),undefined,tips.syncReminder(f.c,1));
   detect();const first=f.broker.pairAnomalies.issues(f.c.id).find(issue=>issue.kind==='busy_unanswered');assert.ok(first);
+
+  const legacy=f.store.setting<any>('pairIssues:'+f.c.id),notice=legacy.notices.find((row:any)=>row.kind==='busy_unanswered');
+  legacy.issues.find((row:any)=>row.kind==='busy_unanswered').message=first.message.replace(/(\d{2}:\d{2}:\d{2})Z/g,'$1.000Z');
+  f.store.setSetting('pairIssues:'+f.c.id,legacy);
+  const delivery=f.store.setting<any>(deliveryHealthKey(pair.id,f.x.id)),submitted=delivery.notices.find((row:any)=>row.id===notice.id);
+  submitted.message=submitted.message.replace(/(\d{2}:\d{2}:\d{2})Z/g,'$1.000Z');submitted.admitted=true;submitted.state='submitted';
+  f.store.setSetting(deliveryHealthKey(pair.id,f.x.id),delivery);
   await f.broker.dispatch('register',{...registration('claude','c',{state:'busy'}),mcpInteraction:true});
   assert.equal(f.broker.pairAnomalies.issues(f.c.id).find(issue=>issue.kind==='busy_unanswered')?.firstSeenAt,first.firstSeenAt);
   detect();assert.equal(f.store.events(0,1000).filter(event=>event.type==='health.pair.alert'&&(event.data as any).kind==='busy_unanswered').length,1,'不同入口刷新仍沿用同一条通知');
+  assert.equal(f.broker.deliveryHealth.get(pair.id,f.x.id,notice.id),undefined,'旧通知已经提交，不能因时间格式变化重新准入');
 });
 
 

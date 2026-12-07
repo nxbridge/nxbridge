@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, lstatSync } from 'node:fs';
-import { reserveBrokerStartup, startupHeldElsewhere, startupReservationPending, withBrokerStartup, assertStartupReservation, currentStartupToken, BROKER_STARTUP_LEASE_MS } from '../broker/broker-startup.js';
+import { reserveBrokerStartup, startupHeldElsewhere, startupReservationNoticeObserver, withBrokerStartup, assertStartupReservation, currentStartupToken, BROKER_STARTUP_LEASE_MS } from '../broker/broker-startup.js';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { processIdentity, liveProcess } from '../process/process.js';
@@ -13,19 +13,40 @@ import { ensureHome } from '../ipc/home.js';
 import { connectBroker, listenBroker, listenWorkerSocket } from '../ipc/ipc.js';
 
 test('提示只观察本安装未到期的预约，从缺失到释放都不改变预约',async t=>{
-  const home=temporary(t),other=temporary(t),owner=await processIdentity(process.pid);
-  assert.equal(startupReservationPending(home),false);
+  const home=temporary(t),other=temporary(t),owner=await processIdentity(process.pid),pending=startupReservationNoticeObserver(home);
+  assert.equal(pending(),false);
   assert.equal(existsSync(path.join(home,'run','broker-startup.db')),false);
   const release=await reserveBrokerStartup(home,owner);t.after(release);
-  assert.equal(startupReservationPending(home),true);
-  assert.equal(startupReservationPending(other),false);
+  assert.equal(pending(),true);
+  assert.equal(startupReservationNoticeObserver(other)(),false);
   await release();
-  assert.equal(startupReservationPending(home),false);
+  assert.equal(pending(),false);
   const crash=await reserveBrokerStartup(home,owner);t.after(crash);
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   t.mock.timers.tick(BROKER_STARTUP_LEASE_MS+1);
-  assert.equal(startupReservationPending(home),false);
+  assert.equal(pending(),false);
   await assert.rejects(crash.assertCurrent(performance.now()+1000),{code:'broker_reservation_lost'});
+});
+
+test('连续读不到预约只暂缓一个期限，实际读到预约后才重新计算',async t=>{
+  const home=temporary(t),owner=await processIdentity(process.pid),release=await reserveBrokerStartup(home,owner);
+  t.after(release);
+  const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  const lock=new DatabaseSync(path.join(home,'run','broker-startup.db'));
+  const pending=startupReservationNoticeObserver(home);
+  let now=100;
+  t.mock.method(performance,'now',()=>now);
+  try{
+    lock.exec('BEGIN EXCLUSIVE');
+    assert.equal(pending(),true);
+    now+=BROKER_STARTUP_LEASE_MS-1;assert.equal(pending(),true);
+    now++;assert.equal(pending(),false);
+    now+=BROKER_STARTUP_LEASE_MS;assert.equal(pending(),false);
+    lock.exec('ROLLBACK');
+    assert.equal(pending(),true);
+    lock.exec('BEGIN EXCLUSIVE');
+    assert.equal(pending(),true);
+  }finally{if(lock.isTransaction)lock.exec('ROLLBACK');lock.close();}
 });
 
 test('外部预约只允许对应调用方启动，重复释放不会清除后来的预约',async t=>{

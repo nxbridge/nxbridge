@@ -8,12 +8,13 @@ import {runCli} from '../../process/host-command.js';
 import { brokerCall } from '../../ipc/ipc.js';
 import { configClient } from '../../hosts/codex/stdio-codex.js';
 import {describeError} from '../../shared/errors.js';
+import {retryClock} from '../../integration/mcp/model-output.js';
 import { inspectInstallation } from '../../install/installation.js';
 import { providerRetryInfo } from '../../broker/health/turn-health.js';
 import { activeRuntime, inspectRuntime } from '../../install/runtime-install.js';
 import { launchDiagnostics, launchStatus, selectHostLaunch } from '../../hosts/host-launch.js';
 import { loopbackProxyNames, persistentEnvironment } from '../../process/environment.js';
-import { profileState } from '../../hosts/launch-profiles.js';
+import { latestLaunchObservations, profileState } from '../../hosts/launch-profiles.js';
 import {readJson} from '../../shared/files.js';
 import { execFileSync } from 'node:child_process';
 import { resolveNodeRuntime, supportedNode } from '../../install/node-runtime.js';
@@ -81,7 +82,7 @@ export async function diagnoseCurrent(selector:TargetSelector,home=bridgeHome())
       result.hooks=(hooks.data??[]).flatMap((row:any)=>row.hooks??[]).filter((hook:any)=>hook.pluginId==='nxbridge@nxbridge-local').map((hook:any)=>({event:hook.eventName,enabled:hook.enabled,trust:hook.trustStatus}));
     }catch(error){result.hooks={error:describeError(error)};}finally{await client?.close();}
   }
-  result.degraded=(ping.degraded??[]).map((value:{stage:string;count:number;retryAt:number})=>({stage:value.stage.split(':')[0],count:value.count,retryAt:value.retryAt}));
+  result.degraded=(ping.degraded??[]).map((value:{stage:string;count:number;retryAt:number})=>({stage:value.stage.split(':')[0],count:value.count,retryAt:retryClock(value.retryAt)}));
   brokerOutageState(home);result.outageLedger=brokerOutageDiagnostic(home)??null;
   return redactDiagnosticView(result);
 }
@@ -111,7 +112,7 @@ export async function diagnose(home=bridgeHome()):Promise<Record<string,unknown>
   result.holderScope='持有者核验只覆盖本安装已登记的窗口和后台；未加载 nxbridge 插件或使用其他配置目录的进程不在观察范围内。';
   let native:ReturnType<typeof managedRuntimes>[number]['value'][]=[];
   result.managedRuntimes=await section(()=>{native=managedRuntimes(home).map(record=>record.value);return Promise.all(native.map(async value=>{
-    const {launchEnvironment,...summary}=value;
+    const {launchEnvironment,profileSource,profileSourceDecision,...summary}=value;
     return{...summary,ownership:'本安装的启动记录',dedicatedProof:value.dedicated===true?'启动时已核验，停止前仍需重新核验':'尚未核验独占性',processState:await managedRuntimeState(home,value)};
   }));});
   result.background=await section(()=>backgroundState(home)??null);
@@ -120,7 +121,7 @@ export async function diagnose(home=bridgeHome()):Promise<Record<string,unknown>
     try{return[{role,...readJson<Record<string,unknown>>(file)}];}
     catch(error){return (error as NodeJS.ErrnoException).code==='ENOENT'?[]:[{role,error:'启动诊断记录无法读取：'+describeError(error)}];}
   });
-  result.ownedEnvironment=await section(()=>{const persistent=persistentEnvironment();return{receipts,warnings:(profileState(home).observations??[]).filter(value=>native.some(runtime=>runtime.pid===value.sourcePid&&runtime.procStart===value.sourceGeneration)).flatMap(value=>loopbackProxyNames(value.env).filter(key=>value.env[key]!==persistent[key]).map(key=>({host:value.host,pid:value.sourcePid,variable:key,message:'检测到窗口使用了一个系统环境里没有设置的本地代理（来自窗口登记时的记录，不是实时读取）。如果后台会话连不上模型服务，先检查这个代理。'})))};});
+  result.ownedEnvironment=await section(()=>{const persistent=persistentEnvironment();return{receipts,warnings:latestLaunchObservations(profileState(home)).filter(value=>native.some(runtime=>runtime.pid===value.sourcePid&&runtime.procStart===value.sourceGeneration)).flatMap(value=>loopbackProxyNames(value.env).filter(key=>value.env[key]!==persistent[key]).map(key=>({host:value.host,pid:value.sourcePid,variable:key,message:'检测到窗口使用了一个系统环境里没有设置的本地代理（来自窗口登记时的记录，不是实时读取）。如果后台会话连不上模型服务，先检查这个代理。'})))};});
   const compatibility:Partial<Record<Host,ReturnType<typeof versionCompatibility>>>={};
   const probeVersion=async(host:Host)=>{
     const launch=selectHostLaunch(host,config,{home}),version=(await runCli(host,['--version'],{launch,home})).trim(),reported=launchDiagnostics(launch).text(version);

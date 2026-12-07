@@ -942,14 +942,24 @@ test('Mod 唯一已打开候选也先问：点名该窗口，可新建或暂不�
   assert.equal(h.calls.find(c=>c.operation==='selection-commit')?.action,'cancel');
 });
 
+test('非交互待选结果交给模型时时间只到秒，key 和代次原样',async()=>{
+  const h=await harness();await h.run('session.start',{});
+  h.response('send',{status:'selection_required',selection_id:'plain',expires_at:Date.parse('2026-12-07T07:45:53.999Z'),candidates:[{key:'k.1',generation:'134410862921703901',label:'窗口甲',description:'空闲',observed_at:Date.parse('2026-12-07T07:35:53.082Z'),activity_at:null,opened_at:'2026-12-07T07:30:01.500Z'}],pair_lost:{pair_id:'old',at:Date.parse('2026-12-07T07:00:00.700Z'),replacement:{state:'uncertain',member_id:'m',next_at:Number.MAX_SAFE_INTEGER}},allowed_actions:['choose','cancel']});
+  const result=await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'正文',tool_use_id:'plain-send'});
+  const shown=JSON.parse(result.result.message);
+  assert.equal(shown.expires_at,'2026-12-07T07:45:53Z','截断不进位');assert.equal(shown.candidates[0].observed_at,'2026-12-07T07:35:53Z');assert.equal(shown.candidates[0].opened_at,'2026-12-07T07:30:01Z');assert.equal(shown.candidates[0].activity_at,null);
+  assert.equal(shown.candidates[0].key,'k.1');assert.equal(shown.candidates[0].generation,'134410862921703901');
+  assert.equal(shown.pair_lost.at,'2026-12-07T07:00:00Z');assert.equal(shown.pair_lost.replacement.next_at,Number.MAX_SAFE_INTEGER,'无法表示的时间原样保留');
+});
+
 test('Mod 选择框只选大类：多个现有窗口交给 AI 在对话里问用户，消息暂存不提交',async()=>{
   const h=await harness();await h.run('session.start',{isInteractive:true});
-  h.response('send',{status:'selection_required',selection_id:'many',pairing_code:'4321',expires_at:Date.now()+600000,candidates:[{key:'a',label:'窗口甲',description:'空闲'},{key:'b',label:'窗口乙',description:'忙碌'}],allowed_actions:['choose','create','cancel']});
+  h.response('send',{status:'selection_required',selection_id:'many',pairing_code:'4321',expires_at:Date.now()+570000,candidates:[{key:'a',label:'窗口甲',description:'空闲'},{key:'b',label:'窗口乙',description:'忙碌'}],allowed_actions:['choose','create','cancel']});
   let asked:any;h.nativeResult((input:any)=>{asked=input.questions[0];return{result:{answers:{[asked.question]:'现有窗口（2 个）'}}};});
   h.response('selection-get',{status:'pending'});
   const result=await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'正文',tool_use_id:'many-send'});
-  assert.deepEqual(asked.options.map((o:any)=>o.label),['现有窗口（2 个）','新建后台 Codex','暂不配对']);assert.doesNotMatch(JSON.stringify(asked.options),/窗口甲/);assert.match(asked.question,/2 个还没配对.*也可以在要配对的那个 Codex 窗口里输入 nxbridge pair 4321（10 分钟内有效）/);
-  assert.equal(result.result.success,false);assert.match(result.result.message,/ask user which one.*select_partner.*selection_id=many.*never pick yourself.*nxbridge pair 4321.*"key":"a","name":"窗口甲"/);
+  assert.deepEqual(asked.options.map((o:any)=>o.label),['现有窗口（2 个）','新建后台 Codex','暂不配对']);assert.doesNotMatch(JSON.stringify(asked.options),/窗口甲/);assert.match(asked.question,/2 个还没配对.*也可以在要配对的那个 Codex 窗口里输入 nxbridge pair 4321（9 分钟内有效）/);
+  assert.equal(result.result.success,false);assert.match(result.result.message,/ask user which one.*select_partner.*selection_id=many.*never pick yourself.*nxbridge pair 4321.*"key":"a","name":"窗口甲"/);assert.match(result.result.message,/valid ~9 min/,'剩余分钟向下取整');
   assert.equal(result.result.display,'等你告诉 Claude 要配哪个 Codex 窗口');assert.equal(h.calls.some(c=>c.operation==='selection-commit'),false);
 });
 
@@ -1480,7 +1490,7 @@ test('Mod 配对被意外解除时状态栏和 ListAgents 陈述原因与恢复�
   h.response('status',{paired:false,pair_lost:lost});await h.tick();
   assert.equal(h.statuses.at(-1),'与 Codex 的配对被意外解除（后台服务被关停），下次发信时可选择恢复原搭档');
   const listing=(await h.run('tool.call',{tool:'ListAgents'},async()=>original)).result.listing;
-  assert.match(listing,/former pair old-pair \(后台 Codex\) ended involuntarily: broker_shutdown by test cleanup pid 7 at 2026-11-03T08:29:11\.000Z; restore resumable via `nxbridge pair --restore old-pair`/);
+  assert.match(listing,/former pair old-pair \(后台 Codex\) ended involuntarily: broker_shutdown by test cleanup pid 7 at 2026-11-03T08:29:11Z; restore resumable via `nxbridge pair --restore old-pair`/);
   assert.doesNotMatch(listing,/pairs on demand/);
   h.response('status',{paired:false,pair_lost:{...lost,reason:'future_reason',restore_state:'gone'}});await h.tick();
   assert.equal(h.statuses.at(-1),'与 Codex 的配对被意外解除（原因未知），原会话已不存在，下次发信可新建搭档');
@@ -1920,9 +1930,9 @@ test('Mod 用户或子代理提问原生，不会创建搭档问题；答题注�
   let native=0;await h.run('tool.call',{tool:'AskUserQuestion',questions:[]},async()=>{native++;return{result:{answers:{问题:'用户'}}};});
   await h.run('tool.call',{tool:'AskUserQuestion',agentId:'child',questions:[]},async()=>{native++;return{};});
   assert.equal(native,2);assert.ok(!h.calls.some(c=>c.operation==='create'));assert.ok(!h.calls.some(c=>c.question_diagnostics),'用户自己的提问不上报来源诊断');
-  h.response('answer',{request_id:'q',status:'answered'});
+  h.response('answer',{request_id:'q',status:'answered',expires_at:'2026-12-07T07:35:53.982Z'});
   const answered=await h.run('tool.call',{tool:'mcp__nxbridge__answer_question',request_id:'q',answers:{问题:'答案'},rationale:'理由',tool_use_id:'answer'});
-  assert.equal(JSON.parse(answered.result).status,'answered');assert.equal(h.calls.at(-1).callId,'answer');
+  assert.equal(JSON.parse(answered.result).status,'answered');assert.equal(JSON.parse(answered.result).expires_at,'2026-12-07T07:35:53Z','给模型的期限只到秒，截断不进位');assert.equal(h.calls.at(-1).callId,'answer');
 });
 
 test('Mod 升级用保存的问题原生提问，经内部入口回填，重试不再弹表单',async()=>{

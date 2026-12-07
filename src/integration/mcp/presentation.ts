@@ -1,5 +1,5 @@
 import { brokerCall } from '../../ipc/ipc.js';
-import {delay} from '../../shared/time.js';
+import {delay,displayTimestamp} from '../../shared/time.js';
 import {describeError} from '../../shared/errors.js';
 import {hostLabel,type DeliveryState,type Host,type Message,type Peer} from '../../types.js';
 import type { PartnerQuestion } from './questions.js';
@@ -40,10 +40,10 @@ export const terminalText=(value:string)=>value.replace(/[\u0000-\u0008\u000b-\u
 
 export function formatMessage(message:Message,peers:Peer[]):string{
   const name=(id:string)=>terminalText(peers.find(p=>p.id===id)?.name??id);
-  return `[${new Date(message.createdAt).toISOString()}] ${name(message.from)} → ${name(message.to)} · ${DELIVERY_LABELS[message.state]}\n消息 ${message.id}${message.inReplyTo?' · 回复 '+message.inReplyTo:''}${message.via?' · 经 '+terminalText(message.via):''}\n${terminalText(message.body)}\n${message.evidence?'证据：'+terminalText(message.evidence)+'\n':''}${message.error?'待处理：'+terminalText(message.error)+'\n':''}`;
+  return `[${displayTimestamp(message.createdAt)}] ${name(message.from)} → ${name(message.to)} · ${DELIVERY_LABELS[message.state]}\n消息 ${message.id}${message.inReplyTo?' · 回复 '+message.inReplyTo:''}${message.via?' · 经 '+terminalText(message.via):''}\n${terminalText(message.body)}\n${message.evidence?'证据：'+terminalText(message.evidence)+'\n':''}${message.error?'待处理：'+terminalText(message.error)+'\n':''}`;
 }
 export function formatQuestion(q:PartnerQuestion):string{
-  return terminalText(`问题 ${q.id} · ${q.status}${q.status==='pending'?' · 等待搭档':''}\n截止 ${new Date(q.expiresAt).toISOString()}\n${q.items.map(item=>`${item.id} ${item.header}：${item.question}${item.multiSelect?'（多选）':''}\n${(item.options??[]).map(option=>`- ${option.label}：${option.description}${option.preview?'\n'+option.preview:''}`).join('\n')}`).join('\n')}\n${q.status==='timed_out'?'搭档未答复。可自行决定改问用户或重新提问。\n':''}${q.answers?'答案：'+JSON.stringify(q.answers)+'\n来源：'+JSON.stringify(q.source)+'\n理由：'+q.rationale+'\n':''}`);
+  return terminalText(`问题 ${q.id} · ${q.status}${q.status==='pending'?' · 等待搭档':''}\n截止 ${displayTimestamp(q.expiresAt)}\n${q.items.map(item=>`${item.id} ${item.header}：${item.question}${item.multiSelect?'（多选）':''}\n${(item.options??[]).map(option=>`- ${option.label}：${option.description}${option.preview?'\n'+option.preview:''}`).join('\n')}`).join('\n')}\n${q.status==='timed_out'?'搭档未答复。可自行决定改问用户或重新提问。\n':''}${q.answers?'答案：'+JSON.stringify(q.answers)+'\n来源：'+JSON.stringify(q.source)+'\n理由：'+q.rationale+'\n':''}`);
 }
 
 

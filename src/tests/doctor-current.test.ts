@@ -58,9 +58,11 @@ test('只读诊断仅向本配对配置查询原生 hooks，不写信任、不�
   const home=temporary(t),configHome=temporary(t),script=path.join(home,'diagnostic-control.mjs');await ensureHome(home);
   writeFileSync(script,"import{createInterface}from'node:readline';createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.id)console.log(JSON.stringify({id:m.id,result:m.method==='initialize'?"+JSON.stringify(codexInitializeResult)+":m.method==='hooks/list'?{data:[{hooks:[{pluginId:'nxbridge@nxbridge-local',eventName:'userPromptSubmit',enabled:true,trustStatus:'trusted'},{pluginId:'other',eventName:'SECRET'}]}]}:{}}));});",'utf8');
   writeFileSync(path.join(home,'config.json'),JSON.stringify({codexBinary:script}),'utf8');
-  const server=await listenBroker(home,async method=>{if(method==='ping')return{runtime:{buildId:'test'}};if(method==='shutdown')return{stopped:true};assert.equal(method,'doctor.current');return{status:{paired:true,pair_id:'only-pair'},codex:{cwd:configHome,configHome}};});t.after(()=>server.close());
+  const retryAt=Date.parse('2026-12-07T08:00:00.982Z');
+  const server=await listenBroker(home,async method=>{if(method==='ping')return{runtime:{buildId:'test'},degraded:[{stage:'retry:internal',count:1,retryAt},{stage:'paused',count:2,retryAt:0}]};if(method==='shutdown')return{stopped:true};assert.equal(method,'doctor.current');return{status:{paired:true,pair_id:'only-pair'},codex:{cwd:configHome,configHome}};});t.after(()=>server.close());
   const result:any=await diagnoseCurrent({native:{host:'claude',pid:1,procStart:'verified'}},home);
   assert.equal(result.status.pair_id,'only-pair');assert.deepEqual(result.hooks,[{event:'userPromptSubmit',enabled:true,trust:'trusted'}]);assert.doesNotMatch(JSON.stringify(result),/SECRET/);
+  assert.deepEqual(result.degraded,[{stage:'retry',count:1,retryAt:'2026-12-07T08:00:00Z'},{stage:'paused',count:2,retryAt:0}]);
 });
 
 test('可自行处理的异常给出准确 Bash 命令与边界；信任和用户窗口不指向自动重启',t=>{

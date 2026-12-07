@@ -25,7 +25,8 @@ for(const count of [0,1,4,5,8])test(`压缩窗口有 ${count} 条：只附回最
   assert.ok(text.length<=RECOVERY_DIGEST_LIMIT);assert.ok(!text.includes(outside.id)&&!text.includes(unobserved.id));
   for(const [index,row]of rows.entries()){
     const message=messages.slice(-5)[index]!;assert.equal(row.meta.direction,message.from===f.x.id?'outgoing':'incoming');
-    assert.equal(row.meta.created_at,new Date(message.createdAt).toISOString());assert.equal(row.meta.in_reply_to,null);
+    assert.match(row.meta.created_at,/T\d{2}:\d{2}:\d{2}Z$/);
+    assert.equal(Date.parse(row.meta.created_at),Math.floor(message.createdAt/1000)*1000);assert.equal(row.meta.in_reply_to,null);
   }
   assert.equal(f.store.messages().length,count+2);assert.ok(f.store.messages().every(m=>m.attempts===0));
 });

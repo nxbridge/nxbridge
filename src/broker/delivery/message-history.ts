@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import {displayTimestamp} from '../../shared/time.js';
 import type { Store } from '../../storage/store.js';
 import { References } from './references.js';
 import {BridgeError} from '../../shared/errors.js';
@@ -15,7 +16,7 @@ export function readMessages(store:Store,peer:Peer,input:unknown){
     try{
       const message=store.message(id),pair=store.pairById(message.pairId);
       if(!pair||pair[peer.host]!==peer.id||message.from!==peer.id&&message.to!==peer.id){unavailable.push(id);continue;}
-      messages.push({message_id:id,pair_id:pair.id,from:modelPeerName(store.peer(message.from)),to:modelPeerName(store.peer(message.to)),direction:message.from===peer.id?'outgoing':'incoming',message:references.message(message),state:message.state,created_at:new Date(message.createdAt).toISOString(),...(message.inReplyTo?{in_reply_to:message.inReplyTo}:{})});
+      messages.push({message_id:id,pair_id:pair.id,from:modelPeerName(store.peer(message.from)),to:modelPeerName(store.peer(message.to)),direction:message.from===peer.id?'outgoing':'incoming',message:references.message(message),state:message.state,created_at:displayTimestamp(message.createdAt),...(message.inReplyTo?{in_reply_to:message.inReplyTo}:{})});
     }catch(error){
       if(!(error instanceof BridgeError)||!['message_missing','ref_missing'].includes(error.code))throw error;
       unavailable.push(id);

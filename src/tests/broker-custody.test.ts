@@ -1,6 +1,7 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {Broker,type Adapters} from '../broker/coordinator.js';
 import {reserveBrokerStartup} from '../broker/broker-startup.js';
 import type {ParkedCustody} from '../broker/broker-custody.js';
@@ -77,10 +78,16 @@ test('交接预约与准备期间只暂缓过时协调器的模型提醒，状�
   const observe=()=>broker.pairAnomalies.observe(pair,peer);
   const alertCount=()=>store.events().filter(event=>event.type==='health.pair.alert'&&(event.data as {factKey?:string}).factKey==='service_outdated').length;
   const release=await reserveBrokerStartup(home,await processIdentity(process.pid));t.after(release);
-  observe();assert.equal(alertCount(),0);
-  assert.equal(broker.pairAnomalies.issues(peer.id).find(issue=>issue.factKey==='service_outdated')?.tier,1);
-  assert.ok(status().capabilities.integrationIssues.some(issue=>issue.state==='service_outdated'&&issue.retry_command==='nxbridge update'));
-  assert.throws(()=>guard.guard(peer,endpoint),{code:'service_outdated'});
+  const deferred=()=>{
+    observe();assert.equal(alertCount(),0);
+    assert.equal(broker.pairAnomalies.issues(peer.id).find(issue=>issue.factKey==='service_outdated')?.tier,1);
+    assert.ok(status().capabilities.integrationIssues.some(issue=>issue.state==='service_outdated'&&issue.retry_command==='nxbridge update'));
+    assert.throws(()=>guard.guard(peer,endpoint),{code:'service_outdated'});
+  };
+  deferred();await yieldToIo();
+  const lock=new DatabaseSync(path.join(home,'run','broker-startup.db'));
+  try{lock.exec('BEGIN EXCLUSIVE');deferred();}
+  finally{if(lock.isTransaction)lock.exec('ROLLBACK');lock.close();}
   await release();await yieldToIo();
   observe();assert.equal(alertCount(),1);
   offering=true;

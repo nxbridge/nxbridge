@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import {atomicJson,sameDirectory} from '../shared/files.js';
 import {bridgeHome} from '../shared/local-paths.js';
 import {resolveCli,runCli,type Executable} from '../process/host-command.js';
-import { chooseUserProfile, profileAvailability, profileMetadata, profileState, type LaunchProfile } from './launch-profiles.js';
+import { chooseUserProfile, currentLaunchProfileSource, latestLaunchObservations, profileAvailability, profileMetadata, profileState, type LaunchProfile, type LaunchProfileAffinity, type LaunchProfileDecision } from './launch-profiles.js';
 import { cleanInstanceEnvironment, foregroundEnvironment, environmentPath, configHomeFor, loopbackProxyNames, neutralEnvironment, persistentEnvironment, referencedAuthEnvironment, type EnvironmentReport } from '../process/environment.js';
 import {BridgeError} from '../shared/errors.js';
 import {type BridgeConfig,type Host} from '../types.js';
@@ -20,8 +20,9 @@ import { codexPackageEnvironment } from './codex/codex-package.js';
 import { profileVersionSupported } from './host-version.js';
 import { claudeLaunchArgs } from '../broker/profiles/profile-arguments.js';
 
-export interface HostLaunch {host:Host;executable:Executable;configHome:string;cwd:string;env:NodeJS.ProcessEnv;method:'command'|'pin'|'paired-profile'|'profile'|'daemon'|'fallback';notes:string[];profile?:LaunchProfile;environment:EnvironmentReport;updatedFrom?:string;version?:string;selectionReason?:string;explicitExecutable?:boolean}
-export interface HostLaunchOptions {cwd?:string;home?:string;baseline?:NodeJS.ProcessEnv;current?:NodeJS.ProcessEnv;sessionId?:string;configHome?:string;requesterSession?:string;executable?:string;profileId?:string;foreground?:boolean;record?:LaunchProfile;unobserved?:boolean}
+export interface HostLaunch {host:Host;executable:Executable;configHome:string;cwd:string;env:NodeJS.ProcessEnv;method:'command'|'pin'|'paired-profile'|'profile'|'daemon'|'fallback';notes:string[];profile?:LaunchProfile;environmentProfile?:LaunchProfile;environment:EnvironmentReport;updatedFrom?:string;version?:string;selectionReason?:string;explicitExecutable?:boolean;profileSourceDecision?:LaunchProfileDecision}
+export interface HostLaunchOptions extends LaunchProfileAffinity {cwd?:string;home?:string;baseline?:NodeJS.ProcessEnv;current?:NodeJS.ProcessEnv;sessionId?:string;configHome?:string;requesterSession?:string;foreground?:boolean;record?:LaunchProfile;unobserved?:boolean}
+export const launchEnvironmentProfile=(launch:HostLaunch)=>launch.environmentProfile??launch.profile;
 export const homeKey=(host:Host)=>host==='codex'?'codexHome':'claudeHome';
 const binaryKey=(host:Host)=>host==='codex'?'codexBinary':'claudeBinary';
 export const commandKey=(host:Host)=>host==='codex'?'codexCommand':'claudeCommand';
@@ -47,21 +48,28 @@ export const codexTerminalVariables=['TERM_PROGRAM','TERM_PROGRAM_VERSION','GHOS
 
 export function selectHostLaunch(host:Host,config:BridgeConfig,options:HostLaunchOptions={},state=profileState(options.home??bridgeHome())):HostLaunch{
   const home=options.home??bridgeHome(),cwd=path.resolve(options.cwd??process.cwd()),current=options.current??process.env,live=options.foreground?foregroundEnvironment(current):undefined,base=options.baseline??live?.env??persistentEnvironment();
-  const observations=state.observations??[],matches=options.sessionId?observations.filter(value=>value.host===host&&value.sourceSession===options.sessionId&&(!options.configHome||sameDirectory(value.configHome,options.configHome))):[];
-  const bound=options.record??(options.profileId
+  const observations=latestLaunchObservations(state),matches=options.sessionId?observations.filter(value=>value.host===host&&value.sourceSession===options.sessionId&&(!options.configHome||sameDirectory(value.configHome,options.configHome))):[];
+  const source=currentLaunchProfileSource(state,host,options.profileSource,options.configHome);
+  const sourceEntry=source&&(!options.executable||sameHostImage(source.exe,options.executable,host))?source:undefined;
+  const bound=options.record??sourceEntry??(options.profileId
     ?[...observations,...state.profiles].find(value=>value.id===options.profileId&&value.host===host&&(!options.configHome||sameDirectory(value.configHome,options.configHome))&&(!options.executable||sameHostImage(value.exe,options.executable,host)))
     :matches.sort((a,b)=>b.capturedAt-a.capturedAt)[0]);
   const command=config[commandKey(host)],binary=config[binaryKey(host)],pinHome=config[homeKey(host)];
   const mismatch=options.record&&(options.record.host!==host||options.configHome&&!sameDirectory(options.record.configHome,options.configHome)||options.executable&&!sameHostImage(options.record.exe,options.executable,host));
   if(!command&&!binary&&(mismatch||options.profileId&&!bound&&!options.executable))throw new BridgeError('launch_profile_missing',`原来选定的 ${host} 启动记录和现在的配置目录或程序对不上，没有改用别的记录。在系统终端运行 nxbridge config set hosts.${host}.binary <程序完整路径> 指定程序；或者另选搭档。`);
   const picked=!command&&!binary&&!pinHome&&!options.unobserved?(options.foreground&&!options.sessionId&&!options.executable&&!options.profileId?{notes:[]}:bound?{profile:bound,notes:[]}:options.sessionId||options.executable?{notes:[]}:chooseUserProfile(home,host,cwd,state)):{notes:[]},profile=picked.profile;
+
+  const fromSource=source&&!command&&!binary&&!pinHome&&!live&&(profile?sameDirectory(profile.configHome,source.configHome):options.executable&&options.configHome)?source:undefined;
+  const environmentProfile=fromSource??profile;
   let env:NodeJS.ProcessEnv,environment:EnvironmentReport,method:HostLaunch['method'],executable:Executable,configHome:string;
   const notes=[...picked.notes];
-  if(profile){
-    const image=relaunchHostImage(profile.exe,host);
+  if(environmentProfile){
+    const image=relaunchHostImage(profile?.exe??options.executable!,host);
     if(!existsSync(image))throw missingLaunch(host,'exe',image);
-    if(!existsSync(profile.configHome))throw missingLaunch(host,'home',profile.configHome);
-    const clean=live??(profile.kind?neutralEnvironment():cleanInstanceEnvironment(profile.env));env=clean.env;environment=clean.report;configHome=profile.configHome;executable={command:image,prefix:[]};method=profile.kind==='daemon'?'daemon':state.preferred[host]===profile.sourceSession?'paired-profile':'profile';
+    if(!existsSync(environmentProfile.configHome))throw missingLaunch(host,'home',environmentProfile.configHome);
+    const clean=live??(environmentProfile.kind?neutralEnvironment():cleanInstanceEnvironment(environmentProfile.env));
+    env=clean.env;environment=clean.report;configHome=profile?.configHome??environmentProfile.configHome;executable={command:image,prefix:[]};
+    method=environmentProfile.kind==='daemon'?'daemon':state.preferred[host]===environmentProfile.sourceSession?'paired-profile':'profile';
   }else{
     const neutral=live??(options.baseline?{env:base,report:{source:'injected-test-baseline',dropped:[],replaced:[],inheritedLoopbackProxy:[]} as EnvironmentReport}:neutralEnvironment());
     const recordedHome='configHome' in picked?picked.configHome:undefined;
@@ -84,7 +92,7 @@ export function selectHostLaunch(host:Host,config:BridgeConfig,options:HostLaunc
   if(options.executable&&!command&&!binary)executable={command:relaunchHostImage(options.executable,host),prefix:[]};
   if(host==='codex'&&!options.foreground){
     const requester=options.requesterSession?[...observations,...state.profiles].filter(value=>value.host==='claude'&&value.sourceSession===options.requesterSession).sort((a,b)=>b.capturedAt-a.capturedAt)[0]:undefined;
-    const terminal=requester??profile??bound??chooseUserProfile(home,'codex',cwd,state).profile;
+    const terminal=requester??environmentProfile??bound??chooseUserProfile(home,'codex',cwd,state).profile;
     for(const key of codexTerminalVariables){delete env[key];if(terminal?.env[key]!==undefined)env[key]=terminal.env[key];}
   }
   if(host==='codex')env=codexPackageEnvironment(executable,env);
@@ -96,8 +104,9 @@ export function selectHostLaunch(host:Host,config:BridgeConfig,options:HostLaunc
     notes.push(desktop&&!existsSync(updatedFrom)?`记录的 Claude 桌面端自带程序（${oldVersion}）已被桌面端更新删除，改用同一目录里的新版本 ${desktop.version}：${executable.command}；启动时会再核验版本。`:`记录的 ${host} 程序已被同一安装渠道的更新替换，改用 ${executable.command}；启动时会再核验版本。`);
   }
   if(desktop&&desktop.images.length>1)notes.push(`Claude 桌面端 ${desktop.version} 目录下有 ${desktop.images.length} 份程序，启动时会先核验它们的版本和架构一致，再固定选用其中一份。`);
-  const selectionReason=method==='pin'&&!binary?`配置目录用你固定的 ${configHome}；程序没有固定，用${process.platform==='win32'?'系统保存的环境变量和 PATH':'当前进程继承并过滤会话变量后的环境和 PATH'}中的 ${executable.command}`:method==='command'||method==='pin'?'沿用用户显式固定的启动入口':method==='paired-profile'?'沿用用户明确选择的配对窗口入口':profile?'同配置目录优先采用已记录较新版本；实际新建后台前重新探测版本。来源：'+launchSource(profile.exe,profile.kind)+'（'+profile.version+'）':'尚无可用启动记录，使用当前有效 PATH 入口';
-  return{host,executable,configHome,cwd,env,method,notes,profile,environment,selectionReason,explicitExecutable:!!(command||binary),...(updatedFrom?{updatedFrom}:{})};
+  const selectionReason=method==='pin'&&!binary?`配置目录用你固定的 ${configHome}；程序没有固定，用${process.platform==='win32'?'系统保存的环境变量和 PATH':'当前进程继承并过滤会话变量后的环境和 PATH'}中的 ${executable.command}`:method==='command'||method==='pin'?'沿用用户显式固定的启动入口':method==='paired-profile'?'沿用用户明确选择的配对窗口入口':profile?'同配置目录优先采用已记录较新版本；实际新建后台前重新探测版本。来源：'+launchSource(profile.exe,profile.kind)+'（'+profile.version+'）':environmentProfile?'沿用原来源窗口的启动环境。':'尚无可用启动记录，使用当前有效 PATH 入口';
+  return{host,executable,configHome,cwd,env,method,notes,profile,environment,selectionReason,explicitExecutable:!!(command||binary),
+    ...(environmentProfile!==profile?{environmentProfile}:{}),...(updatedFrom?{updatedFrom}:{})};
 }
 
 export function launchSource(executable:string,kind?:LaunchProfile['kind']):string{return /[\\/]ChatGPT\.app[\\/]/i.test(executable)?'ChatGPT 应用自带':/[\\/](?:Cellar|Caskroom|opt)[\\/]/.test(executable)?'Homebrew':kind==='daemon'||/[\\/]app-server-daemon[\\/]/.test(executable)?'daemon':kind==='managed'?'已核验托管入口':executable;}
@@ -112,8 +121,8 @@ export function launchStatus(home:string,config:BridgeConfig,cwd=process.cwd()){
   const state=profileState(home),selections=Object.fromEntries((['codex','claude'] as const).map(host=>{try{return[host,launchMetadata(selectHostLaunch(host,config,{cwd,home},state))];}catch(error){return[host,{error:redactDiagnosticText(error instanceof Error?error.message:String(error))}];}}));
   const background=claudeBackground(home,config),claude=selections.claude;
   const metadata=(profile:LaunchProfile)=>({...profileMetadata(profile),availability:profileAvailability(profile)});
-  const stale=[...state.profiles,...(state.observations??[])].some(value=>!profileAvailability(value).available);
-  return{profiles:state.profiles.map(metadata),observations:(state.observations??[]).map(metadata),selections,...(stale?{notice:'失效的旧记录会保留，只是不再选用，不用手动清理。'}:{}),claudeBackground:background??null,...('configHome' in claude?{claudeAutonomy:claudeLaunchPrerequisite(claude.configHome,cwd)}:{})};
+  const observations=latestLaunchObservations(state),stale=[...state.profiles,...observations].some(value=>!profileAvailability(value).available);
+  return{profiles:state.profiles.map(metadata),observations:observations.map(metadata),selections,...(stale?{notice:'失效的旧记录会保留，只是不再选用，不用手动清理。'}:{}),claudeBackground:background??null,...('configHome' in claude?{claudeAutonomy:claudeLaunchPrerequisite(claude.configHome,cwd)}:{})};
 }
 
 export async function prepareOwnedLaunch(launch:HostLaunch):Promise<HostLaunch>{
@@ -124,7 +133,7 @@ export async function prepareOwnedLaunch(launch:HostLaunch):Promise<HostLaunch>{
     if(!profileVersionSupported(stdout,stdout))throw new BridgeError('launch_profile_missing',`${launch.host} 安装渠道里的新版本 ${launch.executable.command} 没有报出可识别的版本号，所以没有用它启动。可能是更新还没完成，完成后会自动重试；也可以在系统终端运行 nxbridge config set hosts.${launch.host}.binary <程序完整路径>。`);
     launch.version=stdout.trim();
   }
-  if(launch.profile)for(const name of loopbackProxyNames(launch.env)){
+  if(launchEnvironmentProfile(launch))for(const name of loopbackProxyNames(launch.env)){
     const url=new URL(launch.env[name]!),hostname=url.hostname.replace(/^\[|\]$/g,'');
     const live=await new Promise<boolean>(resolve=>{const socket=net.createConnection({host:hostname,port:Number(url.port|| (url.protocol==='https:'?443:80))});const finish=(ok:boolean)=>{socket.destroy();resolve(ok);};socket.setTimeout(1000,()=>finish(false));socket.once('connect',()=>finish(true));socket.once('error',()=>finish(false));});
     if(!live)throw new BridgeError('launch_proxy_unavailable',`记录中 ${launch.host} 使用的本地代理（${name}）现在连不上，未启动，也没有替换代理。请先恢复该代理；如果它由启动包装器提供，建议用 setup 把启动命令设为该包装器，每次启动都重新运行它。`);

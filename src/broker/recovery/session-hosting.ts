@@ -5,8 +5,9 @@ import type { SessionPolicy } from '../../hosts/codex/codex-session-profile.js';
 import { assertSessionProfileAvailable, waitForSessionProfile, sessionFile } from '../../hosts/codex/codex-session-profile.js';
 import { timeCodexRestart, traceCodexRestartTarget, withCodexRestartTiming } from '../../hosts/codex/codex-restart-timing.js';
 import {sameDirectory} from '../../shared/files.js';
-import { prepareOwnedLaunch } from '../../hosts/host-launch.js';
+import { launchEnvironmentProfile, prepareOwnedLaunch } from '../../hosts/host-launch.js';
 import { selectSessionLaunch } from '../../hosts/session-launch.js';
+import { launchProfileSource, type LaunchProfileAffinity } from '../../hosts/launch-profiles.js';
 export { profileVersionSupported } from '../../hosts/host-version.js';
 import type { CodexServiceTierPauseDetail } from '../../hosts/codex/codex-service-tier.js';
 import { managedRuntimes, runtimeFor, managedRuntimeState, managedRuntimeNativeState, removeManagedRuntime, saveManagedRuntime, type ManagedRuntime, type RuntimeRecord } from '../../hosts/managed-runtimes.js';
@@ -163,8 +164,11 @@ export class SessionTransfers {
         if(!profile.verified)throw new BridgeError('session_not_found','原配置目录中没有可核验的同 ID 持久历史；未创建新会话。');
         if(profile.settings.cwd&&!sameDirectory(profile.settings.cwd,peer.cwd)||!profile.settings.cwd&&profile.meta.cwd&&!sameDirectory(profile.meta.cwd,peer.cwd))throw new BridgeError('cwd_mismatch',`原生会话目录为 ${profile.settings.cwd??profile.meta.cwd}，成员目录为 ${peer.cwd}；请先在原窗口选择。`);
         await this.assertNoExternalHolder(peer);guard();
-        const affinity=this.store.setting<any>('managedLaunchProof:'+peer.id),launch=await prepareOwnedLaunch(await selectSessionLaunch('codex',this.config,{home:this.home,sessionId:id,configHome:home,cwd:peer.cwd,...(affinity?.executable?{executable:affinity.executable,profileId:affinity.profileId}:{})},{writer:profile.meta.cli_version}));
-        guard();this.store.setSetting('managedLaunchProof:'+peer.id,{sessionId:id,configHome:home,executable:launch.executable.command,profileId:launch.profile?.id,version:launch.version!.trim(),adopted:true});
+        const affinity=this.store.setting<LaunchProfileAffinity>('managedLaunchProof:'+peer.id),launch=await prepareOwnedLaunch(await selectSessionLaunch('codex',this.config,{home:this.home,sessionId:id,configHome:home,cwd:peer.cwd,
+          ...(affinity?.executable?{executable:affinity.executable,profileId:affinity.profileId,profileSource:affinity.profileSource}:{})},{writer:profile.meta.cli_version}));
+
+        const environmentProfile=launchEnvironmentProfile(launch);
+        guard();this.store.setSetting('managedLaunchProof:'+peer.id,{sessionId:id,configHome:home,executable:launch.executable.command,profileId:environmentProfile?.id,profileSource:launch.profileSourceDecision?affinity?.profileSource:launchProfileSource(environmentProfile),version:launch.version!.trim(),adopted:true});
         await timeCodexRestart('prepare_hosting',()=>this.ops.prepare(this.store.peer(peer.id)));guard(false);
         if(!this.store.endpoint(peer.id)||this.store.peer(peer.id).state==='offline')throw new BridgeError('policy_verification_failed','原会话尚未完成权限核验，消息继续保留。');
         writeHosting(this.store,this.store.peer(peer.id),{phase:undefined,verified:true,reason:undefined,userStep:undefined,attempts:0,nextAt:undefined});this.store.event('hosting.adopted',{peerId:peer.id,pairId:pair.id,sessionId:id});

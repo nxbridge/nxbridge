@@ -3,7 +3,7 @@ import {reserveBrokerStartup,startupReservationDeadline,type StartupReservation}
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import {custodyCall} from '../broker/custody-client.js';
-import {custodyUpdaterUnconfirmed} from '../broker/custody-rejection.js';
+import {custodyUpdaterUnconfirmed} from '../shared/custody-rejection.js';
 import {CUSTODY_MANIFEST_ENTRY,CUSTODY_PROTOCOL,custodyDeadlines,emptyCustodyResult,parseCustodyDescriptor,sameGeneration,type CustodyDescriptor,type CustodyGeneration,type CustodyResult} from '../broker/custody-protocol.js';
 import type {brokerCall} from '../ipc/ipc.js';
 import {processIdentity,probeProcesses} from '../process/process.js';
@@ -78,7 +78,7 @@ export async function updateBroker(home:string,{buildId,files}:RuntimeManifest,b
         checkpoint('prepare',{old:result.servingGeneration});
         const prepareDeadline=performance.now()+5000;
         const prepareRequest={protocol:CUSTODY_PROTOCOL,expected:old,updater,buildId,startupToken:reservation.token};
-        const prepare=(operation:string)=>trace.measure(phase,operation,()=>broker('broker.handoff.prepare',prepareRequest,{home,start:false,deadline:prepareDeadline,timeout:remainingTime(prepareDeadline,5000)}));
+        const prepare=(operation:string)=>trace.measure(phase,operation,()=>broker('broker.handoff.prepare',prepareRequest,{home,start:false,mutation:true,deadline:prepareDeadline,timeout:remainingTime(prepareDeadline,5000)}));
         let prepared:unknown;
         try{prepared=await prepare('prepare');}
         catch(error){

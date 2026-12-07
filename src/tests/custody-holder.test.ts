@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {spawn} from 'node:child_process';
 import {existsSync,mkdirSync,statSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {Server} from 'node:net';
 import path from 'node:path';
 import {reserveBrokerStartup,startupReservationDeadline} from '../broker/broker-startup.js';
 import type {CustodyOffer,CustodySeal,ParkedCustody} from '../broker/broker-custody.js';
@@ -12,11 +14,12 @@ import {custodyAddress,custodyDeadlines,CUSTODY_MANIFEST_ENTRY,CUSTODY_PROTOCOL}
 import {managedMarker} from '../install/installation.js';
 import {ensureHome} from '../ipc/home.js';
 import {connectLocalRpc} from '../ipc/ipc.js';
-import {processIdentity} from '../process/process.js';
+import {processIdentity,probeProcesses} from '../process/process.js';
 import {atomicJson} from '../shared/files.js';
 import {delay} from '../shared/time.js';
 import {temporary} from './support/temporary.js';
 
+const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
 const buildId='0.1.1-123456789abc';
 const rows:CustodyOffer[]=['a','b','c'].map((id,index)=>({id,groupId:index===2?'second':'first',memberId:id,sessionId:id,address:'test',epoch:'epoch',runtimeId:'runtime',pid:42,procStart:'native'}));
 
@@ -70,6 +73,95 @@ test('准备阶段逐项返回固定拒绝原因，令牌和请求正文不进�
   await refused(f.request,'新版不支持和正在运行的后台服务交接');
   atomicJson(path.join(f.directory,'.nxbridge-runtime.json'),{owner:'unowned',buildId});
   await refused(f.request,'没法确认新版文件属于这次安装');
+});
+
+test('监听期间预约已释放时不发布准备凭据，也不阻塞下一次交接',async t=>{
+  const f=await preparationFixture(t,async()=>assert.fail('旧预约不能封存'));
+  const listen=Server.prototype.listen;
+  const releasing=t.mock.method(Server.prototype,'listen',function(this:Server,...args:Parameters<Server['listen']>){
+    const db=new DatabaseSync(path.join(f.home,'run','broker-startup.db'));
+    try{db.prepare('DELETE FROM reservation WHERE token=?').run(f.reservation.token);}finally{db.close();}
+    return Reflect.apply(listen,this,args);
+  });
+  await assert.rejects(f.holder.prepare(f.request),{code:'broker_reservation_lost'});
+  releasing.mock.restore();
+  assert.equal(f.holder.inProgress,false);
+  const next=await reserveBrokerStartup(f.home,f.request.updater);t.after(next);
+  const descriptor=await f.holder.prepare({...f.request,startupToken:next.token});
+  assert.deepEqual(await custodyCall(f.home,descriptor,'status',custodyDeadlines(descriptor.expiresAt).deadline),{phase:'prepared',offered:0});
+});
+
+for(const unlock of [true,false])test(unlock?'等到短暂的预约排他锁释放后发布准备凭据':'预约排他锁超过等待期限时关闭未发布的端点',async t=>{
+  const f=await preparationFixture(t,async()=>assert.fail('准备期间不能封存'));
+  const lock=new DatabaseSync(path.join(f.home,'run','broker-startup.db'));
+  const clock=performance.now.bind(performance);
+  let observedAt:number|undefined,server:Server|undefined;
+  t.mock.method(performance,'now',()=>observedAt??clock());
+  const listen=Server.prototype.listen;
+  const mocked=t.mock.method(Server.prototype,'listen',function(this:Server,...args:Parameters<Server['listen']>){
+    server=this;
+    this.once('listening',()=>{
+      observedAt=clock();lock.exec('BEGIN EXCLUSIVE');
+
+      setImmediate(()=>{if(unlock)lock.exec('ROLLBACK');else observedAt!+=250;});
+    });
+    return Reflect.apply(listen,this,args);
+  });
+  try{
+    const prepared=f.holder.prepare(f.request);
+    if(unlock){
+      const descriptor=await prepared;
+      assert.deepEqual(await custodyCall(f.home,descriptor,'status',custodyDeadlines(descriptor.expiresAt).deadline),{phase:'prepared',offered:0});
+    }else{
+      await assert.rejects(prepared,{code:'broker_reservation_lost'});
+      assert.equal(server?.listening,false);assert.equal(f.holder.inProgress,false);
+    }
+  }finally{
+    mocked.mock.restore();
+    if(lock.isTransaction)lock.exec('ROLLBACK');lock.close();
+  }
+});
+
+test('没有认领准备回执的更新方释放预约后，即使进程仍存活也回收端点',async t=>{
+  const f=await fixture(t,async()=>assert.fail('未封存的交接不能停止服务'));
+  await f.reservation();
+  const next=await reserveBrokerStartup(f.home,f.request.updater);t.after(next);
+  await eventually(()=>!f.holder.inProgress);
+  await assert.rejects(f.call('status'));
+  assert.deepEqual(f.endings,[]);
+  const descriptor=await f.holder.prepare({...f.request,startupToken:next.token});
+  assert.notEqual(descriptor.ticket,f.descriptor.ticket);
+});
+
+test('更新方释放预约只回收准备中的端点，排空、封存和已封存继续处理',async t=>{
+  let draining!:()=>void,sealing!:()=>void,allowCommit!:()=>void,allowSeal!:()=>void;
+  const drainStarted=new Promise<void>(resolve=>{draining=resolve;}),sealStarted=new Promise<void>(resolve=>{sealing=resolve;});
+  const commitGate=new Promise<void>(resolve=>{allowCommit=resolve;}),sealGate=new Promise<void>(resolve=>{allowSeal=resolve;});
+  const f=await preparationFixture(t,async({commit})=>{
+    draining();await commitGate;commit();sealing();await sealGate;
+    return{offers:rows,live:()=>true,release:()=>{},close:()=>{}};
+  });
+  t.mock.timers.enable({apis:['setTimeout']});
+  const descriptor=await f.holder.prepare(f.request),{deadline}=custodyDeadlines(descriptor.expiresAt);
+  const seal=custodyCall(f.home,descriptor,'seal',deadline,15000);
+  const earlySeal=seal.then(()=>assert.fail('测试放行前不能完成封存'));
+  const stays=async(phase:string,offered:number)=>{
+    t.mock.timers.tick(2000);
+
+    const {pid,startedAt}=f.request.updater;
+    await probeProcesses([{pid,procStart:startedAt}],1000);
+    assert.deepEqual(await custodyCall(f.home,descriptor,'status',deadline),{phase,offered});
+  };
+  try{
+    await Promise.race([drainStarted,earlySeal]);
+    await f.reservation();
+    await stays('draining',0);
+    allowCommit();await Promise.race([sealStarted,earlySeal]);
+    await stays('sealing',0);
+  }finally{allowCommit();allowSeal();}
+  await seal;
+  await stays('sealed',rows.length);
+  assert.deepEqual(f.endings,[]);
 });
 
 test('交接凭据仅可认领一次，整组回执释放物理连接并支持同连接重复确认',async t=>{

@@ -80,4 +80,19 @@ test('Claude 备用 MCP 的选择搭档和搭档模型设置都接受 service_ti
   const claude=await schemaOf('claude'),codex=await schemaOf('codex');
   assert.ok(claude.partner_profile!.includes('service_tier'));assert.ok(claude.select_partner!.includes('service_tier'));
   assert.equal(codex.partner_profile?.includes('service_tier')??false,false);
+  assert.equal(codex.select_partner?.includes('service_tier')??false,false);
+});
+
+test('Codex 备用 MCP 按工具清单拒绝档位字段，合法选择仍交给协调器',async t=>{
+  const {client,calls}=await mcp(t,'root'),meta={threadId:'root',sessionId:'root'};
+  const select={selection_id:'selection',action:'create',model:'example'};
+  for(const {name,args,method} of [
+    {name:'select_partner',args:select,method:'pair.selection.commit'},
+    {name:'partner_profile',args:{action:'set',model:'example'},method:'partner.profile'},
+  ]){
+    const rejected=await client.callTool({name,arguments:{...args,service_tier:'opaque-tier'},_meta:meta});
+    assert.equal(rejected.isError,true);assert.equal(calls.some(call=>call.method===method),false);
+    const accepted=await client.callTool({name,arguments:args,_meta:meta});
+    assert.notEqual(accepted.isError,true);assert.equal(calls.filter(call=>call.method===method).length,1);
+  }
 });

@@ -34,7 +34,7 @@ import {readSessionProfile} from '../hosts/codex/codex-session-profile.js';
 import { collectCodexRecycleEvidence } from '../hosts/codex/codex-recycle.js';
 import { codexServerVersion } from '../hosts/codex/codex-client-identity.js';
 import type { CodexRestartTiming } from '../hosts/codex/codex-restart-timing.js';
-import { launchProfilesFile, profileState, recordManagedSessionLaunch } from '../hosts/launch-profiles.js';
+import { launchProfilesFile, profileState, recordManagedSessionLaunch, type LaunchProfile } from '../hosts/launch-profiles.js';
 import { resolveCli } from '../process/host-command.js';
 
 test('Windows 原生停止助手超过绝对期限时保留同代次隔离子进程',{skip:process.platform!=='win32'},async t=>{
@@ -155,18 +155,28 @@ await server.connect(new StdioServerTransport());
   assert.ok(JSON.stringify(requests[0].input).includes(missed.id),'历史补证的消息 ID 应实际进入模型上下文');
   if(!clean)assert.ok(JSON.stringify(requests[0]).includes('RESTART_MCP_V1_TOOL'),'首轮应加载 MCP 工具');assert.ok(JSON.stringify(requests[0]).includes('RESTART_SKILL_V1'),'首轮应加载技能');
 
-  const originalRuntime=runtimeFor(home,{peerId:peer.id})!.value;
-  saveManagedRuntime(home,{...originalRuntime,sessionId:peer.sessionId!,version:originalRuntime.version??codexServerVersion(rpc)});
+  const startedRuntime=runtimeFor(home,{peerId:peer.id})!.value;
+  const originalRuntime={...startedRuntime,sessionId:peer.sessionId!,version:startedRuntime.version??codexServerVersion(rpc)};
+  saveManagedRuntime(home,originalRuntime);
   if(clean){
     const state=profileState(home),source=state.observations?.find(row=>row.id===originalRuntime.profileId);
     assert.ok(source);assert.equal(originalRuntime.launchMethod,'profile');
 
+    delete state.sourceObservations;
+
     source.sourceSession=peer.sessionId!;
+
+    state.observations=state.observations!.filter(row=>row===source||row.host!=='codex'||row.sourceSession!==peer.sessionId||row.kind!=='managed');
     atomicJson(launchProfilesFile(home),state);
     recordManagedSessionLaunch(home,peer.sessionId!,peer.cwd,originalRuntime);
     const rows=profileState(home).observations!;
-    assert.ok(!rows.some(row=>row.id===originalRuntime.profileId));
-    assert.ok(rows.some(row=>row.sourceSession===peer.sessionId&&row.sourcePid===originalRuntime.pid));
+    const current=rows.find(row=>row.sourceSession===peer.sessionId&&row.sourcePid===originalRuntime.pid);
+    assert.ok(current);assert.equal(current.id,originalRuntime.profileId,'同源中性记录在实际登记时保留编号');
+
+    const legacy=profileState(home);delete legacy.sourceObservations;
+    atomicJson(launchProfilesFile(home),{...legacy,observations:rows.map(row=>row===current?{...row,id:'legacy-'+row.id}:row)});
+    delete originalRuntime.profileSource;saveManagedRuntime(home,originalRuntime);
+    assert.ok(!profileState(home).observations!.some(row=>row.id===originalRuntime.profileId));
   }
   try{
     const authoritative=(await rpc.request('thread/read',{threadId:peer.sessionId,includeTurns:false})).thread;
@@ -199,10 +209,22 @@ await server.connect(new StdioServerTransport());
         }),{code:'launch_provenance_missing'});}
         finally{delete config.codexCommand;}
         const state=profileState(home);
-        atomicJson(launchProfilesFile(home),{...state,observations:state.observations!.map(row=>row.sourceSession===peer.sessionId?
-          {...row,kind:undefined,owned:false}:row)});
+        const withoutManaged=(rows:LaunchProfile[]|undefined)=>rows?.map(row=>row.sourceSession===peer.sessionId&&row.kind==='managed'?
+          {...row,kind:undefined,owned:false}:row);
+        atomicJson(launchProfilesFile(home),{...state,observations:withoutManaged(state.observations),sourceObservations:withoutManaged(state.sourceObservations)});
         try{await assert.rejects(host.prepareLaunch(source),{code:'launch_provenance_missing'});}
         finally{atomicJson(launchProfilesFile(home),state);}
+
+        const captured:LaunchProfile={id:'shared-captured-template',host:'codex',exe:source.launch.executable,version:source.launch.version,
+          configHome:source.launch.configHome,cwd:peer.cwd,sourceSession:peer.sessionId!,sourcePid:2,sourceGeneration:'user-capture',
+          capturedAt:Date.now(),env:{PATH:process.env.PATH??''},dropped:[]};
+        const different={...captured,sourceSession:'different-window',sourcePid:3,env:{...captured.env,HTTPS_PROXY:'http://127.0.0.1:1'}};
+        atomicJson(launchProfilesFile(home),{...state,observations:[...(state.observations??[]).filter(row=>row.sourceSession!==peer.sessionId),different,captured],profiles:[different]});
+        recordManagedSessionLaunch(home,peer.sessionId!,peer.cwd,originalRuntime);
+        try{
+          const selected=await host.prepareLaunch({...source,launch:{...source.launch,profileId:captured.id,profileSource:{sessionId:peer.sessionId!,kind:'captured'}}});
+          assert.ok(selected.runtimeId,'实际原生入口预检须使用原窗口环境；其他窗口的代理无法连接');
+        }finally{atomicJson(launchProfilesFile(home),state);}
       }
     }
     assert.equal(requests.length,1,'独立核验不提交恢复请求或模型输入');
@@ -222,7 +244,9 @@ await server.connect(new StdioServerTransport());
         await host.verify(...verification);
         const [fresh,source]=verification;
         assert.ok(source.launch);
-        assert.notEqual(runtimeFor(home,{id:fresh.runtimeId})?.value.profileId,source.launch.profileId);
+        const replacement=runtimeFor(home,{id:fresh.runtimeId})!.value;
+        assert.notEqual(replacement.profileId,source.launch.profileId);
+        assert.deepEqual(replacement.profileSource,{kind:'managed',sessionId:peer.sessionId});
         for(const launch of [source.launch,{...source.launch,commandKey:undefined}]){
           const handback=await host.prepareUnsubscribed(fresh,{...source,launch});
           assert.equal(handback.sessionId,peer.sessionId);

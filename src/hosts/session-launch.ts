@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { globSync, openSync, readSync, closeSync, statSync, realpathSync } from 'node:fs';
-import { selectHostLaunch, sameHostImage, homeKey, commandKey, launchSource, launchStatus, launchMetadata, launchDiagnostics, type HostLaunch, type HostLaunchOptions } from './host-launch.js';
-import { profileState, type LaunchProfile } from './launch-profiles.js';
+import { selectHostLaunch, sameHostImage, homeKey, commandKey, launchSource, launchStatus, launchMetadata, launchDiagnostics, launchEnvironmentProfile, type HostLaunch, type HostLaunchOptions } from './host-launch.js';
+import { currentLaunchProfileSource, latestLaunchObservations, launchProfileSource, launchSourceObservations, profileState, sameLaunchProfileSource, type LaunchProfile } from './launch-profiles.js';
 import { profileVersionSupported } from './host-version.js';
 import { readSessionProfile, sessionFile } from './codex/codex-session-profile.js';
 import {bridgeHome} from '../shared/local-paths.js';
@@ -14,7 +14,7 @@ import { timeCodexRestart } from './codex/codex-restart-timing.js';
 import { redactDiagnosticText } from '../shared/diagnostic-redaction.js';
 
 export interface LaunchCandidate {executable:string;version?:string;source:string;reason?:string;code?:string}
-const failureText:Record<string,string>={launch_image_ambiguous:'同一版本有多份程序，报出的版本或架构不一致',launch_profile_missing:'程序或配置目录已不存在',launch_command_missing:'找不到配置的启动命令',launch_command_invalid:'启动命令格式无效',session_not_found:'找不到原会话历史',rollout_not_found:'找不到原会话历史',invalid_config:'原生配置无法解析',timeout:'版本核验超时',host_control_timeout:'入口正在执行其他控制命令',ENOENT:'找不到程序或原会话文件',EACCES:'当前账户无权读取或运行入口',EPERM:'当前账户无权读取或运行入口'};
+const failureText:Record<string,string>={launch_version_unreadable:'启动程序没有输出可比较的原生版本',launch_image_ambiguous:'同一版本有多份程序，报出的版本或架构不一致',launch_profile_missing:'程序或配置目录已不存在',launch_command_missing:'找不到配置的启动命令',launch_command_invalid:'启动命令格式无效',session_not_found:'找不到原会话历史',rollout_not_found:'找不到原会话历史',invalid_config:'原生配置无法解析',timeout:'版本核验超时',host_control_timeout:'入口正在执行其他控制命令',ENOENT:'找不到程序或原会话文件',EACCES:'当前账户无权读取或运行入口',EPERM:'当前账户无权读取或运行入口'};
 const versions=new Map<string,Promise<string>>();
 export function executableStamp(file:string):unknown[]{
   try{const stat=statSync(file);return[file,realpathSync(file),stat.size,stat.mtimeMs];}catch{return[file,'missing'];}
@@ -40,8 +40,8 @@ async function versionOf(launch:HostLaunch):Promise<string>{
 
 export async function selectNewSessionLaunch(host:Host,config:BridgeConfig,options:HostLaunchOptions={},probe=versionOf):Promise<HostLaunch>{
   const state=profileState(options.home??bridgeHome()),initial=selectHostLaunch(host,config,options,state);
-  if(host!=='codex'||options.sessionId||options.executable||options.profileId||['command','pin','paired-profile'].includes(initial.method))return initial;
-  const records=[...(initial.profile?[initial.profile]:[]),...state.profiles,...(state.observations??[]).filter(record=>!!record.kind)].filter(record=>record.host===host&&sameDirectory(record.configHome,initial.configHome));
+  if(host!=='codex'||options.sessionId||options.executable||options.profileId||options.profileSource||['command','pin','paired-profile'].includes(initial.method))return initial;
+  const records=[...(initial.profile?[initial.profile]:[]),...state.profiles,...latestLaunchObservations(state).filter(record=>!!record.kind)].filter(record=>record.host===host&&sameDirectory(record.configHome,initial.configHome));
   const candidates:HostLaunch[]=[],seen=new Set<string>();
   for(const record of records)try{const launch=selectHostLaunch(host,config,{...options,record,configHome:initial.configHome},state),key=JSON.stringify(launch.executable);if(!seen.has(key)){seen.add(key);candidates.push(launch);}}catch{                                }
   if(!candidates.length)return initial;
@@ -60,39 +60,64 @@ export async function verifiedLaunchStatus(home:string,config:BridgeConfig,cwd=p
 
 export async function selectSessionLaunch(host:Host,config:BridgeConfig,options:HostLaunchOptions={},dependencies:{version?:(launch:HostLaunch)=>Promise<string>;writer?:string}={}):Promise<HostLaunch>{
   if(!options.sessionId)return selectNewSessionLaunch(host,config,options,dependencies.version??versionOf);
-  const home=options.home??bridgeHome(),state=profileState(home),all=[...(state.observations??[]),...state.profiles].filter(value=>value.host===host&&(!options.configHome||sameDirectory(value.configHome,options.configHome)));
+  const home=options.home??bridgeHome(),state=profileState(home),source=currentLaunchProfileSource(state,host,options.profileSource,options.configHome);
+  const originalHome=options.configHome??source?.configHome;
+  const all=[...latestLaunchObservations(state),...state.profiles].filter(value=>value.host===host&&(!originalHome||sameDirectory(value.configHome,originalHome)));
   const pinned=!!(config[commandKey(host)]||(host==='codex'?config.codexBinary:config.claudeBinary)),exact=all.filter(value=>value.sourceSession===options.sessionId),bound=options.profileId?all.find(value=>value.id===options.profileId):undefined;
+  const preferred=source&&(!options.executable||sameHostImage(source.exe,options.executable,host))?{record:source,executable:options.executable,source:'原启动证明'}:undefined;
+  const boundEntry=bound&&(!source||!options.executable||sameHostImage(bound.exe,options.executable,host))?bound:undefined;
   const candidates:{record?:LaunchProfile;executable?:string;source:string}[]=pinned?[{source:'显式配置'}]:[
-    ...(options.executable?[{record:bound??exact.find(value=>sameHostImage(value.exe,options.executable!,host)),executable:options.executable,source:'原启动证明'}]:[]),
+    ...(preferred?[preferred]:[]),
+    ...(options.executable?[{record:boundEntry??exact.find(value=>sameHostImage(value.exe,options.executable!,host)),executable:options.executable,source:'原启动证明'}]:[]),
     ...exact.filter(value=>!options.executable||sameHostImage(value.exe,options.executable,host)).sort((a,b)=>b.capturedAt-a.capturedAt).map(record=>({record,source:record.kind==='daemon'?'本会话 daemon':record.kind==='managed'?'本会话托管后台':'本会话窗口'})),
     ...(!options.executable&&!exact.length?(bound?[bound]:all.filter(value=>!value.kind)).sort((a,b)=>Number(sameDirectory(b.cwd,options.cwd??process.cwd()))-Number(sameDirectory(a.cwd,options.cwd??process.cwd()))||b.capturedAt-a.capturedAt).map(record=>({record,source:'同配置目录的兼容记录'})):[])
   ];
 
-  if(!candidates.length&&!options.configHome)candidates.push({source:'默认启动入口'});
+  if(!candidates.length&&!originalHome)candidates.push({source:'默认启动入口'});
   const checked:LaunchCandidate[]=[],seen=new Set<string>();
   let writer=dependencies.writer;
   for(const candidate of candidates){
     let launch:HostLaunch|undefined;
     try{
-      launch=selectHostLaunch(host,config,{...options,...candidate,record:candidate.record,profileId:candidate.record?.id,unobserved:!candidate.record,executable:candidate.executable??candidate.record?.exe},state);
-      const key=JSON.stringify([launch.executable,candidate.record?.id]);if(seen.has(key))continue;seen.add(key);
-      writer??=await timeCodexRestart('launch_writer_version',()=>sessionWriterVersion(host,options.configHome??config[homeKey(host)]??launch!.configHome,options.sessionId!));
+      launch=selectHostLaunch(host,config,{...options,configHome:originalHome,...candidate,record:candidate.record,profileId:candidate.record?.id,unobserved:!candidate.record,executable:candidate.executable??candidate.record?.exe},state);
+      const environmentProfile=launchEnvironmentProfile(launch);
+      const key=JSON.stringify([launch.executable,source?environmentProfile?.id:candidate.record?.id]);if(seen.has(key))continue;seen.add(key);
+      writer??=await timeCodexRestart('launch_writer_version',()=>sessionWriterVersion(host,originalHome??config[homeKey(host)]??launch!.configHome,options.sessionId!));
       const version=await timeCodexRestart('launch_binary_version',()=>(dependencies.version??versionOf)(launch!));
+      if(source&&launch.method!=='pin'&&launch.method!=='command'&&!profileVersionSupported(version,version))
+        throw new BridgeError('launch_version_unreadable','已知启动来源的程序未提供可比较的原生版本。');
       const displayVersion=launchDiagnostics(launch).text(version),entry:LaunchCandidate={executable:launch.executable.command,version:displayVersion,source:candidate.source};checked.push(entry);
       if(writer&&!profileVersionSupported(version,writer)){
         if(host==='claude'&&pinned)launch.notes.push('用户显式指定的 Claude '+displayVersion+' 早于会话写入版本 '+writer+'；继续使用指定入口，由原生恢复检查兼容性。');
-        else{entry.reason='早于会话写入版本 '+writer;entry.code='profile_version_unsupported';continue;}
+        else{
+          entry.reason='早于会话写入版本 '+writer;entry.code='profile_version_unsupported';
+          continue;
+        }
       }
       launch.version=version;
+      if(launch.method!=='pin'&&launch.method!=='command'){
+        const chosen=launchProfileSource(environmentProfile);
+        if(options.profileSource&&!sameLaunchProfileSource(options.profileSource,chosen))launch.profileSourceDecision='fallback';
+        else if(!options.profileSource&&options.profileId&&launch.profile?.id===options.profileId&&[...launchSourceObservations(state),...state.profiles].some(record=>
+          record.host===host&&record.id===options.profileId&&sameDirectory(record.configHome,launch!.configHome)
+          &&!sameLaunchProfileSource(launchProfileSource(record),chosen)&&sameHostImage(record.exe,launch!.executable.command,host)))
+          launch.profileSourceDecision='legacy_ambiguous';
+      }
       if(candidate.source==='同配置目录的兼容记录')launch.notes.push('原会话没有独立启动记录，使用同配置目录中已核验兼容的 '+entry.executable+'（'+displayVersion+'）。');
       return launch;
-    }catch(error){const code=(error as {code?:string}).code;if(code==='original_home_changed'||code&&/^(?:session_|rollout_|resume_)/.test(code))throw error;checked.push({executable:launch?.executable.command??candidate.executable??candidate.record?.exe??'显式配置',source:candidate.source,reason:code&&failureText[code]||'版本或入口无法核验',...(code?{code}:{})});}
+    }catch(error){
+      const code=(error as {code?:string}).code;
+      if(code==='original_home_changed'||code&&/^(?:session_|rollout_|resume_)/.test(code))throw error;
+      checked.push({executable:launch?.executable.command??candidate.executable??candidate.record?.exe??'显式配置',source:candidate.source,reason:code&&failureText[code]||'版本或入口无法核验',...(code?{code}:{})});
+
+      if(source&&(candidate===preferred||launch&&launchEnvironmentProfile(launch)===source)&&!deterministicEntryFailure(code))break;
+    }
   }
 
-  const code=!checked.length?'launch_provenance_missing':checked.some(value=>!deterministicEntryFailure(value.code))?'launch_probe_unavailable':checked.some(value=>value.code==='launch_image_ambiguous')?'launch_image_ambiguous':checked.some(value=>value.version)?'profile_version_unsupported':'launch_profile_missing';
+  const code=!checked.length?'launch_provenance_missing':checked.some(value=>!deterministicEntryFailure(value.code))?'launch_probe_unavailable':checked.some(value=>value.code==='launch_image_ambiguous')?'launch_image_ambiguous':checked.some(value=>value.version)?'profile_version_unsupported':checked.some(value=>value.code==='launch_version_unreadable')?'launch_version_unreadable':'launch_profile_missing';
   const detail=checked.length?checked.map(value=>value.executable+'（'+(value.version??'版本未知')+'）：'+value.reason).join('；'):'此会话尚未留下可核验的程序来源';
   const pins=[...(config[commandKey(host)]?['command']:[]),...((host==='codex'?config.codexBinary:config.claudeBinary)?['binary']:[])];
-  const configHome=options.configHome??config[homeKey(host)]??'<原配置目录>';
+  const configHome=originalHome??config[homeKey(host)]??'<原配置目录>';
   const repair=pins.length?`先在系统终端取消固定入口：${pins.map(key=>'nxbridge config unset hosts.'+host+'.'+key).join('；')}；或者把它改成支持原会话版本的程序完整路径。`:`在系统终端运行 nxbridge config set hosts.${host}.binary <程序完整路径>，指定原安装渠道里能用的 ${host}（配置目录仍用 ${configHome}）；也可以在 ${options.cwd??process.cwd()} 里用平时的方式按会话 ID ${options.sessionId} 打开它，nxbridge 会记下新的程序。`;
   throw Object.assign(new BridgeError(code,`无法恢复原 ${host} 会话${writer?'（写入版本 '+writer+'）':''}。检查过：${detail}。${repair}原消息已保留；${code==='launch_probe_unavailable'?'临时的核验失败会按退避自动重试。':'入口或配置一变就会重新核验。'}`),{launchCandidates:checked});
 }

@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import path from 'node:path';
 import { parse, stringify } from 'smol-toml';
 import type { SetupServices } from '../install/setup.js';
+import {activeRuntime} from '../install/runtime-install.js';
 import { RpcClient } from '../ipc/rpc.js';
 import {CLI_PATH} from '../shared/package-location.js';
 import {readJson} from '../shared/files.js';
@@ -43,7 +44,10 @@ export function fixture(t:Parameters<typeof temporary>[0]){
         }catch(error){queueMicrotask(()=>rpc.receive({id:message.id,error:{code:'test',message:String(error)}}));}
       },()=>{});return rpc;
     },
-    broker:async()=>{throw Object.assign(Error('隔离 broker 不存在'),{code:'ENOENT'});},
+    broker:async(method,_params,options)=>{
+      if(method==='ping'&&options?.reserved)return{pid:process.pid,runtime:{generation:'fixture',buildId:activeRuntime(home)?.buildId,windowsIndependent:true}} as any;
+      throw Object.assign(Error('隔离 broker 不存在'),{code:'ENOENT'});
+    },
     backgroundPreflight:async()=>{},
   };
   return{directory,home,codex,claude,bin,cache,registry,calls,edits,services,fail:(value:string)=>fail=value,marketSource:(value:string)=>marketSource=value,retainCache:()=>retainCache=true,trust:(value:string|undefined)=>hookTrust=value};

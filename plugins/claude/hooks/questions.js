@@ -1,5 +1,5 @@
 import { modelMessage, processError } from './errors.js';
-import { call, captureContext, unpackContext } from './mod-control.js';
+import { call, captureContext, unpackContext, modelTime } from './mod-control.js';
 import { nativeForm, isNativeForm } from './native-form.js';
 
 const peerOrigin = origin => ['peer', 'peer-send-message'].includes(origin?.kind);
@@ -88,6 +88,9 @@ export const ANSWER_SPEC = {
   inputSchema: { type: 'object', properties: { request_id: { type: 'string' }, annotations: { type: 'object' }, action: { type: 'string', enum: ['answer', 'ask_user'] }, answers: { type: 'object', additionalProperties: { type: 'string' } }, rationale: { type: 'string' } }, required: ['request_id'], additionalProperties: false },
 };
 
+
+const modelJson = value => JSON.stringify(value?.expires_at != null ? { ...value, expires_at: modelTime(value.expires_at) } : value);
+
 const sources = new TurnSources();
 let answerTool;
 let sourceSession;
@@ -104,7 +107,7 @@ export async function questionCall($, e, next) {
       try {
 
         const receipt = await control($, 'answer', { callId: e.tool_use_id, input: args,context,...(sources.current?.turnId?{turn_id:sources.current.turnId}:{}) });
-        if (args.action !== 'ask_user' || receipt.status !== 'awaiting_user' || receipt.replayed) return { result: JSON.stringify(receipt) };
+        if (args.action !== 'ask_user' || receipt.status !== 'awaiting_user' || receipt.replayed) return { result: modelJson(receipt) };
         escalating = true;
         formLease=receipt.form_lease;
         const native = await human($, next, () => nativeForm($,receipt.questions),context);
@@ -112,11 +115,11 @@ export async function questionCall($, e, next) {
         if (!native.result?.answers) throw Object.assign(new Error('native ask returned incomplete answers'                   ), { model_message: 'native form returned no full answers' });
 
         const result = await control($, 'answer_user', { callId: e.tool_use_id + ':user',context,form_lease:formLease, input: { request_id: args.request_id, answers: native.result.answers, rationale: 'answered by user via claude native form', ...(native.result.annotations ? { annotations: native.result.annotations } : {}) } });
-        return { result: JSON.stringify({ ...result, user_answers: nativeAnswers, ...(nativeAnnotations ? { user_annotations: nativeAnnotations } : {}) }) };
+        return { result: modelJson({ ...result, user_answers: nativeAnswers, ...(nativeAnnotations ? { user_annotations: nativeAnnotations } : {}) }) };
       } catch (error) {
         if (escalating || args.action === 'ask_user' && error?.uncertain === true) try {
           const ended = await control($, 'cancel', { request_id: args.request_id,context,...(formLease?{form_lease:formLease}:{}) });
-          if (ended.status === 'answered') return { result: JSON.stringify({ ...ended, ...(nativeAnswers ? { user_answers: nativeAnswers } : {}), ...(nativeAnnotations ? { user_annotations: nativeAnnotations } : {}) }) };
+          if (ended.status === 'answered') return { result: modelJson({ ...ended, ...(nativeAnswers ? { user_answers: nativeAnswers } : {}), ...(nativeAnnotations ? { user_annotations: nativeAnnotations } : {}) }) };
         } catch {}
         if (next.signal.aborted) throw error;
         return { deny: 'answer to codex q not completed: '                         + modelMessage(error) + (nativeAnswers ? '\n' + JSON.stringify({ request_id: args.request_id, user_answers: nativeAnswers, ...(nativeAnnotations ? { user_annotations: nativeAnnotations } : {}) }) : '') };
