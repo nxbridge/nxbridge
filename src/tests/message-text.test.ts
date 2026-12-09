@@ -78,7 +78,7 @@ test('已保存的旧正文先匹配调用，新调用再校验正文',t=>{
   const c=store.register(registration('claude','legacy-c')),x=store.register(registration('codex','legacy-x')),pair=store.pair(c.id,x.id);
   const saved=store.accept(pair,c,'旧消息','replay'),legacyBody=' \t';
   const db=new DatabaseSync(filename);
-  try{db.prepare('UPDATE messages SET body=? WHERE id=?').run(legacyBody,saved.id);}finally{db.close();}
+  try{db.prepare('UPDATE room_messages SET body=? WHERE id=?').run(legacyBody,saved.id);}finally{db.close();}
   assert.equal(store.accept(pair,c,legacyBody,'replay').id,saved.id);
   assert.throws(()=>store.accept(pair,c,legacyBody,'new'),{code:'invalid_message'});
 });

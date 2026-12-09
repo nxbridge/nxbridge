@@ -11,20 +11,20 @@ export const startupRecoveryFamilies=[
 export const memberMapKeys=['windowRecoveryPending','processRetirements','legacyTakeoverMigration:v2'] as const;
 const peerFamilies=[
   ...startupRecoveryFamilies,
-  'checkpoint','claudeAutoFallback','claudeHealth','claudeTurnStart','codexDirect','codexFailedRecovery',
+  'agyRoomStatus','checkpoint','claudeAutoFallback','claudeHealth','claudeTurnStart','codexDirect','codexFailedRecovery',
   'codexHistoryCompatibility','codexHistoryRepair','codexMcpCleanup','codexRecoveryFence',
   'codexRecycleAt','codexRecycleCandidate','codexRecycleDeliveredTurn','codexRecycleUserLine','codexTranscript',
   'codexWake','communicationTips','communicationTurn','completionWakeBudget','cooperation','cooperationUnpaired',
   'daemonContinuity','embeddedWake','functionalDelivery','healthNoticeAdmission','hookCallFailure','idleNotice',
-  'integration','legacyTakeoverReturned','managedLaunchSourceReported','modReceiptDiagnostic','modReload','ownedClaudePolicy','pairChange','pairIssues',
-  'partnerProfile','pendingHintTurn','providerRecovery','recoveryRevision','replyContract','runtimeIncident',
+  'integration','legacyTakeoverReturned','managedLaunchSourceReported','memberRuleDelivery','memberRulesAdoption','modReceiptDiagnostic','modReload','ownedClaudePolicy','pairChange','pairIssues',
+  'partnerProfile','pendingHintTurn','providerRecovery','recoveryRevision','replyContract','roomFormationActivation','runtimeIncident',
   'subagentCompletions','transportMigration','turnEndFact','turnEndForeground','turnEndIntervention',
-  'turnEndOrigins','turnEndStop',
+  'turnEndOrigins','turnEndStop','roomDeliveryStatus','roomCodexWake',
 ] as const;
 const cachedPeerFamilies=['receive','ref:agent','subagentCompletionSeen'] as const;
 const pairFamilies=['brokerDegraded','daemonWakeConsent','turnHealthIncident'] as const;
 const pairMemberFamilies=['turnHealthDelivery'] as const;
-const messageFamilies=['claudeApproval','communicationTip:message','syncTip:message','ref:message'] as const;
+const messageFamilies=['agyOrigin','claudeApproval','communicationTip:message','syncTip:message','ref:message','roomBatch','roomLegacyDelivery'] as const;
 const legacyMessageAliases=['communicationTip:message','syncTip:message'] as const;
 const agedFamilies=['codexRecovery'] as const;
 const hookAttemptsKey='codexHookRestarts',hookArchiveFamily=hookAttemptsKey+'.invalid';
@@ -44,7 +44,42 @@ const isTombstone=(key:string)=>nullIsAbsent.has(key)||ownedPrefixes.some(prefix
 
 export const familyRange=(family:string):[string,string]=>[family+':',family+';'];
 
-interface ReplacementReference{memberId:string;state?:unknown;creationPending?:unknown}
+export interface ImplicitPartnerReservation {peerId:string;sessionId:string|null;callId?:string;creationPending?:boolean;creationRuntimeId?:string}
+const implicitPartnerFamily='implicitPartner';
+export const implicitPartnerKey=(sourceId:string)=>implicitPartnerFamily+':'+sourceId;
+const formationActivationFamily='roomFormationActivation';
+export const formationActivationKey=(peerId:string)=>formationActivationFamily+':'+peerId;
+export function submittedFormationPeers(db:DatabaseSync):string[]{
+  return statement(db,`SELECT key,value FROM settings WHERE key>=? AND key<?
+    AND CASE WHEN json_valid(value) THEN json_extract(value,'$.kind')='new' AND json_extract(value,'$.state')='submitted' END`)
+    .all(...familyRange(formationActivationFamily)).flatMap(row=>{
+      const activation=JSON.parse(String(row.value)) as {source?:{peerId?:string};originScope?:string};
+
+      let source:unknown=activation.source?.peerId;
+      if(!source&&activation.originScope)try{source=JSON.parse(activation.originScope)?.[0];}catch{}
+      return [String(row.key).slice(formationActivationFamily.length+1),...(typeof source==='string'?[source]:[])];
+    });
+}
+
+export const implicitPartnerMayHaveStarted=(value:ImplicitPartnerReservation)=>value.creationPending!==false;
+export function implicitPartnerReplacement(reservation:ImplicitPartnerReservation,replacement:ReplacementReference|undefined){
+  return replacement?.memberId===reservation.peerId&&replacement.sessionId===reservation.sessionId?replacement:undefined;
+}
+export function implicitPartnerReferences(db:DatabaseSync):{sourceId:string;reservation:ImplicitPartnerReservation}[]{
+  return statement(db,`SELECT s.key,s.value,r.value AS replacement FROM settings s
+    LEFT JOIN settings r ON r.key='deletedReplacement:'||substr(s.key,?)
+    WHERE s.key>=? AND s.key<?`).all(implicitPartnerFamily.length+2,...familyRange(implicitPartnerFamily)).flatMap(row=>{
+    let reservation:ImplicitPartnerReservation;
+    try{reservation=JSON.parse(String(row.value));}catch{return[];}
+    if(reservation?.creationPending===undefined&&typeof row.replacement==='string')try{
+      const replacement=implicitPartnerReplacement(reservation,JSON.parse(row.replacement));
+      if(replacement)reservation={...reservation,creationPending:replacementMayHaveStarted(replacement)};
+    }catch{}
+    return typeof reservation?.peerId==='string'?[{sourceId:String(row.key).slice(implicitPartnerFamily.length+1),reservation}]:[];
+  });
+}
+
+interface ReplacementReference{memberId:string;sessionId?:string|null;state?:unknown;creationPending?:unknown}
 export function replacementMayHaveStarted(value:Pick<ReplacementReference,'state'|'creationPending'>):boolean{
   return value.state!=='ready'&&(value.creationPending===true||value.state==='uncertain');
 }
@@ -81,9 +116,10 @@ interface SettingOwners{
   endpointAddresses:ReadonlySet<string>;
 }
 
-export function pruneSettings(db:DatabaseSync,owners:SettingOwners):void{
+export function pruneSettings(db:DatabaseSync,owners:SettingOwners,rooms=false):void{
   for(const {key} of statement(db,"SELECT key FROM settings WHERE value='null'").all())if(isTombstone(String(key)))deleteSetting(db,String(key));
-  for(const [table,families] of [['peers',peerFamilies],['pairs',pairFamilies],['messages',messageFamilies]] as const){
+  const roomTable=rooms?'rooms':'pairs';
+  for(const [table,families] of [['peers',peerFamilies],[roomTable,pairFamilies],[rooms?'room_messages':'messages',messageFamilies]] as const){
     const remove=statement(db,'DELETE FROM settings WHERE key>=? AND key<? AND NOT EXISTS (SELECT 1 FROM '+table+' WHERE id=substr(settings.key,?))');
     for(const family of families)remove.run(...familyRange(family),family.length+2);
   }
@@ -92,8 +128,8 @@ export function pruneSettings(db:DatabaseSync,owners:SettingOwners):void{
 
 
   for(const family of pairMemberFamilies)statement(db,`DELETE FROM settings WHERE key>=? AND key<?
-    AND NOT EXISTS (SELECT 1 FROM pairs WHERE id=substr(settings.key,?,instr(substr(settings.key,?),':')-1))
-    OR key>=? AND key<? AND updated_at<? AND NOT EXISTS (SELECT 1 FROM pairs WHERE archived=0 AND id=substr(settings.key,?,instr(substr(settings.key,?),':')-1))`)
+    AND NOT EXISTS (SELECT 1 FROM ${roomTable} WHERE id=substr(settings.key,?,instr(substr(settings.key,?),':')-1))
+    OR key>=? AND key<? AND updated_at<? AND NOT EXISTS (SELECT 1 FROM ${roomTable} WHERE archived=0 AND id=substr(settings.key,?,instr(substr(settings.key,?),':')-1))`)
     .run(...familyRange(family),family.length+2,family.length+2,...familyRange(family),owners.cutoff,family.length+2,family.length+2);
   for(const family of legacyMessageAliases)statement(db,'DELETE FROM settings WHERE key LIKE ? AND substr(key,1,?)<>?').run(family+':%',family.length+1,family+':');
   for(const family of agedFamilies)statement(db,'DELETE FROM settings WHERE key>=? AND key<? AND updated_at<?').run(...familyRange(family),owners.cutoff);

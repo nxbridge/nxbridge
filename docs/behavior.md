@@ -75,9 +75,12 @@ Codex 最低要求 0.164.0，安装和更新在任何激活前拒绝更旧或无
 
 **模型提示与语言**
 
-- 两端模型提示与 `partner` 技能使用精简英文，面向人的 CLI 和状态显示保留中文。
+- 各端模型提示与 `partner` 技能使用精简英文，面向人的 CLI 和状态显示保留中文。
 - 模型特点写在 `docs/collaboration.md`，模型通过 `partner` 技能按需读取，人也可以直接看。
-- Codex 端分工、调度规则常驻在 MCP instructions，第一条写明“以下是主会话的规则”并列出子代理的限制。`partner` 技能除了指向模型特点，还承载子代理委派规则：Codex 内置规则只认用户本人、AGENTS.md 和技能说明这三种授权来源，所以委派授权只能放在技能里。Claude 端规则原文放在技能的 `references/rules.md`，是无 Mod 时唯一的规则载体；技能正文只要求模型先检查上下文里有没有 Mod 注入的规则，没有就必须先读这个文件，Claude 端 MCP 说明也写了同样的要求。这样装了 Mod 的窗口查模型特点时不会把整份规则再读一遍。
+- 成员规则每个对话只送一份全文：Codex 由 SessionStart hook 注入；Gemini（agy）随第一条工作提示送达；Claude 由 Mod 随新对话的第一次请求带上；压缩后只在旧的一份没有保留下来时再送，一轮很长时随下一次工具结果送到；模型系列变化时，在空闲时的下一次请求里补一份。三端的 MCP 说明都只有一句短指引，不带规则全文。全文开头固定为 “nxbridge (rules below = defaults”。技能正文要求模型先检查上下文里有没有这一段，没有（会话里没有 Mod 或 hook）就必须先读技能的 `references/rules.md`。这个文件由同一份源码按“模型系列未知”生成，构建和检查时核对一致。
+- 只有确认全文确实进了模型请求，nxbridge 才记这个成员已采用当前规则；模型系列变化后要等新的一节送达才重新记上。组新房间要发起的窗口已采用，给房间加成员要房间现有成员都已采用，否则这次不组，原因为 `waiting_rules`。Gemini 不会自行加入房间，只在组房间或加成员时由用户选择或自动新建。
+- Claude 的规则载体要求 Claude Code 2.1.332 或更新。版本更早或读不出版本号时，nxbridge 无法确认 Claude 已收到成员规则：已有房间照常通信，但这个 Claude 不会组新房间，所在房间也不会加入新成员；`setup`、`update` 和 `doctor` 写明这一点，升级 Claude Code 后自动恢复。
+- `partner` 技能除了指向模型特点，还承载 Codex 的子代理委派规则：Codex 内置规则只认用户本人、AGENTS.md 和技能说明这三种授权来源，所以委派授权只能放在技能里。这样装了 Mod 的窗口查模型特点时不会把整份规则再读一遍。
 - Claude Code 自己插入的“好久没汇报”英文提醒（`silent_turn_reminder`）容易让紧接着的汇报也变成英文。Mod 读取原句原样保留，只在末尾接一句简短的语言提示：用户提示里要求的语言，默认为 Claude 设置的 `language`（每次现读，没设置时不写默认）。只作用于主对话，本窗口关闭 nxbridge 时不加。
 
 **任务调度与子代理**
@@ -141,7 +144,11 @@ nxbridge remove-wrapper --file $PROFILE.CurrentUserAllHosts
 
 ```sh
 nxbridge status
-nxbridge pair                                   # 列出还没有搭档的窗口（按编号配对）和之前的后台搭档
+nxbridge pair                                   # 列出还没加入房间或配对的窗口（按编号配对）和之前的后台搭档
+nxbridge room form|grow --member <成员ID> [--plan <计划ID>] [--model <宿主>=<模型>] [--effort <宿主>=<推理强度>] [--service-tier <Codex 档位>]   # 独立交互终端里为该用户窗口组房间或加成员
+nxbridge room create --member <成员ID> --member <成员ID> [--member <成员ID>...]   # 独立交互终端里直接用这些成员建房间
+nxbridge room join|leave --room <房间ID> --member <成员ID> [--revision <版本号>]
+nxbridge room pause|resume|archive --room <房间ID> [--revision <版本号>]   # 不带 --revision 时读一次当前版本号提交，版本过期即报错，不重试
 nxbridge pair --claude <编号|成员ID|会话ID> --codex <编号|成员ID|会话ID> [--replace]
 nxbridge pair --restore <原配对ID>              # 接回一组已结束的配对（原成员、原会话）
 nxbridge bootstrap                              # Windows：启动独立后台协调器（先核验当前环境能独立运行）
@@ -175,10 +182,33 @@ nxbridge doctor
 
 一台电脑可以同时有多组 1:1 配对。配对成员是经核验的窗口（原生进程身份；Codex 共用 daemon 下例外，按线程，见下文），带着它先后用过的会话 ID 列表。
 
-- Claude `/clear`、窗口内 resume，Codex `/new`、窗口内 resume / fork，都只轮换当前会话，搭档不变，对方收到区分“上下文已清空”和“已切换对话”的提醒。
+- Claude `/clear`、窗口内 resume，Codex `/new`、窗口内 resume / fork，都只轮换当前会话，搭档不变，对方收到区分“上下文已清空”和“已切换对话”的提醒。房间成员同样：同一个已核验的原生窗口里仍是同一个成员、同一个房间，nxbridge 只轮换会话绑定。
 - Codex 成员按“会话 ID + 配置目录”认人，不看打开方式：同一会话换用 daemon、`--no-daemon`、`nxbridge codex` 或后台托管打开，都是同一个成员、同一组配对（见“会话在窗口与后台之间转移”）。项目目录不一致时不自动接回，由用户选择。
-- Claude 新进程 `--resume` 旧会话时，只在原窗口确认已退出且唯一匹配时接回原配对，否则按未配对窗口处理。
+- Claude 新进程 `--resume` 旧会话时，只在原窗口确认已退出且唯一匹配时接回原配对，否则按未配对窗口处理。关掉后重新打开同一会话的房间成员同理：只有相关的活动房间正好一个、旧进程确认已退出时才复用原成员；同一历史开在多个窗口里或身份未核验时，不自动视为同一成员。
 - 已有配对不会被新窗口或 fork 抢占，替换需 `pair --replace`。
+
+**组房间**
+
+还不在任何房间或配对里的用户主窗口（Claude 或 Codex）第一次发信时，草稿不直接投递，而是生成一份组房间计划；后台或发起窗口的插件不支持组房间时（例如尚未重新加载的旧版插件）仍走下面“旧的配对选择框”。
+
+- 名单：发起窗口之外，每个已安装且启用（`hosts.<宿主>.enabled`，默认 true）的宿主一个槽位。已安装指找得到宿主程序：Claude、Codex 按后台启动设置解析，Gemini 为 `agy`（`hosts.agy.binary`，否则 PATH 和默认安装位置）。没有按房间排除某个宿主的选项；不要某个宿主只能在配置里关闭它。
+- 候选：同一项目目录里用户自己开着、已启用、支持房间的窗口（Claude、Codex；Gemini 没有这一类）；以及发起窗口以前所在房间里由 nxbridge 启动、同目录、已启用、当前不在任何房间或配对中、会话可恢复的后台成员（Gemini 还要求能证明原进程已关闭或已退出）。
+- 有候选的槽位（加成员时还包括以前离开过此房间的宿主）在一个原生表单里由用户逐个选择，从不预选，唯一候选也要确认；没有候选的槽位自动新建后台成员；`collaboration.implicit = never` 时不自动新建，这类槽位也进表单，只有“新建后台 <宿主>”一项（Claude 另有“这次先不组房间”）。全部槽位都自动新建时不弹表单，直接提交，回执列出新建了谁。尚未采用当前规则的用户窗口可以出现在候选里，注明“这个窗口还没换上新规则，选它这次组不成房间”；选中它时提交失败，表单重新询问，计划保留。
+- 任一槽位的候选核验不完整，或既没有候选也不能新建，或相关成员尚未采用当前规则时，计划带原因代码挂起：不提交、不发草稿，也不悄悄略过该宿主。
+- 提交前重新核对所选候选和自动新建槽位的范围，有变化就不提交（`formation_changed`），重发会重新生成计划。成员资格、启动预留和原草稿在同一事务里写入；新建和接回的成员随后由各自的生命周期启动，回执标注“启动中”。被选中的用户 Codex 窗口同时记为可主动叫醒（见“Codex 共用后台服务（daemon）”）。
+- 新建或接回的成员没能启动时，原因写进成员行（`nxbridge status`、Claude `ListAgents` 和 Codex `claude.status`）。权限变严按更严的设置自动重试；发起窗口关闭了 nxbridge、成员或房间暂停时保留启动预约，恢复后继续；Codex 不接受后台运行设置时保留预约，用户修好后在独立终端运行 `nxbridge room resume --room <房间 ID>`，用同一个待启动成员和原任务重试，不另建；还没核验到会话时结果按不明处理，不建第二个，原任务保留；发起窗口已离房或失去用户窗口归属时不再启动，需要的话由用户重新加成员（新成员）。
+- 计划 10 分钟有效。只有用户主窗口能发起（后台成员、子代理不能）。确认只认原生来源：Claude Mod 表单、Codex MCP elicitation，或独立交互终端的 `nxbridge room form|grow --member <成员 ID> [--plan <计划 ID>]`；模型工具 `choose_partner` 只能打开表单，不能提交选择。
+- 关闭表单：Claude 关闭或选“这次先不组房间”为取消，超时或打不开为放回计划，两者都不发草稿、下次发信再问；Codex 表单里拒绝为取消、关掉为放回计划（可再打开），两者都不发草稿；终端输入 `q` 为取消，Ctrl+C 为放回计划。
+- 计划挂起期间再发信：新消息既不发出也不排队，结果写明之前的草稿（如有）在选好后发出。
+- 新建成员的模型、推理强度只来自用户的话（模型经 `choose_partner` 的 `profiles` 传入；终端用 `--model`、`--effort`、`--service-tier`）或宿主默认值（`partners.<宿主>.*`）；表单的“新建后台 <宿主>”一项写出确切值。
+
+**已在房间里**
+
+Claude 输入框 `/nxbridge pair`、Codex 输入框直接输入 `nxbridge pair`（后台支持组房间时让 Codex 调用 `choose_partner`）、模型工具 `choose_partner` 或终端 `nxbridge room grow` 显示当前成员；有已启用却不在房间里的宿主时，按同样规则生成加成员（`grow`）计划，没有候选且没离开过此房间的宿主直接新建加入。没有替换成员的表单；成员离开用终端 `nxbridge room leave`。带配对码的 `nxbridge pair <码>` 和独立终端里直接运行的 `nxbridge pair` 仍是旧的两方配对。离开过此房间的宿主不会自动加回，再加入一律由用户在表单里确认。新成员加入后，其他成员收到一条加入提醒。
+
+**旧的配对选择框**
+
+支持组房间时，第一次发信按上面的组房间处理；下面的“首次配对”只在插件或后台不支持组房间时出现。“换绑”“接回之前的后台搭档”描述的旧配对选择框，在处理已有的配对时仍可能出现。
 
 **首次配对**
 
@@ -311,6 +341,10 @@ Codex 一轮工作长时间未见进展时，`status`、`/nxbridge` 和 Claude �
 
 - 模型工具 `set_enabled` 只能关闭（target 为 `self` 或 `partner`，需 `user_requested`）。
 - 开启只接受人工来源：Claude 根窗口输入框的 `/nxbridge on [codex|claude]`、Codex 输入框直接提交的 `nxbridge on [self|codex|claude]`，或独立交互终端的 `nxbridge on <codex|claude> [--member|--session|--pair]`。
+
+**按宿主关闭**
+
+`hosts.<宿主>.enabled = false`（宿主为 `claude`、`codex`、`agy`，默认 true，普通设置）关闭整类宿主：组房间和加成员不再列出、也不新建这个宿主；已有的这类成员按关闭处理（不投递、不唤醒、不启动或恢复），这类窗口里的 nxbridge 工具返回 `host_disabled`，提示把该键改回 true。`hosts.agy.rooms` 与 `hosts.agy.enabled` 作用相同，两者都设置时以 `hosts.agy.enabled` 为准。关闭的 Gemini 在状态里显示“已在设置里关闭（hosts.agy.enabled=false），不会被唤醒”。
 
 ### 搭档问答
 
@@ -902,7 +936,9 @@ max_references = 1024
 | `retention.log_max_bytes` | 协调器和后台 Codex 的日志每份超过多大就轮换，默认 8388608（8 MiB）；超过 64 MiB 按 64 MiB 计 | 敏感 |
 | `retention.log_backups` | 这些日志轮换后保留几份旧的，0～10，默认 2；0 不保留旧日志 | 敏感 |
 | `collaboration.context_tip_tokens` | 长上下文提醒的 token 档位，最多 16 个严格递增的正整数，默认 `[400000, 600000, 850000]`；设为空数组 `[]` 关闭长上下文提醒 | 普通 |
-| `collaboration.implicit` | `never` 关闭自动创建后台搭档 | 敏感 |
+| `collaboration.implicit` | `never` 时不静默新建后台成员：组房间和加成员时没有候选的宿主也要用户在表单里选“新建后台 <宿主>”；旧配对流程里关闭自动创建后台搭档 | 敏感 |
+| `hosts.{claude,codex,agy}.enabled` | 默认 `true`。设为 `false` 时组房间和加成员不再算这个宿主，已有的这类成员也停用，见“按成员关闭（on/off）”里的“按宿主关闭” | 普通 |
+| `hosts.agy.rooms` | 与 `hosts.agy.enabled` 作用相同；两者都设置时以 `hosts.agy.enabled` 为准 | 敏感 |
 | `collaboration.compatibility_wake` | `strict` 不通过 user turn 唤醒 embedded 会话 | 敏感 |
 | `collaboration.subagent_send` | `deny` 要求所有外部通信由主会话完成；Codex 子代理不论此项都不能对外通信 | 敏感 |
 | `collaboration.completion_wake_limit` | 每次用户输入之后，“后台做完一轮”里 nxbridge 自己出手（后台结束时拦一次、前台结束时拦一次、叫醒前台）的最多次数，默认 4；0 关闭出手，状态照常显示 | 敏感 |

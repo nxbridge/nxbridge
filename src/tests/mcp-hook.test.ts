@@ -73,7 +73,8 @@ test('MCP hook 提交后断连不重放，正常响应的回执独立确认',asy
   const calls:{method:string;params:any}[]=[];let broken=false;
   const connection={connect:async()=>{},request:async(method:string,params:any)=>{calls.push({method,params});if(broken)throw Object.assign(Error('断连'),{code:'disconnected'});return{output:{ok:true},receipt:'receipt'};}};
   const hook=new McpHook(connection as any),receipts=new Map<string|number,string>();t.after(()=>hook.close());
-  assert.deepEqual(await hook.run({session_id:'root',hook_event_name:'PostToolUse'},{threadId:'root'},1,receipts),{ok:true});
+  assert.deepEqual(await hook.run({session_id:'root',hook_event_name:'PostToolUse'},{threadId:'root'},1,receipts,undefined,true),{ok:true});
+  assert.equal(calls[0]!.params.mcp_form,true);
   assert.equal(receipts.get(1),'receipt');assert.equal(calls.length,1);assert.equal(calls[0]!.method,'hook.client.mcp');
   hook.acknowledge('receipt');await new Promise(resolve=>setImmediate(resolve));assert.equal(calls[1]!.method,'hook.client.ack');
   broken=true;await assert.rejects(hook.run({session_id:'root',hook_event_name:'PostToolUse'},{threadId:'root'},2,receipts),{code:'disconnected'});

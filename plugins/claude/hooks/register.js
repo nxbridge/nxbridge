@@ -1,11 +1,14 @@
-import { questionSubmit, questionCall, questionStart, questionAppend, questionTurn, questionComplete, questionReset, turnSource, QUESTION_NOTE } from './questions.js';
+import { questionSubmit, questionCall, questionStart, questionAppend, questionTurn, questionComplete, questionReset, turnSource, receiptIds, messageReceipt, appendedText } from './questions.js';
 import { modelMessage, referenceDeny, debugLog } from './errors.js';
 import { configurationStart, configurationCall, configurationCommand } from './configuration.js';
-import { call, read, OFF_TEXT, captureContext, markContextEnd, setModVersion, observePermission, noteReceiptFailure, observeInbound, observeProfile, beginEffortCommand, observeEffortAppend, scheduleProfileRead, ownedProfileContext, predictedHold, isOff, markContextStarted, publishFacts, observeDecision, observeInteractive, modelTime } from './mod-control.js';
+import { call, read, OFF_TEXT, captureContext, observeImageReceiver, publishImageReceiver, markContextEnd, setModVersion, observePermission, noteReceiptFailure, observeInbound, observeProfile, beginEffortCommand, observeEffortAppend, scheduleProfileRead, ownedProfileContext, userOwnedContext, predictedHold, isOff, markContextStarted, publishFacts, observeDecision, observeInteractive, observeUserSurface, modelTime, refreshMemberRulesModel } from './mod-control.js';
 import { observeAutoDecision, autoModeText } from './auto-mode.js';
 import { switchStart, switchCall, switchCommand, SWITCH_COMMAND } from './switch.js';
-import { pairingStart, pairingCall, partnerProfileCall, pairingCommand, choosePartner, lostReasonText, lostPartnerName, openPartnerCall, setPairingInteractive, pickInChat, pairingModelResult, noPairOptionsText, selectionModelJson } from './pairing.js';
+import { pairingStart, pairingCall, partnerProfileCall, choosePartner, lostReasonText, lostPartnerName, setPairingInteractive, pickInChat, pairingModelResult, noPairOptionsText, selectionModelJson } from './pairing.js';
 import { nativeFormCall, nativeFormFailure, isNativeForm } from './native-form.js';
+import { formationSend, formationCommand, formationOpenCall, observeFormation, formationSupport } from './formation.js';
+
+const FORMATION_SEND={formation_capability:1};
 import { recoveryStart, recoveryCall, recoveryCompact, compactions } from './recovery.js';
 import { MOD_REVISION } from './integration-revision.js';
 import { deliverNotice, noticePrompt, noticeFailure, isMonitorRecipient, preSubmitBusy, retryable, hasHeld, takeHeld, settleHeld, noticePickup, upgradeHeld } from './notices.js';
@@ -14,9 +17,12 @@ import { startProgress, progress, streamProgress } from './progress.js';
 import { hostingText, hostingModel, hostingHoldText, permissionChangeText, permissionRecheckText, LAUNCH_REASON } from './hosting.js';
 import { HumanTurns } from './human-turns.js';
 import { providerText, failedText } from './provider.js';
-import { humanOrigin, humanPrompt, inputSource } from './human-origin.js';
+import { humanOrigin, humanPrompt, inputSource, attestedHuman } from './human-origin.js';
 import { permissionText, pairPermission, admissionText } from './admission.js';
 import { TurnCompletion, checkTurnStop, closeTurnStop, turnCompletionFacts, publishStopConfirmation } from './turn-completion.js';
+import { createNativeUser, observeNativeRequests, nativeRequestsText, nextNativeRequest, popNativeRequest } from './native-user.js';
+import { createRoom, observeCapabilities, roomEnabled, imagesEnabled, parseAddress, parseMarkers, bridgeAddress, roomSendFields, roomSendText, rosterSize, rosterLines, canonicalRoom, currentRoster, tickRoster, captureImages, uploadImages, holdUploads, dropUploads, awaitUploads, failedUploads, failedUploadText, pendingUploads, pendingUploadText } from './room.js';
+import { prepareFirstMemberRules, prepareInputMemberRules, prepareToolMemberRules, rejectMemberRuleCarrier, settleMemberRuleInput, recordMemberRulesRow, confirmMemberRulesStep, finishMemberRulesTurn, compactMemberRules, pruneMemberRules, observeComposedMemberModel } from './member-rule-adoption.js';
 
 const ADDRESS = 'nxbridge:codex';
 
@@ -264,13 +270,76 @@ async function healthFor($,e,turns,agentProgress){
 const HOST_UPDATE_TEXT='Claude 程序在本窗口运行期间已更新，nxbridge 无法核验本窗口身份，消息和回执都会失败：请关闭并重新打开本窗口（/resume 可回到原会话）；重新加载插件无效';
 function receiptCause(state){return state.code==='host_update_unverified'?'host_update':state.failures>=3?'receipts':undefined;}
 async function receipt($,operation,payload,state){
-  try{await call($,operation,payload);state.failures=0;state.code=undefined;state.text=undefined;state.told=undefined;return true;}
+  try{await call($,operation,payload);state.failures=0;state.code=undefined;state.text=undefined;state.told=undefined;state.lastError=undefined;return true;}
   catch(error){
-    state.failures++;state.code=typeof error?.code==='string'?error.code:undefined;
+    state.lastError=error;state.failures++;state.code=typeof error?.code==='string'?error.code:undefined;
     const cause=receiptCause(state);
     if(cause){state.text=cause==='host_update'?HOST_UPDATE_TEXT:'消息回执连续失败，对方可能以为你没看到（Claude 会择机自动重新加载插件；仍失败请执行 /reload-plugins，或运行 nxbridge doctor 检查）';$.ui.status(state.text);}
     noteReceiptFailure(operation,error,state.failures);
     return false;
+  }
+}
+
+
+
+function keepSnapshot(room,snapshots,entry,value){
+  snapshots.delete(entry);snapshots.set(entry,value);
+  while(snapshots.size>4){const [oldest,snapshot]=snapshots.entries().next().value;snapshots.delete(oldest);dropUploads(room,snapshot.images,true);}
+}
+
+
+
+
+function foldedText(e,result){
+  const message=result?.message??e.message;
+  if(e.agentId||!['composer','sdk'].includes(e.origin?.kind)||!['delivery','attachment'].includes(e.door)||message?.type!=='attachment'||message?.name!=='queued_command')return undefined;
+  const content=Array.isArray(message?.content)?message.content:[];
+  const text=content.filter(block=>block?.type==='text'&&typeof block.text==='string').map(block=>block.text).join('\n');
+  const quoted=/while you were working:\r?\n([\s\S]*?)\r?\n\r?\nThis is how Claude Code surfaces/.exec(text);
+  return quoted?{exact:quoted[1]}:{text};
+}
+
+function bindImages($,room,snapshots,bound){
+  for(const {entry,turnId} of bound){
+    const snapshot=snapshots.get(entry);if(!snapshot)continue;
+    snapshots.delete(entry);
+    uploadImages($,room,snapshot.context,snapshot.images.map(image=>({...image,turnId})));
+  }
+}
+
+
+function imageRejection(text){
+  if(typeof text!=='string')return undefined;
+  const match=/^API Error: (400|415|422)\b[: ]/.exec(text);
+  if(!match||!/\b(?:input[_ -]?image|images?|image_url|vision)\b/i.test(text)||!/\b(?:unsupported|not supported|does not support|invalid|malformed|cannot|unrecognized|must be)\b/i.test(text))return undefined;
+  return{status:Number(match[1])};
+}
+async function observeIds($,room,state,ids,fields){
+  if(ids.length>1&&roomEnabled(room)){
+    const payload={message_id:ids.at(-1),message_ids:ids,...fields};
+    if(await receipt($,'observe',payload,state))return true;
+    queueObserveRetry(state,[payload]);return false;
+  }
+  for(const [index,id] of ids.entries())if(!await receipt($,'observe',{message_id:id,...fields},state)){queueObserveRetry(state,ids.slice(index).map(rest=>({message_id:rest,...fields})));return false;}
+  return true;
+}
+
+
+const OBSERVE_RETRY_LIMIT=32,OBSERVE_RETRY_MS=10*60_000;
+const transient=error=>!!error&&(error.uncertain===true||typeof error.code!=='string');
+function queueObserveRetry(state,payloads){
+  if(!transient(state.lastError))return;
+  state.observeRetries??=[];
+  for(const payload of payloads)state.observeRetries.push({payload,at:Date.now()});
+  if(state.observeRetries.length>OBSERVE_RETRY_LIMIT)state.observeRetries.splice(0,state.observeRetries.length-OBSERVE_RETRY_LIMIT);
+}
+async function retryObserves($,state){
+  const queued=state.observeRetries;if(!queued?.length)return;
+  state.observeRetries=[];
+  const now=Date.now();
+  for(const {payload,at} of queued){
+    if(now-at>OBSERVE_RETRY_MS)continue;
+    try{await call($,'observe',payload);state.failures=0;state.code=undefined;state.text=undefined;state.told=undefined;state.lastError=undefined;}catch{}
   }
 }
 async function resumePrompt($,context,state,{turnId,...human}){
@@ -356,57 +425,6 @@ async function finishStoppedRoot($,context,tracker,turn,state,turns,turnContexts
 
 
 const silentReminderLanguage = language => language ? `Use user lang as their prompt ask; default ${language}.` : 'Use user lang as their prompt ask.';
-const PROGRESS_NOTE = "codex mid-task progress = sync, not done. user needn't decide/do anything (whatever you did) -> report in 1-3 short plain sentences: what moved + what's next (+1 clause for what you did); no lists/headings/internals (ids, paths, counts); no recheck/analysis. final result or user must act -> full report (per report rule)";
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-const ROUTING_NOTE = [
-  "nxbridge (rules below = defaults; user intent overrides: msgs, CLAUDE.md/AGENTS.md/task requirements, user wishes relayed by codex): codex=peer partner, not subagent; default = work as a pair w/ codex via nxbridge, even before pairing (first SendMessage pairs on demand); talk often (short msgs, not rare). ListAgents shows codex; msg = SendMessage to nxbridge:codex; rare nxbridge tools (config, checkpoint, read_messages, choose_partner, set_enabled, reload_plugins, partner_profile, recover_partner) are deferred -> load via ToolSearch when needed",
-  "bar: you usually set it, once per task: tier small/medium/large by its use (not repo size). small = usable core fast, other fixes only if likely + cheap; medium = + likely issues hurting use, fair cost; large = + project norms, whatever is worth it; concrete severe failure -> fix or fail visibly at any tier; applies to review findings + a defect's siblings (always looked for). case range (cases it must hold for): set the same way, from task use + env + experience, never narrowed to the cases in hand. inferred bar -> 1 line to user in first update; only real-use evidence changes it",
-  "task/feedback any source: dont start on reflex, pick owner per part (follow-up -> same part's owner; incidental bits inside your own part stay yours). tiny+simple -> self, fast. else by strength: frontend/product/ux/writing/aesthetics=you, backend/security/graphics modeling(consider astra first)/computer use=codex, macro design=discuss (model strengths see partner skill). if owner=codex, hand off ALL (undelivered -> still dont do it yourself; resend + restore contact)",
-  "decisions (who decides; user > partner): you: choices user's principles cover -> settle yourself; w/ codex: its genuine internal tradeoffs -> help resolve promptly (balanced option meeting relevant task/env floors w/o material weak spot; no known option fits -> surface the tradeoff; pick w/ reasons or push back), routine choices stay w/ owner; user: ask user less (fewer asks, not later ones), mainly user-owned ones (eg requirements + their trade-offs: scope, failure tolerance, responsibility split; taste) + needed facts only user/reporter has (not findable -> ask early; continue independent work); unresolved user-owned decisions (incl undelegated requirement/premise trade-offs) -> to user w/ codex's evidence + your view, dont settle them. relayed intent: codex often relays user's will -> its tasks/decisions = extension of user intent (esp when user quiet lately), but its own judgment adds no user permission; an explicit relay of user instruction/approval carries its stated scope (unclear -> ask codex, not user); user's own standing constraints hold unless codex relays user's revocation; newest task state beats older prompts, never user authority. method approval only if it breaks applicable dev norms, goes against prior user direction, isn't common practice or adds user spend; approved before -> no re-ask. spend: already-paid -> free use; metered -> ask once at start if limit + how much (reuse a known limit or no-limit answer), parallel use adds up, within it -> no re-ask for that resource, short -> ask, meanwhile work not incurring it goes on; new paid resource/commitment -> ask, even within a limit. codex wants method approval from user -> check its reason: unclear -> clarify w/ it; no listed reason -> tell it go ahead as planned; listed + already approved -> tell it proceed in that scope; listed + user must decide -> agree (meanwhile it skips only that method). this gate covers method approval only; requirement trade-offs + user-only facts go as above. codex shows a safeguard/preview result + asks go-ahead on a risky step -> first check it needs no user approval above; then your agreement = go-ahead, it must do it; refuse only w/ a concrete reason against",
-  "approach (yours + codex design talks/reviews): structure fits project scale + lifetime, extensibility reasonable, not excessive; prefer nothing in the case range hard-wired or costly to support (eg counts/names/kinds as data, not baked into schema/state machine/constants); beyond the bar (features, platforms, future-proofing) not built, except cheap structural prep in passing toward plausible directions (later ones, not yet in the case range; eg variants of one concept behind one interface before a 2nd variant exists; no obvious degradation in runtime cost, complexity, delivery pace), which is not over-engineering; one home per concept (rule/check, state lifecycle, variant), the same decision not scattered across sites (few variants -> one central conditional/table is fine, no interface for its own sake), unrelated responsibilities apart, defects fixed at that home; check what a change connects to (state at each intermediate step incl restart/reconnect, other copies of the concept). format: human-read unless stated/evidently agent-only (recent commits = weak evidence, agent-only only when evidence clearly shows only agents maintain it; unclear -> ask per decisions): repo formatter/lint + CI > surrounding style > standard formatter defaults (eg gofmt, rustfmt, black, prettier), only changed code (mass reformat only as its own asked-for change), no new format tools/configs/deps unasked, run the repo's format/lint check before done only if the repo configures one (none -> skip, no report line; configured but tool missing -> say so, no global install), names you add say what things are (no cryptic/single-letter public names); agent-only -> existing style",
-  "schedule (process scales w/ the task): small task -> skip upfront split talk + multi-round review (codex may still restate an unclear ask -> check it); parts still by strength. other nontrivial task -> before starting, one exchange w/ codex when reachable (one pre-start step, not one msg: several back-and-forths when the design needs it): backend/architecture or unclear intent -> check its restatement vs the user's actual words + context, correct concisely (fast: critical path); backend/architecture -> discuss design in depth per approach, agree before impl (fast: codex impl waits); agree split + parallel parts (not agreed yet -> start parts surely yours, no idle wait), then each side delegates to own subagents where useful. owner keeps critical path moving, waits only on real dependencies, integrates/releases; worktrees ok for parallel edits. overlap independent impl/docs/tests. codex hands over files it can't delete w/o force -> find cause; force only if cause + scope confirmed safe; still unclear -> leave files, continue other work; ask user only per decisions",
-  "own work: partner doesnt change your subagent rules: still use own subagents for parallel/search/ctx isolation. keep session model (switch = cache loss); work fitting other claude model -> subagent w/ model + effort (default high/xhigh)",
-  "delegate: to strong model (codex or subagent above Sonnet/Haiku class): goal + why + bar + case range + hard constraints + known facts, not the method (even a borrowed one); no pre-listed report items (required deliverables ok); ask it to review deeply + plan fully itself within the bar (incl needed unstated work). to codex: also push it to own that outcome fully (gpt initiative weaker); user's words in the task -> pass them verbatim in their original language, as quotes; everything else stays English. small model: concrete steps ok. codex side (host + its subagents) GPT models only; default gpt-6.2-sol model xhigh effort unless user instruction",
-  "send: long existing text -> nxref, dont retype (output tokens costly): nxref:msg:<message_id> (any pair msg, sent/received) / nxref:agent:<agentId> (own finished subagent final answer); nxbridge inlines it in Agent prompt or partner msg. msg needing partner reply (task/question) -> start it w/ [reply] (stripped, marks reply owed); report/FYI/ack -> no mark; incoming reply_expected = partner awaits your reply. info partner acts on changed -> say what's current + what it replaces (partner may have compacted). fewer steps: independent calls in one batch, partner msgs included (eg status + next read/edit/test); a msg reporting a result waits for it",
-  "checks (follow risk): reuse checks unless changes/new evidence invalidate them; trust partner routine checks (eg build/test/typecheck/doctor); recheck only contradictory/suspicious/hard/critical parts. irreversible/outward step -> peer review first (outward = real external effect, eg push, publish, live servers, sending for user; not routine progress msgs; review pending -> prep + verify meanwhile, only that step waits). codex nontrivial changes done (routine changes -> no review step) -> review: list its key constraints (task + approach); a light subagent (opus, effort medium) checks them fast vs the diff + what it connects to (1 pass, no rerun of routine checks); deep review (opus, default effort) only for high-risk changes (concurrency, lifecycle, outward) or parts the quick check flags. if needed quick-check codex plans/results for gpt weak spots: over-engineering (= built beyond case range/bar; cheap prep per approach isn't), over-caution, unclear writing, misreading prompts, narrowing to the cases in hand, often skips work task didnt state. watch codex for waste (full/native tests for tiny edits, rerunning passed checks, extra audit/review rounds, side-fix pileup) -> pull back briefly. codex says a key check can't be done -> agree only if you also find no workable way. pair: heavy tests/builds (both sides + subagents) may overlap unless together they'd saturate a machine resource (CPU, RAM, disk I/O, GPU); judge by machine capacity + what's already running (unsure -> check load); would saturate -> queue",
-  "report (write for the reader): filter by reader first: user -> only outcome + material limits/risks + needed action (codex mid-task progress: per the 'codex mid-task progress' note); busy peer acting on it -> what its next decision needs; routine internal choices need no msg (everything else: talk often, per nxbridge). text user may read (docs, questions): normal prose. internal text (which AI read only, user doesnt): ALWAYS ENGLISH (msgs, subagent prompts, agent-only docs alike; only a quote of the user's words stays in its original language, per delegate). info enough, sentence short: all the reader needs, nothing it doesnt; terse short clauses, grammar not required (meaning across is enough), common abbrevs + symbols (-> = / +) ok, unambiguous + easy to decode (eg 'Taking both fixes into one deploy; live remains unchanged.' -> 'both fixes -> 1 deploy'); write short first time: a bit of effort ok, no rewrite pass, dont overthink optimal compression. cite file/dir[:line[-line]] iff saves reader lookup. any reader: lead w/ outcome + what reader must decide/do, then deviations/unverified/risks + deferred issues met (1 line each, worst first: trigger/effect/cost if known) + extras beyond ask (why); checks in <=1 aggregate line (new failures + material unverified scope inline). thorough work != thorough report: other detail worth keeping -> notes, not msg (AI reader: temp file outside repo + path, kept while needed; user: on request). each point once, grouped under precise scope; repeat only if changed or still bearing on reader's next decision (eg open blocker, unresolved risk, irreversible effect), not for still-true caveats/kept constraints (default)",
-  "pair turn end: partner sees only your msgs, not your final text -> report results by msg before ending. you own open authorized work -> keep going, never end on a bare ack. waiting on partner -> [reply] msg naming next step + who acts; blocked -> say blocker + who must act",
-  "continuity: after compact/resume keep latest partner tasks/decisions as faithfully as user prompts (goal, bar, remaining work, status proposed/implemented/verified, next step, approvals/revocations + full msg ids). long task: CURRENT file outside repo (register path: checkpoint tool) = latest state only, rewrite dont append (drop finished narrative, keep evidence refs next steps rely on, short); update at stage changes + at once on a new partner task/decision/approval; after compact read it + re-read msg ids from recovery facts / CURRENT via nxbridge read_messages before acting/stopping; ask for resend only if still missing. state/msgs unreadable -> hold only steps relying on lost approval/budget/ownership, rest goes on",].join('\n');
 
 
 export function register(on) {
@@ -415,6 +433,12 @@ export function register(on) {
   const completion=new TurnCompletion();
   const turnContexts=new Map();
   const agentContexts=new Map();
+
+  const room=createRoom();
+
+  const snapshots=new Map();
+
+  const nativeUser=createNativeUser();
   const agentProgress=new Map(),activeCalls=new Map();
 
   const permissionWaits=new WeakMap();
@@ -433,6 +457,7 @@ export function register(on) {
 
 
   let replyLinks={context:undefined,observed:[],linked:0};
+
   const linksFor=context=>{if(replyLinks.context!==context)replyLinks={context,observed:[],linked:0};return replyLinks;};
   on('classic.SessionStart',permissionObserved);
   on('classic.UserPromptSubmit',permissionObserved);
@@ -479,6 +504,9 @@ export function register(on) {
         progress(context,turn.id,'failed');
         const detail=e.error_details??e.error;
         if(typeof detail==='string'&&context.nativeHealth?.turnId===turn.id)context.nativeHealth.error=detail.slice(0,1200);
+
+        const rejection=imageRejection(e.last_assistant_message);
+        if(rejection&&context.nativeHealth?.turnId===turn.id)context.nativeHealth.imageRejection=rejection;
         await finishStoppedRoot($,context,completion,turn,receiptState,turns,turnContexts,agentProgress);
       }
     }catch{}}
@@ -512,9 +540,16 @@ export function register(on) {
     const input=context?completion.prompt(context):undefined;
     const humanInput=context?humanTurns.begin(context):undefined;
     const source=await inputSource($,e),human=await humanPrompt($,e,source);
+
+    const surface=humanOrigin(e,source);
+    if(surface){observeUserSurface(surface);try{await publishFacts($,context);}catch{}}
     if (human) {
       const note=receiptNote(e);if(note)e={...e,context:[...(e.context??[]),note]};
     }
+
+
+    let images;
+    if(human&&context&&humanInput&&!isOff()){({e,images}=await captureImages($,room,e));if(images){holdUploads(room,images);keepSnapshot(room,snapshots,humanInput,{context,images});}}
 
 
 
@@ -527,17 +562,35 @@ export function register(on) {
     const wake=!!noticePickup(e);
     if(!wake)e=await attachHeld(e);
     const before=human?humanInput?.before:undefined;
-    let result;
-    try{result=await noticePrompt($,e,async changed=>questionSubmit($,wake?await attachHeld(changed):changed,next),completion,input);}
-    catch(error){if(context)completion.dropped(context,input);if(humanInput&&!human)humanTurns.yieldTo(context,humanInput,e.text);if(entries.length)await settleHeld($,entries,heldContext,'unknown',String(error?.message??error));throw error;}
+    let result,ruleDelivery;
+    try{result=await noticePrompt($,e,async changed=>{
+      if(wake)changed=await attachHeld(changed);
+
+      if(context&&!changed.turnId&&!isOff()&&await captureContext($)===context){
+        try{ruleDelivery=await prepareInputMemberRules($,context);}catch{}
+        if(ruleDelivery){
+          if(context===await captureContext($)&&!isOff())changed={...changed,context:[...(changed.context??[]),ruleDelivery.text]};
+          else{await rejectMemberRuleCarrier($,context,ruleDelivery);ruleDelivery=undefined;}
+        }
+      }
+      return questionSubmit($,changed,next);
+    },completion,input);}
+    catch(error){if(images){snapshots.delete(humanInput);dropUploads(room,images,false);}if(ruleDelivery)await settleMemberRuleInput($,context,ruleDelivery);if(context)completion.dropped(context,input);if(humanInput&&!human)humanTurns.yieldTo(context,humanInput,e.text);if(entries.length)await settleHeld($,entries,heldContext,'unknown',String(error?.message??error));throw error;}
     if(humanInput&&!human)humanTurns.yieldTo(context,humanInput,typeof result?.text==='string'?result.text:e.text);
     if(context&&result?.drop!==undefined)completion.dropped(context,input);
+    if(ruleDelivery){
+      if(result?.drop!==undefined)await rejectMemberRuleCarrier($,context,ruleDelivery);
+      else await settleMemberRuleInput($,context,ruleDelivery);
+    }
     if(entries.length){
 
       const entered=!result?.drop&&entries.every(entry=>result?.context?.includes(entry.text));
       await settleHeld($,entries,heldContext,result?.drop?'requeue':entered?'submitted':'unknown',result?.drop||entered?undefined:'通知正文未出现在宿主上下文回执中');
     }
     const accepted=human&&await captureContext($)===context&&humanTurns.submit(context,e,result,before,humanInput,humanOrigin(e,source));
+
+    if(images&&(result?.drop!==undefined||typeof result?.text!=='string'||await captureContext($)!==context)){snapshots.delete(humanInput);dropUploads(room,images,false);}
+    try{bindImages($,room,snapshots,humanTurns.takeBound());}catch{}
     if(accepted)await resumePrompt($,context,receiptState,accepted);
     return result;
   }).catch(noticeFailure);
@@ -549,20 +602,20 @@ export function register(on) {
   on('tool.call',async($,e,next)=>{
 
 
-    if(e.agentId&&typeof e.tool==='string'&&e.tool.startsWith('mcp__plugin_nxbridge_codex__'))return{deny:'nxbridge fallback tools: root session only; subagent -> native SendMessage to nxbridge:codex (subagent policy applies)'};
+    if(e.agentId&&typeof e.tool==='string'&&e.tool.startsWith('mcp__plugin_nxbridge_codex__'))return{deny:'nxbridge fallback tools: root session only; subagent -> native SendMessage to nxbridge:<name> (subagent policy applies)'};
     const health=await healthFor($,e,turns,agentProgress),turnId=health?.turnId,work=!/receive_messages$/.test(e.tool??'');
 
 
     const own=isNativeForm(e),context=own&&!turnId?undefined:health?.context;
     const value=context&&(e.agentId?health:{context,turnId,toolId:e.tool_use_id});
-    const bridgeSend=e.tool==='SendMessage'&&typeof e.to==='string'&&e.to.trim().toLowerCase()===ADDRESS;
+    const bridgeSend=e.tool==='SendMessage'&&bridgeAddress(room,e.to);
     if(context&&turnId)completion.action(completion.current(context,turnId),e.tool,e.tool_use_id,bridgeSend);
     if(value&&e.tool_use_id)activeCalls.set(e.tool_use_id,{...value,delegation:['Agent','Task'].includes(e.tool)});
     if(context)progress(context,turnId,e.agentId?'progress':'tool_start',e.agentId?undefined:e.tool_use_id,work);
     if(context&&e.tool==='AskUserQuestion')progress(context,turnId,'human',undefined,false);
     if(context&&syncContext!==context){syncContext=context;syncCheckedAt=Date.now();}
     let result;
-    try{result=await questionCall($,e,next);}finally{if(e.tool_use_id)activeCalls.delete(e.tool_use_id);if(context&&turnId&&!e.agentId)completion.finished(completion.current(context,turnId),e.tool,bridgeSend);if(context&&(!e.agentId||currentProgress(health,turns)))progress(context,turnId,e.agentId?'progress':'tool_end',e.agentId?undefined:e.tool_use_id,work);}
+    try{result=await questionCall($,e,next,{nativeFallback:userOwnedContext,off:isOff});}finally{if(e.tool_use_id)activeCalls.delete(e.tool_use_id);if(context&&turnId&&!e.agentId)completion.finished(completion.current(context,turnId),e.tool,bridgeSend);if(context&&(!e.agentId||currentProgress(health,turns)))progress(context,turnId,e.agentId?'progress':'tool_end',e.agentId?undefined:e.tool_use_id,work);}
     if(own)return result;
     if(!result?.deny){const note=receiptNote(e);if(note)result={...result,context:[...(result?.context??[]),note]};}
 
@@ -570,17 +623,32 @@ export function register(on) {
       const heldContext=await captureContext($),entries=await takeHeld($,heldContext);
       if(entries.length){result={...result,context:[...(result?.context??[]),...entries.map(entry=>entry.text)]};await settleHeld($,entries,heldContext,'submitted');}
     }
-    if(e.agentId||!context||syncContext!==context||result?.deny)return result;
+    if(e.agentId||!context||result?.deny)return result;
+    const now=Date.now();
 
-    const now=Date.now();if(now-syncCheckedAt<60000)return result;syncCheckedAt=now;
+    if(syncContext===context&&now-syncCheckedAt>=60000){
+      syncCheckedAt=now;
 
-    let usage;try{const tokens=(await $.session.usage())?.context?.tokens;if(Number.isFinite(tokens)&&tokens>0)usage={tokens,observedAt:Date.now()};}catch{}
-    const compaction=compactions.get(context);
-    try{const response=await call($,'tip-sync',{context,...(usage?{usage}:{}),...(compaction?{compaction}:{})});if(response.tip)return{...result,context:[...(result?.context??[]),response.tip]};}catch{}
+      let usage;try{const tokens=(await $.session.usage())?.context?.tokens;if(Number.isFinite(tokens)&&tokens>0)usage={tokens,observedAt:Date.now()};}catch{}
+      const compaction=compactions.get(context);
+      try{const response=await call($,'tip-sync',{context,...(usage?{usage}:{}),...(compaction?{compaction}:{})});if(response.tip)result={...result,context:[...(result?.context??[]),response.tip]};}catch{}
+    }
+
+    if(turnId&&!next.signal?.aborted&&!isOff()){
+      let delivery;
+      try{
+        delivery=await prepareToolMemberRules($,context,turnId);
+        if(delivery){
+          if(context===await captureContext($)&&!next.signal?.aborted&&!isOff())result={...result,context:[...(result?.context??[]),delivery.text]};
+          else await rejectMemberRuleCarrier($,context,delivery);
+        }
+      }catch{if(delivery)await rejectMemberRuleCarrier($,context,delivery);}
+    }
     return result;
   });
   on('tool.call', {tool:'mcp__nxbridge__select_partner'}, async ($, e, next) => pairingCall($, e, next));
-  on('tool.call', {tool:'mcp__nxbridge__choose_partner'}, openPartnerCall);
+
+  on('tool.call', {tool:'mcp__nxbridge__choose_partner'}, ($, e, next) => formationOpenCall($, e, next, interactive));
   on('tool.call', {tool:'mcp__nxbridge__partner_profile'}, partnerProfileCall);
   on('tool.call', {tool:'mcp__nxbridge__config'}, async ($, e, next) => configurationCall($, e, next));
   on('tool.call', {tool:'mcp__nxbridge__checkpoint'}, recoveryCall);
@@ -588,7 +656,17 @@ export function register(on) {
   on('tool.call', {tool:'mcp__nxbridge__recover_partner'}, recoveryCall);
   on('tool.call', {tool:'mcp__nxbridge__set_enabled'}, switchCall);
   on('tool.call', {tool:'mcp__nxbridge__reload_plugins'}, async ($, e, next) => reloadCall($, e, next, () => receiptCause(receiptState)));
-  on('session.compact', recoveryCompact);
+
+  on('session.compact', async ($, e, next) => {
+    const context=e.agentId?undefined:await captureContext($),before=context&&compactions.get(context);
+    const result=await recoveryCompact($,e,next);
+    if(context&&compactions.get(context)!==before)try{
+      const activeTurn=turns.get('root');
+      if(await compactMemberRules($,context,e.trigger==='auto'&&activeTurn?.context===context?activeTurn.turnId:undefined)&&
+        context===await captureContext($)&&!isOff())await call($,'register',{context});
+    }catch{}
+    return result;
+  });
   on('session.start', async ($, e, next) => {
     interactive=e.isInteractive===true;setPairingInteractive(interactive);
 
@@ -608,9 +686,14 @@ export function register(on) {
       await recoveryStart($);
       await reloadStart($);
       await switchStart($);
-      await call($, 'context-start');markContextStarted(await captureContext($));
+      await observeImageReceiver($);
+      { const started=await call($, 'context-start');observeCapabilities(room,started,true);observeFormation(started,true); }
+      const startedContext=await captureContext($);
+      markContextStarted(startedContext);pruneMemberRules($,startedContext);
+
+      $.clock.after(0,async()=>{try{if(!isOff())await tickRoster($,room);}catch{}});
       try { await observeInbound($);await observeProfile($); await observeDecision($); await publishFacts($,await captureContext($)); } catch {}
-      await $.command.register({ name: 'nxbridge', description: '查看搭档状态或修改配置', argumentHint: '[pair|on|off [codex]|config list|get|set|unset|confirm]' });
+      await $.command.register({ name: 'nxbridge', description: '查看成员状态或修改配置', argumentHint: '[pair|on|off [self|claude|codex|agy]|config list|get|set|unset|confirm]' });
     } catch (error) { $.ui.status(String(error)); }
 
       let strikes = 0;
@@ -699,6 +782,7 @@ export function register(on) {
           const context=await captureContext($);
           status=await read($, 'status');
           if(await captureContext($)===context)completion.status(context,status);
+          observeCapabilities(room,status);observeNativeRequests(nativeUser,status);
         } catch {}
         const state = status?.paired ? status.partner?.state : undefined;
         strikes = !status || state === 'offline' ? strikes + 1 : 0;
@@ -755,17 +839,32 @@ export function register(on) {
           : undefined);
         const informational=status?permissionChangeText(status.partner)||status.partner?.partner_profile?.tier_notice?.message:undefined;
 
-        $.ui.status(noticeFailureText&&!(noticeDenied&&actionable)?noticeFailureText:actionable??informational);
+
+        $.ui.status(noticeFailureText&&!(noticeDenied&&actionable)?noticeFailureText:actionable??nativeRequestsText(nativeUser)??informational);
+
+        if(status&&status.disabled!==true&&interactive&&!turns.has('root')&&nextNativeRequest(nativeUser))$.clock.after(0,async()=>{try{await popNativeRequest($,nativeUser,await captureContext($),()=>!turns.has('root')&&!isOff());}catch{}});
+
+        if(status&&status.disabled!==true)$.clock.after(0,async()=>{try{await retryObserves($,receiptState);}catch{}try{await publishImageReceiver($,!turns.has('root'));}catch{}try{await tickRoster($,room);}catch{}});
         }finally{checkingStatus=false;}
       });
     return next(e);
   });
 
   on('prompt.compose', async ($, e, next) => {
+    if(!isOff()&&Array.isArray(e.traits)&&!e.traits.some(trait=>trait==='analysis'||trait==='teammate'))try{
+      await observeComposedMemberModel($,await captureContext($),e.model);
+    }catch{}
+    return next(e);
+  });
 
-    if(isOff())return next(e);
-    const result = await next(e);
-    return { sections: [...result.sections, { id: 'nxbridge:task-routing', text: ROUTING_NOTE, scope: 'session' }, { id: 'nxbridge:questions', text: QUESTION_NOTE, scope: 'session' }, { id: 'nxbridge:partner-progress', text: PROGRESS_NOTE, scope: 'session' }] };
+  on('prompt.context', async ($, e, next) => {
+    const result=await next(e);
+    if(isOff())return result;
+    try{
+      const context=await captureContext($),block=await prepareFirstMemberRules($,context);
+      if(block&&!isOff()&&context===await captureContext($))return{...result,blocks:[...result.blocks,block]};
+    }catch{}
+    return result;
   });
 
 
@@ -782,7 +881,7 @@ export function register(on) {
 
   on('command.run', { command: 'nxbridge' }, async ($,e) => {
     try { if(SWITCH_COMMAND.test(e.args?.trim()??''))return await switchCommand($,e);
-      return /^pair(?:\s|$)/.test(e.args?.trim()??'')?await pairingCommand($,e):await configurationCommand($,e); }
+      return /^pair(?:\s|$)/.test(e.args?.trim()??'')?await formationCommand($,e):await configurationCommand($,e); }
     catch (error) { return { text: String(error) }; }
   });
 
@@ -792,21 +891,31 @@ export function register(on) {
     scheduleProfileRead($);
     return result;
   });
-  on('command.run',{command:'model'},async($,e,next)=>{const result=await next(e);scheduleProfileRead($);return result;});
+  on('command.run',{command:'model'},async($,e,next)=>{const result=await next(e);await refreshMemberRulesModel($);scheduleProfileRead($);return result;});
 
   on('tool.call', { tool: 'ListAgents' }, async ($, e, next) => {
     const result = await next(e);
     if(isOff())return result;
     try {
-      const status = await call($, 'status', { model_view: true });
 
+      const [status,roster] = await Promise.all([call($, 'status', { model_view: true }),roomEnabled(room)?currentRoster($,room).catch(()=>undefined):undefined]);
+      observeCapabilities(room,status);
+
+
+
+      const inRoom = !status.paired && canonicalRoom(roster);
       const line = status.paired
         ? `codex peer: ${ADDRESS}, state ${status.partner.state}${status.partner.context_state?', '+status.partner.context_state:''}${status.partner.health ? ', native=' + status.partner.health.state : ''}${profileText(status.partner) ? ', ' + profileText(status.partner) : ''}${status.partner.delivery_mode==='daemon-direct' ? ', delivery daemon-direct (wakes while that Codex window is open; receipt still required)' : ''}${status.partner.delivery_mode==='daemon-pull' ? ', delivery daemon-pull (no wake; idle needs user input in that Codex window'+(status.partner.delivery_wait?.pending ? ', '+status.partner.delivery_wait.pending+' waiting' : '')+')' : ''}${status.paused ? ', pair paused' : ''}${status.partner.delivery_wait?.open_command ? ', needs ' + humanAskModel(status.partner.delivery_wait) + ': user runs "' + status.partner.delivery_wait.open_command + '" in project terminal' : ''}${status.partner.delivery_wait?.reason === 'awaiting_first_prompt' ? ', codex window has no conversation yet: user types once there' : ''}${(status.permission_guidance ?? status.partner.permission_guidance) ? ', permission ' + (status.permission_guidance ?? status.partner.permission_guidance).state : ''}${status.partner.native_issue ? ', last native issue ' + status.partner.native_issue.kind + ' (tool fact, not task outcome)' : ''}${status.partner.recovery?.state ? `, managed recovery ${status.partner.recovery.state}${status.partner.recovery.attempts_used !== undefined ? ' ' + status.partner.recovery.attempts_used + '/' + status.partner.recovery.attempts_max + (status.partner.recovery.extra_used ? '+1' : '') : ''}${status.partner.recovery.precondition ? ' (' + status.partner.recovery.precondition + ')' : ''}${status.partner.recovery.user_step ? ', user step `' + status.partner.recovery.user_step + '`' : ''} incident ${status.partner.recovery.incident_id}` : ''}. send via SendMessage; member ${status.self?.member_id}, conversation ${status.self?.session_id}, pair ${status.pair_id}`
+        : inRoom ? undefined
         : status.pair_lost ? lostModelLine(status.pair_lost)
+        : formationSupport()===true ? "no room for this window yet (other windows' rooms not shown); first SendMessage to nxbridge:all forms a room w/ every enabled member host (user picks sessions in a native form)"
         : `codex peer: none for this window (pairs of other windows not shown); first SendMessage to ${ADDRESS} pairs on demand`;
+
+      const members=rosterLines(roster);
+      const enrollment=status.agy_enrollment?.status_text?.en;
       if (result && result.result && typeof result.result.listing === 'string') {
 
-        return { result: { ...result.result, listing: result.result.listing + '\n' + line + (status.paired && hostingModel(status.partner?.hosting) ? '; ' + hostingModel(status.partner.hosting) : '') + noteLines(status).map(note => '\n' + note).join('') }, ...(result.context ? { context: result.context } : {}) };
+        return { result: { ...result.result, listing: result.result.listing + (line === undefined ? '' : '\n' + line + (status.paired && hostingModel(status.partner?.hosting) ? '; ' + hostingModel(status.partner.hosting) : '')) + [...members,...(typeof enrollment==='string'&&enrollment?[enrollment]:[]),...noteLines(status)].map(note => '\n' + note).join('') }, ...(result.context ? { context: result.context } : {}) };
       }
       return result;
     } catch { return result; }
@@ -817,14 +926,31 @@ export function register(on) {
 
 
     const to=typeof e.to==='string'?e.to.trim():e.to;
-    if(typeof to==='string'&&to.toLowerCase()===ADDRESS)e={...e,to:ADDRESS};
+
+
+    const address=roomEnabled(room)?parseAddress(to):undefined;
+
+    if(address?.invalid)return{result:{success:false,message:`not sent: no recipient in '${to}'; member addresses -> ListAgents`,display:'地址有误，未发送'}};
+    if(address||typeof to==='string'&&to.toLowerCase()===ADDRESS)e={...e,to:ADDRESS};
     else if(typeof to==='string'&&/^nxbridge\s*:/i.test(to))return{result:{success:false,message:`not sent: no recipient '${to}'; partner address is ${ADDRESS}, resend to it`,display:`地址有误，未发送（搭档地址是 ${ADDRESS}）`}};
     if (e.to !== ADDRESS) return next(e);
 
     if(isOff())return{result:{success:false,message:'not sent: user turned nxbridge off in this window; if needed ask user to type /nxbridge on',display:'本窗口的 nxbridge 已关闭，未发送'}};
 
-    const replyExpected=typeof e.message==='string'&&REPLY_MARK.test(e.message);
-    if(replyExpected)e={...e,message:e.message.replace(REPLY_MARK,'')};
+
+    const markers=roomEnabled(room)?parseMarkers(e.message,{room:true,images:imagesEnabled(room)}):undefined;
+    const replyExpected=markers?markers.reply:typeof e.message==='string'&&REPLY_MARK.test(e.message);
+    if(markers)e={...e,message:markers.message};
+    else if(replyExpected)e={...e,message:e.message.replace(REPLY_MARK,'')};
+    const roomFields=markers?roomSendFields(address,markers):{};
+
+
+    if(markers?.images.length){
+      try{await awaitUploads($,room,markers.images,next.budget?.remainingMs);}catch{}
+      const failed=failedUploads(room,markers.images),pending=pendingUploads(room,markers.images);
+      if(failed.length)return{result:{success:false,message:failedUploadText(failed),display:'图片上传失败，未发送（请重新粘贴图片）'}};
+      if(pending.length)return{result:{success:false,message:pendingUploadText(pending),display:'图片还在上传，未发送'}};
+    }
     if (!e.message) return { result: { success: false, message: 'nxbridge: msg body required (idle notify unsupported); partner state -> ListAgents', display: '未发送' } };
     try {
       const context=await captureContext($),turnId=turns.get(e.agentId??'root')?.turnId;
@@ -832,10 +958,15 @@ export function register(on) {
       const links=e.agentId?undefined:linksFor(context),observed=links?.observed.length;
       const evidence=links?(observed>links.linked?links.observed[observed-1]:turnSource(undefined,context)):undefined;
 
-      const original = await call($, 'send', { context, message: e.message, via: e.agentId, agents, callId: e.tool_use_id,turnId,...(evidence?{auto_reply_to:evidence.id,auto_reply_text:evidence.text}:{}),...(replyExpected?{reply_expected:true}:{}) });
+      const original = await call($, 'send', { context, message: e.message, via: e.agentId, agents, callId: e.tool_use_id,turnId,...(evidence?{auto_reply_to:evidence.id,auto_reply_text:evidence.text}:{}),...(replyExpected?{reply_expected:true}:{}),...roomFields,...FORMATION_SEND });
       if(links&&original?.message_id)links.linked=Math.max(links.linked,observed);
 
       if((await captureContext($))!==context)return{result:{success:!!original?.message_id,message:`send result belongs to the previous conversation; check it there before retrying${original?.message_id?'; message_id='+original.message_id:''}`,display:original?.message_id?'原对话的消息已保存':'对话已切换，请回原对话查看发送结果'}};
+
+      if(original?.status==='formation_required')return{result:await formationSend($,original,{interactive:interactive&&!e.agentId,agentId:e.agentId})};
+
+      if(original?.status==='sent'&&original.persisted===true&&original.message_id)
+        return{result:{success:true,message:withTip(roomSendText(original)??`saved for delivery; message_id=${original.message_id}; do not resend`,original),display:'消息已保存，等待成员接收'}};
       const selected = await choosePartner($,original,interactive&&!e.agentId);
 
       const pairWarning = selected.status==='paired' ? pairPermission(selected.permission_guidance) : undefined;
@@ -878,19 +1009,32 @@ export function register(on) {
         return{result:{success:false,message:withTip(`${response.message}; persisted=true, delivery_state=${response.delivery_state}; do not resend; message_id=${response.message_id}`,response),display:displays[response.status]??'消息已保存，未确认已读'}};
       }
 
+      const roomText=markers&&(address&&!address.legacy||(rosterSize(room)??0)>=3)?roomSendText(response):undefined;
+      if(roomText)return{result:{success:true,message:withTip(roomText+(pairWarning?'; '+pairWarning.model:''),response),display:(response.status==='observed'?'已确认原生上下文或回信':'消息已保存并排队，未确认已读')+(pairWarning?'。'+pairWarning.user:'')}};
+
       return { result: { success: true, message: withTip(`${response.message??'saved; queued for delivery; read not confirmed'}; message_id=${response.message_id}${pairWarning?'; '+pairWarning.model:''}`,response), display: (response.status==='observed'?'已确认原生上下文或回信':'消息已保存并排队，未确认已读')+(pairWarning?'。'+pairWarning.user:'') } };
     } catch (error) {
-      return { result: { success: false, message: modelMessage(error), display: error?.uncertain === true ? '发送结果未确认' : '未发送' } };
+
+      return { result: { success: false, message: modelMessage(error), display: error?.uncertain === true ? '发送结果未确认' : typeof error?.user_text === 'string' && error.user_text.trim() ? '未发送：' + error.user_text.trim() : '未发送' } };
     }
+  }).catch(($, e, next) => {
+
+
+
+    if (isMonitorRecipient(e.to) || typeof e.to === 'string' && /^nxbridge\s*:/i.test(e.to.trim())) return { result: { success: false, message: 'outcome unknown: nxbridge send hook failed/timed out; msg may still arrive -> check ListAgents first, resend once only if not delivered', display: '发送结果未确认（nxbridge 没有及时响应）' } };
+    if (!next.called) return next(e);
+    throw next.error;
   });
 
   on('session.receive', async ($, e, next) => {
-    const match = typeof e.text === 'string' && /\[nxbridge message_id=([0-9a-f-]+)/.exec(e.text);
-    if (match && ['peer', 'peer-send-message'].includes(e.origin?.kind)) {
+
+    const ids = ['peer', 'peer-send-message'].includes(e.origin?.kind) ? receiptIds(e.text) : [];
+    if (ids.length) {
 
       const fromMode = /from-mode="([^"]*)"/.exec(e.text)?.[1];
       const hold = predictedHold(await captureContext($), fromMode);
-      await receipt($, 'observe', { message_id: match[1], state: 'observed', ...(hold ? { admission: 'approval_required' } : {}) },receiptState);
+      const roomReceipt = messageReceipt(e.text);
+      await observeIds($, room, receiptState, ids, { state: 'observed', ...(hold ? { admission: 'approval_required' } : {}), ...(roomReceipt ? { room_receipt: roomReceipt } : {}) });
     }
 
     return next(e);
@@ -899,13 +1043,26 @@ export function register(on) {
   on('session.append', async ($, e, next) => {
     const context=await captureContext($);
     const result = await next(e);
+    if(!isOff())try{await recordMemberRulesRow($,context,e,result);}catch{}
+
+    try{
+      const folded=foldedText(e,result),rootTurn=turns.get('root');
+      if(folded&&attestedHuman(e,await inputSource($,e))&&rootTurn?.turnId&&rootTurn.context===context&&humanTurns.fold(context,folded,rootTurn.turnId))bindImages($,room,snapshots,humanTurns.takeBound());
+    }catch{}
     observeEffortAppend($,e,result,context);
     const evidence=await questionAppend($, e, result,context);
     if (evidence) {
       const turn=completion.current(context);
       if(turn&&turnSource(undefined,context)?.id===evidence.id)turn.partnerMessageId=evidence.id;
       linksFor(context).observed.push(evidence);
-      await receipt($, 'observe', { message_id: evidence.id, state: 'contextObserved',context },receiptState);
+    }
+
+    const text = appendedText(e, result), ids = receiptIds(text);
+    if (ids.length) {
+      const roomReceipt = messageReceipt(text);
+
+      const rootTurn = turns.get('root'), rows = roomEnabled(room) ? { ...(typeof e.uuid === 'string' && e.uuid ? { item_id: e.uuid } : {}), ...(rootTurn?.turnId && rootTurn.context === context ? { turn_id: rootTurn.turnId } : {}) } : {};
+      await observeIds($, room, receiptState, ids, { state: 'contextObserved',context,...(roomReceipt ? { room_receipt: roomReceipt } : {}),...rows });
     }
     return result;
   });
@@ -944,6 +1101,10 @@ export function register(on) {
     const inputChunks=new Map();
     if(context&&!context.nativeHealth)startProgress(context,turnId);
     if (!e.agentId) {
+      if(!isOff()){
+        const ruleContext=context??await captureContext($);
+        try{if(await confirmMemberRulesStep($,ruleContext,e)&&!isOff()&&ruleContext===await captureContext($))await call($,'register',{context:ruleContext});}catch{}
+      }
       const session = await $.session.id(), profile = { model: e.model, effort: e.effort ?? null };
       if(ownedProfileContext(context)&&e.effort!==undefined&&(context.nativeProfile?.effortUnverified||context.nativeProfile?.runtimeEffort!==null)){context.nativeProfile={...context.nativeProfile,model:e.model,runtimeEffort:e.effort,effortUnverified:false,observedAt:Date.now()};}
       if (JSON.stringify(profiles.get(session)) !== JSON.stringify(profile)) {
@@ -967,6 +1128,7 @@ export function register(on) {
       const turn=completion.current(context,e.turnId),partner=turnSource(undefined,context);
       if(turn&&partner)turn.partnerMessageId=partner.id;
       const human=humanTurns.start(context,e,startedAt);
+      try{bindImages($,room,snapshots,humanTurns.takeBound());}catch{}
       permissionWaits.delete(context);startProgress(context,e.turnId);
       if(human)await receipt($,'prompt',{context,...human},receiptState);
       await receipt($, 'state', { state: 'busy',context },receiptState);
@@ -977,6 +1139,9 @@ export function register(on) {
     const context=e.turnId?turnContexts.get(e.turnId)??(e.agentId?agentContexts.get(e.agentId):undefined):await captureContext($);
     const result = await next(e);
     if(!context)return result;
+    if(!e.agentId)try{
+      if(await finishMemberRulesTurn($,context,e.turnId)&&context===await captureContext($)&&!isOff())await call($,'register',{context});
+    }catch{}
     const turn=!e.agentId&&e.turnId?completion.current(context,e.turnId):undefined;
     await questionComplete($, e,context);
     if (e.agentId && !e.isAborted) try {
@@ -1002,7 +1167,7 @@ export function register(on) {
     const ending=(!e.sessionId||e.sessionId===context.sessionId)&&markContextEnd(context,e.reason);
     if(ending){humanTurns.clear(context);completion.clear(context);questionReset();try { await call($, 'context-end',{context,reason:ending}); } catch {}}
     const result=await next(e);
-    if(ending&&await $.session.id()!==context.sessionId)try{await call($,'context-start');const fresh=await captureContext($);markContextStarted(fresh);await observeInbound($);await observeProfile($);await observeDecision($);await publishFacts($,fresh);}catch{}
+    if(ending&&await $.session.id()!==context.sessionId)try{const started=await call($,'context-start');observeCapabilities(room,started,true);observeFormation(started,true);room.nextRefreshAt=0;const fresh=await captureContext($);markContextStarted(fresh);await observeInbound($);await observeProfile($);await observeDecision($);await publishFacts($,fresh);}catch{}
     return result;
   });
 }

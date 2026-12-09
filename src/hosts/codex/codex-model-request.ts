@@ -2,10 +2,24 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { createRequire } from 'node:module';
 import type { TurnHealth } from '../../broker/health/turn-health.js';
+import {imageAdmissionRejection, type ImageAdmissionRejection} from '../../shared/image-admission.js';
 
 export interface ModelRequestStatus {
   state:'retrying'|'failed'|'succeeded';kind:'http'|'auth'|'quota'|'network'|'timeout'|'request';
   statusCode?:number;at:number;source:'native-log'|'app-server';attempt?:number;blocking?:boolean;
+  imageRejection?:ImageAdmissionRejection;
+}
+
+export function codexImageRejection(error:unknown):ImageAdmissionRejection|undefined{
+  if(!error||typeof error!=='object')return;
+  const value=error as {message?:unknown;additionalDetails?:unknown;codexErrorInfo?:Record<string,{httpStatusCode?:number}>};
+  const message=typeof value.message==='string'?value.message:'';
+  const details=typeof value.additionalDetails==='string'?value.additionalDetails:'';
+  const info=value.codexErrorInfo;
+  const status=info?.httpConnectionFailed?.httpStatusCode??info?.responseStreamConnectionFailed?.httpStatusCode??
+    info?.responseStreamDisconnected?.httpStatusCode??info?.responseTooManyFailedAttempts?.httpStatusCode??
+    Number(/^unexpected status (400|415|422)\b/i.exec(message)?.[1]);
+  return imageAdmissionRejection(status,message+' '+details);
 }
 interface LogRow {ts:number;ts_nanos:number;target:string;process_uuid:string;feedback_log_body:string}
 
@@ -23,7 +37,8 @@ export function modelRequestLog(row:LogRow,turnId:string,pid:number):ModelReques
     try{
       const value=JSON.parse(error[1]!);
       if(value?.type!=='error'||!value.error||typeof value.error!=='object'||Array.isArray(value.error)||!Number.isInteger(value.status)||value.status<400||value.status>=600)return;
-      return{state:'failed',kind:[401,403].includes(value.status)?'auth':value.status===429?'quota':'http',statusCode:value.status,at,source:'native-log'};
+      const imageRejection=imageAdmissionRejection(value.status,value.error.message);
+      return{state:'failed',kind:[401,403].includes(value.status)?'auth':value.status===429?'quota':'http',statusCode:value.status,at,source:'native-log',...(imageRejection?{imageRejection}:{})};
     }catch{return;}
   }
   if(row.target!=='codex_http_client::client'||!text.includes('api.path="/responses"'))return;
@@ -67,6 +82,7 @@ export function providerBlocked(health:TurnHealth|undefined):boolean{
 export function withModelRequest(health:TurnHealth,request:ModelRequestStatus|undefined):TurnHealth{
   if(!request)return health;
   const result:TurnHealth={...health,modelRequest:{...request,state:request.state!=='retrying'?request.state:health.state==='failed'||request.at<health.lastProgressAt||health.state==='ready'?'failed':'retrying'}};
+  if(!result.imageRejection&&health.state==='failed'&&request.state==='failed'&&request.imageRejection)result.imageRejection=request.imageRejection;
   result.modelRequest!.blocking=providerBlocked(result);return result;
 }
 export function modelRequestText(request:ModelRequestStatus):string{

@@ -7,7 +7,7 @@ import type {RestartSelector} from './codex-restart.js';
 import {restartPendingText,restartRequestIdText,restartUnknownText} from './codex-restart-text.js';
 
 interface RestartResult {text:string;restarted?:boolean}
-interface RestartTarget {owner:string;session_id?:string;peer_id?:string;pair_id?:string;text?:string;runtime?:{pid:number;procStart:string};broker?:{pid:number;generation?:string;windowsIndependent?:boolean}}
+interface RestartTarget {owner:string;session_id?:string;peer_id?:string;pair_id?:string;membership_id?:string;text?:string;runtime?:{pid:number;procStart:string};broker?:{pid:number;generation?:string;windowsIndependent?:boolean}}
 type RestartQueryResult=RestartResult|{request_id:string;state:'pending'};
 const pollable=new Set(['restart_result_missing','starting','stopping','handoff_retry','disconnected','timeout','broker_timeout','ENOENT','ECONNREFUSED','ECONNRESET','EPIPE']);
 const withRequestText=(result:RestartResult,requestId:string):RestartResult=>({...result,text:result.text+'\n'+restartRequestIdText(requestId)});
@@ -52,7 +52,7 @@ async function requireRestartTarget(params:RestartSelector,home:string):Promise<
 
 async function performRestart(params:RestartSelector,home:string,onRequest?:(requestId:string)=>void):Promise<RestartResult>{
   const admission=await requireRestartTarget(params,home);if(admission.manual)return admission.manual;
-  const target=admission.target,controls={...(params.expected_runtime?{expected_runtime:params.expected_runtime}:{}),...(params.preserve_pause?{preserve_pause:true as const}:{}),...(params.hooks_refresh?{hooks_refresh:true as const}:{})};
+  const target=admission.target,controls={...(target.membership_id?{expected_membership_id:target.membership_id}:{}),...(params.expected_runtime?{expected_runtime:params.expected_runtime}:{}),...(params.preserve_pause?{preserve_pause:true as const}:{}),...(params.hooks_refresh?{hooks_refresh:true as const}:{})};
   const request_id=randomUUID(),deadline=performance.now()+180000;
   onRequest?.(request_id);
   let submitted=false;

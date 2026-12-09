@@ -6,16 +6,17 @@ import { captureFrozenProfile, freezesProfile, profileFields, resolveProfileDefa
 import { TAKEOVER_PERMISSION_TOOL_TEXT } from '../recovery/takeover-permission-copy.js';
 import { sameServiceTier, serviceTierNotice } from '../../hosts/codex/codex-service-tier.js';
 import { hostControlResult } from '../../shared/host-control-error.js';
+import type { EffectiveModelProfile,RecommendedProfileField } from '../../hosts/host-contract.js';
 
 export const modelProfileSchema=z.object({model:z.string().trim().min(1).optional(),effort:z.union([z.string().trim().min(1),z.number().finite().nonnegative()]).optional()});
 export const codexProfileSchema=modelProfileSchema.extend({serviceTier:z.string().min(1).optional()});
 export const partnerProfileAction=z.enum(['get','set','reset','keep','restore']).default('get');
-export const PARTNER_PROFILE_TOOL={name:'partner_profile',description:'view/change model + effort of your current partner (nxbridge-owned bg only; user windows refused). set: model and/or effort, any value host accepts (no list; strengths/cost: partner skill). never interrupts: busy -> pending, applied at idle. result = effective (host-reported) + requested + status + delivery_held. host rejects -> partner keeps current profile; uncertain/mismatch -> delivery held till reconciled or reset. model switch resets partner prompt cache -> switch only for real reason. claude native bg: live change unsupported -> create new partner w/ profile. reset: drop member choice, live profile kept. global defaults: config propose (user confirms). '+TAKEOVER_PERMISSION_TOOL_TEXT,inputSchema:{type:'object' as const,properties:{action:{type:'string',enum:partnerProfileAction.unwrap().options},change_id:{type:'string'},model:{type:'string'},effort:{anyOf:[{type:'string'},{type:'number',minimum:0}]}},additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}};
+export const PARTNER_PROFILE_TOOL={name:'partner_profile',description:'view/change model + effort of a background member (target_member_id when several; nxbridge-owned bg only; user windows refused). set: model and/or effort, any value host accepts (no list; strengths/cost: partner skill). never interrupts: busy -> pending, applied at idle. result = effective (host-reported) + requested + status + delivery_held. host rejects -> member keeps current profile; uncertain/mismatch -> delivery held till reconciled or reset. model switch resets its prompt cache -> switch only for real reason. claude native bg: live change unsupported -> create a new member w/ profile. reset: drop member choice, live profile kept. global defaults: config propose (user confirms). '+TAKEOVER_PERMISSION_TOOL_TEXT,inputSchema:{type:'object' as const,properties:{target_member_id:{type:'string'},action:{type:'string',enum:partnerProfileAction.unwrap().options},change_id:{type:'string'},model:{type:'string'},effort:{anyOf:[{type:'string'},{type:'number',minimum:0}]}},additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}};
 export interface PartnerProfileIntent {
   requested:ModelProfile;source:'defaults'|'explicit';status:'pending'|'applied'|'failed';
   at:number;sessionId?:string;capture?:boolean;captureEffort?:false;explicitFields?:ProfileField[];sources?:ProfileSources;context?:string;failedAt?:number;blocked?:boolean;resolved?:ModelProfile;error?:{code:string;message:string};warnings?:string[];
+  unavailableRecommendations?:RecommendedProfileField[];
 }
-export type EffectiveModelProfile=Omit<ModelProfile,'serviceTier'>&{requestedModel?:string;serviceTier?:string|null};
 const key=(peer:Peer)=>'partnerProfile:'+peer.id;
 type ProfileObservation={model?:string|null;effort?:string|number|null;serviceTier?:string|null};
 export const profileMatches=(wanted:ModelProfile,actual:ProfileObservation)=>profileFields.every(field=>wanted[field]===undefined||(field==='serviceTier'?sameServiceTier(wanted.serviceTier,actual.serviceTier):wanted[field]===actual[field]));
@@ -94,17 +95,33 @@ export class PartnerProfiles {
     }
     if(changed)this.store.setSetting(key(peer),intent);
   }
-  applied(peer:Peer,actual:EffectiveModelProfile):void{
+  applied(peer:Peer,actual:EffectiveModelProfile,verifiedAliases=false):void{
     const intent=this.intent(peer);if(!intent)return;
     const expected={...(intent.resolved??intent.requested),...(intent.requested.model!==undefined&&actual.requestedModel===intent.requested.model&&actual.model?{model:actual.model}:{})};
-    this.store.updatePeer(peer.id,Object.fromEntries(profileFields.filter(field=>actual[field]!==undefined).map(field=>[field,actual[field]])));
+    const unavailable=actual.unavailableRecommendations??[];
+    for(const field of unavailable)delete expected[field];
+
+    if(verifiedAliases){
+      if(expected.model!==undefined&&actual.model!==undefined)expected.model=actual.model;
+      if(expected.effort!==undefined&&actual.effort!==undefined)expected.effort=actual.effort;
+    }
+    this.store.updatePeer(peer.id,Object.fromEntries([
+      ...profileFields.filter(field=>actual[field]!==undefined).map(field=>[field,actual[field]]),
+      ...unavailable.filter(field=>actual[field]===undefined).map(field=>[field,null]),
+    ]));
+    this.store.observeRuntimeModel(peer,actual.model??(unavailable.includes('model')?null:undefined));
     if(!profileMatches(verificationProfile(peer,expected),actual))throw new BridgeError('profile_verification_failed',verificationMessage(peer));
-    this.store.setSetting(key(peer),{...intent,status:'applied',resolved:expected,sessionId:peer.sessionId??undefined,context:this.context(peer),blocked:false,failedAt:undefined,error:undefined});
+    this.store.setSetting(key(peer),{...intent,status:'applied',resolved:expected,sessionId:peer.sessionId??undefined,context:this.context(peer),blocked:false,failedAt:undefined,error:undefined,
+      unavailableRecommendations:unavailable.length?unavailable:undefined});
     this.observed(this.store.peer(peer.id),actual);
   }
   failed(peer:Peer,error:unknown):void{
     const intent=this.intent(peer),code=String((error as BridgeError).code??'profile_change_failed');
-    if(intent)this.store.setSetting(key(peer),{...intent,status:'failed',failedAt:Date.now(),blocked:code==='profile_verification_failed'||((error as {uncertain?:boolean}).uncertain??!rejected(code)),error:{code,message:code==='profile_verification_failed'?verificationMessage(peer):describeError(error)}});
+    if(intent?.requested.model&&(error as {uncertain?:boolean}).uncertain===true)this.store.observeRuntimeModel(peer,null);
+    if(intent)this.store.setSetting(key(peer),{...intent,status:'failed',failedAt:Date.now(),blocked:
+      peer.host==='agy'&&!intent.sessionId&&hasProfile(intent.requested)||code==='profile_verification_failed'||
+      !!(error as {effectiveProfile?:ModelProfile}).effectiveProfile||((error as {uncertain?:boolean}).uncertain??!rejected(code)),
+      error:{code,message:code==='profile_verification_failed'?verificationMessage(peer):describeError(error)}});
   }
   pendingUpdate(peer:Peer,intent:PartnerProfileIntent):ModelProfile{
     return retainsVerification(peer,intent)?{serviceTier:intent.requested.serviceTier}:intent.requested;
@@ -129,6 +146,8 @@ export class PartnerProfiles {
     const intent=this.intent(peer),fields=profileFields.filter(field=>peer[field]!==undefined);
     const sources=Object.fromEntries(fields.filter(field=>intent?.requested[field]===undefined).map(field=>[field,'host']));
     const notice=peer.host==='codex'&&intent?.status==='applied'?serviceTierNotice(intent.requested.serviceTier,peer.serviceTier):undefined;
-    return{effective:Object.fromEntries(fields.map(field=>[field,peer[field]])),sources:{...sources,...intent?.sources},delivery_held:this.blocks(peer),...(notice?{tier_notice:notice}:{}),...(intent?{requested:intent.requested,status:intent.status,source:intent.source,at:intent.at,...(intent.error?{error:intent.error}:{}),...(intent.warnings?.length?{warnings:intent.warnings}:{})}:{status:'host' as const})};
+    const unavailable=intent?.unavailableRecommendations;
+    return{effective:Object.fromEntries(fields.map(field=>[field,peer[field]])),sources:{...sources,...intent?.sources,...Object.fromEntries(unavailable?.map(field=>[field,'host'])??[])},
+      ...(unavailable?.length?{unavailable_recommendations:unavailable}:{}),delivery_held:this.blocks(peer),...(notice?{tier_notice:notice}:{}),...(intent?{requested:intent.requested,status:intent.status,source:intent.source,at:intent.at,...(intent.error?{error:intent.error}:{}),...(intent.warnings?.length?{warnings:intent.warnings}:{})}:{status:'host' as const})};
   }
 }

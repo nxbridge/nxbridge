@@ -13,7 +13,7 @@ import {loadConfig} from '../config/load.js';
 import {privateDirectory} from '../process/permissions.js';
 import {runCli} from '../process/host-command.js';
 import {BridgeError,describeError} from '../shared/errors.js';
-import {type Host} from '../types.js';
+import {type PluginHost as Host} from '../types.js';
 import { commandKey, homeKey, launchDiagnostics, launchMetadata, selectHostLaunch } from '../hosts/host-launch.js';
 import { chooseUserProfile } from '../hosts/launch-profiles.js';
 import { managedRuntimes, managedRuntimeState } from '../hosts/managed-runtimes.js';
@@ -28,7 +28,7 @@ import { knownNativeProcesses } from '../process/native-processes.js';
 import { processRegistryRoot } from '../process/owned-processes.js';
 import { reserveBrokerStartup } from '../broker/broker-startup.js';
 import { updateBroker } from './setup-broker.js';
-import { activeRuntime, fileHashes, pluginFileHashes, ownsRuntime, pointerDetails, pruneRuntimes, publishSource, runtimeEntriesChanged, runtimeManifest, stageRuntime, verifyPublish, type InstallReceipt } from './runtime-install.js';
+import { activeRuntime, assertRuntimeLedgerCompatibility, fileHashes, pluginFileHashes, ownsRuntime, pointerDetails, pruneRuntimes, publishSource, runtimeEntriesChanged, runtimeManifest, stageRuntime, verifyPublish, type InstallReceipt } from './runtime-install.js';
 import { managedMarker } from './installation.js';
 import { probeClaudeBackground, saveClaudeBackground } from '../hosts/claude/claude-capability.js';
 import { platformCompatibility, versionCompatibility, requireCodexVersion } from './compatibility.js';
@@ -372,7 +372,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
   const binPlan={directory:shim.directory,reason:shim.reason,command:shim.command,...(shim.notice?{notice:shim.notice}:{})};
   const actions=[`把 ${source.directory} 复制到 nxbridge 私有目录；保留当前版和上一版，仍在被运行中进程使用的旧版稍后再清理`,`准备 ${root} 下的插件文件`,`同步两端已安装插件；保留已有启用状态，不代为批准 hooks`,shim.directory?`安装自有命令 ${shim.files[0]!.file}`:shim.notice!,`Codex 配置中只更新 claude 命名空间相关的设置`,`平滑重启 broker；现有会话和 App Server 不受影响`];
   if(needsTokenRepair)actions.unshift('修复损坏的本地 IPC 令牌并重新连接协调器');
-  if(options.dryRun){verifyPublish(source.directory);return{dryRun:true,actions,bin:binPlan,launches,runtimeLaunches,notes:runtimeNotes,preflight,claudeBackground:background,versions:versionViews,notice:'仅预览，没有写入文件、配置或停止进程。'};}
+  if(options.dryRun){assertRuntimeLedgerCompatibility(home,verifyPublish(source.directory));return{dryRun:true,actions,bin:binPlan,launches,runtimeLaunches,notes:runtimeNotes,preflight,claudeBackground:background,versions:versionViews,notice:'仅预览，没有写入文件、配置或停止进程。'};}
   const previousRuntime=activeRuntime(home),previousManifest=previousRuntime?runtimeManifest(previousRuntime.directory):undefined;
   const candidate=await stageRuntime(home,source.directory),launcher=path.join(home,'bin','nxbridge.cjs');
   if(pending&&candidate.buildId!==pending.buildId)throw new BridgeError('setup_recovery_conflict',`${pending.runtimeDirectory} 的发布版本已改变，未切换中断前选定的运行时。请恢复原版本后再运行一次同样的命令。`);
@@ -499,6 +499,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
   const receipt:InstallReceipt={owner:managedMarker(home),buildId:candidate.buildId,roots:[{directory:root,files:fileHashes(root)},
     ...(state.cacheDirectories??[]).map(cache=>({directory:cache.directory,files:pluginFileHashes(cache.directory,cache.host)}))]};
   const entryRefreshHomes=entryChanged(['mcp-entry.mjs'])?[...new Set((state.cacheDirectories??[]).filter(value=>value.host==='codex').map(value=>path.resolve(value.directory,'../../../../..')))]:[];
+  assertRuntimeLedgerCompatibility(home,candidate.manifest);
   await commitActivation(home,state,newFiles,receipt,services.checkpoint,entryRefreshHomes);
   const cleaned=removeManagedFiles(obsolete,home);notes.push(...cleaned.notes);state.managedFiles=[...newFiles,...cleaned.remaining];delete state.pendingSetup;atomicJson(statePath,state);
   services.checkpoint?.('obsolete-state');

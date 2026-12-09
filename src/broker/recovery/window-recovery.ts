@@ -13,7 +13,7 @@ import {sameDirectory} from '../../shared/files.js';
 import {memberEnabled} from '../member-control.js';
 
 interface PendingWindow {peerId:string;input:RegisterInput;state:'unverified'|'choice';deadline:number;nextAt:number}
-interface WindowSource {peer:Peer;pairId?:string;endpoints:Endpoint[];binding?:string;hostingHome?:string}
+interface WindowSource {peer:Peer;membership?:ReturnType<Store['cooperationFor']>;endpoints:Endpoint[];binding?:string;hostingHome?:string}
 interface ManagedConflict {memberId:string;sessionId:string;pairId:string;input:RegisterInput;detached:boolean;reason?:string}
 function recoveryWindow(input:RegisterInput){
   const endpoint=input.endpoint;
@@ -29,7 +29,7 @@ export class WindowRecovery {
   constructor(private store:Store,private probe=probeProcesses,private managedConflict?:(peer:Peer,guard:()=>void)=>Promise<void>,private sessionState?:(peer:Peer)=>Promise<'alive'|'dead'|'unknown'>,private managedRejoin?:(input:RegisterInput)=>Peer|undefined|Promise<Peer|undefined>){}
   private source(peer:Peer):WindowSource{
     const endpoints=this.store.endpoints(peer.id);
-    return{peer,pairId:this.store.pairFor(peer.id)?.id,endpoints,binding:this.binding(peer.id),hostingHome:this.sourceHome(peer,endpoints)};
+    return{peer,membership:this.store.cooperationFor(peer.id),endpoints,binding:this.binding(peer.id),hostingHome:this.sourceHome(peer,endpoints)};
   }
   private sourceHome(peer:Peer,endpoints:Endpoint[]):string|undefined{
     return hostingRecord(this.store,peer)?.configHome||endpoints.find(ep=>ep.configHome)?.configHome;
@@ -40,7 +40,7 @@ export class WindowRecovery {
   }
   private currentSource(source:WindowSource,checkEndpoints=true):Peer|undefined{
     const before=source.peer,current=this.store.getPeer(before.id);
-    if(!current||current.owner!==before.owner||current.sessionId!==before.sessionId||current.cwd!==before.cwd||!memberEnabled(this.store,current)||this.store.pairFor(before.id)?.id!==source.pairId||this.binding(before.id)!==source.binding)return;
+    if(!current||current.owner!==before.owner||current.sessionId!==before.sessionId||current.cwd!==before.cwd||!memberEnabled(this.store,current)||!this.store.membershipMatches(before.id,source.membership)||this.binding(before.id)!==source.binding)return;
     const endpoints=this.store.endpoints(before.id);
     if(this.sourceHome(current,endpoints)!==source.hostingHome||checkEndpoints&&endpointIdentity(endpoints)!==endpointIdentity(source.endpoints))return;
     return current;
@@ -80,7 +80,7 @@ export class WindowRecovery {
     this.store.setSetting(stateKey,all);
   }
   private managedSources(host:Peer['host'],sessionId:string,home:string,excluded?:string):Peer[]{
-    return this.store.peersForSession(host,sessionId).filter(peer=>peer.id!==excluded&&peer.owner==='nxbridge'&&['root','fork'].includes(peer.kind)&&this.store.pairFor(peer.id)&&this.store.endpoints(peer.id).some(ep=>ep.configHome&&normalizedHome(ep.configHome)===home));
+    return this.store.peersForSession(host,sessionId).filter(peer=>peer.id!==excluded&&peer.owner==='nxbridge'&&['root','fork'].includes(peer.kind)&&this.store.cooperationFor(peer.id)&&this.store.endpoints(peer.id).some(ep=>ep.configHome&&normalizedHome(ep.configHome)===home));
   }
   private userSources(sessionId:string,home:string,excluded?:string):Peer[]{
     return this.store.peersForSession('codex',sessionId).filter(peer=>peer.id!==excluded&&peer.owner==='user'&&['root','fork'].includes(peer.kind)&&(
@@ -98,13 +98,13 @@ export class WindowRecovery {
     const actual=this.managedConflicts(peer),home=this.store.endpoint(peer.id)?.configHome;
     if(actual.length||!peer.sessionId||!home)return actual;
     const normalized=normalizedHome(home),managed=this.managedSources(peer.host,peer.sessionId,normalized,peer.id);
-    return peer.host==='codex'?managed.concat(this.userSources(peer.sessionId,normalized,peer.id).filter(candidate=>this.store.pairFor(candidate.id))):managed;
+    return peer.host==='codex'?managed.concat(this.userSources(peer.sessionId,normalized,peer.id).filter(candidate=>this.store.cooperationFor(candidate.id))):managed;
   }
   private async detach(source:WindowSource,conflict:ManagedConflict):Promise<void>{
     const id=source.peer.id,key='managedSessionConflict:'+id;
     const guard=(checkEndpoints=true)=>{
       const current=this.checkSource(source,checkEndpoints),saved=this.store.setting<ManagedConflict>(key),target=this.store.getPeer(conflict.memberId);
-      if(this.blockedSource(current)||saved?.memberId!==conflict.memberId||saved.pairId!==conflict.pairId||saved.sessionId!==conflict.sessionId||target?.sessionId!==conflict.sessionId||this.store.pairFor(conflict.memberId))
+      if(this.blockedSource(current)||saved?.memberId!==conflict.memberId||saved.pairId!==conflict.pairId||saved.sessionId!==conflict.sessionId||target?.sessionId!==conflict.sessionId||this.store.cooperationFor(conflict.memberId))
         throw new BridgeError('context_changed','停用旧观察通道前，原成员或冲突窗口已经改变。');
     };
     await this.managedConflict?.(source.peer,guard);
@@ -130,16 +130,16 @@ export class WindowRecovery {
     const checkDestination=()=>{
       const current=this.store.bindings.get(key);
       const changed=current?.active!==known?.active||current?.epoch!==known?.epoch||current?.peerId!==known?.peerId||current?.transitioning!==known?.transitioning;
-      if((known?.active||current?.active)&&changed||existing&&this.store.pairFor(existing))
+      if((known?.active||current?.active)&&changed||existing&&this.store.cooperationFor(existing))
         throw new BridgeError('context_changed','恢复核验期间新窗口上下文已经改变。');
     };
-    if(existing&&this.store.pairFor(existing))return this.store.register(input);
+    if(existing&&this.store.cooperationFor(existing))return this.store.register(input);
 
     if(existing&&this.store.hasPairHistory(existing)){this.forget(existing);return this.store.register(input);}
     if(input.host==='codex'){
 
       let prior=this.userSources(input.sessionId,window.configHome,existing);
-      const paired=prior.filter(peer=>this.store.pairFor(peer.id));if(paired.length)prior=paired;
+      const paired=prior.filter(peer=>this.store.cooperationFor(peer.id));if(paired.length)prior=paired;
       if(prior.length===1){
         const old=prior[0]!,source=this.source(old),holder=this.sessionState?await this.sessionState(old):undefined,newState=(await this.probe([window]))[0];
         checkDestination();this.checkSource(source);
@@ -152,10 +152,10 @@ export class WindowRecovery {
             this.store.event('context.rejoined',{peerId:peer.id,sessionId:input.sessionId,mode:input.endpoint.mode});return peer;
           });
         }
-        if(source.pairId){
+        if(source.membership){
           const peer=this.store.register(input),reason=sameDirectory(old.cwd,input.cwd)?'holder_unknown':'cwd_mismatch';
           const blocked=this.blockedSource(old);
-          if(!blocked)this.store.setSetting('managedSessionConflict:'+old.id,{memberId:peer.id,sessionId:input.sessionId,pairId:source.pairId,input,detached:true,reason,previousCwd:old.cwd,cwd:input.cwd});
+          if(!blocked)this.store.setSetting('managedSessionConflict:'+old.id,{memberId:peer.id,sessionId:input.sessionId,pairId:source.membership.id,input,detached:true,reason,previousCwd:old.cwd,cwd:input.cwd});
           this.remember(peer,input,blocked?'unverified':'choice');return peer;
         }
       }
@@ -183,8 +183,8 @@ export class WindowRecovery {
       if(!blocked)for(const old of candidates){
         this.checkSource(old);if(this.blockedSource(old.peer))continue;
         const previous=this.store.setting<ManagedConflict>('managedSessionConflict:'+old.peer.id),priorWindow=previous?.detached===true?recoveryWindow(previous.input):undefined;
-        const detached=previous?.detached===true&&previous.memberId===peer.id&&previous.sessionId===input.sessionId&&previous.pairId===old.pairId&&priorWindow!==undefined&&windowKey(priorWindow)===key;
-        const conflict:ManagedConflict={memberId:peer.id,sessionId:input.sessionId,pairId:old.pairId!,input,detached};
+        const detached=previous?.detached===true&&previous.memberId===peer.id&&previous.sessionId===input.sessionId&&previous.pairId===old.membership?.id&&priorWindow!==undefined&&windowKey(priorWindow)===key;
+        const conflict:ManagedConflict={memberId:peer.id,sessionId:input.sessionId,pairId:old.membership!.id,input,detached};
         this.store.setSetting('managedSessionConflict:'+old.peer.id,conflict);
         if(!detached)await this.detach(old,conflict);
       }
@@ -226,7 +226,7 @@ export class WindowRecovery {
     return peer;
   }
   hold(input:SendIntent,config:BridgeConfig):unknown|undefined{
-    const peer=this.store.resolve(input.actor);if(!peer||this.store.pairFor(peer.id))return;
+    const peer=this.store.resolve(input.actor);if(!peer||this.store.cooperationFor(peer.id))return;
     const managed=this.unresolvedManaged(peer),pending=this.pending()[peer.id];
     const reason=pending?.input.sessionId===peer.sessionId&&verifying(pending)?'lineage_unverified':'lineage_choice';
     if(managed.length)return this.store.selections.create(peer,input.actor,config,input,reason,pending?.deadline,managed.length===1?this.store.pairFor(managed[0]!.id)?.id:undefined);
@@ -241,7 +241,7 @@ export class WindowRecovery {
     for(const peer of this.store.peers()){
       await this.store.faults.run('managed_conflict:'+peer.id,async()=>{
       const key='managedSessionConflict:'+peer.id,conflict=this.store.setting<ManagedConflict>(key);if(!conflict)return;
-      if(this.store.pairFor(peer.id)?.id!==conflict.pairId){this.store.setSetting(key,null);return;}
+      if(this.store.cooperationFor(peer.id)?.id!==conflict.pairId){this.store.setSetting(key,null);return;}
       const member=this.store.getPeer(conflict.memberId);
       if(!member){if(!this.store.hasPeer(conflict.memberId)){this.store.setSetting(key,null);this.store.event('context.managed.conflict_forgotten',{peerId:peer.id,memberId:conflict.memberId,reason:'peer_missing'});}return;}
       const source=this.source(peer),target=this.source(member),endpoints=target.endpoints.filter(ep=>ep.active||ep.pid&&ep.procStart);
@@ -257,7 +257,7 @@ export class WindowRecovery {
       const value=this.pending()[id];if(!value)return;
       const current=this.store.getPeer(value.peerId);
       if(!current){if(!this.store.hasPeer(value.peerId))this.forget(value.peerId);return;}
-      if(current.sessionId!==value.input.sessionId||this.store.pairFor(value.peerId)){this.forget(value.peerId);return;}
+      if(current.sessionId!==value.input.sessionId||this.store.cooperationFor(value.peerId)){this.forget(value.peerId);return;}
       if(!memberEnabled(this.store,current))return;
       const window=registrationWindow(value.input),binding=window&&this.store.bindings.get(windowKey(window));
       if(window&&(!binding?.active||binding.peerId!==value.peerId||binding.sessionId!==value.input.sessionId)){this.forget(value.peerId);return;}

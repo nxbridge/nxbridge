@@ -287,7 +287,7 @@ for(const enabled of [true,false,undefined])test(`跨版本更新：Codex 启用
 
 test('Windows 更新在旧协调器停止前预约，直到新协调器就绪才释放',{skip:process.platform!=='win32'},async t=>{
   const f=fixture(t),owner=await processIdentity(process.pid),steps:string[]=[];
-  mkdirSync(f.home);new Store(path.join(f.home,'nxbridge.db')).close();
+  mkdirSync(f.home);Store.openLegacyFixture(path.join(f.home,'nxbridge.db')).close();
   f.services.broker=(async(method,_params,options)=>{
     steps.push(method+(options?.start===false?':existing':':start'));
     if(steps.length<=3){

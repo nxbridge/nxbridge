@@ -7,7 +7,7 @@ export function processError(stderr, fallback) {
   let detail;
   for (const line of String(stderr ?? '').trim().split('\n').reverse()) { try { detail = JSON.parse(line); break; } catch {} }
   if (!detail || typeof detail !== 'object') detail = undefined;
-  return Object.assign(new Error(detail?.message || stderr || fallback), { code: detail?.code, model_message: detail?.model_message, uncertain: detail ? detail.uncertain === true : true, ...(typeof detail?.phase === 'string' ? { phase: detail.phase } : {}) });
+  return Object.assign(new Error(detail?.message || stderr || fallback), { code: detail?.code, model_message: detail?.model_message, uncertain: detail ? detail.uncertain === true : true, ...(typeof detail?.phase === 'string' ? { phase: detail.phase } : {}), ...(typeof detail?.user_text === 'string' ? { user_text: detail.user_text } : {}), ...(typeof detail?.host === 'string' ? { host: detail.host } : {}) });
 }
 
 export function debugLog($, where, error) {

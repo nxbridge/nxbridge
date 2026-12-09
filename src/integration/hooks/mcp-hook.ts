@@ -27,7 +27,7 @@ export class McpHook {
     try{return await Promise.race([execute(remaining),new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(new BridgeError('timeout','MCP hook 已到总截止时间，结果尚未确认。')),remaining());abort=()=>reject(new BridgeError('cancelled','原生宿主已取消本次 hook，结果尚未确认。'));signal?.addEventListener('abort',abort,{once:true});})]);}
     finally{active=false;clearTimeout(timer);if(abort)signal?.removeEventListener('abort',abort);}
   }
-  async run(input:unknown,meta:Record<string,unknown>,requestId:string|number,receipts:Map<string|number,string>,signal?:AbortSignal):Promise<unknown>{
+  async run(input:unknown,meta:Record<string,unknown>,requestId:string|number,receipts:Map<string|number,string>,signal?:AbortSignal,mcpForm?:boolean):Promise<unknown>{
     const event=input as Record<string,unknown>|undefined,threadId=meta.threadId;
     if(typeof threadId!=='string'||!threadId||typeof event?.session_id!=='string'||!event.session_id||event.hook_event_name!=='PostToolUse')throw new BridgeError('unverified_identity','隐藏 hook 只接受原生线程的 PostToolUse。');
     if(this.closed||this.unhealthy)throw new BridgeError('hook_unavailable','MCP hook 正等待协调器恢复；未提交本次请求。');
@@ -38,7 +38,7 @@ export class McpHook {
       for(let attempt=0;;attempt++){
         const timeout=remaining();
         let reply;
-        try{reply=await this.connection.request('hook.client.mcp',{hook_pid:process.pid,config_home:codexHome(),cwd:process.cwd(),started_at:began,elapsed_ms:Date.now()-began,thread_id:threadId,input},{timeout,mutation:true});}
+        try{reply=await this.connection.request('hook.client.mcp',{hook_pid:process.pid,config_home:codexHome(),cwd:process.cwd(),started_at:began,elapsed_ms:Date.now()-began,thread_id:threadId,...(mcpForm===undefined?{}:{mcp_form:mcpForm}),input},{timeout,mutation:true});}
         catch(error){
           const detail=error as {code?:string;uncertain?:boolean};
           if(detail.code!=='starting'||detail.uncertain!==false)throw error;

@@ -61,7 +61,8 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
     }
     case 'mcp':{
       const {serveMcp}=await import('../integration/mcp/server.js');
-      await serveMcp(await getHost(pick(args,'--host')));
+      const host=pick(args,'--host');
+      await serveMcp(host==='agy'?host:await getHost(host));
       break;
     }
     case 'mod':{
@@ -120,7 +121,7 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
       const {brokerCall}=await import('../ipc/ipc.js');
       const {externalTerminalOrigin}=await import('../hosts/user-origin.js');
       const {administrativeTarget}=await import('../broker/pairing/admin-target.js');
-      const target=await getHost(args[0]);
+      const target=args[0]==='agy'?'agy':await getHost(args[0]);
       const selector=args.length>1?await administrativeTarget(args.slice(1)):{};
       print(await brokerCall('member.switch.terminal',{...selector,host:target,enabled:command==='on',terminal_origin:await externalTerminalOrigin()},{mutation:true}));
       break;
@@ -141,6 +142,11 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
     case 'pair':{
       const {pairCommand}=await import('./commands/pair-command.js');
       await pairCommand(args);
+      break;
+    }
+    case 'room':{
+      const {roomCommand}=await import('./commands/room-command.js');
+      await roomCommand(args);
       break;
     }
     case 'partner-profile':{

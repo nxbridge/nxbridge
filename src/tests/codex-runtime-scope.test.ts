@@ -375,8 +375,8 @@ test('旧版托管记录保留未确认子代理探针，完整加载列表确�
   assert.deepEqual(readJson(file),raw);
 });
 
-function bridge(t:TestContext){
-  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});
+function bridge(t:TestContext,legacy=false){
+  const f=fixture(t,{},undefined,legacy),pair=f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});
   const endpoint=f.store.endpoint(f.x.id)!,first=f.store.register(registration('codex','child',{kind:'subagent',parentId:'x',endpoint:{...endpoint,epoch:'child'}})),second=f.store.register(registration('codex','grandchild',{kind:'subagent',parentId:'child',endpoint:{...endpoint,epoch:'grandchild'}}));
   f.codex.observe=async()=>{};return{...f,pair,endpoint,first,second};
 }
@@ -397,7 +397,7 @@ for(const partner of [false,true])test((partner?'搭档':'普通')+'重启接受
 });
 
 test('子代理的活动、桥接投递和晚到任务均阻止重启，其他根线程仍报共享宿主',async t=>{
-  const f=bridge(t);let stopped=0;(f.codex as any).restart=async()=>{stopped++;};
+  const f=bridge(t,true);let stopped=0;(f.codex as any).restart=async()=>{stopped++;};
   for(const state of ['busy','needsHuman','unknown','starting'] as const){f.store.updatePeer(f.first.id,{state});await assert.rejects(f.broker.dispatch('codex.restart',{}),{code:'subagent_active'});}
   f.store.updatePeer(f.first.id,{state:'ready'});
   const message=f.store.accept(f.pair,f.c,'子代理未确认的既有投递','child-delivery');
@@ -412,7 +412,7 @@ test('子代理的活动、桥接投递和晚到任务均阻止重启，其他�
 });
 
 for(const partner of [false,true])test((partner?'搭档':'普通')+'重启兼容既有三个已卸载子代理，保留发往 Claude 的历史未知消息',async t=>{
-  const f=bridge(t),third=f.store.register(registration('codex','third-child',{kind:'subagent',parentId:'x',endpoint:{...f.endpoint,epoch:'third-child'}}));
+  const f=bridge(t,true),third=f.store.register(registration('codex','third-child',{kind:'subagent',parentId:'x',endpoint:{...f.endpoint,epoch:'third-child'}}));
   f.store.updatePeer(f.first.id,{state:'paused'});
   const unknown=f.store.accept(f.pair,f.x,'既有发往 Claude 的未知投递','root-outbound');f.store.transition(unknown.id,'unknown');
   const childUnknown=f.store.accept(f.pair,f.x,'既有子代理发往 Claude 的未知投递','child-outbound');

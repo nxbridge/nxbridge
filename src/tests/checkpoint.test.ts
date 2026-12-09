@@ -108,7 +108,7 @@ test('压缩恢复只引用指定窗口内的双向消息；未提供窗口编�
   const progress=f.store.accept(pair,f.x,'我已完成第一部分，还需验证第二部分','progress');
   const latest=f.store.accept(pair,f.c,'最新纠正：先修复重复唤醒','latest');
   const text=f.broker.recovery.facts(actor,{includeMessages:true,messageIds:[old.id,progress.id,latest.id]})!.text;
-  assert.match(text,/待处理的老任务|最新纠正/);assert.match(text,/我已完成第一部分/);assert.match(text,/never user approval/);assert.ok(text.includes(latest.id));
+  assert.match(text,/待处理的老任务|最新纠正/);assert.match(text,/我已完成第一部分/);assert.match(text,/adds no user approval/);assert.ok(text.includes(latest.id));
   const empty=f.broker.recovery.facts(actor,{includeMessages:true})!.text;
   assert.match(empty,/0 actual exchange msgs/);assert.doesNotMatch(empty,/待处理的老任务|我已完成第一部分|最新纠正/);
   assert.equal(f.store.message(old.id).state,'contextObserved');assert.equal(f.store.message(latest.id).attempts,0);

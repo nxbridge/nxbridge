@@ -135,7 +135,30 @@ export function modelToolResult(name:string,value:unknown):unknown{
 }
 
 
+function modelQuestions(questions:any[],selfId:string,host:string){
+  return questions.filter(q=>['pending','awaiting_user','needs_user'].includes(q.status)).map(q=>{
+    const asker=q.from===selfId,active=['pending','awaiting_user'].includes(q.status);
+    return{request_id:q.request_id,status:q.status,role:asker?'asker':'respondent',
+      ...(active||q.user_routing?{expires_at:displayTimestamp(q.expires_at)}:{}),
+      ...(active&&!asker?{questions:(host==='claude'?claudeView:codexView)({items:q.questions,format:q.format} as any)}:{}),
+      ...(q.user_routing?{user_routing:q.user_routing,user_routed:q.user_routed}:{}),
+      ...(q.rationale?{rationale:q.rationale}:{}),...(q.message?{message:q.message}:{}),
+    };
+  });
+}
+
 export function modelStatus(status:any):Record<string,unknown>{
+  const agy=status.agy?{...status.agy,...(status.agy.status_text?{status_text:{en:status.agy.status_text.en}}:{})}:undefined;
+  const agyEnrollment=status.agy_enrollment?{...status.agy_enrollment,
+    ...(status.agy_enrollment.status_text?{status_text:{en:status.agy_enrollment.status_text.en}}:{})}:undefined;
+  if(status.room?.kind==='room')return{room:status.room,room_id:status.room_id,roster_revision:status.roster_revision,
+    members:status.members,self_member_id:status.self_member_id,capabilities:status.capabilities,
+    ...(status.permission_edges?.length?{permission_edges:status.permission_edges}:{}),
+    ...(status.lines?{lines:status.lines}:{}),...(status.native_requests?.length?{native_requests:status.native_requests}:{}),
+    ...(agy?{agy}:{}),...(agyEnrollment?{agy_enrollment:agyEnrollment}:{}),
+    ...(status.images?{images:status.images}:{}),...(status.questions?.length?{questions:modelQuestions(status.questions,status.self_member_id,
+      status.members?.find((member:any)=>member.member_id===status.self_member_id)?.host)}:{}),
+    ...(status.notes?.length?{notes:status.notes}:{})};
   if(status.identityIssues?.length)status={...status,integrationIssues:[...(status.integrationIssues??[]),...status.identityIssues]};
   const visible=(p:any)=>p?{...p,...(p.native_issue?.kind==='tool_failed'?{native_issue:undefined}:{}),...(p.health?.nativeIssue?.kind==='tool_failed'?{health:{...p.health,nativeIssue:undefined}}:{})}:p;
   status={...status,self:visible(status.self),partner:visible(status.partner)};
@@ -148,6 +171,7 @@ export function modelStatus(status:any):Record<string,unknown>{
     return{...facts,message,...(action?{action:{owner:action.owner,text:message}}:{})};
   })};
   const peer=(p:any,self=false)=>({member_id:p.id,session_id:p.sessionId,enabled:p.enabled!==false,
+    ...(p.rules_gap?{rules_gap:p.rules_gap}:{}),
     ...(p.partner_profile?{partner_profile:profileClockView(p.partner_profile)}:{}),
     ...(p.recovery?{recovery:recoveryClockView(p.recovery)}:{}),
     ...(p.context?{context_state:p.context.transitioning?'transitioning; msgs held until next verified context':'current',lineage_count:p.context.lineage.length}:{}),
@@ -159,16 +183,12 @@ export function modelStatus(status:any):Record<string,unknown>{
     ...(p.delivery_mode?{delivery_mode:p.delivery_mode}:{}),...(p.delivery_wait?{delivery_wait:deliveryWaitClockView(p.delivery_wait)}:{}),
     ...(p.backgroundMode?{background_mode:p.backgroundMode,takeover:p.takeoverCommand}:{}),
     ...(p.retryBudget?.warning?{retryBudget:{requestMaxRetries:p.retryBudget.requestMaxRetries,streamMaxRetries:p.retryBudget.streamMaxRetries}}:{})});
-  const questions=(status.questions??[]).filter((q:any)=>['pending','awaiting_user','needs_user'].includes(q.status)).map((q:any)=>{
-    const asker=q.from===status.self.id,active=['pending','awaiting_user'].includes(q.status);
-    return{request_id:q.request_id,status:q.status,role:asker?'asker':'respondent',
-      ...(active?{expires_at:displayTimestamp(q.expires_at),...(!asker?{questions:(status.self.host==='codex'?codexView:claudeView)({items:q.questions,format:q.format} as any)}:{})}:{}),
-      ...(q.rationale?{rationale:q.rationale}:{}),...(q.message?{message:q.message}:{}),
-    };
-  });
+  const questions=modelQuestions(status.questions??[],status.self.id,status.self.host);
   const windowRecovery=status.window_recovery,pairLoss=status.pair_lost?pairLossClockView(status.pair_lost):undefined;
   const replacement=pairLoss?.replacement;
-  return{paired:status.paired,...(status.notes?.length?{notes:status.notes}:{}),
+  return{paired:status.paired,...(status.capabilities?{capabilities:status.capabilities}:{}),...(status.notes?.length?{notes:status.notes}:{}),
+    ...(status.promotion_hold?{promotion_hold:status.promotion_hold}:{}),
+    ...(agyEnrollment?{agy_enrollment:agyEnrollment}:{}),
     ...(status.incidents?.length?{incidents:status.incidents.map(incidentClockView)}:{}),
     ...(status.degraded?.length?{degraded:status.degraded.map((failure:{retryAt?:number})=>({...failure,retryAt:retryClock(failure.retryAt)}))}:{}),
     ...(status.outageLedger?{outageLedger:status.outageLedger}:{}),...(pairLoss?{pair_lost:pairLoss}:{}),

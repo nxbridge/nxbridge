@@ -252,6 +252,14 @@ test('Claude 封套遵守官方地址和名称规范',t=>{
   const encoded=encodePeerMessage(m,{...x,name:'字'.repeat(90)},'c','/tmp/含空 格.sock') as any;
   assert.match(encoded.from,/%E5/);assert.equal(encoded.from.includes(' '),false);
   const label=/from-name="([^"]+)"/.exec(encoded.message.content)![1]!;assert.equal([...label].length,65);assert.ok(label.endsWith('…'));
+
+  const fromName=(sender:Partial<typeof x>)=>/from-name="([^"]+)"/.exec((encodePeerMessage(m,{...x,...sender},'c') as any).message.content)![1]!;
+  assert.equal(fromName({host:'agy',owner:'nxbridge',name:'nxbridge · agy 搭档'}),'nxbridge-gemini');
+  assert.equal(fromName({host:'codex',name:'Codex'}),'nxbridge-codex');
+  assert.equal(fromName({host:'claude',name:'nxbridge-7'}),'nxbridge-7');
+  assert.equal(fromName({host:'claude',name:'My Window'}),'nxbridge-my-window');
+  assert.equal(fromName({host:'codex',name:'nxbridge-00000000-0000-4000-8000-000000000000'}),'nxbridge-codex');
+  assert.equal(fromName({host:'claude',name:'nxbridge runtime monitor'}),'nxbridge runtime monitor (nxbridge:claude)');
   assert.equal(codexPermission({approvalPolicy:'never',sandbox:{type:'dangerFullAccess'}}),'bypass');
   assert.equal(codexPermission({approvalPolicy:'never',sandbox:{type:'readOnly'}}),'prompting');assert.equal(codexPermission({approvalPolicy:'never',sandbox:{type:'externalSandbox'}}),'unknown');
 });

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {displayTimestamp} from '../../shared/time.js';
+import {BridgeError} from '../../shared/errors.js';
 import type { Store, MessageFacts } from '../../storage/store.js';
 import {noticeScope} from '../health/contracts.js';
 import {type DeliveryHealth} from '../health/delivery.js';
@@ -18,8 +19,9 @@ import { readMcpCleanup } from '../health/mcp-cleanup.js';
 import { diagnosisAdvice, partnerRestartAdvice } from '../../app/commands/agent-command.js';
 import { daemonDelivery } from '../delivery/delivery-guidance.js';
 import { mergeObservedFields, type FieldObservation } from '../../storage/observed-fields.js';
-import { modStaleNotice } from '../../integration/mod/mod-reload.js';
+import { modStaleNotice, type ModReloadEvidence } from '../../integration/mod/mod-reload.js';
 import {memberEnabled} from '../member-control.js';
+import {currentMemberEndpoint} from '../rooms/member-facts.js';
 import type {CodexDeliveryHold} from '../delivery/codex-delivery-gate.js';
 import {codexRuntimeEndpoint,codexRuntimeRoute,type CodexRuntimeRoute} from '../../hosts/codex/codex-lineage.js';
 
@@ -30,6 +32,7 @@ export interface IntegrationEvidence {
   nativeSessionAt?:number;firstNativeInteractionAt?:number;mcpInteractionAt?:number;
 
   currentModAt?:number;
+  modStale?:{targetVersion:string;targetRevision:string;since:number};
   hookTimeouts?:{count:number;firstAt:number;lastAt:number;limitSeconds?:number};hookTrustIssue?:HookTrustIssue;hookRuntime?:CodexRuntimeRoute;
   wakeQueueError?:string;pickup?:{exhausted?:boolean;attempts:number;error?:string;anchor?:string;scope?:string};
   subagentHold?:{batchId:string;reason:string;
@@ -75,6 +78,13 @@ export interface PairObservation {
 }
 const grace=120000;
 const claudeReload='only the affected Claude window may call its reload_plugins tool once at a safe turn end; if that tool is unavailable or next status is still stale, tell user to run native /reload-plugins there; Codex cannot reload another window; no retry loop';
+const modIsStale=(value:IntegrationEvidence,version:string,revision?:string)=>
+  (value.modVersion!==undefined?value.modVersion!==version:revision===undefined)||(revision!==undefined&&value.modRevision!==revision);
+function modStaleIssue(integration:IntegrationEvidence,version:string,revision?:string):PairIssue{
+  const loaded=integration.modVersion||integration.modRevision;
+  const message=loaded?`loaded Claude Mod ${integration.modVersion??'unknown'}/${integration.modRevision??'unknown'}, runtime ${version}/${revision??'unknown'}`:'loaded Claude Mod version unverified; possible old Mod';
+  return{kind:'mod_stale',message:message+'; '+claudeReload,factKey:JSON.stringify([integration.modRevision??integration.modVersion??null,revision??version])};
+}
 export function pairIssues(value:PairObservation):PairIssue[]{
   const {peer,endpoint,now,health,integration}=value,issues:PairIssue[]=[],add=(kind:string,message:string,factKey?:string,terminal?:boolean)=>issues.push({kind,message,...(factKey!==undefined?{factKey}:{}),...(terminal?{terminal}:{})});
   if(!value.pair.archived&&peer.launchFailure){add('launch_failed',`后台 ${peer.host} 启动失败：${peer.launchFailure.message}；消息已保留且未投递。修复原因后运行 nxbridge open ${peer.host} --member ${peer.id} 重试；详细诊断：nxbridge doctor`);return issues;}
@@ -98,7 +108,7 @@ export function pairIssues(value:PairObservation):PairIssue[]{
 
   if(peer.host==='claude'&&(now-integration.since>=grace||integration.mcpInteractionAt!==undefined&&(!endpoint?.questionSupport||integration.modSeenAt===undefined||now-integration.modSeenAt>=grace))){
     if(!endpoint?.questionSupport||now-(integration.modSeenAt??integration.since)>=grace||integration.mcpInteractionAt!==undefined&&integration.modSeenAt===undefined)add('mod_missing','no recent verified Mod registration/heartbeat; pure MCP may require extra native approval; '+claudeReload);
-    else if(integration.modVersion!==value.version||value.modRevision!==undefined&&integration.modRevision!==value.modRevision)add('mod_stale',(integration.modVersion?`loaded Claude Mod ${integration.modVersion}/${integration.modRevision??'unknown'}, runtime ${value.version}/${value.modRevision??'unknown'}`:'loaded Claude Mod version unverified; possible old Mod')+'; '+claudeReload,JSON.stringify([integration.modRevision??integration.modVersion??null,value.modRevision??value.version]));
+    else if(modIsStale(integration,value.version,value.modRevision))issues.push(modStaleIssue(integration,value.version,value.modRevision));
   }
   if(peer.host==='codex'){
     if(value.nativeHistory?.status==='unsupported')add('history_receipt_unverified','原生持久历史格式无法核验，消息只在完整调用与结果匹配后确认进入上下文；请查看 nxbridge doctor，勿重发正文');
@@ -208,7 +218,15 @@ export class PairAnomalies {
       if(peer&&memberEnabled(this.store,peer))this.integration(this.store.peer(id),{});
     });
   }
-  private scope(peer:Peer):string{return JSON.stringify([peer.sessionId,this.store.bindings.current(peer.id)?.epoch]);}
+
+  private storedEndpoint(peer:Peer):Endpoint|undefined{
+    try{return this.store.endpoint(peer.id);}
+    catch(error){if(error instanceof BridgeError&&error.code==='ambiguous_endpoint')return;throw error;}
+  }
+  private scope(peer:Peer,endpoint=peer.host==='claude'?this.storedEndpoint(peer):undefined):string{
+    const binding=this.store.bindings.current(peer.id);
+    return JSON.stringify([peer.sessionId,binding?.epoch,...(peer.host==='claude'?[endpoint?.epoch,endpoint?.pid,endpoint?.procStart]:[])]);
+  }
   private normalizeEvidence(peer:Peer,value:IntegrationEvidence|undefined,scope:string):IntegrationEvidence{
     if(value?.scope!==scope)return{scope,since:Date.now(),turnsWithoutHook:0};
     if(!value.hookRuntime||this.store.endpoints(peer.id).some(endpoint=>endpoint.active&&codexRuntimeEndpoint(endpoint,value.hookRuntime!,'route')))return value;
@@ -223,6 +241,15 @@ export class PairAnomalies {
     const value=this.normalizeEvidence(peer,previous,scope);if(value!==previous)this.store.setSetting(key,value);return value;
   }
   restarted(peer:Peer):void{this.store.setSetting('integration:'+peer.id,{scope:this.scope(peer),since:Date.now(),turnsWithoutHook:0});}
+  modStale(peer:Peer,now=Date.now()):{issue:PairIssue;evidence:ModReloadEvidence}|undefined{
+    if(peer.host!=='claude')return;
+    const endpoint=currentMemberEndpoint(this.store,peer);
+    if(endpoint?.mode!=='claude-inbox'||!endpoint.bindingEpoch||!endpoint.questionSupport)return;
+    const value=this.currentEvidence(peer,this.scope(peer,endpoint)),stale=value.modStale;
+    if(stale?.targetVersion!==this.version||stale.targetRevision!==MOD_REVISION||now<stale.since||value.modSeenAt===undefined||now-value.modSeenAt>=grace)return;
+    const issue=modStaleIssue(value,this.version,MOD_REVISION);
+    return{issue,evidence:{scope:JSON.stringify([value.scope,value.modVersion,value.modRevision,stale.targetVersion,stale.since]),since:stale.since}};
+  }
   hookTimings(peer:Peer):{peerId:string;source:string;events:{event:string;count:number;lastMs:number;p50Ms:number;p95Ms:number;maxMs:number;samplesMs:number[]}[]}|undefined{
     const samples=this.currentEvidence(peer).nativeHookDurations;if(!samples?.length)return;
     const events=[...new Set(samples.map(row=>row.event))].map(event=>{
@@ -262,15 +289,25 @@ export class PairAnomalies {
     const prior=value.modObservation??(value.modVersion||value.modRevision?{value:{version:value.modVersion,revision:value.modRevision},source:'prior-mod',context:value.scope,observedAt:value.modSeenAt??value.since}:undefined);
 
 
+    const now=Date.now();
     let incoming:{version?:string;revision?:string}={version:input.modVersion,revision:input.modRevision};
-    if(input.modRevision!==undefined){
-      const now=Date.now();
-      if(input.modRevision===MOD_REVISION)value.currentModAt=now;
-      else if(value.modRevision===MOD_REVISION&&value.currentModAt!==undefined&&now-value.currentModAt<=CURRENT_MOD_PREFERENCE_MS)incoming={};
-    }
-    const observation=mergeObservedFields(prior,incoming,{source:input.mod?'native-mod':'registration',context:value.scope,observedAt:Date.now()},[['version','revision']]);
+    const olderMod=(input.modVersion!==undefined&&input.modVersion!==this.version)||(input.modRevision!==undefined&&input.modRevision!==MOD_REVISION);
+    if(olderMod&&!modIsStale(value,this.version,MOD_REVISION)&&value.currentModAt!==undefined&&now-value.currentModAt<=CURRENT_MOD_PREFERENCE_MS)incoming={};
+    const observation=mergeObservedFields(prior,incoming,{source:input.mod?'native-mod':'registration',context:value.scope,observedAt:now},[['version','revision'],['revision','version']]);
     if(observation){value.modObservation=observation;value.modVersion=observation.value.version;value.modRevision=observation.value.revision;}
-    if(input.mod)value.modSeenAt=Date.now();
+    if(input.mod){
+      if(!modIsStale(value,this.version,MOD_REVISION)){
+        if(incoming.revision===MOD_REVISION)value.currentModAt=now;
+        delete value.modStale;
+      }
+      else if(value.modStale?.targetVersion!==this.version||value.modStale.targetRevision!==MOD_REVISION||
+        value.modVersion!==prior?.value.version||value.modRevision!==prior?.value.revision||now-(value.modSeenAt??0)>=grace){
+        const knownMismatch=(value.modVersion!==undefined&&value.modVersion!==this.version)||(value.modRevision!==undefined&&value.modRevision!==MOD_REVISION);
+
+        value.modStale={targetVersion:this.version,targetRevision:MOD_REVISION,since:knownMismatch?now:Math.max(now,value.since+grace)};
+      }
+      value.modSeenAt=now;
+    }
     if(input.mcp)value.mcpInteractionAt=Date.now();
     this.store.setSetting('integration:'+peer.id,value);
     const mod=/^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(input.modVersion??'');
@@ -280,8 +317,8 @@ export class PairAnomalies {
     this.store.transaction(()=>{
       const eligible=!pair.paused&&!['paused','needsHuman','offline','starting'].includes(peer.state);
       const binding=this.store.bindings.current(peer.id),peerScope=JSON.stringify([peer.sessionId,binding?.epoch]),scope=JSON.stringify([pair.id,peerScope]);
-      const key='pairIssues:'+peer.id,previous=this.store.setting<Incidents>(key),recipient=partnerOf(pair,peer.id),partner=this.store.peer(recipient),partnerBinding=this.store.bindings.current(recipient),endpoint=this.store.endpoint(peer.id),now=Date.now();
-      const integration=this.currentEvidence(peer,peerScope),direct=this.store.setting<{scope?:string;continuation?:{anchor:string;attempts:number;uncertain?:boolean;error?:string}}>('codexDirect:'+peer.id),lastMessage=this.store.lastMessageFacts(pair.id,peer.id),messages=eligible?this.store.deliveryIssueFacts(pair.id,peer.id):[];
+      const key='pairIssues:'+peer.id,previous=this.store.setting<Incidents>(key),recipient=partnerOf(pair,peer.id),partner=this.store.peer(recipient),partnerBinding=this.store.bindings.current(recipient),endpoint=this.storedEndpoint(peer),now=Date.now();
+      const integration=this.currentEvidence(peer,this.scope(peer,endpoint)),direct=this.store.setting<{scope?:string;continuation?:{anchor:string;attempts:number;uncertain?:boolean;error?:string}}>('codexDirect:'+peer.id),lastMessage=this.store.lastMessageFacts(pair.id,peer.id),messages=eligible?this.store.deliveryIssueFacts(pair.id,peer.id):[];
       const value:Incidents={scope,issues:pairIssues({deliveryHold:this.deliveryHold?.(peer),nativeHistory:this.store.setting('codexHistoryCompatibility:'+peer.id),continuation:direct?.continuation?{...direct.continuation,scope:direct.scope}:undefined,pair,peer,endpoint,partnerPermission:partner.permission,home:this.home,now,messages,transitioning:binding?.transitioning??false,questionPending:this.store.questions(true).some(q=>q.from===peer.id||q.to===peer.id),health,integration,version:this.version,modRevision:MOD_REVISION,replyContractActive:!!this.store.setting('replyContract:'+peer.id),syncReminder,unanswered:syncReminder?this.store.seenSinceLastSendFacts(pair.id,peer.id,binding?.activatedAt??pair.createdAt):undefined,lastMessage:syncReminder?lastMessage:undefined}),notices:[]};
       const receipt=this.store.setting<{sessionId?:string;reportedAt?:number;diagnostic:{consecutive:number;last_error:{at:number}}}>('modReceiptDiagnostic:'+peer.id);
       const hookIssues=this.hookIssues?.(peer)??[];

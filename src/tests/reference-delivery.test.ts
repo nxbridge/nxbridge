@@ -73,14 +73,14 @@ test('引用在反引号、代码块和中英文引号中为字面量，其外�
 });
 
 test('旧库区分系统原文和已展开消息，遗失快照仍能被识别',async t=>{
-  const temp=temporaryDirectory(),filename=path.join(temp.directory,'migration.db');let store=new Store(filename);
+  const temp=temporaryDirectory(),filename=path.join(temp.directory,'migration.db');let store=Store.openLegacyFixture(filename);
   t.after(async()=>{store.close();await temp.cleanup();});
   const c=store.register(registration('claude','c')),x=store.register(registration('codex','x')),pair=store.pair(c.id,x.id);
   const raw=store.accept(pair,x,JSON.stringify({question:'nxref:msg:missing 和 nxref:'}),'question:old');
   const expanded=store.accept(pair,c,'nxref:agent:missing','user-old');
   database(store).exec('ALTER TABLE messages DROP COLUMN snapshot_required');
   database(store).prepare('DELETE FROM settings WHERE key=?').run(STORAGE_SCHEMA_MARKER);
-  store.close();store=new Store(filename);
+  store.close();store=Store.openBroker(filename);
   const refs=new References(store);assert.equal(refs.message(store.message(raw.id)),raw.body);assert.throws(()=>refs.message(store.message(expanded.id)),/快照已过期/);
 });
 

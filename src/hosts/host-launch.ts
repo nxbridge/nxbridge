@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {atomicJson,sameDirectory} from '../shared/files.js';
 import {bridgeHome} from '../shared/local-paths.js';
+import {HOST_METADATA} from '../shared/host-metadata.js';
 import {resolveCli,runCli,type Executable} from '../process/host-command.js';
 import { chooseUserProfile, currentLaunchProfileSource, latestLaunchObservations, profileAvailability, profileMetadata, profileState, type LaunchProfile, type LaunchProfileAffinity, type LaunchProfileDecision } from './launch-profiles.js';
 import { cleanInstanceEnvironment, foregroundEnvironment, environmentPath, configHomeFor, loopbackProxyNames, neutralEnvironment, persistentEnvironment, referencedAuthEnvironment, type EnvironmentReport } from '../process/environment.js';
@@ -23,9 +24,12 @@ import { claudeLaunchArgs } from '../broker/profiles/profile-arguments.js';
 export interface HostLaunch {host:Host;executable:Executable;configHome:string;cwd:string;env:NodeJS.ProcessEnv;method:'command'|'pin'|'paired-profile'|'profile'|'daemon'|'fallback';notes:string[];profile?:LaunchProfile;environmentProfile?:LaunchProfile;environment:EnvironmentReport;updatedFrom?:string;version?:string;selectionReason?:string;explicitExecutable?:boolean;profileSourceDecision?:LaunchProfileDecision}
 export interface HostLaunchOptions extends LaunchProfileAffinity {cwd?:string;home?:string;baseline?:NodeJS.ProcessEnv;current?:NodeJS.ProcessEnv;sessionId?:string;configHome?:string;requesterSession?:string;foreground?:boolean;record?:LaunchProfile;unobserved?:boolean}
 export const launchEnvironmentProfile=(launch:HostLaunch)=>launch.environmentProfile??launch.profile;
-export const homeKey=(host:Host)=>host==='codex'?'codexHome':'claudeHome';
-const binaryKey=(host:Host)=>host==='codex'?'codexBinary':'claudeBinary';
-export const commandKey=(host:Host)=>host==='codex'?'codexCommand':'claudeCommand';
+const pluginMetadata=(host:Host)=>{
+  if(host==='agy')throw new BridgeError('room_host_required','AGY 使用房间 ACP 连接，不采用双人配对的启动入口。');
+  return HOST_METADATA[host];
+};
+export const homeKey=(host:Host)=>pluginMetadata(host).homeKey;
+export const commandKey=(host:Host)=>pluginMetadata(host).commandKey;
 export const sameHostImage=(first:string,second:string,host:Host)=>sameDirectory(first,second)||sameDirectory(relaunchHostImage(first,host),relaunchHostImage(second,host));
 function missingLaunch(host:Host,kind:'exe'|'home'|'cwd',value:string):BridgeError{
   const pin=`在系统终端运行 nxbridge config set hosts.${host}.binary <程序完整路径>`;
@@ -47,6 +51,7 @@ function commandExecutable(argv:string[],env:NodeJS.ProcessEnv):Executable{
 export const codexTerminalVariables=['TERM_PROGRAM','TERM_PROGRAM_VERSION','GHOSTTY_RESOURCES_DIR','WEZTERM_VERSION','ITERM_SESSION_ID','ITERM_PROFILE','ITERM_PROFILE_NAME','KITTY_WINDOW_ID','ALACRITTY_SOCKET','KONSOLE_VERSION','GNOME_TERMINAL_SCREEN','VTE_VERSION','WT_SESSION','TERM','TMUX','TMUX_PANE','ZELLIJ','ZELLIJ_SESSION_NAME'] as const;
 
 export function selectHostLaunch(host:Host,config:BridgeConfig,options:HostLaunchOptions={},state=profileState(options.home??bridgeHome())):HostLaunch{
+  if(host==='agy')throw new BridgeError('room_host_required','AGY 使用房间 ACP 连接，不采用双人配对的启动入口。');
   const home=options.home??bridgeHome(),cwd=path.resolve(options.cwd??process.cwd()),current=options.current??process.env,live=options.foreground?foregroundEnvironment(current):undefined,base=options.baseline??live?.env??persistentEnvironment();
   const observations=latestLaunchObservations(state),matches=options.sessionId?observations.filter(value=>value.host===host&&value.sourceSession===options.sessionId&&(!options.configHome||sameDirectory(value.configHome,options.configHome))):[];
   const source=currentLaunchProfileSource(state,host,options.profileSource,options.configHome);
@@ -54,7 +59,7 @@ export function selectHostLaunch(host:Host,config:BridgeConfig,options:HostLaunc
   const bound=options.record??sourceEntry??(options.profileId
     ?[...observations,...state.profiles].find(value=>value.id===options.profileId&&value.host===host&&(!options.configHome||sameDirectory(value.configHome,options.configHome))&&(!options.executable||sameHostImage(value.exe,options.executable,host)))
     :matches.sort((a,b)=>b.capturedAt-a.capturedAt)[0]);
-  const command=config[commandKey(host)],binary=config[binaryKey(host)],pinHome=config[homeKey(host)];
+  const metadata=HOST_METADATA[host],command=config[metadata.commandKey],binary=config[metadata.binaryKey],pinHome=config[metadata.homeKey];
   const mismatch=options.record&&(options.record.host!==host||options.configHome&&!sameDirectory(options.record.configHome,options.configHome)||options.executable&&!sameHostImage(options.record.exe,options.executable,host));
   if(!command&&!binary&&(mismatch||options.profileId&&!bound&&!options.executable))throw new BridgeError('launch_profile_missing',`原来选定的 ${host} 启动记录和现在的配置目录或程序对不上，没有改用别的记录。在系统终端运行 nxbridge config set hosts.${host}.binary <程序完整路径> 指定程序；或者另选搭档。`);
   const picked=!command&&!binary&&!pinHome&&!options.unobserved?(options.foreground&&!options.sessionId&&!options.executable&&!options.profileId?{notes:[]}:bound?{profile:bound,notes:[]}:options.sessionId||options.executable?{notes:[]}:chooseUserProfile(home,host,cwd,state)):{notes:[]},profile=picked.profile;
@@ -96,7 +101,7 @@ export function selectHostLaunch(host:Host,config:BridgeConfig,options:HostLaunc
     for(const key of codexTerminalVariables){delete env[key];if(terminal?.env[key]!==undefined)env[key]=terminal.env[key];}
   }
   if(host==='codex')env=codexPackageEnvironment(executable,env);
-  env={...env,...processOwnershipEnvironment(),NXBRIDGE_HOME:home,[host==='codex'?'CODEX_HOME':'CLAUDE_CONFIG_DIR']:configHome,PWD:cwd};
+  env={...env,...processOwnershipEnvironment(),NXBRIDGE_HOME:home,[metadata.homeVariable]:configHome,PWD:cwd};
   const original=options.executable??picked.profile?.exe,updatedFrom=original&&original!==executable.command&&!command&&!binary?original:undefined;
   const desktop=!command&&!binary&&(profile||updatedFrom)?desktopHostImages(original??executable.command,host):undefined;
   if(updatedFrom){

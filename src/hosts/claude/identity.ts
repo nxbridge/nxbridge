@@ -2,10 +2,29 @@ import path from 'node:path';
 import {BridgeError} from '../../shared/errors.js';
 import {claudeHome} from '../../shared/local-paths.js';
 import {readJsonAfterWrite} from '../../shared/file-observation.js';
-import {processAncestors,matchesProcess,type ProcessIdentity} from '../../process/process.js';
+import {processAncestors,processArguments,matchesProcess,type ProcessIdentity} from '../../process/process.js';
 import {readWindowsHookIdentity} from '../../process/windows/windows-hook-identity.js';
 import type {RegisterInput} from '../../types.js';
 import type {SessionRecord} from './claude-inbox.js';
+import {remainingTime} from '../../shared/time-budget.js';
+
+
+export async function claudePosixHookHost(pid:number,timeout:number,
+  ancestors=processAncestors,argsFor=processArguments):Promise<ProcessIdentity|undefined>{
+  const deadline=performance.now()+timeout;
+  for(const native of (await ancestors(pid,11,timeout)).slice(1)){
+    const file=path.posix.basename(native.image??'');
+    if([native.name,file].some(name=>/^claude(?:\.exe)?$/i.test(name))||/\/claude\/versions\/\d+\.\d+\.\d+$/.test(native.image??''))return native;
+    if(![native.name,file].some(name=>name==='node'||name==='nodejs'))continue;
+    const args=await argsFor(native,remainingTime(deadline,timeout)),index=args.findIndex((arg,i)=>i>0&&!arg.startsWith('-'));
+    const entry=index<0?'':args[index]!,name=path.posix.basename(entry);
+    if(name==='claude'||/(?:^|\/)@anthropic-ai\/claude-code\/cli\.js$/.test(entry))return native;
+
+    if(['bridge.cjs','nxbridge.cjs','nxbridge.mjs','hook-entry.mjs','mod-entry.mjs'].includes(name)&&['hook','mod'].includes(args[index+1]??''))continue;
+    throw new BridgeError('process_identity_unknown','无法区分结束钩子的 Node 宿主与外层窗口。');
+  }
+}
+
 export async function claudeIdentity(expected?:string,options:{pid?:number;home?:string;skipOrigin?:boolean;timeout?:number;readNative?:()=>ReturnType<typeof readWindowsHookIdentity>}={}):Promise<{record:SessionRecord;pid:number;native:ProcessIdentity}>{
   const deadline=performance.now()+(options.timeout??10000);
   const origin=options.pid??(options.skipOrigin?process.pid:process.ppid);

@@ -55,8 +55,9 @@ test('自动搭档重启只拒绝目标入站未确认消息，仍保留暂停�
   }
   f.store.setPaused(true,pair.id);await assert.rejects(f.broker.dispatch('codex.restart.target',input),{code:'pair_paused'});f.store.setPaused(false,pair.id);
   f.store.updatePeer(f.x.id,{state:'paused'});await assert.rejects(f.broker.dispatch('codex.restart.target',input),{code:'session_busy'});f.store.updatePeer(f.x.id,{state:'ready'});
-  f.store.bindings.activate({host:'claude',configHome:path.resolve('/transition'),pid:102,procStart:'caller'},f.c.id,'c','verified');
-  f.store.endContext(actor);await assert.rejects(f.broker.dispatch('codex.restart.target',{partner:true,native:{host:'claude',pid:102,procStart:'caller'}}),{code:'context_transition'});assert.equal(calls,0);
+  const binding=f.store.bindings.activate({host:'claude',configHome:path.resolve('/transition'),pid:102,procStart:'caller'},f.c.id,'c','verified');
+  assert.equal(f.store.endContext({...actor,binding:{key:binding.key,epoch:binding.epoch}}),true);
+  await assert.rejects(f.broker.dispatch('codex.restart.target',{partner:true,native:{host:'claude',pid:102,procStart:'caller'}}),{code:'context_transition'});assert.equal(calls,0);
 });
 
 for(const change of ['quiesced','no-proof','wrong-thread','new-reservation','replaced-process','native-queued'] as const)test('旧唤醒预约只在原生达到重启核验点后结算：'+change,async t=>{

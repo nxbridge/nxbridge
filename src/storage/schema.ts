@@ -108,7 +108,7 @@ function ensureMessageIndexes(db:DatabaseSync):void{
   }catch(error){if(!nested)rollbackSqlite(db);throw error;}
 }
 
-function clearLegacyOwnership(db:DatabaseSync):void{
+export function clearLegacyOwnership(db:DatabaseSync):void{
 
   const settings=!!db.prepare(                          embeddedSource("sql", `SELECT 1 FROM settings WHERE key GLOB 'ownedNative:*' LIMIT 1`)).get();
   const table=!!db.prepare(                          embeddedSource("sql", `SELECT 1 FROM sqlite_schema WHERE type='table' AND name='owned_processes'`)).get();

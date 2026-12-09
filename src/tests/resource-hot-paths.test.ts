@@ -6,6 +6,7 @@ import { fixture } from './support/broker-fixture.js';
 import { IdleNotices } from '../broker/health/idle-notices.js';
 import { PairAnomalies } from '../broker/pairing/pair-anomalies.js';
 import {DeliveryHealth} from '../broker/health/delivery.js';
+import {emptyDeliveryCounts} from '../broker/health/contracts.js';
 import { VERSION } from '../version.js';
 
 test('代表性长历史的空闲监控只读取元数据，保留未回复和正文边界',t=>{
@@ -66,25 +67,29 @@ test('队列元数据计数保留暂停、归档、收件人和状态过滤，�
   t.diagnostic(JSON.stringify({queueRows:32,bodyBytes:Buffer.byteLength(body),iterations:50,fullBodyMs:fullMs,metadataCountMs:countMs,scope:'same paused/archive/state/recipient filters; isolated SQLite read cost only'}));
 });
 
-test('取件和对账只查待处理状态，按配对读取正文保持行号顺序',t=>{
-  const {store,c,x}=fixture(t),pair=store.pair(c.id,x.id),db=(store as any).db as DatabaseSync;
+for(const legacy of [false,true])test(`第 ${legacy?5:6} 版账本按待处理状态取件对账，按配对读取正文保持行号顺序`,t=>{
+  const {store,c,x}=fixture(t,{},undefined,legacy),pair=store.pair(c.id,x.id),db=(store as any).db as DatabaseSync;
   const first=store.accept(pair,c,'第一条','plan-1'),second=store.accept(pair,x,'第二条','plan-2'),third=store.accept(pair,c,'第三条','plan-3');
   store.transition(first.id,'runtimeQueued');store.transition(second.id,'unknown');
   const prepare=db.prepare.bind(db),observed:string[]=[];
   t.mock.method(db,'prepare',(sql:string)=>{observed.push(sql);return prepare(sql);});
   const plan=(operation:()=>unknown,args:string[]=[])=>{
-    observed.length=0;const value=operation(),sql=observed.find(text=>text.includes('FROM messages'));assert.ok(sql);
+    observed.length=0;const value=operation();assert.equal(observed.length,1);
+    const sql=observed[0]!;
     return {value,details:prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail).join('\n')};
   };
   const pending=plan(()=>store.pendingFacts()),recipients=plan(()=>store.pendingRecipients()),reconcile=plan(()=>store.reconcilable());
+  const targeted=plan(()=>store.pendingFacts(x.id),[x.id]);
   assert.deepEqual(pending.value,[{id:third.id,pairId:pair.id,to:x.id,attempts:0}]);
+  assert.deepEqual(targeted.value,pending.value);
   assert.deepEqual(recipients.value,[x.id]);assert.deepEqual(reconcile.value,[{id:first.id,to:x.id},{id:second.id,to:c.id}]);
-  for(const result of [pending,recipients,reconcile])assert.match(result.details,/SEARCH .*\(state=\?\)/);
+  for(const result of [pending,recipients,reconcile,targeted])assert.match(result.details,/SEARCH .*(?:\(| AND )state=\?(?:\)| AND )/);
   const history=plan(()=>store.messagesFor(pair.id).map(message=>message.id),[pair.id]);
-  assert.deepEqual(history.value,[first.id,second.id,third.id]);assert.match(history.details,/SEARCH .*\(pair_id=\?\)/);
+  assert.deepEqual(history.value,[first.id,second.id,third.id]);assert.match(history.details,/SEARCH .*\((?:pair_id|room_id)=\?\)/);
   assert.doesNotMatch(history.details,/TEMP B-TREE FOR ORDER BY/);
-  const counts=plan(()=>store.deliveryCounts(pair.id,c.id),[pair.id,c.id]);
-  assert.match(counts.details,/COVERING INDEX .*\(pair_id=\? AND sender=\?\)/);
+  const counts=plan(()=>store.deliveryCounts(pair.id,c.id),[pair.id,c.id,...(legacy?[]:Object.keys(emptyDeliveryCounts()))]);
+  assert.deepEqual(counts.value,{...emptyDeliveryCounts(),accepted:1,runtimeQueued:1});
+  assert.match(counts.details,legacy?/COVERING INDEX .*\(pair_id=\? AND sender=\?\)/:/COVERING INDEX .*\(state=\? AND room_id=\?\)/);
   assert.doesNotMatch(counts.details,/TEMP B-TREE FOR GROUP BY/);
 });
 

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { globSync, openSync, readSync, closeSync, statSync, realpathSync } from 'node:fs';
-import { selectHostLaunch, sameHostImage, homeKey, commandKey, launchSource, launchStatus, launchMetadata, launchDiagnostics, launchEnvironmentProfile, type HostLaunch, type HostLaunchOptions } from './host-launch.js';
+import { selectHostLaunch, sameHostImage, launchSource, launchStatus, launchMetadata, launchDiagnostics, launchEnvironmentProfile, type HostLaunch, type HostLaunchOptions } from './host-launch.js';
 import { currentLaunchProfileSource, latestLaunchObservations, launchProfileSource, launchSourceObservations, profileState, sameLaunchProfileSource, type LaunchProfile } from './launch-profiles.js';
 import { profileVersionSupported } from './host-version.js';
 import { readSessionProfile, sessionFile } from './codex/codex-session-profile.js';
@@ -12,6 +12,7 @@ import {type BridgeConfig,type Host} from '../types.js';
 import { deterministicEntryFailure } from './launch-failure.js';
 import { timeCodexRestart } from './codex/codex-restart-timing.js';
 import { redactDiagnosticText } from '../shared/diagnostic-redaction.js';
+import {HOST_METADATA} from '../shared/host-metadata.js';
 
 export interface LaunchCandidate {executable:string;version?:string;source:string;reason?:string;code?:string}
 const failureText:Record<string,string>={launch_version_unreadable:'启动程序没有输出可比较的原生版本',launch_image_ambiguous:'同一版本有多份程序，报出的版本或架构不一致',launch_profile_missing:'程序或配置目录已不存在',launch_command_missing:'找不到配置的启动命令',launch_command_invalid:'启动命令格式无效',session_not_found:'找不到原会话历史',rollout_not_found:'找不到原会话历史',invalid_config:'原生配置无法解析',timeout:'版本核验超时',host_control_timeout:'入口正在执行其他控制命令',ENOENT:'找不到程序或原会话文件',EACCES:'当前账户无权读取或运行入口',EPERM:'当前账户无权读取或运行入口'};
@@ -59,11 +60,13 @@ export async function verifiedLaunchStatus(home:string,config:BridgeConfig,cwd=p
 }
 
 export async function selectSessionLaunch(host:Host,config:BridgeConfig,options:HostLaunchOptions={},dependencies:{version?:(launch:HostLaunch)=>Promise<string>;writer?:string}={}):Promise<HostLaunch>{
+  if(host==='agy')throw new BridgeError('room_host_required','AGY 使用房间 ACP 连接，不采用双人配对的恢复入口。');
   if(!options.sessionId)return selectNewSessionLaunch(host,config,options,dependencies.version??versionOf);
   const home=options.home??bridgeHome(),state=profileState(home),source=currentLaunchProfileSource(state,host,options.profileSource,options.configHome);
   const originalHome=options.configHome??source?.configHome;
   const all=[...latestLaunchObservations(state),...state.profiles].filter(value=>value.host===host&&(!originalHome||sameDirectory(value.configHome,originalHome)));
-  const pinned=!!(config[commandKey(host)]||(host==='codex'?config.codexBinary:config.claudeBinary)),exact=all.filter(value=>value.sourceSession===options.sessionId),bound=options.profileId?all.find(value=>value.id===options.profileId):undefined;
+  const {binaryKey,commandKey,homeKey}=HOST_METADATA[host];
+  const pinned=!!(config[commandKey]||config[binaryKey]),exact=all.filter(value=>value.sourceSession===options.sessionId),bound=options.profileId?all.find(value=>value.id===options.profileId):undefined;
   const preferred=source&&(!options.executable||sameHostImage(source.exe,options.executable,host))?{record:source,executable:options.executable,source:'原启动证明'}:undefined;
   const boundEntry=bound&&(!source||!options.executable||sameHostImage(bound.exe,options.executable,host))?bound:undefined;
   const candidates:{record?:LaunchProfile;executable?:string;source:string}[]=pinned?[{source:'显式配置'}]:[
@@ -82,7 +85,7 @@ export async function selectSessionLaunch(host:Host,config:BridgeConfig,options:
       launch=selectHostLaunch(host,config,{...options,configHome:originalHome,...candidate,record:candidate.record,profileId:candidate.record?.id,unobserved:!candidate.record,executable:candidate.executable??candidate.record?.exe},state);
       const environmentProfile=launchEnvironmentProfile(launch);
       const key=JSON.stringify([launch.executable,source?environmentProfile?.id:candidate.record?.id]);if(seen.has(key))continue;seen.add(key);
-      writer??=await timeCodexRestart('launch_writer_version',()=>sessionWriterVersion(host,originalHome??config[homeKey(host)]??launch!.configHome,options.sessionId!));
+      writer??=await timeCodexRestart('launch_writer_version',()=>sessionWriterVersion(host,originalHome??config[homeKey]??launch!.configHome,options.sessionId!));
       const version=await timeCodexRestart('launch_binary_version',()=>(dependencies.version??versionOf)(launch!));
       if(source&&launch.method!=='pin'&&launch.method!=='command'&&!profileVersionSupported(version,version))
         throw new BridgeError('launch_version_unreadable','已知启动来源的程序未提供可比较的原生版本。');
@@ -116,8 +119,8 @@ export async function selectSessionLaunch(host:Host,config:BridgeConfig,options:
 
   const code=!checked.length?'launch_provenance_missing':checked.some(value=>!deterministicEntryFailure(value.code))?'launch_probe_unavailable':checked.some(value=>value.code==='launch_image_ambiguous')?'launch_image_ambiguous':checked.some(value=>value.version)?'profile_version_unsupported':checked.some(value=>value.code==='launch_version_unreadable')?'launch_version_unreadable':'launch_profile_missing';
   const detail=checked.length?checked.map(value=>value.executable+'（'+(value.version??'版本未知')+'）：'+value.reason).join('；'):'此会话尚未留下可核验的程序来源';
-  const pins=[...(config[commandKey(host)]?['command']:[]),...((host==='codex'?config.codexBinary:config.claudeBinary)?['binary']:[])];
-  const configHome=originalHome??config[homeKey(host)]??'<原配置目录>';
+  const pins=[...(config[commandKey]?['command']:[]),...(config[binaryKey]?['binary']:[])];
+  const configHome=originalHome??config[homeKey]??'<原配置目录>';
   const repair=pins.length?`先在系统终端取消固定入口：${pins.map(key=>'nxbridge config unset hosts.'+host+'.'+key).join('；')}；或者把它改成支持原会话版本的程序完整路径。`:`在系统终端运行 nxbridge config set hosts.${host}.binary <程序完整路径>，指定原安装渠道里能用的 ${host}（配置目录仍用 ${configHome}）；也可以在 ${options.cwd??process.cwd()} 里用平时的方式按会话 ID ${options.sessionId} 打开它，nxbridge 会记下新的程序。`;
   throw Object.assign(new BridgeError(code,`无法恢复原 ${host} 会话${writer?'（写入版本 '+writer+'）':''}。检查过：${detail}。${repair}原消息已保留；${code==='launch_probe_unavailable'?'临时的核验失败会按退避自动重试。':'入口或配置一变就会重新核验。'}`),{launchCandidates:checked});
 }

@@ -11,6 +11,7 @@ import { configLocation, parseConfiguration } from '../storage/toml-document.js'
 import { freezesProfile, frozenProfileStatus, resolveProfileDefaults, syncFrozenProfiles } from '../broker/profiles/frozen-profile.js';
 import { redactCommand, redactDiagnosticText } from '../shared/diagnostic-redaction.js';
 import {displayTimestamp} from '../shared/time.js';
+import {hostEnabled} from './host-enabled.js';
 
 export interface ConfigurationDocument {
   filename:string;userFile:string;source:'toml'|'legacy-json'|'default';text:string;userText:string;
@@ -18,7 +19,7 @@ export interface ConfigurationDocument {
   document:Record<string,unknown>;userDocument:Record<string,unknown>;config:BridgeConfig;warnings:string[];
 }
 export interface ConfigurationEdit {key:string;value?:unknown}
-export type ConfigurationOrigin='terminal'|'migration'|'setup'|'claude-user'|'codex-user'|'claude-model'|'codex-model';
+export type ConfigurationOrigin='terminal'|'migration'|'setup'|`${Host}-user`|`${Host}-model`;
 export interface PreparedConfiguration {current:ConfigurationDocument;document:Record<string,unknown>;keys:string[];changed:boolean}
 const optionalText=(filename:string):string|undefined=>{
   try{return readFileSync(filename,'utf8');}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return undefined;throw error;}
@@ -99,7 +100,8 @@ export function configurationStatus(home:string){
   }catch{                             }
   return{file:current.filename,userFile:current.userFile,source:current.source,warnings:[...current.warnings,...frozen.warnings],lastChange,frozen_profiles:captured,partner_defaults:partnerDefaults,entries:CONFIG_FIELDS.map(field=>{
     const user=configValue(current.userDocument,field.key)!==undefined,managed=configValue(current.document,field.key);
-    return{key:field.key,value:redactConfigValue(field.key,configValue(current.config,field.internal)),source:user?'user-toml':managed!==undefined?(current.source==='legacy-json'?'legacy-json':'managed-toml'):'default',safe:field.safe,editable:!field.immutable&&!user,...(user&&managed!==undefined?{shadowed:redactConfigValue(field.key,managed)}:{}),...(field.key.endsWith('.profile_source')?{captured:captured[field.key.split('.')[1] as Host]??null}:{})};
+    const value=field.internal.startsWith('enabledHosts.')?hostEnabled(current.config,field.key.split('.')[1] as Host):configValue(current.config,field.internal);
+    return{key:field.key,value:redactConfigValue(field.key,value),source:user?'user-toml':managed!==undefined?(current.source==='legacy-json'?'legacy-json':'managed-toml'):'default',safe:field.safe,editable:!field.immutable&&!user,...(user&&managed!==undefined?{shadowed:redactConfigValue(field.key,managed)}:{}),...(field.key.endsWith('.profile_source')?{captured:captured[field.key.split('.')[1] as Host]??null}:{})};
   })};
 }
 export function redactConfigValue(key:string,value:unknown):unknown{

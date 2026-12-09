@@ -40,8 +40,14 @@ export class EmbeddedWakeSignals {
     return previous?.scope!==scope||Date.now()>=Math.max(previous.at+WAKE_SPACING_MS,(previous.checkedAt??0)+QUEUE_RECHECK_MS);
   }
   ready(peerId:string,scope:string):boolean{return !this.active.has(peerId)&&this.canCheck(this.store.setting(this.key(peerId)),scope);}
-  consumed(peerId:string):void{this.store.setSetting(this.key(peerId),null);}
-  async signal(peerId:string,scope:string,home:string,sessionId:string,submit:()=>Promise<void>):Promise<string|null>{
+  consumed(peerId:string,roomScope?:string):void{
+    const key=this.key(peerId);
+    if(roomScope===undefined){this.store.setSetting(key,null);return;}
+    const current=this.store.setting<OutstandingWake>(key);
+
+    if(current?.scope===roomScope&&current.nativeId)this.store.setSetting(key,{scope:roomScope,at:current.at});
+  }
+  async signal(peerId:string,scope:string,home:string,sessionId:string,submit:()=>Promise<void|false>,retryOwnsFailure=false):Promise<string|null>{
     if(this.active.has(peerId))return null;
     this.active.add(peerId);
     try{
@@ -54,8 +60,17 @@ export class EmbeddedWakeSignals {
         this.store.setSetting(key,{...previous,checkedAt:at});return queue.error;
       }
       const reservation:OutstandingWake={scope,at};this.store.setSetting(key,reservation);
-      try{await submit();}
-      catch(error){this.store.event('wake.unknown',{peerId,error:describeError(error)});return queue.error??'原生唤醒提交结果未知；保留预约，核对队列后再重试。';}
+      try{
+        if(await submit()===false){
+          const current=this.store.setting<OutstandingWake>(key);
+          if(current?.scope===scope&&current.at===reservation.at)this.store.setSetting(key,previous??null);
+          return null;
+        }
+      }
+      catch(error){
+        if(retryOwnsFailure)throw error;
+        this.store.event('wake.unknown',{peerId,error:describeError(error)});return queue.error??'原生唤醒提交结果未知；保留预约，核对队列后再重试。';
+      }
       const after=this.read(home,sessionId),item=after.items?.[0],current=this.store.setting<OutstandingWake>(key);
       if(item&&current?.scope===scope&&current.at===reservation.at)this.store.setSetting(key,{...reservation,nativeId:item.id,clientId:item.clientId});
       this.store.event('wake.queued',{peerId,sessionId,...(item?{nativeId:item.id,clientId:item.clientId}:{})});

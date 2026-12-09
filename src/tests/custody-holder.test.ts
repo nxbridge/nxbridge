@@ -18,6 +18,7 @@ import {processIdentity,probeProcesses} from '../process/process.js';
 import {atomicJson} from '../shared/files.js';
 import {delay} from '../shared/time.js';
 import {temporary} from './support/temporary.js';
+import {ROOM_SCHEMA_MANIFEST_ENTRY} from '../shared/room-schema-version.js';
 
 const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
 const buildId='0.1.1-123456789abc';
@@ -30,7 +31,7 @@ async function stoppedChild(t:TestContext){
   return{child,identity:await processIdentity(child.pid!),ended};
 }
 
-async function preparationFixture(t:TestContext,seal:(cutover:CustodySeal)=>Promise<ParkedCustody>,updaterChild=false){
+async function preparationFixture(t:TestContext,seal:(cutover:CustodySeal)=>Promise<ParkedCustody>,updaterChild=false,roomLedger=false){
   const home=temporary(t),directory=path.join(home,'runtime',buildId),expected={pid:2147483646,startedAt:'predecessor'};
   await ensureHome(home);mkdirSync(directory,{recursive:true});mkdirSync(path.join(home,'bin'));
   const owner=managedMarker(home);
@@ -40,7 +41,7 @@ async function preparationFixture(t:TestContext,seal:(cutover:CustodySeal)=>Prom
   const updaterRun=updaterChild?await stoppedChild(t):undefined,updater=updaterRun?.identity??await processIdentity(process.pid),reservation=await reserveBrokerStartup(home,updater);
   t.after(reservation);
   const endings:boolean[]=[];
-  const holder=new CustodyHolder(home,expected,seal,()=>endings.push(true));
+  const holder=new CustodyHolder(home,expected,seal,()=>endings.push(true),roomLedger);
   t.after(()=>holder.close());
   const request={protocol:CUSTODY_PROTOCOL,expected,updater,buildId,startupToken:reservation.token};
   return{home,directory,holder,endings,reservation,request,updaterRun};
@@ -73,6 +74,16 @@ test('准备阶段逐项返回固定拒绝原因，令牌和请求正文不进�
   await refused(f.request,'新版不支持和正在运行的后台服务交接');
   atomicJson(path.join(f.directory,'.nxbridge-runtime.json'),{owner:'unowned',buildId});
   await refused(f.request,'没法确认新版文件属于这次安装');
+});
+
+test('已有房间账本的协调器拒绝把写入权交给只支持旧账本的包',async t=>{
+  const f=await preparationFixture(t,async()=>assert.fail('不兼容的候选包不能封存'),false,true);
+  await assert.rejects(f.holder.prepare(f.request),{code:'handoff_rejected',handoffReason:'candidate_unsupported'});
+  assert.equal(f.holder.inProgress,false);
+  atomicJson(path.join(f.directory,'publish.json'),{owner:'nxbridge-publish-v1',buildId,version:'0.1.1',
+    files:{[CUSTODY_MANIFEST_ENTRY]:'fixture',[ROOM_SCHEMA_MANIFEST_ENTRY]:'fixture'}});
+  const descriptor=await f.holder.prepare(f.request);
+  assert.equal(descriptor.buildId,buildId);
 });
 
 test('监听期间预约已释放时不发布准备凭据，也不阻塞下一次交接',async t=>{

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { brokerCall } from '../../ipc/ipc.js';
 import {claudeIdentity,claudeRegistration} from '../../hosts/claude/identity.js';
+import {claudeSessionEndMod} from '../hooks/hook-client.js';
 import {BridgeError,describeError} from '../../shared/errors.js';
 import {type Actor} from '../../types.js';
 import {bridgeHome,claudeHome} from '../../shared/local-paths.js';
@@ -23,9 +24,9 @@ const OFF_ALLOWED=['switch','status','status-human'];
 const offValue=(operation:string)=>['monitor','monitor-prepare'].includes(operation)?{...memberOffResult,notices:[]}:memberOffResult;
 
 function switchParams(input:any){
-  const enabled=z.boolean().parse(input.enabled),target=z.enum(['self','partner']).parse(input.target),human=input.origin==='composer'&&!input.agentId;
+  const enabled=z.boolean().parse(input.enabled),target=z.enum(['self','partner']).optional().parse(input.target),target_member_id=z.string().min(1).optional().parse(input.target_member_id),human=input.origin==='composer'&&!input.agentId;
   if(enabled&&!human)throw new BridgeError('member_enable_human_required','开启 nxbridge 需要用户在原生输入框输入 /nxbridge on，或在独立终端运行 nxbridge on。');
-  return{target,enabled,user_requested:true as const,...(human?{origin:'composer' as const,composer_credential:input.composer_credential}:{})};
+  return{target,target_member_id,host:z.enum(['claude','codex','agy']).optional().parse(input.host),enabled,user_requested:true as const,...(human?{origin:'composer' as const,composer_credential:input.composer_credential}:{})};
 }
 
 export interface ModExecution {home:string;configHome:string;identity:Awaited<ReturnType<typeof claudeIdentity>>;request:typeof brokerCall}
@@ -37,6 +38,12 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   const stop=input.operation==='turn-stop-check'?claudeTurnStopSchema.parse({turn_id:input.turn_id,stop_hook_active:input.stop_hook_active,stats:input.stats,background:input.background,deadline_at:input.deadline_at}):undefined;
   if(stop&&!stop.stop_hook_active&&(stop.deadline_at===undefined||stop.deadline_at<=Date.now()))return{};
   const home=execution?.home??bridgeHome(),configHome=execution?.configHome??claudeHome(),rawRequest=execution?.request??brokerCall;
+  if(input.operation==='context-end'){
+    const sessionId=z.string().parse(input.sessionId),binding=modContextSchema.shape.binding.parse(input.binding);
+    const result=await claudeSessionEndMod({session_id:sessionId,reason:input.reason,binding,
+      boundary_started_at:z.number().finite().optional().parse(input.boundary_started_at)},home,configHome);
+    return modResponse(input,result,{sessionId,binding});
+  }
   if(input.operation==='monitor'&&input.read_credential){
     let receipt;try{receipt=readModReadReceipt(home,input.read_credential);}catch{                      }
     if(receipt&&receipt.sessionId===input.sessionId&&disabledMember(home,{host:'claude',sessionId:receipt.sessionId,pid:receipt.native.pid,procStart:receipt.native.procStart,configHome}))return offValue('monitor');
@@ -69,6 +76,17 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   if(inbound)registration.endpoint.nativeInbound={...inbound,...(observation||decision?{permission}:{})};
   const nativeProfile=modContextSchema.shape.nativeProfile.parse(input.nativeProfile);
   if(nativeProfile)registration.endpoint.nativeProfile=nativeProfile;
+  const roomCapability=modContextSchema.shape.room_capability.parse(input.room_capability);
+  if(roomCapability)registration.endpoint.roomCapability=roomCapability;
+  const formationCapability=modContextSchema.shape.formation_capability.parse(input.formation_capability);
+  const neutralRulesCapability=modContextSchema.shape.neutral_rules_capability.parse(input.neutral_rules_capability);
+  const neutralRulesRevision=modContextSchema.shape.neutral_rules_revision.parse(input.neutral_rules_revision);
+  const neutralRulesGap=modContextSchema.shape.neutral_rules_gap.parse(input.neutral_rules_gap);
+  if(neutralRulesCapability)registration.endpoint.neutralRulesCapability=neutralRulesCapability;
+  if(neutralRulesRevision)registration.endpoint.neutralRulesRevision=neutralRulesRevision;
+  if(neutralRulesGap)registration.endpoint.neutralRulesGap=neutralRulesGap;
+  const imageReceiver=modContextSchema.shape.image_receiver.parse(input.image_receiver);
+  if(imageReceiver)registration.endpoint.imageReceiver=imageReceiver;
   const nativeHealth=modContextSchema.shape.nativeHealth.parse(input.nativeHealth);
   if(nativeHealth)registration.endpoint.nativeHealth={...nativeHealth,source:'native-mod'};
   const nativeSession=modContextSchema.shape.nativeSession.parse(input.nativeSession);
@@ -77,7 +95,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   const binding=modContextSchema.shape.binding.parse(input.binding);
   if(input.operation==='monitor-enqueue')return queueRuntimeNotice(home,identity.record.sessionId,native,z.object({key:z.string(),epoch:z.string()}).parse(binding),z.string().min(1).parse(input.inbox),z.string().min(1).max(128).parse(input.notice_id),z.string().regex(/^[a-f0-9]{16}$/).parse(input.mod_revision),observation||decision?permission:undefined);
 
-  const passive=['register','prompt','state','observe','tip-agent','tip-sync','ref-capture','context-end','turn-stop-check','turn-completed'].includes(input.operation);
+  const passive=['register','prompt','state','observe','tip-agent','tip-sync','ref-capture','turn-stop-check','turn-completed'].includes(input.operation);
   const request=<T=any>(method:string,params:any,options:Parameters<typeof brokerCall>[2]={})=>rawRequest<T>(method,params,{...options,...(passive?{start:false,timeout:options?.timeout??2000}:{})});
 
   if(input.operation==='monitor'||input.operation==='monitor-prepare'){
@@ -89,6 +107,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     await acknowledgeRuntimeNotice(home,'claude',identity.record.sessionId,native,z.string().parse(input.notice_id),z.enum(['submitted','denied','unknown','not_submitted']).parse(input.state),typeof input.error==='string'?input.error:undefined);return{recorded:true};
   }
   registration.contextStart=input.operation==='context-start'||input.contextStart===true;
+  if(registration.contextStart)registration.boundaryStartedAt=z.number().finite().optional().parse(input.boundary_started_at)??performance.timeOrigin;
   if(binding)registration.expectedBinding=binding;
   if(['reset','switch','fork','unknown'].includes(input.contextReason))registration.contextReason=input.contextReason;
   const registered=await request<{binding?:Actor['binding'];owner?:'user'|'nxbridge'}>('register',{...registration,mod_operation:input.operation,...(input.mod_diagnostics?{mod_diagnostics:input.mod_diagnostics}:{}),...(input.question_diagnostics?{question_diagnostics:input.question_diagnostics}:{})});
@@ -103,29 +122,52 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     actor.sessionId=identity.record.sessionId+'#'+input.via;actor.via=input.via;
   }
   const execute=async()=>{switch(input.operation){
-    case'question-create':case'question-get':case'question-answer':case'question-answer_user':case'question-cancel':case'question-cancel_turn':case'question-origin':case'question-wait':{
-      const operation=input.operation.slice('question-'.length) as 'create'|'get'|'answer'|'answer_user'|'cancel'|'cancel_turn'|'origin'|'wait';
-      const params={actor,...(input.form_lease?{form_lease:input.form_lease}:{}),...(operation==='create'?{questions:input.questions,turn_id:input.turn_id,tool_use_id:input.tool_use_id,task_message_id:input.task_message_id}:operation==='origin'?{message_id:input.message_id}:operation==='cancel_turn'?{turn_id:input.turn_id}:operation==='answer'||operation==='answer_user'?{input:input.input}:{request_id:input.request_id})};
-      return operation==='wait'?waitForPartnerQuestion(params,home):request('question.'+operation,params,{mutation:['create','answer','answer_user','cancel','cancel_turn'].includes(operation)});
+    case'question-create':case'question-user':case'question-get':case'question-answer':case'question-answer_user':case'question-cancel':case'question-cancel_turn':case'question-origin':case'question-wait':{
+      const operation=input.operation.slice('question-'.length) as 'create'|'user'|'get'|'answer'|'answer_user'|'cancel'|'cancel_turn'|'origin'|'wait';
+      const params={actor,...(input.form_lease?{form_lease:input.form_lease}:{}),...(operation==='create'||operation==='user'?{questions:input.questions,request_id:input.request_id,turn_id:input.turn_id,tool_use_id:input.tool_use_id,task_message_id:input.task_message_id}:operation==='origin'?{message_id:input.message_id}:operation==='cancel_turn'?{turn_id:input.turn_id}:operation==='answer'||operation==='answer_user'?{input:input.input}:{request_id:input.request_id})};
+      return operation==='wait'?waitForPartnerQuestion(params,home):request('question.'+operation,params,{mutation:['create','user','answer','answer_user','cancel','cancel_turn'].includes(operation)});
     }
     case'checkpoint':return request('checkpoint',{actor,input:input.input},{mutation:true}).then(modelCheckpointResult);
     case'recovery':return request('recovery.facts',{actor},{start:false,timeout:2000});
-    case'read-messages':return request('messages.read',{actor,message_ids:input.message_ids});
-    case'register':case'context-start':return{registered:true,binding:registered.binding,owner:registered.owner};
-    case'context-end':return request('context.end',{actor,reason:input.reason},{mutation:true});
-    case'send':return request('send',{actor,message:input.message,in_reply_to:input.in_reply_to,auto_reply_to:input.auto_reply_to,auto_reply_text:input.auto_reply_text,reply_expected:input.reply_expected},{mutation:true}).then(deliveryClockView);
+    case'room-status':return request('room.status',{actor});
+    case'formation-prepare':return request('room.formation.prepare',{actor,...(input.mode?{mode:input.mode}:{}),...(input.requested_profiles?{requested_profiles:input.requested_profiles}:{})},{mutation:true,timeout:45000});
+    case'formation-get':return request('room.formation.get',{actor,plan_id:input.plan_id});
+    case'formation-refresh':return request('room.formation.refresh',{actor,plan_id:input.plan_id,version:input.version,...(input.requested_profiles?{requested_profiles:input.requested_profiles}:{})},{mutation:true,timeout:45000});
+    case'formation-form':case'formation-commit':case'formation-cancel':case'formation-release':{
+      const operation=input.operation.slice('formation-'.length);
+      if(input.agentId)throw new BridgeError('subagent_denied','组队表单只接受当前主窗口。');
+      return request('room.formation.'+operation,{actor,plan_id:input.plan_id,
+        ...(['form','commit'].includes(operation)?{version:input.version}:{}),
+        ...(operation!=='form'?{lease_id:input.lease_id}:{}),...(operation==='commit'?{selections:input.selections}:{}),
+        source:'mod',credential:input.read_credential},{mutation:true,timeout:45000});
+    }
+    case'image-capture':return request('image.capture',{actor:{...actor,turnId:input.turn_id??actor.turnId},credential:input.read_credential,input:input.input??input},{mutation:true});
+    case'native-user-status':case'native-user-claim':case'native-user-answer':case'native-user-release':{
+      const operation=input.operation.slice('native-user-'.length);
+      return request('native-user.'+operation,{actor,source:'mod',credential:input.read_credential,...(operation==='status'?{}:{request_id:input.request_id}),
+        ...(['answer','release'].includes(operation)?{lease:input.lease}:{}),...(operation==='release'&&input.reason?{reason:input.reason}:{}),
+        ...(operation==='answer'?{action:input.action,content:input.content}:{})},{mutation:operation!=='status'});
+    }
+    case'read-messages':{
+      const health=registration.endpoint.nativeHealth;
+      const turnId=actor.turnId??(health&&!['ready','failed'].includes(health.state)?health.turnId:undefined);
+      return request('messages.read',{actor:{...actor,turnId},message_ids:input.message_ids,image_refs:input.image_refs,result_format:'claude-mod'});
+    }
+    case'register':case'context-start':return{registered:true,binding:registered.binding,owner:registered.owner,...await request('room.status',{actor})};
+    case'send':return request('send',{actor:formationCapability?{...actor,formationCapability}:actor,message:input.message,to:input.to,in_reply_to:input.in_reply_to,auto_reply_to:input.auto_reply_to,auto_reply_text:input.auto_reply_text,reply_expected:input.reply_expected,close_topic:input.close_topic,image_refs:input.image_refs},{mutation:true}).then(deliveryClockView);
     case'selection-get':case'selection-refresh':return request(input.operation==='selection-get'?'pair.selection.get':'pair.selection.refresh',{actor,selection_id:input.selection_id});
     case'selection-resolve':return request('pair.selection.resolve',{actor,selection_id:input.selection_id},{mutation:true}).then(deliveryClockView);
     case'selection-commit':return request('pair.selection.commit',{actor,selection_id:input.selection_id,key:input.key,action:input.action,...(input.model!==undefined?{model:input.model}:{}),...(input.effort!==undefined?{effort:input.effort}:{}),...(input.serviceTier!==undefined?{serviceTier:input.serviceTier}:{})},{mutation:true}).then(deliveryClockView);
-    case'partner-profile':{const action=input.action??'get';return request('partner.profile',{actor,action,...(input.change_id!==undefined?{change_id:input.change_id}:{}),...(input.model!==undefined?{model:input.model}:{}),...(input.effort!==undefined?{effort:input.effort}:{}),...(input.serviceTier!==undefined?{serviceTier:input.serviceTier}:{})},{mutation:action!=='get'}).then(profileClockView);}
-    case'partner-recover':{const action=input.action??'preview';return request('partner.recover',{actor,action,incident_id:input.incident_id,evidence_revision:input.evidence_revision,reason:input.reason},
+    case'partner-profile':{const action=input.action??'get';return request('partner.profile',{actor,action,target_member_id:input.target_member_id,...(input.change_id!==undefined?{change_id:input.change_id}:{}),...(input.model!==undefined?{model:input.model}:{}),...(input.effort!==undefined?{effort:input.effort}:{}),...(input.serviceTier!==undefined?{serviceTier:input.serviceTier}:{})},{mutation:action!=='get'}).then(profileClockView);}
+    case'partner-recover':{const action=input.action??'preview';return request('partner.recover',{actor,action,target_member_id:input.target_member_id,incident_id:input.incident_id,evidence_revision:input.evidence_revision,reason:input.reason},
       {mutation:action==='retry'||action==='recycle',timeout:action==='recycle'?75000:45000}).then(modelRecoveryResult);}
     case'pair-code':return request('pair.code',{actor});
     case'pair-code-commit':{if(input.origin!=='composer'||input.agentId)throw new BridgeError('pairing_human_origin_required','配对码必须由本窗口用户输入。');return request('pair.code.commit',{actor,code:input.code,origin:'composer',composer_credential:input.composer_credential},{mutation:true});}
     case'switch':return request('member.switch',{actor,...switchParams(input)},{mutation:true});
     case'status':return request('status',{actor,model_view:input.model_view===true});
     case'status-human':return{text:formatStatus(await request('status',{actor}))};
-    case'observe':return request('observe',{actor,message_id:input.message_id,state:input.state,admission:input.admission});
+    case'observe':return request('observe',{actor,message_id:input.message_id,message_ids:input.message_ids,room_receipt:input.room_receipt,
+      credential:input.read_credential,turn_id:input.turn_id,item_id:input.item_id,state:input.state,admission:input.admission});
     case'state':return request('peer.state',{actor,state:input.state,model:input.model,effort:input.effort});
     case'prompt':{
       const {human_origin,human_turn_id,human_input_at}=input;

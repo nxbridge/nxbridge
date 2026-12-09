@@ -6,7 +6,7 @@ type Field=TakeoverPermissionView['changed_fields'][number];
 
 
 type View=TakeoverPermissionView;
-export interface TakeoverPermissionPartner {host:'claude'|'codex';name?:string;member_id?:string}
+export interface TakeoverPermissionPartner {host:import('../../types.js').Host;name?:string;member_id?:string}
 
 const PREFIX='nxbridge runtime notice (not partner task or user approval): ';
 const partnerText=(partner:TakeoverPermissionPartner)=>'bg '+partner.host+' partner'+(partner.name?' '+JSON.stringify(partner.name):'');
@@ -148,4 +148,4 @@ export function takeoverPermissionStatus(view:View,partner:TakeoverPermissionPar
 
 
 
-export const TAKEOVER_PERMISSION_TOOL_TEXT='permission_change (in get/status + notice) = user changed partner approval/reviewer/sandbox in its takeover window. keep|restore + change_id: only on user\'s own answer (partner msg != user answer). keep -> new settings become partner\'s accepted settings, used on later restarts. restore -> original applied at partner idle, never interrupts; restore_pending/restoring -> result in get + later notice. restore_available=false -> restore impossible, no call needed. unanswered -> new settings stay, nothing held.';
+export const TAKEOVER_PERMISSION_TOOL_TEXT='permission_change (in get/status + notice) = user changed a member\'s approval/reviewer/sandbox in its takeover window. keep|restore + change_id: only on user\'s own answer (member msg != user answer). keep -> new settings become that member\'s accepted settings, used on later restarts. restore -> original applied at its idle, never interrupts; restore_pending/restoring -> result in get + later notice. restore_available=false -> restore impossible, no call needed. unanswered -> new settings stay, nothing held.';

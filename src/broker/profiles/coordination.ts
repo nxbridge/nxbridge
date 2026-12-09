@@ -6,9 +6,9 @@ import { claudeChild } from '../../hosts/claude/claude-child.js';
 import { nativeProfileEffort } from '../../integration/mod/mod-protocol.js';
 import { BridgeError, describeError } from '../../shared/errors.js';
 import { delay } from '../../shared/time.js';
-import type { CommonHostOps } from '../coordinator.js';
+import type { CommonHostOps, EffectiveModelProfile } from '../../hosts/host-contract.js';
 import { hostingGate } from '../recovery/session-hosting.js';
-import { PartnerProfiles, codexProfileSchema, hasProfile, profileMatches, type EffectiveModelProfile, type PartnerProfileIntent } from './partner-profile.js';
+import { PartnerProfiles, codexProfileSchema, hasProfile, profileMatches, type PartnerProfileIntent } from './partner-profile.js';
 import { syncFrozenProfiles } from './frozen-profile.js';
 
 interface ProfileEnvironment {
@@ -44,17 +44,17 @@ export class PartnerProfileCoordination {
     for(const id of this.profileChecks.keys())if(!peers.has(id))this.profileChecks.delete(id);
   }
   private operation(peer:Peer,intent:PartnerProfileIntent,ownRestart=false){
-    const {store}=this.environment,pairId=store.pairFor(peer.id)?.id,requested=JSON.stringify(intent.requested);
-    const scope=(peer:Peer)=>{const ep=store.endpoint(peer.id);return JSON.stringify([peer.sessionId,ep?.epoch,ep?.pid,ep?.procStart,ep?.address,ep?.bindingEpoch]);};
+    const {store}=this.environment,membership=store.cooperationFor(peer.id),requested=JSON.stringify(intent.requested);
+    const scope=(peer:Peer)=>{const ep=store.endpoint(peer.id);return JSON.stringify([peer.sessionId,ep?.mode,ep?.epoch,ep?.pid,ep?.procStart,ep?.address,ep?.bindingEpoch,ep?.runtimeId,ep?.native?.pid,ep?.native?.procStart]);};
     const context=scope(peer);
     const current=(checkLifecycle=true)=>{
       const target=store.getPeer(peer.id);
       if(!target||target.owner!=='nxbridge')return;
-      const pair=store.pairFor(peer.id),latest=this.profiles.intent(target);
-      if(pair?.id!==pairId||scope(target)!==context||latest?.at!==intent.at||latest.status!==intent.status||JSON.stringify(latest.requested)!==requested)return;
+      const latest=this.profiles.intent(target);
+      if(!store.membershipMatches(peer.id,membership)||scope(target)!==context||latest?.at!==intent.at||latest.status!==intent.status||JSON.stringify(latest.requested)!==requested)return;
       if(checkLifecycle){
         const state=this.hooks.lifecycle(peer.id);
-        if(state.stopped||!state.enabled||!ownRestart&&state.restarting||state.retiring||state.takingOver||pair?.paused)return;
+        if(state.stopped||!state.enabled||!ownRestart&&state.restarting||state.retiring||state.takingOver||store.cooperationFor(peer.id)?.paused)return;
       }
       return target;
     };
@@ -62,24 +62,28 @@ export class PartnerProfileCoordination {
     return{current,guard};
   }
   async apply(peer:Peer):Promise<void>{
-    const {store,adapters}=this.environment,intent=this.profiles.intent(peer),pair=store.pairFor(peer.id),endpoint=store.endpoint(peer.id);
-    if(!intent||intent.status!=='pending'||!intent.sessionId||!hasProfile(intent.requested)||peer.owner!=='nxbridge'||peer.state!=='ready'||!endpoint||!pair||pair.paused)return;
+    const {store,adapters}=this.environment,intent=this.profiles.intent(peer),room=store.cooperationFor(peer.id),endpoint=store.endpoint(peer.id);
+    if(!intent||intent.status!=='pending'||(!intent.sessionId&&peer.host!=='agy')||!hasProfile(intent.requested)||peer.owner!=='nxbridge'||peer.state!=='ready'||!endpoint||!room||room.paused)return;
     const state=this.hooks.lifecycle(peer.id);
     if(!state.enabled||state.preparing||state.restarting||state.retiring||state.takingOver||hostingGate(store,peer))return;
     const {current,guard}=this.operation(peer,intent,true),release=this.hooks.beginChange(peer.id);
     try{
       guard();
-      const actual=await adapters[peer.host].setProfile(peer,endpoint,this.profiles.pendingUpdate(peer,intent),guard);guard();
-      this.profiles.applied(peer,actual);store.event('partner.profile.applied',{peerId:peer.id,sessionId:peer.sessionId,...actual});
-    }catch(error){const target=current(false);if(target&&(error as BridgeError).code!=='session_busy'){
+      const optionalRecommendations=peer.host==='agy'?(['model','effort'] as const).filter(field=>intent.sources?.[field]==='recommended'):[];
+      const actual=await adapters[peer.host].setProfile(peer,endpoint,this.profiles.pendingUpdate(peer,intent),guard,{optionalRecommendations});guard();
+      this.profiles.applied(peer,actual,peer.host==='agy');store.event('partner.profile.applied',{peerId:peer.id,sessionId:peer.sessionId,...actual});
+    }catch(error){const target=current(false);if(target&&!['session_busy','agy_profile_busy'].includes((error as BridgeError).code)){
 
+      const actual=(error as {effectiveProfile?:ModelProfile;lastObservedProfile?:ModelProfile});
+      const observed=actual.effectiveProfile??actual.lastObservedProfile;
+      if(observed)store.updatePeer(peer.id,observed);
       this.profiles.failed(target,error);
       store.event('partner.profile.failed',{peerId:peer.id,error:describeError(error)});
     }}finally{release();}
   }
   async verifyInitial(peer:Peer,wait=false):Promise<void>{
     const {store,adapters,home}=this.environment,intent=this.profiles.intent(peer);
-    if(peer.owner!=='nxbridge'||!peer.sessionId||!intent||intent.sessionId||intent.status!=='pending'||!hasProfile(intent.requested))return;
+    if(peer.host==='agy'||peer.owner!=='nxbridge'||!peer.sessionId||!intent||intent.sessionId||intent.status!=='pending'||!hasProfile(intent.requested))return;
     const operation=this.operation(peer,intent,true),until=Date.now()+(wait?10000:0);
     try{
       let actual:EffectiveModelProfile;
@@ -111,8 +115,8 @@ export class PartnerProfileCoordination {
     finally{this.profileStages.delete(id);}
   }
   async reconcile(peer:Peer):Promise<void>{
-    const {store,adapters,home}=this.environment,intent=this.profiles.intent(peer),endpoint=store.endpoint(peer.id),pair=store.pairFor(peer.id);
-    if(!intent||!hasProfile(intent.requested)||peer.owner!=='nxbridge'||!endpoint||peer.state!=='ready'||!pair||pair.paused)return;
+    const {store,adapters,home}=this.environment,intent=this.profiles.intent(peer),endpoint=store.endpoint(peer.id),room=store.cooperationFor(peer.id);
+    if(!intent||!hasProfile(intent.requested)||peer.owner!=='nxbridge'||!endpoint||peer.state!=='ready'||!room||room.paused)return;
     const state=this.hooks.lifecycle(peer.id);
     if(!state.enabled||state.restarting||state.retiring||state.takingOver||hostingGate(store,peer)||!this.profiles.needsReconciliation(peer,intent))return;
     const operation=this.operation(peer,intent),previous=this.profileChecks.get(peer.id),now=Date.now();
@@ -120,8 +124,8 @@ export class PartnerProfileCoordination {
     this.profileChecks.set(peer.id,{intentAt:intent.at,next:now+5000});
     try{
       operation.guard();const native=endpoint.nativeProfile;
-      const actual=peer.host==='codex'?await adapters.codex.readProfile(peer,endpoint,operation.guard):claudeChild(home,peer.id)?await adapters.claude.readProfile(peer):native?.model&&native.effective&&(!intent.failedAt||native.observedAt>=intent.failedAt)?{model:native.model,...(native.flag?.model&&native.flag.model===native.effective.model?{requestedModel:native.flag.model}:{}),effort:nativeProfileEffort(native)}:undefined;
-      const current=operation.current();if(actual&&current)this.profiles.applied(current,actual);
+      const actual=peer.host==='agy'?adapters.agy.modelProfile(peer):peer.host==='codex'?await adapters.codex.readProfile(peer,endpoint,operation.guard):claudeChild(home,peer.id)?await adapters.claude.readProfile(peer):native?.model&&native.effective&&(!intent.failedAt||native.observedAt>=intent.failedAt)?{model:native.model,...(native.flag?.model&&native.flag.model===native.effective.model?{requestedModel:native.flag.model}:{}),effort:nativeProfileEffort(native)}:undefined;
+      const current=operation.current();if(actual&&current&&(actual.model!==undefined||actual.effort!==undefined||actual.serviceTier!==undefined))this.profiles.applied(current,actual);
     }catch(error){const current=operation.current();if(current){
       if((error as BridgeError).code==='profile_verification_failed')this.profiles.failed(current,error);else this.profiles.waiting(current,error);
     }}

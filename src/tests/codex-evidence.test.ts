@@ -149,7 +149,7 @@ test('自动审核降级实际重建后台时，删除回执只撤销原创建�
   t.mock.method(adapter,'ensureEndpoint',async()=>address);
   const registered=await adapter.create(peer,undefined,undefined,'prompting');
   assert.equal(registered.sessionId,'replacement');
-  assert.deepEqual(calls,['thread/start','thread/delete','thread/loaded/list','thread/start','thread/name/set','thread/settings/update']);
+  assert.deepEqual(calls,['thread/loaded/list','thread/start','thread/delete','thread/loaded/list','thread/loaded/list','thread/start','thread/name/set','thread/settings/update']);
   assert.equal(rootBeforeReplacement,undefined);
   assert.equal(routes.nativeRoot(address,rpc,runtime),'replacement');
   assert.equal(routes.permits(sibling,rpc),true);

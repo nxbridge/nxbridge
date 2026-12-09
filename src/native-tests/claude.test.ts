@@ -106,7 +106,7 @@ test('官方 Claude：消息、搭档问答、来源路由与可取消等待', {
   const mainRequests=requests.filter(r=>r.tools?.some((v:any)=>v.name==='ListAgents'));
   assert.ok(mainRequests.length>=3);
   assert.match(JSON.stringify(mainRequests),/bar: you usually set it, once per task/,'原生模型请求没有载入任务完成度规则');
-  assert.match(JSON.stringify(mainRequests),/watch codex for waste/,'原生模型请求没有载入 Codex 偏移提醒');
+  assert.match(JSON.stringify(mainRequests),/watch members for waste/,'原生模型请求没有载入成员资源开销提醒');
   const results=mainRequests.flatMap(r=>r.messages??[]).flatMap(m=>Array.isArray(m.content)?m.content:[]).filter(c=>c.type==='tool_result');
   assert.match(JSON.stringify(results.find(c=>c.tool_use_id==='native-list')?.content),/codex peer: nxbridge:codex/);
   assert.match(JSON.stringify(mainRequests),new RegExp(incoming.message_id));
@@ -158,19 +158,32 @@ test('官方 Claude：消息、搭档问答、来源路由与可取消等待', {
       await waitUntil(async()=> (await brokerCall('status')).questions.some((q:any)=>q.id===questionId&&q.status==='timed_out'),Number(process.env.NXBRIDGE_TEST_ASK_HOLD_MS)+20000);
     }else{
       await delay(scenario==='claudeAsk'?1100:100);
-      await brokerCall('question.answer',{actor:{...actor,callId:'answer-'+scenario},input:scenario==='needsUser'?{request_id:questionId,action:'needs_user',rationale:'需要用户决定。'}:{request_id:questionId,answers:{q1:{answers:['搭档答案']}},rationale:'Codex 控制回答。'}});
-    }
-    if(scenario!=='claudeAsk'){
-      await waitUntil(async()=> (await brokerCall('status')).peers.some((p:any)=>p.sessionId===sessionId&&p.state==='needsHuman'));
-      const agent=JSON.parse(await runCli('claude',['agents','--json','--all'])).find((a:any)=>a.sessionId===sessionId);
-      assert.match(await runCli('claude',['logs',agent.id]),/Enter to select/);
-      if(scenario==='timeout')assert.ok(Date.now()-pending.createdAt>=600000,'默认十分钟边界未实际等待');
-      break;
+      const receipt=await brokerCall('question.answer',{actor:{...actor,callId:'answer-'+scenario},input:scenario==='needsUser'?{request_id:questionId,action:'needs_user',rationale:'需要用户决定。'}:{request_id:questionId,answers:{q1:{answers:['搭档答案']}},rationale:'Codex 控制回答。'}});
+      if(scenario==='needsUser'){
+
+        assert.equal(receipt.status,'awaiting_user');assert.equal(receipt.user_routed,true);
+        assert.equal(receipt.user_routing.member_id,source.id);
+        await assert.rejects(brokerCall('question.answer',{actor:{...actor,callId:'model-answer-user-question'},
+          input:{request_id:questionId,answers:{q1:{answers:['搭档答案']}},rationale:'不能替用户决定。'}}),(error:any)=>error.code==='awaiting_user');
+        await brokerCall('question.cancel',{actor:{...actor,callId:'cancel-user-question'},request_id:questionId});
+      }
     }
     await waitUntil(async()=>requests.some(r=>r.messages?.some((m:any)=>Array.isArray(m.content)&&m.content.some((v:any)=>v.type==='tool_result'&&v.tool_use_id==='native-question-'+scenario))));
     const result=requests.flatMap(r=>r.messages??[]).flatMap(m=>Array.isArray(m.content)?m.content:[]).find(v=>v.type==='tool_result'&&v.tool_use_id==='native-question-'+scenario);
-    assert.equal(Boolean(result.is_error),false);assert.match(JSON.stringify(result.content),scenario==='claudeAsk'?/搭档答案/:/原生回退/);
-    assert.ok(requests.some(r=>r.tools?.some((v:any)=>v.name==='ListAgents')&&JSON.stringify(r.messages).includes('answered by codex partner, not user')));
+    if(scenario==='claudeAsk'){
+      assert.equal(Boolean(result.is_error),false);assert.match(JSON.stringify(result.content),/搭档答案/);
+      assert.ok(requests.some(r=>r.tools?.some((v:any)=>v.name==='ListAgents')&&JSON.stringify(r.messages).includes('answered by a member, not the user')));
+    }else{
+
+      assert.equal(Boolean(result.is_error),true);
+      assert.match(JSON.stringify(result.content),scenario==='needsUser'?/question closed unanswered/:/can't pick a user window/);
+      const saved=(await brokerCall('status')).questions.find((q:any)=>q.id===questionId);
+      assert.equal(saved.answers,undefined);
+      if(scenario==='needsUser')assert.equal(saved.status,'cancelled');
+      else assert.ok(Date.now()-pending.createdAt>=600000,'默认十分钟边界未实际等待');
+      const agent=JSON.parse(await runCli('claude',['agents','--json','--all'])).find((a:any)=>a.sessionId===sessionId);
+      assert.doesNotMatch(await runCli('claude',['logs',agent.id]),/Enter to select/,'后台不能等待原生用户输入');
+    }
     await waitUntil(async()=> (await brokerCall('status')).peers.some((p:any)=>p.sessionId===sessionId&&p.state==='ready'));
   }
   checkpoint='uninstall';

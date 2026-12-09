@@ -94,8 +94,11 @@ test('Windows 常驻助手短请求超时不取消并发请求，悬挂后下一
   const temp=temporaryDirectory(),children:ReturnType<typeof spawn>[]=[],script=`require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const[id,,pid]=line.split(' ');if(pid==='3')return;setTimeout(()=>console.log(JSON.stringify({id:+id,result:{pid:+pid,parentPid:0,image:'codex.exe',launchImage:'codex.exe',procStart:'1',procStartTicks:'1',commandLine:'codex'}})),pid==='1'?120:200);});`;
   const session=new WindowsIdentitySession(path.join(temp.directory,'bridge'),()=>{const child=spawn(process.execPath,['-e',script],{windowsHide:true,stdio:['pipe','pipe','pipe']});children.push(child);return child;});
   t.after(async()=>{session.close();await Promise.all(children.map(child=>child.exitCode===null&&child.signalCode===null?once(child,'close'):Promise.resolve()));await temp.cleanup();});
+  await assert.rejects(session.readClaudeEnd(4,1000),{code:'hook_identity_unavailable'});assert.equal(children.length,0);
   await session.read(4,10000);const timed=session.read(1,50),other=session.read(2,1000);await assert.rejects(timed,{code:'process_identity_unknown'});assert.equal((await other).pid,2);assert.equal(children.length,1);
-  await assert.rejects(session.read(3,50),{code:'process_identity_unknown'});assert.equal((await session.read(4,1000)).pid,4);assert.equal(children.length,2);
+  await assert.rejects(session.read(3,50),{code:'process_identity_unknown'});assert.equal((await session.readClaudeEnd(4,1000)).pid,4);assert.equal(children.length,2);
+  const child=children[1]!,exited=once(child,'close');child.kill();await exited;
+  assert.equal((await session.readClaudeEnd(4,1000)).pid,4);assert.equal(children.length,3);
 });
 
 test('Windows 常驻助手的长回复只按单行上限判定，同一分块里紧随的回复照常交付',{skip:process.platform!=='win32',timeout:15000},async t=>{

@@ -180,13 +180,22 @@ test('官方 Claude：被动事实不启动空闲轮次、正常下一轮可见�
       db.exec('COMMIT');
     }finally{if(db.isTransaction)db.exec('ROLLBACK');db.close();}
   };
+  const rewindMessage=(db:DatabaseSync,at:number,updateDelivery:boolean)=>{
+    if(Number(db.prepare('PRAGMA user_version').get()!.user_version)<6)return db.prepare(
+      'UPDATE messages SET created_at=?'+(updateDelivery?',updated_at=?':'')+" WHERE sender=? AND recipient=? AND state='accepted'")
+      .run(at,...(updateDelivery?[at]:[]),sourceId,targetId).changes;
+    const pending="SELECT id FROM messages WHERE sender=? AND recipient=? AND state='accepted'";
+    if(updateDelivery)db.prepare('UPDATE message_recipients SET updated_at=? WHERE peer_id=? AND message_id IN ('+pending+')')
+      .run(at,targetId,sourceId,targetId);
+    return db.prepare('UPDATE room_messages SET created_at=? WHERE id IN ('+pending+')').run(at,sourceId,targetId).changes;
+  };
   const monitorsSince=async(at:number)=>(await observedEvents()).filter(e=>e.event==='monitor'&&e.at>=at);
   const controlsSince=async(operations:string[],at:number)=>(await observedEvents()).filter(e=>e.event==='control-result'&&operations.includes(e.operation)&&e.at>=at);
   mark('搭档这一轮失败：真实 Claude 经原生队列被叫醒一次');
   const failedTurn='NATIVE_CODEX_TERMINAL_FAILED',failedAt=Date.now(),wakeBaseline=main().length,messagesBefore=(await brokerCall('status')).messages.length;
   const fixture=targets.at(-1)!,fixtureIdentity=await processIdentity(fixture.pid!);
 
-  rewind(db=>{const at=Date.now()-121000;assert.ok(db.prepare("UPDATE messages SET created_at=?,updated_at=? WHERE sender=? AND recipient=? AND state='accepted'").run(at,at,sourceId,targetId).changes>=1,'缺少仍在等待的消息');});
+  rewind(db=>assert.ok(rewindMessage(db,Date.now()-121000,true)>=1,'缺少仍在等待的消息'));
   await brokerCall('register',{host:'codex',sessionId:'fixture',cwd:directory,name:'隔离接收进程',kind:'root',permission:'prompting',state:'ready',endpoint:{mode:'embedded',address:'',epoch:'fixture:'+fixtureIdentity.startedAt,pid:fixture.pid,procStart:fixtureIdentity.startedAt,nativeHealth:{turnId:failedTurn,state:'failed',completion:'failed',lastProgressAt:failedAt,lastEventAt:failedAt,tools:[],error:'exceeded retry limit, last status: 429 Too Many Requests',source:'native-hook'}}});
   await waitUntil(()=>{const issues=setting('pairIssues:'+targetId)?.issues??[];return issues.some((issue:any)=>issue.kind==='turn_failed'&&String(issue.factKey).includes(failedTurn))&&issues.some((issue:any)=>issue.kind==='delivery_accepted');});
   assert.equal(main().length,wakeBaseline,'刚失败先等 30 秒：排队的消息或新一轮可能马上接上');
@@ -222,7 +231,7 @@ test('官方 Claude：被动事实不启动空闲轮次、正常下一轮可见�
   mark('第 1 档已出现，推进五分钟依赖起点');
 
   const rewoundAt=Date.now();
-  rewind((db,update)=>{const at=Date.now()-300001;update(incidentKey,value=>({...value,since:at}));assert.ok(db.prepare("UPDATE messages SET created_at=? WHERE sender=? AND recipient=? AND state='accepted'").run(at,sourceId,targetId).changes>=1,'缺少仍在等待的消息');});
+  rewind((db,update)=>{const at=Date.now()-300001;update(incidentKey,value=>({...value,since:at}));assert.ok(rewindMessage(db,at,false)>=1,'缺少仍在等待的消息');});
   assert.equal((await monitorsSince(killedAt)).filter(e=>e.at<rewoundAt).some(e=>(e.health?.notices??[]).length>0),false,'第 1 档不进入模型通知');
   await waitUntil(async()=>(await monitorsSince(rewoundAt)).some(e=>(e.health?.notices??[]).some((n:any)=>n.tier===3&&n.wake===false)));await delay(500);
   mark('插件已收到第 3 档被动事实，开始正常下一轮');

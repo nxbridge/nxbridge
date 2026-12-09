@@ -4,6 +4,9 @@ export class HumanTurns {
   pending = new WeakMap();
   latest = new WeakMap();
   input = new WeakMap();
+
+  bound = [];
+  takeBound() { const bound = this.bound; this.bound = []; return bound; }
   begin(context) {
     const entry={before:this.latest.get(context),previous:this.input.get(context)};
     this.input.set(context,entry);
@@ -19,10 +22,11 @@ export class HumanTurns {
   matches(candidate, text) {
     return candidate.text === text || candidate.command && text.includes('<command-name>/' + candidate.command + '</command-name>');
   }
-  consume(context, pending, index) {
+  consume(context, pending, index, turnId) {
 
     const after = pending[index].after;
     const remaining = pending.filter((value, position) => position > index || value.after !== after);
+    if (turnId) for (const value of pending) if (!remaining.includes(value) && value.entry) this.bound.push({ entry: value.entry, turnId });
     if (remaining.length) this.pending.set(context, remaining); else this.pending.delete(context);
   }
   evidence(context,candidate,turn) {
@@ -43,7 +47,7 @@ export class HumanTurns {
     const pending = this.pending.get(context) ?? [];
     pending.push(candidate);
     if (current && current !== before && current.turnId !== candidate.after && this.matches(candidate, current.text)) {
-      this.consume(context, pending, pending.length - 1);
+      this.consume(context, pending, pending.length - 1, current.turnId);
       return { turnId: current.turnId,...this.evidence(context,candidate,current) };
     }
 
@@ -59,12 +63,27 @@ export class HumanTurns {
     const pending = this.pending.get(context);
     const index = pending?.findIndex(value => value.after !== event.turnId && this.matches(value, event.text ?? '')) ?? -1;
     if (index < 0) return false;
-    this.consume(context, pending, index);
+    this.consume(context, pending, index, event.turnId);
     return this.evidence(context,pending[index],turn);
   }
   current(context, turnId) {
     const current = this.latest.get(context);
     return !current || current.turnId === turnId;
   }
-  clear(context) { this.pending.delete(context); this.latest.delete(context); this.input.delete(context); }
+
+
+
+  fold(context, folded, turnId) {
+    const pending = this.pending.get(context);
+    if (!pending?.length || !folded || !turnId) return false;
+    const during = value => value.after === turnId;
+    const index = typeof folded.exact === 'string' ? pending.findIndex(value => during(value) && value.text === folded.exact)
+      : typeof folded.text === 'string' ? pending.findIndex(value => during(value) && typeof value.text === 'string' && value.text && folded.text.includes(value.text)) : -1;
+    if (index < 0) return false;
+    const [candidate] = pending.splice(index, 1);
+    if (!pending.length) this.pending.delete(context);
+    if (candidate.entry) this.bound.push({ entry: candidate.entry, turnId });
+    return true;
+  }
+  clear(context) { this.pending.delete(context); this.latest.delete(context); this.input.delete(context); this.bound = []; }
 }

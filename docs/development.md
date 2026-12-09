@@ -73,7 +73,7 @@ Codex 插件包里的文件一旦有字节变化，用户就要在 Codex 里用 
 
 需要 Node.js 24 LTS 和两家官方 CLI。
 
-已在提权 Windows 上使用实际官方 Codex 0.164.0、0.166.0 和 Claude Code 2.1.316 完成协议测试；Codex 0.166 的共用后台服务（daemon）模式在 WSL ext4 上用实际 daemon 验收。Codex 各版本的兼容情况见 [behavior.md](behavior.md) 的“Codex 版本兼容”。
+已测试的版本是 Codex 0.164.0、0.166.0 和 Claude Code 2.1.308、2.1.316、2.1.317、2.1.332、2.1.337（版本号带 -dev 的构建按未测试处理）。Codex 这两个版本在提权 Windows 上用实际官方程序完成了协议测试；成员规则的原生送达在 Windows 上用 Claude Code 2.1.337、在 WSL 上用 2.1.332 验证过，2.1.308、2.1.316、2.1.317 只测过通信；Codex 0.166 的共用后台服务（daemon）模式在 WSL ext4 上用实际 daemon 验收。Codex 各版本的兼容情况见 [behavior.md](behavior.md) 的“Codex 版本兼容”。
 
 ### 构建与安装
 

@@ -2,7 +2,7 @@ import type { Store } from '../../storage/store.js';
 import { probeProcesses } from '../../process/process.js';
 import {BridgeError} from '../../shared/errors.js';
 
-export interface CodexForegroundWindow {endpoint:string;sessionId?:string;foreground:{pid:number;procStart:string}}
+export interface CodexForegroundWindow {endpoint:string;sessionId?:string;runtimeId?:string;foreground:{pid:number;procStart:string}}
 const setting='codexForegroundWindows';
 const key=(window:CodexForegroundWindow)=>JSON.stringify([window.endpoint,window.foreground.pid,window.foreground.procStart]);
 const overlaps=(left:Pick<CodexForegroundWindow,'endpoint'|'sessionId'>,right:Pick<CodexForegroundWindow,'endpoint'|'sessionId'>)=>left.endpoint===right.endpoint&&(!left.sessionId||!right.sessionId||left.sessionId===right.sessionId);

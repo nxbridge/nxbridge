@@ -20,6 +20,8 @@ export interface ManagedRuntime extends LaunchProfileAffinity {
 
   posixLaunchOwner?:OwnedIdentity;
   dedicated?:boolean;launchCommandKey?:string;version?:string;sessionId?:string;authenticatedLoopback?:boolean;
+
+  unregisteredCreation?:{attempt:string;cwd:string};
   profileSourceDecision?:LaunchProfileDecision;
 
   launchEnvironment?:{path?:string;pathExt?:string};

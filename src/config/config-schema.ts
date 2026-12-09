@@ -3,6 +3,7 @@ import {BridgeError} from '../shared/errors.js';
 import {DEFAULT_CONFIG,DEFAULT_RETENTION} from './defaults.js';
 import {type BridgeConfig} from '../types.js';
 import {LOG_MAX_BYTES_CEILING} from '../storage/logs.js';
+import {HOST_METADATA} from '../shared/host-metadata.js';
 
 export interface ConfigField {key:string;internal:string;schema:z.ZodType;expected:string;safe:boolean;immutable?:boolean}
 const positive=z.number().int().positive().max(Number.MAX_SAFE_INTEGER),duration=positive.max(2147483647),nonempty=z.string().min(1);
@@ -19,10 +20,16 @@ export const CONFIG_FIELDS:ConfigField[]=[
   field('collaboration.completion_wake_limit','completionWakeLimit',z.number().int().nonnegative().max(2147483647),'0～2147483647 的整数，0 关闭自动完成干预'),
   field('questions.timeout_ms','questionTimeoutMs',duration,'1～2147483647 的整数毫秒',true),
   field('hosts.claude.sdk_user_prompt','claudeSdkUserPrompt',z.boolean(),'true 或 false（默认 false）'),
+  ...(['claude','codex','agy'] as const).map(host=>field(`hosts.${host}.enabled`,`enabledHosts.${host}`,z.boolean(),'true 或 false（默认 true）；设为 false 后，组房间时不再拉这个宿主的成员，已有成员不会被唤醒')),
+  field('hosts.agy.rooms','agyRooms',z.boolean(),'旧开关，等同 hosts.agy.enabled；两个都设了以 hosts.agy.enabled 为准'),
+  field('hosts.agy.binary','agyBinary',nonempty,'AGY 原生程序完整路径'),
+  field('partners.agy.model','partnerProfiles.agy.model',profileName,'非空的模型名称'),
+  field('partners.agy.effort','partnerProfiles.agy.effort',z.union([profileName,z.number().finite()]),'推理强度名称或数值'),
+  field('partners.agy.profile_source','partnerProfiles.agy.source',z.enum(['recommended','host','frozen']),'recommended、host 或 frozen'),
   ...(['codex','claude'] as const).flatMap(host=>[
-    field(`hosts.${host}.binary`,host+'Binary',nonempty,'非空程序路径'),
-    field(`hosts.${host}.home`,host+'Home',nonempty,'非空配置目录路径'),
-    field(`hosts.${host}.command`,host+'Command',z.tuple([nonempty]).rest(z.string()),'首项非空的字符串数组'),
+    field(`hosts.${host}.binary`,HOST_METADATA[host].binaryKey,nonempty,'非空程序路径'),
+    field(`hosts.${host}.home`,HOST_METADATA[host].homeKey,nonempty,'非空配置目录路径'),
+    field(`hosts.${host}.command`,HOST_METADATA[host].commandKey,z.tuple([nonempty]).rest(z.string()),'首项非空的字符串数组'),
     field(`partners.${host}.model`,`partnerProfiles.${host}.model`,profileName,'非空的模型名称（宿主接受的名称或别名）'),
     field(`partners.${host}.effort`,`partnerProfiles.${host}.effort`,z.union([profileName,z.number().finite()]),'非空的推理强度名称（如 high）或数值'),
     field(`partners.${host}.profile_source`,`partnerProfiles.${host}.source`,z.enum(['recommended','host','frozen']),'recommended、host 或 frozen'),

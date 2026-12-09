@@ -28,9 +28,11 @@ export class SubagentCompletions {
   private scope(peer:Peer):string|undefined{
     const current=this.store.getPeer(peer.id);
     if(current?.host!=='codex'||!['root','fork'].includes(current.kind)||!current.sessionId||current.sessionId!==peer.sessionId)return;
-    const pair=this.store.pairFor(peer.id),endpoint=this.store.endpoint(peer.id),binding=this.store.bindings.current(peer.id);
-    if(!pair||!endpoint?.active||endpoint.pendingContext||binding?.transitioning)return;
-    return JSON.stringify([pair.id,current.sessionId,endpoint.epoch,endpoint.bindingEpoch]);
+    const room=this.store.cooperationFor(peer.id),endpoint=this.store.endpoint(peer.id),binding=this.store.bindings.current(peer.id);
+    if(!room||!endpoint?.active||endpoint.pendingContext||binding?.transitioning)return;
+
+    return JSON.stringify([room.id,current.sessionId,endpoint.epoch,endpoint.bindingEpoch,
+      ...(room.kind==='room'&&!room.legacyMember?[room.membershipId]:[])]);
   }
   context(peer:Peer):string|undefined{return this.scope(peer);}
   private recent(at:number|undefined):boolean{const now=Date.now();return at!==undefined&&at<=now&&now-at<SUBAGENT_PROGRESS_STALE_MS;}
@@ -114,6 +116,8 @@ export class SubagentCompletions {
   running(peer:Peer):boolean{return this.observation(peer).state==='running';}
   pending(peer:Peer):boolean{const value=this.get(peer);return !!value&&!!this.wakeCandidates(peer,value).length;}
   available(peer:Peer):boolean{return !!this.get(peer)?.pending.some(completion=>!completion.offered);}
+  hasOwnWake(peer:Peer):boolean{return this.get(peer)?.wake?.own===true;}
+  wakeMatches(peer:Peer,id:string):boolean{return this.get(peer)?.wake?.id===id;}
   forwardChildren(peer:Peer):{pending:string[];wakePending:boolean}{
     const value=this.get(peer);
 

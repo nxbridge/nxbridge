@@ -3,33 +3,236 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { serveMcp } from '../integration/mcp/server.js';
-import { BrokerSession } from '../ipc/ipc.js';
+import { agyMcpLaunch, agyMcpServer, type AgyMcpIdentity } from '../integration/mcp/agy-session.js';
+import { BrokerSession, listenBroker } from '../ipc/ipc.js';
+import {ensureHome} from '../ipc/home.js';
 import { RpcClient } from '../ipc/rpc.js';
 import {atomicJson} from '../shared/files.js';
+import {BridgeError} from '../shared/errors.js';
+import {processIdentity} from '../process/process.js';
+import {CLI_PATH, PACKAGE_ROOT} from '../shared/package-location.js';
 import type { Peer } from '../types.js';
+import {CLAUDE_PARTNER_INSTRUCTIONS,CODEX_MCP_INSTRUCTIONS} from '../integration/instructions.js';
 import { temporary } from './support/temporary.js';
 
-async function mcp(t:TestContext,kind:Peer['kind'],options:{disabled?:boolean;enabled?:boolean;hookReceipt?:boolean}={}){
+async function mcp(t:TestContext,kind:Peer['kind'],options:{host?:'claude'|'codex';disabled?:boolean;enabled?:boolean;hookReceipt?:boolean;room?:boolean;toolError?:BridgeError;foreground?:boolean;form?:boolean}={}){
   const home=temporary(t),before={NXBRIDGE_HOME:process.env.NXBRIDGE_HOME,CODEX_HOME:process.env.CODEX_HOME};
   process.env.NXBRIDGE_HOME=home;process.env.CODEX_HOME=path.join(home,'codex');
   t.after(()=>{for(const [key,value]of Object.entries(before))if(value===undefined)delete process.env[key];else process.env[key]=value;});
-  const runtime={pid:process.pid,procStart:'boundary-native',appServer:true,managedDaemon:false};
+  const runtime={pid:process.pid,procStart:'boundary-native',appServer:!options.foreground,managedDaemon:false};
   if(options.disabled)atomicJson(path.join(home,'member-control.json'),{members:[{peerId:'root-member',host:'codex',sessionId:'root',windows:[{pid:runtime.pid,procStart:runtime.procStart,threadScoped:false}]}]});
   const calls:{method:string;params:any}[]=[],connection=new BrokerSession(home),rpc=new RpcClient(()=>{},()=>{});
+  let observed=()=>{};
+  const initialized=options.foreground?new Promise<void>(resolve=>{observed=resolve;}):undefined;
   t.mock.method(connection,'connect',async()=>rpc);
   t.mock.method(connection,'request',async(method:string,params:any)=>{
     calls.push({method,params});
+    if(method==='window.pending'&&typeof params.mcpForm==='boolean')observed();
     if(method==='mcp.register')return{id:'registered-member',kind,enabled:options.enabled??true};
+    if(method==='ping'&&options.room)return{capabilities:{room:true,images:true}};
+    if(method==='send'&&options.toolError)throw options.toolError;
     if(method==='hook.client.mcp')return{output:{hookSpecificOutput:{hookEventName:'PostToolUse',additionalContext:'隐藏 hook 输出'}},...(options.hookReceipt?{receipt:'receipt-after-send'}:{})};
     return{ok:true};
   });
   const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
-  const server=await serveMcp('codex',{connection,transport:serverTransport,codexRuntime:Promise.resolve(runtime)}),client=new Client({name:'boundary-test',version:'1'});
+  const server=await serveMcp(options.host??'codex',{connection,transport:serverTransport,codexRuntime:Promise.resolve(runtime)}),client=new Client({name:'boundary-test',version:'1'},{capabilities:options.form?{elicitation:{form:{}}}:{}});
   t.after(async()=>{await client.close();await server.close();rpc.close();});
   await client.connect(clientTransport);
+  await initialized;
   return{client,calls};
 }
+
+for(const form of [false,true])test('MCP 初始化后不等模型调用就上报前台窗口表单能力：'+form,async t=>{
+  const f=await mcp(t,'root',{foreground:true,form});
+  const registrations=f.calls.filter(call=>call.method==='window.pending');
+  assert.equal(registrations[0]?.params.mcpForm,undefined,'初始化前不能把未知能力当作不支持');
+  assert.equal(registrations.at(-1)?.params.mcpForm,form);
+  assert.equal(f.calls.some(call=>call.method==='mcp.register'),false,'不需要模型调用或会话登记才上报能力');
+});
+
+const roomSendArgs={message:'转发截图',to:['王工','nxbridge:agy'],in_reply_to:'74e8ab12',close_topic:true,image_refs:['#1']};
+const roomSendMeta={threadId:'root',sessionId:'root','x-codex-turn-metadata':{turn_id:'native-turn'}};
+
+test('真实 MCP 错误只带模型说明，中文界面原因不进入模型结果',async t=>{
+  const toolError=Object.assign(new BridgeError('unknown_room_member','房间中没有这个成员'),
+    {model_message:"not sent: no member 'missing'; fix to + resend",user_text:'房间中没有这个成员'});
+  const f=await mcp(t,'root',{room:true,toolError});
+  const result=await f.client.callTool({name:'send_message',arguments:{message:'保留用户原文',to:'missing'},_meta:roomSendMeta}) as {isError?:boolean;content:{text:string}[]};
+  assert.equal(result.isError,true);
+  const text=result.content[0]!.text,value=JSON.parse(text);
+  assert.equal(value.user_text,undefined);assert.equal(value.message,toolError.model_message);
+  assert.doesNotMatch(text,/\p{Script=Han}/u);
+  assert.equal(f.calls.find(call=>call.method==='send')?.params.message,'保留用户原文');
+});
+
+test('真实 MCP 协议阻止向旧协调器发送会失去目标的信件',async t=>{
+  const old=await mcp(t,'root');
+  const refused=await old.client.callTool({name:'send_message',arguments:roomSendArgs,_meta:roomSendMeta});
+  assert.equal(refused.isError,true);
+  assert.equal(old.calls.some(call=>call.method==='send'),false);
+  const legacy=await old.client.callTool({name:'send_message',arguments:{message:'旧配对信件'},_meta:roomSendMeta});
+  assert.notEqual(legacy.isError,true);
+});
+
+test('真实 MCP 协议保留 Codex 房间参数和可信原生轮次',async t=>{
+  const current=await mcp(t,'root',{room:true});
+  const reply=await current.client.callTool({name:'send_message',arguments:roomSendArgs,_meta:roomSendMeta});
+  assert.notEqual(reply.isError,true);
+  const registered=current.calls.find(call=>call.method==='mcp.register');
+  assert.equal(registered?.params.endpoint.roomCapability,1);
+  assert.equal(registered?.params.endpoint.neutralRulesCapability,undefined);
+  const sent=current.calls.find(call=>call.method==='send');
+  assert.ok(sent);
+  const {actor,...raw}=sent.params;
+  assert.equal(actor.memberId,'registered-member');
+  assert.equal(actor.turnId,'native-turn');
+  assert.equal(actor.formationCapability,1);
+  assert.deepEqual(raw,roomSendArgs);
+});
+
+test('Codex MCP 只给规则指引，不能用指引宣称采用中立规则',async t=>{
+  const f=await mcp(t,'root');
+  assert.equal(f.client.getServerVersion()?.name,'claude');
+  assert.equal(f.client.getInstructions(),CODEX_MCP_INSTRUCTIONS);
+  assert.ok(f.client.getInstructions()!.length<1000);
+  await f.client.callTool({name:'status',arguments:{},_meta:roomSendMeta});
+  const endpoint=f.calls.find(call=>call.method==='mcp.register')?.params.endpoint;
+  assert.equal(endpoint?.neutralRulesCapability,undefined);
+  assert.equal(endpoint?.neutralRulesRevision,undefined);
+});
+
+test('Claude MCP 只给短指引，不重复 Mod 的全文或宣称采用规则',async t=>{
+  const f=await mcp(t,'root',{host:'claude'});
+  assert.equal(f.client.getInstructions(),CLAUDE_PARTNER_INSTRUCTIONS);
+  assert.ok(f.client.getInstructions()!.length<1000);
+  assert.ok(f.calls.filter(call=>call.method==='register'||call.method==='mcp.register')
+    .every(call=>call.params.endpoint.neutralRulesCapability===undefined));
+});
+
+test('Gemini 先列出房间工具，每次调用按实际进程和原生房间代次核验',async t=>{
+  const home=temporary(t),scope={roomId:'room',memberId:'gemini',membershipId:'member-generation'};
+  const serverOptions=agyMcpServer('test-entry',home,scope,'isolated-launch-token','test-node');
+  assert.equal(serverOptions.name,'nxbridge');
+  assert.deepEqual(serverOptions.args,['test-entry','mcp','--host','agy']);
+  const launch=agyMcpLaunch(Object.fromEntries(serverOptions.env.map(({name,value})=>[name,value])));
+  const route={...scope,sessionId:'native-session',generation:'native-generation'};
+  const identity:AgyMcpIdentity={route,peer:{id:scope.memberId,sessionId:route.sessionId,host:'agy'} as Peer,
+    actor:{host:'agy',memberId:scope.memberId,sessionId:route.sessionId,callId:'verified-call'}};
+  const calls:{method:string;params:any}[]=[],connection=new BrokerSession(home),rpc=new RpcClient(()=>{},()=>{});
+  let active=false,switched=false;
+  const wire=[{type:'text',text:'信件'}, {type:'image',mimeType:'image/png',data:'aW1hZ2U='}];
+  t.mock.method(connection,'connect',async()=>rpc);
+  t.mock.method(connection,'request',async(method:string,params:any)=>{
+    calls.push({method,params});
+    if(method==='agy.mcp.identity'){
+      if(!active)throw new BridgeError('agy_mcp_unverified','会话尚未确认');
+      return switched?{...identity,route:{...route,membershipId:'replacement'}}:identity;
+    }
+    if(method==='ping')return{capabilities:{room:true,images:true}};
+    if(method==='receive'||method==='messages.read')return{mcp_content:wire};
+    if(method==='status')return{room:{id:scope.roomId,kind:'room'},capabilities:{room:true,images:true},self_member_id:scope.memberId};
+    return{persisted:true};
+  });
+  const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  const server=await serveMcp('agy',{connection,transport:serverTransport,agyLaunch:launch}),client=new Client({name:'agy-boundary-test',version:'1'});
+  t.after(async()=>{await client.close();await server.close();rpc.close();});
+  await client.connect(clientTransport);
+  assert.equal(client.getServerVersion()?.name,'nxbridge');
+  const tools=(await client.listTools()).tools;
+  assert.deepEqual(tools.map(tool=>tool.name).sort(),['answer_question','ask','checkpoint','partner_profile','read_messages','receive_messages','recover_partner','send_message','set_enabled','status']);
+  assert.equal(tools.find(tool=>tool.name==='receive_messages')?.annotations?.readOnlyHint,true);
+  assert.equal(calls.length,0);
+  const inactive=await client.callTool({name:'status',arguments:{}});
+  assert.equal(inactive.isError,true);
+  assert.deepEqual(calls.map(call=>call.method),['agy.mcp.identity']);
+  const bridge=await processIdentity(process.pid);
+  assert.deepEqual(calls[0]!.params,{token:launch?.token,bridge_pid:bridge.pid,bridge_proc_start:bridge.startedAt});
+  active=true;
+  const invoke=(name:string,args:Record<string,unknown>={})=>client.callTool({name,arguments:args,_meta:{memberId:'fake-member',token:'fake-token'}});
+  for(const name of ['choose_partner','config','nxbridge_hook']){
+    const rejected=await invoke(name) as {isError?:boolean;content:{text:string}[]};
+    assert.equal(rejected.isError,true);
+    assert.match(rejected.content[0]!.text,/uses room tools only/);
+    assert.doesNotMatch(rejected.content[0]!.text,/\p{Script=Han}|unknown partner/u);
+  }
+  const status=await invoke('status');
+  assert.notEqual(status.isError,true);
+  assert.deepEqual(calls.find(call=>call.method==='status')?.params,{actor:identity.actor,model_view:true});
+  const checkpoint={action:'set',path:path.join(home,'CURRENT.md')};
+  assert.notEqual((await invoke('checkpoint',checkpoint)).isError,true);
+  assert.deepEqual(calls.find(call=>call.method==='checkpoint')?.params,{actor:identity.actor,input:checkpoint});
+  await invoke('send_message',{message:'待回复',to:'王工',reply_expected:true});
+  assert.deepEqual(calls.find(call=>call.method==='send')?.params,{actor:identity.actor,message:'待回复',to:'王工',reply_expected:true});
+  for(const {tool,method,args} of [
+    {tool:'partner_profile',method:'partner.profile',args:{action:'get'}},
+    {tool:'recover_partner',method:'partner.recover',args:{action:'preview'}},
+    {tool:'set_enabled',method:'member.switch',args:{enabled:false,user_requested:true}},
+  ]){
+    const input={...args,target_member_id:'另一个房间成员'};
+    assert.notEqual((await invoke(tool,input)).isError,true);
+    assert.deepEqual(calls.find(call=>call.method===method)?.params,{actor:identity.actor,...input});
+  }
+  const ask={to:'王工',questions:[{id:'q',header:'标题',question:'是否完成？'}]};
+  assert.equal((await invoke('ask',{questions:ask.questions})).isError,true);
+  assert.notEqual((await invoke('ask',ask)).isError,true);
+  assert.equal(calls.filter(call=>call.method==='question.create').length,1);
+  assert.equal(calls.find(call=>call.method==='question.create')?.params.to,ask.to);
+  const escalation={request_id:'request',action:'needs_user',rationale:'需要人处理'};
+  assert.notEqual((await invoke('answer_question',escalation)).isError,true);
+  assert.deepEqual(calls.filter(call=>call.method==='question.answer').at(-1)?.params,{actor:identity.actor,input:escalation});
+  const answer={request_id:'request',answers:{q:{answers:['已完成']}},rationale:'已核对运行结果'};
+  assert.notEqual((await invoke('answer_question',answer)).isError,true);
+  assert.deepEqual(calls.filter(call=>call.method==='question.answer').at(-1)?.params,{actor:identity.actor,input:{...answer,action:'answer'}});
+  const read={message_ids:['9f7e'],image_refs:['09b7ba10-3884-4b67-8476-f859b447413e']};
+  for(const result of [await invoke('read_messages',read),await invoke('receive_messages')]){
+    assert.deepEqual(result.content,wire);
+    assert.equal(Object.hasOwn(result,'structuredContent'),false);
+  }
+  assert.deepEqual(calls.find(call=>call.method==='messages.read')?.params,{actor:identity.actor,...read,result_format:'mcp'});
+  assert.deepEqual(calls.find(call=>call.method==='receive')?.params,{...identity.actor,result_format:'mcp'});
+  switched=true;
+  const before=calls.length;
+  assert.equal((await invoke('send_message',{message:'不得跨代次发送'})).isError,true);
+  assert.equal((await invoke('checkpoint',checkpoint)).isError,true);
+  assert.deepEqual(calls.slice(before).map(call=>call.method),['agy.mcp.identity','agy.mcp.identity']);
+});
+
+for(const [label,entry] of [['CLI',CLI_PATH],['stdio',path.join(PACKAGE_ROOT,'dist','mcp-entry.js')]] as const)
+  test('Gemini '+label+' 入口使用启动凭证接通真实协调器传输',async t=>{
+    const home=temporary(t),scope={roomId:'room',memberId:'agy-member',membershipId:'room-generation'};
+    const token='isolated-stdio-token';
+    await ensureHome(home);
+    const ids:number[]=[],sessionId='native-session',actor={host:'agy',memberId:scope.memberId,sessionId,callId:'assigned-call'};
+    const backend=await listenBroker(home,async(method,params)=>{
+      if(method==='ping')return{runtime:{buildId:'mcp-test'},capabilities:{room:true,images:true}};
+      if(method==='agy.mcp.identity'){
+        const proof=params as {token:string;bridge_pid:number;bridge_proc_start:string};
+        const actual=await processIdentity(proof.bridge_pid);
+        assert.equal(actual.parentPid,process.pid);
+        assert.equal(proof.bridge_proc_start,actual.startedAt);
+        assert.equal(proof.token,token);
+        ids.push(actual.pid);
+        return{actor,peer:{id:actor.memberId,host:'agy',sessionId},route:{...scope,sessionId,generation:'native-process'}};
+      }
+      assert.equal(method,'status');assert.deepEqual(params,{actor,model_view:true});
+      return{capabilities:{room:true,images:true},self_member_id:actor.memberId};
+    });
+    const launch=agyMcpServer(entry,home,scope,token),env=Object.fromEntries(Object.entries(process.env).filter((entry):entry is [string,string]=>entry[1]!==undefined));
+    const transport=new StdioClientTransport({command:launch.command,args:[...launch.args],
+      env:{...env,...Object.fromEntries(launch.env.map(({name,value})=>[name,value]))},stderr:'pipe'});
+    const client=new Client({name:'agy-stdio-test',version:'1'});
+    try{
+      await client.connect(transport);
+      assert.ok((await client.listTools()).tools.some(tool=>tool.name==='checkpoint'));
+      assert.equal(ids.length,0);
+      const result=await client.callTool({name:'status',arguments:{}});
+      assert.notEqual(result.isError,true);
+      assert.equal(ids.length,1);
+      assert.notEqual(ids[0],process.pid);
+    }finally{await client.close();await backend.close();}
+  });
 
 for(const scenario of [
   {name:'已核验子线程',kind:'subagent',meta:{threadId:'child',sessionId:'child'},code:'subagent_denied'},

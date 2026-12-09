@@ -123,7 +123,7 @@ export async function diagnose(home=bridgeHome()):Promise<Record<string,unknown>
   });
   result.ownedEnvironment=await section(()=>{const persistent=persistentEnvironment();return{receipts,warnings:latestLaunchObservations(profileState(home)).filter(value=>native.some(runtime=>runtime.pid===value.sourcePid&&runtime.procStart===value.sourceGeneration)).flatMap(value=>loopbackProxyNames(value.env).filter(key=>value.env[key]!==persistent[key]).map(key=>({host:value.host,pid:value.sourcePid,variable:key,message:'检测到窗口使用了一个系统环境里没有设置的本地代理（来自窗口登记时的记录，不是实时读取）。如果后台会话连不上模型服务，先检查这个代理。'})))};});
   const compatibility:Partial<Record<Host,ReturnType<typeof versionCompatibility>>>={};
-  const probeVersion=async(host:Host)=>{
+  const probeVersion=async(host:import('../../types.js').PluginHost)=>{
     const launch=selectHostLaunch(host,config,{home}),version=(await runCli(host,['--version'],{launch,home})).trim(),reported=launchDiagnostics(launch).text(version);
     compatibility[host]={...versionCompatibility(host,version),reported};
     return reported;

@@ -7,9 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { thirdPartyNotices } from './third-party-notices.mjs';
 import { synchronizeVersions } from './sync-version.mjs';
 import { synchronizeModRevision } from './mod-revision.mjs';
+import { synchronizeMemberRules } from './member-rules-copy.mjs';
 import { embeddedCodePlugin, originalIdentityRevision } from './embedded-code.mjs';
 import {synchronizeIdentityRevision} from './identity-revision.mjs';
-import {invalidModHooks} from './mod-hook-declarations.mjs';
+import {invalidModHooks, invalidDollarCalls} from './mod-hook-declarations.mjs';
+import {ROOM_SCHEMA_MANIFEST_ENTRY,ROOM_SCHEMA_VERSION} from '../src/shared/room-schema-version.ts';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),outputFlag=process.argv.indexOf('--output');
 
@@ -17,6 +19,8 @@ const output=outputFlag<0?path.join(root,'publish'):path.resolve(process.argv[ou
 if(outputFlag>=0&&(!process.argv[outputFlag+1]||existsSync(output)))throw Error('--output 需要一个尚不存在的目录：'+output);
 const check=process.argv.includes('--check');
 synchronizeVersions(root,{check});
+
+await synchronizeMemberRules(root,{check});
 synchronizeModRevision(root,{check});
 synchronizeIdentityRevision(root,{check});
 const documents=[['docs/user-guide.md','README.md'],['LICENSE','LICENSE']].map(([source,name])=>{
@@ -58,7 +62,9 @@ const entryPoints=Object.fromEntries([['nxbridge','src/cli.ts'],['runtime-dispat
 const main=await build({...runtimeOptions,entryPoints,plugins:[locales,vendorResolve,runtimeResolve,evidenceImports,embeddedCodePlugin(root,embeddedRecords)]});
 
 const hook=await build({...runtimeOptions,entryPoints:{'hook-entry':path.join(root,'src/hook-entry.ts')},plugins:[locales,vendorResolve,hookResolve,embeddedCodePlugin(root,embeddedRecords)]});
-const metafiles=[main.metafile,vendorBuild.metafile,native.metafile,hook.metafile];
+
+const media=await build({...runtimeOptions,entryPoints:{'media-decode-worker':path.join(root,'src/media/decode-worker.ts')}});
+const metafiles=[main.metafile,vendorBuild.metafile,native.metafile,hook.metafile,media.metafile];
 const dependencyBytes={};
 for(const meta of metafiles)for(const [filename,entry]of Object.entries(meta.outputs)){
   const sizes={};for(const [input,info]of Object.entries(entry.inputs)){const match=/node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(input),name=match?.[1]??'nxbridge';sizes[name]=(sizes[name]??0)+info.bytesInOutput;}dependencyBytes[path.basename(filename)]=sizes;
@@ -103,6 +109,9 @@ async function copy(directory,target){
     for(const input of Object.keys(result.metafile.inputs))bundledInputs.add(path.resolve(root,input));
     const invalid=invalidModHooks(readFileSync(path.join(target,'register.js'),'utf8'));
     if(invalid.length)throw Error('打包后的 Mod 钩子不是顶层函数声明或绑定函数的 const，原生 Mod 会拒绝加载：'+invalid.join(', '));
+
+    const dollar=entries.filter(item=>item.isFile()&&item.name.endsWith('.js')).flatMap(item=>invalidDollarCalls(readFileSync(path.join(directory,item.name),'utf8'),item.name));
+    if(dollar.length)throw Error('Mod 把 $ 交给了不是顶层函数声明或导入的函数，原生 Mod 会拒绝加载：'+dollar.join(', '));
   }
   for(const item of entries){
     if(item.name==='README.md'||item.name==='zh.md'||/\.(?:map|ts)$/.test(item.name))continue;
@@ -126,6 +135,7 @@ writeFileSync(path.join(output,'tools','collect-macos-evidence.mjs'),"import '..
 writeFileSync(path.join(output,'tools','macos-validation.md'),readFileSync(path.join(root,'tools','macos-validation.md'),'utf8').replaceAll('\r\n','\n'),'utf8');
 const notices=thirdPartyNotices(metafiles,root);writeFileSync(path.join(output,'THIRD-PARTY-NOTICES.md'),notices.text,'utf8');
 writeFileSync(path.join(output,'broker-custody-v1'),'1\n','utf8');
+writeFileSync(path.join(output,ROOM_SCHEMA_MANIFEST_ENTRY),ROOM_SCHEMA_VERSION+'\n','utf8');
 const review=notices.packages.filter(item=>item.review);
 if(review.length)throw Error('第三方许可证需要人工审阅，未生成发布清单：\n'+review.map(item=>item.name+'@'+item.version+' '+item.license).join('\n'));
 const files=Object.create(null);

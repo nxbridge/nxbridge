@@ -8,7 +8,7 @@ import { forgetOwnedProcess, ownedProcesses, ownedRecordState, processRegistryDi
 import { forgetNativeOwnership, nativeOwnershipRecords, saveNativeOwnership } from './owned-native.js';
 import { migrateLegacyOwnership } from './legacy-owned.js';
 import { managedRuntimes, managedRuntimeNativeState, removeManagedRuntime } from '../hosts/managed-runtimes.js';
-import {describeError} from '../shared/errors.js';
+import {BridgeError,describeError} from '../shared/errors.js';
 import {type BridgeConfig,type Endpoint} from '../types.js';
 
 
@@ -56,7 +56,7 @@ export async function retireUnconfirmedContainers(home:string,options:{peerId?:s
 
 export async function releaseOwnedOfflineStatus(home:string,config:BridgeConfig,options:{purge?:boolean}={}):Promise<{notes:string[];pending:boolean}>{
   const notes:string[]=[],information:string[]=[],filename=path.join(home,'nxbridge.db');let store:Store|undefined;
-  if(existsSync(filename))try{store=new Store(filename);}catch(error){notes.push('配对账本无法读取，保留原文件；仅按可核验的外部归属处理：'+describeError(error));}
+  if(existsSync(filename))try{store=Store.openMaintenance(filename);}catch(error){notes.push('配对账本无法读取，保留原文件；仅按可核验的外部归属处理：'+describeError(error));}
   const codex=new CodexAdapter(config,home),claude=new ClaudeAdapter(config,home);
   codex.on('diagnostic',(message:string)=>information.push(message));
   try{
@@ -73,7 +73,7 @@ export async function releaseOwnedOfflineStatus(home:string,config:BridgeConfig,
       if(binding&&!binding.releasedToUser)saveNativeOwnership({...binding,releasedToUser:true});
     }
     const retired=options.purge?await retireUnconfirmedContainers(home,{protectedPeers:peers.filter(peer=>peer.owner==='user').map(peer=>peer.id),protectedEndpoints:peers.filter(peer=>peer.owner==='user').flatMap(peer=>store?.endpoints(peer.id)??[])}):{notes:[],peerIds:[]};information.push(...retired.notes);
-    if(store)for(const pair of store.pairs())store.unpair(pair.id);
+    if(store)store.archiveRoomsForCleanup();
     for(const peer of peers.filter(value=>value.owner==='nxbridge'))try{
       if(retired.peerIds.includes(peer.id)){store?.deactivate(peer.id);store?.updatePeer(peer.id,{state:'offline'});continue;}
       if(peer.host==='claude'){
@@ -82,7 +82,24 @@ export async function releaseOwnedOfflineStatus(home:string,config:BridgeConfig,
       }else{const endpoint=store?.endpoint(peer.id)??store?.endpoints(peer.id).filter(value=>value.mode==='app-server').sort((a,b)=>b.seenAt-a.seenAt)[0];if(endpoint)await codex.release(peer,endpoint);}
       store?.deactivate(peer.id);store?.updatePeer(peer.id,{state:'offline'});
     }catch(error){notes.push(`${peer.name} 回收未完成：${describeError(error)}`);}
-    try{const note=await codex.releaseRuntime(peers.filter(value=>value.owner==='user').flatMap(value=>store?.endpoints(value.id)??[]),undefined,peers.filter(value=>value.owner==='nxbridge'));if(note)notes.push(note);}catch(error){notes.push('托管 App Server 回收未完成：'+describeError(error));}
+    try{
+      const note=await codex.releaseRuntime(peers.filter(value=>value.owner==='user').flatMap(value=>store?.endpoints(value.id)??[]),undefined,
+        peers.filter(value=>value.owner==='nxbridge'),{offlineCreation:runtime=>{
+          const ledger=store;
+          if(!ledger||!runtime.peerId)return;
+          const peer=ledger.getPeer(runtime.peerId);
+          if(!peer||peer.host!=='codex'||peer.owner!=='nxbridge'||peer.sessionId||runtime.kind!=='owned')return;
+          return{peer,guard:threadId=>{
+            const current=ledger.getPeer(peer.id);
+            if(current?.owner!=='nxbridge'||current.sessionId||ledger.cooperationFor(peer.id)||ledger.bindings.current(peer.id)||
+              ledger.endpoints().some(endpoint=>endpoint.active&&endpoint.peerId!==peer.id&&
+                (endpoint.address===runtime.endpoint||endpoint.runtimeId===runtime.id))||
+              threadId&&ledger.peersForSession('codex',threadId).some(other=>other.id!==peer.id))
+              throw new BridgeError('retirement_authority_changed','原生后台归属已变化，卸载保留此后台。');
+          }};
+        }});
+      if(note)notes.push(note);
+    }catch(error){notes.push('托管 App Server 回收未完成：'+describeError(error));}
     for(const record of ownedProcesses(home).records.filter(value=>!value.releasedToUser&&['host-control','proxy','claude-worker','claude-child','test-daemon'].includes(value.role)&&(!value.peerId||!peers.some(peer=>peer.id===value.peerId&&peer.owner==='user'))))try{await releaseOwnedProcess(record);}catch(error){notes.push(`自有进程 ${record.identity.pid} 回收未完成：${describeError(error)}`);}
     const remaining=ownedProcesses(home);notes.push(...remaining.notes);
     for(const record of remaining.records)if(!record.releasedToUser&&await ownedRecordState(record)!=='dead')notes.push(`保留进程 ${record.identity.pid}/${record.identity.startedAt}：归属证据位于 ${processRegistryDirectory(home)}，请从外部终端重试卸载。`);

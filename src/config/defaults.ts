@@ -15,10 +15,11 @@ export const DEFAULT_CONFIG: BridgeConfig = {
   subagentSend: 'allow-verified',
   questionTimeoutMs: 600000,
   claudeSdkUserPrompt: false,
+  agyRooms: true,
   syncTipMinutes: 30,
   contextTipTokens: [400000,600000,850000],
   idleNoticeMinutes: 5,
   completionWakeLimit: 4,
-  partnerProfiles: {claude:{source:'recommended'},codex:{source:'recommended'}},
+  partnerProfiles: {claude:{source:'recommended'},codex:{source:'recommended'},agy:{source:'recommended'}},
   retention: DEFAULT_RETENTION,
 };

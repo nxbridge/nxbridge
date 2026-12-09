@@ -1,6 +1,7 @@
 import {embeddedSource} from "../../shared/embedded-source.js";
 import type { DatabaseSync } from 'node:sqlite';
-import { deletePeerSettings, memberMapKeys, replacementMayHaveStarted, replacementReferences, startupRecoveryFamilies } from '../../storage/settings.js';
+import { deletePeerSettings, implicitPartnerKey, implicitPartnerMayHaveStarted, implicitPartnerReferences,
+  memberMapKeys, replacementMayHaveStarted, replacementReferences, startupRecoveryFamilies } from '../../storage/settings.js';
 
 const recoveryPrefixes=startupRecoveryFamilies.map(family=>family+':');
 
@@ -12,10 +13,15 @@ export function forgetPeerRecovery(db:DatabaseSync,peerId:string,replacement?:st
   for(const key of memberMapKeys)removeMember.run(memberPath,key,memberPath);
   db.prepare(                          embeddedSource("sql", `DELETE FROM settings WHERE key GLOB 'managedSessionConflict:*' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.memberId')=? END`)).run(peerId);
   deletePeerSettings(db,peerId);
-  const pending=db.prepare(                          embeddedSource("sql", `SELECT key FROM settings WHERE (key GLOB 'pendingCodex:*' OR key GLOB 'implicitPartner:*')
+  const pending=db.prepare(                          embeddedSource("sql", `SELECT key FROM settings WHERE key GLOB 'pendingCodex:*'
     AND CASE WHEN json_valid(value) THEN json_extract(value,'$.peerId')=? END`)).all(peerId);
   for(const row of pending)if(replacement)db.prepare(                          embeddedSource("sql", `UPDATE settings SET value=json_set(value,'$.peerId',?) WHERE key=?`)).run(replacement,row.key as string);
   else db.prepare(                          embeddedSource("sql", `DELETE FROM settings WHERE key=?`)).run(row.key as string);
+  for(const {sourceId,reservation} of implicitPartnerReferences(db))if(reservation.peerId===peerId){
+    const key=implicitPartnerKey(sourceId);
+    if(replacement)db.prepare(                          embeddedSource("sql", `UPDATE settings SET value=json_set(value,'$.peerId',?) WHERE key=?`)).run(replacement,key);
+    else if(!implicitPartnerMayHaveStarted(reservation))db.prepare(                          embeddedSource("sql", `DELETE FROM settings WHERE key=?`)).run(key);
+  }
   for(const {key,claim} of replacementReferences(db))if(claim.memberId===peerId){
     if(replacement&&claim.state!=='ready')db.prepare(                          embeddedSource("sql", `UPDATE settings SET value=json_set(value,'$.memberId',?) WHERE key=?`)).run(replacement,key);
     else if(!replacementMayHaveStarted(claim))db.prepare(                          embeddedSource("sql", `DELETE FROM settings WHERE key=?`)).run(key);
@@ -45,7 +51,8 @@ function planPeerRecoveryRepairs(db:DatabaseSync):(()=>void)[]{
     let value:any;try{value=JSON.parse(raw);}catch{continue;}
     if(!value||typeof value!=='object'||Array.isArray(value))continue;
     if(prefix){
-      if(!peers.has(key.slice(prefix.length))||prefix==='managedSessionConflict:'&&!peers.has(value.memberId)||prefix==='implicitPartner:'&&!peers.has(value.peerId)||
+      if(!peers.has(key.slice(prefix.length))||prefix==='managedSessionConflict:'&&!peers.has(value.memberId)||
+        prefix==='implicitPartner:'&&!peers.has(value.peerId)&&!implicitPartnerMayHaveStarted(value)||
         prefix==='deletedReplacement:'&&typeof value.memberId==='string'&&!peers.has(value.memberId)&&!replacementMayHaveStarted(value)){remove(key);continue;}
       if(prefix==='pairLoss:'&&!peers.has(value.partner_id)&&value.partner_missing!==true)repairs.push(()=>{db.prepare(                          embeddedSource("sql", `UPDATE settings SET value=json_set(value,'$.partner_missing',json('true')) WHERE key=?`)).run(key);});
     }else if(key.startsWith('pendingCodex:')){if(!peers.has(value.peerId))remove(key);}

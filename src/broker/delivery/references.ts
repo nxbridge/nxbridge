@@ -1,5 +1,6 @@
 import {BridgeError} from '../../shared/errors.js';
 import {pairMemberIds,type Message,type Peer} from '../../types.js';
+import type {RoomMessage} from '../../shared/room-model.js';
 import type { Store } from '../../storage/store.js';
 import {markdownInline,markdownProse,trimTrailingPunctuation} from './markdown-spans.js';
 
@@ -32,11 +33,14 @@ export class References {
     this.check(text);this.store.setSetting(`ref:agent:${peer.id}:${id}`,text);
   }
   message(message:Message):string{
+    return this.roomMessage(message);
+  }
+  roomMessage(message:Pick<RoomMessage,'id'|'body'>):string{
     const snapshot=this.store.setting<string>(`ref:message:${message.id}`);
     if(snapshot===undefined&&this.store.snapshotRequired(message.id))throw new BridgeError('ref_missing','nxref 展开快照已过期，不能使用原始引用代替正文。');
     return snapshot??message.body;
   }
-  snapshot(message:Message,expanded:string):void{
+  snapshot(message:Pick<RoomMessage,'id'|'body'>,expanded:string):void{
     if(expanded!==message.body)this.store.transaction(()=>{this.store.requireSnapshot(message.id);this.store.setSetting(`ref:message:${message.id}`,expanded);});
   }
   expand(peer:Peer,text:string):string{
@@ -67,6 +71,12 @@ export class References {
     if(kind==='agent'){
       const text=this.store.setting<string>(`ref:agent:${peer.id}:${id}`);if(text!==undefined)return text;
     }else{
+      const room=this.store.cooperationFor(peer.id);
+      if(room?.kind==='room'){
+        const source=this.store.rooms.message(id);
+        if(source?.roomId===room.id)return this.roomMessage(source);
+        throw new BridgeError('ref_missing','nxref 不属于当前房间。');
+      }
       const pair=this.store.pairFor(peer.id);let source:Message|undefined;
       try{source=this.store.message(id);}catch(error){if(!(error instanceof BridgeError)||error.code!=='message_missing')throw error;}
       if(pair&&source&&source.pairId===pair.id&&pairMemberIds(pair).includes(peer.id))return this.message(source);

@@ -43,6 +43,23 @@ test('配对候选、提交、模型状态和 Mod 只读状态携带同一组权
   for(const [policy,state] of [['hold','held'],['refuse','refused'],['accept',undefined]] as const)assert.equal(permissionGuidance(x,c,{...endpoint,nativeInbound:{policy,observedAt:Date.now()}})?.state,state);
 });
 
+test('权限提示按实际发收成员计算，Gemini 发送者不冒充 Codex，其他收件宿主不套用 Claude 策略',t=>{
+  const {store,c,x}=fixture(t),endpoint=store.endpoint(c.id)!;
+  const gemini={...x,id:'gemini-member',host:'agy' as const,name:'Gemini',sessionId:'gemini-session',permission:'bypass' as const};
+  const mismatch=permissionGuidance(gemini,c,endpoint)!;
+  assert.equal(mismatch.state,'class_mismatch');
+  assert.equal(mismatch.sender_member_id,gemini.id);assert.equal(mismatch.sender_host,'agy');
+  assert.equal(mismatch.receiver_member_id,c.id);assert.match(mismatch.message,/Gemini \(agy\)/);
+  assert.doesNotMatch(mismatch.message,/Codex/);
+  assert.equal(permissionGuidance(gemini,{...c,permission:'bypass'},endpoint),undefined);
+  const unknown=permissionGuidance({...gemini,permission:'unknown'},{...c,permission:'bypass'},endpoint)!;
+  assert.equal(unknown.state,'sender_unknown');assert.match(unknown.message,/Gemini/);assert.doesNotMatch(unknown.message,/Codex/);
+  for(const host of ['codex','agy'] as const)for(const policy of ['hold','refuse','default'] as const)
+    assert.equal(permissionGuidance(gemini,{...c,host},{...endpoint,nativeInbound:{policy,permission:'prompting',observedAt:Date.now()}}),undefined);
+  for(const [policy,state] of [['hold','held'],['refuse','refused'],['accept',undefined]] as const)
+    assert.equal(permissionGuidance(gemini,c,{...endpoint,nativeInbound:{policy,observedAt:Date.now()}})?.state,state);
+});
+
 test('待审批的后台发送返回暂停和原会话恢复入口，共享 daemon 与新空窗口准确区分',async t=>{
   const {store,broker,c,x}=fixture(t);store.pair(c.id,x.id);store.updatePeer(x.id,{owner:'nxbridge',state:'needsHuman'});
   const address=store.endpoint(x.id)!.address;
@@ -80,6 +97,27 @@ test('实际纯 MCP 交互立即提示缺失 Mod，健康 Mod 和启动发现保
   store.saveEndpoint({...store.endpoint(c.id)!,questionSupport:true});broker.pairAnomalies.integration(c,{mod:true,modVersion:VERSION,modRevision:MOD_REVISION});
   assert.deepEqual(detect(),[]);
   await broker.dispatch('register',{...registration('claude','c'),mcpInteraction:true});assert.deepEqual(detect(),[]);
+});
+
+for(const flap of ['offline','transitioning'] as const)test('短暂离线或上下文过渡不清除同一原生窗口的 Mod 和 MCP 观察：'+flap,t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  const {store,broker,c,x}=fixture(t),pair=store.pair(c.id,x.id),anomalies=broker.pairAnomalies;
+  store.saveEndpoint({...store.endpoint(c.id)!,questionSupport:true});
+  anomalies.integration(c,{mod:true,modVersion:'0.0.1',modRevision:'0'.repeat(16),mcp:true});
+  const before=anomalies.evidence(c),binding=store.bindings.current(c.id)!;
+  assert.equal(anomalies.modStale(c)?.issue.kind,'mod_stale');
+  t.mock.timers.tick(25000);
+  if(flap==='offline')store.updatePeer(c.id,{state:'offline'});
+  else store.bindings.save({...binding,transitioning:true});
+  const current=()=>store.peer(c.id);
+  anomalies.integration(current(),{});anomalies.observe(pair,current());
+  assert.deepEqual(anomalies.evidence(current()),before);
+  assert.equal(anomalies.modStale(current()),undefined,'暂不可用的窗口不能领取自动重载');
+  if(flap==='offline')store.updatePeer(c.id,{state:'ready'});
+  else store.bindings.save(binding);
+  anomalies.observe(pair,current());
+  assert.deepEqual(anomalies.evidence(current()),before);
+  assert.equal(anomalies.modStale(current())?.issue.kind,'mod_stale');
 });
 
 test('问答控制和不带修订的监测不抹去已核验 Mod；真正版本或上下文变化仍会失效',async t=>{

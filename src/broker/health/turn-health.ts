@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { RpcMessage } from '../../ipc/rpc.js';
-import type { ModelRequestStatus } from '../../hosts/codex/codex-model-request.js';
+import {codexImageRejection, type ModelRequestStatus} from '../../hosts/codex/codex-model-request.js';
+import type {ImageAdmissionRejection} from '../../shared/image-admission.js';
 import { redactDiagnosticText } from '../../shared/diagnostic-redaction.js';
 
 const nativeError=(value:unknown,limit:number)=>typeof value==='string'?redactDiagnosticText(value).slice(0,limit):undefined;
@@ -29,6 +30,7 @@ export interface TurnHealth {
   source?:'native-hook'|'native-mod';
   humanRequests?:NativeHumanRequest[];nativeIssue?:NativeIssue;
   modelRequest?:ModelRequestStatus;
+  imageRejection?:ImageAdmissionRejection;
   progressEvidence?:boolean;
 }
 export function currentHealthIssue(value:TurnHealth,now=Date.now()):TurnHealth{
@@ -91,7 +93,7 @@ export class TurnHealthTracker {
       else if(p.status?.type==='active'){delete value.humanRequests;if(value.state==='needsHuman')value.state='running';}
       return;
     }
-    if(method==='turn/completed'){value.state=p.turn?.status==='failed'?'failed':'ready';value.completion=p.turn?.status;value.error=nativeError(p.turn?.error?.message,1200);value.observedProgressAt=now;delete value.retry;delete value.humanRequests;value.tools=[];return;}
+    if(method==='turn/completed'){value.state=p.turn?.status==='failed'?'failed':'ready';value.completion=p.turn?.status;value.error=nativeError(p.turn?.error?.message,1200);value.imageRejection=value.state==='failed'?codexImageRejection(p.turn?.error):undefined;value.observedProgressAt=now;delete value.retry;delete value.humanRequests;value.tools=[];return;}
 
     if((method==='item/started'||method==='item/completed')&&!incoming(p.item)){
       if(tool(p.item)&&typeof p.item.id==='string')value.tools=method==='item/started'?[...new Set([...value.tools,p.item.id])]:value.tools.filter(id=>id!==p.item.id);
@@ -138,6 +140,7 @@ export class TurnHealthTracker {
     if(issue){if(!value.nativeIssue||value.nativeIssue.item_id!==issue.item_id||value.nativeIssue.kind!==issue.kind||value.nativeIssue.exit_code!==issue.exit_code)value.nativeIssue=issue;}else if(value.nativeIssue&&items.some((item:any)=>item.id===value.nativeIssue!.item_id&&item.status!=='inProgress'))delete value.nativeIssue;
     value.state=turn.status==='failed'?'failed':inactive?'ready':waiting?'needsHuman':turn.status!=='inProgress'?'ready':'running';
     value.completion=inactive&&turn.status==='inProgress'?'inactive':turn.status;value.error=nativeError(turn.error?.message,1200);
+    value.imageRejection=value.state==='failed'?(codexImageRejection(turn.error)??value.imageRejection):undefined;
     if(['ready','failed'].includes(value.state)){value.tools=[];delete value.retry;delete value.humanRequests;}
     return this.get(address,thread.id);
   }

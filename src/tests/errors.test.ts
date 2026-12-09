@@ -8,6 +8,8 @@ import { modelError, MODEL_ERROR_FALLBACK } from '../integration/mcp/model-outpu
 import {BridgeError,DeliveryError} from '../shared/errors.js';
 import { RpcClient } from '../ipc/rpc.js';
 import { temporary } from './support/temporary.js';
+import {roomErrorText} from '../integration/room-copy.js';
+import {modelRoomError} from '../integration/mcp/room-error.js';
 
 test('Zod 直接与 IPC 往返保留字段路径，身份缺失不归类为用户参数错误',async t=>{
   const schema=z.object({questions:z.array(z.object({id:z.string()}))}),input={questions:[{id:1}]};
@@ -66,4 +68,32 @@ test('成员关闭错误在直接与 IPC 路径均保留确切人工开启命令
 test('hook 启动入口的 ping 共享总截止，不在已用完的预算后启动协调器',async t=>{
   const home=temporary(t);await ensureHome(home);const server=await listenBroker(home,async()=>new Promise(()=>{}));
   try{const began=performance.now();await assert.rejects(brokerCall('ping',{}, {home,deadline:performance.now()+100}),{code:'timeout'});assert.ok(performance.now()-began<1000);}finally{await server.close();}
+});
+
+test('房间的报错语境和中文原因跨 RPC 保留，原配对仍用配对提示',async t=>{
+  const pair=modelError(new BridgeError('paused','已暂停'));
+  assert.equal(pair.message,'pair paused');assert.equal(pair.user_text,undefined);
+  const paused=modelRoomError(new BridgeError('paused','已暂停'),()=>true);
+  assert.equal(modelRoomError(new BridgeError('storage_busy','存储不可读'),()=>assert.fail('存储故障不能再读账本')).code,'storage_busy');
+  assert.match(modelRoomError(new BridgeError('room_required','两人配对不能结案')).message,/only in an already formed room/);
+  assert.match(modelRoomError(new BridgeError('image_text_limit','配对图片正文太长')).message,/text too long.*images/);
+  assert.equal(modelRoomError(new BridgeError('room_missing','旧配对记录丢失')).user_text,undefined);
+  const params={name:'missing',members:['Claude (c)','Gemini (g)']};
+  const member=Object.assign(new BridgeError('unknown_room_member','原始诊断'),{room_params:params});
+  const expected=roomErrorText('unknown_room_member',params)!;
+  const home=temporary(t);await ensureHome(home);
+  const server=await listenBroker(home,async method=>{
+    if(method==='paused')throw Object.assign(new BridgeError('paused','已暂停'),{model_message:paused.message,user_text:paused.user_text});
+    const detail=modelRoomError(member);
+    throw Object.assign(member,{model_message:detail.message,user_text:detail.user_text});
+  }),client=await connectBroker(home);
+  try{
+    await assert.rejects(client.request('paused'),error=>{
+      const result=modelError(error);assert.equal(result.message,paused.message);assert.equal(result.user_text,paused.user_text);return true;
+    });
+    await assert.rejects(client.request('member'),error=>{
+      const result=modelError(error);assert.equal(result.message,expected.model);assert.equal(result.user_text,expected.user);
+      assert.doesNotMatch(result.user_text!,/^未发送/);return true;
+    });
+  }finally{client.close();await server.close();}
 });

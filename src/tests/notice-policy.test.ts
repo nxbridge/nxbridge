@@ -4,6 +4,18 @@ import {DeliveryHealth} from '../broker/health/delivery.js';
 import {deliveryHealthKey,emptyDeliveryCounts,runtimeNoticeText} from '../broker/health/contracts.js';
 import { fixture } from './support/broker-fixture.js';
 
+test('没有待撤销分量时只读扫描，确实需要撤销时才进入写事务',t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),health=f.broker.deliveryHealth;
+  health.enqueue(pair.id,f.c.id,{id:'visible',kind:'info',state:'pending',message:'仍有效'});
+  const transaction=f.store.transaction.bind(f.store);let writes=0;
+  t.mock.method(f.store,'transaction',<T>(work:()=>T)=>{writes++;return transaction(work);});
+  health.cancelWhere(pair.id,f.c.id,()=>false);
+  assert.equal(health.peek(pair.id,f.c.id)[0]?.id,'visible');assert.equal(writes,0);
+  health.cancelWhere(pair.id,f.c.id,notice=>notice.id==='visible');
+  assert.equal(writes,1);assert.equal(health.noticeState(pair.id,f.c.id,'visible'),'denied');
+  health.cancelWhere(pair.id,f.c.id,()=>true);assert.equal(writes,1);
+});
+
 test('明确未提交可立即重排同一事实，不消费实际唤醒的冷却或去重',t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),health=f.broker.deliveryHealth;
   const enqueue=(id:string)=>health.enqueue(pair.id,f.c.id,{id,source:'pair_anomaly',kind:'fault',factKey:'same-fault',message:'需要处理的同一事实',state:'pending'});

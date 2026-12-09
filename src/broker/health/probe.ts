@@ -7,7 +7,7 @@ import {readJson} from '../../shared/files.js';
 import {type Endpoint,type Peer} from '../../types.js';
 import {runtimeFor,assertManagedRuntimeEndpoint,type ManagedRuntime} from '../../hosts/managed-runtimes.js';
 import {remainingTime} from '../../shared/time-budget.js';
-import {type RuntimeAvailability} from './contracts.js';
+import type {HostRuntimeProbe} from '../../hosts/host-contract.js';
 import {verifyClaudeInbox} from '../../hosts/claude/claude-inbox.js';
 import {codexSocketPathMissing} from '../../ipc/unix-socket.js';
 export async function probeSocket(address:string,timeout=600):Promise<boolean>{
@@ -33,7 +33,7 @@ export async function probeAppServer(address:string,token?:string,timeout=750):P
 }
 export const hasCodexSocketPath=(address:string):boolean=>process.platform!=='win32'&&address.startsWith('unix://');
 
-export async function probePeerRuntime(peer:Peer,endpoint:Endpoint|undefined,home?:string,appServerProbe?:()=>Promise<boolean|undefined>,deadline?:number):Promise<RuntimeAvailability>{
+export async function probePeerRuntime(peer:Peer,endpoint:Endpoint|undefined,home?:string,appServerProbe?:()=>Promise<boolean|undefined>,deadline?:number):Promise<HostRuntimeProbe>{
   const now=Date.now(),reasons:string[]=[],unknown:string[]=[];
   if(endpoint?.pendingContext&&endpoint.pid&&endpoint.procStart){
     const state=(await probeProcesses([{pid:endpoint.pid,procStart:endpoint.procStart}],remainingTime(deadline,1500)))[0];
@@ -63,7 +63,7 @@ export async function probePeerRuntime(peer:Peer,endpoint:Endpoint|undefined,hom
   }
   const results=await probeProcesses(identities,remainingTime(deadline,1500));
   for(let i=0;i<results.length;i++)if(results[i]==='dead')reasons.push(identities[i]!.label+' exited or PID generation changed');else if(results[i]==='unknown')unknown.push(identities[i]!.label+' PID generation unverifiable');
-  let deliveryIssue:RuntimeAvailability['deliveryIssue'];
+  let deliveryIssue:HostRuntimeProbe['deliveryIssue'];
   if(peer.host==='codex'&&native&&results[0]==='alive'&&hasCodexSocketPath(endpoint.address)&&codexSocketPathMissing(endpoint.address.slice(7))){
     deliveryIssue='codex_socket_target_missing';reasons.push('Codex native process alive; protected socket pathname missing');
   }

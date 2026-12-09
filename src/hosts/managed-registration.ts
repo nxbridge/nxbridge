@@ -49,7 +49,7 @@ export async function reconcileManagedCodexConflict(store:Store,home:string,peer
   }
   if(JSON.stringify(store.setting(key))!==JSON.stringify(conflict))return;
   const runtime=runtimeFor(home,{peerId:peer.id,id:conflict.runtimeId})?.value;if(!runtime)return;
-  const pairId=store.pairFor(peer.id)?.id;let thread:ThreadIdentity|undefined,reason:'unloaded'|'native_descendant'|'legacy_unverified';
+  const member=store.cooperationFor(peer.id);let thread:ThreadIdentity|undefined,reason:'unloaded'|'native_descendant'|'legacy_unverified';
   try{
     thread=await read(runtime,conflict.sessionId);if(thread?.id!==conflict.sessionId)return;
     if(thread.status?.type==='notLoaded')reason='unloaded';
@@ -60,7 +60,7 @@ export async function reconcileManagedCodexConflict(store:Store,home:string,peer
     }
   }
   catch{return;}
-  if(JSON.stringify(store.setting(key))!==JSON.stringify(conflict)||store.peer(peer.id).sessionId!==peer.sessionId||store.pairFor(peer.id)?.id!==pairId||!sameRuntime(runtime,runtimeFor(home,{peerId:peer.id,id:runtime.id})?.value))return;
+  if(JSON.stringify(store.setting(key))!==JSON.stringify(conflict)||store.peer(peer.id).sessionId!==peer.sessionId||!store.membershipMatches(peer.id,member)||!sameRuntime(runtime,runtimeFor(home,{peerId:peer.id,id:runtime.id})?.value))return;
   if(clearManagedConflict(store,peer.id,runtime.id,thread.id,conflict))store.event('hosting.conflict.cleared',{peerId:peer.id,runtimeId:runtime.id,sessionId:thread.id,reason});
 }
 
@@ -77,11 +77,12 @@ export async function managedCodexRegistration(store:Store,home:string,input:Reg
   if(matches.length>1)throw new BridgeError('managed_proof_unverified','原生登记同时匹配多个启动记录。');
   const runtime=matches[0]?.value;if(!runtime)return;
   const canonical={pid:runtime.pid??native.pid,procStart:runtime.procStart??native.startedAt};
-  input.endpoint={...input.endpoint,mode:'app-server',address:runtime.endpoint,epoch:runtime.endpoint,configHome:runtime.configHome??input.endpoint.configHome,processKind:'app-server',runtimeId:runtime.id,...canonical,native:canonical};
+  input.endpoint={...input.endpoint,mode:'app-server',address:runtime.endpoint,epoch:runtime.endpoint,configHome:runtime.configHome??input.endpoint.configHome,processKind:'app-server',runtimeId:runtime.id,...canonical,native:canonical,
+    ...(runtime.kind==='owned'&&runtime.peerId&&runtime.sessionId===input.sessionId?{managedSessionId:input.sessionId}:{})};
   if(!runtime.peerId)return;
   const peer=store.peer(runtime.peerId),record=hostingRecord(store,peer);
   if(peer.sessionId&&peer.sessionId!==input.sessionId){
-    const pairId=store.pairFor(peer.id)?.id;let thread:ThreadIdentity|undefined,child=false,unlinked=false,unverified=true;
+    const member=store.cooperationFor(peer.id);let thread:ThreadIdentity|undefined,child=false,unlinked=false,unverified=true;
     try{
       thread=read?await read(runtime,input.sessionId):undefined;
       if(thread?.id===input.sessionId&&read){
@@ -90,7 +91,7 @@ export async function managedCodexRegistration(store:Store,home:string,input:Reg
         child=relation==='descendant';unverified=relation==='unverified';
       }
     }catch{unverified=true;}
-    if(store.peer(peer.id).sessionId!==peer.sessionId||store.pairFor(peer.id)?.id!==pairId||!sameRuntime(runtime,runtimeFor(home,{id:runtime.id})?.value))throw new BridgeError('managed_proof_unverified','线程核验期间原会话或运行时代次已改变。');
+    if(store.peer(peer.id).sessionId!==peer.sessionId||!store.membershipMatches(peer.id,member)||!sameRuntime(runtime,runtimeFor(home,{id:runtime.id})?.value))throw new BridgeError('managed_proof_unverified','线程核验期间原会话或运行时代次已改变。');
     if(unverified)throw new BridgeError('managed_proof_unverified','自有运行时暂时无法核验这个线程，未登记或改变原根会话；稍后重试。');
     if(child){
       input.kind='subagent';input.parentId=codexParent(thread!);const registered=store.register(input);store.updatePeer(registered.id,{parentId:input.parentId??null,rootPeerId:unlinked?undefined:peer.id});
@@ -109,31 +110,31 @@ export async function managedCodexRegistration(store:Store,home:string,input:Reg
 
 export async function managedRegistration(store:Store,home:string,input:RegisterInput,read=(id:string)=>nativeOwnership(home,id),corroborate?:(proof:NativeOwnership,input:RegisterInput)=>Promise<NativeOwnership|undefined>):Promise<Peer|undefined>{
   if(input.host!=='claude'||!['root','fork'].includes(input.kind??'root')||!input.endpoint.configHome||!input.endpoint.pid||!input.endpoint.procStart)return;
-  const candidates=store.peers().filter(peer=>peer.host===input.host&&peer.sessionId===input.sessionId&&store.pairFor(peer.id));
-  const matches:{peer:Peer;proof:NativeOwnership;pairId:string}[]=[];
+  const candidates=store.peers().filter(peer=>peer.host===input.host&&peer.sessionId===input.sessionId&&store.cooperationFor(peer.id));
+  const matches:{peer:Peer;proof:NativeOwnership;member:NonNullable<ReturnType<Store['cooperationFor']>>}[]=[];
   let pending=false;
   for(const peer of candidates){
-    const pairId=store.pairFor(peer.id)!.id;
+    const member=store.cooperationFor(peer.id);if(!member)continue;
     const takeover=store.setting<{adopted?:unknown}>('takeover:'+peer.id);
     if(takeover&&!takeover.adopted)continue;
     let proof:NativeOwnership|undefined;
     try{proof=read(peer.id);}catch(error){pending=true;store.event('context.managed.proof_unverified',{peerId:peer.id,error:describeError(error)});continue;}
     if(!proof||proof.releasedToUser||proof.phase==='failed'||proof.sessionId!==input.sessionId||!sameDirectory(proof.configHome,input.endpoint.configHome!))continue;
     if(proof.native?.pid!==input.endpoint.pid||proof.native.startedAt!==input.endpoint.procStart){pending||=proof.phase==='intent';if(!proof.handle||!corroborate)continue;try{proof=await corroborate(proof,input);}catch(error){pending=true;store.event('context.managed.proof_unverified',{peerId:peer.id,error:describeError(error)});continue;}}
-    if(proof?.native?.pid===input.endpoint.pid&&proof.native.startedAt===input.endpoint.procStart)matches.push({peer,proof,pairId});
+    if(proof?.native?.pid===input.endpoint.pid&&proof.native.startedAt===input.endpoint.procStart)matches.push({peer,proof,member});
   }
   if(matches.length!==1){if(!matches.length&&pending)throw new BridgeError('managed_proof_unverified','后台归属尚未核验，当前窗口可登记并由用户选择，未接管原成员。');return;}
-  const {peer:previous,proof,pairId}=matches[0]!;
+  const {peer:previous,proof,member}=matches[0]!;
   return store.transaction(()=>{
     const fresh=read(previous.id);if(!fresh||fresh.id!==proof.id||fresh.releasedToUser||fresh.phase==='failed')return;
     if(fresh.native&&(fresh.native.pid!==input.endpoint.pid||fresh.native.startedAt!==input.endpoint.procStart))throw new BridgeError('managed_proof_unverified','核验期间后台代次改变，未接管原成员。');
-    if(store.getPeer(previous.id)?.sessionId!==input.sessionId||store.pairFor(previous.id)?.id!==pairId)return;
+    if(store.getPeer(previous.id)?.sessionId!==input.sessionId||!store.membershipMatches(previous.id,member))return;
     const lease=store.setting<{adopted?:unknown}>('takeover:'+previous.id);
     if(lease&&!lease.adopted)return;
     const binding=store.bindings.current(previous.id),sameWindow=binding?.pid===input.endpoint.pid&&binding.procStart===input.endpoint.procStart&&sameDirectory(binding.configHome,input.endpoint.configHome!);
     const changed=!sameWindow||previous.owner!=='nxbridge'||!!lease||!!store.setting('managedSessionConflict:'+previous.id);
     if(!sameWindow){store.deactivate(previous.id);if(binding)store.bindings.save({...binding,active:false});}
-    const peer=store.adopt(previous.id,input);store.updatePeer(peer.id,{owner:'nxbridge'});
+    const peer=store.adopt(previous.id,{...input,endpoint:{...input.endpoint,managedSessionId:input.sessionId}});store.updatePeer(peer.id,{owner:'nxbridge'});
     if(lease)store.setSetting('takeover:'+peer.id,null);
     store.setSetting('managedAdopted:'+peer.id,null);store.setSetting('managedSessionConflict:'+peer.id,null);
     const incident=store.setting<{state:string}>(managedRecoveryKey(peer.id));

@@ -4,6 +4,8 @@ import {otherHost,type Actor,type BridgeConfig,type Peer} from '../../types.js';
 import type {RuntimeAvailability} from '../health/contracts.js';
 import type {SendIntent} from './pair-selection.js';
 import {actorSchema,text} from '../requests/contracts.js';
+import {implicitPartnerWork} from './implicit-partner.js';
+import {RuntimeRecoveryHold,BridgeError} from '../../shared/errors.js';
 
 interface SelectionPorts {
   actor(input:Actor):Peer;
@@ -11,6 +13,7 @@ interface SelectionPorts {
   probeRuntime(peer:Peer,fresh?:boolean):Promise<RuntimeAvailability>;
   sendWithHealth(input:SendIntent,selection:string,excluded:Map<string,number>):Promise<unknown>;
   applySelection(raw:unknown):Promise<unknown>;
+  reconcileCreation(peer:Peer,authorize:()=>void):Promise<void>;
   retireImplicitPartner(sender:Peer,expected?:string):void;
 }
 
@@ -58,7 +61,15 @@ export class SelectionResolver {
       const current=this.store.selections.view(input.actor,input.selection_id,this.config);
       if(!this.store.selections.automaticDraft(input.actor,input.selection_id,this.config))return current;
       const pending=this.resolvingSelections.get(input.selection_id);if(pending)return pending;
+      const provisional=implicitPartnerWork(this.store,root.id);
+      if(provisional?.retiring||provisional?.awaitingIdentity&&!provisional.target)return current;
       const work=(async()=>{
+        if(provisional?.awaitingIdentity&&provisional.target){
+          const authorize=()=>{if(!this.store.selections.automaticDraft(input.actor,input.selection_id,this.config))
+            throw new BridgeError('selection_expired','原发送草稿已结束。');};
+          try{await this.ports.reconcileCreation(provisional.target,authorize);}
+          catch(error){if(error instanceof RuntimeRecoveryHold)return this.store.selections.view(input.actor,input.selection_id,this.config);throw error;}
+        }
         await this.ports.syncPendingWindows();
         const excluded=new Map<string,number>();await this.probeCandidates(root,excluded);
         const view=this.store.selections.refresh(input.actor,input.selection_id,this.config,this.currentExclusions(excluded)) as {candidates?:unknown[]};

@@ -14,6 +14,10 @@ import {type Endpoint} from '../types.js';
 import { temporaryDirectory } from './support/temporary.js';
 import { unknownContainerFixture } from './unknown-container-fixture.js';
 import { saveNativeOwnership,forgetNativeOwnership,nativeOwnership,type NativeOwnership } from '../process/owned-native.js';
+import {CodexAdapter} from '../hosts/codex/adapter.js';
+import {Store} from '../storage/store.js';
+import {unregisteredCodex} from './support/unregistered-codex.js';
+import {ownedProcessState} from '../process/process-stop.js';
 
 test('离线清理只报告无法核验归属的旧套接字，不影响已退出运行时的回收',async t=>{
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),other=path.join(temp.directory,'other'),socket=path.join(other,'old.sock');
@@ -22,6 +26,38 @@ test('离线清理只报告无法核验归属的旧套接字，不影响已退�
   const result=await releaseOwnedOfflineStatus(home,DEFAULT_CONFIG);
   assert.equal(result.pending,false);assert.equal(result.notes.length,1);assert.match(result.notes[0]!,/没能核实归属/);
   assert.equal(readFileSync(socket,'utf8'),'原有文件');assert.equal(runtimeFor(home,{id}),undefined);
+});
+
+test('离线卸载回收本次空白创建的专用后台并保留预约退出证明',async t=>{
+  const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),filename=path.join(home,'nxbridge.db');
+  mkdirSync(home);t.after(temp.cleanup);
+  const store=new Store(filename),peer=store.placeholder('codex',home);
+  store.close();
+  const runtime=await unregisteredCodex(t,home,peer,'idle',true);
+
+  t.mock.method(CodexAdapter.prototype as unknown as {verifyReleaseEndpoint(value:{id:string},native:{pid:number;startedAt:string}):Promise<void>},
+    'verifyReleaseEndpoint',async(value:{id:string},native:{pid:number;startedAt:string})=>{
+      assert.equal(value.id,runtime.id);assert.equal(native.pid,runtime.pid);assert.equal(native.startedAt,runtime.procStart);
+    });
+  const status=await releaseOwnedOfflineStatus(home,DEFAULT_CONFIG);
+  assert.deepEqual(status,{pending:false,notes:[]});
+  assert.equal(await ownedProcessState({pid:runtime.pid!,startedAt:runtime.procStart!}),'dead');
+  const retained=runtimeFor(home,{id:runtime.id})?.value;
+  assert.equal(retained?.launchSettled,true);
+  assert.deepEqual(retained?.unregisteredCreation,runtime.unregisteredCreation);
+  const adapter=new CodexAdapter(DEFAULT_CONFIG,home);
+  t.after(()=>adapter.close());
+  const ledger=new Store(filename);
+  try{
+    const settle=()=>ledger.setSetting('runtime-fixture-settlement',runtime.id);
+    await assert.rejects(adapter.releaseRuntime([],runtime.endpoint,[peer],{runtimeId:runtime.id,unregistered:{peer,guard:()=>{},settled:()=>{
+      settle();throw new Error('模拟账本结算后中断');
+    }}}),/账本结算后中断/);
+    assert.equal(ledger.setting('runtime-fixture-settlement'),runtime.id);
+    assert.equal(runtimeFor(home,{id:runtime.id})?.value.launchSettled,true);
+    assert.equal(await adapter.releaseRuntime([],runtime.endpoint,[peer],{runtimeId:runtime.id,unregistered:{peer,guard:()=>{},settled:settle}}),undefined);
+    assert.equal(runtimeFor(home,{id:runtime.id}),undefined);
+  }finally{ledger.close();}
 });
 
 test('自动离线清理保留未知容器；显式 purge 仅撤销归属且不伪造完成凭据',{skip:process.platform!=='win32'},async t=>{

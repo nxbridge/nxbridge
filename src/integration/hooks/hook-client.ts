@@ -5,8 +5,19 @@ import { bridgeHome, codexHome, claudeHome, ipcAddress } from '../../shared/loca
 import {ipcToken} from '../../ipc/token.js';
 import { disabledMember } from '../../broker/member-state.js';
 import {BridgeError} from '../../shared/errors.js';
-import {isEmbeddedWake,type Host} from '../../types.js';
+import {isEmbeddedWake,type Actor,type Host} from '../../types.js';
 import {lineSplitter} from '../../shared/line-splitter.js';
+import {CLAUDE_MOD_END_REQUEST_MS,hookBudget,hookDeadline,hookStartedAt,remainingTime} from '../../shared/time-budget.js';
+
+export const CLAUDE_SESSION_END_METHOD='hook.session-end.claude';
+export const CLAUDE_MOD_END_METHOD='mod.session-end.claude';
+
+const isClaudeQuitReason=(reason:unknown)=>reason==='prompt_input_exit'||reason==='logout';
+
+function setupDisabled(home:string):boolean{
+  const state=path.join(home,'setup-state.json');
+  return existsSync(state)&&!!JSON.parse(readFileSync(state,'utf8').replace(/^\uFEFF/,'')).disabled;
+}
 
 
 async function request(home:string,method:string,params:unknown,timeout:number):Promise<any>{
@@ -25,15 +36,31 @@ async function request(home:string,method:string,params:unknown,timeout:number):
   });
 }
 
+type ClaudeEndInput={session_id:unknown;reason?:unknown;binding?:Actor['binding'];boundary_started_at?:number};
+async function claudeSessionEnd(input:ClaudeEndInput,method:string,limit:number,home:string,configHome:string):Promise<unknown>{
+  const started_at=hookStartedAt();
+  if(setupDisabled(home)||typeof input.session_id==='string'&&disabledMember(home,{host:'claude',sessionId:input.session_id,configHome}))return{ended:false};
+  return request(home,method,{...input,hook_pid:process.pid,config_home:configHome,started_at},remainingTime(hookDeadline(started_at,limit),limit));
+}
+
+export async function claudeSessionEndHook(input:ClaudeEndInput,home=bridgeHome(),configHome=claudeHome()):Promise<unknown>{
+  if(isClaudeQuitReason(input.reason))return{ended:false};
+  return claudeSessionEnd(input,CLAUDE_SESSION_END_METHOD,hookBudget('claude','SessionEnd').request,home,configHome);
+}
+
+export async function claudeSessionEndMod(input:ClaudeEndInput,home:string,configHome:string):Promise<unknown>{
+  return claudeSessionEnd(input,CLAUDE_MOD_END_METHOD,CLAUDE_MOD_END_REQUEST_MS,home,configHome);
+}
+
 export async function hookClient(host:Host,input:any,provided:(ack:()=>Promise<void>)=>void,fallback:()=>Promise<unknown>):Promise<unknown>{
+  if(host==='claude'&&input.hook_event_name==='SessionEnd')return claudeSessionEndHook({session_id:input.session_id,reason:input.reason});
   const home=bridgeHome(),control=input.hook_event_name==='UserPromptSubmit'&&!input.agent_id&&!input.agent_transcript_path&&typeof input.prompt==='string'&&/^\s*nxbridge\s+(?:on|off|status)(?:\s+(?:self|codex|claude))?\s*$/.test(input.prompt);
   try{
     if(!control&&disabledMember(home,{host,sessionId:input.session_id})){input.nxbridge_disabled=true;return host==='codex'&&input.hook_event_name==='UserPromptSubmit'&&isEmbeddedWake(input.prompt)?{continue:false}:{};}
-    const state=path.join(home,'setup-state.json');
-    if(existsSync(state)&&JSON.parse(readFileSync(state,'utf8').replace(/^\uFEFF/,'')).disabled)return fallback();
+    if(setupDisabled(home))return fallback();
   }catch{return fallback();}
-  const inherited=Number(process.env.NXBRIDGE_HOOK_STARTED_AT),age=performance.timeOrigin-inherited,startedAt=Number.isFinite(inherited)&&age>=0&&age<10000?inherited:performance.timeOrigin;
-  const timeout=()=>Math.max(1,(host==='codex'&&['Interrupt','SessionEnd'].includes(input.hook_event_name)?2300:9000)-(Date.now()-startedAt));
+  const startedAt=hookStartedAt(),deadline=hookDeadline(startedAt,hookBudget(host,input.hook_event_name).request);
+  const timeout=()=>Math.max(1,deadline-performance.now());
   let reply:any;
   const peerId=process.env.NXBRIDGE_MANAGED_PEER,marker=process.env.NXBRIDGE_OWNED_LAUNCH;
   try{reply=await request(home,host==='claude'?'hook.client.claude':'hook.client',{hook_pid:process.pid,config_home:host==='claude'?claudeHome():codexHome(),cwd:process.cwd(),started_at:startedAt,elapsed_ms:performance.now(),input,...(host==='claude'?{messaging_socket:process.env.CLAUDE_CODE_MESSAGING_SOCKET||undefined,owned_launch:peerId&&marker?.startsWith('claude:')?{peerId,launchId:marker.slice(7)}:undefined}:{})},timeout());}

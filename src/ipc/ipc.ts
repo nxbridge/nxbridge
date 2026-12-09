@@ -17,7 +17,7 @@ import { RpcClient, type RpcMessage } from './rpc.js';
 import { modelError } from '../integration/mcp/model-error.js';
 import { z } from 'zod';
 import { probeProcesses, processAncestors, processIdentity, type ProcessIdentity } from '../process/process.js';
-import {installedEntry} from '../install/runtime-install.js';
+import {installedBrokerEntry} from '../install/runtime-install.js';
 import { ownedProcesses, ownedRecordPredatesBoot, prepareProcessRegistry, rememberOwnedChild } from '../process/owned-processes.js';
 import { launchIndependentWindows, WINDOWS_BACKGROUND_TIMEOUT_MS, WINDOWS_BACKGROUND_EXIT_TIMEOUT_MS } from '../process/windows/windows-background.js';
 import { backgroundRetryContext, recordBackgroundState, requireBackgroundRetry } from '../hosts/background-state.js';
@@ -141,7 +141,7 @@ async function ensureBrokerNow(home:string,options:BrokerStartOptions):Promise<R
   budget(2000);
 
   loadConfig(home);
-  const runtime=installedEntry(home);
+  const runtime=installedBrokerEntry(home);
   const startupToken=process.platform==='win32'||options.reserved?await currentStartupToken(home):undefined;
   const environment=neutralEnvironment({NXBRIDGE_HOME:home,NXBRIDGE_SERVICE_ORIGIN:JSON.stringify(origin),NXBRIDGE_BROKER_STARTUP_TOKEN:startupToken,[CUSTODY_ENV]:options.custody?JSON.stringify(options.custody):undefined},true);
   let launchError:unknown;
@@ -177,7 +177,7 @@ export async function detachService():Promise<void> {
   const raw=process.env[CUSTODY_ENV];
   const startupToken=process.env.NXBRIDGE_BROKER_STARTUP_TOKEN;
   delete process.env[CUSTODY_ENV];delete process.env.NXBRIDGE_BROKER_STARTUP_TOKEN;
-  const runtime=installedEntry(bridgeHome());
+  const runtime=installedBrokerEntry(bridgeHome());
   const child=spawn(runtime.node,['--no-warnings',raw?CLI_PATH:runtime.entry,'service'],{cwd:bridgeHome(),env:neutralEnvironment({NXBRIDGE_HOME:bridgeHome(),NXBRIDGE_SERVICE_ORIGIN:process.env.NXBRIDGE_SERVICE_ORIGIN,NXBRIDGE_BROKER_STARTUP_TOKEN:startupToken,[CUSTODY_ENV]:raw}).env,detached:true,windowsHide:true,stdio:['ignore',process.stdout,process.stderr]});
   child.on('error',error=>{process.stderr.write(describeError(error)+'\n');process.exitCode=1;});
   child.unref();await rememberOwnedChild(bridgeHome(),child,'broker');
@@ -239,10 +239,11 @@ export function localRpcServer(secret:string,handler:(method:string,params:unkno
           return;
         }
         const validation=error instanceof z.ZodError,detail=modelError(error),restartBlocker=(error as {restartBlocker?:{pid:number;procStart:string;image?:string}}|null)?.restartBlocker;
+        const display={model_message:detail.message,...(detail.user_text?{user_text:detail.user_text}:{}),...(detail.host?{host:detail.host}:{})};
         const nativeWorkBlocker=(error as {nativeWorkBlocker?:unknown}|null)?.nativeWorkBlocker;
         const handoffReason=request.method==='broker.handoff.prepare'&&error instanceof BridgeError&&error.code==='handoff_rejected'?parseCustodyPrepareReason((error as {handoffReason?:unknown}).handoffReason):undefined;
         if(!(error instanceof BridgeError)&&!validation)process.stderr.write(JSON.stringify({type:'rpc.error',method:request.method,error:error instanceof Error?error.stack:String(error)})+'\n');
-        send({jsonrpc:'2.0',id:request.id,error:{code:validation?'invalid_arguments':detail.code==='storage_busy'?detail.code:error instanceof BridgeError?error.code:'internal',message:validation?detail.message:describeError(error),data:{...(validation?{issues:error.issues}:{}),...(detail.enable_command?{enable_command:detail.enable_command}:{}),...(typeof detail.uncertain==='boolean'?{uncertain:detail.uncertain}:{}),...((error as {restartPhase?:unknown})?.restartPhase==='before_stop'?{restartPhase:'before_stop'}:{}),...(restartBlocker?{restartBlocker}:{}),...(nativeWorkBlocker?{nativeWorkBlocker}:{}),...(handoffReason?{handoffReason}:{}),...(detail.phase?{phase:detail.phase}:{}),...(detail.operation?{operation:detail.operation}:{}),...(detail.sqliteCode===undefined?{}:{sqliteCode:detail.sqliteCode})}}});
+        send({jsonrpc:'2.0',id:request.id,error:{code:validation?'invalid_arguments':detail.code==='storage_busy'?detail.code:error instanceof BridgeError?error.code:'internal',message:validation?detail.message:describeError(error),data:{...display,...(validation?{issues:error.issues}:{}),...(detail.enable_command?{enable_command:detail.enable_command}:{}),...(typeof detail.uncertain==='boolean'?{uncertain:detail.uncertain}:{}),...((error as {restartPhase?:unknown})?.restartPhase==='before_stop'?{restartPhase:'before_stop'}:{}),...(restartBlocker?{restartBlocker}:{}),...(nativeWorkBlocker?{nativeWorkBlocker}:{}),...(handoffReason?{handoffReason}:{}),...(detail.phase?{phase:detail.phase}:{}),...(detail.operation?{operation:detail.operation}:{}),...(detail.sqliteCode===undefined?{}:{sqliteCode:detail.sqliteCode})}}});
       }).catch(error=>{process.stderr.write('本地 RPC 响应写入失败：'+describeError(error)+'\n');socket.destroy();}).finally(()=>{inflight--;});
     },MAX_LINE);
   });

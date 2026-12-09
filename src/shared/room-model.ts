@@ -1,0 +1,163 @@
+import type {Host,PeerState} from '../types.js';
+import type {ModelFamily} from './model-family.js';
+
+export type RoomKind='pair'|'room';
+export type RoomIntent='message'|'progress'|'close'|'operator';
+export type RoomDeliveryState='accepted'|'sending'|'runtimeQueued'|'held'|'contextObserved'|'responded'|'refused'|'expired'|'unknown';
+export type RoomDeliveryEligibility='ready'|'deferred'|'cancelled';
+export type RoomContentType='text'|'text_images';
+export interface RoomAttachment {ref:string}
+export interface ImageOrigin {
+  originPeerId:string;
+  sourceSessionId:string;
+  sourceEpoch?:string;
+  sourceTurnId:string;
+  sourceImageId:string;
+}
+export interface ImageAsset extends ImageOrigin {
+  id:string;
+  label:string;
+  mimeType:string;
+  byteLength:number;
+  width:number;
+  height:number;
+  variant:'original'|'host_prepared';
+  createdAt:number;
+  expiresAt:number;
+}
+
+export interface Room {
+  id:string;
+  kind:RoomKind;
+  paused:boolean;
+  archived:boolean;
+  createdAt:number;
+  archivedAt:number|null;
+  revision:number;
+}
+
+export interface RoomMember {
+  id:string;
+  roomId:string;
+  peerId:string;
+  joinedAt:number;
+  leftAt:number|null;
+}
+
+export interface RoomMemberFacts {
+  model:string|null;
+  model_family:ModelFamily;
+  user_window:'here'|'background'|'unknown';
+  rules_gap?:import('./member-rule-capability.js').MemberRulesGap;
+}
+
+export interface RoomMemberView extends RoomMemberFacts {
+  member_id:string;
+  membership_id:string;
+  name:string;
+  host:Host;
+  state:PeerState;
+  enabled:boolean;
+  host_enabled?:boolean;
+  launch_failure?:{code:string};
+  unavailable_recommendations?:readonly ('model'|'effort')[];
+  address:string;
+  reply_syntax:string;
+}
+
+export interface CooperationMembership {
+  id:string;
+  kind:RoomKind;
+  paused:boolean;
+  membershipId:string|null;
+
+  legacyMember?:true;
+}
+
+export interface RoomMessage {
+  id:string;
+  roomId:string;
+  senderId:string;
+  senderMembershipId:string;
+  order:number;
+  topicId:string|null;
+  intent:RoomIntent;
+  broadcast?:boolean;
+  body:string;
+  contentType:RoomContentType;
+  attachments:readonly RoomAttachment[];
+  callId:string;
+  via:string|null;
+  inReplyTo:string|null;
+  replySource?:'explicit'|'auto';
+  createdAt:number;
+}
+
+export interface RoomDeliveryKey {messageId:string;membershipId:string}
+
+export interface RoomDelivery extends RoomDeliveryKey {
+  roomId:string;
+  peerId:string;
+  addressed:boolean;
+  replyRequired:boolean;
+  repliedAt:number|null;
+  replyMessageId:string|null;
+  state:RoomDeliveryState;
+  eligibility:RoomDeliveryEligibility;
+  attempts:number;
+  epoch:string|null;
+  evidence:string|null;
+  error:string|null;
+  updatedAt:number;
+}
+
+export interface RoomTopic {
+  id:string;
+  roomId:string;
+  createdAt:number;
+  lastActivityAt:number;
+  closedAt:number|null;
+  revision:number;
+  nextReleaseAt:number|null;
+}
+
+export interface RoomAcceptance {message:RoomMessage;deliveries:RoomDelivery[];reused:boolean}
+
+export interface RoomAddressee {peerId:string;replyRequired:boolean}
+
+export interface RoomSend {
+  roomId:string;
+  senderId:string;
+  callId:string;
+  actorScope?:string;
+  requestKey?:string;
+  body:string;
+  contentType?:RoomContentType;
+  attachments?:readonly RoomAttachment[];
+  intent?:RoomIntent;
+  broadcast?:boolean;
+  via?:string;
+  inReplyTo?:string;
+  replySource?:'explicit'|'auto';
+  addressees:readonly RoomAddressee[];
+  expectedRevision:number;
+  topic?:RoomTopicPlan;
+  deferredMembershipIds?:readonly string[];
+}
+
+export interface RoomTopicPlan {
+  id:string;
+  expectedRevision?:number;
+  participantMembershipIds?:readonly string[];
+  nextReleaseAt?:number|null;
+  close?:boolean;
+  reopen?:boolean;
+}
+
+export interface RoomTopicRelease {
+  topicId:string;
+  revision:number;
+  throughOrder:number;
+  membershipIds?:readonly string[];
+  nextReleaseAt?:number|null;
+}

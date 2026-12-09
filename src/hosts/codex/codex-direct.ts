@@ -1,15 +1,31 @@
 import type { CodexAdapter, CodexContextReceipt } from './adapter.js';
+import {randomUUID} from 'node:crypto';
 import type { Store } from '../../storage/store.js';
-import {BridgeError,describeError} from '../../shared/errors.js';
+import {BridgeError,DeliveryError,describeError} from '../../shared/errors.js';
 import {type Endpoint,type Message,type Peer} from '../../types.js';
 import type { HistoryCursor } from './codex-history.js';
 import { memberEnabled } from '../../broker/member-control.js';
 import { hostingGate } from '../../broker/recovery/session-hosting.js';
 import { codexThreadIdle } from './codex-thread-state.js';
 import { redactDiagnosticText } from '../../shared/diagnostic-redaction.js';
+import type {CodexFunctionOutput,RoomReceiptToken} from '../host-contract.js';
 
-interface Attempt {id:string;callId:string;waitingTurn?:string;notice?:boolean;at?:number;checks?:number;historyCursor?:HistoryCursor}
-interface Continuation {anchor:string;notice?:boolean;baseline?:string;attempts:number;at:number;uncertain?:boolean;error?:string}
+
+export interface CodexDeliveryLedger {
+  scope(peerId:string):string|undefined;
+  message(id:string):Message;
+  claim(id:string):boolean|CodexClaim;
+  transition(id:string,state:Message['state'],evidence?:string,error?:string,expected?:CodexClaim):unknown;
+  canContinue?(id:string):boolean;
+  cancelClaim?(id:string,expected:CodexClaim):unknown;
+  batch?(receipt:RoomReceiptToken,claims:readonly {id:string;claim:CodexClaim}[],notices:readonly string[]):void;
+}
+export interface RoomInjectionOutput {wire:CodexFunctionOutput;noticeIds:readonly string[];imageScope?:string}
+
+export interface CodexClaim {attempts:number;epoch:string|null;previous?:{epoch:string|null;updatedAt:number}}
+interface Attempt {id:string;callId:string;waitingTurn?:string;notice?:boolean;at?:number;checks?:number;historyCursor?:HistoryCursor;imageScope?:string;
+  expected?:CodexClaim;roomReceipt?:RoomReceiptToken}
+interface Continuation {anchor:string;notice?:boolean;baseline?:string;attempts:number;at:number;uncertain?:boolean;error?:string;imageScopes?:string[];sources?:{id:string;notice?:boolean}[]}
 interface Reservation {scope:string;attempts:Attempt[];continuation?:Continuation;parked?:string[];checkedAt?:number;wait?:{route?:string;native_status:string;active_flags:string[];turn_id?:string;since:number;message:string}}
 const RECEIPT_GRACE_MS=3000,RECHECK_MS=10000,RETRY_MS=30000;
 const key=(peerId:string)=>'codexDirect:'+peerId;
@@ -20,8 +36,13 @@ const nativeRoute=(endpoint:Endpoint)=>JSON.stringify([endpoint.address,endpoint
 
 export class CodexDirectDelivery {
   private active=new Map<string,{scope:string;physicalRoute:string;readyDuringRead:boolean}>();
-  constructor(private store:Store,private adapter:Pick<CodexAdapter,'injectionState'|'inject'|'continueInjected'>){}
-  pending(peerId:string):boolean{const value=this.store.setting<Reservation>(key(peerId));return !!value&&(value.attempts.length>0||!!value.continuation&&(value.continuation.attempts<3||!!value.continuation.uncertain));}
+  private readonly ledger:CodexDeliveryLedger;
+  constructor(private store:Store,private adapter:Pick<CodexAdapter,'injectionState'|'inject'|'continueInjected'>,ledger?:CodexDeliveryLedger,private batchOutput=false){
+    this.ledger=ledger??{scope:id=>store.cooperationFor(id)?.id,message:id=>store.message(id),claim:id=>store.claim(id),
+      transition:(id,state,evidence,error)=>store.transition(id,state,evidence,error)};
+  }
+  static pending(store:Store,peerId:string):boolean{const value=store.setting<Reservation>(key(peerId));return !!value&&(value.attempts.length>0||!!value.continuation&&(value.continuation.attempts<3||!!value.continuation.uncertain));}
+  pending(peerId:string):boolean{return CodexDirectDelivery.pending(this.store,peerId);}
   status(peerId:string):Reservation|undefined{return this.store.setting(key(peerId));}
   private canCheck(value:Reservation|undefined,route:string,endpoint:Endpoint,hasNewMessages:boolean):boolean{
     if(!value||value.scope!==route)return true;
@@ -46,23 +67,30 @@ export class CodexDirectDelivery {
       delete value.checkedAt;this.store.setSetting(key(peer.id),value);
     }
   }
-  continued(peerId:string,turnId:string):void{const value=this.status(peerId);if(value?.continuation&&turnId!==value.continuation.baseline){delete value.continuation;this.store.setSetting(key(peerId),value);}}
-  async deliver(peer:Peer,endpoint:Endpoint,messages:(Message&{notice?:boolean})[],output:(message:Message&{notice?:boolean})=>Promise<string|undefined>,guard:()=>boolean,observed:(receipt:CodexContextReceipt)=>void,noticeCanContinue:(id:string)=>boolean=()=>true,continued?:(turnId:string)=>void,notSubmitted?:(id:string)=>void):Promise<void>{
+  continued(peerId:string,turnId:string):readonly string[]{const value=this.status(peerId);if(value?.continuation&&turnId!==value.continuation.baseline){const scopes=value.continuation.imageScopes??[];delete value.continuation;this.store.setSetting(key(peerId),value);return scopes;}return[];}
+  async deliver(peer:Peer,endpoint:Endpoint,messages:(Message&{notice?:boolean})[],output:(message:Message&{notice?:boolean},batch:readonly (Message&{notice?:boolean})[],roomReceipt?:RoomReceiptToken)=>Promise<CodexFunctionOutput|RoomInjectionOutput|undefined>,guard:()=>boolean,observed:(receipt:CodexContextReceipt)=>unknown,noticeCanContinue:(id:string)=>boolean=()=>true,continued?:(turnId:string,scopes:readonly string[])=>void,notSubmitted?:(id:string)=>void):Promise<void>{
     if(hostingGate(this.store,peer))return;
     const enabled=()=>memberEnabled(this.store,this.store.peer(peer.id));if(!enabled())return;
     if(this.active.has(peer.id))return;
-    const route=identity(peer,endpoint,this.store.pairFor(peer.id)?.id),physical=nativeRoute(endpoint),running={scope:route,physicalRoute:physical,readyDuringRead:false};
+    const route=identity(peer,endpoint,this.ledger.scope(peer.id)),physical=nativeRoute(endpoint),running={scope:route,physicalRoute:physical,readyDuringRead:false};
+    const canContinue=(source:{id:string;notice?:boolean})=>source.notice?noticeCanContinue(source.id):this.ledger.canContinue?.(source.id)??true;
+    const authorize=(sources:readonly {id:string;notice?:boolean}[])=>this.batchOutput?()=>{
+      if(!guard())throw new DeliveryError('room_route_changed','房间收件上下文已变化，未提交原生请求。');
+      if(!sources.some(canContinue))throw new DeliveryError('room_turn_unneeded','当前已无需开启新轮次，未提交原生请求。');
+    }:undefined;
     this.active.set(peer.id,running);
     try{
       const previous=this.status(peer.id);
       if(previous&&previous.scope!==route){this.store.setSetting(key(peer.id),null);return;}
       const reservation:Reservation=previous??{scope:route,attempts:[]},save=()=>this.store.setSetting(key(peer.id),reservation);
+      const continuationCanRun=(continuation:Continuation)=>{
+        if(continuation.sources)return continuation.sources.some(canContinue);
+        const id=continuation.anchor.slice('nxbridge-'.length);let message=continuation.notice===false;
+        if(continuation.notice===undefined)try{message=this.ledger.message(id).to===peer.id;}catch(error){if(!(error instanceof BridgeError)||error.code!=='message_missing')throw error;}
+        return message||noticeCanContinue(id);
+      };
 
-      if(reservation.continuation&&reservation.continuation.notice!==false){
-        const continuation=reservation.continuation,id=continuation.anchor.slice('nxbridge-'.length);let message=false;
-        if(continuation.notice===undefined)try{message=this.store.message(id).to===peer.id;}catch(error){if(!(error instanceof BridgeError)||error.code!=='message_missing')throw error;}
-        if(!message&&!noticeCanContinue(id)){delete reservation.continuation;save();}
-      }
+      if(reservation.continuation&&!continuationCanRun(reservation.continuation)){delete reservation.continuation;save();}
       if(!this.canCheck(reservation,route,endpoint,messages.some(message=>!reservation.attempts.some(attempt=>attempt.id===message.id))))return;
       const historyOptions=()=>{
 
@@ -81,7 +109,7 @@ export class CodexDirectDelivery {
         }
       };
       let state=await readState();
-      if(!enabled())return;
+      if(!enabled()||this.batchOutput&&!guard())return;
       const latest=()=>state.thread.turns?.at(-1),idle=()=>codexThreadIdle(state.thread);
       const recordWait=()=>{
         if(idle()){if(reservation.wait){delete reservation.wait;save();this.store.event('codex.delivery.resumed',{peerId:peer.id});}return;}
@@ -93,21 +121,33 @@ export class CodexDirectDelivery {
       recordWait();
       const reconcile=()=>{
         for(const attempt of [...reservation.attempts]){
-          const receipt=state.history.receipts.find(value=>value.callId===attempt.callId&&value.messageId===attempt.id);
+          const candidate=state.history.receipts.find(value=>value.callId===attempt.callId&&value.messageId===attempt.id&&
+            (!attempt.roomReceipt||value.roomReceipt?.id===attempt.roomReceipt.id&&value.roomReceipt.anchor===attempt.roomReceipt.anchor));
+          const receipt=candidate&&(!this.batchOutput||observed(candidate)!==false)?candidate:undefined;
           if(receipt){
             reservation.attempts=reservation.attempts.filter(value=>value!==attempt);
             const current=reservation.continuation;
-            if((!attempt.notice||noticeCanContinue(attempt.id))&&(!current||current.attempts>=3&&!current.uncertain))reservation.continuation={anchor:attempt.callId,notice:attempt.notice===true,baseline:latest()?.id,attempts:0,at:0};
-            else if(current&&!attempt.notice){
+            const actionable=canContinue(attempt);
+            if(actionable&&(!current||current.attempts>=3&&!current.uncertain))reservation.continuation={anchor:attempt.callId,notice:attempt.notice===true,baseline:latest()?.id,attempts:0,at:0};
+            else if(current&&!attempt.notice&&actionable){
               if(current.notice){current.attempts=0;if(!current.uncertain){current.at=0;current.baseline=latest()?.id;}}
               current.anchor=attempt.callId;current.notice=false;
             }
-            save();observed(receipt);
-          }else if(!attempt.notice&&attempt.historyCursor&&Date.now()-(attempt.at??Date.now())>=RECEIPT_GRACE_MS&&state.history.status==='supported'&&state.history.complete===true&&!state.history.calls.includes(attempt.callId)&&attempt.waitingTurn&&idle()&&state.thread.turns?.some(turn=>turn.id===attempt.waitingTurn&&['interrupted','completed','failed'].includes(turn.status))){
+            if(this.batchOutput&&actionable&&reservation.continuation){
+              const sources=reservation.continuation.sources??=[];
+              if(!sources.some(source=>source.id===attempt.id&&!!source.notice===!!attempt.notice))sources.push({id:attempt.id,...(attempt.notice?{notice:true}:{})});
+            }
+            if(attempt.imageScope&&reservation.continuation){
+              const scopes=reservation.continuation.imageScopes??=[];
+              if(!scopes.includes(attempt.imageScope))scopes.push(attempt.imageScope);
+            }
+            save();if(!this.batchOutput)observed(receipt);
+          }else if(!this.batchOutput&&!attempt.notice&&attempt.historyCursor&&Date.now()-(attempt.at??Date.now())>=RECEIPT_GRACE_MS&&state.history.status==='supported'&&state.history.complete===true&&!state.history.calls.includes(attempt.callId)&&attempt.waitingTurn&&idle()&&state.thread.turns?.some(turn=>turn.id===attempt.waitingTurn&&['interrupted','completed','failed'].includes(turn.status))){
 
-            this.store.transition(attempt.id,'accepted','原生轮次已结束且成对调用未进入持久历史，继续原编号投递');reservation.attempts=reservation.attempts.filter(value=>value!==attempt);save();
+            this.ledger.transition(attempt.id,'accepted','原生轮次已结束且成对调用未进入持久历史，继续原编号投递');reservation.attempts=reservation.attempts.filter(value=>value!==attempt);save();
           }else{
-            if(!attempt.notice&&Date.now()-(attempt.at??Date.now())>=RECEIPT_GRACE_MS&&this.store.message(attempt.id).state==='sending')this.store.transition(attempt.id,'unknown','注入已请求，尚无完整原生持久历史证明');
+            if(!attempt.notice&&Date.now()-(attempt.at??Date.now())>=RECEIPT_GRACE_MS&&this.ledger.message(attempt.id).state==='sending')
+              this.ledger.transition(attempt.id,'unknown','注入已请求，尚无完整原生持久历史证明',undefined,attempt.expected);
             const waiting=state.thread.turns?.find(turn=>turn.id===attempt.waitingTurn);
             if(attempt.waitingTurn&&(!idle()||waiting&&!['interrupted','completed','failed'].includes(waiting.status)))continue;
             if(Date.now()-(attempt.at??Date.now())<RETRY_MS)continue;
@@ -119,43 +159,71 @@ export class CodexDirectDelivery {
       };
       reconcile();
       const continuation=reservation.continuation;
-      if(continuation&&continuation.attempts>0&&latest()?.id!==continuation.baseline){delete reservation.continuation;save();}
+      const currentTurn=latest()?.id;
+      if(continuation&&continuation.attempts>0&&currentTurn&&currentTurn!==continuation.baseline){continued?.(currentTurn,continuation.imageScopes??[]);delete reservation.continuation;save();}
       else if(continuation?.uncertain&&idle()&&Date.now()-continuation.at>=30000){continuation.uncertain=false;save();}
       if(!idle()||!guard())return;
       const submitted:Attempt[]=[];
       const finishBatch=async()=>{
         if(!enabled())return;
         if(submitted.length){
-          state=await readState();if(!enabled())return;recordWait();
+          state=await readState();if(!enabled()||this.batchOutput&&!guard())return;recordWait();
           const active=latest();
           if(!idle()&&active?.status==='inProgress')for(const attempt of submitted)attempt.waitingTurn=active.id;
           save();reconcile();if(!idle()||!guard())return;
         }
         const start=reservation.continuation;if(!start||!guard()||start.uncertain||start.attempts>=3||Date.now()-start.at<30000&&start.attempts>0)return;
+        if(!continuationCanRun(start)){delete reservation.continuation;save();return;}
         start.attempts++;start.at=Date.now();start.baseline=latest()?.id;start.uncertain=true;save();
-        try{const turnId=await this.adapter.continueInjected(peer,endpoint,start.notice?'notice':'partner');if(!enabled())return;continued?.(turnId);delete reservation.continuation;save();}
-        catch(error){if(!enabled())return;start.error=redactDiagnosticText(describeError(error)).slice(0,1200);start.uncertain=(error as {uncertain?:boolean}).uncertain!==false;save();this.store.event('codex.continuation.failed',{peerId:peer.id,error:start.error,uncertain:start.uncertain});}
-      };
-      try{
-      for(const message of messages){
-        if(reservation.attempts.some(value=>value.id===message.id)||!message.notice&&this.store.message(message.id).state!=='accepted')continue;
-        const body=await output(message);if(body===undefined)continue;
-        if(!guard()){if(message.notice)notSubmitted?.(message.id);continue;}
-
-        const attempt:Attempt={id:message.id,callId:'nxbridge-'+message.id,at:Date.now(),...(state.history.cursor?{historyCursor:state.history.cursor}:{}),...(message.notice?{notice:true}:{})};
-        const claimed=this.store.transaction(()=>{if(!message.notice&&!this.store.claim(message.id))return false;reservation.attempts.push(attempt);save();return true;});if(!claimed)continue;
-        submitted.push(attempt);try{await this.adapter.inject(peer,endpoint,attempt.callId,body);}
+        try{const sources=start.sources??[{id:start.anchor.slice('nxbridge-'.length),notice:start.notice}];const turnId=await this.adapter.continueInjected(peer,endpoint,start.notice?'notice':'partner',authorize(sources));if(!enabled())return;continued?.(turnId,start.imageScopes??[]);delete reservation.continuation;save();}
         catch(error){
           if(!enabled())return;
+          if(error instanceof DeliveryError&&error.code==='room_turn_unneeded'&&!error.uncertain){delete reservation.continuation;save();return;}
+          start.error=redactDiagnosticText(describeError(error)).slice(0,1200);start.uncertain=(error as {uncertain?:boolean}).uncertain!==false;save();this.store.event('codex.continuation.failed',{peerId:peer.id,error:start.error,uncertain:start.uncertain});
+        }
+      };
+      try{
+      const eligible=messages.filter(message=>!reservation.attempts.some(value=>value.id===message.id)&&(message.notice||this.ledger.message(message.id).state==='accepted'));
+      for(const batch of this.batchOutput?[eligible]:eligible.map(message=>[message])){
+        const message=batch[0];if(!message)continue;
+        const roomReceipt=this.batchOutput?{id:randomUUID(),anchor:message.id}:undefined;
+        const prepared=await output(message,batch,roomReceipt);if(prepared===undefined)continue;
+        const packet=typeof prepared==='object'&&'wire'in prepared?prepared:undefined,body=packet?packet.wire:prepared as CodexFunctionOutput;
+        const selected=packet?batch.filter(item=>!item.notice||packet.noticeIds.includes(item.id)):batch;
+        const notices=selected.filter(item=>item.notice).map(item=>item.id),cancelNotices=()=>{for(const id of notices)notSubmitted?.(id);};
+        if(!selected.length)continue;
+        if(!guard()){cancelNotices();continue;}
+
+        const attempts:Attempt[]=selected.map(item=>({id:item.id,callId:roomReceipt?'nxbridge-room-'+roomReceipt.id:'nxbridge-'+message.id,at:Date.now(),
+          ...(state.history.cursor?{historyCursor:state.history.cursor}:{}),...(item.notice?{notice:true}:{}),...(roomReceipt?{roomReceipt}:{}),
+          ...(!item.notice&&packet?.imageScope?{imageScope:packet.imageScope}:{})}));
+        const changed={};
+        try{this.store.transaction(()=>{
+          const claims:{id:string;claim:CodexClaim}[]=[];
+          for(const attempt of attempts)if(!attempt.notice){
+            const claim=this.ledger.claim(attempt.id);
+            if(!claim||roomReceipt&&claim===true)throw changed;
+            if(claim!==true){attempt.expected=claim;claims.push({id:attempt.id,claim:{attempts:claim.attempts,epoch:claim.epoch}});}
+          }
+          if(roomReceipt)this.ledger.batch?.(roomReceipt,claims,notices);
+          reservation.attempts.push(...attempts);save();
+        });}catch(error){cancelNotices();if(error===changed)continue;throw error;}
+        submitted.push(...attempts);try{await this.adapter.inject(peer,endpoint,attempts[0]!.callId,body,authorize(attempts));}
+        catch(error){
+          if(!enabled()&&!this.batchOutput)return;
           if((error as {uncertain?:boolean}).uncertain===false){
-            submitted.pop();
+            const unneeded=error instanceof DeliveryError&&error.code==='room_turn_unneeded';
+            submitted.splice(submitted.length-attempts.length);
             this.store.transaction(()=>{
-              reservation.attempts=reservation.attempts.filter(value=>value!==attempt);save();
-              if(message.notice)notSubmitted?.(message.id);else this.store.transition(message.id,'accepted',undefined,describeError(error));
+              reservation.attempts=reservation.attempts.filter(value=>!attempts.includes(value));save();
+              for(const attempt of attempts)if(attempt.notice)notSubmitted?.(attempt.id);
+              else if(unneeded&&attempt.expected&&this.ledger.cancelClaim)this.ledger.cancelClaim(attempt.id,attempt.expected);
+              else this.ledger.transition(attempt.id,'accepted',undefined,unneeded?undefined:describeError(error),attempt.expected);
             });
+            if(unneeded)return;
             throw error;
           }
-          if(!message.notice)this.store.transition(message.id,'unknown',undefined,describeError(error));
+          for(const attempt of attempts)if(!attempt.notice)this.ledger.transition(attempt.id,'unknown',undefined,describeError(error),attempt.expected);
         }
       }
       }finally{await finishBatch();}

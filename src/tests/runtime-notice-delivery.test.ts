@@ -20,6 +20,9 @@ import { registration } from './support/registration.js';
 import { temporaryDirectory } from './support/temporary.js';
 import { listenBroker } from '../ipc/ipc.js';
 import { StorageBusyError } from '../storage/storage-errors.js';
+import {RoomImages} from '../broker/rooms/images.js';
+import {observedClaudeImageEvidence} from '../broker/rooms/image-evidence.js';
+import {imageScopeOf} from '../media/read-grant.js';
 
 async function inboxFixture(t:TestContext){
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),configHome=path.join(temp.directory,'claude');await ensureHome(home);mkdirSync(path.join(configHome,'sessions'),{recursive:true});
@@ -215,4 +218,21 @@ test('原生队列拒绝信息类通知，正文保留给正常取件',async t=>
   const f=await inboxFixture(t),health=new DeliveryHealth(f.store);health.enqueue(f.pair.id,f.c.id,{id:f.id,message:'仅供告知的事实',state:'pending',kind:'runtime'});
   assert.deepEqual(await queueRuntimeNotice(f.home,f.c.sessionId!,f.identity,f.lease,f.address,f.id,f.revision,'prompting'),{drop:'condition resolved before delivery'});
   assert.equal(f.payloads.length,0);assert.equal(health.get(f.pair.id,f.c.id,f.id)?.state,'pending');
+});
+
+test('图片拒绝只暂缓该线路的自动通知，改用其他模型可以领取原编号',async t=>{
+  const f=await inboxFixture(t),health=new DeliveryHealth(f.store);
+  health.enqueue(f.pair.id,f.c.id,{id:f.id,message:'待领取的原生提醒',state:'pending',kind:'explicit_recovery'});
+  const endpoint={...f.store.endpoint(f.c.id)!,imageReceiver:{model:'claude-sonnet-4-6',provider_mode:'anthropic' as const,base_url:null}};
+  f.store.saveEndpoint(endpoint);
+  const evidence=observedClaudeImageEvidence(f.c,endpoint,'mcp')!;
+  assert.equal(new RoomImages(f.home,f.store).recordNativeRejection(f.c,JSON.stringify(imageScopeOf(evidence)),{status:415}),true);
+  const enqueue=()=>queueRuntimeNotice(f.home,f.c.sessionId!,f.identity,f.lease,f.address,f.id,f.revision,'prompting');
+  assert.deepEqual(await enqueue(),{deferred:true});
+  assert.equal(f.payloads.length,0);
+  assert.equal(health.get(f.pair.id,f.c.id,f.id)?.state,'pending');
+  f.store.saveEndpoint({...endpoint,imageReceiver:{...endpoint.imageReceiver,model:'claude-opus-4-6'}});
+  assert.deepEqual(await enqueue(),{queued:true});
+  assert.equal(f.payloads.length,1);
+  assert.ok(f.payloads[0].message.content.includes(f.id));
 });

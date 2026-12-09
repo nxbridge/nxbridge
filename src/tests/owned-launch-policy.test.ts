@@ -18,6 +18,18 @@ test('原生审核能力未采用时只回收本次空线程，再核验新后�
   await startOwnedCodex(rpc,'/project','prompting');
   assert.deepEqual(calls.map(c=>c.method),['thread/start','thread/delete','thread/loaded/list','thread/start']);assert.equal(calls[3]!.params.approvalPolicy,'never');
 });
+for(const reject of [false,true])test(`组队在原生自动审核${reject?'拒绝参数':'响应缺证'}时保持窄权限`,async()=>{
+  const calls:string[]=[];
+  const rpc={request:async(method:string)=>{
+    calls.push(method);
+    if(method==='thread/start'&&reject)throw Object.assign(Error('参数不支持'),{code:-32602});
+    if(method==='thread/loaded/list')return{data:[]};
+    return result('user','on-request','workspaceWrite');
+  }} as RpcClient;
+  await assert.rejects(startOwnedCodex(rpc,'/project','prompting',undefined,undefined,{},undefined,false),
+    {code:'autonomous_policy_unavailable'});
+  assert.deepEqual(calls,reject?['thread/start']:['thread/start','thread/delete','thread/loaded/list']);
+});
 test('自动审核成功无需降级；不确定启动结果不能重复创建，管理策略不允许的权限不能冒充成功',async()=>{
   const calls:string[]=[];const rpc={request:async(method:string)=>{calls.push(method);return result('auto_review','on-request','workspaceWrite');}} as RpcClient;
   await startOwnedCodex(rpc,'/project','prompting');assert.deepEqual(calls,['thread/start']);

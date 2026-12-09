@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { parse } from 'smol-toml';
 import type { Host } from '../types.js';
+import {HOST_METADATA} from '../shared/host-metadata.js';
 
 export interface EnvironmentReport {source:string;dropped:string[];replaced:string[];inheritedLoopbackProxy:string[]}
 export interface EnvironmentResult {env:NodeJS.ProcessEnv;report:EnvironmentReport}
@@ -52,14 +53,19 @@ export function persistentEnvironment(refresh=false):NodeJS.ProcessEnv{
   cachedWindows=mergeWindowsEnvironment(raw,process.env);return{...cachedWindows};
 }
 
+function readWindowsEnvironmentAsync():Promise<NodeJS.ProcessEnv>{
+  const {executable,args}=environmentQuery();
+  return executeEnvironment(executable,args,{encoding:'utf8',windowsHide:true,timeout:10000,maxBuffer:2*1024*1024})
+    .then(({stdout})=>mergeWindowsEnvironment(JSON.parse(stdout),process.env));
+}
 
-export async function persistentEnvironmentAsync():Promise<NodeJS.ProcessEnv>{
+
+export async function persistentEnvironmentAsync(refresh=false):Promise<NodeJS.ProcessEnv>{
   if(process.platform!=='win32')return persistentEnvironment();
+  if(refresh)return readWindowsEnvironmentAsync();
   if(cachedWindows)return{...cachedWindows};
   if(!pendingWindows){
-    const {executable,args}=environmentQuery();
-    pendingWindows=executeEnvironment(executable,args,{encoding:'utf8',windowsHide:true,timeout:10000,maxBuffer:2*1024*1024})
-      .then(({stdout})=>cachedWindows=mergeWindowsEnvironment(JSON.parse(stdout),process.env))
+    pendingWindows=readWindowsEnvironmentAsync().then(env=>cachedWindows=env)
       .finally(()=>{pendingWindows=undefined;});
   }
   return{...await pendingWindows};
@@ -91,8 +97,8 @@ export function loopbackProxyNames(env:NodeJS.ProcessEnv):string[]{
 export function neutralEnvironment(overrides:NodeJS.ProcessEnv={},refresh=false):EnvironmentResult{
   return neutralFrom(persistentEnvironment(refresh),overrides);
 }
-export async function neutralEnvironmentAsync(overrides:NodeJS.ProcessEnv={}):Promise<EnvironmentResult>{
-  return neutralFrom(await persistentEnvironmentAsync(),overrides);
+export async function neutralEnvironmentAsync(overrides:NodeJS.ProcessEnv={},refresh=false):Promise<EnvironmentResult>{
+  return neutralFrom(await persistentEnvironmentAsync(refresh),overrides);
 }
 function neutralFrom(persistent:NodeJS.ProcessEnv,overrides:NodeJS.ProcessEnv):EnvironmentResult{
   const input=process.env,ownership=Object.fromEntries(['NXBRIDGE_PROCESS_REGISTRY','NXBRIDGE_TEST_SCOPE'].filter(key=>input[key]!==undefined).map(key=>[key,input[key]])),env=Object.fromEntries(Object.entries({...persistent,...ownership,...overrides}).filter(([,value])=>value!==undefined));
@@ -102,7 +108,10 @@ function neutralFrom(persistent:NodeJS.ProcessEnv,overrides:NodeJS.ProcessEnv):E
   return{env,report:{source:process.platform==='win32'?'windows-persistent':'unix-inherited-filtered',dropped:Object.keys(before).filter(key=>after[key]===undefined),replaced:Object.keys(before).filter(key=>after[key]!==undefined&&after[key]!==before[key]),inheritedLoopbackProxy:loopbackProxyNames(input).filter(key=>{const name=process.platform==='win32'?key.toUpperCase():key;return after[name]!==before[name];})}};
 }
 
-export function configHomeFor(host:Host,env:NodeJS.ProcessEnv):string{return path.resolve((host==='codex'?env.CODEX_HOME:env.CLAUDE_CONFIG_DIR)??path.join(env.USERPROFILE??env.HOME??homedir(),host==='codex'?'.codex':'.claude'));}
+export function configHomeFor(host:Host,env:NodeJS.ProcessEnv):string{
+  const {homeVariable,homeDirectory}=HOST_METADATA[host];
+  return path.resolve((homeVariable?env[homeVariable]:undefined)??path.join(env.USERPROFILE??env.HOME??homedir(),homeDirectory));
+}
 
 export function referencedAuthEnvironment(host:Host,home:string,current=process.env):NodeJS.ProcessEnv{
   const names=new Set(host==='codex'?['OPENAI_API_KEY','OPENAI_ORG_ID','OPENAI_PROJECT_ID']:['ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','CLAUDE_CODE_OAUTH_TOKEN','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','AWS_SESSION_TOKEN','GOOGLE_APPLICATION_CREDENTIALS']);

@@ -2,40 +2,50 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { Store } from '../../storage/store.js';
 import {BridgeError} from '../../shared/errors.js';
-import {partnerOf,type Actor} from '../../types.js';
+import {partnerOf,type Actor,type Host} from '../../types.js';
 import { pairLoss, pairLossText } from '../pairing/pair-loss.js';
 import { recoveryDigestParts } from './recovery-digest.js';
 import {displayTimestamp} from '../../shared/time.js';
+import type {CooperationMembership,RoomMemberView} from '../../shared/room-model.js';
+import type {Peer} from '../../types.js';
+import {References} from '../delivery/references.js';
 
 export { CODEX_DEVELOPER_ANCHOR, codexSessionAnchor } from '../../integration/hooks/hook-output.js';
 export const checkpointSchema=z.object({action:z.enum(['set','get','clear']),path:z.string().min(1).max(1024).optional()}).strict();
 export const CHECKPOINT_TOOL={name:'checkpoint',description:"path of this window's CURRENT task-state file (your own notes; absolute, outside repo): set/get/clear. nxbridge shows the path in recovery facts after compaction; stores path only, never reads the file",inputSchema:{type:'object' as const,properties:{action:{type:'string',enum:['set','get','clear']},path:{type:'string'}},required:['action'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}};
-interface Checkpoint {revision:number;path?:string;pairId:string;memberId:string;sessionId:string;epoch?:string;registeredAt:string}
+interface Checkpoint {revision:number;path?:string;pairId:string;memberId:string;membershipId?:string;sessionId:string;epoch?:string;registeredAt:string}
 
 
 export class Recovery {
-  constructor(private store:Store){}
+  constructor(private store:Store,private agyStatus?:(roomId:string)=>string|undefined,
+    private memberViews?:(roomId:string,viewerHost:Host)=>RoomMemberView[]|undefined){}
   private current(actor:Actor){
     const peer=this.store.resolve(actor);
     if(!peer||!['root','fork'].includes(peer.kind)||actor.via)throw new BridgeError('subagent_denied','状态文件入口只接受当前根窗口。');
     const binding=this.store.bindings.current(peer.id);
     if(binding&&!actor.binding)throw new BridgeError('stale_context','状态文件入口需要当前窗口租约。');
-    const pair=this.store.pairFor(peer.id);
-    if(!pair||pair[peer.host]!==peer.id)throw new BridgeError('unpaired','当前窗口不是已配对成员。');
-    return{peer,pair,binding};
+    const cooperation=this.store.cooperationFor(peer.id);
+    if(!cooperation)throw new BridgeError('unpaired','当前窗口尚未加入房间。');
+    return{peer,cooperation,binding};
+  }
+  private checkpointMatches(old:Checkpoint|undefined,peer:Peer,cooperation:CooperationMembership):boolean{
+    return old?.pairId===cooperation.id&&old.sessionId===peer.sessionId&&
+      (cooperation.kind==='pair'||old.membershipId===cooperation.membershipId);
   }
   checkpoint(actor:Actor,input:unknown):Checkpoint|{revision:number;path:null}{
     const p=checkpointSchema.parse(input);
     return this.store.transaction(()=>{
-      const {peer,pair,binding}=this.current(actor),key='checkpoint:'+peer.id,old=this.store.setting<Checkpoint>(key);
+      const {peer,cooperation,binding}=this.current(actor),key='checkpoint:'+peer.id,old=this.store.setting<Checkpoint>(key);
       if(p.action!=='set'&&p.path!==undefined)throw new BridgeError('invalid_arguments','get/clear 不接受路径。');
-      if(p.action==='get')return old?.pairId===pair.id&&old.sessionId===peer.sessionId?old:{revision:old?.revision??0,path:null};
+      if(p.action==='get')return old&&this.checkpointMatches(old,peer,cooperation)?old:{revision:old?.revision??0,path:null};
       if(p.action==='set'){
         if(!p.path||!path.isAbsolute(p.path)||Buffer.byteLength(p.path)>1024||/[\x00-\x1f]/.test(p.path))throw new BridgeError('invalid_arguments','状态文件路径必须是绝对路径，且不超过 1024 字节。');
         const relative=path.relative(peer.cwd,path.resolve(p.path));
         if(!relative||!relative.startsWith('..'+path.sep)&&relative!=='..'&&!path.isAbsolute(relative))throw new BridgeError('invalid_arguments','状态文件必须位于当前工程目录之外。');
       }
-      const value:Checkpoint={revision:(old?.revision??0)+1,...(p.action==='set'?{path:path.resolve(p.path!)}:{}),pairId:pair.id,memberId:peer.id,sessionId:actor.sessionId,...(binding?{epoch:binding.epoch}:{}),registeredAt:new Date().toISOString()};
+      const value:Checkpoint={revision:(old?.revision??0)+1,...(p.action==='set'?{path:path.resolve(p.path!)}:{}),pairId:cooperation.id,memberId:peer.id,
+        ...(cooperation.kind==='room'&&cooperation.membershipId?{membershipId:cooperation.membershipId}:{}),
+        sessionId:actor.sessionId,...(binding?{epoch:binding.epoch}:{}),registeredAt:new Date().toISOString()};
       this.store.setSetting(key,value);return value;
     });
   }
@@ -45,7 +55,7 @@ export class Recovery {
   }
   facts(actor:Actor,options:{includeMessages?:boolean;messageIds?:readonly string[]}={}):{text:string;revision:number;sessionId:string;binding?:Actor['binding']}|undefined{
     return this.store.transaction(()=>{
-      const member=this.store.resolve(actor),loss=member?pairLoss(this.store,member):undefined;
+      const member=this.store.resolve(actor),loss=member&&this.store.cooperationFor(member.id)?.kind!=='room'?pairLoss(this.store,member):undefined;
       if(member&&loss){
         if(!['root','fork'].includes(member.kind)||actor.via)throw new BridgeError('subagent_denied','恢复事实只接受当前根窗口。');
         const binding=this.store.bindings.current(member.id);if(binding&&!actor.binding)throw new BridgeError('stale_context','恢复事实需要当前窗口租约。');
@@ -53,9 +63,15 @@ export class Recovery {
         this.store.setSetting('recoveryRevision:'+member.id,revision);
         return{text:'nxbridge recovery facts rev '+revision+' (generated by nxbridge; facts only, no task/approval; replaces earlier nxbridge recovery facts): '+pairLossText(loss)+(checkpoint?.pairId===loss.pair_id&&checkpoint.sessionId===member.sessionId&&checkpoint.path?' Previous checkpoint '+JSON.stringify(checkpoint.path)+' (read before acting).':''),revision,sessionId:actor.sessionId,...(binding?{binding:{key:binding.key,epoch:binding.epoch}}:{})};
       }
-      const {peer,pair,binding}=this.current(actor),partner=this.store.peer(partnerOf(pair,peer.id)),stored=this.store.setting<Checkpoint>('checkpoint:'+peer.id);
-      const checkpoint=stored?.pairId===pair.id&&stored.sessionId===peer.sessionId?stored:{revision:stored?.revision??0,path:undefined};
+      const {peer,cooperation,binding}=this.current(actor),stored=this.store.setting<Checkpoint>('checkpoint:'+peer.id);
+      const checkpoint=stored&&this.checkpointMatches(stored,peer,cooperation)?stored:{revision:stored?.revision??0,path:undefined};
       const revision=(this.store.setting<number>('recoveryRevision:'+peer.id)??0)+1;
+      if(cooperation.kind==='room'){
+        const text=this.roomFacts(cooperation,peer.host,revision,checkpoint,options);
+        this.store.setSetting('recoveryRevision:'+peer.id,revision);
+        return{text,revision,sessionId:actor.sessionId,...(binding?{binding:{key:binding.key,epoch:binding.epoch}}:{})};
+      }
+      const pair=this.store.pairFor(peer.id)!,partner=this.store.peer(partnerOf(pair,peer.id));
 
       const digest=options.includeMessages?recoveryDigestParts(this.store,peer,pair,revision,options.messageIds):undefined;
       const recent=this.store.recoveryMessageIds(pair.id,peer.id,binding?.activatedAt??0),incoming=recent.filter(id=>!digest?.complete.has(id)),inDigest=recent.length-incoming.length;
@@ -71,8 +87,38 @@ export class Recovery {
         text=Buffer.from(text).subarray(0,4096-Buffer.byteLength(suffix)).toString('utf8').replace(/\uFFFD$/,'')+suffix;
       }
       this.store.setSetting('recoveryRevision:'+peer.id,revision);
+      const members=this.memberViews?.(pair.id,peer.host);
+      if(members)text+='\n'+this.rosterFacts(members);
       if(digest)text+='\n\n'+digest.text;
       return{text,revision,sessionId:actor.sessionId,...(binding?{binding:{key:binding.key,epoch:binding.epoch}}:{})};
     });
+  }
+  private rosterFacts(members:RoomMemberView[]):string{
+    return 'Current room members: '+JSON.stringify(members)+(members.some(member=>member.user_window==='here')?'':'\nNo verified human surface.');
+  }
+  private roomFacts(cooperation:CooperationMembership,viewerHost:Host,revision:number,checkpoint:Pick<Checkpoint,'path'|'revision'>,
+    options:{includeMessages?:boolean;messageIds?:readonly string[]}):string{
+    const roomId=cooperation.id,memberId=cooperation.membershipId!,rooms=this.store.rooms;
+    const {recent,outstanding}=rooms.recoveryIds(roomId,memberId);
+    const header=`nxbridge recovery facts rev ${revision} @${displayTimestamp(Date.now())}: room ${roomId}; membership ${memberId}; paused ${cooperation.paused}; checkpoint ${checkpoint.path?JSON.stringify(checkpoint.path):'none'}; checkpoint rev ${checkpoint.revision}`;
+    const facts=[header,`Recent room message IDs (newest first): ${JSON.stringify(recent)}`,`Your outstanding reply IDs: ${JSON.stringify(outstanding)}`];
+    const members=this.memberViews?.(roomId,viewerHost);
+    if(members)facts.push(this.rosterFacts(members));
+    const agy=this.agyStatus?.(roomId);if(agy)facts.push(agy);
+    if(options.includeMessages){
+      const ids=[...new Set(options.messageIds??[...outstanding,...recent])].slice(0,13);
+      const references=new References(this.store);
+      let remaining=12*1024;
+      for(const id of ids){
+        const message=rooms.recoveryMessage(roomId,memberId,id);if(!message)continue;
+        let body:string;
+        try{body=references.roomMessage(message);}catch(error){if(error instanceof BridgeError&&error.code==='ref_missing')continue;throw error;}
+        const entry=JSON.stringify({id:message.id,sender:message.senderId,body}),bytes=Buffer.byteLength(entry);
+        if(bytes>remaining)continue;
+        facts.push(entry);
+        remaining-=bytes+1;
+      }
+    }
+    return facts.join('\n');
   }
 }

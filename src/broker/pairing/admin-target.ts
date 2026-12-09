@@ -3,7 +3,7 @@ import {BridgeError} from '../../shared/errors.js';
 import {type Actor,type Host} from '../../types.js';
 
 export interface TargetSelector {
-  actor?:Actor;pair_id?:string;peer_id?:string;session_id?:string;
+  actor?:Actor;pair_id?:string;peer_id?:string;session_id?:string;target_member_id?:string;expected_membership_id?:string;
   native?:{host:Host;pid:number;procStart:string};
 }
 

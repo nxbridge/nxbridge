@@ -5,12 +5,46 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { fixture } from './support/broker-fixture.js';
 import { temporary } from './support/temporary.js';
 import { CodexDaemons, daemonRegistration, type DaemonDomain } from '../hosts/codex/codex-daemon.js';
-import { authorizeDaemonWake, daemonContextChanged, daemonWakeAuthorized, observeDaemonContext } from '../hosts/codex/daemon-wake.js';
+import { authorizeDaemonWake, authorizeRoomDaemonWake, daemonContextChanged, daemonWakeAuthorized, observeDaemonContext } from '../hosts/codex/daemon-wake.js';
 import { processIdentity } from '../process/process.js';
 import { normalizedHome } from '../integration/hooks/session-bindings.js';
 import { daemonDelivery } from '../broker/delivery/delivery-guidance.js';
 import type { CodexThread } from '../hosts/codex/adapter.js';
 import { HEALTH_WAKE_NOTICE } from '../types.js';
+import { registration } from './support/registration.js';
+
+test('守护进程的旧授权只保留原位升级时的 Codex 成员代次',t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),oldScope=f.store.rooms.room(pair.id)!;
+  const third=f.store.register(registration('codex','new-daemon-room-member'));
+  const room=f.store.rooms.promotePair(pair.id,third.id,oldScope.revision);
+  const key='daemonWakeConsent:'+room.id;
+  for(const consent of [{source:'selection'},{source:'selection',memberId:f.x.id,membershipId:f.store.cooperationFor(f.x.id)?.membershipId}]){
+    f.store.setSetting(key,consent);
+    assert.equal(daemonWakeAuthorized(f.store,room,f.x),true);
+    assert.equal(daemonWakeAuthorized(f.store,room,third),false);
+  }
+  f.store.rooms.leave(room.id,f.x.id,room.revision);
+  f.store.rooms.join(room.id,f.x.id,f.store.rooms.room(room.id)!.revision);
+  assert.equal(daemonWakeAuthorized(f.store,room,f.x),false);
+  f.store.setSetting(key,{source:'selection'});
+  assert.equal(daemonWakeAuthorized(f.store,room,f.x),false);
+});
+
+test('组队明确选择的 daemon 窗口仅允许对应的成员代次，多个成员授权互不覆盖',t=>{
+  const f=fixture(t),domain={configHome:f.broker.home,pid:process.pid,procStart:'fixture-generation',address:'unix://formation-daemon'};
+  const register=(id:string)=>f.store.register(daemonRegistration({id,cwd:f.c.cwd,source:'cli',status:{type:'idle'}},domain));
+  const first=register('first-selected'),second=register('second-selected'),room=f.store.rooms.create([f.c.id,first.id,second.id]);
+  authorizeRoomDaemonWake(f.store,first);
+  assert.equal(daemonWakeAuthorized(f.store,room,first),true);
+  assert.equal(daemonWakeAuthorized(f.store,room,second),false);
+  authorizeRoomDaemonWake(f.store,second);
+  assert.equal(daemonWakeAuthorized(f.store,room,first),true);
+  assert.equal(daemonWakeAuthorized(f.store,room,second),true);
+  f.store.rooms.leave(room.id,first.id,room.revision);
+  f.store.rooms.join(room.id,first.id,f.store.rooms.room(room.id)!.revision);
+  assert.equal(daemonWakeAuthorized(f.store,room,first),false);
+  assert.equal(daemonWakeAuthorized(f.store,room,second),true);
+});
 
 test('同一 daemon 路线的空闲证据立即重开复查，迟到的忙碌结果与旧路线脉冲均不覆盖当前证据',async t=>{
   const f=fixture(t),native=await processIdentity(process.pid);

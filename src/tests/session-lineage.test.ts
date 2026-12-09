@@ -36,7 +36,7 @@ test('会话迁移保留旧配对、成员、消息及调用幂等，重复打�
     CREATE UNIQUE INDEX one_current_pair ON pairs(archived) WHERE archived=0; PRAGMA user_version=4`);
   for(const p of [c,x])db.prepare('INSERT INTO peers VALUES(?,?,?,?)').run(p.id,p.host,p.sessionId,JSON.stringify(p));
   db.exec("INSERT INTO pairs VALUES('pair-old','member-c','member-x',0,0,42)");db.close();
-  let store=new Store(file);const pair=store.currentPair()!,before=store.peers(),message=store.accept(pair,store.peer(c.id),'迁移后仍可回复','original');
+  let store=Store.openBroker(file);const pair=store.currentPair()!,before=store.peers(),message=store.accept(pair,store.peer(c.id),'迁移后仍可回复','original');
   const c2=store.register(window('claude','c2',20)),x2=store.register(window('codex','x2',21));store.pair(c2.id,x2.id);store.close();
   store=new Store(file);t.after(async()=>{store.close();await temp.cleanup();});
   assert.equal(store.pairFor(c.id)?.id,'pair-old');assert.deepEqual(store.peers().slice(0,2),before);
@@ -52,12 +52,12 @@ for(const action of ['ABORT','ROLLBACK'])test('失败迁移整笔回滚，解除
     INSERT INTO settings VALUES('keep','42',0);
     CREATE TRIGGER fail_migration BEFORE UPDATE ON settings BEGIN SELECT RAISE(${action},'fixture failure'); END;
     PRAGMA user_version=4`);db.close();
-  assert.throws(()=>new Store(file),/fixture failure/);
+  assert.throws(()=>Store.openBroker(file),/fixture failure/);
   db=new DatabaseSync(file);assert.equal(db.prepare('PRAGMA user_version').get()?.user_version,4);
   assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='window_bindings'").get(),undefined);
   assert.match(String(db.prepare("SELECT sql FROM sqlite_master WHERE name='peers'").get()?.sql),/UNIQUE/);
   db.exec('DROP TRIGGER fail_migration');db.close();
-  const store=new Store(file);t.after(async()=>{store.close();await temp.cleanup();});assert.equal(store.setting('keep'),42);
+  const store=Store.openBroker(file);t.after(async()=>{store.close();await temp.cleanup();});assert.equal(store.setting('keep'),42);
 });
 
 test('两端清空、分支、切回旧会话均保留窗口成员与搭档，旧调用失效',t=>{
@@ -89,13 +89,40 @@ test('结束原因随旧窗口租约保存，普通 hook 先登记后继也保�
   for(const reason of ['reset','switch'] as const){
     const old=actor(store,c.id);store.endContext(old,reason);
 
-    store.register(window('claude',old.sessionId,10));store.endContext(actor(store,c.id));
+    store.register(window('claude',old.sessionId,10));
+    const ending=store.bindings.current(c.id)!;
+    assert.equal(ending.transitioning,true);
+    assert.equal(store.endBoundContext(ending,'unknown',Date.now()),false);
     const next='after-'+reason;store.register(window('claude',next,10));
     assert.equal(store.bindings.lineage(c.id).at(-1)?.reason,reason);
     assert.equal(store.contextNotices(x.id).at(-1)?.reason,reason);
     assert.throws(()=>store.endContext(old,reason),{code:'stale_context'});
     store.register(window('claude','later-'+reason,10));assert.equal(store.bindings.lineage(c.id).at(-1)?.reason,'unknown');
   }
+});
+
+test('Claude 同会话明确恢复保留租约，旧结束和旧开始都不能改变新边界',t=>{
+  const store=new Store(':memory:');t.after(()=>store.close());
+  let now=1000;t.mock.method(Date,'now',()=>now);
+  const peer=store.register(window('claude','continued',10)),initial=store.bindings.current(peer.id)!;
+  now=1110;
+  assert.equal(store.endBoundContext(initial,'switch',1100),true);
+  now=1120;
+  store.register(window('claude','continued',10));
+  assert.equal(store.bindings.current(peer.id)?.transitioning,true);
+  assert.equal(store.bindings.current(peer.id)?.observedAt,1120);
+  assert.equal(store.bindings.current(peer.id)?.lifecycleBoundaryAt,1100);
+  assert.throws(()=>store.register(window('claude','continued',10,{contextStart:true,boundaryStartedAt:1090})),{code:'stale_context'});
+  now=1140;
+  store.register(window('claude','continued',10,{contextStart:true,boundaryStartedAt:1130}));
+  const reopened=store.bindings.current(peer.id)!;
+  assert.equal(reopened.transitioning,false);
+  assert.equal(reopened.epoch,initial.epoch);
+  assert.equal(reopened.lifecycleBoundaryAt,1130);
+  assert.equal(store.endBoundContext(initial,'unknown',1115),false);
+  assert.deepEqual(store.bindings.current(peer.id),reopened);
+  now=1160;
+  assert.equal(store.endBoundContext(reopened,'reset',1150),true);
 });
 
 test('同一会话明确恢复后旧结束原因作废，不污染随后真正切换的上下文',t=>{
@@ -111,6 +138,33 @@ test('同一会话明确恢复后旧结束原因作废，不污染随后真正�
       assert.equal(store.bindings.lineage(peer.id).at(-1)?.reason,'unknown');
     }
   }
+});
+
+test('经典钩子新激活租约后仍接受同一次 Claude 恢复的较早 Mod 起点',t=>{
+  const store=new Store(':memory:');t.after(()=>store.close());
+  let now=1000;t.mock.method(Date,'now',()=>now);
+  const peer=store.register(window('claude','resumed',10));
+  now=1100;store.register(window('claude','other',10,{contextStart:true,boundaryStartedAt:1090}));
+  now=1200;store.register(window('claude','resumed',10,{contextStart:true,boundaryStartedAt:1180}));
+  const classic=store.bindings.current(peer.id)!;
+  now=1230;store.register(window('claude','resumed',10,{contextStart:true,boundaryStartedAt:1190}));
+  const mod=store.bindings.current(peer.id)!;
+  assert.equal(mod.epoch,classic.epoch);
+  assert.equal(mod.lifecycleBoundaryAt,1190);
+  assert.throws(()=>store.register(window('claude','resumed',10,{contextStart:true,boundaryStartedAt:1189})),{code:'stale_context'});
+  assert.equal(store.endBoundContext(mod,'switch',1189),false);
+  assert.deepEqual(store.bindings.current(peer.id),mod);
+});
+
+test('没有窗口租约的旧 Claude 结束请求不能结束恢复同一会话的新原生窗口',t=>{
+  const store=new Store(':memory:');t.after(()=>store.close());
+  const peer=store.register(window('claude','shared',10)),old=actor(store,peer.id);
+  store.adopt(peer.id,window('claude','shared',11,{contextStart:true}));
+  const replacement=store.bindings.current(peer.id)!;
+  assert.notEqual(replacement.epoch,old.binding!.epoch);
+  assert.equal(store.endContext({host:'claude',sessionId:'shared',callId:'bare-end'},'switch'),false);
+  assert.throws(()=>store.endContext(old,'switch'),{code:'stale_context'});
+  assert.deepEqual(store.bindings.current(peer.id),replacement);
 });
 
 for(const state of ['online','offline','archived'] as const)test('同窗口恢复另一成员的'+state+'历史不迁移配对',t=>{
@@ -170,12 +224,16 @@ test('托管启动接续临时成员时保留原生租约、沿袭、子代理�
 test('App Server 首次原生调用补齐唯一旧路由，歧义或代次冲突不能另建配对',async t=>{
   const {store,broker,c}=fixture(t);
   const x=store.register(registration('codex','native-route',{endpoint:{mode:'app-server',address:'unix://route-a',epoch:'route-a',pid:null,procStart:null}})),pair=store.pair(c.id,x.id);
-  const input=registration('codex','native-route',{endpoint:{mode:'embedded',address:'',epoch:'mcp',pid:101,procStart:'native-generation',processKind:'app-server'}});
+  const input=registration('codex','native-route',{endpoint:{mode:'embedded',address:'',epoch:'mcp',pid:101,procStart:'native-generation',processKind:'app-server',mcpForm:true}});
   assert.equal((await broker.dispatch('mcp.register',input) as any).id,x.id);assert.equal(store.pairFor(x.id)?.id,pair.id);
   assert.equal(store.endpoint(x.id)?.native?.pid,101);assert.equal(store.peers().filter(p=>p.sessionId==='native-route').length,1);
-  const legacy={...input,endpoint:{...input.endpoint,processKind:undefined,configHome:'/legacy-mcp-home'}};
+  assert.equal(store.endpoint(x.id)?.mcpForm,true);
+  const legacy={...input,endpoint:{...input.endpoint,processKind:undefined,configHome:'/legacy-mcp-home',mcpForm:undefined}};
   assert.equal((await broker.dispatch('mcp.register',legacy) as any).id,x.id,'旧 MCP 类型缺失不能把已核验 App Server 建成另一前台窗口');
   assert.equal(store.bindings.current(x.id),undefined);assert.equal(store.peers().filter(p=>p.sessionId==='native-route').length,1);
+  assert.equal(store.endpoint(x.id)?.mcpForm,true,'同代次旧登记省略能力时不能抹掉原观察');
+  await broker.dispatch('mcp.register',{...input,endpoint:{...input.endpoint,mcpForm:false}});
+  assert.equal(store.endpoint(x.id)?.mcpForm,false,'明确不支持的原生观察会替换旧能力');
   await assert.rejects(broker.dispatch('mcp.register',{...input,endpoint:{...input.endpoint,pid:102}}),{code:'ambiguous_context'});
   store.register(registration('codex','native-route',{endpoint:{mode:'app-server',address:'unix://route-b',epoch:'route-b',pid:null,procStart:null}}));
   await assert.rejects(broker.dispatch('mcp.register',{...input,endpoint:{...input.endpoint,pid:103}}),{code:'ambiguous_context'});

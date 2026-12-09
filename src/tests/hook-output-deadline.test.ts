@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { temporary } from './support/temporary.js';
 import {PACKAGE_ROOT} from '../shared/package-location.js';
 import { WAKE_NOTICE, HEALTH_WAKE_NOTICE } from '../types.js';
+import {CLAUDE_END_FAILURE} from '../integration/hooks/hook-output.js';
 
 async function invoke(script:string,input:unknown,options:{age?:number;openStdin?:boolean;code?:number;splitInput?:boolean;closeStdout?:boolean}={}){
   const start=performance.now(),child=spawn(process.execPath,['--no-warnings','--input-type=module','-e',script],{env:{...process.env,NXBRIDGE_HOOK_STARTED_AT:String(Date.now()-(options.age??0))},windowsHide:true,stdio:['pipe','pipe','pipe']});
@@ -75,6 +76,11 @@ test('hook 输出管道断开时返回失败，不确认未送达的回执',{ski
 test('Claude 命令 hook 的等待受宿主截止时间约束',async()=>{
   const value=await invoke(script('async()=>new Promise(()=>{})','claude'),{hook_event_name:'SessionStart'},{age:8800});
   assert.match(value.result.systemMessage,/timed out after 10s/);assert.ok(value.wall<2000,JSON.stringify(value));
+});
+
+test('Claude 结束钩子的未确认操作在原生退出截止前如实报告',async()=>{
+  const end=await invoke(script('async()=>new Promise(()=>{})','claude'),{hook_event_name:'SessionEnd',reason:'clear'},{age:600,code:1});
+  assert.equal(end.out,'');assert.equal(end.err.trim(),CLAUDE_END_FAILURE);assert.ok(end.wall<1500,JSON.stringify(end));
 });
 
 test('退出保护器用 stderr 和退出码1，SessionStart 保留锚点，控制命令仍拦截',{timeout:20000},async()=>{

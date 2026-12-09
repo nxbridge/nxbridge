@@ -57,15 +57,15 @@ export class TurnEndCoordinator {
       store.setSetting('turnEndUpgrade:1',true);
     });
   }
-  private members(peer:Peer):Members|undefined {
-    const pair=this.store.pairFor(peer.id);if(!pair)return;
+  private members(peer:Peer,pair=this.store.pairFor(peer.id)):Members|undefined {
+    if(!pair)return;
     const members=pairMemberIds(pair).map(id=>this.store.peer(id));
     const background=members.find(member=>member.owner==='nxbridge'),foreground=members.find(member=>member.owner==='user');
     if(!background||!foreground||!members.every(member=>['root','fork'].includes(member.kind)))return;
     return{pair,background,foreground};
   }
-  private role(peer:Peer):Role|undefined {
-    const members=this.members(peer);if(!members)return;
+  private role(peer:Peer,members=this.members(peer)):Role|undefined {
+    if(!members)return;
     const {background,foreground}=members;
     if(!background.sessionId||!foreground.sessionId)return;
     const source=this.store.endpoint(background.id),target=this.store.endpoint(foreground.id);
@@ -93,8 +93,8 @@ export class TurnEndCoordinator {
     const endpoint=this.store.endpoint(peer.id),value=this.store.setting<ForegroundState>(noticeForegroundKey(peer.id));
     return JSON.stringify([endpoint?turnNativeScope(peer,endpoint):peer.sessionId,value?.edge??'initial']);
   }
-  private fact(peer:Peer):Fact|undefined {
-    const value=this.store.setting<Fact>(factKey(peer.id));return value?.version===1&&value.sessionId===peer.sessionId&&value.pairId===this.store.pairFor(peer.id)?.id?value:undefined;
+  private fact(peer:Peer,pairId=this.store.pairFor(peer.id)?.id):Fact|undefined {
+    const value=this.store.setting<Fact>(factKey(peer.id));return value?.version===1&&value.sessionId===peer.sessionId&&value.pairId===pairId?value:undefined;
   }
   recoverAtStartup(current:()=>boolean):void {
     this.startupCurrent=current;
@@ -258,7 +258,7 @@ export class TurnEndCoordinator {
   }
   private observeFact(peer:Peer,value:Intervention):void {
     if(!value.backgroundId)return;
-    const fact=this.store.setting<Fact>(factKey(value.backgroundId)),pair=this.store.pairFor(peer.id);
+    const fact=this.store.setting<Fact>(factKey(value.backgroundId)),pair=this.store.legacyPairFor(peer.id);
     if(fact?.state!=='completed'||fact.turnId!==value.backgroundTurnId||fact.pairId!==pair?.id)return;
     fact.observed=fact.turnId;
     this.cancel({pair,background:this.store.peer(value.backgroundId),foreground:peer},fact);
@@ -380,7 +380,9 @@ export class TurnEndCoordinator {
     if(endpoint&&value?.id===noticeId&&value.scope===turnNativeScope(peer,endpoint)&&!value.entered){value.entered=true;this.store.setSetting(segmentKey(peer.id),value);}
   }
   consumeQueued(peer:Peer,noticeId:string,turnId?:string):boolean {
-    const role=this.role(peer),value=this.store.setting<Intervention>(segmentKey(peer.id)),fact=role?this.fact(role.background):undefined;
+
+    const pair=this.store.legacyPairFor(peer.id),role=pair?this.role(peer,this.members(peer,pair)):undefined;
+    const value=this.store.setting<Intervention>(segmentKey(peer.id)),fact=role?this.fact(role.background,role.pair.id):undefined;
 
     if(value?.kind==='notice'&&value.id===noticeId&&value.entered)return !!role&&peer.id===role.foreground.id&&
       value.scope===turnNativeScope(peer,role.target)&&!!turnId&&value.turnId===turnId&&fact?.noticeId===noticeId&&
@@ -389,7 +391,6 @@ export class TurnEndCoordinator {
       value.scope!==turnNativeScope(peer,role.target)||fact?.noticeId!==noticeId||fact.state!=='completed'||
       fact.scope!==turnNativeScope(role.background,role.source)||this.gate(role.background,role.foreground,peer.id)||
       !this.budget.reservedAllowed(value.authority,value.id,value.scope)){
-      const pair=this.store.pairFor(peer.id);
       if(pair&&value?.kind==='notice'&&value.id===noticeId)this.store.transaction(()=>this.notSubmitted(peer,this.notices.outcome(pair.id,peer.id,noticeId,'pending'),turnId));
       return false;
     }

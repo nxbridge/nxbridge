@@ -101,7 +101,8 @@ export async function preparePartnerOpen(host:Host,options:TargetSelector&{inter
     ...(refused?{hook_restart_refused:refused}:{})},{home,timeout:40000});
   let result=await request(options);
   if(host!=='codex'||!result.hookRestart)return result;
-  const refresh=result.hookRestart as CodexOpenRestart,target={peer_id:refresh.peer_id,pair_id:refresh.pair_id,session_id:refresh.session_id};
+  const refresh=result.hookRestart as CodexOpenRestart,target={peer_id:refresh.peer_id,pair_id:refresh.pair_id,session_id:refresh.session_id,
+    ...(refresh.membership_id?{expected_membership_id:refresh.membership_id}:{})};
   process.stderr.write('nxbridge：先按原会话重启后台 Codex，加载新的 hooks 信任（会话和历史保留）…\n');
   let refused=false;
   try{

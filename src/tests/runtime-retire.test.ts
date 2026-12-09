@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {fixture, lifecycle} from './support/broker-fixture.js';
 import {BridgeError} from '../shared/errors.js';
 import {unknownContainerFixture} from './unknown-container-fixture.js';
-import {forgetOwnedProcess,ownedProcesses,processRegistryDirectory} from '../process/owned-processes.js';
-import {saveManagedRuntime,runtimeFor,type ManagedRuntime} from '../hosts/managed-runtimes.js';
+import {forgetOwnedProcess,ownedProcesses,ownedRecordState,processRegistryDirectory} from '../process/owned-processes.js';
+import {removeManagedRuntime,saveManagedRuntime,runtimeFor,type ManagedRuntime} from '../hosts/managed-runtimes.js';
 import {managedMarker} from '../install/installation.js';
 import {existsSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
@@ -13,6 +13,10 @@ import {atomicJson} from '../shared/files.js';
 import {managedRecoveryKey, type ManagedIncident} from '../broker/recovery/managed-recovery.js';
 import {CodexAdapter} from '../hosts/codex/adapter.js';
 import {codexRecycleRuntimeGeneration} from '../hosts/codex/codex-recycle.js';
+import {retirementAdapter,unregisteredCodex} from './support/unregistered-codex.js';
+import {ownedProcessState,stopOwnedProcess} from '../process/process-stop.js';
+import {delay} from '../shared/time.js';
+import {linuxOwnsLoopbackListener} from '../ipc/unix-socket.js';
 
 function unpairedReplacement(t:TestContext){
   const f=fixture(t),home=f.broker.home,pair=f.store.pair(f.c.id,f.x.id),route=f.store.endpoint(f.x.id)!;
@@ -33,6 +37,116 @@ function unpairedReplacement(t:TestContext){
   f.store.unpair(pair.id);
   return {...f,old,fresh};
 }
+
+test('原生提交前离开的成员仅释放自己的 App Server，保留无关的空闲和忙碌后台',async t=>{
+  const f=fixture(t),home=f.broker.home,peer=f.store.placeholder('codex',home);
+  const idle=f.store.placeholder('codex',home),busy=f.store.placeholder('codex',home);
+  const [selected,unrelatedIdle,unrelatedBusy]=await Promise.all([
+    unregisteredCodex(t,home,peer,'empty'),unregisteredCodex(t,home,idle,'empty'),unregisteredCodex(t,home,busy,'busy')
+  ]);
+  const adapter=retirementAdapter(t,home,f.broker.config,selected,unrelatedIdle,unrelatedBusy);
+  t.mock.method(f.codex,'releaseRuntime',adapter.releaseRuntime.bind(adapter));
+  assert.equal(f.store.endpoint(peer.id),undefined);
+  assert.deepEqual(await lifecycle(f.broker).releaseOwned([peer.id]),[]);
+  assert.equal(runtimeFor(home,{id:selected.id}),undefined);
+  for(const runtime of [unrelatedIdle,unrelatedBusy]){
+    assert.equal(runtimeFor(home,{id:runtime.id})?.value.id,runtime.id);
+    assert.equal(await ownedProcessState({pid:runtime.pid!,startedAt:runtime.procStart!}),'alive');
+  }
+});
+
+for(const threads of ['idle','busy','multiple'] as const)test(`仅回收本次未经登记的空白 Codex 创建（${threads}）`,async t=>{
+  const f=fixture(t),home=f.broker.home,peer=f.store.placeholder('codex',home);
+  const runtime=await unregisteredCodex(t,home,peer,threads,true);
+  const adapter=retirementAdapter(t,home,f.broker.config,runtime);
+  t.mock.method(f.codex,'releaseRuntime',adapter.releaseRuntime.bind(adapter));
+  const key='implicitPartner:'+f.c.id,reservation={peerId:peer.id,sessionId:f.c.sessionId,creationPending:true,creationRuntimeId:runtime.id};
+  f.store.setSetting(key,reservation);
+  const notes=await lifecycle(f.broker).releaseOwned([peer.id]);
+  if(threads==='idle'){
+    assert.deepEqual(notes,[]);
+    assert.equal(f.store.setting(key),undefined);
+    assert.equal(runtimeFor(home,{id:runtime.id}),undefined);
+  }else{
+    assert.match(notes.join(),/无法归属于本次空白创建/);
+    assert.deepEqual(f.store.setting(key),reservation);
+    assert.equal(await ownedProcessState({pid:runtime.pid!,startedAt:runtime.procStart!}),'alive');
+  }
+});
+
+test('缺少旧预约的代次证据时保留预约，有精确容器退出证据时可结算',async t=>{
+  const f=fixture(t),home=f.broker.home,peer=f.store.placeholder('codex',home);
+  const setting='implicitPartner:'+f.c.id,old={peerId:peer.id,sessionId:f.c.sessionId};
+  f.store.setSetting(setting,old);
+  const refused=await f.broker.dispatch('runtime.retire',{peer_id:peer.id}) as {released:boolean;notes:string[]};
+  assert.equal(refused.released,false);
+  assert.match(refused.notes.join(),/缺少可核验的原生归属/);
+  assert.equal(f.store.peer(peer.id).launchFailure?.code,'creation_evidence_missing');
+  assert.deepEqual(f.store.setting(setting),old);
+  const status:any=await f.broker.dispatch('status',{});
+  const held=status.capabilities.retirements.find((row:any)=>row.peerId===peer.id);
+  assert.equal(held?.code,'creation_evidence_missing');
+  assert.equal(held.action,undefined);
+
+  const runtime=await unregisteredCodex(t,home,peer,'empty',true);
+  f.store.setSetting(setting,{...old,creationPending:true,creationRuntimeId:runtime.id});
+  const group=ownedProcesses(home).records.find(record=>record.proof.launchId===runtime.id&&record.role==='codex-runtime')!;
+  await stopOwnedProcess({pid:runtime.pid!,startedAt:runtime.procStart!});
+  const until=Date.now()+6000;
+  while(await ownedRecordState(group)!=='dead'){assert.ok(Date.now()<until,'隔离容器仍存活');await delay(50);}
+  removeManagedRuntime(runtimeFor(home,{id:runtime.id})!);
+  const confirmed=await f.broker.dispatch('runtime.retire',{peer_id:peer.id}) as {released:boolean};
+  assert.equal(confirmed.released,true);
+  assert.equal(f.store.setting(setting),undefined);
+});
+
+test('继续和回收排队核验，成员离房后只完成仍获授权的回收',async t=>{
+  const f=fixture(t),home=f.broker.home,peer=f.store.placeholder('codex',home),manager=lifecycle(f.broker);
+  const pair=f.store.pair(f.c.id,peer.id),key='implicitPartner:'+f.c.id,id=randomUUID();
+  saveManagedRuntime(home,{id,owner:managedMarker(home),kind:'owned',state:'ready',endpoint:'ws://127.0.0.1:45550',peerId:peer.id,createdAt:Date.now()});
+  f.store.setSetting(key,{peerId:peer.id,sessionId:f.c.sessionId,creationPending:true,creationRuntimeId:id});
+  let enter!:()=>void,allow!:()=>void,calls=0;
+  const entered=new Promise<void>(resolve=>{enter=resolve;}),continueCheck=new Promise<void>(resolve=>{allow=resolve;});
+  const release:CodexAdapter['releaseRuntime']=async(_refs,_address,_peers,options)=>{
+    if(++calls===1){enter();await continueCheck;}
+    assert.ok(options?.unregistered?.settled);options.unregistered.guard();options.unregistered.settled();return undefined;
+  };
+  t.mock.method(f.codex,'releaseRuntime',release);
+  const continuing=manager.reconcileUnregisteredCreation(peer,'continue');
+  await Promise.race([entered,continuing.then(()=>assert.fail('尚未开始核验'))]);
+  f.store.unpair(pair.id);
+  const retiring=manager.reconcileUnregisteredCreation(peer,'retire');
+  assert.equal(calls,1);
+  allow();
+  await assert.rejects(continuing,{code:'retirement_authority_changed'});
+  await retiring;
+  assert.equal(calls,2);
+  assert.equal(f.store.setting(key),undefined);
+});
+
+test('Codex 实际创建方法在提交线程前绑定空闲运行时，并保留断连时的创建凭据',async t=>{
+  const f=fixture(t),home=f.broker.home,peer=f.store.placeholder('codex',home);
+  const runtime=await unregisteredCodex(t,home,peer,'create-disconnect');
+  if(process.platform==='linux'){
+    assert.equal(linuxOwnsLoopbackListener(runtime.endpoint,runtime.pid!),true);
+    assert.equal(linuxOwnsLoopbackListener(runtime.endpoint,process.pid),false);
+  }
+  const adapter=retirementAdapter(t,home,f.broker.config,runtime);
+  t.mock.method(adapter,'ensureEndpoint',async()=>runtime.endpoint);
+  let submissions=0;
+  const create=()=>adapter.create(peer,undefined,undefined,'bypass',scope=>{
+    submissions++;
+    assert.equal(runtimeFor(home,{id:runtime.id})?.value.unregisteredCreation,undefined);
+    assert.equal(scope?.runtimeId,runtime.id);
+  });
+  await assert.rejects(create(),{code:'disconnected',uncertain:true});
+  const pending=runtimeFor(home,{id:runtime.id})?.value.unregisteredCreation;
+  assert.ok(pending?.attempt);
+  assert.equal(pending.cwd,peer.cwd);
+  await assert.rejects(create(),{code:'session_unverified'});
+  assert.equal(submissions,1);
+  assert.deepEqual(runtimeFor(home,{id:runtime.id})?.value.unregisteredCreation,pending);
+});
 
 test('解除配对回收订阅核验中尚未登记路由的替代代次',async t=>{
   const f=unpairedReplacement(t),home=f.broker.home,adapter=new CodexAdapter(f.broker.config,home);

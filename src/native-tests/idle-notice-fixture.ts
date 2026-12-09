@@ -86,8 +86,14 @@ export async function verifyNativeIdleNotice(t:TestContext,linked:boolean,repeat
     const db=new DatabaseSync(path.join(home,'nxbridge.db')),elapsed=idleNoticeMinutes*60000+120001;try{
       db.exec('PRAGMA busy_timeout=300');db.exec('BEGIN IMMEDIATE');
 
-      db.prepare('UPDATE pairs SET created_at=created_at-? WHERE claude=? AND codex=?').run(elapsed,c.id,x.id);
-      db.prepare('UPDATE messages SET created_at=created_at-?,updated_at=updated_at-? WHERE sender IN (?,?)').run(elapsed,elapsed,c.id,x.id);
+      if(Number(db.prepare('PRAGMA user_version').get()!.user_version)>=6){
+        db.prepare('UPDATE rooms SET created_at=created_at-? WHERE id IN (SELECT id FROM pairs WHERE claude=? AND codex=?)').run(elapsed,c.id,x.id);
+        db.prepare('UPDATE room_messages SET created_at=created_at-? WHERE sender_id IN (?,?)').run(elapsed,c.id,x.id);
+        db.prepare('UPDATE message_recipients SET updated_at=updated_at-? WHERE message_id IN (SELECT id FROM room_messages WHERE sender_id IN (?,?))').run(elapsed,c.id,x.id);
+      }else{
+        db.prepare('UPDATE pairs SET created_at=created_at-? WHERE claude=? AND codex=?').run(elapsed,c.id,x.id);
+        db.prepare('UPDATE messages SET created_at=created_at-?,updated_at=updated_at-? WHERE sender IN (?,?)').run(elapsed,elapsed,c.id,x.id);
+      }
       for(const peer of [c,x]){
         const row=db.prepare('SELECT data FROM peers WHERE id=?').get(peer.id)!,data=JSON.parse(row.data as string);data.stateSince-=elapsed;db.prepare('UPDATE peers SET data=? WHERE id=?').run(JSON.stringify(data),peer.id);
         const key='replyContract:'+peer.id,contract=db.prepare('SELECT value FROM settings WHERE key=?').get(key)!;const value=JSON.parse(contract.value as string);value.at-=elapsed;db.prepare('UPDATE settings SET value=? WHERE key=?').run(JSON.stringify(value),key);

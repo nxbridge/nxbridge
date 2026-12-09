@@ -1,5 +1,6 @@
 import {BridgeError,DeliveryError,describeError} from '../../shared/errors.js';
 import { storageError, type StoragePhase } from '../../storage/storage-errors.js';
+import {HOSTS,type Host} from '../../shared/host-metadata.js';
 
 
 export const errors:Record<string,string>={
@@ -16,6 +17,10 @@ export const errors:Record<string,string>={
   ambiguous_partner:'nothing sent: several unpaired windows here; ask user which; commit only explicit choice via select_partner; never choose yourself',partner_missing:'no partner; implicit start disabled',unpaired:'this window not paired',
   selection_required:'nothing sent: existing unpaired window(s) require user confirmation, even a single candidate; show candidates + delivery limits; commit only explicit user choice via select_partner (selection_id + key); never choose yourself',
   selection_expired:'selection expired/changed; nothing sent; resend for fresh choices',selection_declined:'nothing sent: user declined; dont resend unless user asks',
+
+
+  creation_evidence_missing:"start result can't be proven (ownership or exit proof missing or unverifiable, eg older nxbridge records); original work kept + nxbridge won't create another; clears only if the original session reappears or its exit is verified, no forced clear; tell user; other windows unaffected",
+  session_unverified:"waiting for native session verification; nxbridge won't create another; user can run `nxbridge room resume --room <room ID>` to re-check; details in nxbridge status",
   bootstrap_required:'nothing sent/started: AI may run `nxbridge bootstrap`; it proves independent launch before handover. if refused, tell user: open normal PowerShell outside Claude/Codex, run `nxbridge bootstrap`, then resend',
   lineage_unverified:'held: this window has an earlier partner whose state cant be verified yet; nxbridge retries, msg kept; still unverified -> user picks via nxbridge pair',
   lineage_choice:'nothing sent: this conversation still runs in another window paired with your earlier partner (or several match); no new partner started. tell user to pick via nxbridge pair, or close the other window',
@@ -33,12 +38,44 @@ export const errors:Record<string,string>={
   claude_start_pending:'claude start pending; check cwd trust/plugin',ambiguous_background:'background handle not unique',ambiguous_endpoint:'multiple live endpoints; human must select',
   claude_background_unavailable:'claude launcher cannot control bg sessions; human: open claude normally in same cwd; queued msgs kept, delivered after registration',
   resume_identity_mismatch:'resume identity mismatch; keep pair, check duplicate session',invalid_endpoint:'endpoint must be unix:// or ws(s)://',
+  agy_mcp_unverified:'Gemini room session identity is unverified',agy_route_changed:'Gemini room session changed; check current status',
+  room_unavailable:'room features are unavailable in this coordinator',room_images_unavailable:'image attachments are unavailable in this coordinator',
+  room_membership_changed:'room membership changed; check status',room_respondent_required:'choose one other room member to answer',
+  formation_changed:'room formation changed; check the pending plan',formation_expired:'room plan and its draft expired',
+  formation_lease_changed:'the native form was superseded; only its latest user response can commit',
+  formation_choice_required:'only a user choice in the native form can commit this room plan',
+  formation_candidate_not_ready:'room not formed: a chosen session lacks current rules; plan kept; user may pick another option',
+  formation_route_requires_choice:'message not saved: the addressee depends on the selected window; form the room with choose_partner first, then send to a current member',
+  formation_already_in_room:'already in a room; use choose_partner with mode=grow to invite eligible hosts',
+
+  formation_human_required:"room plan needs this window's user to confirm in the native form; nothing committed; never confirm or choose yourself",
+
+  formation_user_window_required:'room forming needs a user-opened native root window; this session cannot start or confirm it; if needed tell the user via the member the user talks to',
+
+  formation_pending:'a room plan is already pending for this session; this request did nothing; reopen it for the user with choose_partner (the user decides)',
+
+  formation_choice_not_required:'this room plan has no member choice to make; check its status (it may already be formed)',
+
+  formation_member_changed:"a chosen member's session changed; its launch reservation lapsed; nothing started; reopen the room form for the user with choose_partner",
+
+  formation_origin_changed:'originating window or its native permissions changed; launch reservation lapsed; nothing started; reopen the room form from the current window',
+
+  formation_program_unverified:'host launch entry is not a usable program file; nothing started; tell user (nxbridge doctor shows details)',
+
+  formation_unavailable:'room forming is not available in this coordinator; nothing changed',
+
+  host_disabled:'this host is turned off in nxbridge config (hosts.<host>.enabled=false); nothing sent or started; only the user can turn it back on in config',
+
+  composer_unverified:'this window could not verify the user typed this; nothing done; ask the user to retry from the input box (if it repeats: reload plugins)',
+  image_ref_unavailable:'image reference is unavailable to this member',image_source_unavailable:'this native prompt has no verified image source',
+  ref_pending:'image capture is pending. The message has not been sent.',
+  native_request_expired:'the native request has ended or belongs to a different window',native_request_claimed:'this native request already has an open form',
   app_server_start_failed:'app-server start failed; see codex log',invalid_config:'invalid nxbridge config',identity_unavailable:'OS identity unavailable',
   cli_shim:'use native binary or JS entry, not shell shim',cli_missing:'native CLI missing',process_missing:'session process exited',codex_process_missing:'codex process identity unavailable',
   input_too_large:'input too large',disconnected:'connection lost; check delivery before retry',timeout:'confirmation timeout; check delivery before retry',
   idempotency_conflict:'same call id has different input',paused:'pair paused',question_pending:'q already pending in pair (max 1): yours -> wait for result; partner\'s -> answer_question or escalate, no counter-ask',
   ambiguous_questions:'question ids/text must be unique',not_question_party:'not a question party',not_question_respondent:'only respondent can answer',
-  question_expired:'q ended or pair changed/paused; no late answers',question_mismatch:'question echo differs from saved snapshot',invalid_upgrade:'invalid escalation: omit answers; codex answering -> needs_user + rationale; claude answering codex q -> ask_user',
+  question_expired:'q ended or pair changed/paused; no late answers',question_mismatch:'question echo differs from saved snapshot',invalid_upgrade:'invalid escalation: user must decide -> action=needs_user + rationale, omit answers',
   awaiting_user:'native user answer pending; dont answer or reopen',invalid_answer:'all answers + rationale required',invalid_source:'user answer requires active native escalation',
   incomplete_answer:'answer every question, no extras',invalid_choice:'answer must be exact listed option label',question_missing:'question not found',peer_missing:'session not found',
   peer_already_paired:'session already paired',invalid_pair:'pair independent claude/codex roots only',pair_exists:'pair exists; human must explicitly replace',
@@ -54,14 +91,16 @@ export const errors:Record<string,string>={
 export const MODEL_ERROR_FALLBACK='call failed (unmapped nxbridge error); tell user (originating window)';
 export const referenceDeny=(reason:string)=>`nxref not expanded: ${reason}; fix ref or inline text`;
 
-export function modelError(error:unknown):{code:string;message:string;uncertain?:boolean;phase?:StoragePhase;operation?:string;sqliteCode?:number;enable_command?:string}{
+export function modelError(error:unknown):{code:string;message:string;user_text?:string;host?:Host;uncertain?:boolean;phase?:StoragePhase;operation?:string;sqliteCode?:number;enable_command?:string}{
   error=storageError(error,'sqlite');
-  const detail=error as {code?:unknown;message?:unknown;uncertain?:boolean;phase?:StoragePhase;operation?:string;sqliteCode?:number;enable_command?:unknown;issues?:{path:unknown[];message:string}[]};
+  const detail=error as {code?:unknown;message?:unknown;model_message?:string;user_text?:string;host?:unknown;uncertain?:boolean;phase?:StoragePhase;operation?:string;sqliteCode?:number;enable_command?:unknown;issues?:{path:unknown[];message:string}[]};
   const code=error instanceof BridgeError?error.code:typeof detail?.code==='string'?detail.code:detail?.issues?'invalid_arguments':'tool_error';
   const enable_command=code==='member_disabled'&&typeof detail.enable_command==='string'?detail.enable_command:undefined;
-  const message=detail?.issues?'invalid args: '+detail.issues.map(i=>`${i.path.join('.')||'$'}: ${i.message.replace(/\s+/g,' ')}`).join('; '):['disconnected','timeout'].includes(code)?
-    `${code==='disconnected'?'connection lost':'confirmation timeout'}; ${detail?.uncertain===true?'outcome unknown, may have applied; resend may duplicate':'no unconfirmed write; retry ok'}`:enable_command?`nxbridge is off for this member; nothing sent or started; pair + queued msgs kept; human re-enables in an independent terminal: ${enable_command}`:code==='process_identity_unknown'&&typeof detail.message==='string'?errors[code]+'; '+detail.message:errors[code]??MODEL_ERROR_FALLBACK;
-  return{code,message,...(enable_command?{enable_command}:{}),...(code==='storage_busy'?{uncertain:detail.uncertain!==false}:error instanceof DeliveryError||typeof detail?.uncertain==='boolean'?{uncertain:detail.uncertain===true}:{}),...(detail.phase?{phase:detail.phase}:{}),...(detail.operation?{operation:detail.operation}:{}),...(detail.sqliteCode===undefined?{}:{sqliteCode:detail.sqliteCode})};
+  const user_text=detail?.user_text;
+  const host=HOSTS.find(host=>host===detail?.host);
+  const message=detail?.model_message??(detail?.issues?'invalid args: '+detail.issues.map(i=>`${i.path.join('.')||'$'}: ${i.message.replace(/\s+/g,' ')}`).join('; '):['disconnected','timeout'].includes(code)?
+    `${code==='disconnected'?'connection lost':'confirmation timeout'}; ${detail?.uncertain===true?'outcome unknown, may have applied; resend may duplicate':'no unconfirmed write; retry ok'}`:enable_command?`nxbridge is off for this member; nothing sent or started; pair + queued msgs kept; human re-enables in an independent terminal: ${enable_command}`:code==='process_identity_unknown'&&typeof detail.message==='string'?errors[code]+'; '+detail.message:errors[code]??MODEL_ERROR_FALLBACK);
+  return{code,message,...(user_text?{user_text}:{}),...(host?{host}:{}),...(enable_command?{enable_command}:{}),...(code==='storage_busy'?{uncertain:detail.uncertain!==false}:error instanceof DeliveryError||typeof detail?.uncertain==='boolean'?{uncertain:detail.uncertain===true}:{}),...(detail.phase?{phase:detail.phase}:{}),...(detail.operation?{operation:detail.operation}:{}),...(detail.sqliteCode===undefined?{}:{sqliteCode:detail.sqliteCode})};
 }
 
 export function errorLine(error:unknown,withModelMessage=true):string{

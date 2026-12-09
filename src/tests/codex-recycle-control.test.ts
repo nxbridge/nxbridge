@@ -9,7 +9,7 @@ import { managedMarker } from '../install/installation.js';
 import { Store } from '../storage/store.js';
 import { BridgeError, RuntimeRecoveryHold } from '../shared/errors.js';
 import { DeliveryHealth } from '../broker/health/delivery.js';
-import { deliveryHealthKey } from '../broker/health/contracts.js';
+import { deliveryHealthKey,type RuntimeNotice } from '../broker/health/contracts.js';
 import { CodexRecycleControl } from '../broker/recovery/codex-recycle-control.js';
 import { ManagedRecovery } from '../broker/recovery/managed-recovery.js';
 import { RECYCLE_CLEANUP_USER_STEP } from '../broker/stuck-session-text.js';
@@ -17,13 +17,15 @@ import type { CodexRecycle, CodexRecycleWork } from '../broker/recovery/codex-re
 import { registration } from './support/registration.js';
 import { temporary } from './support/temporary.js';
 
-function recycleFixture(t:TestContext,initialWork:CodexRecycleWork,loadedUnleased=false){
+function recycleFixture(t:TestContext,initialWork:CodexRecycleWork,loadedUnleased=false,roomMode=false){
   const home=temporary(t),store=new Store(':memory:');
   const rollout=path.join(home,'rollout.jsonl');
   t.after(()=>store.close());
   const target=store.register({...registration('codex','recycle-root'),cwd:home,owner:'nxbridge'} as ReturnType<typeof registration>);
   store.updatePeer(target.id,{owner:'nxbridge',state:'ready'});
   const peer=store.peer(target.id),sender=store.register(registration('claude','originating-root')),pair=store.pair(sender.id,peer.id);
+  const agy=roomMode?store.register(registration('agy','room-agy')):undefined;
+  if(agy)store.rooms.promotePair(pair.id,agy.id,store.rooms.room(pair.id)!.revision);
   const old={runtimeId:randomUUID(),endpoint:'ws://127.0.0.1:12345',pid:111,procStart:'old'};
   const fresh={runtimeId:randomUUID(),endpoint:'ws://127.0.0.1:12346',pid:222,procStart:'fresh'};
   const replacement:ManagedRuntime={id:fresh.runtimeId,endpoint:fresh.endpoint,pid:fresh.pid,procStart:fresh.procStart,owner:managedMarker(home),
@@ -71,13 +73,13 @@ function recycleFixture(t:TestContext,initialWork:CodexRecycleWork,loadedUnlease
     admission:()=>({input,runtime:replacement,receipts:[],policy:{source:'persisted'}}),subscribe:()=>{effects.subscriptions++;},
   })} as unknown as CodexAdapter;
   const makeControl=()=>new CodexRecycleControl({home,store,codex,recovery,delivery,stopped:()=>draining,scope:()=>pair.id,
-    incident:target=>recovery.observe(target,pair,endpoint),noExternalHolder:async()=>{checkingHolders?.();},
+    incident:target=>recovery.observe(target,agy?store.cooperationFor(target.id)!:pair,endpoint),noExternalHolder:async()=>{checkingHolders?.();},
     fold:(_target,receipt)=>{store.transition(receipt.messageId,'contextObserved');}});
   let control=makeControl();
   const hold=loadedUnleased?Object.assign(new RuntimeRecoveryHold('owned_subscription_waiting','等待原生订阅'),{recycleEvidence:'loaded_unleased'}):
     new RuntimeRecoveryHold('native_thread_wedged','原生工作不可用');
   assert.equal(control.noteHold(peer,hold),true);
-  return {store,peer,sender,pair,old,fresh,get recovery(){return recovery;},delivery,get control(){return control;},effects,rollout,finalized,
+  return {store,peer,sender,agy,pair,old,fresh,get recovery(){return recovery;},delivery,get control(){return control;},effects,rollout,finalized,
     reopenControl:(restartRecovery=false)=>{if(restartRecovery)recovery=new ManagedRecovery(store);control=makeControl();},
     failProfileCleanup:(value:boolean)=>{failProfileCleanup=value;},
     timeOutObservation:(value:typeof observeTimeout)=>{observeTimeout=value;},
@@ -102,6 +104,47 @@ function recycleFixture(t:TestContext,initialWork:CodexRecycleWork,loadedUnlease
     exitBeforeObserve:()=>{oldAlive=false;observeFailed=true;},
     notices:(part:'decision'|'result')=>delivery.peek(pair.id,sender.id).filter(notice=>notice.kind?.startsWith('codex_recycle_'+part+':'))};
 }
+
+for(const rejoin of [false,true])test('房间按实际投递账本回收并核对同意方成员代次：'+rejoin,async t=>{
+  const work={activeTurnIds:['active'],progress:'stalled',roles:[],unresolved:[]} as const;
+  const f=recycleFixture(t,{...work,activeTurnIds:[...work.activeTurnIds],roles:[],unresolved:[]},false,true),agy=f.agy!;
+  const {message,deliveries}=f.store.rooms.accept({roomId:f.pair.id,senderId:agy.id,callId:'房间来信',body:'保留原文',
+    expectedRevision:f.store.rooms.room(f.pair.id)!.revision,addressees:[{peerId:f.peer.id,replyRequired:false}]});
+  const delivery=deliveries.find(copy=>copy.peerId===f.peer.id)!;
+  assert.ok(f.store.rooms.claim(delivery,'原代次',0));
+  assert.ok(f.store.rooms.transition(delivery,'unknown',{expected:{attempts:1,epoch:'原代次'}}));
+  const fact=f.store.recycleDeliveryFacts(f.pair.id,f.peer.id).find(copy=>copy.id===message.id);
+  assert.equal(fact?.from,agy.id);
+  assert.equal(fact?.state,'unknown');
+  await f.advanceStable();
+  const incident=f.recovery.get(f.peer.id)!,stage=incident.recycle;
+  assert.equal(stage?.phase,'awaiting_partner');
+  if(stage?.phase!=='awaiting_partner')throw Error('未返回待确认的回收证据');
+  for(const recipient of [f.sender,agy])assert.ok(f.delivery.peek(f.pair.id,recipient.id).some(notice=>notice.kind?.startsWith('room:codex_recycle_decision:')));
+  const approval={incidentId:incident.id,evidenceRevision:stage.basis.decision.revision,reason:'已核对原任务',
+    by:'partner' as const,requester:{memberId:agy.id,sessionId:agy.sessionId!,membershipId:f.store.cooperationFor(agy.id)!.membershipId}};
+  if(rejoin)f.observeHook(()=>{
+    f.observeHook();
+    f.store.rooms.leave(f.pair.id,agy.id);
+    f.store.rooms.join(f.pair.id,agy.id);
+  });
+  await f.advanceStable(approval);
+  assert.equal(f.effects.stops,rejoin?0:1);
+  assert.equal(f.effects.launches,rejoin?0:1);
+  assert.equal(f.store.rooms.delivery({messageId:message.id,membershipId:delivery.membershipId})?.state,'unknown');
+  if(!rejoin){
+    const ready=f.recovery.get(f.peer.id)?.recycle;
+    assert.equal(ready?.phase,'ready',JSON.stringify(ready));
+    if(ready?.phase!=='ready')throw Error('未结算替代后台');
+    assert.deepEqual(ready.attempt.ledger.uncertain,[{id:message.id,senderId:agy.id}]);
+    assert.equal(f.store.recycleDeliveryFacts(f.pair.id,f.peer.id).find(copy=>copy.id===message.id)?.from,agy.id);
+    assert.equal(f.store.rooms.message(message.id)?.senderId,agy.id);
+    const results=(id:string)=>f.store.setting<{notices:RuntimeNotice[]}>(deliveryHealthKey(f.pair.id,id))!
+      .notices.filter(notice=>notice.kind?.startsWith('room:codex_recycle_result:'));
+    assert.equal(results(f.sender.id).some(notice=>notice.affectedMessageIds?.includes(message.id)),false);
+    assert.equal(results(agy.id).some(notice=>notice.affectedMessageIds?.includes(message.id)),true,JSON.stringify(results(agy.id)));
+  }
+});
 
 for(const keyPrefix of ['managedRuntimeConflict:','managedSessionConflict:'])for(const opened of [false,true])test(keyPrefix+' 持续多分钟且协调器重建，不反复创建 L2 事故或通知：'+opened,async t=>{
   let now=Date.now();t.mock.method(Date,'now',()=>now);

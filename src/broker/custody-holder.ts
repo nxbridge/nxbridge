@@ -12,6 +12,7 @@ import {remainingTime} from '../shared/time-budget.js';
 import type {CustodySeal,ParkedCustody} from './broker-custody.js';
 import {observeStartupReservation,startupReservationDeadline} from './broker-startup.js';
 import {custodyPrepareRejected} from '../shared/custody-rejection.js';
+import {ROOM_SCHEMA_MANIFEST_ENTRY} from '../shared/room-schema-version.js';
 import {custodyAddress,custodyDeadlines,custodyPrepareSchema,CUSTODY_LIMIT_MS,CUSTODY_MANIFEST_ENTRY,generationSchema,sameGeneration,type CustodyDescriptor,type CustodyGeneration} from './custody-protocol.js';
 
 type Phase='prepared'|'draining'|'sealing'|'sealed'|'claimed'|'closed';
@@ -25,7 +26,7 @@ export class CustodyHolder {
   private pending=false;
   private current?:Offer;
   private closed=false;
-  constructor(private home:string,private old:CustodyGeneration,private seal:Seal,private abandoned:()=>void){}
+  constructor(private home:string,private old:CustodyGeneration,private seal:Seal,private abandoned:()=>void,private roomLedger=false){}
   get inProgress():boolean{return this.pending||this.current!==undefined;}
   async prepare(raw:unknown):Promise<CustodyDescriptor>{
     if(this.closed||this.pending||this.current)throw new BridgeError('handoff_busy','协调器正在关闭或已有交接。');
@@ -42,7 +43,8 @@ export class CustodyHolder {
       if(!installationEnabled(this.home))throw custodyPrepareRejected('installation_disabled');
       if(pointer?.buildId!==request.buildId)throw custodyPrepareRejected('candidate_pointer_changed');
       if(!ownsRuntime(this.home,pointer.directory))throw custodyPrepareRejected('candidate_ownership_unverified');
-      if(!runtimeManifest(pointer.directory)?.files[CUSTODY_MANIFEST_ENTRY])throw custodyPrepareRejected('candidate_unsupported');
+      const candidate=runtimeManifest(pointer.directory);
+      if(!candidate?.files[CUSTODY_MANIFEST_ENTRY]||this.roomLedger&&!candidate.files[ROOM_SCHEMA_MANIFEST_ENTRY])throw custodyPrepareRejected('candidate_unsupported');
       const updaterState=await probe(request.updater,1500);
       if(updaterState!=='alive')throw custodyPrepareRejected(updaterState==='dead'?'updater_dead':'updater_unknown');
       if(process.platform!=='win32')await socketDirectory(this.home);

@@ -1,6 +1,8 @@
+import {embeddedSource} from "../shared/embedded-source.js";
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import {createRequire} from 'node:module';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import {rename,rm} from 'node:fs/promises';
 import path from 'node:path';
@@ -12,6 +14,7 @@ import {BridgeError} from '../shared/errors.js';
 import { resolveNodeRuntime } from './node-runtime.js';
 import { retryWindowsFileOperationAsync } from '../storage/atomic-file.js';
 import {stateDirectory} from '../storage/state-directory.js';
+import {ROOM_SCHEMA_MANIFEST_ENTRY,ROOM_SCHEMA_VERSION} from '../shared/room-schema-version.js';
 
 const execute=promisify(execFile),OWNER='nxbridge-publish-v1';
 const digest=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
@@ -69,6 +72,32 @@ export function activeRuntime(home:string):RuntimePointer|undefined{
   try{const value=readJson<RuntimePointer>(path.join(home,'bin','runtime.json'));return matchesManagedMarker(value.owner,home)?value:undefined;}catch{return;}
 }
 export function installedEntry(home:string):{node:string;entry:string}{const current=activeRuntime(home);return current?{node:resolveNodeRuntime(current.node),entry:current.entry}:{node:process.execPath,entry:CLI_PATH};}
+
+function roomLedgerPresent(home:string):boolean{
+  const file=path.join(home,'nxbridge.db');
+  if(!existsSync(file))return false;
+  const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  const db=new DatabaseSync(file,{readOnly:true,timeout:300});
+  try{return Number(db.prepare(                          embeddedSource("sql", `PRAGMA user_version`)).get()?.user_version??0)>=ROOM_SCHEMA_VERSION;}
+  finally{db.close();}
+}
+const writerUnavailable=()=>new BridgeError('schema_newer','当前账本需要支持房间的协调器，请使用支持此账本的 nxbridge 版本。');
+
+export function assertRuntimeLedgerCompatibility(home:string,manifest:RuntimeManifest):void{
+  if(!manifest.files[ROOM_SCHEMA_MANIFEST_ENTRY]&&roomLedgerPresent(home))throw writerUnavailable();
+}
+
+export function installedBrokerEntry(home:string):{node:string;entry:string}{
+  const current=activeRuntime(home);
+  if(!current)return{node:process.execPath,entry:CLI_PATH};
+  const node=resolveNodeRuntime(current.node);
+  if(runtimeManifest(current.directory)?.files[ROOM_SCHEMA_MANIFEST_ENTRY]||!roomLedgerPresent(home))return{node,entry:current.entry};
+
+  const previous=current.previous,manifest=previous&&runtimeManifest(previous.directory);
+  if(previous&&manifest?.buildId===previous.buildId&&manifest.files[ROOM_SCHEMA_MANIFEST_ENTRY]&&ownsRuntime(home,previous.directory))
+    return{node,entry:path.join(previous.directory,'nxbridge.mjs')};
+  throw writerUnavailable();
+}
 export function publishSource(home:string,from?:string):{directory:string;repair:boolean}{
   if(from){const directory=path.resolve(from);return{directory:runtimeManifest(directory)?directory:path.join(directory,'publish'),repair:false};}
   if(!runtimeManifest(PACKAGE_ROOT))return{directory:path.join(PACKAGE_ROOT,'publish'),repair:false};
@@ -95,6 +124,7 @@ export function verifyPublish(root:string,contents?:Map<string,Buffer>):RuntimeM
 export async function stageRuntime(home:string,source:string):Promise<RuntimeCandidate>{
   const manifest=runtimeManifest(source);
   if(!manifest)throw new BridgeError('publish_missing','没有找到构建好的 publish 目录。请在工程目录里先运行 npm run build:publish，或用 --from 指定一个 publish 目录。');
+  assertRuntimeLedgerCompatibility(home,manifest);
   const {buildId,version}=manifest,root=path.join(home,'runtime'),directory=path.join(root,buildId),entry=path.join(directory,'nxbridge.mjs');
   if(!inside(root,directory)||!sameDirectory(path.dirname(directory),root))throw new BridgeError('publish_invalid','发布构建编号不能包含目录路径。');
   stateDirectory(root);

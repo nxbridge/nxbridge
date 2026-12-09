@@ -1,11 +1,9 @@
-import type { Message, Peer } from '../../types.js';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { homedir } from 'node:os';
 import {markdownInline,markdownProse,trimTrailingPunctuation} from './markdown-spans.js';
 
 export interface FileReference { path:string; start?:number; end?:number }
-export type DeliveryMessage = Message & { hint?:string;notice?:boolean;noticeSource?:string;beforeSubmit?:(deadline?:number)=>Promise<boolean>;senderSnapshot?:()=>Peer };
 
 function unsafeWindowsPath(value:string):boolean{
   const windows=value.replaceAll('/','\\');

@@ -606,18 +606,22 @@ for(const failure of ['timeout','busy','guard','plain','stale'] as const)test('�
   assert.equal(hostingRecord(store,store.peer(peer.id))?.verificationError,undefined);
 });
 
-for(const outcome of ['ended','replaced','success'] as const)test('接管结束或替换后不复活迟到核验失败，已发请求的有效成功仍接纳：'+outcome,async t=>{
+for(const outcome of ['ended','replaced','success','room-success','room-rejoined'] as const)test('接管回执核对实际订阅及原成员资格：'+outcome,async t=>{
   const home=temporary(t),id='takeover-late',file=path.join(home,'history.jsonl'),store=new Store(':memory:'),adapter=new CodexAdapter(DEFAULT_CONFIG,home);
   const broker=new Broker(store,DEFAULT_CONFIG,{codex:adapter,claude:new FakeAdapter()} as unknown as Adapters,home);
   t.after(async()=>{await broker.stop();store.close();});
-  const peer=store.register(registration('codex',id,{cwd:home})),partner=store.register(registration('claude','late-partner'));store.pair(partner.id,peer.id);
+  const peer=store.register(registration('codex',id,{cwd:home})),partner=store.register(registration('claude','late-partner'));
+  const room=outcome.startsWith('room-')?store.rooms.create([partner.id,peer.id]):undefined;
+  if(!room)store.pair(partner.id,peer.id);
+  const success=outcome==='success'||outcome==='room-success';
   store.updatePeer(peer.id,{owner:'nxbridge',state:'ready'});
   const saved={cwd:home,runtime_workspace_roots:[home],model:'model-a',model_provider:'fixture',reasoning_effort:'high',service_tier:'priority',
     approval_policy:'never',approvals_reviewer:'user',permission_profile:{type:'disabled'}};
   writeFileSync(file,row('session_meta',{id})+row('turn_context',saved),'utf8');
   const endpoint=store.endpoint(peer.id)!,runtimeId=randomUUID();Object.assign(endpoint,{runtimeId,pid:process.pid,procStart:'fixture-native',nativeSession:{transcriptPath:file}});store.saveEndpoint(endpoint);
   saveManagedRuntime(home,{id:runtimeId,peerId:peer.id,sessionId:id,configHome:home,owner:managedMarker(home),kind:'owned',state:'ready',pid:endpoint.pid!,procStart:endpoint.procStart!,
-    endpoint:endpoint.address,createdAt:Date.now()});
+    endpoint:endpoint.address,createdAt:Date.now(),
+    ...(outcome==='room-rejoined'?{sessionVerification:{sessionId:id,profile:await readSessionProfile(file,id)}}:{})});
   let foregroundAlive=true;
   const takeovers=new Takeovers(store,async rows=>rows.map(value=>value.pid===91231&&!foregroundAlive?'dead':'alive'),undefined,undefined,()=>foregroundAlive);
   const lease=takeovers.begin(store.peer(peer.id),endpoint);takeovers.claim(peer.id,lease.id,{pid:91231,procStart:'old-window'});
@@ -627,14 +631,17 @@ for(const outcome of ['ended','replaced','success'] as const)test('接管结束�
 
     foregroundAlive=false;assert.equal(await takeovers.returned(peer.id,lease.id),true);
     if(outcome==='replaced'){const next=takeovers.begin(store.peer(peer.id),endpoint);takeovers.claim(peer.id,next.id,{pid:91232,procStart:'new-window'});}
+    if(outcome==='room-rejoined'){store.rooms.leave(room!.id,peer.id);store.rooms.join(room!.id,peer.id);}
     rpc.receive({id:message.id,result:{thread:{id,path:file,status:{type:'idle'}},cwd:home,runtimeWorkspaceRoots:[home],model:'model-a',modelProvider:'fixture',
-      reasoningEffort:outcome==='success'?'high':'medium',serviceTier:'priority',approvalPolicy:'never',approvalsReviewer:'user'}});
+      reasoningEffort:success||outcome==='room-rejoined'?'high':'medium',serviceTier:'priority',approvalPolicy:'never',approvalsReviewer:'user'}});
   })().catch(error=>rpc.receive({id:message.id,error:{code:-32000,message:String(error)}}));},()=>{});
   t.after(()=>rpc.close());adapter.connect=async()=>rpc;(adapter as any).clients.set(endpoint.address,rpc);
   const attaching=adapter.attach(store.peer(peer.id),endpoint,{subscribeLoaded:()=>takeovers.codexSubscriptionGuard(store.peer(peer.id),endpoint)});
-  if(outcome==='success')await attaching;else await assert.rejects(attaching,{code:'takeover_profile_unverified'});
+  if(success)await attaching;else await assert.rejects(attaching,{code:outcome==='room-rejoined'?'session_changed':'takeover_profile_unverified'});
   assert.equal(failedEvents,0);assert.equal(hostingRecord(store,store.peer(peer.id))?.verificationError,undefined);
-  assert.equal(adapter.hasSubscription(store.peer(peer.id),store.endpoint(peer.id)!),outcome==='success');
+  assert.equal(adapter.hasSubscription(store.peer(peer.id),store.endpoint(peer.id)!),success);
+  if(outcome==='room-success')assert.equal(hostingRecord(store,store.peer(peer.id))?.policy?.approval,'never');
+  if(outcome==='room-rejoined')assert.equal(runtimeFor(home,{peerId:peer.id})?.value.sessionVerification?.sessionId,id);
 });
 
 test('普通冷恢复的核验门禁成功后解除，显式接管仍保留自己的门禁',t=>{
@@ -644,6 +651,53 @@ test('普通冷恢复的核验门禁成功后解除，显式接管仍保留自�
   f.codex.emit('sessionPolicy',{...event,policy:{source:'persisted'}});assert.equal(hostingGate(f.store,f.store.peer(f.x.id)),false);assert.equal(hostingStatus(f.store,f.store.peer(f.x.id))?.phase,'background');
   writeHosting(f.store,f.store.peer(f.x.id),{phase:'adopting'});f.codex.emit('sessionVerifying',event);f.codex.emit('sessionPolicy',{...event,policy:{source:'persisted'}});
   assert.equal(hostingGate(f.store,f.store.peer(f.x.id)),true);assert.equal(hostingStatus(f.store,f.store.peer(f.x.id))?.phase,'adopting');
+});
+
+test('房间托管按当前成员资格核验原权限，旧回执不能解除重入后的门禁',async t=>{
+  const f=fixture(t),agy=f.store.register(registration('agy','房间成员'));
+  const room=f.store.rooms.create([f.c.id,f.x.id,agy.id]);
+  const peer=f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'ready'});
+  const endpoint={...f.store.endpoint(peer.id)!,runtimeId:'同一运行时'};
+  f.store.saveEndpoint(endpoint);
+  const subject=()=>({memberId:peer.id,sessionId:peer.sessionId,runtimeId:endpoint.runtimeId,endpoint:endpoint.address,
+    membership:f.store.cooperationFor(peer.id)!});
+  const old=subject();
+  f.codex.emit('sessionVerifying',old);
+  f.codex.emit('sessionPolicy',{...old,policy:{source:'persisted'},recoveredHistory:{fragments:1,bytes:31}});
+  assert.equal(hostingGate(f.store,peer),false);
+  assert.deepEqual(hostingRecord(f.store,peer)?.policy,{source:'persisted'});
+  assert.deepEqual(hostingRecord(f.store,peer)?.historyRecovery,{fragments:1,bytes:31});
+
+  f.store.rooms.leave(room.id,peer.id);
+  f.store.rooms.join(room.id,peer.id);
+  const current=subject();
+  f.store.updatePeer(peer.id,{state:'paused',pauseReason:'restart_incomplete'});
+  f.codex.emit('sessionVerifying',current);
+  f.codex.emit('sessionVerificationFailed',{...current,error:{code:'restart_incomplete',message:'等待原订阅'}});
+  assert.throws(()=>f.codex.emit('sessionPolicy',{...old,policy:{source:'persisted'}}),{code:'session_changed'});
+  f.codex.emit('sessionVerified',old);
+  assert.equal(hostingRecord(f.store,peer)?.verificationError?.code,'restart_incomplete');
+  assert.equal(f.store.peer(peer.id).state,'paused');
+
+  f.codex.emit('sessionPolicy',{...current,policy:{source:'persisted'}});
+  f.codex.emit('sessionVerified',current);
+  assert.equal(f.store.peer(peer.id).state,'ready');
+  assert.equal(hostingRecord(f.store,peer)?.verified,true);
+  const status=await f.broker.dispatch('hosting.status',{target_member_id:peer.id}) as {hosting:{delivery_hold?:unknown}};
+  assert.equal(status.hosting.delivery_hold,undefined);
+});
+
+test('房间旧接管归还请求不能释放新租约引用的后台',async t=>{
+  const f=fixture(t);
+  const room=f.store.rooms.create([f.c.id,f.x.id]);
+  const peer=f.store.updatePeer(f.x.id,{owner:'nxbridge'});
+  const endpoint=f.store.endpoint(peer.id)!;
+  f.store.setSetting('takeover:'+peer.id,{id:'新租约',peerId:peer.id,pairId:room.id,membershipId:f.store.cooperationFor(peer.id)!.membershipId,
+    sessionId:peer.sessionId,kind:'remote',startedAt:Date.now(),adopted:{endpoint}});
+  const release=t.mock.method(f.codex,'releaseRuntime');
+  assert.equal(await lifecycle(f.broker).returnTakeover(peer.id,'旧租约'),false);
+  assert.equal(release.mock.callCount(),0);
+  assert.equal(f.store.setting<{id:string}>('takeover:'+peer.id)?.id,'新租约');
 });
 
 for(const kind of ['current','stale','user-paused','unsubscribed'] as const)test('当前原生订阅回执结清旧错误，仅解除本次重启暂停：'+kind,t=>{

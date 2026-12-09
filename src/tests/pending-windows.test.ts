@@ -20,6 +20,8 @@ test('第一轮前的新窗口是候选，发信只保存；实际对话接续�
   f.store.updatePeer(f.x.id,{state:'offline'});
   const input={window:{host:'codex' as const,pid:process.pid,procStart:native.startedAt,configHome:path.join(tmpdir(),'pending-codex')},cwd:f.c.cwd,bridge:{pid:process.pid,procStart:native.startedAt}};
   const pending=registerPendingCodex(f.store,input);assert.equal(pending.sessionId,null);assert.equal(registerPendingCodex(f.store,input).id,pending.id);
+  registerPendingCodex(f.store,{...input,mcpForm:true});
+  assert.equal(f.store.endpoint(pending.id)?.mcpForm,true,'MCP 初始化可更新尚未确认对话的窗口能力');
   assert.deepEqual(f.store.candidates('codex',f.c.cwd).map(p=>p.id),[pending.id]);
   const actor={host:'claude' as const,sessionId:'c',callId:'before-turn'},choice:any=await f.broker.dispatch('send',{actor,message:'启动前保存的任务'});
   assert.equal(choice.status,'selection_required');assert.equal(f.store.pairFor(pending.id),undefined);assert.equal(f.store.messages().length,0);
@@ -27,6 +29,9 @@ test('第一轮前的新窗口是候选，发信只保存；实际对话接续�
   const pair=f.store.pairFor(pending.id)!;assert.ok(pair);await f.broker.pump();assert.equal(f.codex.created.length,0);assert.equal(f.store.message(sent.message_id).attempts,0);
   const actual=f.store.register(registration('codex','actual',{endpoint:{mode:'embedded',address:'',epoch:'actual',pid:process.pid,procStart:native.startedAt,configHome:input.window.configHome},contextStart:true}));
   assert.equal(actual.id,pending.id);assert.equal(f.store.pairFor(actual.id)!.id,pair.id);assert.equal(f.store.endpoint(actual.id)!.pendingContext,undefined);
+  assert.equal(f.store.endpoint(actual.id)?.mcpForm,true,'首次原生对话确认保留同代次窗口的初始化能力');
+  assert.equal(registerPendingCodex(f.store,{...input,mcpForm:false}).id,actual.id);
+  assert.equal(f.store.endpoint(actual.id)?.mcpForm,false,'已绑定空闲窗口也会更新新的 MCP 能力');
 });
 
 test('resume 提案被原生对话否定时解除临时配对，旧消息保留且不借给新对话',t=>{

@@ -8,7 +8,7 @@ import { modMonitorAdmission } from '../integration/mod/mod-protocol.js';
 import {writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {temporary} from './support/temporary.js';
-import type {DeliveryMessage} from '../broker/delivery/file-references.js';
+import type {DeliveryMessage} from '../hosts/host-contract.js';
 import {writeHosting} from '../broker/recovery/session-hosting.js';
 
 for(const blocker of ['startup','hosting'] as const)test('主动健康提醒按接收方核验门禁，不因故障主体受阻而沉默：'+blocker,async t=>{

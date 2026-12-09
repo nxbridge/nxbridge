@@ -1,11 +1,13 @@
 import {fstatSync,openSync,closeSync,type BigIntStats} from 'node:fs';
+import type {RoomReceiptToken} from '../host-contract.js';
 import {currentRollout,matchesRolloutPosition,matchesRolloutSeam,observeRolloutHeader,parseCodexRolloutRecord,readRolloutSeam,rolloutChanged,rolloutPosition,rolloutReads,rolloutRecordPrefix,rolloutSeamDigest,RolloutFrames,sameRollout,sameRolloutVersion,scanRollout,settleRollout,type RolloutPosition,type RolloutRead,type RolloutSeam} from './codex-rollout.js';
 
-export interface HistoryReceipt {messageId:string;turnId:string;itemId:string;callId:string}
+export interface CodexToolReceipt {messageId:string;roomReceipt?:RoomReceiptToken}
+export interface HistoryReceipt extends CodexToolReceipt {turnId:string;itemId:string;callId:string}
 export type HistoryCursor=RolloutPosition;
 export interface HistoryEvidence {status:'supported'|'unsupported'|'unavailable';receipts:HistoryReceipt[];calls:string[];complete?:boolean;pending?:true;reason?:string;cursor?:HistoryCursor;bytesRead?:number;checkpoint?:HistoryCheckpoint}
 interface Call {count:number;receive:boolean;turnId:string}
-interface Output {count:number;ids:string[];itemId:string;afterCall:boolean}
+interface Output {count:number;ids:string[];itemId:string;afterCall:boolean;roomReceipts?:CodexToolReceipt[]}
 export interface HistoryCheckpoint {cursor:HistoryCursor;turnId:string;calls:[string,Call][];outputs:[string,Output][]}
 interface ReadOptions {cursor?:HistoryCursor;tail?:boolean;since?:number;receiptSuffix?:true;checkpoint?:boolean;resume?:HistoryCheckpoint}
 interface HistorySeek {before:number;headerEnd:number;suffix:Buffer}
@@ -70,17 +72,24 @@ export function codexOutputReceiptIds(output:unknown):string[]{
   return ids;
 }
 
-function outputReceiptIds(output:unknown,skipPlainText=false):string[]{
+export function codexToolOutputReceiptIds(output:unknown,skipPlainText=false):string[]{
+  return codexToolOutputReceipts(output,skipPlainText).map(receipt=>receipt.messageId);
+}
+export function codexToolOutputReceipts(output:unknown,skipPlainText=false):CodexToolReceipt[]{
   if(typeof output==='string'){
 
     if(skipPlainText&&!/^\s*(?:\{|\[|")/.test(output))return[];
-    try{return outputReceiptIds(JSON.parse(output),skipPlainText);}catch{return[];}
+    try{return codexToolOutputReceipts(JSON.parse(output),skipPlainText);}catch{return[];}
   }
-  if(Array.isArray(output))return output.filter(item=>item?.type==='text'||item?.type==='input_text').flatMap(item=>outputReceiptIds(item.text,skipPlainText));
+  if(Array.isArray(output))return output.filter(item=>item?.type==='text'||item?.type==='input_text').flatMap(item=>codexToolOutputReceipts(item.text,skipPlainText));
   if(!output||typeof output!=='object')return[];
   const value=output as any;
-  if(Array.isArray(value.messages)||Array.isArray(value.notices))return codexOutputReceiptIds(value);
-  return Array.isArray(value.content)?value.content.filter((item:any)=>item?.type==='text').flatMap((item:any)=>outputReceiptIds(item.text,skipPlainText)):[];
+  if(Array.isArray(value.messages)||Array.isArray(value.notices)){
+    const token=value.room_receipt,roomReceipt=typeof token?.id==='string'&&typeof token?.anchor==='string'?{id:token.id,anchor:token.anchor}:undefined;
+    const messages=codexOutputReceiptIds({messages:value.messages}).map(messageId=>({messageId,...(roomReceipt?{roomReceipt}:{})}));
+    return [...messages,...codexOutputReceiptIds({notices:value.notices}).map(messageId=>({messageId,...(roomReceipt?{roomReceipt}:{})}))];
+  }
+  return Array.isArray(value.content)?value.content.filter((item:any)=>item?.type==='text').flatMap((item:any)=>codexToolOutputReceipts(item.text,skipPlainText)):[];
 }
 const receiveCall=(item:any)=>item.type==='function_call'&&messageReadNames.has(item.name)&&(item.name.startsWith('mcp__claude__')||item.namespace==='claude');
 function damagedLine(cache:Cache):void{
@@ -99,7 +108,9 @@ function accept(cache:Cache,line:Buffer):void{
   if(item.type!=='function_call'&&item.type!=='function_call_output'||typeof item.call_id!=='string'||!item.call_id)return;
   if(item.type==='function_call'){const old=cache.calls.get(item.call_id);cache.calls.set(item.call_id,{count:(old?.count??0)+1,receive:receiveCall(item),turnId:cache.turnId});return;}
   const old=cache.outputs.get(item.call_id),call=cache.calls.get(item.call_id),valid=(item.name===undefined||messageReadNames.has(item.name))&&(item.namespace===undefined||item.namespace==='claude');
-  cache.outputs.set(item.call_id,{count:(old?.count??0)+1,afterCall:cache.calls.has(item.call_id),itemId:typeof item.id==='string'?item.id:item.call_id,ids:valid?outputReceiptIds(item.output,call?.count===1&&!call.receive&&!old):[]});
+  const receipts=valid?codexToolOutputReceipts(item.output,call?.count===1&&!call.receive&&!old):[],roomReceipts=receipts.filter(receipt=>receipt.roomReceipt);
+  cache.outputs.set(item.call_id,{count:(old?.count??0)+1,afterCall:cache.calls.has(item.call_id),itemId:typeof item.id==='string'?item.id:item.call_id,
+    ids:receipts.map(receipt=>receipt.messageId),...(roomReceipts.length?{roomReceipts}:{})});
 }
 
 export async function readCodexHistory(filename:unknown,sessionId:string,options:ReadOptions={}):Promise<HistoryEvidence>{
@@ -186,7 +197,14 @@ async function read(filename:string,sessionId:string,key:string,options:ReadOpti
       cursor:saved?rolloutPosition(stat,saved):undefined,bytesRead:seekBytes+frames.offset-before};
     if(cache.invalid)return cache.result={status:'unsupported',receipts:[],calls:[],...extra,complete:false,reason:'原生持久历史格式、行大小或目标线程无法完整核验'};
     const receipts:HistoryReceipt[]=[];
-    for(const [callId,value] of cache.outputs){const call=cache.calls.get(callId);if(!call?.receive||call.count!==1||value.count!==1||!value.afterCall)continue;for(const messageId of value.ids)receipts.push({messageId,callId,turnId:call.turnId,itemId:value.itemId});}
+    for(const [callId,value] of cache.outputs){
+      const call=cache.calls.get(callId);if(!call?.receive||call.count!==1||value.count!==1||!value.afterCall)continue;
+      const tokens=new Map(value.roomReceipts?.map(receipt=>[receipt.messageId,receipt.roomReceipt]));
+      for(const messageId of value.ids){
+        const roomReceipt=tokens.get(messageId);
+        receipts.push({messageId,callId,turnId:call.turnId,itemId:value.itemId,...(roomReceipt?{roomReceipt}:{})});
+      }
+    }
 
     return cache.result={status:'supported',receipts,calls:[...new Set([...cache.calls.keys(),...cache.outputs.keys()])],...extra,
       ...(!cache.damaged&&(frames.partial||current.size!==stat.size)?{pending:true as const}:{}),

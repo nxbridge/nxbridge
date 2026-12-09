@@ -207,7 +207,8 @@ for(const state of ['paused','needsHuman'] as const)test('统一恢复准入保�
 });
 
 for(const replaced of [false,true])test('用户观察通道异步重连'+(replaced?'不能重新激活已替换端点':'保留连接期间更新的原生证据'),async t=>{
-  const f=fixture(t),endpoint={...f.store.endpoint(f.x.id)!,bindingEpoch:'context-a',active:false};f.store.saveEndpoint(endpoint);
+  const f=fixture(t);f.store.pair(f.c.id,f.x.id);
+  const endpoint={...f.store.endpoint(f.x.id)!,bindingEpoch:'context-a',active:false};f.store.saveEndpoint(endpoint);
   let entered!:()=>void,finish!:()=>void;
   const started=new Promise<void>(resolve=>entered=resolve),gate=new Promise<void>(resolve=>finish=resolve);
   t.mock.method(f.codex,'connect',async()=>{entered();await gate;return{request:async()=>({})};});

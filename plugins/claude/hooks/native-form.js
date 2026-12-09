@@ -3,11 +3,12 @@ import { modelMessage } from './errors.js';
 let pending;
 
 
-export async function nativeForm($, questions) {
+
+export async function nativeForm($, questions, { timeoutMs } = {}) {
   const first=questions[0];
   if(!first)throw Object.assign(new Error('native form has no questions'),{model_message:'native form returned no full answers'});
   if(pending)throw new Error('nxbridge native form already open');
-  const state={questions,claimed:false,result:undefined};
+  const state={questions,claimed:false,result:undefined,...(Number.isFinite(timeoutMs)&&timeoutMs>0?{timeoutMs}:{})};
   pending=state;
   try{
     state.sessionId=await $.session.id();
@@ -25,8 +26,13 @@ export async function nativeFormCall($,e,next){
   if(!state||state.claimed||e.agentId||e.questions?.[0]?.question!==state.questions[0].question||await $.session.id()!==state.sessionId)return next(e);
   state.claimed=true;
   state.toolUseId=e.tool_use_id;
-  state.result=await next({...e,questions:state.questions});
-  return state.result;
+  if(!state.timeoutMs){state.result=await next({...e,questions:state.questions});return state.result;}
+  const stop=new AbortController();
+  try{
+    const answered=await Promise.race([next({...e,questions:state.questions}).then(result=>({result})),$.clock.sleep(state.timeoutMs,{signal:stop.signal}).then(()=>undefined,()=>undefined)]);
+    if(!answered)return{deny:'nxbridge native form timed out'};
+    state.result=answered.result;return state.result;
+  }finally{stop.abort();}
 }
 
 export function nativeFormFailure($,e,next){return pending&&!e.agentId&&e.questions?.[0]?.question===pending.questions[0].question?{deny:'nxbridge native form unavailable: '+modelMessage(next.error)}:next(e);}

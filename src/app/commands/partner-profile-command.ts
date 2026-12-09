@@ -5,7 +5,7 @@ import {BridgeError} from '../../shared/errors.js';
 import {hostLabel,type Host,type ModelProfile} from '../../types.js';
 
 export async function partnerProfileCommand(args:string[]):Promise<unknown>{
-  const host=z.enum(['codex','claude']).parse(args[0]),target:string[]=[],profile:ModelProfile={};let reset=false;
+  const host=z.enum(['codex','claude','agy']).parse(args[0]),target:string[]=[],profile:ModelProfile={};let reset=false;
   for(let index=1;index<args.length;index++){
     const flag=args[index]!;
     if(flag==='--json')continue;

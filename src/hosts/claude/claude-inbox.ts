@@ -7,8 +7,8 @@ import {type DeliveryResult,type Endpoint,type Peer} from '../../types.js';
 import {claudeHome} from '../../shared/local-paths.js';
 import {readJson} from '../../shared/files.js';
 import { liveProcess, matchesProcess, processIdentity } from '../../process/process.js';
-import type { DeliveryMessage } from '../../broker/delivery/file-references.js';
-import { modelPeerName } from '../../integration/mcp/model-output.js';
+import type { DeliveryMessage } from '../host-contract.js';
+import { memberDisplayName } from '../../shared/host-metadata.js';
 import { storageError, StorageBusyError, preSubmitError } from '../../storage/storage-errors.js';
 
 export interface SessionRecord {sessionId:string;cwd:string;procStart?:string;procStartFt?:string;pidDomain?:string;pid?:number;name?:string;status?:string;messagingSocketPath?:string}
@@ -36,11 +36,23 @@ const cleanName=(name:string)=>{const n=[...name.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{
 export const peerAddress=(address:string):string=>'uds:'+address.replace(/[^A-Za-z0-9:_/.\\-]/gu,c=>[...Buffer.from(c)].map(b=>'%'+b.toString(16).toUpperCase().padStart(2,'0')).join(''));
 export const escapeInboxBody=(body:string):string=>body.replaceAll('</cross-session-message>','&lt;/cross-session-message&gt;');
 
-export function encodePeerMessage(message:DeliveryMessage,sender:Peer,targetSession:string,replyAddress?:string):Record<string,unknown>{
-  const name=modelPeerName(sender);
 
-  const attributes=[...(replyAddress?[`from="${peerAddress(replyAddress)}"`]:[]),`from-name="${cleanName(name===`nxbridge:${sender.host}`?name:`${name} (nxbridge:${sender.host})`)}"`,...(sender.permission==='prompting'?['from-mode="prompting"']:sender.permission==='bypass'?['from-mode="bypass"']:[])];
-  const body=`[nxbridge ${message.notice?'system_notice source='+(message.noticeSource??'runtime_monitor')+' notice_id':'message_id'}=${message.id}${!message.notice&&message.replyExpected?' reply_expected':''}${message.inReplyTo?` in_reply_to=${message.inReplyTo}`:''}]\n${escapeInboxBody(message.body)}${message.hint?'\n\n'+message.hint:''}`;
+const MONITOR_NAME='nxbridge runtime monitor';
+
+export function inboxSenderName(sender:Pick<Peer,'host'|'name'|'owner'>):string{
+  if(sender.name===MONITOR_NAME)return`${MONITOR_NAME} (nxbridge:${sender.host})`;
+  const own=/^nxbridge-[0-9a-f-]{36}$/i.test(sender.name??'')?undefined:sender.name;
+  const name=memberDisplayName({...sender,name:own}).trim().replace(/\s+/gu,'-').toLowerCase();
+  return name.startsWith('nxbridge-')?name:'nxbridge-'+name;
+}
+
+export function encodePeerMessage(message:DeliveryMessage,sender:Peer,targetSession:string,replyAddress?:string):Record<string,unknown>{
+
+  const attributes=[...(replyAddress?[`from="${peerAddress(replyAddress)}"`]:[]),
+    `from-name="${message.roomSystem?'nxbridge runtime':cleanName(inboxSenderName(sender))}"`,
+    ...(!message.roomSystem&&sender.permission==='prompting'?['from-mode="prompting"']:!message.roomSystem&&sender.permission==='bypass'?['from-mode="bypass"']:[])];
+  const header=message.roomHeader??`[nxbridge ${message.notice?'system_notice source='+(message.noticeSource??'runtime_monitor')+' notice_id':'message_id'}=${message.id}${!message.notice&&message.replyExpected?' reply_expected':''}${message.inReplyTo?` in_reply_to=${message.inReplyTo}`:''}]`;
+  const body=`${header}\n${escapeInboxBody(message.body)}${message.hint?'\n\n'+message.hint:''}`;
   return{msgV:1,msg_id:message.id,uuid:message.id,session_id:targetSession,type:'user',message:{role:'user',content:`<cross-session-message ${attributes.join(' ')}>\n${body}\n</cross-session-message>`},priority:'next',...(replyAddress?{from:peerAddress(replyAddress)}:{})};
 }
 

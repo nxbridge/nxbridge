@@ -24,12 +24,13 @@ export class CodexDeliveryGate {
     const held=(code:CodexDeliveryHoldCode):CodexDeliveryHold=>({code,...codexDeliveryHoldText(code)});
     const subscription=()=>{const hold=this.hooks.subscriptionHold(peer.id);return hold&&{...held(hold.code),...(hold.reason?{reason:hold.reason}:{})};};
     if(this.hooks.paused())return held('runtime_unavailable');
-    const current=this.store.peer(peer.id),pair=this.store.pairFor(peer.id),endpoint=this.store.endpoint(peer.id);
-    if(!pair)return held('runtime_unavailable');
-    if(pair.paused)return held('pair_paused');
+    const current=this.store.peer(peer.id),membership=this.store.cooperationFor(peer.id),endpoint=this.store.endpoint(peer.id);
+    if(!membership)return held('runtime_unavailable');
+    if(membership.paused)return held('pair_paused');
     if(current.state==='paused')return held(current.pauseReason==='restart_incomplete'?'restart_incomplete':'peer_paused');
-    if(!this.hooks.enabled(pair.claude)||!this.hooks.enabled(pair.codex))return held('disabled');
-    if(current.sessionId!==peer.sessionId||expectedPairId&&pair.id!==expectedPairId||
+    const legacy=membership.kind==='pair'?this.store.pairFor(peer.id):undefined;
+    if(!this.hooks.enabled(peer.id)||legacy&&!this.hooks.enabled(legacy.claude))return held('disabled');
+    if(current.sessionId!==peer.sessionId||expectedPairId&&membership.id!==expectedPairId||
       expectedEndpoint&&(!endpoint||endpoint.epoch!==expectedEndpoint.epoch||endpoint.address!==expectedEndpoint.address||endpoint.bindingEpoch!==expectedEndpoint.bindingEpoch))
       return held('context_transition');
     const activation=this.hooks.activationHold(peer.id);if(activation)return held(activation);

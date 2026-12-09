@@ -34,6 +34,19 @@ test('共享进程内按原生线程及项目分别登记，线程元数据覆�
   assert.notEqual(windowKey(ba),windowKey({...ba,configHome:temporary(t)}));
 });
 
+test('daemon MCP 登记保存实际表单能力，普通登记保留而明确变化立即生效',async t=>{
+  const f=await setup(t),root=thread('native-form');
+  await f.client.applySnapshot(f.domain,[root]);
+  t.mock.method(f.broker.daemons,'registration',async()=>daemonRegistration(root,f.domain));
+  const input=codexIdentity({threadId:root.id,sessionId:root.id},root.cwd,{...f.domain,appServer:true,managedDaemon:true}).registration;
+  let expected:boolean|undefined;
+  for(const capability of [true,undefined,false,undefined]){
+    const peer=await f.broker.dispatch('mcp.register',{...input,endpoint:{...input.endpoint,mcpForm:capability}}) as {id:string};
+    if(capability!==undefined)expected=capability;
+    assert.equal(f.store.endpoint(peer.id)?.mcpForm,expected);
+  }
+});
+
 test('daemon 消息只在目标线程取件，空闲与忙碌均不提交队列唤醒',async t=>{
   const f=await setup(t);await f.client.applySnapshot(f.domain,[thread('a'),thread('b')]);
   const a=f.store.find('codex','a')!,b=f.store.find('codex','b')!,pair=f.store.pair(f.c.id,a.id),ba=f.store.bindings.current(a.id)!,bb=f.store.bindings.current(b.id)!;

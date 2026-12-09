@@ -67,6 +67,10 @@ export class ModReadServer {
   revoke(binding:Actor['binding']):void{
     for(const[id,capability]of this.capabilities)if(capability.actor.binding?.key===binding?.key&&capability.actor.binding?.epoch===binding?.epoch)this.remove(id);
   }
+  composer(peerId:string,endpointEpoch:string):boolean{
+    return !this.closed&&[...this.capabilities.values()].some(capability=>capability.actor.memberId===peerId
+      &&capability.endpointEpoch===endpointEpoch&&capability.receipt.composer===true);
+  }
   private reject(response:http.ServerResponse):void{
     response.writeHead(401,{'content-type':'application/json','cache-control':'no-store'});response.end('{"error":"mod_read_unavailable"}');
   }

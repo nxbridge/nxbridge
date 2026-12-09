@@ -25,6 +25,7 @@ interface Attempt {id:string;at:number;state:'claimed'|'ready'|'failed'|'unknown
 export interface RecoveryAuthorization {peerId:string;sessionId:string;configHome:string;incidentId?:string;requestId:string}
 export interface ManagedIncident {
   version:1;id:string;peerId:string;pairId:string;host:Host;sessionId:string;configHome:string;
+  membershipId?:string|null;
   openedAt:number;updatedAt:number;state:'pending'|'recovering'|'ready'|'blocked'|'exhausted'|'unknown'|'closed';preconditionCode?:string;
   proof:RecoveryProof;attempts:Attempt[];nextAt:number;precondition?:string;error?:string;
   launchPark?:LaunchPark;
@@ -142,8 +143,8 @@ export function recoveryUserStep(peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIn
       return '运行 nxbridge doctor 查看详情';
   }
 }
-export const recoverPartnerSchema=z.object({action:z.enum(['preview','retry','result','recycle']).default('preview'),incident_id:z.string().min(1).max(128).optional(),evidence_revision:z.string().min(1).max(128).optional(),reason:z.string().trim().min(1).max(800).optional()}).strict();
-export const RECOVER_PARTNER_TOOL={name:'recover_partner',description:RECOVER_PARTNER_DESCRIPTION,inputSchema:{type:'object' as const,properties:{action:{type:'string',enum:['preview','retry','result','recycle']},incident_id:{type:'string'},evidence_revision:{type:'string'},reason:{type:'string'}},additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}};
+export const recoverPartnerSchema=z.object({target_member_id:z.string().min(1).optional(),action:z.enum(['preview','retry','result','recycle']).default('preview'),incident_id:z.string().min(1).max(128).optional(),evidence_revision:z.string().min(1).max(128).optional(),reason:z.string().trim().min(1).max(800).optional()}).strict();
+export const RECOVER_PARTNER_TOOL={name:'recover_partner',description:RECOVER_PARTNER_DESCRIPTION,inputSchema:{type:'object' as const,properties:{target_member_id:{type:'string'},action:{type:'string',enum:['preview','retry','result','recycle']},incident_id:{type:'string'},evidence_revision:{type:'string'},reason:{type:'string'}},additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:false}};
 
 
 export class ManagedRecovery {
@@ -224,7 +225,7 @@ export class ManagedRecovery {
   }
   lastRecycle(peerId:string):number|undefined{return this.storage.setting('codexRecycleAt:'+peerId);}
   recordRecycle(peerId:string,at:number):void{this.storage.setSetting('codexRecycleAt:'+peerId,at);this.stable.delete(peerId);}
-  observe(peer:Peer,pair:Pair,endpoint?:Endpoint,proof:RecoveryProof={}):ManagedIncident{
+  observe(peer:Peer,pair:Pick<Pair,'id'>&{membershipId?:string|null},endpoint?:Endpoint,proof:RecoveryProof={}):ManagedIncident{
     if(!peer.sessionId)throw new BridgeError('session_missing','恢复需要原会话 ID。');
     return this.storage.transaction(()=>{
       const previous=this.get(peer.id),sourceHome=proof.configHome||endpoint?.configHome||(previous?.sessionId===peer.sessionId?previous.configHome:undefined);
@@ -234,12 +235,19 @@ export class ManagedRecovery {
       if(previous&&previous.sessionId===peer.sessionId&&previous.configHome===home&&previous.state!=='closed'&&!codexRecycleCompleted(previous)
         &&(!previous.recycle||previous.pairId===pair.id)){
 
-        const changed=!previous.recycle&&previous.pairId!==pair.id;
-        if(changed)previous.pairId=pair.id;
+        const changed=!previous.recycle&&(previous.pairId!==pair.id||previous.membershipId!==pair.membershipId);
+        if(changed){
+          if(previous.membershipId!==undefined&&previous.membershipId!==pair.membershipId){
+
+            previous.id=randomUUID();previous.noticeId=randomUUID();
+            delete previous.notice;delete previous.noticeAdmitted;delete previous.wakeAdmitted;delete previous.userAuthorization;
+          }
+          previous.pairId=pair.id;previous.membershipId=pair.membershipId;
+        }
         if(!this.reconcile(previous)&&changed)this.save(previous);
         return previous;
       }
-      const value:ManagedIncident={version:1,id:randomUUID(),peerId:peer.id,pairId:pair.id,host:peer.host,sessionId:peer.sessionId!,configHome:home,openedAt:this.now(),updatedAt:this.now(),state:'pending',proof:{endpoint:endpoint?.address,runtimeId:endpoint?.runtimeId,pid:endpoint?.pid,procStart:endpoint?.procStart,...proof,configHome:proof.configHome||endpoint?.configHome},attempts:[],nextAt:0,noticeId:randomUUID()};
+      const value:ManagedIncident={version:1,id:randomUUID(),peerId:peer.id,pairId:pair.id,membershipId:pair.membershipId,host:peer.host,sessionId:peer.sessionId!,configHome:home,openedAt:this.now(),updatedAt:this.now(),state:'pending',proof:{endpoint:endpoint?.address,runtimeId:endpoint?.runtimeId,pid:endpoint?.pid,procStart:endpoint?.procStart,...proof,configHome:proof.configHome||endpoint?.configHome},attempts:[],nextAt:0,noticeId:randomUUID()};
       this.reconciled.set(peer.id,value.id);this.stable.delete(peer.id);this.clocks.delete(peer.id);this.save(value);this.storage.event('recovery.opened',{incidentId:value.id,peerId:peer.id,sessionId:peer.sessionId});return value;
     });
   }

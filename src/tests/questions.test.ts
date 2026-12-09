@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mod} from '../integration/mod/mod-control.js';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
-import { fixture } from './support/broker-fixture.js';
+import { fixture as brokerFixture } from './support/broker-fixture.js';
 import { registration } from './support/registration.js';
 import { formatQuestion } from '../integration/mcp/presentation.js';
 import { ASK_TOOL, codexView, claudeView, questionResult } from '../integration/mcp/questions.js';
@@ -14,6 +14,23 @@ import {QUESTION_POLL_HOLD_MS} from '../shared/question-poll-budget.js';
 const cx={host:'codex' as const,sessionId:'x',callId:'ask'},cc={host:'claude' as const,sessionId:'c',callId:'answer'};
 const questions=[{id:'format',header:'格式',question:'输出哪种格式？',options:[{label:'摘要 (Recommended)',description:'结论'},{label:'完整, 详细',description:'过程'}]}];
 const claudeQuestions=Array.from({length:4},(_,i)=>({header:'第'+i+'题',question:'问题'+i,options:[{label:'甲, 乙',description:'组合',preview:'中文预览'},{label:'丙',description:'单项'}],multiSelect:true}));
+
+function fixture(...args:Parameters<typeof brokerFixture>){
+  const f=brokerFixture(...args),endpoint=f.store.endpoint(f.c.id)!;
+  f.store.saveEndpoint({...endpoint,nativeSession:{interactive:true}});
+  return f;
+}
+
+test('两成员提问核对显式回答方，不把错误地址静默交给当前搭档',async t=>{
+  const f=fixture(t);f.store.pair(f.c.id,f.x.id);
+  const outside=f.store.register(registration('claude','房间外会话'));
+  for(const to of [outside.id,'all','op'])await assert.rejects(f.broker.dispatch('question.create',{actor:cx,to,questions}),{code:'unknown_room_member'});
+  await assert.rejects(f.broker.dispatch('question.create',{actor:cx,to:f.x.id,questions}),{code:'room_respondent_required'});
+  assert.equal(f.store.questions().length,0);
+  const made=await f.broker.dispatch('question.create',{actor:cx,to:f.c.id,questions}) as {request_id:string};
+  assert.equal(f.store.question(made.request_id).to,f.c.id);
+  assert.equal((await f.broker.dispatch('question.create',{actor:cx,to:f.c.name,questions}) as {request_id:string}).request_id,made.request_id);
+});
 
 test('问题通知按秒展示，控制结果和实际截止时间保留毫秒',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-07T08:00:00.982Z')});

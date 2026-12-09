@@ -58,6 +58,20 @@ test('后台无工具且没有最终正文的完成事实仍提醒；不伪造�
   assert.deepEqual(f.pending(),[]);assert.equal(f.store.messages().length,0);assert.equal(f.guard.budget.status(f.c.id).used,1);
 });
 
+test('普通确认仍保留后台无工作工具的提醒',t=>{
+  const f=setup(t),turnId='ack-only',startedAt=Date.now();
+  f.guard.begin(f.bg(),turnId);
+  t.mock.timers.tick(1);
+  f.store.accept(f.pair,f.bg(),'已收到','ack');
+  f.guard.sent(f.bg());
+  const stats=f.stats({startedAt,actions:1,partnerDriven:true});
+  f.guard.complete(f.bg(),{turnId,completedAt:Date.now(),stats});
+  f.guard.refresh(f.pair);
+  assert.equal(f.guard.status(f.bg()).reason,'no_tools');
+  assert.match(f.pending()[0]?.message??'',/no work-tool calls/);
+  assert.match(f.guard.checkStop(f.bg(),{turn_id:'ack-stop',stop_hook_active:false,stats}).block??'',/no work-tool calls/);
+});
+
 function completedHistory(file:string,sessionId:string,turnId:string,startedAt:number,workAt:number,completedAt:number){
   const row=(type:string,payload:unknown,at:number)=>JSON.stringify({type,payload,timestamp:new Date(at).toISOString()});
   writeFileSync(file,[row('session_meta',{id:sessionId},startedAt-1),row('event_msg',{type:'task_started',turn_id:turnId},startedAt),
@@ -321,6 +335,17 @@ test('队列标记只允许当前事实在同一原生范围消费一次，重�
   assert.equal(f.guard.consumeQueued(f.fg(),notice.id,'native-fg'),true);assert.equal(f.guard.consumeQueued(f.fg(),notice.id,'native-fg'),true);
   assert.equal(f.guard.consumeQueued(f.fg(),notice.id,'duplicate-new-turn'),false);
   f.guard.begin(f.bg(),'new-bg');assert.equal(f.guard.consumeQueued(f.fg(),notice.id,'native-fg'),false);
+});
+
+test('原位升级保留已预约的旧完成输入，同一代次核验且不产生房间自动策略',t=>{
+  const f=setup(t);f.finish('legacy-queued');const notice=f.admit();
+  const room=f.store.rooms.adoptPair(f.pair.id,f.store.rooms.room(f.pair.id)!.revision);
+  assert.equal(f.guard.consumeQueued(f.fg(),notice.id,'native-legacy'),true);
+  assert.equal(f.guard.consumeQueued(f.fg(),notice.id,'other-turn'),false);
+  assert.equal(f.guard.begin(f.bg(),'neutral-room-turn'),false);
+  assert.equal(f.guard.ready(f.pair),false);
+  f.store.rooms.leave(room.id,f.c.id,room.revision);
+  assert.equal(f.guard.consumeQueued(f.fg(),notice.id,'native-legacy'),false);
 });
 
 test('关闭自动干预仍保留完成事实和可读状态，不开启模型轮次',t=>{

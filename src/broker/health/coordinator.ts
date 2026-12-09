@@ -18,7 +18,7 @@ import {randomUUID} from 'node:crypto';
 import {TurnHealthTracker,RECENT_PROGRESS_MS,SILENCE_MS,type TurnHealth} from './turn-health.js';
 import {ForegroundHealth} from './foreground-health.js';
 import {CodexModelRequests,providerBlocked,withModelRequest} from '../../hosts/codex/codex-model-request.js';
-import type {DeliveryMessage} from '../delivery/file-references.js';
+import type {DeliveryMessage} from '../../hosts/host-contract.js';
 import {claudeChild,type ClaudeChildRecord} from '../../hosts/claude/claude-child.js';
 import {normalizeClaudeTurnHealth} from '../../hosts/claude/claude-stream.js';
 import {probeProcesses} from '../../process/process.js';
@@ -57,6 +57,7 @@ interface HealthHooks {
  ownedClaudeLaunchFailure(peer:Peer):Peer['launchFailure'];
  signalCodexWake(peer:Peer,endpoint:Endpoint):Promise<void|typeof SKIPPED>;
  signalEmbeddedWake(peer:Peer,endpoint:Endpoint):Promise<void>;
+ imageWakePaused(peer:Peer,endpoint:Endpoint):Promise<boolean>;
  refreshHookTrust(peer:Peer):void;
  runtimeProbeFailed(id:string):void;
  pumpStage(stage:string,work:()=>unknown|Promise<unknown>):Promise<boolean>;
@@ -284,7 +285,7 @@ export class BrokerHealthCoordinator {
       const current=()=>!this.hooks.stopped()&&this.hooks.enabled(peer.id)&&store.peer(peer.id).sessionId===peer.sessionId&&store.peer(peer.id).state==='ready'&&!store.pairFor(peer.id)&&pairLoss(store,store.peer(peer.id))?.id===loss.id&&this.runtimeEndpoint(peer.id)?.epoch===endpoint.epoch;
       if(!current()||await sessionPresence(store,store.peer(peer.id),probeProcesses,this.environment.home)!=='absent')return;
       const beforeSubmit=async()=>{
-        if(!current()||await sessionPresence(store,store.peer(peer.id),probeProcesses,this.environment.home)!=='absent'||!current())return false;
+        if(await this.hooks.imageWakePaused(peer,endpoint)||!current()||await sessionPresence(store,store.peer(peer.id),probeProcesses,this.environment.home)!=='absent'||!current())return false;
         const fresh=pairLoss(store,store.peer(peer.id));if(!fresh||!fresh.replacement?.terminal)return false;
         store.setSetting(pairLossKey(peer.id),{...fresh,state:'unknown',admitted:true});return true;
       };
@@ -297,7 +298,10 @@ export class BrokerHealthCoordinator {
     }
 
   integrationIssues(peerId:string,includeMessage=false){
-      const peer=this.environment.store.peer(peerId),owner=peer.owner,issues=this.services.pairAnomalies.issues(peerId);
+      const peer=this.environment.store.peer(peerId),owner=peer.owner;
+      const issues=this.services.pairAnomalies.issues(peerId).filter(issue=>issue.kind!=='mod_stale');
+      const stale=this.services.pairAnomalies.modStale(peer);
+      if(stale)issues.push(stale.issue);
 
       const homes=this.environment.store.endpoints(peerId).filter(endpoint=>endpoint.active).map(endpoint=>endpoint.configHome??this.environment.config.codexHome??codexHome());
       const configHome=!homes.length?this.environment.config.codexHome??codexHome():homes.every(home=>sameDirectory(home,homes[0]!))?homes[0]:undefined;
@@ -401,7 +405,9 @@ export class BrokerHealthCoordinator {
 
       if(this.hooks.stopped())return;
       const current=store.endpoint(peer.id),currentPeer=store.peer(peer.id);
-      if(currentPeer.sessionId!==peer.sessionId||current?.epoch!==endpoint.epoch)return;
+      if(currentPeer.sessionId!==peer.sessionId||current?.epoch!==endpoint.epoch||current.bindingEpoch!==endpoint.bindingEpoch||
+        current.mode!==endpoint.mode||current.address!==endpoint.address||
+        current.pid!==endpoint.pid||current.procStart!==endpoint.procStart||current.runtimeId!==endpoint.runtimeId)return;
       if(profile.verified&&profile.complete){
         const observed=runtimeProfile(currentPeer,{model:profile.settings.model,effort:profile.settings.reasoningEffort});store.updatePeer(peer.id,observed);
         if(endpoint.mode!=='app-server'&&profile.compaction)this.services.communicationTips.cooperation.compacted(peer,profile.compaction.id,profile.compaction.at);
@@ -409,6 +415,7 @@ export class BrokerHealthCoordinator {
       }
       const evidence=codexProfileEvidence(profile);
       if(evidence){const observed=observeCodexPermission(current,peer.sessionId,evidence,'native-rollout');store.saveEndpoint(observed);store.updatePeer(peer.id,{permission:daemonPermission(observed.codexPermission??{})});}
+      if(profile.verified&&profile.complete)store.observeRuntimeModel(currentPeer,profile.settings.model);
       if(this.services.foregroundHealth.reconcile(currentPeer,profile)==='paused')this.services.questions.cancelPeer(peer.id);
     }
 
@@ -422,6 +429,7 @@ export class BrokerHealthCoordinator {
       let admitted=false,finished=false;
       const unsubmitted=(notice:RuntimeNotice)=>store.transaction(()=>this.services.turnEnds.notSubmitted(target,this.services.deliveryHealth.outcome(pairId,target.id,notice.id,'pending')));
       const delivery:DeliveryMessage={id,pairId,from:peer.id,to:target.id,body:message,inReplyTo:null,via:null,callId:id,state:'accepted',createdAt:Date.now(),updatedAt:Date.now(),evidence:null,error:null,attempts:1,notice:true,...(source?{noticeSource:source}:{}),beforeSubmit:async deadline=>{
+        if(await this.hooks.imageWakePaused(target,endpoint))return false;
         const fresh=(await this.prepareNotices(actor,[id],true,true,true))[0];if(!fresh)return false;
         const completionId=fresh.interventionIds?.[0]??fresh.interventionId;
         if(finished||deadline!==undefined&&performance.now()>=deadline||this.services.profiles.blocks(store.peer(target.id))||completionId&&!this.services.turnEnds.reservedReady(pair,completionId)){
@@ -440,6 +448,7 @@ export class BrokerHealthCoordinator {
           await this.hooks.signalCodexWake(target,endpoint);
           return'pending';
         }
+        if(await this.hooks.imageWakePaused(target,endpoint))return'pending';
         const result=await this.environment.adapters.claude.deliver(target,endpoint,delivery,peer);
         store.event('health.notice',{noticeId:id,peerId:target.id,state:result.state});
         const outcome=result.state==='expired'&&source==='background_completed'?'pending':result.state==='expired'?'denied':result.state==='unknown'?'unknown':'submitted';

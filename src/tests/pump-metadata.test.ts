@@ -28,7 +28,7 @@ test('待投递元数据与完整队列保持相同筛选、顺序和首次编�
   store.claim(first.id);check();assert.equal(store.pendingMessage(first),undefined);
   store.transition(first.id,'accepted');check();assert.equal(store.pendingMessage(first),undefined,'同编号的新尝试不能沿用旧快照');
   assert.ok(store.pendingMessage(store.pendingFacts(c.id)[0]!));
-  database(store).prepare('DELETE FROM messages WHERE id=?').run(second.id);
+  database(store).prepare('DELETE FROM room_messages WHERE id=?').run(second.id);
   assert.equal(store.pendingMessage(second),undefined);check();
   store.transition(snapshot[2]!.id,'held');check();
   const current=store.pendingFacts(c.id)[0]!;
@@ -85,7 +85,7 @@ test('异步探测后只读取原快照中仍为同次 accepted 的消息，消�
   t.mock.method((broker as any).runtimeHealth,'deliveryAvailability',async()=>reachable());
   let late:Message|undefined,changed=false;
   t.mock.method(claude,'probe',async()=>{
-    if(!changed){changed=true;store.claim(requeued.id);store.transition(requeued.id,'accepted');database(store).prepare('DELETE FROM messages WHERE id=?').run(vanished.id);store.transition(observed.id,'contextObserved');late=store.accept(pair,x,'探测期间新接受','late');await Promise.resolve();}
+    if(!changed){changed=true;store.claim(requeued.id);store.transition(requeued.id,'accepted');database(store).prepare('DELETE FROM room_messages WHERE id=?').run(vanished.id);store.transition(observed.id,'contextObserved');late=store.accept(pair,x,'探测期间新接受','late');await Promise.resolve();}
     return reachable();
   });
   const loaded=t.mock.method(store,'pendingMessage',store.pendingMessage.bind(store));

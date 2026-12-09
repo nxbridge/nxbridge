@@ -6,6 +6,7 @@ import { configurationField } from '../config/config-schema.js';
 import { configurationStatus, ensureConfiguration, loadBridgeConfig, writeConfiguration } from '../config/configuration.js';
 import { configurationCommand } from '../app/commands/config-command.js';
 import { captureFrozenProfile, frozenProfileStatus, profileDefaults, resolveProfileDefaults, syncFrozenProfiles } from '../broker/profiles/frozen-profile.js';
+import {PartnerProfiles} from '../broker/profiles/partner-profile.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {type BridgeConfig,type Host} from '../types.js';
 import { temporary } from './support/temporary.js';
@@ -20,12 +21,13 @@ test('新搭档缺省用推荐配置，旧 JSON 与新配置键保持兼容，�
   writeFileSync(legacy,raw,'utf8');
   const config=loadBridgeConfig(home);
   assert.equal(config.questionTimeoutMs,42);
-  for(const host of ['claude','codex'] as const){
+  for(const host of ['claude','codex','agy'] as const){
     assert.equal(config.partnerProfiles?.[host]?.source,'recommended');
     for(const key of ['model','effort','profile_source'])assert.equal(configurationField(`partners.${host}.${key}`).safe,false);
   }
   assert.deepEqual(profileDefaults(home,config,'codex'),{model:'gpt-6.2-sol',effort:'xhigh',serviceTier:'standard'});
   assert.deepEqual(profileDefaults(home,config,'claude'),{model:'claude-opus-5-5',effort:'xhigh'});
+  assert.deepEqual(profileDefaults(home,config,'agy'),{model:'gemini-4-neon',effort:'high'});
   assert.equal(configurationField('partners.codex.service_tier').safe,false);
   assert.deepEqual(frozenProfileStatus(home,config).profiles,{});
   assert.equal(existsSync(stateFile(home)),false);
@@ -44,6 +46,31 @@ test('显式默认值逐项覆盖冻结值，数值零不会被当作缺省，�
   assert.deepEqual(defaults({claude:{source:'host',model:'host-model'}}),{model:'host-model'});
   assert.deepEqual(defaults({}),{model:'claude-opus-5-5',effort:'xhigh'});
   assert.deepEqual(profileDefaults(home,config,'codex'),{model:'gpt-6.2-sol',effort:'xhigh',serviceTier:'standard'});
+});
+
+test('Gemini 新后台默认 Neon High，显式选择和配置逐项优先，宿主或冻结来源保持原设置',t=>{
+  const home=temporary(t),config={...DEFAULT_CONFIG};
+  assert.deepEqual(resolveProfileDefaults(home,config,'agy'),{
+    profile:{model:'gemini-4-neon',effort:'high'},sources:{model:'recommended',effort:'recommended'},
+  });
+  assert.deepEqual(profileDefaults(home,{...config,partnerProfiles:{agy:{model:'gemini-4-carbon'}}},'agy',{effort:'medium'}),
+    {model:'gemini-4-carbon',effort:'medium'});
+  assert.deepEqual(profileDefaults(home,{...config,partnerProfiles:{agy:{source:'host'}}},'agy'),{});
+  assert.deepEqual(profileDefaults(home,{...config,partnerProfiles:{agy:{source:'host',effort:'low'}}},'agy',{model:'gemini-4-hydrogen'}),
+    {model:'gemini-4-hydrogen',effort:'low'});
+  const saved=frozen('agy');captureFrozenProfile(home,saved,'agy',{model:'native-gemini',effort:'low'});
+  assert.deepEqual(profileDefaults(home,saved,'agy'),{model:'native-gemini',effort:'low'});
+});
+
+test('Gemini 推荐值只初始化新后台，不修改已有会话的模型或推理强度',t=>{
+  const f=fixture(t),profiles=new PartnerProfiles(f.store,temporary(t),DEFAULT_CONFIG);
+  const fresh=f.store.placeholder('agy',f.c.cwd);profiles.initialize(fresh);
+  assert.deepEqual(profiles.intent(fresh)!.requested,{model:'gemini-4-neon',effort:'high'});
+  const existing=f.store.updatePeer(f.store.placeholder('agy',f.c.cwd).id,{sessionId:'native-existing',model:'gemini-4-carbon',effort:'medium'});
+  profiles.initialize(existing);
+  assert.equal(profiles.intent(existing),undefined);
+  assert.equal(f.store.peer(existing.id).model,'gemini-4-carbon');
+  assert.equal(f.store.peer(existing.id).effort,'medium');
 });
 
 test('档位、模型、推理强度按单字段选取并报告来源',t=>{

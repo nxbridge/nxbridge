@@ -12,7 +12,7 @@ import { pairLoss, pairLossKey } from '../broker/pairing/pair-loss.js';
 import { pairLossView, refreshRestoreObservations, restorableOwnedPartner, restoreState, partnerConfigHome } from '../broker/pairing/pair-restore.js';
 import { forgetNativeOwnership, nativeOwnership } from '../process/owned-native.js';
 import {BridgeError} from '../shared/errors.js';
-import {type Host,type Peer} from '../types.js';
+import {type PluginHost as Host,type Peer} from '../types.js';
 import { listenBroker } from '../ipc/ipc.js';
 import {ensureHome} from '../ipc/home.js';
 
@@ -119,7 +119,7 @@ test('离线用户窗口不进入后台恢复列表；缺失的后台历史不�
   f.store.updatePeer(f.x.id,{owner:'nxbridge'});
   await assert.rejects(f.broker.dispatch('pair',{claude:f.c.id,codex:f.x.id}),{code:'pair_restore_unavailable'});
   assert.equal(f.store.pairFor(f.c.id),undefined);
-  await assert.rejects(f.broker.dispatch('open',{host:'codex',peer_id:f.x.id}),error=>/nxbridge pair/.test(String(error)));
+  await assert.rejects(f.broker.dispatch('open',{host:'codex',peer_id:f.x.id}),{code:'unpaired'});
 });
 
 test('普通切换回收 Claude 前保存原启动来源，无删除凭据也能恢复原会话',async t=>{

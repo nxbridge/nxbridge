@@ -10,9 +10,11 @@ import { partnerConfigHome } from './partner-home.js';
 import { historyStores } from '../../hosts/history-layout.js';
 import { claudeAutoKey, claudeAutoPhaseHolds, type ClaudeAutoFallback } from '../../hosts/claude/claude-auto-mode.js';
 import { hostingKey, type HostingRecord } from '../recovery/session-hosting.js';
+import type {Takeover} from '../recovery/takeover.js';
 export { partnerConfigHome } from './partner-home.js';
 
 export type RestoreState='resumable'|'gone'|'unverified';
+type OwnedRestoreState=RestoreState|'ineligible';
 type Observation={state:RestoreState;file?:string;at:number;stale?:true;pending?:true};
 interface RestoreProbe {state:RestoreState;file?:string;continueScan?:true}
 interface RestoreScope {home:string;host:Peer['host'];sessionId:string}
@@ -27,14 +29,35 @@ export function refreshRestoreObservations(store:Store,unavailableOnly=false):vo
 }
 
 export function restorableOwnedPartner(store:Store,peer:Peer,home=partnerConfigHome(store,peer),fresh=false,waiting?:Set<Promise<void>>):boolean{
-  if(peer.owner!=='nxbridge'||peer.enabled===false||!['root','fork'].includes(peer.kind)||!peer.sessionId||store.pairFor(peer.id)||store.bindings.current(peer.id)?.transitioning)return false;
+  return ownedPartnerRestoreState(store,peer,home,fresh,waiting)==='resumable';
+}
+
+export function ownedPartnerRestoreState(store:Store,peer:Peer,home=partnerConfigHome(store,peer),fresh=false,waiting?:Set<Promise<void>>):OwnedRestoreState{
+  if(peer.owner!=='nxbridge'||peer.enabled===false||!['root','fork'].includes(peer.kind)||store.cooperationFor(peer.id))return'ineligible';
+  if(!peer.sessionId)return'gone';
+  if(store.bindings.current(peer.id)?.transitioning)return'unverified';
   const hosting=store.setting<HostingRecord>(hostingKey(peer.id)),auto=store.setting<ClaudeAutoFallback>(claudeAutoKey(peer.id));
 
-  if(hosting?.memberId===peer.id&&hosting.sessionId===peer.sessionId&&hosting.released||auto&&(auto.old_session_id===peer.sessionId||auto.session_id===peer.sessionId)&&claudeAutoPhaseHolds(auto.phase)||store.setting('managedSessionConflict:'+peer.id)||store.setting('takeover:'+peer.id))return false;
-  if(store.peersForSession(peer.host,peer.sessionId).some(other=>other.id!==peer.id&&store.pairFor(other.id)&&(!home||!partnerConfigHome(store,other)||sameDirectory(home,partnerConfigHome(store,other)!))))return false;
+  if(hosting?.memberId===peer.id&&hosting.sessionId===peer.sessionId&&hosting.released)return'ineligible';
+  const lease=store.setting<Takeover>('takeover:'+peer.id);
+  if(lease?.peerId===peer.id&&lease.sessionId===peer.sessionId)return'ineligible';
+  const conflict=store.setting<{memberId?:string;sessionId?:string}>('managedSessionConflict:'+peer.id);
+  const claimant=conflict?.memberId&&store.getPeer(conflict.memberId);
+  if(conflict?.sessionId===peer.sessionId&&claimant&&claimant.id!==peer.id&&claimant.host===peer.host&&claimant.sessionId===peer.sessionId)return'ineligible';
+  const leaseUnverified=!!lease&&(!lease.sessionId||lease.sessionId===peer.sessionId);
+  const conflictUnverified=!!conflict&&(!conflict.sessionId||conflict.sessionId===peer.sessionId)&&
+    (!conflict.memberId||!!claimant&&claimant.id!==peer.id&&claimant.host===peer.host&&(!claimant.sessionId||claimant.sessionId===peer.sessionId));
+  let uncertain=leaseUnverified||conflictUnverified||!!auto&&(auto.old_session_id===peer.sessionId||auto.session_id===peer.sessionId)&&claudeAutoPhaseHolds(auto.phase);
+  for(const holder of store.peersForSession(peer.host,peer.sessionId)){
+    if(holder.id===peer.id||!store.cooperationFor(holder.id))continue;
+    const holderHome=partnerConfigHome(store,holder);
+    if(!home||!holderHome)uncertain=true;
+    else if(sameDirectory(home,holderHome))return'ineligible';
+  }
+  if(uncertain)return'unverified';
   const endpoint=store.endpoints(peer.id).filter(value=>value.configHome&&home&&sameDirectory(value.configHome,home)).sort((a,b)=>b.seenAt-a.seenAt)[0];
-  if(endpoint&&sessionHistoryPath(store,peer,endpoint))return true;
-  return observeRestore(store,peer,home,fresh,waiting)==='resumable';
+  if(endpoint&&sessionHistoryPath(store,peer,endpoint,{fresh}))return'resumable';
+  return observeRestore(store,peer,home,fresh,waiting);
 }
 
 export async function verifyOwnedPartnerHistories(store:Store,peers:Peer[],homes?:ReadonlyMap<string,string>):Promise<void>{

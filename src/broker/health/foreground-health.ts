@@ -10,6 +10,7 @@ export const nativeHealthSchema=z.object({
   turnId:z.string().min(1).max(256),lastProgressAt:z.number().finite().nonnegative(),lastEventAt:z.number().finite().nonnegative(),
   state:z.enum(['running','networkRetrying','silent','waitingTool','needsHuman','ready','failed']),tools:z.array(z.string().max(256)).max(64),
   observedProgressAt:z.number().finite().nonnegative().optional(),completion:z.string().max(256).optional(),error:z.string().max(1200).optional(),
+  imageRejection:z.object({status:z.union([z.literal(400),z.literal(415),z.literal(422)])}).optional(),
   retry:z.object({message:z.string().max(1200),since:z.number().finite().nonnegative(),attempt:z.number().optional(),max:z.number().optional()}).optional(),
   source:z.enum(['native-hook','native-mod']).optional(),
   humanRequests:z.array(z.object({id:z.string().max(256),method:z.string().max(256),itemId:z.string().max(256).optional()})).max(64).optional(),

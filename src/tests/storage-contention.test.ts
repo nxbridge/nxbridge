@@ -17,8 +17,9 @@ import { connectBroker, listenBroker } from '../ipc/ipc.js';
 import {ensureHome} from '../ipc/home.js';
 import { pairChangeKey } from '../broker/pairing/pair-changes.js';
 
-function healthFixture(t:TestContext){
-  const temp=temporaryDirectory(),filename=path.join(temp.directory,'nxbridge.db'),store=new Store(filename),x=store.register(registration('codex','storage-root')),c=store.register(registration('claude','storage-partner')),pair=store.pair(c.id,x.id);
+function healthFixture(t:TestContext,legacy=false){
+  const temp=temporaryDirectory(),filename=path.join(temp.directory,'nxbridge.db'),store=legacy?Store.openLegacyFixture(filename):new Store(filename),
+    x=store.register(registration('codex','storage-root')),c=store.register(registration('claude','storage-partner')),pair=store.pair(c.id,x.id);
   t.after(async()=>{store.close();await temp.cleanup();});return{home:temp.directory,filename,store,x,c,pair};
 }
 async function holdWriter(t:TestContext,filename:string,duration?:number){
@@ -40,12 +41,12 @@ test('结构已迁移且没有悬空记录时可以在其他进程持写锁期�
 });
 
 test('旧版同版本账本补建索引，只进行索引迁移并保留历史',t=>{
-  const f=healthFixture(t),db=(f.store as any).db as DatabaseSync;
+  const f=healthFixture(t,true),db=(f.store as any).db as DatabaseSync;
   const saved=f.store.accept(f.pair,f.c,'既有消息','index-upgrade');
   db.exec(`DROP INDEX messages_dispatch; DROP INDEX messages_pair_sender_state;
     DROP INDEX messages_pair_recipient_state; DROP INDEX messages_pair_order;`);
   db.prepare("INSERT INTO settings(key,value,updated_at) VALUES('index-upgrade-fixture','true',0)").run();
-  const next=new Store(f.filename);
+  const next=Store.openLegacyFixture(f.filename);
   try{
     assert.equal(next.message(saved.id).body,saved.body);
     assert.equal(db.prepare('PRAGMA user_version').get()?.user_version,5);

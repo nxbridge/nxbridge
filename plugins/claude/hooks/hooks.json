@@ -4,6 +4,24 @@
     "./register.js"
   ],
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__(plugin_nxbridge_codex|codex)__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/bridge.cjs",
+              "hook",
+              "--host",
+              "claude"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [

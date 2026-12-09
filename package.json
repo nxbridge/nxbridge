@@ -14,16 +14,18 @@
     "publish"
   ],
   "scripts": {
-    "build": "node tools/sync-version.mjs && node tools/mod-revision.mjs && node tools/identity-revision.mjs && tsc -p tsconfig.json",
+    "build": "node tools/sync-version.mjs && node tools/member-rules-copy.mjs && node tools/mod-revision.mjs && node tools/identity-revision.mjs && tsc -p tsconfig.json",
     "build:publish": "node tools/build-publish.mjs",
     "pack:zip": "node tools/pack-publish.mjs",
     "test": "npm run build && npm run build:publish && node tools/run-tests.mjs --test --test-timeout=30000 \"dist/tests/**/*.test.js\"",
     "test:native": "npm run build && npm run build:publish && node tools/run-tests.mjs --test --test-concurrency=1 --test-timeout=180000 \"dist/native-tests/**/*.test.js\"",
     "test:native:target": "npm run build && npm run build:publish && node tools/test-native-version.mjs 0.166.0",
-    "check": "node tools/sync-version.mjs --check && node tools/mod-revision.mjs --check && node tools/identity-revision.mjs --check && node tools/check-import-boundaries.mjs && node --test --test-timeout=60000 \"tools/**/*.test.mjs\" && tsc -p tsconfig.json --noEmit && node tools/check-publish.mjs",
+    "check": "node tools/sync-version.mjs --check && node tools/member-rules-copy.mjs --check && node tools/mod-revision.mjs --check && node tools/identity-revision.mjs --check && node tools/check-import-boundaries.mjs && node --test --test-timeout=60000 \"tools/**/*.test.mjs\" && tsc -p tsconfig.json --noEmit && node tools/check-publish.mjs",
     "prepack": "npm run build:publish"
   },
   "dependencies": {
+    "@jimp/jpeg-js": "2.3.0",
+    "@jimp/pngjs": "2.3.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "smol-toml": "1.9.1",
     "ws": "8.23.1",

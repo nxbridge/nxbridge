@@ -8,7 +8,7 @@ import { codexIsManagedDaemon, liveProcess, processIdentity } from '../../proces
 import { BridgeError, DeliveryError } from '../../shared/errors.js';
 import { readJson, sameDirectory } from '../../shared/files.js';
 import {readJsonAfterWrite} from '../../shared/file-observation.js';
-import { HEALTH_WAKE_NOTICE, WAKE_NOTICE, type BridgeConfig, type Endpoint, type Peer } from '../../types.js';
+import { HEALTH_WAKE_NOTICE, OWN_CHILDREN_WAKE_NOTICE, ROOM_WAKE_NOTICE, WAKE_NOTICE, type BridgeConfig, type Endpoint, type Peer } from '../../types.js';
 import { sameHostImage, selectHostLaunch, type HostLaunch } from '../host-launch.js';
 import { profileState } from '../launch-profiles.js';
 import { managedRuntimeNativeState, runtimeFor } from '../managed-runtimes.js';
@@ -78,9 +78,11 @@ const defaults={run:runCli,control:configClient,identity:processIdentity,dedicat
 
 export async function queueCodexWake(home:string,config:BridgeConfig,peer:Peer,endpoint:Endpoint,options:CodexQueueOptions,io=defaults):Promise<CodexQueueReceipt>{
   const {sessionId}=peer,{address,configHome,pid,procStart}=endpoint,{clientUserMessageId,message}=options;
+  const knownWake=message===HEALTH_WAKE_NOTICE||(options.completionNotice?
+    message===OWN_CHILDREN_WAKE_NOTICE:message===WAKE_NOTICE||message===ROOM_WAKE_NOTICE);
   if(peer.host!=='codex'||!['root','fork'].includes(peer.kind)||!sessionId||!uuid.test(sessionId)||!configHome||!path.isAbsolute(configHome)
     ||!pid||!procStart||endpoint.peerId!==peer.id||!endpoint.active||endpoint.pendingContext||!clientUserMessageId
-    ||message!==WAKE_NOTICE&&message!==HEALTH_WAKE_NOTICE)throw unavailable();
+    ||!knownWake)throw unavailable();
   const embedded=endpoint.mode==='embedded'&&!endpoint.daemon&&endpoint.processKind!=='app-server'&&!address;
   const isUnix=address.startsWith('unix://')&&path.isAbsolute(address.slice(7)),isLoopback=/^ws:\/\/127\.0\.0\.1:\d+$/.test(address);
   const remote=endpoint.daemon?isUnix&&endpoint.daemon.address===address:endpoint.mode==='app-server'&&(isUnix||isLoopback);
@@ -157,6 +159,7 @@ export async function queueCodexWake(home:string,config:BridgeConfig,peer:Peer,e
     if(embeddedLaunch)await verifyEmbedded(embeddedLaunch);
     await original();
     await options.beforeSubmit();
+
     if(options.completionNotice)params.input[0].text=message+'\n'+options.completionNotice();
 
     if(embedded){if(embeddedSnapshot()!==stamp)throw collision();}

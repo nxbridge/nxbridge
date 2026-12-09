@@ -29,6 +29,22 @@ test('迁移候选只保存一次；升级后新建的用户记录不会被后�
   let probes=0;assert.equal(await returnLegacyTakeover(f.store,home,f.x,async()=>{probes++;return['dead'];}),false);assert.equal(probes,0);assert.equal(f.store.peer(f.x.id).owner,'user');
 });
 
+test('进程探测期间登记过用户窗口，绑定停用后仍不能按旧归属接管',async t=>{
+  const f=fixture(t),home=temporary(t);previousRuntime(f,home,'peer');
+  assert.equal(captureLegacyTakeovers(f.store,home)[f.x.id]?.eligible,true);
+  const original=f.store.endpoint(f.x.id);
+  const returned=await returnLegacyTakeover(f.store,home,f.x,async values=>{
+    await Promise.resolve();
+    const binding=f.store.bindings.activate({host:'codex',configHome:home,pid:12345,procStart:'新窗口代次'},f.x.id,f.x.sessionId!,'探测期间登记');
+    f.store.bindings.save({...binding,active:false});
+    return values.map(()=>'dead');
+  });
+  assert.equal(returned,false);
+  assert.equal(f.store.peer(f.x.id).owner,'user');
+  assert.deepEqual(f.store.endpoint(f.x.id),original);
+  assert.equal(f.store.bindings.all().find(binding=>binding.peerId===f.x.id)?.active,false);
+});
+
 test('旧记录已清理归属证据时只在证明退出后提示，重新存活清除阻塞，不认领用户进程',async t=>{
   t.mock.timers.enable({apis:['Date']});
   const f=fixture(t),home=temporary(t);previousRuntime(f,home,'pruned');

@@ -11,7 +11,7 @@ import { saveManagedRuntime, type ManagedRuntime } from '../hosts/managed-runtim
 import { managedMarker } from '../install/installation.js';
 import { RpcClient, type RpcMessage } from '../ipc/rpc.js';
 import { BridgeError, DeliveryError } from '../shared/errors.js';
-import { HEALTH_WAKE_NOTICE, WAKE_NOTICE, type Endpoint, type Peer } from '../types.js';
+import { HEALTH_WAKE_NOTICE, OWN_CHILDREN_WAKE_NOTICE, WAKE_NOTICE, type Endpoint, type Peer } from '../types.js';
 import { temporary } from './support/temporary.js';
 
 const clientUserMessageId='bridge-reserved-client-id';
@@ -80,6 +80,14 @@ test('完成提醒正文在最终授权后生成，授权后原生代次再变�
   await assert.rejects(queueCodexWake(f.home,DEFAULT_CONFIG,f.peer,f.endpoint,{...options,
     beforeSubmit:()=>{saveManagedRuntime(f.home,{...f.runtime,pid:f.native.pid+1});},requestRemote:async(_params,authorize)=>{await authorize();assert.fail('代次改变后不得写入');}},f.io),
   error=>(error as {code?:string;uncertain?:boolean}).code==='queue_route_unverified'&&(error as {uncertain?:boolean}).uncertain===false);
+});
+
+test('原生队列入口拒绝普通文本，以及缺少预约正文提供方的子代理信号',async t=>{
+  const f=fixture(t),requestRemote=async()=>assert.fail('未核验的输入不得连接原生队列');
+  for(const message of [OWN_CHILDREN_WAKE_NOTICE,'普通输入']){
+    await assert.rejects(queueCodexWake(f.home,DEFAULT_CONFIG,f.peer,f.endpoint,{...options,message,requestRemote},f.io),
+      {code:'queue_route_unverified'});
+  }
 });
 
 test('共享 daemon 必须使用已登记的控制 socket 及精确线程编号',async t=>{

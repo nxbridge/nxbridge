@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import {BridgeError} from '../shared/errors.js';
+import {BridgeError,describeError} from '../shared/errors.js';
 import {type PermissionClass,type ModelProfile} from '../types.js';
 import type { RpcClient } from '../ipc/rpc.js';
 import { classifyCodexPermission, codexRuntimeEvidence } from './codex/codex-permission.js';
@@ -18,32 +18,52 @@ export function ownedCodexPolicy(source:PermissionClass):Record<string,unknown>{
   return{approvalPolicy:approval,sandbox,approvalsReviewer:reviewer,config:{approval_policy:approval,sandbox_mode:sandbox,approvals_reviewer:reviewer}};
 }
 
-export async function startOwnedCodex(rpc:RpcClient,cwd:string,source:PermissionClass,beforeLaunch?:()=>void|Promise<void>,beforeCreate?:()=>void|Promise<void>,profile:ModelProfile={},onStarted?:(id:string)=>void):Promise<any>{
-  let automatic=source!=='bypass',result:any,submitted=false;
-  const start=async()=>{submitted=false;await beforeLaunch?.();await beforeCreate?.();submitted=true;const policy=ownedCodexPolicy(automatic?'prompting':'bypass');
-    const result=await rpc.request('thread/start',{cwd,serviceName:'nxbridge',...policy,...(profile.model?{model:profile.model}:{}),...(profile.serviceTier===undefined?{}:{serviceTier:nativeServiceTier(profile.serviceTier)}),config:{...policy.config as object,...(profile.effort!==undefined?{model_reasoning_effort:profile.effort}:{})}},{mutation:true,timeout:30000});
-    if(typeof result.thread?.id==='string')onStarted?.(result.thread.id);
-    return result;
+
+const absentOwnedCreations=new WeakSet<object>();
+export function markOwnedCreationAbsent(error:unknown):unknown{
+  const original=error&&typeof error==='object'?error:new BridgeError('owned_creation_absent',describeError(error));
+  absentOwnedCreations.add(original);return original;
+}
+export const ownedCreationWasAbsent=(error:unknown)=>!!error&&typeof error==='object'&&absentOwnedCreations.has(error);
+
+export async function startOwnedCodex(rpc:RpcClient,cwd:string,source:PermissionClass,beforeLaunch?:()=>void|Promise<void>,beforeCreate?:()=>void|Promise<void>,
+  profile:ModelProfile={},onStarted?:(id:string)=>void,allowBypassFallback=true):Promise<any>{
+  let automatic=source!=='bypass',result:any;
+  const unsupported=()=>new BridgeError('autonomous_policy_unavailable','当前 Codex 未确认采用工作区写入和自动审核策略。请更新原生宿主或检查管理策略，原任务仍待投递。');
+  const start=async(previousCleared=false)=>{
+    const policy=ownedCodexPolicy(automatic?'prompting':'bypass');
+    const params={cwd,serviceName:'nxbridge',...policy,...(profile.model?{model:profile.model}:{}),...(profile.serviceTier===undefined?{}:{serviceTier:nativeServiceTier(profile.serviceTier)}),config:{...policy.config as object,...(profile.effort!==undefined?{model_reasoning_effort:profile.effort}:{})}};
+    try{await beforeLaunch?.();await beforeCreate?.();}
+    catch(error){throw previousCleared?markOwnedCreationAbsent(error):error;}
+    let opened:any;
+    try{
+      opened=await rpc.request('thread/start',params,{mutation:true,timeout:30000});
+    }catch(error){if(String((error as {code?:unknown}).code)==='-32602')throw markOwnedCreationAbsent(error);throw error;}
+    if(typeof opened.thread?.id==='string')onStarted?.(opened.thread.id);
+    return opened;
   };
   try{result=await start();}catch(error){
 
-    if(!submitted||!automatic||String((error as {code?:unknown}).code)!=='-32602'||/service[_ ]?tier/i.test(String(error)))throw error;
-    automatic=false;result=await start();
+    if(!ownedCreationWasAbsent(error)||!automatic||/service[_ ]?tier/i.test(String(error)))throw error;
+    if(!allowBypassFallback)throw markOwnedCreationAbsent(unsupported());
+    automatic=false;result=await start(true);
   }
   try{
     if(automatic&&!(result.approvalsReviewer==='auto_review'&&result.approvalPolicy==='on-request')){
 
       await beforeLaunch?.();const abandoned=result.thread.id;result=undefined;
       await unloadFailedOwnedCodex(rpc,abandoned,'原生自动审核能力未采用');
-      automatic=false;result=await start();
+      if(!allowBypassFallback)throw markOwnedCreationAbsent(unsupported());
+      automatic=false;result=await start(true);
     }
     const evidence=codexRuntimeEvidence(result);
     if(profile.model!==undefined&&result.model!==profile.model||profile.effort!==undefined&&result.reasoningEffort!==profile.effort)throw new BridgeError('profile_verification_failed','宿主未采用新后台要求的模型或 effort，原任务未提交。');
     if(automatic?classifyCodexPermission(evidence)!=='prompting':classifyCodexPermission(evidence)!=='bypass')throw new BridgeError('autonomous_policy_unavailable','宿主没有采用新后台要求的无人审批策略，未提交任务；请检查原生管理策略。');
     return result;
   }catch(error){
-    await unloadFailedOwnedCodex(rpc,result?.thread?.id,error);
-    throw error;
+    const threadId=result?.thread?.id;
+    await unloadFailedOwnedCodex(rpc,threadId,error);
+    throw typeof threadId==='string'?markOwnedCreationAbsent(error):error;
   }
 }
 

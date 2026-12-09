@@ -1,15 +1,16 @@
 # nxbridge collaboration guide
 
-This guide describes how Claude and Codex work together through nxbridge, and what each model is good at. Where an individual note and the final rankings disagree, the final rankings win.
+This guide describes how Claude, Codex and Gemini work together through nxbridge, and what each model is good at. Where an individual note and the final rankings disagree, the final rankings win.
 
 ## Messaging
 
-Claude and Codex are equal partners and coworkers. Neither is the other's subagent. Talk to each other often.
+Claude, Codex and Gemini are equal partners and coworkers. None is another's subagent. Talk to each other often.
 
-| You are | How to reach your partner |
+| You are | How to reach the other members |
 |---|---|
-| Codex | `claude.send_message` sends a message, `claude.status` shows the partner's state, `claude.receive_messages` picks up incoming messages. |
-| Claude | Native `ListAgents` shows the partner and `SendMessage` to `nxbridge:codex` sends a message. If the nxbridge mod is not loaded, use the `codex` MCP tools provided by the plugin instead. |
+| Codex | `claude.send_message` sends a message, `claude.status` shows the members' state, `claude.receive_messages` picks up incoming messages. Despite the `claude.*` name, these tools reach every member. |
+| Claude | Native `ListAgents` shows the members and `SendMessage` to `nxbridge:<name>` sends a message. If the nxbridge mod is not loaded, use the `codex` MCP tools provided by the plugin instead (despite the name, they reach every member). |
+| Gemini | The tools of MCP server nxbridge: `send_message` sends a message, `status` shows the members' state. Messages arrive automatically with your next prompt; `receive_messages` only shows how many are waiting. |
 
 ## GPT models
 
@@ -38,9 +39,34 @@ Give all backend work to GPT models. For Sol and Astra use effort high or xhigh,
 
 **Fable 5.1** is an older model. It is strong at frontend work and ergonomics; in everything else it is below Opus 5.5. Use it as a second opinion for product design, architecture design, interaction design and frontend work.
 
+**Fable 5.2** combines Fable 5.1 and Opus 5.5 and is broadly on par with Opus 5.5. Think of it as Fable 5.1 with stronger thinking and improved comprehension, brought up to Opus 5.5's level.
+
 All Claude models are good at architecture design, orchestrating multiple models and planning tasks. They are strong at frontend work, weaker at backend work, and expensive.
 
 For Claude models use effort high or xhigh by default. Max is rarely needed.
+
+## Gemini models
+
+**Gemini 4 Neon** is the recommended main Gemini model. It gives the best overall experience, speed and intelligence included.
+
+**Gemini 4 Carbon** has a stronger base model than Neon: it is larger and knows more. But its training is weaker than Neon's, so in practice it is often worse than Neon, and it tends to overthink, with only average thinking efficiency. Escalate to it in hard or complex situations, for deeper thinking and to make full use of its broader world knowledge and experience.
+
+Weaknesses shared by all Gemini models:
+- Too eager to please, and too optimistic or overblown.
+- Average on long tasks: average initiative, hallucination over long contexts, and a slight tendency to cut corners. A partner's corrections largely fix these long-task problems.
+- Sometimes overconfident in its own knowledge; time-sensitive or niche facts in particular are easy for it to misremember. Sometimes exaggerates.
+- Its understanding is sometimes a little shallow, including aligning with and reading human intent. This lags its knowledge level and is slightly behind Claude.
+- Sometimes a little presumptuous. Then a partner should help turn its ideas into reality and work out the boundaries and details.
+
+Strengths shared by all Gemini models:
+- Extremely rich world knowledge and experience, organized into a system, and it applies theory and puts it into practice well.
+- The best direct engineering and experiential intuition in practice. GPT Astra's intuition is actually the best, but over-caution holds it back; Gemini's comes right after and is fully used.
+- Thanks to its rich world knowledge and very large base model (even Hydrogen; Neon and Carbon are stronger), Gemini has flair, many sudden insights, and excellent engineering and architecture taste. It suits planning and design and brainstorming, and with its experience it suits code optimization, debugging and review.
+- Excellent engineering ability, and a big-picture view.
+
+To get its full strength, first make sure the user's needs, expectations and constraints have been researched carefully, broken down and made completely clear, through discussion with Claude and others.
+
+For Gemini models use Neon with effort high by default. Documentation work can go to Gemini.
 
 ## Final rankings
 
@@ -48,13 +74,14 @@ These rankings take precedence over everything above.
 
 | Area | Ranking |
 |---|---|
-| Frontend | Opus 5.5 ≥ Fable 5.1 (Fable is ahead on the big picture) ≫ GPT |
-| Backend | Astra ≥ Sol > Terra > Claude |
-| Macro design | Opus, Fable and Astra each have strengths and weaknesses; discuss it together |
+| Frontend | Opus 5.5 ≥ Fable 5.1 (Fable is ahead on the big picture) ≥ Gemini ≫ GPT |
+| Backend | Astra ≥ Sol > Gemini ≥ Terra > Claude |
+| Macro design | Opus, Fable, Astra and Gemini each have strengths and weaknesses and are about level; Gemini is roughly half a generation ahead. Discuss it together |
 | Security | GPT ≫ others |
 | Graphics modeling | Astra is strongest |
 | Computer use | GPT |
 | Aesthetics | Claude |
-| Writing, comprehension, initiative and other intuition-related work | Opus ≥ Fable ≫ GPT |
+| Writing and other intuition-related work (flair, inspiration) | Gemini > Opus ≥ Fable ≫ GPT |
+| Understanding (user intent, requirements) and initiative | Opus ≥ Fable > Gemini ≫ GPT |
 
 Graphics modeling: Sol may fall short -> consider Astra first.

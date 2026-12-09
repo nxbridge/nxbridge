@@ -212,7 +212,7 @@ test('原生 hook 在 MCP 与 broker 均死亡时注入可读通知，不启动 
   assert.deepEqual(JSON.parse((await invoke({transcript_path:'foreign'})).stdout),{});
   assert.deepEqual(JSON.parse((await invoke()).stdout),{});const observed=store.setting<any>('turnHealthDelivery:'+pair.id+':'+x.id);store.setSetting('turnHealthDelivery:'+pair.id+':'+x.id,{...observed,since:Date.now()-300001,dependencySince:Date.now()-300001});
 
-  const clockDb=new DatabaseSync(path.join(home,'nxbridge.db'));try{clockDb.prepare('UPDATE messages SET created_at=? WHERE pair_id=?').run(Date.now()-300001,pair.id);}finally{clockDb.close();}
+  const clockDb=new DatabaseSync(path.join(home,'nxbridge.db'));try{clockDb.prepare('UPDATE room_messages SET created_at=? WHERE room_id=?').run(Date.now()-300001,pair.id);}finally{clockDb.close();}
   const result=await invoke(),parsed=JSON.parse(result.stdout);assert.ok(parsed.hookSpecificOutput,'原生 hook 没有上下文：'+result.stderr);const contextText=parsed.hookSpecificOutput.additionalContext;
   assert.equal(result.code,0);assert.match(contextText,/system_notice source=runtime_monitor/);assert.match(contextText,/delivery remains unconfirmed/);assert.match(contextText,/unknown=1/);
   const reasons=store.setting<any>('turnHealthDelivery:'+pair.id+':'+x.id).reasons.join();assert.match(reasons,/broker endpoint unavailable/);assert.match(reasons,/sender MCP bridge exited/);

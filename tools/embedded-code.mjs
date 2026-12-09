@@ -110,7 +110,7 @@ export async function compressOwnSource(filename,source){
     }pieces.push(compact.slice(from));
     const replacement=expressions.length?'`'+pieces.map((piece,i)=>templatePart(piece)+(i<expressions.length?'${'+expressions[i].getText(ast)+'}':'')).join('')+'`':JSON.stringify(compact);
     edits.push({start:node.getStart(ast),end:node.end,replacement});
-    records.push({file:filename.replaceAll('\\','/'),line:ast.getLineAndCharacterOfPosition(node.getStart(ast)).line+1,language,original,compact,expressions:expressions.map(value=>value.getText(ast)),bytesBefore:Buffer.byteLength(original),bytesAfter:Buffer.byteLength(compact)});
+    records.push({file:filename.replaceAll('\\','/'),line:ast.getLineAndCharacterOfPosition(node.getStart(ast)).line+1,language,original,compact,expressions:expressions.map(value=>value.getText(ast)),expressionOffsets:expressions.map(value=>value.getStart(ast)),bytesBefore:Buffer.byteLength(original),bytesAfter:Buffer.byteLength(compact)});
   }
   let contents=source;for(const edit of edits.sort((a,b)=>b.start-a.start))contents=contents.slice(0,edit.start)+edit.replacement+contents.slice(edit.end);
   return{contents,records};

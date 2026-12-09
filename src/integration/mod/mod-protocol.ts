@@ -2,6 +2,11 @@ import { z } from 'zod';
 import { nativeHealthSchema } from '../../broker/health/foreground-health.js';
 import { nativeAutoModeSchema, nativeBackgroundSchema } from '../../hosts/claude/claude-auto-mode.js';
 import {BridgeError} from '../../shared/errors.js';
+import {MEMBER_RULE_GAP_CODES} from '../../shared/member-rule-capability.js';
+
+export const memberRulesGapSchema=z.object({
+  code:z.enum(MEMBER_RULE_GAP_CODES),version:z.string().min(1).max(128).optional(),
+}).strict();
 
 export interface ModContext {sessionId:string;binding?:unknown}
 
@@ -18,9 +23,13 @@ export const nativeInboundSchema=z.object({policy:z.enum(['accept','hold','refus
 const profileValues=z.object({model:z.string().min(1).max(200).optional(),effort:z.union([z.string().min(1).max(40),z.number().finite()]).optional()}).strict();
 export const nativeProfileSchema=z.object({model:z.string().min(1).max(200).optional(),flag:profileValues.optional(),effective:profileValues.optional(),effortOverride:z.string().min(1).max(40).optional(),runtimeEffort:profileValues.shape.effort.nullable(),effortUnverified:z.boolean().optional(),observedAt:z.number().finite().nonnegative()}).strict();
 export type NativeProfile=z.infer<typeof nativeProfileSchema>;
+export const nativeImageReceiverSchema=z.object({model:z.string().min(1).max(200),
+  provider_mode:z.enum(['anthropic','bedrock','vertex','foundry','unknown']),base_url:z.string().max(4096).nullable().optional()}).strict();
+export type NativeImageReceiver=z.infer<typeof nativeImageReceiverSchema>;
 export const nativeProfileEffort=(profile:NativeProfile)=>profile.effortOverride??(profile.effortUnverified?undefined:profile.runtimeEffort!==undefined?profile.runtimeEffort??undefined:profile.effective?.effort);
 export const nativeDecisionSchema=z.object({bash:z.enum(['allow','ask','deny']),rule:z.string().max(200).optional(),observedAt:z.number().finite().nonnegative()});
-export const nativeSessionSchema=z.object({transcriptPath:z.string().min(1).max(4096).optional(),interactive:z.boolean().optional()});
+const userSurfaceSchema=z.enum(['composer','desktop','vscode']);
+export const nativeSessionSchema=z.object({transcriptPath:z.string().min(1).max(4096).optional(),interactive:z.boolean().optional(),userSurface:userSurfaceSchema.optional()});
 export type NativeDecision=z.infer<typeof nativeDecisionSchema>;
 
 const turnId=z.string().min(1).max(256),at=z.number().finite().nonnegative(),count=z.number().int().safe().nonnegative();
@@ -30,10 +39,13 @@ export const claudeTurnBackgroundSchema=z.object({tasks:count.optional(),crons:c
 export const claudeTurnStopSchema=z.object({turn_id:turnId,stop_hook_active:z.boolean(),stats:claudeTurnStatsSchema,background:claudeTurnBackgroundSchema,deadline_at:at.optional()}).strict();
 export const claudeTurnCompletedSchema=z.object({turn_id:turnId,completed_at:at,stats:claudeTurnStatsSchema,background:claudeTurnBackgroundSchema,
   interventions:z.array(z.object({id:z.string().min(1).max(128),inert:z.boolean()}).strict()).max(16)}).strict();
-export const claudeHumanPromptSchema=z.object({human_origin:z.enum(['composer','desktop','vscode']),human_turn_id:turnId,human_input_at:at}).strict();
+export const claudeHumanPromptSchema=z.object({human_origin:userSurfaceSchema,human_turn_id:turnId,human_input_at:at}).strict();
 
 
 export const modContextSchema=z.object({
+  room_capability:z.literal(1).optional(),formation_capability:z.literal(1).optional(),image_receiver:nativeImageReceiverSchema.optional(),
+  neutral_rules_capability:z.literal(1).optional(),neutral_rules_revision:z.string().min(1).max(128).optional(),
+  neutral_rules_gap:memberRulesGapSchema.optional(),
   sessionId:z.string(),inbox:z.string().min(1),cwd:z.string().optional(),
   binding:z.object({key:z.string(),epoch:z.string()}).optional(),contextStart:z.boolean().optional(),
   contextReason:z.enum(['reset','switch','fork','unknown']).optional(),

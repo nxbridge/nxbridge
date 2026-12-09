@@ -4,17 +4,19 @@ import { atomicWriteText } from '../../storage/atomic-file.js';
 import {stateDirectory} from '../../storage/state-directory.js';
 import {BridgeError,describeError} from '../../shared/errors.js';
 import {type BridgeConfig,type Host,type ModelProfile} from '../../types.js';
+import {HOSTS} from '../../shared/host-metadata.js';
 
 export type { ModelProfile } from '../../types.js';
 export interface FrozenProfile extends ModelProfile {at:number}
 interface FrozenProfileState {version:1;profiles:Partial<Record<Host,FrozenProfile>>}
-const hosts:Host[]=['claude','codex'];
+const hosts:readonly Host[]=HOSTS;
 export const profileFields=['model','effort','serviceTier'] as const;
 export type ProfileField=(typeof profileFields)[number];
 export type ProfileSources=Partial<Record<ProfileField,'recommended'|'host'|'frozen'|'config'|'explicit'>>;
 const recommendations:Record<Host,ModelProfile>={
   codex:{model:'gpt-6.2-sol',effort:'xhigh',serviceTier:'standard'},
   claude:{model:'claude-opus-5-5',effort:'xhigh'},
+  agy:{model:'gemini-4-neon',effort:'high'},
 };
 const fieldsFor=(host:Host)=>host==='codex'?profileFields:profileFields.slice(0,2);
 export const freezesProfile=(config:BridgeConfig,host:Host)=>config.partnerProfiles?.[host]?.source==='frozen';

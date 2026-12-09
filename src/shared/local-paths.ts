@@ -3,10 +3,15 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import {BridgeError} from './errors.js';
+import {HOST_METADATA, type Host} from './host-metadata.js';
 
 export const bridgeHome=()=>path.resolve(process.env.NXBRIDGE_HOME||path.join(homedir(),'.nxbridge'));
-export const codexHome=()=>path.resolve(process.env.CODEX_HOME||path.join(homedir(),'.codex'));
-export const claudeHome=()=>path.resolve(process.env.CLAUDE_CONFIG_DIR||path.join(homedir(),'.claude'));
+function nativeHome(host:Host):string{
+  const {homeVariable,homeDirectory}=HOST_METADATA[host];
+  return path.resolve(homeVariable&&process.env[homeVariable]||path.join(homedir(),homeDirectory));
+}
+export const codexHome=()=>nativeHome('codex');
+export const claudeHome=()=>nativeHome('claude');
 
 const ownedSocketSuffix='x'.repeat(24);
 const ownedSocketMaxBytes=99;

@@ -22,6 +22,16 @@ test('macOS 明确未验收，原生后台不可用时不能启用 Linux 子进�
   assert.equal(claudeBackgroundMode({available:false},'darwin'),'unsupported');assert.equal(claudeBackgroundMode({available:false},'linux'),'child');
 });
 
+test('Claude 规则载体版本缺口只给说明，不拒绝旧通信；开发版使用基础版本',()=>{
+  assert.match(versionCompatibility('claude','2.1.329 (Claude Code)').notice,/已有的房间照常通信.*不会组新房间/);
+  assert.match(versionCompatibility('claude','unknown').notice,/读不到可识别的 Claude Code 版本/);
+  for(const [reported,status] of [['2.1.332 (Claude Code)','tested'],['2.1.337 (Claude Code)','tested'],['2.1.337-dev (Claude Code)','untested']] as const){
+    const result=versionCompatibility('claude',reported);
+    assert.doesNotMatch(result.notice,/无法确认 Claude 已收到成员规则/);
+    assert.equal(result.status,status);
+  }
+});
+
 test('macOS 长 HOME、中文路径和长 TMPDIR 均为实际最长 socket 文件名保留空间',()=>{
   const ownerHome="/Users/example1";
   for(const home of [ownerHome+'/.nxbridge','/Users/'+'用户'.repeat(30)+'/.nxbridge']){

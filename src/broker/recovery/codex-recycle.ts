@@ -28,7 +28,10 @@ type Available = Extract<CodexRecycleEvidence,{kind:'available'}>;
 export interface CodexRecycleDecision {
   revision:string; facts:string; work:CodexRecycleWork; since:number; noticeId:string; autoEligible:boolean; noticePosted?:true;
 }
-export interface CodexRecycleAcceptance { incidentId:string; evidenceRevision:string; reason:string; by?:'partner'|'user' }
+export interface CodexRecycleAcceptance {
+  incidentId:string;evidenceRevision:string;reason:string;by?:'partner'|'user';
+  requester?:{memberId:string;sessionId:string;membershipId:string|null};
+}
 interface ObservationGap {
   since:number; attempts:number; reason:string; exhausted?:true; lapsedRevision?:string;
 

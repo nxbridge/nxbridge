@@ -43,6 +43,12 @@ test('Mod 标准输入支持长正文和跨块 UTF-8，旧 argv 兼容，输入�
 test('问答和普通 Mod 调用共享完整上下文；宿主权限观察仍需校验',()=>{
   const context={sessionId:'current',inbox:'native-inbox',contextStart:true,contextReason:'switch',binding:{key:'window',epoch:'epoch'},nativeSession:{transcriptPath:'/native/current.jsonl',interactive:false},nativePermission:{mode:'default',observedAt:100},nativeDecision:{bash:'ask',observedAt:100},nativeInbound:{policy:'default',dialogExpiry:'5m',dialogTimeoutMs:5000,observedAt:101}};
   assert.deepEqual(modContextSchema.strict().parse(context),context);
+  const neutral={...context,neutral_rules_capability:1,neutral_rules_revision:'mr:current'};
+  assert.deepEqual(modContextSchema.strict().parse(neutral),neutral);
+  const gap={...context,neutral_rules_gap:{code:'unsupported_engine',version:'2.1.329'}};
+  assert.deepEqual(modContextSchema.strict().parse(gap),gap);
+  assert.equal(modContextSchema.strict().safeParse({...gap,neutral_rules_gap:{code:'invented'}}).success,false);
+  assert.equal(modContextSchema.strict().safeParse({...neutral,neutral_rules_capability:2}).success,false);
   assert.equal(modContextSchema.strict().safeParse({...context,nativePermission:{mode:'default',observedAt:-1}}).success,false);
   assert.equal(modContextSchema.strict().safeParse({...context,nativeDecision:{bash:'allow',observedAt:-1}}).success,false);
   assert.equal(modContextSchema.strict().safeParse({...context,nativeInbound:{policy:'reject',observedAt:101}}).success,false);

@@ -6,7 +6,7 @@ import { DeletedSessions, sessionPresence, type SessionPresence } from '../broke
 import { Store } from '../storage/store.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {DeliveryError} from '../shared/errors.js';
-import {type Peer,type Host} from '../types.js';
+import {otherHost,type Peer,type Host} from '../types.js';
 import { pairLoss } from '../broker/pairing/pair-loss.js';
 import { pairLossView } from '../broker/pairing/pair-restore.js';
 import { FakeAdapter } from './support/fake-adapter.js';
@@ -125,7 +125,7 @@ test('创建确认超时或提交后崩溃不再创建，后来可信登记身�
   f.store.setSetting(key,{...claim,state:'staged',nextAt:0});
   const restarted=new DeletedSessions(f.store,{...DEFAULT_CONFIG},f.deps);await restarted.sweep();assert.equal(submits,1);
   f.store.adopt(claim.memberId,registration(f.dead.host,'late-confirmed-session'));f.deps.prepare=prepare;
-  await restarted.sweep(true);assert.equal(f.store.peer(claim.memberId).sessionId,'late-confirmed-session');assert.equal(f.created(),0);assert.equal(f.store.pairFor(f.survivor.id)![f.dead.host],claim.memberId);
+  await restarted.sweep(true);assert.equal(f.store.peer(claim.memberId).sessionId,'late-confirmed-session');assert.equal(f.created(),0);assert.equal(f.store.pairFor(f.survivor.id)![otherHost(f.survivor.host)],claim.memberId);
 });
 
 test('保留策略移除从未提交创建的替代成员后，恢复使用新预约',async t=>{
@@ -137,7 +137,7 @@ test('保留策略移除从未提交创建的替代成员后，恢复使用新�
   f.store.maintain({peerMaxIdleMs:1},Date.now()+1000);
   assert.equal(f.store.hasPeer(claim.memberId),false);assert.equal(f.store.rawSetting(key),undefined);
   f.deps.prepare=prepare;await f.manager.sweep(true);
-  assert.equal(f.created(),1);assert.notEqual(f.store.pairFor(f.survivor.id)?.[f.dead.host],claim.memberId);
+  assert.equal(f.created(),1);assert.notEqual(f.store.pairFor(f.survivor.id)?.[otherHost(f.survivor.host)],claim.memberId);
   assert.ok(f.store.pairFor(f.survivor.id));
 });
 
@@ -265,7 +265,7 @@ test('同一原生会话的 hook 和提问重新登记保留会话事实，换�
   const f=setup(t),input=registration('claude','native',{endpoint:{mode:'claude-inbox',address:'facts',epoch:'native',pid:process.pid,procStart:'native',configHome:temporary(t),nativeSession:{interactive:true,transcriptPath:'/native.jsonl'}}});
   const peer=f.store.register(input);
   for(const nativeSession of [{transcriptPath:'/native.jsonl'},undefined])f.store.register({...input,endpoint:{...input.endpoint,nativeSession}});
-  assert.deepEqual(f.store.endpoint(peer.id)!.nativeSession,{interactive:true,transcriptPath:'/native.jsonl'});
+  assert.deepEqual(f.store.endpoint(peer.id)!.nativeSession,{interactive:true,transcriptPath:'/native.jsonl',userSurface:'composer'});
   const later=f.store.register({...input,endpoint:{...input.endpoint,procStart:'later',nativeSession:undefined}});assert.equal(f.store.endpoint(later.id)!.nativeSession,undefined);
 });
 
@@ -382,7 +382,7 @@ test('用户接手创建结果不确定的预留成员后不再创建，可信�
   const choosing=f.broker.dispatch('pair.selection.commit',{actor,selection_id:selection.selection_id,action:'create'}) as Promise<{status:string}>;
   try{
     finish();const chosen=await choosing;await replacing;assert.equal(chosen.status,'launch_precondition');assert.equal(submits,1);assert.equal(f.store.peer(claim.memberId).sessionId,null);
-    await assert.rejects(lifecycle(f.broker).prepare(f.store.peer(claim.memberId)),{code:'session_unverified'});
+    await assert.rejects(lifecycle(f.broker).prepare(f.store.peer(claim.memberId)),{code:'creation_evidence_missing'});
     await f.broker.deletedSessions.sweep(true);assert.equal(f.broker.deletedSessions.pendingCreation(claim.memberId),true);
     f.store.adopt(claim.memberId,registration('codex','late-native-identity'));await f.broker.deletedSessions.sweep(true);await f.broker.deletedSessions.sweep(true);
     assert.equal(submits,1);assert.equal(f.store.pairFor(f.c.id)?.codex,claim.memberId);assert.equal(f.store.messagesFor(f.store.pairFor(f.c.id)!.id).filter(message=>message.callId==='deleted-replacement:'+claim.lossId).length,1);

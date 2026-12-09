@@ -10,11 +10,11 @@ import { normalizedHome } from '../../integration/hooks/session-bindings.js';
 import {codexHome} from '../../shared/local-paths.js';
 import {runCli} from '../../process/host-command.js';
 import {BridgeError,DeliveryError,describeError} from '../../shared/errors.js';
-import {pairMemberIds,HEALTH_WAKE_NOTICE,type BridgeConfig,type Peer,type RegisterInput,type CodexPermissionEvidence} from '../../types.js';
+import {pairMemberIds,HEALTH_WAKE_NOTICE,ROOM_WAKE_NOTICE,type BridgeConfig,type Peer,type RegisterInput,type CodexPermissionEvidence} from '../../types.js';
 import { daemonContextChanged, daemonWakeAuthorized, observeDaemonContext } from './daemon-wake.js';
 import { classifyCodexPermission, codexEvidenceContext, persistedCodexPermission, observeCodexPermission } from './codex-permission.js';
 import type { RpcClient } from '../../ipc/rpc.js';
-import type { CodexTurnOriginProvider } from './codex-turn-origin.js';
+import type { CodexTurnCause, CodexTurnOriginProvider } from './codex-turn-origin.js';
 import type { Store } from '../../storage/store.js';
 import type { Endpoint, PermissionClass } from '../../types.js';
 import { codexParent, codexSubagent } from './codex-lineage.js';
@@ -71,10 +71,13 @@ export class CodexDaemons {
   private closed=false;
   constructor(private store:Store,private config:BridgeConfig,private home:string,private register:(input:RegisterInput)=>Promise<Peer>){}
   private wakeScope(peer:Peer,endpoint:Endpoint):string|undefined{
-    const current=this.store.peer(peer.id),active=this.store.endpoint(peer.id),pair=this.store.pairFor(peer.id),binding=this.store.bindings.current(peer.id);
-    if(this.closed||!pair||pair.paused||!daemonWakeAuthorized(this.store,pair)||daemonContextChanged(this.store,current,active)||pairMemberIds(pair).some(id=>this.store.peer(id).enabled===false)||current.state!=='ready'||current.sessionId!==peer.sessionId||!['root','fork'].includes(current.kind)||!endpoint.daemon||!endpoint.configHome||!endpoint.pid||!endpoint.procStart||!active?.active||active.pendingContext||!binding?.active||binding.transitioning)return;
+    const current=this.store.peer(peer.id),active=this.store.endpoint(peer.id),room=this.store.cooperationFor(peer.id),binding=this.store.bindings.current(peer.id);
+    const pair=room?.kind==='pair'?this.store.pairFor(peer.id):undefined;
+    if(this.closed||!room||room.paused||!daemonWakeAuthorized(this.store,room,current)||daemonContextChanged(this.store,current,active)
+      ||current.enabled===false||pair&&this.store.peer(pair.claude).enabled===false||current.state!=='ready'||current.sessionId!==peer.sessionId
+      ||!['root','fork'].includes(current.kind)||!endpoint.daemon||!endpoint.configHome||!endpoint.pid||!endpoint.procStart||!active?.active||active.pendingContext||!binding?.active||binding.transitioning)return;
     const route=wakeRoute(endpoint);
-    if(route===wakeRoute(active))return JSON.stringify([pair.id,peer.sessionId,route]);
+    if(route===wakeRoute(active))return JSON.stringify([room.id,room.membershipId,peer.sessionId,route]);
   }
   private clearWakeCheck(id:string,scope:string|undefined):void{
     if(scope!==undefined&&this.wakeChecks.get(id)?.scope===scope)this.wakeChecks.delete(id);
@@ -138,25 +141,26 @@ export class CodexDaemons {
     if(target.thread.status?.type!=='idle'||this.wakeScope(peer,endpoint)!==scope){this.clearWakeCheck(peer.id,scope);throw new DeliveryError('daemon_wake_unavailable','原生线程不再空闲或唤醒授权已改变，继续等待原生取件。');}
     return target.connection.rpc;
   }
-  async inject(peer:Peer,endpoint:Endpoint,callId:string,output:string):Promise<void>{
+  async inject(peer:Peer,endpoint:Endpoint,callId:string,output:import('../host-contract.js').CodexFunctionOutput,authorize?:()=>void):Promise<void>{
     await submitCodexMutation('thread/inject_items',async options=>{
       const rpc=await this.mutationTarget(peer,endpoint);
-      await rpc.request('thread/inject_items',{threadId:peer.sessionId,items:[{type:'function_call',call_id:callId,name:'receive_messages',namespace:'claude',arguments:'{}'},{type:'function_call_output',call_id:callId,name:'receive_messages',namespace:'claude',output}]},options);
+      await rpc.request('thread/inject_items',{threadId:peer.sessionId,items:[{type:'function_call',call_id:callId,name:'receive_messages',namespace:'claude',arguments:'{}'},{type:'function_call_output',call_id:callId,name:'receive_messages',namespace:'claude',output}]},authorize?{...options,beforeSend:authorize}:options);
     });
   }
-  async continueInjected(peer:Peer,endpoint:Endpoint,cause:'partner'|'notice'|'queue'|'children'='partner'):Promise<string>{
+  async continueInjected(peer:Peer,endpoint:Endpoint,cause:'partner'|'notice'|'queue'|'children'='partner',authorize?:()=>void):Promise<string>{
     const {result,scope}=await submitCodexMutation('turn/start',async options=>{
       const scope=this.wakeScope(peer,endpoint);
       const rpc=await this.mutationTarget(peer,endpoint),origin=await this.turnOrigin?.(peer,cause);
       if(this.wakeScope(peer,endpoint)!==scope)throw new DeliveryError('daemon_wake_unavailable','原生唤醒授权或上下文已改变。');
-      const result=await rpc.request('turn/start',{threadId:peer.sessionId,input:[],...origin},options);
+      const result=await rpc.request('turn/start',{threadId:peer.sessionId,input:[],...origin},authorize?{...options,beforeSend:authorize}:options);
       return {result,scope};
     });
     this.clearWakeCheck(peer.id,scope);return codexStartedTurn(result);
   }
-  async wake(peer:Peer,endpoint:Endpoint,beforeSubmit:()=>Promise<boolean>,message:string|(()=>string)=HEALTH_WAKE_NOTICE):Promise<string|undefined>{
+  async wake(peer:Peer,endpoint:Endpoint,beforeSubmit:()=>Promise<boolean>,message:string|(()=>string)=HEALTH_WAKE_NOTICE,
+    cause:CodexTurnCause=typeof message==='function'?'notice':message===ROOM_WAKE_NOTICE?'partner':'children'):Promise<string|undefined>{
     const scope=this.wakeScope(peer,endpoint),rpc=await this.mutationTarget(peer,endpoint);
-    const origin=await this.turnOrigin?.(peer,typeof message==='function'?'notice':'children');
+    const origin=await this.turnOrigin?.(peer,cause);
     if(!await beforeSubmit())return;
     if(this.wakeScope(peer,endpoint)!==scope)throw new DeliveryError('daemon_wake_unavailable','共享 daemon 唤醒授权或当前上下文已改变。');
     const result=await submitCodexMutation('turn/start',options=>rpc.request('turn/start',{threadId:peer.sessionId,input:[{type:'text',text:typeof message==='function'?message():message}],...origin},options));
@@ -355,8 +359,8 @@ export class CodexDaemons {
 
     for(const thread of roots.filter(thread=>thread.status?.type==='idle')){
       if(!current())return;
-      const endpoint=old.find(endpoint=>this.store.peer(endpoint.peerId).sessionId===thread.id),peer=endpoint?this.store.peer(endpoint.peerId):undefined,binding=peer?this.store.bindings.current(peer.id):undefined,pair=peer?this.store.pairFor(peer.id):undefined;
-      if(!peer||!endpoint||!binding?.transitioning||binding.transitionReason!=='unknown'||!pair||pair.paused||!daemonWakeAuthorized(this.store,pair)||daemonContextChanged(this.store,peer,endpoint)||['paused','needsHuman'].includes(peer.state)||peer.enabled===false||!endpoint.active)continue;
+      const endpoint=old.find(endpoint=>this.store.peer(endpoint.peerId).sessionId===thread.id),peer=endpoint?this.store.peer(endpoint.peerId):undefined,binding=peer?this.store.bindings.current(peer.id):undefined,room=peer?this.store.cooperationFor(peer.id):undefined;
+      if(!peer||!endpoint||!binding?.transitioning||binding.transitionReason!=='unknown'||!room||room.paused||!daemonWakeAuthorized(this.store,room,peer)||daemonContextChanged(this.store,peer,endpoint)||['paused','needsHuman'].includes(peer.state)||peer.enabled===false||!endpoint.active)continue;
       await this.register(daemonRegistration(thread,domain));
       this.store.event('daemon.context.reopened',{peerId:peer.id,sessionId:thread.id});
     }

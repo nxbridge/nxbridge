@@ -23,7 +23,7 @@ import type { TurnHealth } from '../../broker/health/turn-health.js';
 import {currentLinuxBootId,isCurrentLinuxBoot,ownedProcesses,ownedRecordMatchesGeneration,predatesLinuxBoot,recordOwnedProcess,registerCurrentProcess,releaseOwnedProcess,rememberOwnedChild,type OwnedProcessRecord} from '../../process/owned-processes.js';
 import { ownedProcessState, stopOwnedProcess } from '../../process/process-stop.js';
 import { disabledMember } from '../../broker/member-control.js';
-import { ownedClaudeArgs, claudeInboxLaunchArgs } from '../owned-launch-policy.js';
+import { markOwnedCreationAbsent, ownedClaudeArgs, claudeInboxLaunchArgs } from '../owned-launch-policy.js';
 import { persistentSocketDirectory } from '../../process/posix/persistent-socket-directory.js';
 import { requireClaudeBypassConsent } from './claude-autonomy.js';
 import type { PermissionClass } from '../../types.js';
@@ -105,23 +105,23 @@ function childProcessOwnership(home:string,record:ClaudeChildRecord,identity:Pic
   return{state:records.length?records.every(value=>predatesLinuxBoot(value.bootId))?'previous_boot':'unknown':'missing'};
 }
 const unconfirmedChildOwnership=()=>new BridgeError('claude_child_orphan','托管父进程已退出，子进程缺少可核验的启动归属；保留进程和记录，请运行 doctor。');
-async function stopProcess(home:string,record:ClaudeChildRecord,identity?:Pick<ProcessIdentity,'pid'|'startedAt'>):Promise<void>{
+async function stopProcess(home:string,record:ClaudeChildRecord,identity?:Pick<ProcessIdentity,'pid'|'startedAt'>,guard?:()=>void):Promise<void>{
   if(!identity||predatesLinuxBoot(record.bootId))return;
   const ownership=childProcessOwnership(home,record,identity);
-  if(ownership.state==='current'){await releaseOwnedProcess(ownership.proof);return;}
+  if(ownership.state==='current'){await releaseOwnedProcess(ownership.proof,guard);return;}
   if(ownership.state==='previous_boot'||await ownedProcessState(identity)==='dead')return;
-  if(ownership.state==='missing'&&(process.platform!=='linux'||isCurrentLinuxBoot(record.bootId))){await stopOwnedProcess(identity);return;}
+  if(ownership.state==='missing'&&(process.platform!=='linux'||isCurrentLinuxBoot(record.bootId))){await stopOwnedProcess(identity,{beforeSignal:guard});return;}
   throw unconfirmedChildOwnership();
 }
 async function waitDead(identities:(Pick<ProcessIdentity,'pid'|'startedAt'>|undefined)[],timeout=4000):Promise<boolean>{
   const end=Date.now()+timeout;while((await Promise.all(identities.map(alive))).some(Boolean)){if(Date.now()>end)return false;await delay(50);}return true;
 }
 type ChildMethod='status'|'interrupt'|'stop'|'profile'|'profile.get';
-export async function childCall<T=ClaudeChildRecord>(home:string,record:ClaudeChildRecord,method:ChildMethod,params:unknown={},timeout=method==='profile'?10000:7000):Promise<T>{
+export async function childCall<T=ClaudeChildRecord>(home:string,record:ClaudeChildRecord,method:ChildMethod,params:unknown={},timeout=method==='profile'?10000:7000,beforeSend?:()=>void):Promise<T>{
   if(predatesLinuxBoot(record.bootId))throw new BridgeError('claude_child_offline','上次系统启动的托管 Claude 已离线。');
   const deadline=performance.now()+1000+timeout;
   const rpc=await connectBroker(home,remainingTime(deadline,1000),record.address).catch(error=>{throw method==='profile'?profileChangeFailure(error,false):error;});
-  try{return await rpc.request<T>(method,params,{timeout:remainingTime(deadline,timeout),mutation:!['status','profile.get'].includes(method)});}finally{rpc.close();}
+  try{return await rpc.request<T>(method,params,{timeout:remainingTime(deadline,timeout),mutation:!['status','profile.get'].includes(method),beforeSend});}finally{rpc.close();}
 }
 export function childHandoff(home:string,id:string,phase:'user'|'stopped',handoffId:string,profile?:ModelProfile):void{
   const record=claudeChild(home,id);if(!record||record.handoffId!==handoffId||!['handoff','user'].includes(record.phase))throw new BridgeError('handoff_changed','前台接管请求已经改变，请重新运行 nxbridge open claude。');
@@ -186,12 +186,13 @@ export async function ensureClaudeChild(home:string,config:BridgeConfig,peer:Pee
     if(childGeneration(claudeChild(home,peer.id))!==previousGeneration)throw new BridgeError('claude_child_pending','启动核验期间原 worker 已发布新身份，未覆盖它的记录；稍后会重新核验。');
     atomicJson(claudeChildFile(home,peer.id),record);const runtime=installedEntry(home),env=neutralEnvironment({NXBRIDGE_HOME:home}).env,log=path.join(home,'run','claude-child.log');const fd=openSync(log,'a',0o600);
 
-    let child:ReturnType<typeof spawn>;
-    try{await beforeCreate?.();child=spawn(runtime.node,['--no-warnings',runtime.entry,'claude-worker',peer.id],{cwd:home,env,detached:true,windowsHide:true,stdio:['ignore',fd,fd]});}
-    catch(error){failedChildSpawn(home,record,error);throw error;}
+    let child:ReturnType<typeof spawn>,marked=false;
+    try{await beforeCreate?.();marked=!!beforeCreate;child=spawn(runtime.node,['--no-warnings',runtime.entry,'claude-worker',peer.id],{cwd:home,env,detached:true,windowsHide:true,stdio:['ignore',fd,fd]});}
+    catch(error){failedChildSpawn(home,record,error);throw marked?markOwnedCreationAbsent(error):error;}
     finally{closeSync(fd);}
     child.on('error',error=>{if(!child.pid)failedChildSpawn(home,record,error);});child.unref();previous=record;
-    await rememberOwnedChild(home,child,'claude-worker',{peerId:peer.id,sessionId:record.sessionId,configHome:record.configHome,posixGroup:true});
+    try{await rememberOwnedChild(home,child,'claude-worker',{peerId:peer.id,sessionId:record.sessionId,configHome:record.configHome,posixGroup:true});}
+    catch(error){throw marked&&!child.pid?markOwnedCreationAbsent(error):error;}
   }
   const end=Date.now()+25000;
   while(Date.now()<end){
@@ -203,20 +204,21 @@ export async function ensureClaudeChild(home:string,config:BridgeConfig,peer:Pee
   throw new BridgeError('claude_child_pending','托管 Claude 尚未发布原生 inbox；消息仍保留，请运行 doctor 检查启动命令或打开前台 Claude。');
 }
 interface IdleStop {native:Pick<ProcessIdentity,'pid'|'startedAt'>;lastEventAt:number}
-export async function stopClaudeChild(home:string,record:ClaudeChildRecord,handoffId?:string,idle?:IdleStop):Promise<ClaudeChildRecord>{
+export async function stopClaudeChild(home:string,record:ClaudeChildRecord,handoffId?:string,idle?:IdleStop,guard?:()=>void):Promise<ClaudeChildRecord>{
   record=currentChildState(record);
   if(await alive(record.worker)){
-    try{const result=await childCall<ClaudeChildRecord>(home,record,'stop',{...(handoffId?{handoffId}:{}),...(idle&&record.idleStop?{idle}:{})},12000);
-      if(!await waitDead([result.worker,result.wrapper,result.native]))throw new BridgeError('claude_child_stopping','Claude 托管进程尚未完全退出，未启动前台副本。');await stopProcess(home,result,result.worker);return result;
+    try{const result=await childCall<ClaudeChildRecord>(home,record,'stop',{...(handoffId?{handoffId}:{}),...(idle&&record.idleStop?{idle}:{})},12000,guard);
+      if(!await waitDead([result.worker,result.wrapper,result.native]))throw new BridgeError('claude_child_stopping','Claude 托管进程尚未完全退出，未启动前台副本。');await stopProcess(home,result,result.worker,guard);return result;
     }catch(error){if(record.phase!=='failed'||!await waitDead([record.worker,record.wrapper,record.native]))throw error;}
   }
   if(record.foreground&&await alive(record.foreground))throw new BridgeError('process_owned_by_user','原生前台窗口仍在运行，未停止用户窗口。');
   for(const identity of [record.native,record.wrapper,record.worker])if(identity){
     const ownership=childProcessOwnership(home,record,identity);
     if(ownership.state!=='current'){if(ownership.state==='previous_boot'||await ownedProcessState(identity)==='dead')continue;throw unconfirmedChildOwnership();}
-    await releaseOwnedProcess(ownership.proof);
+    await releaseOwnedProcess(ownership.proof,guard);
   }
   if(predatesLinuxBoot(record.bootId)&&childGeneration(claudeChild(home,record.peerId))!==childGeneration(record))throw new BridgeError('process_record_changed','托管 Claude 的启动记录已改变，保留后继记录。');
+  guard?.();
   const result={...record,phase:handoffId?'handoff' as const:'released' as const,...(handoffId?{handoffId}:{}),updatedAt:Date.now()};atomicJson(claudeChildFile(home,record.peerId),result);return result;
 }
 

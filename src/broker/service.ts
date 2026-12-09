@@ -1,8 +1,7 @@
 import path from 'node:path';
 import {z} from 'zod';
 import {Store} from '../storage/store.js';
-import {CodexAdapter} from '../hosts/codex/adapter.js';
-import {ClaudeAdapter} from '../hosts/claude/adapter.js';
+import {createHostAdapters} from './host-adapters.js';
 import {BridgeError,describeError} from '../shared/errors.js';
 import {bridgeHome} from '../shared/local-paths.js';
 import {ensureHome,removeDanglingCodexSockets} from '../ipc/home.js';
@@ -22,6 +21,7 @@ import type {ParkedCustody} from './broker-custody.js';
 import {CUSTODY_ENV,CUSTODY_PROTOCOL,emptyCustodyResult,parseCustodyDescriptor} from './custody-protocol.js';
 import {brokerStartupDiagnostics} from './startup-diagnostics.js';
 import {STARTUP_SERVING_METHODS} from './startup-routes.js';
+import {MEMBER_RULES} from '../integration/member-rules.js';
 
 export async function runService(home=bridgeHome()):Promise<void>{
   const startupToken=process.env.NXBRIDGE_BROKER_STARTUP_TOKEN;
@@ -107,14 +107,15 @@ export async function runService(home=bridgeHome()):Promise<void>{
     runtime=await registerRuntimeProcess(home);
     trace?.mark('register','end',undefined,runtime.record.generation);
     if(closing||!installationEnabled(home))return;
-    store=new Store(path.join(home,'nxbridge.db'));
+    store=Store.openBroker(path.join(home,'nxbridge.db'));
     const configurationReload=new ConfigurationReload(home),config=loadConfig(home);
     const removedSockets=removeDanglingCodexSockets(home);if(removedSockets.length)store.event('socket.dangling.cleaned',{paths:removedSockets});
     ownership=await registerCurrentProcess(home,'broker');
     if(closing)return;
     const windowsIndependent=process.platform!=='win32'||ownedProcesses(home).records.some(value=>value.role==='broker'&&value.windowsIndependent&&value.identity.pid===process.pid&&value.identity.startedAt===ownership!.identity.startedAt);
     const resources=new ResourceHealth(resourceSampler(home));
-    broker=new Broker(store,config,{codex:new CodexAdapter(config,home,{pid:ownership.identity.pid,startedAt:ownership.identity.startedAt}),claude:new ClaudeAdapter(config,home)},home,origin,{entry:runtime.record.entry,generation:runtime.record.generation,buildId:runtime.record.buildId,windowsIndependent},resources,configurationReload,()=>holder?.inProgress===true);
+    broker=new Broker(store,config,createHostAdapters({config,home,startupBroker:{pid:ownership.identity.pid,startedAt:ownership.identity.startedAt}}),home,origin,{entry:runtime.record.entry,generation:runtime.record.generation,buildId:runtime.record.buildId,windowsIndependent},resources,configurationReload,()=>holder?.inProgress===true);
+    broker.installRoomSupport(MEMBER_RULES);
     holder=new CustodyHolder(home,ownership.identity,options=>{
       if(closing||stopping)throw new BridgeError('stopping','协调器正在关闭。');
       const pending=(async()=>{
@@ -124,7 +125,7 @@ export async function runService(home=bridgeHome()):Promise<void>{
       })();
       sealing=pending;
       return pending.finally(()=>{sealing=undefined;});
-    },terminate);
+    },terminate,true);
     const claim=async()=>incoming?.claim?.();
     const acquisition=await(trace?trace.measure('claim',claim):claim());
     if(acquisition)custodyResult=acquisition.result;

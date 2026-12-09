@@ -196,7 +196,7 @@ test('旧数据库迁移保留引用，配置只合并默认值，轮转保留�
   assert.equal(DEFAULT_RETENTION.maxReferences,1024);assert.equal(DEFAULT_RETENTION.maxReferenceBytes,128*1024*1024);assert.equal(DEFAULT_RETENTION.logMaxBytes,8*1024*1024);assert.equal(DEFAULT_RETENTION.logBackups,2);
   const temp=temporaryDirectory(),home=temp.directory,filename=path.join(home,'legacy.db');
   const db=new DatabaseSync(filename);db.exec('CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)');db.prepare('INSERT INTO settings VALUES(?,?)').run('ref:agent:legacy:a',JSON.stringify('旧答案'));db.close();
-  const store=new Store(filename);t.after(async()=>{store.close();await temp.cleanup();});assert.equal(store.setting('ref:agent:legacy:a'),'旧答案');store.maintain();assert.equal(store.setting('ref:agent:legacy:a'),'旧答案');
+  const store=Store.openBroker(filename);t.after(async()=>{store.close();await temp.cleanup();});assert.equal(store.setting('ref:agent:legacy:a'),'旧答案');store.maintain();assert.equal(store.setting('ref:agent:legacy:a'),'旧答案');
   const configFile=path.join(home,'config.json'),raw=JSON.stringify({retention:{maxEvents:42}});writeFileSync(configFile,raw,'utf8');
   assert.equal(loadConfig(home).retention?.maxEvents,42);assert.equal(loadConfig(home).retention?.maxReferenceBytes,DEFAULT_RETENTION.maxReferenceBytes);assert.equal(readFileSync(configFile,'utf8'),raw);
   assert.equal(loadConfig(home).retention?.maxReferences,1024);assert.equal(loadConfig(home).retention?.logMaxBytes,8*1024*1024);

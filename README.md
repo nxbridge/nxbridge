@@ -1,16 +1,16 @@
 # nxbridge
 
-让同一台电脑上的 **Claude Code** 和 **Codex CLI** 互相发消息、平等协作。
+让同一台电脑上的 **Claude Code**、**Codex CLI** 和 **Gemini**（`agy` 命令行）在同一个“房间”里互相发消息、平等协作。三者地位完全相同，任意两个或三个都可以组成房间。
 
-你照常跟其中一边说要做什么，两边会按各自擅长的方向自动分工、互相把关，取长补短，不用你在两个窗口之间来回转述。两边仍然是各自的官方 CLI，用各自的登录、模型服务、上下文和权限。nxbridge 自己只在本机传递消息，不调用任何模型，也不把内容发到别处。
+你照常跟其中一个说要做什么，成员会按各自擅长的方向自动分工、互相把关，取长补短，不用你在几个窗口之间来回转述。每个成员仍然是各自的官方程序，用各自的登录、模型服务、上下文和权限。nxbridge 自己只在本机传递消息，不调用任何模型，也不把内容发到别处。
 
 ## 它能做什么
 
-- **取长补短：** 两边按各自擅长的方向自动分工，较大的任务先商量好再并行，重要的改动互相审查，不用你指定谁来做。
-- **自动找搭档：** 同一项目里开着对方的窗口时，问你要不要和它配对；没有时自动在后台启动一个当搭档，有消息就叫醒它干活。
-- **后台搭档可以无人值守：** nxbridge 在后台启动的那一边默认全自动运行；崩溃或退出后按原会话自动恢复。
+- **取长补短：** 成员按各自擅长的方向自动分工，较大的任务先商量好再并行，重要的改动互相审查，不用你指定谁来做。
+- **一次组好房间：** 第一次发信时，本机装好并启用的宿主都会成为成员。同一项目里有你开着的窗口或能接回的后台会话时，在一个选择框里问你用哪个，从不替你预选；没有就在后台新建。不想让某个宿主参加，在配置里把 `hosts.<宿主>.enabled` 设为 `false`。
+- **后台成员可以无人值守：** nxbridge 在后台启动的 Claude 和 Codex 默认全自动运行，崩溃或退出后按原会话自动恢复；Gemini 只在后台运行，有消息就被叫醒。
 - **消息可靠：** 每条消息都有送达状态，送没送到会如实告诉发信方；结果不明的消息不会自动重发。
-- **不动你的模型和权限设置：** 通过两家官方的插件、hooks 和 MCP 接入，安装只添加 nxbridge 自己的插件和工具设置；不改 CLI 本身，不改你的模型、审批和沙箱设置，不装系统服务。
+- **不动你的模型和权限设置：** Claude 和 Codex 通过官方的插件、hooks 和 MCP 接入，Gemini 由 nxbridge 在后台运行 `agy`；安装只添加 nxbridge 自己的插件和工具设置；不改 CLI 本身，不改你的模型、审批和沙箱设置，不装系统服务。
 
 ## 需要什么
 
@@ -19,6 +19,9 @@
 | Node.js 24～26 | 需要内置的 `node:sqlite`，运行 `node -v` 确认 |
 | Claude Code | 已登录 |
 | Codex CLI | 已登录，至少 0.164.0 |
+| Gemini（可选） | 装好 `agy`，并运行一次 `agy acp --login` 登录（或按 agy 的说明配好 API key、Google Cloud 凭据） |
+
+组房间需要 Claude Code 2.1.332 或更新的版本；更早的版本已有的房间照常通信，但不能组新房间或加成员。
 
 已在 Windows 和 WSL（Ubuntu 22.04）上验证。macOS 只在真机上验证过一部分；每次更新时，GitHub Actions 的 macOS 测试机会用官方 CLI 自动跑原生测试。其他 Linux 发行版应该可以用，但没有单独测过。
 
@@ -42,26 +45,25 @@
 
 ## 使用
 
-在项目目录里打开 Claude Code，像平常一样交代任务就行，一般不用说该谁来做：两边会按各自擅长的方向自动分工，需要时互相审查、交换意见。想指定时直接说，比如“这次让 Codex 审查一下”。
+在项目目录里打开 Claude Code 或 Codex，像平常一样交代任务就行，一般不用说该谁来做。想指定时直接说，比如“这次让 Codex 审查一下”“问问 Gemini”。
 
-不用自己开 Codex 窗口：需要搭档时，nxbridge 会在后台启动一个 Codex。想看它在做什么，运行 `nxbridge open codex`。
-
-从 Codex 开始也一样，需要时会在后台启动一个 Claude。
+第一次发信时组房间：没有可选的现有会话时，其他成员直接在后台启动；有的话在一个选择框里由你选。想看后台的 Codex 或 Claude 在做什么，运行 `nxbridge open codex` 或 `nxbridge open claude`。已在房间里时，在 Claude 输入 `/nxbridge pair`、在 Codex 输入 `nxbridge pair`，可以查看成员、加入缺少的成员。
 
 常用命令：
 
 | 命令 | 作用 |
 |---|---|
-| `nxbridge status` | 查看配对和双方状态 |
+| `nxbridge status` | 查看房间和各成员的状态 |
 | `nxbridge doctor` | 检查安装和运行状态 |
-| `nxbridge open codex` | 打开后台的 Codex，看它在做什么 |
-| `nxbridge pause` / `resume` / `unpair` | 暂停、恢复或解除当前配对 |
+| `nxbridge open codex` / `open claude` | 打开后台的 Codex 或 Claude，看它在做什么 |
+| `nxbridge room form` / `grow --member <成员 ID>` | 在独立终端里组房间或加成员 |
+| `nxbridge room leave --room <房间 ID> --member <成员 ID>` | 让一个成员离开房间（还有 `create`、`join`、`pause`、`resume`、`archive`） |
 | `nxbridge update --from <新版本文件夹>` | 更新到新版本（推荐在新版本文件夹里运行 `node nxbridge.mjs update --from .`，见使用说明） |
 | `nxbridge uninstall` | 卸载（加 `--dry-run` 先看会做什么） |
 
 ## 文档
 
-- [使用说明](docs/user-guide.md)：安装、权限模式、配对、后台搭档、配置、更新、卸载和遇到问题时怎么办的完整说明
+- [使用说明](docs/user-guide.md)：安装、权限模式、组房间、后台成员、配置、更新、卸载和遇到问题时怎么办的完整说明
 - [行为说明](docs/behavior.md)：各功能的实际行为、限制和已知边界
 - [开发说明](docs/development.md)：目录结构、从源码构建、测试和 CI
 

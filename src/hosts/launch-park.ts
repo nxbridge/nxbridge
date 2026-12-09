@@ -6,6 +6,7 @@ import { desktopHostImages, relaunchHostImage } from './host-image.js';
 import { sameHostImage } from './host-launch.js';
 import { executableStamp, sessionEvidenceFile } from './session-launch.js';
 import {sameDirectory} from '../shared/files.js';
+import {HOST_METADATA} from '../shared/host-metadata.js';
 import type { BridgeConfig, Peer } from '../types.js';
 import { deterministicLaunchFailure, launchReadFailureNeedsRecheck } from './launch-failure.js';
 export { deterministicLaunchFailure, launchReadFailureNeedsRecheck } from './launch-failure.js';
@@ -31,7 +32,8 @@ export function launchInputFingerprint(home:string,config:BridgeConfig,peer:Pick
   const exact=all.filter(value=>value.sourceSession===peer.sessionId),records=exact.length?exact:proof.executable?all.filter(value=>value.id===proof.profileId||sameHostImage(value.exe,proof.executable!,peer.host)):all;
   const source=currentLaunchProfileSource(state,peer.host,proof.profileSource,configHome);
   if(source&&!records.includes(source))records.push(source);
-  const binary=peer.host==='codex'?config.codexBinary:config.claudeBinary,command=peer.host==='codex'?config.codexCommand:config.claudeCommand,pinHome=peer.host==='codex'?config.codexHome:config.claudeHome;
+  const metadata=peer.host==='agy'?undefined:HOST_METADATA[peer.host];
+  const binary=peer.host==='agy'?config.agyBinary:config[metadata!.binaryKey],command=metadata?config[metadata.commandKey]:undefined,pinHome=metadata?config[metadata.homeKey]:undefined;
   const executables=[proof.executable,binary,...(command??[]).slice(0,2),...records.map(value=>value.exe)].filter((value):value is string=>!!value);
   let history:unknown;try{history=fileStamp(peer.sessionId?sessionEvidenceFile(peer.host,configHome,peer.sessionId):undefined);}catch(error){history=[(error as {code?:string}).code??'history_unavailable'];}
   const successors=executables.map(value=>desktopHostImages(value,peer.host)).map(value=>value?[value.version,value.images.map(executableStamp)]:null);

@@ -8,6 +8,7 @@ import { fixture } from './support/broker-fixture.js';
 import { pairIssues } from '../broker/pairing/pair-anomalies.js';
 import { VERSION } from '../version.js';
 import { MOD_REVISION } from '../mod-revision.js';
+import {TurnHealthTracker} from '../broker/health/turn-health.js';
 
 const row=(code=503,turn='turn',pid=42)=>({ts:1000,ts_nanos:125000000,target:'codex_http_client::client',process_uuid:`pid:${pid}:instance`,feedback_log_body:`turn{turn.id=${turn}}:model_client.stream_responses_api{api.path="/responses"}: Request completed method=POST url=https://secret.example/responses status=${code} Service headers={Authorization:secret} body=private`});
 const terminal=(status:unknown=400,turn='turn',pid=42)=>({...row(200,turn,pid),target:'codex_core::session::turn',feedback_log_body:`turn{turn.id=${turn}}:session_task.run:run_turn: Turn error: ${JSON.stringify({type:'error',status,error:{type:'invalid_request_error',message:'private upstream response'}})}`});
@@ -54,6 +55,24 @@ test('原生结构化终止错误只取可信目标、进程与轮次，不复�
   for(const text of ['Turn error: {invalid','Turn error: {"type":"message","status":400,"error":{}}','Turn error: {"type":"error","status":400}','tool output: {"type":"error","status":400,"error":{}}']){
     assert.equal(modelRequestLog({...terminal(),feedback_log_body:`turn{turn.id=turn}: ${text}`},'turn',42),undefined);
   }
+});
+
+test('只有同一宿主轮次的图片请求终态产生最小拒绝事实',()=>{
+  const tracker=new TurnHealthTracker(), address='runtime', threadId='session', turnId='turn';
+  tracker.observe(address,{method:'turn/started',params:{threadId,turn:{id:turnId}}});
+  const error={message:'Invalid image_url: private upstream detail',codexErrorInfo:{responseStreamConnectionFailed:{httpStatusCode:415}}};
+  tracker.observe(address,{method:'error',params:{threadId,turnId,error,willRetry:true}});
+  assert.equal(tracker.get(address,threadId)?.imageRejection,undefined);
+  tracker.observe(address,{method:'turn/completed',params:{threadId,turn:{id:'older',status:'failed',error}}});
+  assert.equal(tracker.get(address,threadId)?.imageRejection,undefined);
+  tracker.observe(address,{method:'turn/completed',params:{threadId,turn:{id:turnId,status:'failed',error}}});
+  const health=tracker.get(address,threadId)!;
+  assert.deepEqual(health.imageRejection,{status:415});
+  const request=modelRequestLog({...terminal(422),feedback_log_body:terminal(422).feedback_log_body.replace('private upstream response','image unsupported private upstream response')},turnId,42);
+  assert.deepEqual(request?.imageRejection,{status:422});
+  assert.doesNotMatch(JSON.stringify(request),/private|unsupported/);
+  assert.deepEqual(withModelRequest({...health,imageRejection:undefined},request).imageRejection,{status:422});
+  assert.equal(withModelRequest({...health,state:'ready',imageRejection:undefined},request).imageRejection,undefined);
 });
 
 test('流式请求的终止失败覆盖旧 HTTP 200，排除其他目标或轮次，后续成功仍可恢复',t=>{

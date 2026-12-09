@@ -13,6 +13,8 @@ import {PACKAGE_ROOT} from '../shared/package-location.js';
 import { windowKey } from '../integration/hooks/session-bindings.js';
 import { openModReadReceipt, bindModReadReceipt } from '../integration/mod/mod-read-receipt.js';
 import { FETCH_BLOCKED_PORTS, ModReadServer, type ModReadTransport } from '../integration/mod/mod-read-server.js';
+import { MOD_RELOAD_STABLE_MS, type ReloadAction } from '../integration/mod/mod-reload.js';
+import { MOD_REVISION } from '../mod-revision.js';
 import { acknowledgeRuntimeNotice } from '../broker/health/runtime-monitor.js';
 import { Store } from '../storage/store.js';
 import { Broker, type Adapters } from '../broker/coordinator.js';
@@ -21,12 +23,13 @@ import {type Actor} from '../types.js';
 import { ForegroundHealth } from '../broker/health/foreground-health.js';
 import type http from 'node:http';
 import {claudeChildFile} from '../hosts/claude/claude-child.js';
+import {AgyAdapter} from '../hosts/agy/adapter.js';
 
-async function window(home:string,configHome:string,pid:number){
+async function window(home:string,configHome:string,pid:number,revision?:string){
   mkdirSync(path.join(configHome,'sessions'),{recursive:true});
   const record={sessionId:'same-conversation',cwd:configHome,procStart:'generation-'+pid};
   writeFileSync(path.join(configHome,'sessions',pid+'.json'),JSON.stringify(record),'utf8');
-  const credential=await openModReadReceipt(home,configHome,{pid,record,native:{pid,parentPid:1,name:'claude',startedAt:record.procStart,procStart:record.procStart}});
+  const credential=await openModReadReceipt(home,configHome,{pid,record,native:{pid,parentPid:1,name:'claude',startedAt:record.procStart,procStart:record.procStart}},revision);
   const actor:Actor={host:'claude',sessionId:record.sessionId,callId:randomUUID(),binding:{key:windowKey({host:'claude',configHome,pid,procStart:record.procStart}),epoch:'binding-'+pid}};
   return{credential,actor,record,receipt:bindModReadReceipt(home,credential,record.sessionId,actor.binding)};
 }
@@ -305,6 +308,73 @@ test('Mod 只读投影不读取正文，绑定、端点及加载版本变化撤�
   const next=await broker.dispatch('mod.read.open',{actor,credential:a.credential}) as ModReadTransport;
   store.saveEndpoint({...store.endpoint(c.id)!,modRevision:'1234567890abcdef'});
   assert.equal((await send(next,request(next,'monitor'))).status,401);
+});
+
+test('三成员房间的 Mod 状态按当前窗口报告过期，稳定后只接受一次同代次重载尝试',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1_000_000});
+  const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),configHome=path.join(temp.directory,'claude');await ensureHome(home);
+  const store=new Store(path.join(home,'nxbridge.db')),codex=new FakeAdapter(),claude=new FakeAdapter();
+  const agyAdapter=new AgyAdapter(home,{},async()=>{throw new Error('此夹具不会启动原生后台。');});
+  const broker=new Broker(store,{...DEFAULT_CONFIG,agyRooms:false},{codex,claude,agy:agyAdapter} as unknown as Adapters,home);
+  t.after(async()=>{await broker.stop();store.close();await temp.cleanup();});
+  const old='a'.repeat(16),a=await window(home,configHome,109,old);
+  const c=store.register(registration('claude',a.record.sessionId,{cwd:configHome,endpoint:{mode:'claude-inbox',address:'room-inbox',epoch:'first',pid:109,procStart:a.record.procStart,configHome,questionSupport:true,modVersion:'0.0.1',modRevision:old}}));
+  const x=store.register(registration('codex','room-member',{cwd:configHome}));
+  const agy=store.placeholder('agy',configHome),room=store.rooms.create([c.id,x.id,agy.id]);
+  broker.installRoomSupport();
+  assert.equal(store.legacyPairFor(c.id),undefined);
+  const binding=store.bindings.current(c.id)!,actor={...a.actor,binding:{key:binding.key,epoch:binding.epoch}};
+  const open=(credential=a.credential)=>broker.dispatch('mod.read.open',{actor,credential}) as Promise<ModReadTransport>;
+  type Status={room_id:string;members:unknown[];self:{id:string};integrationIssues:{code:string;peerId:string}[];integrationAction?:ReloadAction};
+  const read=async(transport:ModReadTransport)=>{
+    const response=await send(transport,request(transport,'status'));
+    assert.equal(response.status,200);
+    return await response.json() as Status;
+  };
+  const report=(action:ReloadAction,target=action.targetRevision)=>broker.dispatch('mod.reload.attempt',{actor:{...actor,callId:randomUUID()},attempt_id:action.attemptId,target_revision:target});
+  const ownStale=(status:Status)=>status.integrationIssues.filter(issue=>issue.code==='mod_stale').map(issue=>issue.peerId);
+  const original=await open(),initial=await read(original);
+  assert.equal(initial.room_id,room.id);assert.equal(initial.members.length,3);assert.equal(initial.self.id,c.id);
+  assert.deepEqual(ownStale(initial),[c.id]);assert.equal(initial.integrationAction,undefined);
+  assert.deepEqual(ownStale(await broker.dispatch('status',{actor}) as Status),[c.id],'备用状态同样支持本窗口的手动重载工具');
+  t.mock.timers.tick(MOD_RELOAD_STABLE_MS);
+  const previous=(await read(original)).integrationAction!;
+  assert.equal(previous.targetRevision,MOD_REVISION);
+  assert.deepEqual((await read(original)).integrationAction,previous);
+  await assert.rejects(report(previous,'b'.repeat(16)),{code:'reload_attempt_stale'});
+
+  const endpoint=store.endpoint(c.id)!;
+  store.deactivate(c.id,endpoint.epoch);store.saveEndpoint({...endpoint,epoch:'second'});
+  await assert.rejects(report(previous),{code:'reload_attempt_stale'});
+  const current=await open();
+  assert.equal((await read(current)).integrationAction,undefined,'新端点从自己的首次核验开始计时');
+  t.mock.timers.tick(MOD_RELOAD_STABLE_MS);
+  const offer=(await read(current)).integrationAction!;
+  assert.notEqual(offer.attemptId,previous.attemptId);
+  await assert.rejects(report(previous),{code:'reload_attempt_stale'});
+
+  const installed=await window(home,configHome,109,MOD_REVISION);
+  const {modVersion:_previousVersion,...registeredEndpoint}=store.endpoint(c.id)!;
+  store.register(registration('claude',a.record.sessionId,{cwd:configHome,endpoint:{...registeredEndpoint,modRevision:MOD_REVISION}}));
+  assert.equal(store.endpoint(c.id)?.modVersion,undefined,'当前修订号的登记不能继承旧修订号的包版本');
+  const loaded=await read(await open(installed.credential));
+  assert.deepEqual(ownStale(loaded),[]);assert.equal(loaded.integrationAction,undefined);
+  assert.deepEqual(ownStale(await broker.dispatch('status',{actor}) as Status),[]);
+  await assert.rejects(report(offer),{code:'reload_attempt_stale'});
+  store.saveEndpoint({...store.endpoint(c.id)!,modRevision:old});
+  const rollback=await window(home,configHome,109,old),transport=await open(rollback.credential);
+  const late=await read(transport);
+  assert.deepEqual(ownStale(late),[]);assert.equal(late.integrationAction,undefined,'旧环境的迟到心跳不能将当前修订降级');
+  t.mock.timers.tick(121_000);
+  const stale=await read(transport);
+  assert.deepEqual(ownStale(stale),[c.id]);assert.equal(stale.integrationAction,undefined);
+  t.mock.timers.tick(MOD_RELOAD_STABLE_MS);
+  const ready=(await read(transport)).integrationAction!;
+  assert.notEqual(ready.attemptId,offer.attemptId);
+  await assert.rejects(report(offer),{code:'reload_attempt_stale'});
+  assert.deepEqual(await report(ready),{recorded:true});
+  await assert.rejects(report(ready),{code:'reload_attempt_stale'});
+  assert.equal((await read(transport)).integrationAction,undefined);
 });
 
 test('Mod 缺失原生接口或收到无效响应时回退，不改写业务上下文',async()=>{

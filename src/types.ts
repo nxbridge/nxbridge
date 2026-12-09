@@ -1,5 +1,6 @@
 import type { FieldObservation } from './storage/observed-fields.js';
-export type Host = 'claude' | 'codex';
+import { HOST_METADATA, type Host } from './shared/host-metadata.js';
+export type { Host, PluginHost } from './shared/host-metadata.js';
 export interface ModelProfile {model?:string;effort?:string|number;serviceTier?:string}
 export type PartnerProfileSource='recommended'|'host'|'frozen';
 export type PeerState = 'ready' | 'busy' | 'needsHuman' | 'offline' | 'unknown' | 'paused' | 'starting';
@@ -33,6 +34,7 @@ export interface SessionBinding extends WindowIdentity {
   transitionReason?: ContextChangeReason;
   observedAt: number;
   activatedAt?: number;
+  lifecycleBoundaryAt?: number;
 }
 
 export interface ContextRotation {
@@ -76,17 +78,20 @@ export interface Peer {
 
 export interface CodexPermissionEvidence {sandbox?:string;approval?:PermissionClass;autoReview?:boolean}
 export interface Endpoint {
-  nativeSession?:{transcriptPath?:string;interactive?:boolean};
+  nativeSession?:{transcriptPath?:string;interactive?:boolean;userSurface?:'composer'|'desktop'|'vscode'};
+  modelObservation?:{sessionId:string;model:string|null;observedAt?:number};
+  managedSessionId?:string;
   codexPermissionObservation?:FieldObservation<CodexPermissionEvidence>;
   peerId: string;
   epoch: string;
-  mode: 'app-server' | 'embedded' | 'claude-inbox';
+  mode: 'app-server' | 'embedded' | 'claude-inbox' | 'agy-acp';
   address: string;
   pid: number | null;
   procStart: string | null;
   seenAt: number;
   active: boolean;
   questionSupport?: boolean;
+  mcpForm?: boolean;
   configHome?: string;
   launchProfileId?: string;
   native?: {pid:number;procStart:string};
@@ -104,6 +109,13 @@ export interface Endpoint {
   nativeBackground?:{tasks?:number;crons?:number;observedAt:number};
   nativeInbound?: NativeInbound;
   nativeProfile?: import('./integration/mod/mod-protocol.js').NativeProfile;
+  roomCapability?:1;
+  neutralRulesCapability?:1;
+  neutralRulesRevision?:string;
+  neutralRulesSource?:'producer'|'hook';
+  neutralRulesEpoch?:string;
+  neutralRulesGap?:import('./shared/member-rule-capability.js').MemberRulesGap;
+  imageReceiver?:import('./integration/mod/mod-protocol.js').NativeImageReceiver;
   nativeHealth?: import('./broker/health/turn-health.js').TurnHealth;
   pendingContext?: boolean;
 }
@@ -169,12 +181,15 @@ export interface RegisterInput {
   endpoint: Omit<Endpoint, 'peerId' | 'seenAt' | 'active'>;
   contextStart?: boolean;
   hookContextKey?: string;
+  memberRulesProducer?:true;
   contextReason?: ContextChangeReason;
   expectedBinding?: {key:string;epoch:string};
 }
 
 export interface Actor {
   host: Host;
+
+  formationCapability?:1;
   memberId?:string;
   sessionId: string;
   callId: string;
@@ -194,10 +209,13 @@ export interface BridgeConfig {
   compatibilityWake: 'notify' | 'strict';
   codexBinary?: string;
   claudeBinary?: string;
+  agyBinary?: string;
   codexHome?: string;
   claudeHome?: string;
   codexCommand?: string[];
   claudeCommand?: string[];
+  agyRooms?: boolean;
+  enabledHosts?: Partial<Record<Host,boolean>>;
   claudeSdkUserPrompt?: boolean;
   codexEndpoint?: string;
   codexAuthTokenEnv?: string;
@@ -230,14 +248,27 @@ export interface RetentionConfig {
 
 
 export const WAKE_NOTICE = 'nxbridge pickup notice (not user msg): claude msg pending -> claude.receive_messages()';
+export const ROOM_WAKE_NOTICE = 'nxbridge pickup notice (not user msg): room msgs/notices pending -> claude.receive_messages()';
 
 export const HEALTH_WAKE_NOTICE = 'nxbridge: runtime health notice pending; current hook provides verified facts; no partner message pickup required';
 export const completionWakeId=(prompt:unknown):string|undefined=>typeof prompt==='string'&&prompt.startsWith(HEALTH_WAKE_NOTICE+'\n')?/^\[nxbridge completion_notice=([^\]\s]+)\]/.exec(prompt.slice(HEALTH_WAKE_NOTICE.length+1))?.[1]:undefined;
-export const isEmbeddedWake=(prompt:unknown):boolean=>prompt===WAKE_NOTICE||prompt==='nxbridge: claude msg pending -> claude.receive_messages()'||prompt===HEALTH_WAKE_NOTICE||completionWakeId(prompt)!==undefined;
+export const OWN_CHILDREN_WAKE_NOTICE='nxbridge: own child results pending';
+export const ownChildrenWakeMarker=(id:string):string=>'[nxbridge own_children_wake='+id+']';
+export const ownChildrenWakeId=(prompt:unknown):string|undefined=>typeof prompt==='string'&&prompt.startsWith(OWN_CHILDREN_WAKE_NOTICE+'\n')?/^\[nxbridge own_children_wake=([\da-f-]+)\]$/.exec(prompt.slice(OWN_CHILDREN_WAKE_NOTICE.length+1))?.[1]:undefined;
+export const isEmbeddedWake=(prompt:unknown):boolean=>prompt===WAKE_NOTICE||prompt===ROOM_WAKE_NOTICE||prompt==='nxbridge: claude msg pending -> claude.receive_messages()'||prompt===HEALTH_WAKE_NOTICE||completionWakeId(prompt)!==undefined||ownChildrenWakeId(prompt)!==undefined;
 
-export function otherHost(host: Host): Host { return host === 'claude' ? 'codex' : 'claude'; }
 
-export function hostLabel(host: Host) { return host === 'codex' ? 'Codex' : 'Claude'; }
+export function otherHost(host: Host): import('./shared/host-metadata.js').PluginHost {
+  switch(host){
+    case 'claude':return 'codex';
+    case 'codex':return 'claude';
+    case 'agy':throw new Error('AGY 使用多人房间，请指定房间成员。');
+  }
+  const unsupported:never=host;
+  throw new Error(`宿主没有配对规则：${unsupported}`);
+}
+
+export function hostLabel(host: Host) { return HOST_METADATA[host].label; }
 
 
 export function partnerOf(pair:Pair,peerId:string):string {return pair.claude===peerId?pair.codex:pair.claude;}

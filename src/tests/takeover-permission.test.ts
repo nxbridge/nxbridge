@@ -555,6 +555,26 @@ test('搭档工具只让有效配对的独立窗口按变更编号结算原权�
   assert.equal(f.writes(),0);
 });
 
+test('多成员房间的权限恢复跟随指定发起成员，重入后需要当前请求',async t=>{
+  const f=setup(t),agy=f.store.register(registration('agy','room-agy'));
+  f.store.rooms.promotePair(f.pair.id,agy.id,f.store.rooms.room(f.pair.id)!.revision);
+  const change=f.open();
+  f.setCurrent(f.policy('never',20));await f.close();
+  assert.throws(()=>f.choices().decide(f.peer(),change.id,'restore'),{code:'permission_choice_changed'});
+  f.ready(false);
+  assert.equal(f.choices().decide(f.peer(),change.id,'restore',agy).state,'restore_pending');
+  f.store.rooms.leave(f.pair.id,agy.id);
+  f.store.rooms.join(f.pair.id,agy.id);
+  f.ready(true);
+  await f.choices().synchronize(f.peer().id);
+  assert.equal(f.choices().view(f.peer())?.state,'pending');
+  assert.equal(f.writes(),0);
+  f.choices().decide(f.peer(),change.id,'restore',agy);
+  await f.choices().synchronize(f.peer().id);
+  assert.equal(f.choices().view(f.peer())?.state,'restored');
+  assert.equal(f.writes(),1);
+});
+
 test('命名权限跨原生代次核验实际定义，更新的轮次上下文使旧权限证据失效',async t=>{
   const f=setup(t),file=f.base.file,id=f.base.sessionId;
   const row=(type:string,payload:unknown)=>JSON.stringify({type,payload})+'\n';

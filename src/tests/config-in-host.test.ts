@@ -52,6 +52,18 @@ test('SDK 用户提示默认关闭，模型只能提案，开启和恢复默认�
   }
 });
 
+test('宿主全局开关只能提案，模型不能启用被关闭的宿主或直接停掉其他宿主',t=>{
+  for(const host of ['claude','codex'] as const)for(const target of ['claude','codex','agy'] as const){
+    const home=temporary(t),service=new InHostConfiguration(home),who=session(host),key=`hosts.${target}.enabled`;
+    const disable=makeProposal(service,who,{action:'set',key,value:false});
+    assert.equal(disable.status,'needs_confirmation');assert.notEqual(loadBridgeConfig(home).enabledHosts?.[target],false);
+    service.confirm(who,disable.token);assert.equal(loadBridgeConfig(home).enabledHosts?.[target],false);
+    const enable=makeProposal(service,who,{action:'set',key,value:true});
+    assert.equal(enable.status,'needs_confirmation');assert.equal(loadBridgeConfig(home).enabledHosts?.[target],false);
+    service.confirm(who,enable.token);assert.equal(loadBridgeConfig(home).enabledHosts?.[target],true);
+  }
+});
+
 test('双端同步提醒配置默认三十分钟，允许安全关闭和恢复，拒绝无效分钟',t=>{
   for(const host of ['claude','codex'] as const){
     const home=temporary(t),service=new InHostConfiguration(home),who=session(host);

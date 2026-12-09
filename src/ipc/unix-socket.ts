@@ -37,6 +37,23 @@ export function linuxSocketListener(table:string,fds:string[],filename:string,ca
     try{return canonical(row[4]!)===filename;}catch{return false;}
   });
 }
+
+function linuxSocketDescriptors(pid:number):string[]{
+  const directory='/proc/'+pid+'/fd';
+  return readdirSync(directory).flatMap(name=>{try{return[readlinkSync(path.join(directory,name))];}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return[];throw error;}});
+}
+
+
+export function linuxOwnsLoopbackListener(endpoint:string,pid:number):boolean{
+  const port=Number(/^ws:\/\/127\.0\.0\.1:(\d+)$/.exec(endpoint)?.[1]);
+  if(process.platform!=='linux'||!Number.isInteger(port)||port<1||port>65535)return false;
+  const hex=port.toString(16).toUpperCase().padStart(4,'0');
+  const local='0100007F:'+hex,wildcard='00000000:'+hex;
+  const listeners=readFileSync('/proc/'+pid+'/net/tcp','utf8').split('\n').map(line=>line.trim().split(/\s+/))
+    .filter(fields=>fields[3]==='0A'&&(fields[1]===local||fields[1]===wildcard));
+  const [listener]=listeners;
+  return listeners.length===1&&listener?.[1]===local&&linuxSocketDescriptors(pid).includes('socket:['+listener[9]+']');
+}
 export async function macSocketListener(filename:string,pid:number,read=readMacProcessOutput,inspect=readDarwinListeners,canonical:(file:string)=>string=realpathSync.native):Promise<boolean>{
   const files=parseLsofFields(await read('/usr/sbin/lsof',['-nP','-a','-p',String(pid),'-U','-F0pft']));
   const descriptors=files.flatMap(file=>file.pid===pid&&file.type==='unix'&&/^\d+$/.test(file.fd)?[Number(file.fd)]:[]);
@@ -46,8 +63,7 @@ export async function macSocketListener(filename:string,pid:number,read=readMacP
 }
 export async function unixSocketListener(filename:string,pid:number):Promise<boolean>{
   if(process.platform==='linux'){
-    const directory='/proc/'+pid+'/fd',fds=readdirSync(directory).flatMap(name=>{try{return[readlinkSync(path.join(directory,name))];}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return[];throw error;}});
-    return linuxSocketListener(readFileSync('/proc/net/unix','utf8'),fds,filename);
+    return linuxSocketListener(readFileSync('/proc/net/unix','utf8'),linuxSocketDescriptors(pid),filename);
   }
   if(process.platform==='darwin')return macSocketListener(filename,pid);
   return false;

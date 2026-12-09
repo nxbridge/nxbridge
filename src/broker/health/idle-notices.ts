@@ -9,7 +9,7 @@ export interface IdleSnapshot {
   transitioning:boolean;queued:boolean;questionTowardDelegator:boolean;
   messages:MessageFacts[];lastMessage?:MessageFacts;
 }
-interface Episode {scope:string;work?:string;noticeId?:string;recipient:string;pairId:string}
+interface Episode {scope:string;noticeId?:string;recipient:string;pairId:string}
 const age=(now:number,at:number)=>Math.max(0,Math.floor((now-at)/60000))+'m';
 
 
@@ -32,28 +32,42 @@ export class IdleNotices {
 
       const oldScope=previous?JSON.parse(previous.scope):undefined;
       const sameContext=previous?.scope===scope||Array.isArray(oldScope)&&typeof oldScope[2]==='number'&&oldScope[0]===pair.id&&oldScope[1]===(binding?.epoch??partner.sessionId);
-      let episode:Episode=sameContext?{...previous!,scope}:{scope,recipient:delegator.id,pairId:pair.id};
-      const save=()=>{if(!previous||previous.scope!==episode.scope||previous.work!==episode.work||previous.noticeId!==episode.noticeId)this.store.setSetting(key,episode);};
-      const lastMessage=this.store.lastMessageFacts(pair.id,partner.id);
-
-      const work=JSON.stringify([partner.activityAt??null,lastMessage?.id??null,this.store.lastMessageFacts(pair.id,delegator.id)?.id??null]);
-      if(!sameContext||episode.work!==undefined&&episode.work!==work){
-        if(previous?.noticeId)this.notices.cancel(previous.pairId,previous.recipient,previous.noticeId);
-        episode={scope,work,recipient:delegator.id,pairId:pair.id};
-      }else episode.work=work;
-      if(!minutes||pair.paused||pair.archived||partner.state!=='ready'||!partner.sessionId||binding?.transitioning||Date.now()-(partner.stateSince??Date.now())<minutes*60000){
-        if(previous?.noticeId)this.notices.cancel(previous.pairId,previous.recipient,previous.noticeId);
+      const episode:Episode=sameContext?{...previous!,scope}:{scope,recipient:delegator.id,pairId:pair.id};
+      const save=()=>{if(!previous||previous.scope!==episode.scope||previous.noticeId!==episode.noticeId)this.store.setSetting(key,episode);};
+      if(!sameContext&&previous?.noticeId)this.notices.cancel(previous.pairId,previous.recipient,previous.noticeId);
+      const deliveryScope=noticeScope(pair,delegator,partner,recipientBinding?.epoch,binding?.epoch);
+      const ready=!!minutes&&!pair.paused&&!pair.archived&&partner.state==='ready'&&!!partner.sessionId&&!binding?.transitioning&&Date.now()-(partner.stateSince??Date.now())>=minutes*60000;
+      const records=this.notices.recordedForSource(pair.id,delegator.id,'idle_unanswered');
+      const obligations=ready||records.some(notice=>notice.retainUntilReconciled)?
+        this.store.expectedReplyFacts(pair.id,partner.id,binding?.activatedAt??pair.createdAt,-1):[];
+      const open=new Set(obligations.map(value=>value.id));
+      this.notices.resolveRetainedWhere(pair.id,delegator.id,notice=>notice.source==='idle_unanswered'&&
+        (notice.scope!==deliveryScope||!notice.affectedMessageIds?.some(id=>open.has(id))));
+      if(!ready){
+        if(episode.noticeId)this.notices.cancel(pair.id,delegator.id,episode.noticeId);
         save();return;
       }
-      const messages=this.store.expectedReplyFacts(pair.id,partner.id,binding?.activatedAt??pair.createdAt);
+
+      const offered=new Set(records.filter(notice=>notice.scope===deliveryScope&&
+        (notice.admitted||notice.state==='denied'&&notice.error!=='condition resolved before delivery'))
+        .flatMap(notice=>notice.affectedMessageIds??[]));
+      const messages=obligations.filter(value=>!offered.has(value.id)).slice(0,3);
+      const lastMessage=this.store.lastMessageFacts(pair.id,partner.id);
       const queued=this.store.hasQueuedMessages(pair.id,partner.id);
       const message=idleUnanswered({pair,partner,delegator,since:partner.stateSince??Date.now(),now:Date.now(),minutes,transitioning:binding?.transitioning??false,queued,questionTowardDelegator:this.store.questions(true).some(q=>q.from===partner.id&&q.to===delegator.id),messages,lastMessage});
       if(!message&&episode.noticeId)this.notices.cancel(episode.pairId,episode.recipient,episode.noticeId);
-      if(message&&episode.noticeId)this.notices.updatePending(pair.id,delegator.id,episode.noticeId,message,noticeScope(pair,delegator,partner,recipientBinding?.epoch,binding?.epoch));
-      if(message&&!episode.noticeId){
-        const issueKey=JSON.stringify([pair.id,partner.sessionId,delegator.sessionId,lastMessage?.id??null,messages.map(value=>value.id).sort()]);
-        episode.noticeId=randomUUID();this.notices.enqueue(pair.id,delegator.id,{id:episode.noticeId,message,state:'pending',source:'idle_unanswered',kind:'idle_unanswered:'+partner.id,wake:false,tier:3,affectedMessageIds:messages.slice(0,3).map(value=>value.id),issueKey,factKey:issueKey,scope:noticeScope(pair,delegator,partner,recipientBinding?.epoch,binding?.epoch)});
-        this.store.event('health.idle.unanswered',{pairId:pair.id,peerId:partner.id,recipient:delegator.id,noticeId:episode.noticeId,unanswered:messages.map(m=>m.id),since:partner.stateSince});
+      if(message){
+        const affectedMessageIds=messages.map(value=>value.id);
+        const issueKey=JSON.stringify([deliveryScope,[...affectedMessageIds].sort()]);
+        const pending=records.find(notice=>notice.id===episode.noticeId&&!notice.admitted&&notice.scope===deliveryScope);
+        const fields={affectedMessageIds,issueKey,retainUntilReconciled:true as const};
+        if(pending&&!(pending.state==='denied'&&pending.error!=='condition resolved before delivery'))
+          this.notices.updatePending(pair.id,delegator.id,pending.id,message,deliveryScope,issueKey,fields);
+        else{
+          episode.noticeId=randomUUID();this.notices.enqueue(pair.id,delegator.id,{id:episode.noticeId,message,state:'pending',source:'idle_unanswered',
+            kind:'idle_unanswered:'+partner.id,wake:false,tier:3,...fields,factKey:issueKey,scope:deliveryScope});
+          this.store.event('health.idle.unanswered',{pairId:pair.id,peerId:partner.id,recipient:delegator.id,noticeId:episode.noticeId,unanswered:affectedMessageIds,since:partner.stateSince});
+        }
       }
       save();
     });
