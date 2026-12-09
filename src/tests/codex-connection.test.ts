@@ -88,6 +88,29 @@ test('新读取可以替代请求之前的原生状态，保留请求之后的�
   assert.equal(registrations.at(-1).state,'ready');
 });
 
+test('命令 hook 只补齐当前连接且已经绑定历史路径的根线程',async t=>{
+  const home=temporary(t),adapter=new CodexAdapter(DEFAULT_CONFIG,home),address='ws://127.0.0.1:1234',sessionId='hook-root';
+  t.after(()=>adapter.close());
+  const file=path.join(home,sessionId+'.jsonl'),thread={id:sessionId,status:{type:'active'},path:file};
+  writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:sessionId}})+'\n','utf8');
+  let request=async()=>({thread});
+  const rpc={closed:false,request:()=>request(),close:()=>{}},next={...rpc};
+  const {clients,observedConfigHomes}=adapter as any;
+  clients.set(address,rpc);
+  const verify=(transcript=file)=>adapter.verifyHookThread(address,sessionId,home,transcript,{pid:process.pid,procStart:'fixture'},performance.now()+1500);
+  assert.equal(await verify(),undefined);
+  observedConfigHomes.set(rpc,home);
+  assert.equal(await verify(path.join(home,'other',sessionId+'.jsonl')),undefined);
+  request=async()=>({thread:{...thread,path:''}});
+  assert.equal(await verify(),undefined);
+  request=async()=>({thread});
+  const verified=await verify();assert.ok(verified);assert.equal(verified(),true);
+  request=async()=>{clients.set(address,next);return{thread};};
+  assert.equal(await verify(),undefined);
+  assert.equal(verified(),false);
+  assert.equal(await verify(),undefined,'旧连接的配置证据不得用于新连接');
+});
+
 for(const stage of ['订阅前','提交后'] as const)test(`系统通知${stage}取消不会误报提交结果，也不取消共用订阅或重发通知`,async t=>{
   const home=temporary(t),adapter=new CodexAdapter(DEFAULT_CONFIG,home),server=new WebSocketServer({host:'127.0.0.1',port:0}),store=new Store(':memory:');
   t.after(async()=>{adapter.close();for(const socket of server.clients)socket.terminate();await new Promise<void>(resolve=>server.close(()=>resolve()));store.close();});

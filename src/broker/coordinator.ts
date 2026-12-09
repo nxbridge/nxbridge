@@ -4265,21 +4265,30 @@ export class Broker {
     }
   }
 
-  private observeCodexAppServerStart(input:Record<string,unknown>,configHome:string,native:Awaited<ReturnType<typeof codexProcessIdentity>>):void{
-    if(input.hook_event_name!=='SessionStart'||input.agent_id||input.agent_transcript_path||native.managedDaemon||!native.appServerListener)return;
+  private async observeCodexAppServerStart(input:Record<string,unknown>,sessionId:string,configHome:string,native:Awaited<ReturnType<typeof codexProcessIdentity>>,deadline:number):Promise<void>{
+    const address=native.appServerListener,transcript=input.transcript_path;
+    if(input.hook_event_name!=='SessionStart'||input.agent_id||input.agent_transcript_path||native.managedDaemon||!address||typeof transcript!=='string')return;
+    const route=()=>{
+      const peers=this.store.peersForSession('codex',sessionId);
+      if(peers.length!==1)return;
+      const peer=peers[0]!;
+      if(!['root','fork'].includes(peer.kind)||!this.enabled(peer.id)||this.store.bindings.current(peer.id))return;
+      const endpoints=this.store.endpoints(peer.id).filter(endpoint=>endpoint.active);
+      const endpoint=endpoints.length===1?endpoints[0]:undefined;
+      if(endpoint?.mode==='app-server'&&endpoint.address===address&&!endpoint.daemon&&!endpoint.runtimeId&&!endpoint.pendingContext&&!endpoint.pid&&!endpoint.procStart)return endpoint;
+    };
+    const endpoint=route(),previous=endpoint?.native;
+    if(!endpoint||previous?.pid===native.pid&&previous.procStart===native.procStart)return;
 
-    const peers=this.store.peersForSession('codex',String(input.session_id));
-    if(peers.length!==1)return;
-    const [peer]=peers;
-    if(!peer||peer.owner!=='user'||!['root','fork'].includes(peer.kind)||!this.enabled(peer.id)||this.store.bindings.current(peer.id))return;
-    const endpoints=this.store.endpoints(peer.id).filter(endpoint=>endpoint.active);
-    if(endpoints.length!==1)return;
-    const [endpoint]=endpoints;
-    if(!endpoint||endpoint.mode!=='app-server'||endpoint.daemon||endpoint.pendingContext||endpoint.native||endpoint.pid||endpoint.procStart||
-      endpoint.address!==native.appServerListener||!endpoint.configHome||!sameDirectory(endpoint.configHome,configHome))return;
-    const transcript=endpoint.nativeSession?.transcriptPath;
-    if(transcript&&(typeof input.transcript_path!=='string'||!path.isAbsolute(input.transcript_path)||path.relative(transcript,input.transcript_path)))return;
-    this.store.saveEndpoint({...endpoint,native:{pid:native.pid,procStart:native.procStart}});
+    try{
+      if(previous&&(await probeProcesses([previous],remainingTime(deadline,1000)))[0]!=='dead')return;
+      const verified=await this.adapters.codex.verifyHookThread(address,sessionId,configHome,transcript,native,deadline);
+      const current=verified?.()&&route();
+      if(!current||current.peerId!==endpoint.peerId||current.epoch!==endpoint.epoch||current.native?.pid!==previous?.pid||current.native?.procStart!==previous?.procStart)return;
+      const {bridge,...stable}=current;
+      this.configurationWindows.delete(current.peerId);
+      this.store.saveEndpoint({...stable,native:{pid:native.pid,procStart:native.procStart},nativeSession:{...stable.nativeSession,transcriptPath:transcript}});
+    }catch(error){if((error as {code?:string}).code!=='timeout')throw error;}
   }
 
 
@@ -4302,7 +4311,7 @@ export class Broker {
     };
     if(host==='codex'){
       execution.runtime=await codexProcessIdentity(remainingTime(deadline,2000),p.hook_pid,process.platform==='win32'?async(pid,_home,_host,timeout)=>nativeIdentity(pid,timeout):undefined,true);
-      if(!mcpInput)this.observeCodexAppServerStart(input,p.config_home,execution.runtime);
+      if(!mcpInput)await this.observeCodexAppServerStart(input,sessionId,p.config_home,execution.runtime,deadline);
     }
     else execution.claude={identity:await claudeIdentity(sessionId,{pid:p.hook_pid,home:p.config_home,skipOrigin:true,timeout:remainingTime(deadline,2000),readNative:()=>nativeIdentity(p.hook_pid,remainingTime(deadline,2000))}),address:claude?.messaging_socket,configHome:p.config_home,ownedLaunch:claude?.owned_launch};
     if(mcpInput){

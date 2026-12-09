@@ -14,6 +14,7 @@ import {temporary} from './support/temporary.js';
 import {MEMBER_RULES,composeMemberRules,familySection} from '../integration/member-rules.js';
 import {memberRulesHeader} from '../shared/member-rule-text.js';
 import {modelStatus} from '../integration/mcp/model-output.js';
+import {processIdentity} from '../process/process.js';
 
 function composer():MemberRulesComposer{
   return{MEMBER_RULES_REVISION:'mr:fixture-1',composeMemberRules:(host,family)=>`shared rules; host=${host}; family=${family}`,
@@ -242,23 +243,39 @@ test('命令 hook 只在实际输出保留完整规则时交付回执，并剥�
 });
 
 test('独立 App Server 首轮经命令 hook 送出当前全文，后续普通轮次沿用它',async t=>{
-  const f=fixture(t),home=f.broker.home,session_id=f.x.sessionId!;
+  const f=fixture(t),home=f.broker.home,session_id='external-owned';
   Object.assign(f.broker.adapters,{agy:new AgyAdapter(home,{},async()=>{throw new Error('此夹具不启动原生后台。');})});
   f.broker.installRoomSupport(MEMBER_RULES);
-  const endpoint=f.store.endpoint(f.x.id)!;
+  const address='unix://'+path.join(home,'external.sock');
+  const registrationInput=registration('codex',session_id,{endpoint:{mode:'app-server',address,epoch:address,configHome:home,pid:null,procStart:null}});
+  const peer=f.store.adopt(f.store.placeholder('codex',home).id,registrationInput);
+  assert.equal(peer.owner,'nxbridge');
   const transcriptPath=path.join(home,session_id+'.jsonl');
-  f.store.saveEndpoint({...endpoint,configHome:home,pid:null,procStart:null,nativeSession:{transcriptPath}});
-  const native={pid:process.pid,procStart:'test',appServer:true,managedDaemon:false,appServerListener:endpoint.address};
-  const broker=f.broker as unknown as {observeCodexAppServerStart(input:Record<string,unknown>,configHome:string,identity:typeof native):void};
+  const identity=await processIdentity(process.pid);
+  const native={pid:identity.pid,procStart:identity.startedAt,appServer:true,managedDaemon:false,appServerListener:address};
+  const broker=f.broker as unknown as {observeCodexAppServerStart(input:Record<string,unknown>,sessionId:string,configHome:string,identity:typeof native,deadline:number):Promise<void>};
+  let linked=true;
+  Object.assign(f.codex,{verifyHookThread:async(listener:string,sessionId:string,configHome:string,transcript:string)=>{
+    if(listener===address&&sessionId===session_id&&configHome===home&&transcript===transcriptPath)return()=>linked;
+  }});
   const input={session_id,hook_event_name:'SessionStart',transcript_path:transcriptPath};
-  broker.observeCodexAppServerStart(input,home,{...native,appServerListener:'unix://other-server'});
-  broker.observeCodexAppServerStart({...input,transcript_path:path.join(home,'other',session_id+'.jsonl')},home,native);
-  assert.equal(f.store.endpoint(f.x.id)?.native,undefined);
-  broker.observeCodexAppServerStart(input,home,native);
-  assert.deepEqual(f.store.endpoint(f.x.id)?.native,{pid:native.pid,procStart:native.procStart});
+  const observe=(hookInput:Record<string,unknown>=input,origin=native)=>broker.observeCodexAppServerStart(hookInput,session_id,home,origin,performance.now()+3000);
+  await observe(input,{...native,appServerListener:'unix://other-server'});
+  await observe({...input,transcript_path:path.join(home,'other',session_id+'.jsonl')});
+  assert.equal(f.store.endpoint(peer.id)?.native,undefined);
+
+  const old={pid:process.pid,procStart:'old-generation'},endpoint=f.store.endpoint(peer.id)!;
+  f.store.saveEndpoint({...endpoint,native:old,bridge:old});
+  f.store.deactivate(peer.id);
+  assert.equal(f.store.register(registrationInput).id,peer.id);
+  assert.deepEqual(f.store.endpoint(peer.id)?.native,old);
+  linked=false;await observe();assert.deepEqual(f.store.endpoint(peer.id)?.native,old);
+  linked=true;await observe();
+  assert.deepEqual(f.store.endpoint(peer.id)?.native,{pid:native.pid,procStart:native.procStart});
+  assert.equal(f.store.endpoint(peer.id)?.bridge,undefined);
   const calls:string[]=[];
   const run=async(hook_event_name:string)=>{
-    const input={session_id,hook_event_name,source:'startup',model:'gpt-5.1-codex'};
+    const input={session_id,hook_event_name,source:'startup',model:'gpt-5.1-codex',transcript_path:transcriptPath};
     let ack:(()=>Promise<void>)|undefined;
     const execution:HookExecution={home,configHome:home,runtime:native,
       call:(async(method:string,params:unknown)=>{calls.push(method);return f.broker.dispatch(method,params);}) as HookExecution['call']};
@@ -266,13 +283,13 @@ test('独立 App Server 首轮经命令 hook 送出当前全文，后续普通�
     return{output:codexSessionAnchor(input,result),ack};
   };
 
-  assert.equal(f.store.bindings.current(f.x.id),undefined);
+  assert.equal(f.store.bindings.current(peer.id),undefined);
   const first=await run('SessionStart');
   assert.deepEqual(first.output,{hookSpecificOutput:{hookEventName:'SessionStart',
     additionalContext:memberRulesHeader(MEMBER_RULES.MEMBER_RULES_REVISION)+composeMemberRules('codex','gpt')}});
-  assert.equal(f.store.endpoint(f.x.id)?.neutralRulesRevision,undefined);
+  assert.equal(f.store.endpoint(peer.id)?.neutralRulesRevision,undefined);
   await first.ack!();
-  assert.equal(f.store.endpoint(f.x.id)?.neutralRulesRevision,MEMBER_RULES.MEMBER_RULES_REVISION);
+  assert.equal(f.store.endpoint(peer.id)?.neutralRulesRevision,MEMBER_RULES.MEMBER_RULES_REVISION);
   const next=await run('UserPromptSubmit');
   assert.deepEqual(next,{output:{},ack:undefined});
   assert.deepEqual(calls,['hook','hook.client.ack','hook']);

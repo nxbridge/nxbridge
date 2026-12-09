@@ -4,7 +4,7 @@ import { hostVersion,profileVersionSupported } from '../host-version.js';
 import net from 'node:net';
 import { proxySocket } from '../../ipc/proxy-socket.js';
 import {openSync,closeSync,statSync} from 'node:fs';
-import {withRolloutSync} from './codex-rollout.js';
+import {readCodexRolloutHeader,withRolloutSync} from './codex-rollout.js';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { codexThreadIdle, codexThreadUnmaterialized } from './codex-thread-state.js';
@@ -20,6 +20,7 @@ import {sameDirectory} from '../../shared/files.js';
 import {bridgeHome,codexHome} from '../../shared/local-paths.js';
 import { normalizedHome } from '../../integration/hooks/session-bindings.js';
 import {delay} from '../../shared/time.js';
+import {remainingTime} from '../../shared/time-budget.js';
 import {removeOwnedSocket,socketDirectory} from '../../ipc/home.js';
 import {codexSocketTargetMissing,currentCodexSocketAlias,linuxOwnsLoopbackListener,proveUnixCodexSocket,type UnixSocketProof} from '../../ipc/unix-socket.js';
 import {spawnCli,type Executable} from '../../process/host-command.js';
@@ -304,6 +305,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
   private restarting=new Map<string,Promise<CodexRestartResult>>();
   private tokens=new Map<string,string>();
   private configHomes=new Map<string,string>();
+  private observedConfigHomes=new WeakMap<RpcClient,string>();
   private discovering=new Map<string,Promise<void>>();
   private discoveringLoaded=new Set<Promise<void>>();
   private observing=new Set<Promise<unknown>>();
@@ -515,13 +517,34 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
       }catch{                                          }
       if(rpc.closed)throw new BridgeError('disconnected','原生连接在确认进程代次时断开。');
       this.installPool(endpoint,rpc,runtime);
-      if(!this.handoffPaused)try{const value=await rpc.request('config/read',{includeLayers:true},{timeout:3000}),user=value.layers?.find((layer:any)=>layer.name?.type==='user'&&typeof layer.name.file==='string');if(!this.handoffPaused&&this.clients.get(endpoint)===rpc){if(user)this.configHomes.set(endpoint,path.dirname(user.name.file));this.emit('providerRetries',{address:endpoint,budget:providerRetryInfo(value.config)});}}catch{}
+      if(!this.handoffPaused)try{const value=await rpc.request('config/read',{includeLayers:true},{timeout:3000}),user=value.layers?.find((layer:any)=>layer.name?.type==='user'&&typeof layer.name.file==='string');if(!this.handoffPaused&&this.clients.get(endpoint)===rpc){if(user){const configHome=path.dirname(user.name.file);this.configHomes.set(endpoint,configHome);this.observedConfigHomes.set(rpc,configHome);}this.emit('providerRetries',{address:endpoint,budget:providerRetryInfo(value.config)});}}catch{}
       if(rpc.closed)throw new BridgeError('disconnected','和 Codex 的连接在建立时断开了，会自动重试。');
       if(!this.handoffPaused)void this.discoverLoaded(endpoint,rpc).catch(error=>this.emit('diagnostic','还没找到对应的 Codex 会话：'+describeError(error)));
       return rpc;
     })();
     this.connecting.set(endpoint,ready);try{return await ready;}finally{this.connecting.delete(endpoint);}
   }
+
+
+  async verifyHookThread(address:string,sessionId:string,configHome:string,transcript:string,native:{pid:number;procStart:string},deadline:number):Promise<(()=>boolean)|undefined>{
+    const rpc=this.clients.get(address),home=rpc&&this.observedConfigHomes.get(rpc);
+    if(!rpc||rpc.closed||!home||!path.isAbsolute(home)||!path.isAbsolute(transcript)||!sameDirectory(home,configHome))return;
+    const current=()=>!this.handoffPaused&&!rpc.closed&&this.clients.get(address)===rpc;
+    try{
+      const {thread}=await rpc.request<{thread:CodexThread}>('thread/read',{threadId:sessionId,includeTurns:false},{timeout:remainingTime(deadline,1500)});
+      if(!current()||thread?.id!==sessionId||!thread.status||thread.status.type==='notLoaded'||thread.ephemeral||codexSubagent(thread)||
+        !thread.path||!path.isAbsolute(thread.path)||path.relative(thread.path,transcript)!=='')return;
+      const header=await readCodexRolloutHeader(thread.path,sessionId,deadline);
+      if(!header)return;
+      if(process.platform!=='win32'&&address.startsWith('unix://')){
+        const identity=await processIdentity(native.pid);
+        if(identity.startedAt!==native.procStart)return;
+        await proveUnixCodexSocket(address.slice(7),identity);
+      }
+      if(current()&&performance.now()<deadline)return current;
+    }catch{                                  }
+  }
+
   private installPool(endpoint:string,rpc:RpcClient,runtime?:ManagedRuntime):void{
       clearRpcFaults(endpoint);this.clients.set(endpoint,rpc);
       rpc.on('diagnostic',message=>this.emit('diagnostic',message));
