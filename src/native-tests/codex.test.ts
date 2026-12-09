@@ -42,7 +42,9 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
   let brokerPid:number|undefined,serverPid:number|undefined,managedPid:number|undefined;
   let client:Awaited<ReturnType<typeof connectAppServer>>|undefined,receiver:net.Server|undefined,model:http.Server|undefined;
   mkdirSync(codexhome,{recursive:true});mkdirSync(claudehome,{recursive:true});
-  const config={...DEFAULT_CONFIG,codexHome:codexhome,claudeHome:claudehome,...(process.env.NXBRIDGE_TEST_CODEX_BINARY?{codexBinary:process.env.NXBRIDGE_TEST_CODEX_BINARY}:{})};
+  const config={...DEFAULT_CONFIG,codexHome:codexhome,claudeHome:claudehome,
+    ...(process.env.NXBRIDGE_TEST_CODEX_BINARY?{codexBinary:process.env.NXBRIDGE_TEST_CODEX_BINARY}:{}),
+    ...(process.env.NXBRIDGE_TEST_CLAUDE_BINARY?{claudeBinary:process.env.NXBRIDGE_TEST_CLAUDE_BINARY}:{})};
   mkdirSync(nxhome,{recursive:true});writeFileSync(path.join(nxhome,'config.json'),JSON.stringify(config),'utf8');
   const keys=['NXBRIDGE_HOME','CODEX_HOME','CLAUDE_CONFIG_DIR','OPENAI_API_KEY'];const previous=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
   Object.assign(process.env,{NXBRIDGE_HOME:nxhome,CODEX_HOME:codexhome,CLAUDE_CONFIG_DIR:claudehome,OPENAI_API_KEY:'nxbridge-not-a-real-key'});
@@ -175,10 +177,13 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
   assert.ok(approved.every((hook:any)=>hook.trustStatus==='trusted'));
 
 
-  const completed=new Set<string>(),sessionStarts=new Map<string,number>();
+  const completed=new Set<string>(),sessionStarts=new Map<string,number>(),hookResults:any[]=[];
   client.on('notification',m=>{
     if(m.method==='turn/completed')completed.add(m.params.turn.id);
-    if(m.method==='hook/completed'&&m.params.run?.eventName==='sessionStart')sessionStarts.set(m.params.threadId,(sessionStarts.get(m.params.threadId)??0)+1);
+    if(m.method==='hook/completed'){
+      hookResults.push(m.params);
+      if(m.params.run?.eventName==='sessionStart')sessionStarts.set(m.params.threadId,(sessionStarts.get(m.params.threadId)??0)+1);
+    }
   });
   const ledger=new Store(':memory:'),implicitAdapter=new CodexAdapter({...config,codexEndpoint:endpoint},nxhome),count=modelRequests.length;
   try{
@@ -194,21 +199,38 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
     }finally{observer.close();}
     await implicitAdapter.release(ledger.peer(external.id),ledger.endpoint(external.id)!);
     const restoredThread=await client.request('thread/resume',{threadId:implicit.sessionId});assert.equal(restoredThread.thread.id,implicit.sessionId);assert.equal(modelRequests.length,count);
-    const waitForRegistration=(threadId:string)=>waitFor(async()=>{
-      const {peers,endpoints}=await brokerCall<any>('status');
-      return peers.some((peer:any)=>peer.sessionId===threadId&&endpoints.some((ep:any)=>ep.peerId===peer.id&&ep.active&&ep.native));
-    });
 
     const fullRules=(['gpt','unknown'] as const).map(family=>JSON.stringify(memberRulesHeader(MEMBER_RULES_REVISION)+composeMemberRules('codex',family)).slice(1,-1));
-    const checkRules=async(threadId:string,text:string)=>{
+    const countRules=(text:string)=>text.split(MEMBER_RULE_HEADER_PREFIX).length-1;
+    const developerRules=(items:any[])=>items.filter(item=>item.type==='message'&&item.role==='developer')
+      .map(item=>JSON.stringify(item.content)).filter(content=>content.includes(MEMBER_RULE_HEADER_PREFIX));
+    const checkRules=async(threadId:string,text:string,parent?:{prompt:string;rules:string[]})=>{
       const before=modelRequests.length,result=await client!.request('turn/start',{threadId,input:[{type:'text',text}]});
       await waitFor(()=>completed.has(result.turn.id),10000);
       assert.equal(modelRequests.length,before+1);
-      const serialized=JSON.stringify(modelRequests.at(-1));
-      assert.equal(serialized.split(MEMBER_RULE_HEADER_PREFIX).length-1,1,text);
-      assert.ok(fullRules.some(rules=>serialized.includes(rules)),text+'的模型请求缺少当前规则全文');
+      const request=modelRequests.at(-1),serialized=JSON.stringify(request),items:any[]=request.input??[];
+
+      const parentTurn=parent?items.findLastIndex(item=>item.type==='message'&&item.role==='user'&&JSON.stringify(item.content).includes(parent.prompt)):-1;
+      if(parent)assert.notEqual(parentTurn,-1,'派生模型请求缺少父轮提示');
+      const history=items.slice(0,parentTurn+1),inherited=developerRules(history),rules=developerRules(items.slice(parentTurn+1));
+      assert.deepEqual(inherited,parent?.rules.slice(0,inherited.length)??[],'派生历史规则必须来自父线程');
+      assert.equal(countRules(JSON.stringify(history)),inherited.length,'每条继承的正文只出现一次');
+      const currentCount=countRules(serialized)-inherited.length;
+      const currentFull=rules.length===1&&fullRules.some(expected=>rules[0]!.includes(expected));
+      if(currentCount!==1||!currentFull){
+        const {peers,endpoints}=await brokerCall<any>('status'),peer=peers.find((row:any)=>row.sessionId===threadId);
+        const {events}=await brokerCall<any>('events');
+        t.diagnostic(JSON.stringify({phase:text,peer:peer&&{id:peer.id,kind:peer.kind,state:peer.state},
+          endpoints:endpoints.filter((row:any)=>row.peerId===peer?.id).map((row:any)=>({active:row.active,pid:row.pid,native:row.native,mode:row.mode,neutralRulesRevision:row.neutralRulesRevision})),
+          hookRuns:hookResults.filter(row=>row.threadId===threadId).map(row=>({event:row.run?.eventName,status:row.run?.status,entries:row.run?.entries?.map((entry:any)=>entry.kind)})),
+          events:Array.isArray(events)?events.slice(-20).map((row:any)=>row.type):undefined,
+          input:items.map(item=>({type:item.type,role:item.role,rules:countRules(JSON.stringify(item))})),
+          anchor:serialized.includes('nxbridge: partner rules in claude tool namespace description'),logs}));
+      }
+      assert.equal(currentCount,1,text);
+      assert.ok(currentFull,text+'的模型请求缺少当前规则全文');
+      return{prompt:text,rules};
     };
-    await waitForRegistration(implicit.sessionId);
     await checkRules(implicit.sessionId,'检查托管线程首轮规则');
     const firstStarts=sessionStarts.get(implicit.sessionId);
     assert.equal(firstStarts,1);
@@ -217,10 +239,10 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
     const beforeCompact=completed.size;
     await client.request('thread/compact/start',{threadId:implicit.sessionId});
     await waitFor(()=>completed.size>beforeCompact,15000);
-    await checkRules(implicit.sessionId,'检查原生压缩后规则');
+    const parentContext=await checkRules(implicit.sessionId,'检查原生压缩后规则');
     const forked=await client.request('thread/fork',{threadId:implicit.sessionId,cwd:directory});
-    await waitForRegistration(forked.thread.id);
-    await checkRules(forked.thread.id,'检查派生线程规则');
+    await checkRules(forked.thread.id,'检查派生线程规则',parentContext);
+    assert.equal(sessionStarts.get(forked.thread.id),1);
     await client.request('thread/unsubscribe',{threadId:forked.thread.id});
     await client.request('thread/unsubscribe',{threadId:implicit.sessionId});
   }finally{implicitAdapter.close();ledger.close();}

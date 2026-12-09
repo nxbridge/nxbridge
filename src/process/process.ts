@@ -249,24 +249,34 @@ export function windowsArguments(line:string):string[]{
   }
   if(started)args.push(value);return args;
 }
+const codexOptionsWithValues=new Set(['-c','--config','--profile','-p','--enable','--disable','-C','--cd','--model','-m','--sandbox','-s','--ask-for-approval','-a']);
+function codexCommandIndex(args:string[]):number{
+  for(let i=1;i<args.length;i++){
+    const arg=args[i]!;if(arg==='--')break;
+    if(!arg.startsWith('-'))return i;
+    if(codexOptionsWithValues.has(arg))i++;
+  }
+  return -1;
+}
 export function codexAppServerArguments(args:string[]):boolean{
-  const values=new Set(['-c','--config','--profile','-p','--enable','--disable','-C','--cd','--model','-m','--sandbox','-s','--ask-for-approval','-a']);
-  for(let i=1;i<args.length;i++){const arg=args[i]!;if(arg==='--')return false;if(arg.startsWith('-')){if(values.has(arg))i++;continue;}return arg==='app-server';}return false;
+  return args[codexCommandIndex(args)]==='app-server';
 }
 export function codexDedicatedEndpointArguments(args:string[],endpoint:string):boolean{
   return codexAppServerArguments(args)&&args.some((arg,index)=>arg==='--listen'&&args[index+1]===endpoint||arg==='--listen='+endpoint);
 }
-export function codexStartupArguments(args:string[]):{appServer:boolean;resumeSessionId?:string}{
-  const appServer=codexAppServerArguments(args),values=new Set(['-c','--config','--profile','-p','--enable','--disable','-C','--cd','--model','-m','--sandbox','-s','--ask-for-approval','-a']);
-  if(appServer||args.includes('--fork'))return{appServer};
-  for(let i=1;i<args.length;i++){
-    const value=args[i]!;if(value==='--')break;if(value.startsWith('-')){if(values.has(value))i++;continue;}
-    if(value!=='resume')break;
-    const id=args[i+1];return{appServer,...(id&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)?{resumeSessionId:id}:{})};
+export function codexStartupArguments(args:string[]):{appServer:boolean;appServerListener?:string;resumeSessionId?:string}{
+  const commandIndex=codexCommandIndex(args),appServer=args[commandIndex]==='app-server';
+  if(appServer){
+    const options=args.slice(commandIndex+1),delimiter=options.indexOf('--');
+    const listeners=options.slice(0,delimiter===-1?options.length:delimiter)
+      .flatMap((arg,index,values)=>arg==='--listen'?[values[index+1]]:arg.startsWith('--listen=')?[arg.slice('--listen='.length)]:[]);
+    return{appServer,...(listeners.length===1&&listeners[0]?{appServerListener:listeners[0]}:{})};
   }
-  return{appServer};
+  if(args[commandIndex]!=='resume'||args.includes('--fork'))return{appServer};
+  const id=args[commandIndex+1];
+  return{appServer,...(id&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)?{resumeSessionId:id}:{})};
 }
-export async function codexProcessIdentity(timeout=10000,originPid=process.ppid,windowsRead=readWindowsHookIdentity,skipOrigin=false): Promise<{ pid: number; procStart: string; appServer:boolean;managedDaemon:boolean;resumeSessionId?:string }> {
+export async function codexProcessIdentity(timeout=10000,originPid=process.ppid,windowsRead=readWindowsHookIdentity,skipOrigin=false): Promise<ReturnType<typeof codexStartupArguments>&{pid:number;procStart:string;managedDaemon:boolean}> {
   const deadline=performance.now()+timeout;
   if(process.platform==='win32'){
     const found=await windowsRead(originPid,undefined,'codex',remainingTime(deadline,timeout),skipOrigin);

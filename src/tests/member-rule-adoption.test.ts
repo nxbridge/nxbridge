@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import test,{type TestContext} from 'node:test';
 import {RoomInstructions,type MemberRulesComposer} from '../broker/rooms/instructions.js';
 import {RoomEngineAdmission} from '../broker/rooms/engine-admission.js';
@@ -244,11 +245,22 @@ test('独立 App Server 首轮经命令 hook 送出当前全文，后续普通�
   const f=fixture(t),home=f.broker.home,session_id=f.x.sessionId!;
   Object.assign(f.broker.adapters,{agy:new AgyAdapter(home,{},async()=>{throw new Error('此夹具不启动原生后台。');})});
   f.broker.installRoomSupport(MEMBER_RULES);
+  const endpoint=f.store.endpoint(f.x.id)!;
+  const transcriptPath=path.join(home,session_id+'.jsonl');
+  f.store.saveEndpoint({...endpoint,configHome:home,pid:null,procStart:null,nativeSession:{transcriptPath}});
+  const native={pid:process.pid,procStart:'test',appServer:true,managedDaemon:false,appServerListener:endpoint.address};
+  const broker=f.broker as unknown as {observeCodexAppServerStart(input:Record<string,unknown>,configHome:string,identity:typeof native):void};
+  const input={session_id,hook_event_name:'SessionStart',transcript_path:transcriptPath};
+  broker.observeCodexAppServerStart(input,home,{...native,appServerListener:'unix://other-server'});
+  broker.observeCodexAppServerStart({...input,transcript_path:path.join(home,'other',session_id+'.jsonl')},home,native);
+  assert.equal(f.store.endpoint(f.x.id)?.native,undefined);
+  broker.observeCodexAppServerStart(input,home,native);
+  assert.deepEqual(f.store.endpoint(f.x.id)?.native,{pid:native.pid,procStart:native.procStart});
   const calls:string[]=[];
   const run=async(hook_event_name:string)=>{
     const input={session_id,hook_event_name,source:'startup',model:'gpt-5.1-codex'};
     let ack:(()=>Promise<void>)|undefined;
-    const execution:HookExecution={home,configHome:home,runtime:{pid:process.pid,procStart:'test',appServer:true,managedDaemon:false},
+    const execution:HookExecution={home,configHome:home,runtime:native,
       call:(async(method:string,params:unknown)=>{calls.push(method);return f.broker.dispatch(method,params);}) as HookExecution['call']};
     const result=await hook('codex',input,value=>{ack=value;},execution);
     return{output:codexSessionAnchor(input,result),ack};

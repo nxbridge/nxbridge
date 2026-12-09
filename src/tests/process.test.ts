@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {chmodSync,copyFileSync,mkdirSync,readFileSync,realpathSync,unlinkSync} from 'node:fs';
 import path from 'node:path';
-import {nativeDescendant,processAncestors,processIdentity,selectNativeHost,codexDedicatedEndpointArguments,probeProcesses,processProbeStatus,codexArguments,readDarwinProcessArguments} from '../process/process.js';
+import {nativeDescendant,processAncestors,processIdentity,selectNativeHost,codexDedicatedEndpointArguments,codexStartupArguments,probeProcesses,processProbeStatus,codexArguments,readDarwinProcessArguments} from '../process/process.js';
 import {readDarwinArguments} from '../process/posix/darwin-native.js';
 import { readOnlyNodeFixture, temporary } from './support/temporary.js';
 
@@ -19,6 +19,11 @@ test('专用端点选择按原生角色与精确参数，支持程序别名且�
   assert.ok(codexDedicatedEndpointArguments(['/opt/custom-runtime','app-server','--listen',address],address));
   assert.ok(codexDedicatedEndpointArguments(['codex','-c','key=value','app-server','--listen='+address],address));
   for(const args of [['codex','app-server','--listen',address+'-other'],['node','wrapper.js','app-server','--listen',address],['codex','exec','app-server','--listen',address]])assert.equal(codexDedicatedEndpointArguments(args,address),false);
+  for(const options of [['--listen',address],['--listen='+address]])
+    assert.deepEqual(codexStartupArguments(['codex','app-server',...options]),{appServer:true,appServerListener:address});
+  for(const args of [['codex','app-server','--listen',address,'--listen=stdio://'],
+    ['codex','-p','--listen='+address,'app-server'],['codex','app-server','--','--listen='+address]])
+    assert.deepEqual(codexStartupArguments(args),{appServer:true});
 });
 
 test('Darwin 参数按内核边界读取，并区分退出、换代和查询失败',async()=>{

@@ -4265,6 +4265,23 @@ export class Broker {
     }
   }
 
+  private observeCodexAppServerStart(input:Record<string,unknown>,configHome:string,native:Awaited<ReturnType<typeof codexProcessIdentity>>):void{
+    if(input.hook_event_name!=='SessionStart'||input.agent_id||input.agent_transcript_path||native.managedDaemon||!native.appServerListener)return;
+
+    const peers=this.store.peersForSession('codex',String(input.session_id));
+    if(peers.length!==1)return;
+    const [peer]=peers;
+    if(!peer||peer.owner!=='user'||!['root','fork'].includes(peer.kind)||!this.enabled(peer.id)||this.store.bindings.current(peer.id))return;
+    const endpoints=this.store.endpoints(peer.id).filter(endpoint=>endpoint.active);
+    if(endpoints.length!==1)return;
+    const [endpoint]=endpoints;
+    if(!endpoint||endpoint.mode!=='app-server'||endpoint.daemon||endpoint.pendingContext||endpoint.native||endpoint.pid||endpoint.procStart||
+      endpoint.address!==native.appServerListener||!endpoint.configHome||!sameDirectory(endpoint.configHome,configHome))return;
+    const transcript=endpoint.nativeSession?.transcriptPath;
+    if(transcript&&(typeof input.transcript_path!=='string'||!path.isAbsolute(input.transcript_path)||path.relative(transcript,input.transcript_path)))return;
+    this.store.saveEndpoint({...endpoint,native:{pid:native.pid,procStart:native.procStart}});
+  }
+
 
   private async clientHook(raw:unknown,host:Host='codex',mcp=false):Promise<unknown>{
     if(this.stopped)throw new BridgeError('stopping','协调器正在关闭。');
@@ -4283,7 +4300,10 @@ export class Broker {
       if(host==='agy')throw new BridgeError('invalid_hook_host','AGY 不使用插件 hook 身份。');
       this.hookIdentity??=new WindowsIdentitySession(home);return this.hookIdentity.read(pid,timeout,true,host);
     };
-    if(host==='codex')execution.runtime=await codexProcessIdentity(remainingTime(deadline,2000),p.hook_pid,process.platform==='win32'?async(pid,_home,_host,timeout)=>nativeIdentity(pid,timeout):undefined,true);
+    if(host==='codex'){
+      execution.runtime=await codexProcessIdentity(remainingTime(deadline,2000),p.hook_pid,process.platform==='win32'?async(pid,_home,_host,timeout)=>nativeIdentity(pid,timeout):undefined,true);
+      if(!mcpInput)this.observeCodexAppServerStart(input,p.config_home,execution.runtime);
+    }
     else execution.claude={identity:await claudeIdentity(sessionId,{pid:p.hook_pid,home:p.config_home,skipOrigin:true,timeout:remainingTime(deadline,2000),readNative:()=>nativeIdentity(p.hook_pid,remainingTime(deadline,2000))}),address:claude?.messaging_socket,configHome:p.config_home,ownedLaunch:claude?.owned_launch};
     if(mcpInput){
       execution.mcpForm=mcpInput.mcp_form;
