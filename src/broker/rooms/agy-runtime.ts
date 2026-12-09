@@ -326,19 +326,15 @@ export class AgyRoomRuntime {
       if(owned.contained&&!matchesExecutableImage(chain[agyIdx]?.image,owned.executable))
         rejectProvenance('host_image','AGY 钩子宿主进程映像不符合已配置的原生程序。');
       const hasShell=agyIdx===2;
-      if(process.platform==='win32'||process.platform==='linux'){
-        const argTimeout=remainingTime(deadline,hookLimit);
-        const [hookArgs,shellArgs]=await Promise.all([
-          processArguments(chain[0]!,argTimeout),
-          hasShell?processArguments(chain[1]!,argTimeout):Promise.resolve(undefined),
-        ]);
-        if(!matchesOfficialHookArgs(hookArgs,bundle!))
-          rejectProvenance('hook_argv','AGY 钩子进程参数不符合官方钩子入口。');
-        if(hasShell&&(!shellArgs||!matchesOfficialHookShell(chain[1]!,shellArgs,bundle!)))
-          rejectProvenance('shell_argv','AGY 钩子父进程不符合原生钩子启动外壳。');
-      }else if(hasShell&&!/^(?:da|ba|a|z)?sh$/i.test(chain[1]!.name)){
-        rejectProvenance('shell_name','AGY 钩子父进程不符合原生钩子启动外壳。');
-      }
+      const argTimeout=remainingTime(deadline,hookLimit);
+      const [hookArgs,shellArgs]=await Promise.all([
+        processArguments(chain[0]!,argTimeout),
+        hasShell?processArguments(chain[1]!,argTimeout):Promise.resolve(undefined),
+      ]);
+      if(!matchesOfficialHookArgs(hookArgs,bundle!))
+        rejectProvenance('hook_argv','AGY 钩子进程参数不符合官方钩子入口。');
+      if(hasShell&&(!shellArgs||!matchesOfficialHookShell(chain[1]!,shellArgs,bundle!)))
+        rejectProvenance('shell_argv','AGY 钩子父进程不符合原生钩子启动外壳。');
     }
     const current=this.current(route,allowPaused);
     if(!current||!allowPaused&&live.compacting)throw gate();

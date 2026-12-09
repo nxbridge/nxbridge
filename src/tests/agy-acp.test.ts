@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
-import {appendFileSync,existsSync,mkdirSync,readFileSync,rmdirSync,statSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
+import {appendFileSync,existsSync,mkdirSync,readFileSync,realpathSync,rmdirSync,statSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import test, {type TestContext} from 'node:test';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
@@ -1648,9 +1648,7 @@ test('H5 --add-dir 专用 PreInvocation 钩子目录、条件 System32 置顶与
     .filter(ev=>ev.type==='agy.hook.provenance_rejected')
     .map(ev=>(ev.data as {reason?:string}).reason);
   assert.equal(provReasons.filter(r=>r==='depth').length,1,'同代次同原因 provenance_rejected 只能发一次');
-  if(process.platform==='win32'||process.platform==='linux'){
-    assert.equal(provReasons.filter(r=>r==='hook_argv').length,1,'hook_argv 来源拒绝也必须上报且去重');
-  }
+  assert.equal(provReasons.filter(r=>r==='hook_argv').length,1,'hook_argv 来源拒绝也必须上报且去重');
   assert.equal(f.store.rooms.deliveryFor(mid1.id,agy.peerId)?.state,'accepted');
   const childPid=((await f.wires[0]!.request('_fixture/spawn_hook',{}).response) as {pid:number}).pid;
 
@@ -2334,7 +2332,7 @@ test('dc8af812 回归 2：transcript 规范根目录约束允许启动期根别�
   const viaAlias=path.join(aliasRoot,'brain',sessionId,'.system_generated','logs','transcript.jsonl');
   const resolved=resolveSafeAgyTranscriptPath(viaAlias,sessionId,pin);
   assert.ok(resolved,'启动期捕获的合法根别名必须放行');
-  assert.equal(resolved!.toLowerCase(),realFull.toLowerCase(),'返回规范真实路径');
+  assert.equal(resolved!.toLowerCase(),realpathSync.native(realFull).toLowerCase(),'返回规范真实路径');
 
 
   const viaExternal=path.join(externalAlias,'brain',sessionId,'.system_generated','logs','transcript.jsonl');
