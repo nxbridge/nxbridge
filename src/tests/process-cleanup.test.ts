@@ -17,6 +17,7 @@ import { saveNativeOwnership,forgetNativeOwnership,nativeOwnership,type NativeOw
 import {CodexAdapter} from '../hosts/codex/adapter.js';
 import {Store} from '../storage/store.js';
 import {unregisteredCodex} from './support/unregistered-codex.js';
+import {requireIndependentWindows} from './support/windows-job.js';
 import {ownedProcessState} from '../process/process-stop.js';
 
 test('离线清理只报告无法核验归属的旧套接字，不影响已退出运行时的回收',async t=>{
@@ -29,6 +30,7 @@ test('离线清理只报告无法核验归属的旧套接字，不影响已退�
 });
 
 test('离线卸载回收本次空白创建的专用后台并保留预约退出证明',async t=>{
+  if(!await requireIndependentWindows(t))return;
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),filename=path.join(home,'nxbridge.db');
   mkdirSync(home);t.after(temp.cleanup);
   const store=new Store(filename),peer=store.placeholder('codex',home);

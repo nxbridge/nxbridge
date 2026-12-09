@@ -14,6 +14,7 @@ import {managedRecoveryKey, type ManagedIncident} from '../broker/recovery/manag
 import {CodexAdapter} from '../hosts/codex/adapter.js';
 import {codexRecycleRuntimeGeneration} from '../hosts/codex/codex-recycle.js';
 import {retirementAdapter,unregisteredCodex} from './support/unregistered-codex.js';
+import {requireIndependentWindows} from './support/windows-job.js';
 import {ownedProcessState,stopOwnedProcess} from '../process/process-stop.js';
 import {delay} from '../shared/time.js';
 import {linuxOwnsLoopbackListener} from '../ipc/unix-socket.js';
@@ -39,6 +40,7 @@ function unpairedReplacement(t:TestContext){
 }
 
 test('原生提交前离开的成员仅释放自己的 App Server，保留无关的空闲和忙碌后台',async t=>{
+  if(!await requireIndependentWindows(t))return;
   const f=fixture(t),home=f.broker.home,peer=f.store.placeholder('codex',home);
   const idle=f.store.placeholder('codex',home),busy=f.store.placeholder('codex',home);
   const [selected,unrelatedIdle,unrelatedBusy]=await Promise.all([
@@ -56,6 +58,7 @@ test('原生提交前离开的成员仅释放自己的 App Server，保留无关
 });
 
 for(const threads of ['idle','busy','multiple'] as const)test(`仅回收本次未经登记的空白 Codex 创建（${threads}）`,async t=>{
+  if(!await requireIndependentWindows(t))return;
   const f=fixture(t),home=f.broker.home,peer=f.store.placeholder('codex',home);
   const runtime=await unregisteredCodex(t,home,peer,threads,true);
   const adapter=retirementAdapter(t,home,f.broker.config,runtime);
@@ -88,16 +91,19 @@ test('缺少旧预约的代次证据时保留预约，有精确容器退出证�
   assert.equal(held?.code,'creation_evidence_missing');
   assert.equal(held.action,undefined);
 
-  const runtime=await unregisteredCodex(t,home,peer,'empty',true);
-  f.store.setSetting(setting,{...old,creationPending:true,creationRuntimeId:runtime.id});
-  const group=ownedProcesses(home).records.find(record=>record.proof.launchId===runtime.id&&record.role==='codex-runtime')!;
-  await stopOwnedProcess({pid:runtime.pid!,startedAt:runtime.procStart!});
-  const until=Date.now()+6000;
-  while(await ownedRecordState(group)!=='dead'){assert.ok(Date.now()<until,'隔离容器仍存活');await delay(50);}
-  removeManagedRuntime(runtimeFor(home,{id:runtime.id})!);
-  const confirmed=await f.broker.dispatch('runtime.retire',{peer_id:peer.id}) as {released:boolean};
-  assert.equal(confirmed.released,true);
-  assert.equal(f.store.setting(setting),undefined);
+  await t.test('有精确容器退出证据时可结算',async t=>{
+    if(!await requireIndependentWindows(t))return;
+    const runtime=await unregisteredCodex(t,home,peer,'empty',true);
+    f.store.setSetting(setting,{...old,creationPending:true,creationRuntimeId:runtime.id});
+    const group=ownedProcesses(home).records.find(record=>record.proof.launchId===runtime.id&&record.role==='codex-runtime')!;
+    await stopOwnedProcess({pid:runtime.pid!,startedAt:runtime.procStart!});
+    const until=Date.now()+6000;
+    while(await ownedRecordState(group)!=='dead'){assert.ok(Date.now()<until,'隔离容器仍存活');await delay(50);}
+    removeManagedRuntime(runtimeFor(home,{id:runtime.id})!);
+    const confirmed=await f.broker.dispatch('runtime.retire',{peer_id:peer.id}) as {released:boolean};
+    assert.equal(confirmed.released,true);
+    assert.equal(f.store.setting(setting),undefined);
+  });
 });
 
 test('继续和回收排队核验，成员离房后只完成仍获授权的回收',async t=>{
@@ -125,6 +131,7 @@ test('继续和回收排队核验，成员离房后只完成仍获授权的回�
 });
 
 test('Codex 实际创建方法在提交线程前绑定空闲运行时，并保留断连时的创建凭据',async t=>{
+  if(!await requireIndependentWindows(t))return;
   const f=fixture(t),home=f.broker.home,peer=f.store.placeholder('codex',home);
   const runtime=await unregisteredCodex(t,home,peer,'create-disconnect');
   if(process.platform==='linux'){

@@ -33,6 +33,7 @@ import {lifecycle} from './support/broker-fixture.js';
 import {registration} from './support/registration.js';
 import {temporaryDirectory} from './support/temporary.js';
 import {retirementAdapter,unregisteredCodex} from './support/unregistered-codex.js';
+import {requireIndependentWindows} from './support/windows-job.js';
 
 async function setup(t:TestContext,originHost:'claude'|'codex'='codex',requireRules=false,persistent=false){
   const scratch=temporaryDirectory(),home=scratch.directory,db=persistent?path.join(home,'broker.db'):':memory:';
@@ -196,6 +197,7 @@ test('新版成员在原生创建结果未明时离房，核实该代次回收�
 });
 
 for(const legacy of [false,true])test(`协调器重启后按原生实时凭据恢复原成员及草稿（${legacy?'旧配对':'房间'}）`,async t=>{
+  if(!await requireIndependentWindows(t))return;
   const f=await setup(t,'claude',false,true),actor=f.actor(f.origin,'重启前提交',!legacy);
   const message='重启后继续原发送';
   let runtime:Awaited<ReturnType<typeof unregisteredCodex>>,target:Peer,oldSelection:string|undefined,roomId:string|undefined;
