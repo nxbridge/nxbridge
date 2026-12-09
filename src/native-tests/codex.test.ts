@@ -114,7 +114,7 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
   }
   const namespace=modelRequests[0].tools.find((tool:any)=>tool.type==='namespace'&&tool.name==='claude');
   assert.ok(namespace,'首个请求缺少直接暴露的 claude 命名空间');
-  assert.deepEqual(namespace.tools.map((tool:any)=>tool.name).sort(),['answer_question','ask','checkpoint','choose_partner','config','partner_profile','read_messages','receive_messages','recover_partner','select_partner','send_message','set_enabled','status']);
+  assert.deepEqual(namespace.tools.map((tool:any)=>tool.name).sort(),['answer_question','ask','checkpoint','choose_partner','config','partner_profile','read_messages','receive_messages','recover_partner','resolve_native_request','select_partner','send_message','set_enabled','status']);
   const injected=modelRequests[0].input.find((item:any)=>item.type==='function_call_output'&&String(item.output).includes(incoming.message_id));assert.ok(injected);
   assert.ok(modelRequests[0].input.some((item:any)=>item.type==='function_call'&&item.call_id===injected.call_id));
   assert.ok(modelRequests.every(body=>body.input.every((item:any)=>item.type!=='message'||item.role!=='user'||!JSON.stringify(item).includes(incoming.message_id))));
