@@ -2923,7 +2923,7 @@ export class Broker {
     this.codexWakeWork.set(peer.id,next);return next;
   }
   private codexWakeAllowed(peer:Peer,endpoint:Endpoint,pairId:string):boolean{
-    return !this.codexDelivery.hold(peer,endpoint,pairId);
+    return !this.subagentCompletions.wakeHookPending(peer)&&!this.codexDelivery.hold(peer,endpoint,pairId);
   }
   private hostingStatus(peer:Peer){return hostingStatus(this.store,peer,this.codexDelivery.hold(peer)??null);}
   private codexVerificationTarget(event:CodexVerificationSubject){
@@ -4646,36 +4646,41 @@ export class Broker {
       const child=()=>this.subagentCompletions.available(peer)&&(childWakeId?
         this.subagentCompletions.wakeMatches(peer,childWakeId):!!member?.legacyMember&&this.subagentCompletions.hasOwnWake(peer));
       const roomWork=(inbox:boolean|undefined)=>childWakeId?child():inbox||child()||!!completionNotice;
-      if(!current()||childWakeId&&!roomWake)return{continue:false};
+      if(!completionContext||!current()||!currentTurn()||childWakeId&&!roomWake)return{continue:false};
       if(roomWake&&(!allowed()||!roomWork(this.roomServices?.runtime.acceptsWake(peer))))return{continue:false};
 
-      await this.runtimeHealth.refreshCodexPermission(peer,p.transcript_path);
-      if(!current()||!currentTurn())return{continue:false};
+      const release=this.subagentCompletions.holdWakeHook(peer,completionContext,
+        hookDeadline(hookBoundary??Date.now(),hookBudget(actor.host,event).request));
+      if(!release)return{continue:false};
+      try{
+        await this.runtimeHealth.refreshCodexPermission(peer,p.transcript_path);
+        if(!release.current()||!current()||!currentTurn())return{continue:false};
 
-      if(!roomWake&&completionNotice&&!this.turnEnds.consumeQueued(peer,completionNotice,nativeTurnId))return{continue:false};
-      if(!allowed())return{continue:false};
-      if(roomWake){
-        const inbox=this.roomServices?.runtime.acceptsWake(peer);
-        if(!roomWork(inbox))return{continue:false};
-        if(inbox)wakeContexts.push(ROOM_WAKE_NOTICE);
-      }else if(!completionNotice&&!this.store.pendingCount(peer.id)){
-        const discard=()=>{this.store.event('wake.discarded',{peerId:peer.id,sessionId:id});return{continue:false};};
-        const pair=this.store.pairFor(peer.id);
-        if(!pair)return discard();
-        const scope=this.runtimeHealth.noticeScope(pair,peer),offered=await this.runtimeHealth.prepareNotices(actor,undefined,false);
-        const currentPair=this.store.pairFor(peer.id);
-        if(!current()||!currentTurn()||!allowed()||!currentPair||this.runtimeHealth.noticeScope(currentPair,peer)!==scope)return discard();
-        const notices=this.runtimeHealth.admitNotices(currentPair,peer,offered,scope,true,true);
-        if(!notices.length&&!this.subagentCompletions.available(peer)&&!this.store.pendingCount(peer.id))return discard();
-        if(notices.length){
-          for(const notice of notices)for(const id of notice.interventionIds??(notice.interventionId?[notice.interventionId]:[])){this.turnEnds.entered(peer,id);if(nativeTurnId)this.turnEnds.started(peer,nativeTurnId,id);}
-          wakeContexts.push('nxbridge: runtime health facts only; no partner message pickup required',...notices.map(runtimeNoticeText));
+        if(!roomWake&&completionNotice&&!this.turnEnds.consumeQueued(peer,completionNotice,nativeTurnId))return{continue:false};
+        if(!allowed())return{continue:false};
+        if(roomWake){
+          const inbox=this.roomServices?.runtime.acceptsWake(peer);
+          if(!roomWork(inbox))return{continue:false};
+          if(inbox)wakeContexts.push(ROOM_WAKE_NOTICE);
+        }else if(!completionNotice&&!this.store.pendingCount(peer.id)){
+          const discard=()=>{this.store.event('wake.discarded',{peerId:peer.id,sessionId:id});return{continue:false};};
+          const pair=this.store.pairFor(peer.id);
+          if(!pair)return discard();
+          const scope=this.runtimeHealth.noticeScope(pair,peer),offered=await this.runtimeHealth.prepareNotices(actor,undefined,false);
+          const currentPair=this.store.pairFor(peer.id);
+          if(!release.current()||!current()||!currentTurn()||!allowed()||!currentPair||this.runtimeHealth.noticeScope(currentPair,peer)!==scope)return discard();
+          const notices=this.runtimeHealth.admitNotices(currentPair,peer,offered,scope,true,true);
+          if(!notices.length&&!this.subagentCompletions.available(peer)&&!this.store.pendingCount(peer.id))return discard();
+          if(notices.length){
+            for(const notice of notices)for(const id of notice.interventionIds??(notice.interventionId?[notice.interventionId]:[])){this.turnEnds.entered(peer,id);if(nativeTurnId)this.turnEnds.started(peer,nativeTurnId,id);}
+            wakeContexts.push('nxbridge: runtime health facts only; no partner message pickup required',...notices.map(runtimeNoticeText));
+          }
         }
-      }
-      if(roomWake&&completionNotice&&!this.turnEnds.consumeQueued(peer,completionNotice,nativeTurnId))return{continue:false};
-      if(!roomWake&&endpoint&&nativeTurnId&&this.store.pendingCount(peer.id))this.turnEndEvidence.partner(peer,endpoint,nativeTurnId,this.store.pendingFacts(peer.id).map(message=>message.id));
-      this.wakeSignals.consumed(peer.id,roomWake?completionContext:undefined);
-      this.subagentCompletions.started(peer,true);
+        if(roomWake&&completionNotice&&!this.turnEnds.consumeQueued(peer,completionNotice,nativeTurnId))return{continue:false};
+        if(!roomWake&&endpoint&&nativeTurnId&&this.store.pendingCount(peer.id))this.turnEndEvidence.partner(peer,endpoint,nativeTurnId,this.store.pendingFacts(peer.id).map(message=>message.id));
+        this.wakeSignals.consumed(peer.id,roomWake?completionContext:undefined);
+        this.subagentCompletions.started(peer,true);
+      }finally{release();}
     }
     const timing=z.object({identityMs:z.number().nonnegative(),registrationMs:z.number().nonnegative(),elapsedBeforeBrokerMs:z.number().nonnegative()}).safeParse(p.nxbridge_timing);
     this.store.setSetting('lastHook',{peerId:peer.id,event,at:Date.now(),...(typeof p.turn_id==='string'?{turnId:p.turn_id}:{}),...(timing.success?{timing:timing.data}:{})});

@@ -13,10 +13,12 @@ const seenKey=(peerId:string,scope:string,identity:string)=>'subagentCompletionS
 export const SUBAGENT_PROGRESS_STALE_MS=15*60_000;
 export type SubagentObservationState='running'|'checking'|'stale'|'ended'|'unknown';
 interface Observation {scope:string;continued:ReadonlySet<string>;openTurnId?:string;closedTurnId?:string;closedAt?:number;lastProgressAt?:number}
+type WakeHookRelease=(()=>void)&{current():boolean};
 
 
 export class SubagentCompletions {
   private inFlight=new Set<string>();
+  private wakeHooks=new Map<string,{deadline:number}>();
   private observations=new Map<string,Observation>();
   private startedAt=Date.now();
   constructor(private store:Store){}
@@ -35,15 +37,26 @@ export class SubagentCompletions {
       ...(room.kind==='room'&&!room.legacyMember?[room.membershipId]:[])]);
   }
   context(peer:Peer):string|undefined{return this.scope(peer);}
+  holdWakeHook(peer:Peer,scope:string,deadline:number):WakeHookRelease|undefined{
+    const key=JSON.stringify([peer.id,scope]);
+    if(performance.now()>=deadline||this.wakeHookPending(peer,scope))return;
+    const hold={deadline};this.wakeHooks.set(key,hold);
+
+    return Object.assign(()=>{if(this.wakeHooks.get(key)===hold)this.wakeHooks.delete(key);},
+      {current:()=>this.wakeHooks.get(key)===hold&&performance.now()<deadline});
+  }
+  wakeHookPending(peer:Peer,scope=this.scope(peer)):boolean{
+    const hold=scope===undefined?undefined:this.wakeHooks.get(JSON.stringify([peer.id,scope]));
+    return !!hold&&performance.now()<hold.deadline;
+  }
   private recent(at:number|undefined):boolean{const now=Date.now();return at!==undefined&&at<=now&&now-at<SUBAGENT_PROGRESS_STALE_MS;}
   private wakeCandidates(peer:Peer,value:Ledger):Completion[]{
     const observation=this.observations.get(peer.id),continued=observation?.scope===value.scope&&observation.openTurnId&&this.recent(observation.lastProgressAt)?observation.continued:undefined;
     return value.pending.filter(completion=>!completion.notified&&!continued?.has(completion.key));
   }
-  private get(peer:Peer):Ledger|undefined{
+  private get(peer:Peer,scope?:string):Ledger|undefined{
     const value=this.store.setting<Ledger>(key(peer.id));if(!value)return;
-    const scope=this.scope(peer);
-    if(value.scope!==scope)return;
+    if(value.scope!==(scope??this.scope(peer)))return;
     return value;
   }
   private draft(peerId:string,scope:string):{value:Ledger;previous?:Ledger}{
@@ -124,7 +137,10 @@ export class SubagentCompletions {
     return{pending:value?this.wakeCandidates(peer,value).map(completion=>completion.childTurnId):[],wakePending:this.holdsWakeLease(value?.wake)};
   }
   batch(peer:Peer):string|undefined{const value=this.get(peer);return value&&this.wakeCandidates(peer,value).length?value.batchId:undefined;}
-  blocked(peer:Peer):boolean{return this.holdsWakeLease(this.get(peer)?.wake);}
+  blocked(peer:Peer):boolean{
+    const scope=this.scope(peer);
+    return !!scope&&(this.wakeHookPending(peer,scope)||this.holdsWakeLease(this.get(peer,scope)?.wake));
+  }
   status(peer:Peer):{unconfirmed:number;needsWake:number;awaitingContext:number;batchId?:string;wake?:{channel:string;state:Wake['state'];at:number}}|undefined{
     const value=this.get(peer);if(!value?.pending.length)return;
     return{unconfirmed:value.pending.length,needsWake:this.wakeCandidates(peer,value).length,awaitingContext:value.pending.filter(completion=>!completion.offered).length,
@@ -132,7 +148,7 @@ export class SubagentCompletions {
   }
 
   reserve(peer:Peer,channel:string):string|undefined{
-    const scope=this.scope(peer);if(!scope)return;
+    const scope=this.scope(peer);if(!scope||this.wakeHookPending(peer,scope))return;
     const {value,previous}=this.draft(peer.id,scope);
     if(this.holdsWakeLease(value.wake))return;
     const pending=this.wakeCandidates(peer,value),own=!!pending.length,specific=['native','queue','embedded_queue'].includes(channel);

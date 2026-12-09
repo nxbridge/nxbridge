@@ -1,9 +1,10 @@
-import test from 'node:test';
+import test,{type TestContext} from 'node:test';
 import { runtimeFor } from '../hosts/managed-runtimes.js';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readModelBody } from './model-http-fixture.js';
@@ -23,8 +24,10 @@ import {PACKAGE_ROOT} from '../shared/package-location.js';
 import { connectAppServer, CodexAdapter } from '../hosts/codex/adapter.js';
 import { Store } from '../storage/store.js';
 import {peerKeyFile} from '../hosts/claude/claude-inbox.js';
-import {processIdentity,processAncestors,liveProcess} from '../process/process.js';
+import {processIdentity,processAncestors,processArguments,liveProcess} from '../process/process.js';
 import { brokerCall, ensureBroker } from '../ipc/ipc.js';
+import {readBrokerOwner} from '../ipc/broker-owner.js';
+import {readBrokerUpgradePending} from '../ipc/broker-upgrade.js';
 import { diagnose } from '../app/commands/doctor.js';
 import { readCodexHistory } from '../hosts/codex/codex-history.js';
 import { stopOwnedProcess, type OwnedIdentity } from '../process/process-stop.js';
@@ -33,6 +36,64 @@ async function waitFor(predicate:()=>boolean|Promise<boolean>,timeout=10000):Pro
 const identities=new Map<number,OwnedIdentity>();
 async function remember(pid:number|undefined):Promise<number|undefined>{if(pid)identities.set(pid,await processIdentity(pid));return pid;}
 async function stop(pid:number|undefined):Promise<void>{if(!pid)return;const identity=identities.get(pid);assert.ok(identity,'停止测试进程前必须已有代次记录');await stopOwnedProcess(identity);}
+
+function readInstallFact<T>(read:()=>T):T|'不可读'{
+  try{return read();}catch{return '不可读';}
+}
+
+async function installReservation(home:string){
+  const file=path.join(home,'run','broker-startup.db');
+  if(!existsSync(file))return null;
+  const row=readInstallFact(()=>{
+    const db=new DatabaseSync(file,{readOnly:true,timeout:0});
+    try{return db.prepare('SELECT pid,generation,expires_at AS expiresAt FROM reservation WHERE slot=1').get() as
+      {pid:number;generation:string;expiresAt:number}|undefined;}
+    finally{db.close();}
+  });
+  if(!row||row==='不可读')return row??null;
+  const observedAt=Date.now();
+  const [identity]=await processAncestors(row.pid,1,1500).catch(()=>[]);
+  const liveness=!liveProcess(row.pid)||identity&&(['Z','X'].includes(identity.state??'')||identity.startedAt!==row.generation)?'dead':identity?'alive':'unknown';
+  const commands=['setup','update','service-resume-upgrade','service','service-launch','bootstrap','restart','repair','uninstall','hook','mcp','mod'];
+  const args=liveness==='alive'&&identity?await processArguments(identity,1500).catch(()=>[]):[];
+  const entry=args.findIndex(value=>['nxbridge.mjs','nxbridge.cjs','mcp-entry.mjs','mod-entry.mjs','hook-entry.mjs'].includes(path.basename(value)));
+  const command=entry>=0&&commands.includes(args[entry+1]??'')?args[entry+1]:undefined;
+  return {...row,observedAt,liveness,command};
+}
+
+async function installTwice(t:TestContext,home:string):Promise<void>{
+  let stage='首次安装',first:unknown;
+  try{
+    const installed=await setup();
+    assert.equal(installed.installed,true);
+    const serving=installed.servingGeneration;
+    first={brokerRestarted:installed.brokerRestarted,serving:serving?{pid:serving.pid,generation:serving.generation,buildId:serving.buildId}:null,
+      failedPhase:installed.brokerUpdateFailure?.phase,failedCode:installed.brokerUpdateFailure?.code};
+    stage='重复安装';
+    assert.equal((await setup()).installed,true,'重复安装应保留原始恢复记录');
+  }catch(error){
+
+    const reservation=installReservation(home);
+    const pending=readInstallFact(()=>{
+      const value=readBrokerUpgradePending(home);
+      return value?{buildId:value.buildId,createdAt:value.createdAt}:null;
+    });
+    const pendingSetup=readInstallFact(()=>JSON.parse(readFileSync(path.join(home,'setup-state.json'),'utf8')).pendingSetup?.buildId??null);
+    const resumeTicketExists=existsSync(path.join(home,'run','broker-upgrade-resume.db'));
+    const retryFile=path.join(home,'run','broker-upgrade-retry.json');
+    const retry=readInstallFact(()=>{
+      if(!existsSync(retryFile))return null;
+      const {attempts,retryAt}=JSON.parse(readFileSync(retryFile,'utf8'));
+      return {attempts,retryAt};
+    });
+    const owner=readInstallFact(()=>{
+      const value=readBrokerOwner(home);
+      return value?{pid:value.pid,startedAt:value.startedAt,state:value.state}:null;
+    });
+    t.diagnostic(JSON.stringify({stage,first,pendingSetup,pending,resumeTicketExists,retry,owner,reservation:await reservation}));
+    throw error;
+  }
+}
 
 test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双向消息与卸载',async t=>{
   const temporary=temporaryDirectory(),directory=temporary.directory,nxhome=path.join(directory,'bridge'),codexhome=path.join(directory,'codex'),claudehome=path.join(directory,'claude');
@@ -56,8 +117,7 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
     await temporary.cleanup();
   });
   writeFileSync(path.join(codexhome,'config.toml'),'# 保留用户注释\nmodel_verbosity = "low"\n[features]\ncode_mode = false\n','utf8');
-  const installed=await setup() as any;assert.equal(installed.installed,true);
-  assert.equal((await setup() as any).installed,true,'重复安装应保留原始恢复记录');
+  await installTwice(t,nxhome);
   const configText=readFileSync(path.join(codexhome,'config.toml'),'utf8'),configured=parse(configText) as any;
   assert.match(configText,/保留用户注释/);assert.equal(configured.model_verbosity,'low');assert.equal(configured.features.code_mode.enabled,false);
   assert.deepEqual(configured.features.code_mode.direct_only_tool_namespaces,['claude']);

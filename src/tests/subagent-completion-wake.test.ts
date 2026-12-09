@@ -15,6 +15,7 @@ import { HEALTH_WAKE_NOTICE, WAKE_NOTICE } from '../types.js';
 import { hook as nativeHook } from '../integration/hooks/hook-control.js';
 import { hookClient } from '../integration/hooks/hook-client.js';
 import { overrideEnvironment } from './support/environment.js';
+import { hookBudget } from '../shared/time-budget.js';
 
 function setup(t:TestContext){
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),broker=f.broker as any;
@@ -339,16 +340,83 @@ test('禁用时排队输入在 hook 入口停止，旧预约取消且不吞掉�
   try{assert.deepEqual(await hookClient('codex',input,()=>{},async()=>assert.fail('轻量客户端不应回退或访问 broker')),{continue:false});}finally{restore();}
 });
 
-test('系统输入等待健康核验时先占住回合，切换端点不能消费新上下文的完成事实',async t=>{
-  const f=setup(t);await f.child();
-  f.broker.runtimeHealth.prepareNotices=async()=>{assert.equal(f.peer().state,'busy');await f.signal();assert.equal(f.counts().native,0);return[];};
-  assert.notEqual((await f.prompt()).continue,false);
-  const g=setup(t);await g.child();
-  g.broker.runtimeHealth.prepareNotices=async()=>{
-    const old=g.endpoint();g.store.deactivate(g.x.id,old.epoch);g.store.saveEndpoint({...old,epoch:'new-hook-context'});
-    g.ledger.record(g.peer(),'new-child','run',undefined,undefined);return[];
+for(const channel of ['native','embedded'] as const)test(`系统输入等待健康核验时，预约过期和新收件都不会重复唤醒：${channel}`,async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=setup(t);
+  if(channel==='embedded')f.store.saveEndpoint({...f.endpoint(),mode:'embedded',address:'',configHome:f.broker.home});
+  const signal=channel==='embedded'?()=>f.broker.signalEmbeddedWake(f.peer(),f.endpoint()):f.signal;
+  await f.child('first-child','first-turn');
+  await signal();
+  const submitted=channel==='embedded'?{native:0,queued:1}:{native:1,queued:0};
+  assert.deepEqual(f.counts(),submitted);
+  f.broker.runtimeHealth.prepareNotices=async()=>{
+    t.mock.timers.tick(CODEX_WAKE_RETRY_MS+1);
+    await f.child('late-child','late-turn');
+    const message=f.store.accept(f.pair,f.c,'等待取件的新消息','during-health-check');
+    assert.equal(f.peer().state,'ready');
+    assert.equal(f.broker.foregroundHealth.get(f.peer()),undefined);
+    assert.equal(f.broker.deliveryTarget(f.x.id,message.id),undefined);
+    await signal();
+    assert.deepEqual(f.counts(),submitted);
+    return[];
   };
-  assert.deepEqual(await g.prompt(),{continue:false});assert.equal(g.ledger.available(g.peer()),true);
+  const accepted=await f.prompt();
+  assert.match(accepted.hookSpecificOutput.additionalContext,/first-child.*late-child/);
+  assert.match(accepted.hookSpecificOutput.additionalContext,/receive_messages/);
+  assert.equal(f.peer().state,'busy');
+});
+
+test('旧 Hook 在核验期间换端点，保留新上下文的完成事实、通知和原生预约',async t=>{
+  const f=setup(t);await f.child();
+  const receiptKey='embeddedWake:'+f.x.id;
+  let receipt:unknown;
+  f.broker.runtimeHealth.prepareNotices=async()=>{
+    const old=f.endpoint();f.store.deactivate(f.x.id,old.epoch);
+    f.store.saveEndpoint({...old,mode:'embedded',address:'',configHome:f.broker.home,epoch:'new-hook-context'});
+    f.ledger.record(f.peer(),'new-child','run',undefined,undefined);
+    f.broker.deliveryHealth.enqueue(f.pair.id,f.x.id,{id:'new-health',state:'pending',source:'turn_health',kind:'explicit_recovery',message:'新上下文的健康通知'});
+    await f.broker.signalEmbeddedWake(f.peer(),f.endpoint());
+    assert.deepEqual(f.counts(),{native:0,queued:1});
+    receipt=f.store.setting(receiptKey);
+    assert.ok(receipt);
+    return f.broker.deliveryHealth.peek(f.pair.id,f.x.id);
+  };
+  assert.deepEqual(await f.prompt(),{continue:false});
+  assert.equal(f.ledger.available(f.peer()),true);
+  assert.equal(f.broker.deliveryHealth.due(f.pair.id,f.x.id),true);
+  assert.deepEqual(f.store.setting(receiptKey),receipt);
+  assert.equal(f.peer().state,'ready');
+  assert.equal(f.broker.foregroundHealth.get(f.peer()),undefined);
+});
+
+test('健康核验抛出异常后释放唤醒占用，下一次原生提交仍可正常进行',async t=>{
+  const f=setup(t);await f.child();
+  f.broker.runtimeHealth.prepareNotices=async()=>{throw new BridgeError('fixture_probe_failed','健康核验失败');};
+  await assert.rejects(f.prompt(),{code:'fixture_probe_failed'});
+  assert.equal(f.peer().state,'ready');
+  assert.equal(f.broker.foregroundHealth.get(f.peer()),undefined);
+  await f.signal();
+  assert.deepEqual(f.counts(),{native:1,queued:0});
+});
+
+test('健康核验超过 Hook 期限时放行新占用，迟到回调不消费预约或释放新占用',async t=>{
+  const f=setup(t);await f.child();
+  let now=performance.now();t.mock.method(performance,'now',()=>now);
+  let replacement:ReturnType<SubagentCompletions['holdWakeHook']>;
+  f.broker.runtimeHealth.prepareNotices=async()=>{
+    now+=hookBudget('codex','UserPromptSubmit').request;
+    assert.equal(f.ledger.wakeHookPending(f.peer()),false);
+    replacement=f.ledger.holdWakeHook(f.peer(),f.ledger.context(f.peer())!,now+1000);
+    assert.ok(replacement?.current());
+    return[];
+  };
+  assert.deepEqual(await f.prompt(),{continue:false});
+  assert.ok(replacement?.current(),'旧回调的 finally 保留后来的同上下文占用');
+  assert.equal(f.ledger.available(f.peer()),true);
+  assert.equal(f.peer().state,'ready');
+  replacement!();
+  await f.signal();
+  assert.deepEqual(f.counts(),{native:1,queued:0});
 });
 
 test('确定未写入的传输拒绝走一次队列；已排队后自然恢复不丢失原预约',async t=>{

@@ -322,7 +322,7 @@ test('POSIX/macOS accept-backlog 饱和下不因连接拒绝或超时误删存�
       break;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'EAGAIN' && Date.now() < verifyDeadline) {
+      if ((code === 'EAGAIN' || code === 'ECONNREFUSED') && Date.now() < verifyDeadline) {
         await delay(50);
         continue;
       }
