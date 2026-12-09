@@ -202,6 +202,19 @@ test('正文只留私有哈希，同长度和 Unicode 改写仍推进，重复�
   for(const text of ['\uD800','\uFFFD','\uD801']){now++;item.text=text;assert.equal(tracker.read('endpoint',thread)?.observedProgressAt,now);}
 });
 
+test('完整与尾项读取交替保留各自基线，真实尾项变化仍解除静默',()=>{
+  let now=1000;const tracker=new TurnHealthTracker(()=>now),item={id:'last',type:'agentMessage',text:'原文'};
+  const full={id:'thread',turns:[{id:'turn',status:'inProgress',items:[{id:'first',type:'agentMessage',text:'较早正文'},item]}]};
+  const latest=()=>({...full,progressEvidence:true,turns:[{...full.turns[0]!,items:[item]}]});
+  tracker.read('endpoint',full);
+  for(let index=0;index<3;index++){now+=SILENCE_MS;tracker.read('endpoint',latest());tracker.read('endpoint',full);}
+  assert.equal(tracker.get('endpoint','thread')?.lastProgressAt,1000);
+  assert.equal(tracker.get('endpoint','thread')?.state,'silent');
+  item.text='确有新进展';now++;assert.equal(tracker.read('endpoint',latest())?.observedProgressAt,now);
+  tracker.read('endpoint',full);now++;tracker.read('endpoint',latest());
+  assert.equal(tracker.get('endpoint','thread')?.lastProgressAt,now-1);
+});
+
 test('轮次元数据变化仍推进，失败诊断有界，清理只释放失效范围',()=>{
   let now=1000;const tracker=new TurnHealthTracker(()=>now),turn={id:'turn',status:'inProgress',items:[{id:'item',type:'agentMessage',status:'inProgress',text:''}],error:{message:'错'.repeat(2000)}},thread={id:'current',turns:[turn]};
   tracker.read('endpoint',thread);now++;turn.items[0]!.status='completed';assert.equal(tracker.read('endpoint',thread)?.observedProgressAt,now);

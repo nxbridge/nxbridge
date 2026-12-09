@@ -8,6 +8,7 @@ import {deliveryHealthKey,runtimeNoticeText,type RuntimeNotice} from '../broker/
 import {acknowledgeRoomHealthNotice,readMonitorSnapshot} from '../broker/health/snapshot.js';
 import {Broker,type Adapters} from '../broker/coordinator.js';
 import type {BrokerHealthCoordinator} from '../broker/health/coordinator.js';
+import {RECENT_PROGRESS_MS,SILENCE_MS} from '../broker/health/turn-health.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {ensureHome} from '../ipc/home.js';
 import {listenBroker} from '../ipc/ipc.js';
@@ -35,11 +36,14 @@ for(const legacy of [true,false])test(`配对发件只按当前发送方和原�
   now+=STALE_DELIVERY_AGE_MS+100;
   assert.equal(store.oldestOutgoing(x.id,cutoff-1),undefined);
   assert.deepEqual(store.oldestOutgoing(x.id,cutoff),{id:original.id,state:'accepted',createdAt:original.createdAt});
+  assert.equal(store.oldestOutgoing(x.id,cutoff,undefined,()=>true),undefined);
   assert.deepEqual(store.oldestOutgoing(c.id,cutoff),{id:incoming.id,state:'accepted',createdAt:incoming.createdAt});
   assert.equal(store.claim(original.id),true);
+  assert.equal(store.oldestOutgoing(x.id,cutoff),undefined);
   store.transition(original.id,'unknown','原生结果无法确认');
   assert.ok(store.message(original.id).updatedAt>cutoff);
   assert.deepEqual(store.oldestOutgoing(x.id,cutoff),{id:original.id,state:'unknown',createdAt:original.createdAt});
+  assert.equal(store.oldestOutgoing(x.id,cutoff,undefined,()=>true)?.state,'unknown');
   store.setPaused(true,pair.id);
   assert.equal(store.oldestOutgoing(x.id,cutoff),undefined);
   store.setPaused(false,pair.id);
@@ -61,6 +65,7 @@ test('房间发件排除暂缓给旁听成员的副本及已离开成员的副�
   assert.equal(store.rooms.claim(yCopy,null,0,100),true);
   store.rooms.transition(yCopy,'unknown',{now:110});
   assert.equal(store.oldestOutgoing(x.id,25)?.id,first.id);
+  assert.equal(store.oldestOutgoing(x.id,25,undefined,peer=>peer.id===c.id)?.id,second.id);
   store.rooms.transition({messageId:first.id,membershipId:membership(c.id)},'contextObserved',{now:120});
   assert.deepEqual(store.oldestOutgoing(x.id,25),{id:second.id,state:'unknown',createdAt:20});
   store.updatePeer(y.id,{state:'paused'});
@@ -75,6 +80,93 @@ test('房间发件排除暂缓给旁听成员的副本及已离开成员的副�
   store.rooms.leave(room.id,x.id);
   store.rooms.join(room.id,x.id);
   assert.equal(store.oldestOutgoing(x.id,25),undefined);
+});
+
+test('Claude 原生进展暂缓排队副本，静默、失败和调度宽限结束后沿用原始年龄',t=>{
+  let now=Date.now();t.mock.method(Date,'now',()=>now);
+  const {broker,store,c,x}=fixture(t),pair=store.pair(c.id,x.id);
+  const runtime=(broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth,health=new DeliveryHealth(store);
+  const queued=store.accept(pair,x,'等收件方本轮结束','queued');
+  const fact=()=>runtime.staleDeliveryFact(x);
+  store.updatePeer(c.id,{state:'busy'});
+  now+=7.2*60000;
+  assert.equal(fact()?.id,queued.id,'忙碌状态本身不推迟提醒');
+  runtime.reconcileStaleDelivery(x);
+  const offered=health.peek(pair.id,x.id);
+  assert.equal(offered[0]?.factKey,queued.id);
+  broker.foregroundHealth.observe(store.peer(c.id),'start','turn');
+  assert.deepEqual(runtime.admitNotices(pair,x,offered,runtime.noticeScope(pair,x)),[]);
+  assert.equal(fact(),undefined);
+  now+=SILENCE_MS;
+  broker.foregroundHealth.observe(store.peer(c.id),'progress','turn',undefined,false);
+  assert.equal(fact()?.id,queued.id,'心跳不充当实际进展');
+  broker.foregroundHealth.observe(store.peer(c.id),'tool_end','turn','tool');
+  assert.equal(fact(),undefined);
+  broker.foregroundHealth.observe(store.peer(c.id),'ready','turn');
+  assert.equal(fact(),undefined,'原生正常结束给既有调度一次机会');
+  now+=RECENT_PROGRESS_MS;
+  broker.foregroundHealth.observe(store.peer(c.id),'ready','turn');
+  assert.deepEqual(fact(),{id:queued.id,state:'accepted',createdAt:queued.createdAt});
+  broker.foregroundHealth.observe(store.peer(c.id),'start','failure');
+  broker.foregroundHealth.observe(store.peer(c.id),'failed','failure');
+  assert.equal(fact()?.id,queued.id,'原生失败不延后发件提醒');
+  store.updatePeer(c.id,{state:'offline'});
+  assert.equal(fact()?.id,queued.id);
+});
+
+test('Codex 活动证据绑定到实际订阅，概要和最新项交替读取均不刷新进展',t=>{
+  let now=Date.now();t.mock.method(Date,'now',()=>now);
+  const {broker,store,c,x,codex}=fixture(t),pair=store.pair(c.id,x.id),endpoint=store.endpoint(x.id)!;
+  const runtime=(broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth;
+  const queued=store.accept(pair,c,'等活动线程处理','queued'),fact=()=>runtime.staleDeliveryFact(c);
+  const turn={id:'native-turn',status:'inProgress',items:[]},thread={id:x.sessionId,status:{type:'active'},turns:[turn]};
+  let subscription:object={};codex.deliveryTurnSubscription=()=>subscription;
+  const native=(method:string,params:object)=>codex.emit('native',{address:endpoint.address,
+    message:{method,params:{threadId:x.sessionId,...params}},subscription});
+  store.updatePeer(x.id,{state:'busy'});
+  now+=7.2*60000;
+  broker.health.read(endpoint.address,thread);
+  assert.equal(fact()?.id,queued.id,'首次状态读取不能当作原生轮次开始');
+  native('turn/started',{turn});
+  assert.equal(fact(),undefined);
+  subscription={};
+  assert.equal(fact()?.id,queued.id,'同地址和同线程的新订阅不能借用旧进展');
+  native('item/agentMessage/delta',{turnId:turn.id});
+  assert.equal(fact(),undefined);
+  const before=broker.health.get(endpoint.address,x.sessionId!)?.lastProgressAt;
+  now+=SILENCE_MS;
+  const latest={...thread,progressEvidence:true,turns:[{...turn,items:[{id:'item',type:'agentMessage',text:'同一条正文'}]}]};
+  for(const reading of [latest,thread,latest,thread])broker.health.read(endpoint.address,reading);
+  assert.equal(broker.health.get(endpoint.address,x.sessionId!)?.lastProgressAt,before);
+  native('item/agentMessage/delta',{});
+  assert.equal(fact()?.id,queued.id,'交替轮询不能为旧轮次延期开工');
+  turn.status='completed';thread.status.type='idle';
+  native('turn/completed',{turn});
+  store.updatePeer(x.id,{state:'ready'});
+  assert.equal(fact(),undefined);
+  now+=RECENT_PROGRESS_MS;
+  native('turn/completed',{turn});
+  broker.health.read(endpoint.address,{...thread,turns:[{...turn,items:[{id:'late',type:'agentMessage',text:'结果补证'}]}]});
+  assert.equal(fact()?.id,queued.id);
+  assert.equal(store.message(queued.id).createdAt,queued.createdAt);
+});
+
+test('歧义收件端点仍参加积压判断，也不会遮住其他收件人的未知结果',t=>{
+  const {broker,store,c,x}=fixture(t),y=store.register(registration('codex','other'));
+  const room=store.rooms.create([c.id,x.id,y.id]),old=Date.now()-STALE_DELIVERY_AGE_MS;
+  const send=(recipient:string,deferred:string,id:string,at:number)=>store.rooms.accept({roomId:room.id,expectedRevision:room.revision,
+    senderId:c.id,callId:id,body:'测试原文',addressees:[{peerId:recipient,replyRequired:false}],
+    topic:{id:'topic-'+id},deferredMembershipIds:[store.rooms.membership(room.id,deferred)!.id]},at).message;
+  const other=send(y.id,x.id,'unknown',old-1),ambiguous=send(x.id,y.id,'ambiguous',old),copy=store.rooms.deliveryFor(other.id,y.id)!;
+  assert.ok(store.rooms.claim(copy,null,0));assert.ok(store.rooms.transition(copy,'unknown'));
+  const endpoint=store.endpoint(x.id)!;
+  store.saveEndpoint({...endpoint,epoch:'also-active'});
+  store.updatePeer(x.id,{state:'busy'});
+  assert.throws(()=>store.endpoint(x.id),{code:'ambiguous_endpoint'});
+  const runtime=(broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth;
+  assert.deepEqual(runtime.staleDeliveryFact(c),{id:other.id,state:'unknown',createdAt:other.createdAt});
+  assert.ok(store.rooms.transition(copy,'contextObserved'));
+  assert.deepEqual(runtime.staleDeliveryFact(c),{id:ambiguous.id,state:'accepted',createdAt:ambiguous.createdAt});
 });
 
 test('最早发件仅保留一条被动提醒，重新打开账本仍沿用已领取记录',t=>{

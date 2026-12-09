@@ -359,7 +359,11 @@ test('Mod Stop 只报告经原生追加确认的搭档根轮次',async()=>{
 
 test('Mod 原生轮次和工具提供进展快照，状态心跳不产生新进展，旧轮次不改写新轮',async t=>{
   t.mock.timers.enable({apis:['Date'],now:2000000});
-  const h=await harness();await h.run('session.start',{});await h.run('turn.start',{turnId:'current'});
+  const h=await harness();await h.run('session.start',{});
+  await h.run('tool.call',{tool:'mcp__claude__receive_messages',tool_use_id:'poll'},async()=>({result:'收件结果'}));
+  await h.snapshot();
+  assert.equal(h.calls.at(-1).nativeHealth.deliveryTurn,undefined);
+  await h.run('turn.start',{turnId:'current'});
   assert.equal(h.calls.at(-1).nativeHealth.turnId,'current');assert.equal(h.calls.at(-1).nativeHealth.source,'native-mod');
   t.mock.timers.tick(1000);
   await h.run('tool.call',{tool:'Bash',tool_use_id:'native-tool'},async()=>{
@@ -368,6 +372,7 @@ test('Mod 原生轮次和工具提供进展快照，状态心跳不产生新进�
   });
   await h.snapshot();const at=h.calls.at(-1).nativeHealth.lastProgressAt;
   t.mock.timers.tick(1000);await h.snapshot();assert.equal(h.calls.at(-1).nativeHealth.lastProgressAt,at);
+  assert.deepEqual(h.calls.at(-1).nativeHealth.deliveryTurn,{kind:'working',at});
   await h.run('turn.start',{turnId:'next'});await h.run('turn.complete',{turnId:'current'});
   await h.snapshot();assert.equal(h.calls.at(-1).nativeHealth.turnId,'next');assert.equal(h.calls.at(-1).nativeHealth.state,'running');
 });
@@ -383,10 +388,12 @@ test('Mod 模型增量是真实进展，重试和心跳不刷新进展，原生�
   for await(const _ of step){}
   await h.snapshot();let snapshot=h.calls.at(-1).nativeHealth;
   assert.equal(snapshot.lastProgressAt,2001000);assert.equal(snapshot.lastEventAt,2002000);assert.equal(snapshot.state,'networkRetrying');
+  assert.deepEqual(snapshot.deliveryTurn,{kind:'working',at:2001000});
   const failing=h.run('turn.step',{model:'native'},async function*(){throw nativeError;});
   await assert.rejects(async()=>{for await(const _ of failing){}},error=>error===nativeError);
   await h.run('turn.complete',{turnId:'stream'});await h.snapshot();snapshot=h.calls.at(-1).nativeHealth;
   assert.equal(snapshot.state,'failed');assert.match(snapshot.error,/原生请求失败/);
+  assert.equal(snapshot.deliveryTurn,undefined);
 });
 
 test('Mod 原生审核决定恢复仍在执行的工具，迟到决定不能修改下一轮',async t=>{

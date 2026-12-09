@@ -407,15 +407,16 @@ export class RoomLedger {
   }
   pending(peerId?:string):RoomDelivery[]{return this.pendingDeliveries(peerId,false);}
   pendingGroup(peerId?:string):RoomDelivery[]{return this.pendingDeliveries(peerId,true);}
-  oldestOutgoing(roomId:string,senderMembershipId:string,cutoff:number,recipients:string):OutstandingDeliveryFact|undefined{
+  oldestOutgoing(roomId:string,senderMembershipId:string,cutoff:number,recipients:Record<string,boolean>):OutstandingDeliveryFact|undefined{
 
     const row=statement(this.db,`SELECT m.id,d.state,m.created_at AS createdAt
       FROM message_recipients d CROSS JOIN room_messages m ON m.id=d.message_id
       JOIN room_members recipient ON recipient.id=d.membership_id AND recipient.left_at IS NULL
+      JOIN json_each(?) eligible ON eligible.key=d.peer_id
       WHERE d.room_id=? AND d.state IN ('accepted','unknown') AND d.eligibility='ready'
-      AND m.sender_membership_id=? AND m.created_at<=? AND d.peer_id IN (SELECT value FROM json_each(?))
+      AND (d.state='unknown' OR eligible.value=1) AND m.sender_membership_id=? AND m.created_at<=?
       ORDER BY m.created_at,m.accepted_order,d.state DESC,d.membership_id LIMIT 1`)
-      .get(roomId,senderMembershipId,cutoff,recipients) as OutstandingDeliveryFact|undefined;
+      .get(JSON.stringify(recipients),roomId,senderMembershipId,cutoff) as OutstandingDeliveryFact|undefined;
     return row&&{...row};
   }
   unsettledSince(membershipId:string):number|undefined{

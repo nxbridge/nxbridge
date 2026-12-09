@@ -15,6 +15,8 @@ import {processIdentity} from '../process/process.js';
 import {Store} from '../storage/store.js';
 import {deliveryHealthKey,roomNoticeScope,type RuntimeNotice} from '../broker/health/contracts.js';
 import {DeliveryHealth,STALE_DELIVERY_AGE_MS} from '../broker/health/delivery.js';
+import type {BrokerHealthCoordinator} from '../broker/health/coordinator.js';
+import {SILENCE_MS} from '../broker/health/turn-health.js';
 import {AgyRoomRuntime,type AgyRoomPorts} from '../broker/rooms/agy-runtime.js';
 import {randomUUID} from 'node:crypto';
 import {agyTaskContext} from '../broker/rooms/agy-context.js';
@@ -186,6 +188,20 @@ createInterface({input:process.stdin}).on('close',()=>bridge?.stdin.end()).on('l
           send(update('tool_call',{toolCallId:'private-tool-id',title:'private-title',status:'in_progress',
             rawInput:{command:'private-args'},locations:[{path:'private-file'}]}));
           break;
+        case 'tool_pending':
+          send(update('tool_call',{toolCallId:'private-tool-id',status:'pending'}));break;
+        case 'tool_running':
+          send(update('tool_call_update',{toolCallId:'private-tool-id',status:'in_progress'}));break;
+        case 'tool_presentation':
+          send(update('tool_call_update',{toolCallId:'private-tool-id',title:'presentation',status:null}));break;
+        case 'tool_backwards':
+          send(update('tool_call_update',{toolCallId:'private-tool-id',status:'pending'}));break;
+        case 'empty_chunks':
+          send(update('agent_thought_chunk',{content:{type:'text',text:''}}));
+          send(update('agent_message_chunk',{}));
+          break;
+        case 'resource_response':
+          send(update('agent_message_chunk',{content:{type:'resource_link',uri:'file:///fixture'}}));break;
         case 'response': send(update('agent_message_chunk',chunk));break;
         case 'tool_done':
           send(update('tool_call_update',{toolCallId:'private-tool-id',status:'completed',rawOutput:'private-log'}));
@@ -380,7 +396,11 @@ function roomFixture(t:TestContext,modes:string[],options:Partial<AgyRoomPorts>=
 
 test('AGY 房间只读取当前 ACP 轮次的进度，不唤醒成员或保存原生内容',async t=>{
   let wakes=0,route:AgyRoute|undefined;
-  const f=roomFixture(t,['passive-progress'],{wake:()=>{wakes++;},registered:open=>{route=open.route;}});
+  const f=roomFixture(t,['passive-progress'],{wake:()=>{wakes++;},registered:(open,peer)=>{
+    route=open.route;
+    f.store.saveEndpoint({peerId:peer.id,mode:'agy-acp',address:open.route.generation,epoch:open.route.generation,
+      runtimeId:open.route.generation,pid:null,procStart:null,seenAt:Date.now(),active:true});
+  }});
   const pair=f.pair('progress'),member=f.promote(pair);
   const status=()=>f.runtime.status(member.roomId)!;
   const advance=(phase:string)=>f.wires[0]!.request('_fixture/progress',{phase}).response;
@@ -418,13 +438,17 @@ test('AGY 房间只读取当前 ACP 轮次的进度，不唤醒成员或保存�
     shouldWake:()=>false,render:async()=>({content:[],count:0}),wake:()=>{},
   });
   assert.equal(restarted.status(member.roomId)?.progress,undefined);
+  const deliveryTurn=(runtime:AgyRoomRuntime)=>runtime.deliveryTurn(f.store.peer(member.peerId),f.store.endpoint(member.peerId)!);
+  assert.equal(deliveryTurn(restarted),undefined);
   assert.equal(restarted.status(member.roomId)?.status_text,undefined);
 
   await advance('complete');
   await until(()=>f.runtime.handoffReady());
   assert.equal(status().state,'ready');
   assert.equal(status().progress,undefined);
+  assert.equal(deliveryTurn(f.runtime)?.kind,'completed');
   await start('second');
+  assert.equal(deliveryTurn(f.runtime)?.kind,'starting');
   const beforeLateTool=status().progress;
   await advance('tool_done');
   assert.deepEqual(status().progress,beforeLateTool);
@@ -434,6 +458,53 @@ test('AGY 房间只读取当前 ACP 轮次的进度，不唤醒成员或保存�
   await until(()=>status().state==='offline');
   assert.equal(status().progress,undefined);
   assert.equal(f.count('session/prompt'),2);
+});
+
+test('AGY 长轮次后方原信保持排队，静默或断线才出现积压提醒',async t=>{
+  const f=fixture(t,['passive-progress']),store=new Store(':memory:'),agy=f.adapter();
+  const broker=new Broker(store,{...DEFAULT_CONFIG,agyRooms:true,agyBinary:process.execPath,implicit:'never'},
+    {agy,claude:new FakeAdapter(),codex:new FakeAdapter()} as unknown as Adapters,f.input.cwd);
+  f.beforeCleanup(async()=>{try{await broker.stop();}finally{store.close();}});
+  broker.installRoomSupport();
+  const sender=store.register(registration('codex','outgoing',{cwd:f.input.cwd})),target=store.placeholder('agy',f.input.cwd);
+  const room=store.rooms.create([sender.id,target.id]),runtime=(broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth;
+  let now=Date.now();t.mock.method(Date,'now',()=>now);
+  const send=(callId:string)=>store.rooms.accept({roomId:room.id,expectedRevision:room.revision,senderId:sender.id,
+    callId,body:'测试原文 '+callId,addressees:[{peerId:target.id,replyRequired:false}]},now).message;
+  const working=send('working');
+  await broker.pump();await until(()=>f.count('session/prompt')===1);
+  now+=100;
+  const queued=send('queued'),delivery=(id:string)=>store.rooms.deliveryFor(id,target.id)!;
+  const fact=()=>runtime.staleDeliveryFact(sender);
+  const advance=(phase:string)=>f.wires[0]!.request('_fixture/progress',{phase}).response;
+  now+=7.2*60000;
+  assert.equal(delivery(working.id).state,'sending','已提交的活动提示没有提前变成已读');
+  assert.equal(delivery(queued.id).state,'accepted');
+  assert.deepEqual(fact(),{id:queued.id,state:'accepted',createdAt:queued.createdAt},'写入但无原生进展不会取得十分钟宽限');
+  await advance('thinking');
+  now+=7.2*60000;
+  assert.equal(fact(),undefined);
+  await advance('tool_pending');
+  now+=100;await advance('tool_running');
+  const toolAt=now;
+  now+=SILENCE_MS;
+  for(const phase of ['ignored','tool_presentation','tool_running','tool_backwards','empty_chunks']){
+    await advance(phase);
+    assert.equal(agy.turnProgress({roomId:room.id,memberId:target.id,membershipId:store.rooms.membership(room.id,target.id)!.id,
+      sessionId:store.peer(target.id).sessionId!,generation:store.endpoint(target.id)!.epoch})?.at,toolAt);
+  }
+  assert.deepEqual(fact(),{id:queued.id,state:'accepted',createdAt:queued.createdAt});
+  await advance('tool_done');
+  assert.equal(fact(),undefined,'实际工具完成刷新进展');
+  now+=SILENCE_MS;
+  for(const phase of ['tool_done','tool_running'])await advance(phase);
+  assert.equal(fact()?.id,queued.id,'终态重复和旧工具重开均不延后提醒');
+  await advance('resource_response');
+  assert.equal(fact(),undefined);
+  assert.equal(delivery(working.id).state,'sending','正文流进展没有替代正式回执');
+  await assert.rejects(advance('disconnect'),{code:'agy_disconnected'});
+  await until(()=>delivery(working.id).state==='unknown');
+  assert.deepEqual(fact(),{id:working.id,state:'unknown',createdAt:working.createdAt});
 });
 
 test('组队中的 Gemini 可在没有草稿时采用历史会话 ID 打开新的成员代次',async t=>{

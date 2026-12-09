@@ -26,7 +26,8 @@ export const profileClockView=atClockView;
 export const nativeIssueClockView=atClockView;
 
 export function healthClockView(health:TurnHealth){
-  return {...health,lastProgressAt:displayTimestamp(health.lastProgressAt),lastEventAt:displayTimestamp(health.lastEventAt),
+  const {deliveryTurn:_deliveryTurn,nativeStartedAt:_nativeStartedAt,...visible}=health;
+  return {...visible,lastProgressAt:displayTimestamp(health.lastProgressAt),lastEventAt:displayTimestamp(health.lastEventAt),
     ...(health.observedProgressAt!==undefined?{observedProgressAt:displayTimestamp(health.observedProgressAt)}:{}),
     ...(health.retry?{retry:{...health.retry,since:displayTimestamp(health.retry.since)}}:{}),
     ...(health.modelRequest?{modelRequest:atClockView(health.modelRequest)}:{}),

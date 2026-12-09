@@ -803,18 +803,20 @@ export class Store {
     for(const r of rows)if(Object.hasOwn(counts,r.state as string))counts[r.state as keyof DeliveryCounts]=Number(r.count);
     return counts;
   }
-  oldestOutgoing(peerId:string,cutoff:number,available?:(peer:Peer)=>boolean):OutstandingDeliveryFact|undefined{
+  oldestOutgoing(peerId:string,cutoff:number,available?:(peer:Peer)=>boolean,queuedBehindTurn?:(peer:Peer)=>boolean):OutstandingDeliveryFact|undefined{
     const scope=this.cooperationFor(peerId);
     if(!scope||scope.paused)return;
-    const recipients=this.cooperationMembers(scope.id).filter(id=>{
+    const recipients=this.cooperationMembers(scope.id).flatMap(id=>{
       const peer=id===peerId?undefined:this.getPeer(id);
-      return !!peer&&peer.enabled!==false&&!['paused','needsHuman'].includes(peer.state)&&available?.(peer)!==false;
+      return peer&&peer.enabled!==false&&!['paused','needsHuman'].includes(peer.state)&&available?.(peer)!==false
+        ?[[id,!queuedBehindTurn?.(peer)] as const]:[];
     });
     if(!recipients.length)return;
-    if(scope.membershipId)return this.roomLedger?.oldestOutgoing(scope.id,scope.membershipId,cutoff,JSON.stringify(recipients));
+    if(scope.membershipId)return this.roomLedger?.oldestOutgoing(scope.id,scope.membershipId,cutoff,Object.fromEntries(recipients));
+    const [recipient,queueEligible]=recipients[0]!;
     const row=statement(this.db,`SELECT id,state,created_at AS createdAt FROM messages
-      WHERE pair_id=? AND sender=? AND recipient=? AND state IN ('accepted','unknown') AND created_at<=?
-      ORDER BY created_at,rowid LIMIT 1`).get(scope.id,peerId,recipients[0]!,cutoff) as OutstandingDeliveryFact|undefined;
+      WHERE pair_id=? AND sender=? AND recipient=? AND (state='unknown' OR state='accepted' AND ?) AND created_at<=?
+      ORDER BY created_at,rowid LIMIT 1`).get(scope.id,peerId,recipient,Number(queueEligible),cutoff) as OutstandingDeliveryFact|undefined;
     return row&&{...row};
   }
   incomingDeliveryCounts(peerId:string):DeliveryCounts{

@@ -41,10 +41,12 @@ const routeKey = ({peer,endpoint}:OwnedCodexRoute) => {
 
 interface Subscription {memberId:string;sessionId:string;address:string;lease?:OwnedCodexLease;rpc:RpcClient;state:'creating'|'created'|'subscribed'}
 interface Pending {key:string;work:Promise<unknown>}
+const subscriptionKey=(address:string,threadId:string)=>address+'|'+threadId;
 
 
 export class CodexOwnedRoutes {
   private subscriptions=new Map<string,Subscription>();
+  private byConnection=new WeakMap<RpcClient,Map<string,Subscription[]>>();
   private pending=new Map<string,Pending>();
   private source?: (memberId:string)=>OwnedCodexRoute|undefined;
   private identity?: (memberId:string)=>string|undefined;
@@ -78,7 +80,25 @@ export class CodexOwnedRoutes {
   private remember(route:OwnedCodexRoute,rpc:RpcClient,state:Subscription['state']):void{
     const lease=ownedCodexLease(route);
     if(!route.peer.sessionId||rpc.closed||route.endpoint.runtimeId&&!lease)return;
-    this.subscriptions.set(routeKey(route),{memberId:route.peer.id,sessionId:route.peer.sessionId,address:route.endpoint.address,lease,rpc,state});
+    const key=routeKey(route),connectionKey=subscriptionKey(route.endpoint.address,route.peer.sessionId);
+    const previous=this.subscriptions.get(key);
+    if(previous)this.remove(key,previous);
+    const entry={memberId:route.peer.id,sessionId:route.peer.sessionId,address:route.endpoint.address,lease,rpc,state};
+    this.subscriptions.set(key,entry);
+    let connection=this.byConnection.get(rpc);
+    if(!connection){connection=new Map();this.byConnection.set(rpc,connection);}
+    const entries=connection.get(connectionKey);
+    if(entries)entries.push(entry);
+    else connection.set(connectionKey,[entry]);
+  }
+
+  private remove(key:string,entry:Subscription):void{
+    this.subscriptions.delete(key);
+    const connection=this.byConnection.get(entry.rpc),connectionKey=subscriptionKey(entry.address,entry.sessionId);
+    const entries=connection?.get(connectionKey);
+    if(!entries)return;
+    if(entries.length===1)connection!.delete(connectionKey);
+    else entries.splice(entries.indexOf(entry),1);
   }
 
   adoptCreation(route:OwnedCodexRoute,rpc:RpcClient):boolean{
@@ -87,7 +107,7 @@ export class CodexOwnedRoutes {
     for(const [key,receipt] of this.subscriptions){
       if(receipt.state!=='created'||receipt.rpc!==rpc||receipt.memberId!==route.peer.id||receipt.sessionId!==route.peer.sessionId||receipt.address!==route.endpoint.address)continue;
       if(receipt.lease?(!native||receipt.lease.runtimeId!==native.runtimeId||receipt.lease.pid!==native.pid||receipt.lease.procStart!==native.procStart):!!route.endpoint.runtimeId)continue;
-      this.subscriptions.delete(key);this.subscribed(route,rpc);return true;
+      this.remove(key,receipt);this.subscribed(route,rpc);return true;
     }
     return false;
   }
@@ -119,7 +139,13 @@ export class CodexOwnedRoutes {
   }
 
   nativeHolds(address:string,threadId:string,rpc:RpcClient,runtime:{id:string;pid?:number;procStart?:string}):boolean{
-    return !rpc.closed&&[...this.subscriptions.values()].some(({lease,rpc:owner,state})=>state!=='creating'&&owner===rpc&&lease?.address===address&&lease.sessionId===threadId
+    return !!this.nativeLease(address,threadId,rpc,runtime);
+  }
+
+  nativeLease(address:string,threadId:string,rpc:RpcClient,runtime:{id:string;pid?:number;procStart?:string}):object|undefined{
+    if(rpc.closed)return;
+    return this.byConnection.get(rpc)?.get(subscriptionKey(address,threadId))?.findLast(({lease,state})=>
+      state!=='creating'&&lease?.address===address&&lease.sessionId===threadId
       &&lease.runtimeId===runtime.id&&lease.pid===runtime.pid&&lease.procStart===runtime.procStart);
   }
 
@@ -128,11 +154,11 @@ export class CodexOwnedRoutes {
   }
 
   revoke(address:string,threadId?:string,rpc?:RpcClient):void{
-    for(const [id,entry] of this.subscriptions)if(entry.address===address&&(threadId===undefined||entry.sessionId===threadId)&&(!rpc||entry.rpc===rpc))this.subscriptions.delete(id);
+    for(const [id,entry] of this.subscriptions)if(entry.address===address&&(threadId===undefined||entry.sessionId===threadId)&&(!rpc||entry.rpc===rpc))this.remove(id,entry);
   }
 
   prune(peers:ReadonlyMap<string,unknown>):void{
-    for(const [id,entry] of this.subscriptions)if(!peers.has(entry.memberId))this.subscriptions.delete(id);
+    for(const [id,entry] of this.subscriptions)if(!peers.has(entry.memberId))this.remove(id,entry);
   }
 
   reconcile(route:OwnedCodexRoute,attach:()=>Promise<unknown>):Promise<unknown>|undefined{
@@ -143,5 +169,5 @@ export class CodexOwnedRoutes {
     this.pending.set(id,{key,work});return work;
   }
 
-  clear():void{this.subscriptions.clear();}
+  clear():void{this.subscriptions.clear();this.byConnection=new WeakMap();}
 }

@@ -1116,7 +1116,7 @@ export function register(on) {
     const health=await healthFor($,e,turns,agentProgress),context=health?.context,turnId=health?.turnId;
     const turn=context&&turnId?completion.current(context,turnId):undefined;
     const inputChunks=new Map();
-    if(context&&!context.nativeHealth)startProgress(context,turnId);
+    if(context&&!context.nativeHealth)startProgress(context,turnId,false);
     if (!e.agentId) {
       if(!isOff()){
         const ruleContext=context??await captureContext($);

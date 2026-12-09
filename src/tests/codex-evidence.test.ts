@@ -322,6 +322,35 @@ test('旧连接和旧路由的迟到回执不能撤销或签发当前路由的�
   assert.equal(routes.permits(oldOwner,fresh),false);
 });
 
+test('托管 Codex 原生通知复用精确订阅索引，旧连接撤销不会移除新代次',t=>{
+  const adapter=new CodexAdapter(DEFAULT_CONFIG,temporary(t)),address='test://managed-progress';
+  const {ownedRoutes:routes,installPool}=adapter as unknown as {
+    ownedRoutes:CodexOwnedRoutes;installPool(address:string,rpc:RpcClient,runtime:unknown):void;
+  };
+  const route={peer:{id:'member',host:'codex',owner:'nxbridge',sessionId:'root'},
+    endpoint:{peerId:'member',mode:'app-server',address,epoch:address,runtimeId:'runtime',pid:123,procStart:'first',active:true}} as OwnedCodexRoute;
+  const connect=(procStart:string)=>{
+    const rpc=new RpcClient(()=>{},()=>{});
+    installPool.call(adapter,address,rpc,{id:'runtime',pid:123,procStart});
+    return rpc;
+  };
+  const old=connect('first'),received:unknown[]=[];
+  t.after(()=>{old.close();adapter.close();});
+  adapter.on('native',event=>received.push(event.subscription));
+  const delta=(rpc:RpcClient,threadId='root')=>rpc.receive({method:'item/agentMessage/delta',params:{threadId,turnId:'turn'}});
+  routes.created(route,old);delta(old);assert.equal(received.at(-1),undefined);
+  routes.creationReady(route,old);assert.equal(routes.adoptCreation(route,old),true);
+  const previous=adapter.deliveryTurnSubscription(route.peer,route.endpoint);assert.ok(previous);
+  delta(old);assert.equal(received.at(-1),previous);
+  delta(old,'unrelated');assert.equal(received.at(-1),undefined);
+  const fresh=connect('second'),next={...route,endpoint:{...route.endpoint,procStart:'second'}};
+  routes.subscribed(next,fresh);
+  const current=adapter.deliveryTurnSubscription(next.peer,next.endpoint);assert.ok(current);assert.notEqual(current,previous);
+  old.close();delta(fresh);assert.equal(received.at(-1),current);
+  routes.prune(new Map());delta(fresh);assert.equal(received.at(-1),undefined);
+  routes.subscribed(next,fresh);routes.clear();delta(fresh);assert.equal(received.at(-1),undefined);
+});
+
 for(const state of ['idle','active'])test('尚未物化的 '+state+' 线程保留元数据，首次输入后重新读取轮次且不触发协议熔断',async t=>{
   let materialized=false;const endpoint='test://not-materialized/'+state;
   const {rpc,requests}=mockRpc(({method,params})=>{

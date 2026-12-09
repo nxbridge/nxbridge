@@ -42,11 +42,27 @@ export function offersCompact(update:AgyObject):boolean{
 }
 
 
-export function toolActivity(update:AgyObject|undefined):{id:string;active:boolean}|undefined{
+export function toolActivity(update:AgyObject|undefined):{id:string;state:'pending'|'in_progress'|'terminal'}|undefined{
   const kind=update?.sessionUpdate,id=update?.toolCallId,status=update?.status;
   if((kind!=='tool_call'&&kind!=='tool_call_update')||typeof id!=='string'||!id)return;
-  if(status==='completed'||status==='failed')return{id,active:false};
-  if(status==='pending'||status==='in_progress'||kind==='tool_call')return{id,active:true};
+  if(status==='completed'||status==='failed')return{id,state:'terminal'};
+  if(status==='pending'||status==='in_progress')return{id,state:status};
+  if(kind==='tool_call'&&status==null)return{id,state:'pending'};
+}
+
+export function modelProgress(update:AgyObject|undefined):'thinking'|'response'|undefined{
+  const kind=update?.sessionUpdate;
+  if(kind!=='agent_thought_chunk'&&kind!=='agent_message_chunk')return;
+  const content=rpcObject(update?.content);
+  if(!content)return;
+  if(content.type==='text'&&typeof content.text==='string'&&content.text.length>0)return kind==='agent_thought_chunk'?'thinking':'response';
+  if(kind!=='agent_message_chunk')return;
+  if((content.type==='image'||content.type==='audio')&&typeof content.data==='string'&&content.data||
+    content.type==='resource_link'&&typeof content.uri==='string'&&content.uri)return'response';
+  if(content.type==='resource'){
+    const resource=rpcObject(content.resource);
+    if(resource&&[resource.text,resource.blob].some(value=>typeof value==='string'&&value.length>0))return'response';
+  }
 }
 
 export interface AgyOption {

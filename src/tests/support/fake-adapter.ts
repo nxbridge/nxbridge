@@ -14,6 +14,7 @@ export class FakeAdapter extends EventEmitter{
   attachFailure?:Error;
   restoreRegisteredRoute=CodexAdapter.prototype.restoreRegisteredRoute;
   bootstrapProbeKey?:CodexAdapter['bootstrapProbeKey'];
+  deliveryTurnSubscription?:CodexAdapter['deliveryTurnSubscription'];
   ensured=0;
   woken:Peer[]=[];
   continuations:{peerId:string;cause:'partner'|'notice'|'children'|'queue'}[]=[];

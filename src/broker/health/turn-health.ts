@@ -7,6 +7,7 @@ import { redactDiagnosticText } from '../../shared/diagnostic-redaction.js';
 const nativeError=(value:unknown,limit:number)=>typeof value==='string'?redactDiagnosticText(value).slice(0,limit):undefined;
 
 export const SILENCE_MS=10*60*1000,RECENT_PROGRESS_MS=30000;
+export interface DeliveryTurnEvidence {kind:'starting'|'working'|'completed';at:number}
 export interface NativeHumanRequest {id:string;method:string;itemId?:string}
 export interface NativeIssue {kind:'tool_failed'|'approval_denied'|'sandbox_denied';turn_id:string;item_id?:string;tool?:string;exit_code?:number;message?:string;at:number}
 
@@ -32,6 +33,8 @@ export interface TurnHealth {
   modelRequest?:ModelRequestStatus;
   imageRejection?:ImageAdmissionRejection;
   progressEvidence?:boolean;
+  deliveryTurn?:DeliveryTurnEvidence;
+  nativeStartedAt?:number;
 }
 export function currentHealthIssue(value:TurnHealth,now=Date.now()):TurnHealth{
   if(value.nativeIssue&&(now-value.nativeIssue.at>15*60*1000||value.nativeIssue.kind==='tool_failed'&&value.state==='ready'&&value.completion!=='failed')){const result={...value};delete result.nativeIssue;return result;}
@@ -49,13 +52,23 @@ function turnFingerprint(turn:any,items:any[]):string{
   }
   return hash.digest('hex');
 }
+const nativeWorkItem=(item:any)=>item&&typeof item.type==='string'&&!['userMessage','contextCompaction'].includes(item.type)&&
+  !incoming(item)&&!/(^|[_.:])receive_messages$/.test(String(item.name??item.tool??''));
 export class TurnHealthTracker {
-  private turns=new Map<string,{health:TurnHealth;fingerprint?:string;revision:number;nativeStarted?:boolean}>();
+  private turns=new Map<string,{health:TurnHealth;fingerprint?:string;latestFingerprint?:string;revision:number;nativeStarted?:boolean;
+    delivery?:{lease:object;evidence:DeliveryTurnEvidence}}>();
   private sequence=0;
   constructor(private now=Date.now){}
   key(address:string,id:string):string{return address+'|'+id;}
   revision(address:string,id:string):number{return this.turns.get(this.key(address,id))?.revision??0;}
-  hasSnapshot(address:string,id:string):boolean{return this.turns.get(this.key(address,id))?.fingerprint!==undefined;}
+  hasSnapshot(address:string,id:string):boolean{const tracked=this.turns.get(this.key(address,id));return tracked?.fingerprint!==undefined||tracked?.latestFingerprint!==undefined;}
+  deliveryTurn(address:string,id:string,lease:object):DeliveryTurnEvidence|undefined{
+    const tracked=this.turns.get(this.key(address,id));
+    if(tracked?.delivery?.lease!==lease)return;
+    const {health,delivery:{evidence}}=tracked;
+    if(health.retry||health.state==='failed'||health.state==='needsHuman')return;
+    if(evidence.kind==='completed'?health.state==='ready':health.state!=='ready')return evidence;
+  }
   unverified(address:string,id:string,expectedRevision:number):void{
     const value=this.turns.get(this.key(address,id));if(value?.revision===expectedRevision)value.health.progressEvidence=false;
   }
@@ -66,15 +79,22 @@ export class TurnHealthTracker {
   }
   forget(address:string):void{for(const key of this.turns.keys())if(key.startsWith(address+'|'))this.turns.delete(key);}
   prune(retained:ReadonlySet<string>,before:number):void{for(const[key,value]of this.turns)if(!retained.has(key)&&value.health.lastEventAt<before)this.turns.delete(key);}
-  observe(address:string,message:RpcMessage):void{
+  observe(address:string,message:RpcMessage,lease?:object):void{
     const p=message.params??{},id=p.threadId;if(typeof id!=='string')return;
     const key=this.key(address,id),now=this.now(),turnId=p.turnId??p.turn?.id,method=message.method??'';
     let value=this.turns.get(key)?.health;
-    if(method==='turn/started'&&value?.turnId===turnId)return;
+    if(method==='turn/started'&&typeof turnId==='string'&&value?.turnId===turnId){
+      const tracked=this.turns.get(key)!;
+      if(!tracked.nativeStarted){tracked.nativeStarted=true;tracked.revision=++this.sequence;}
+      if(lease&&!tracked.delivery&&!['ready','failed'].includes(value.state))tracked.delivery={lease,evidence:{kind:'working',at:now}};
+      return;
+    }
     if(method==='turn/started'||!value&&typeof turnId==='string'){
-      value={turnId,lastProgressAt:now,lastEventAt:now,state:'running',tools:[]};this.turns.set(key,{health:value,revision:++this.sequence,nativeStarted:method==='turn/started'});
+      value={turnId,lastProgressAt:now,lastEventAt:now,state:'running',tools:[]};this.turns.set(key,{health:value,revision:++this.sequence,nativeStarted:method==='turn/started',
+        ...(lease&&method==='turn/started'&&typeof turnId==='string'?{delivery:{lease,evidence:{kind:'working',at:now}} as const}:{})});
     }
     if(!value||turnId&&value.turnId!==turnId)return;
+    const nativeLease=typeof turnId==='string'?lease:undefined;
 
     if(['ready','failed'].includes(value.state)&&method!=='turn/completed'&&method!=='thread/status/changed')return;
     this.turns.get(key)!.revision=++this.sequence;
@@ -93,7 +113,13 @@ export class TurnHealthTracker {
       else if(p.status?.type==='active'){delete value.humanRequests;if(value.state==='needsHuman')value.state='running';}
       return;
     }
-    if(method==='turn/completed'){value.state=p.turn?.status==='failed'?'failed':'ready';value.completion=p.turn?.status;value.error=nativeError(p.turn?.error?.message,1200);value.imageRejection=value.state==='failed'?codexImageRejection(p.turn?.error):undefined;value.observedProgressAt=now;delete value.retry;delete value.humanRequests;value.tools=[];return;}
+    if(method==='turn/completed'){
+      const tracked=this.turns.get(key)!;
+      if(nativeLease&&p.turn?.status==='completed'&&tracked.delivery?.lease===nativeLease&&tracked.delivery.evidence.kind!=='completed')
+        tracked.delivery={lease:nativeLease,evidence:{kind:'completed',at:now}};
+      else if(p.turn?.status!=='completed')delete tracked.delivery;
+      value.state=p.turn?.status==='failed'?'failed':'ready';value.completion=p.turn?.status;value.error=nativeError(p.turn?.error?.message,1200);value.imageRejection=value.state==='failed'?codexImageRejection(p.turn?.error):undefined;value.observedProgressAt=now;delete value.retry;delete value.humanRequests;value.tools=[];return;
+    }
 
     if((method==='item/started'||method==='item/completed')&&!incoming(p.item)){
       if(tool(p.item)&&typeof p.item.id==='string')value.tools=method==='item/started'?[...new Set([...value.tools,p.item.id])]:value.tools.filter(id=>id!==p.item.id);
@@ -103,9 +129,11 @@ export class TurnHealthTracker {
       }
       value.lastProgressAt=now;value.observedProgressAt=now;value.state=value.humanRequests?.length?'needsHuman':'running';delete value.retry;
       value.progressEvidence=true;
+      if(nativeLease&&nativeWorkItem(p.item))this.turns.get(key)!.delivery={lease:nativeLease,evidence:{kind:'working',at:now}};
     }else if(/^item\/(?:agentMessage|reasoning|commandExecution)\/.*(?:Delta|delta)$/.test(method)){
       value.lastProgressAt=now;value.observedProgressAt=now;if(value.state!=='needsHuman')value.state='running';delete value.retry;
       value.progressEvidence=true;
+      if(nativeLease)this.turns.get(key)!.delivery={lease:nativeLease,evidence:{kind:'working',at:now}};
     }
   }
   read(address:string,thread:any,expectedRevision?:number):TurnHealth|undefined{
@@ -121,13 +149,23 @@ export class TurnHealthTracker {
     }
     const items=(turn.items??[]).filter((item:any)=>!incoming(item));
     let tracked=this.turns.get(key);
+    const latestOnly=thread.progressEvidence===true,priorSnapshot=tracked?.health.turnId===turn.id?tracked:undefined;
+    const prior=latestOnly?priorSnapshot?.latestFingerprint:priorSnapshot?.fingerprint;
     const onlyIncoming=(turn.items??[]).length>0&&!items.length;
-    const fingerprint=onlyIncoming&&tracked&&tracked.health.turnId===turn.id&&tracked.fingerprint!==undefined?tracked.fingerprint:turnFingerprint(turn,items);
+    const latestFingerprint=onlyIncoming&&priorSnapshot?.latestFingerprint!==undefined?priorSnapshot.latestFingerprint:turnFingerprint(turn,items.slice(-1));
+    const fingerprint=onlyIncoming&&prior!==undefined?prior:latestOnly?latestFingerprint:turnFingerprint(turn,items);
     if(!inactive&&tracked?.nativeStarted&&tracked.health.turnId!==turn.id&&!thread.turns.some((row:any)=>row.id===tracked!.health.turnId))return this.get(address,thread.id);
     if(tracked&&tracked.health.turnId===turn.id&&['ready','failed'].includes(tracked.health.state)&&turn.status==='inProgress')return this.get(address,thread.id);
-    if(!tracked||tracked.health.turnId!==turn.id){tracked={health:{turnId:turn.id,lastProgressAt:now,lastEventAt:now,state:'running',tools:[]},fingerprint:thread.progressEvidence===false?undefined:fingerprint,revision:++this.sequence};this.turns.set(key,tracked);}
-    else if(thread.progressEvidence!==false&&tracked.fingerprint!==undefined&&tracked.fingerprint!==fingerprint){tracked.health.lastProgressAt=now;tracked.health.observedProgressAt=now;delete tracked.health.retry;}
-    if(thread.progressEvidence!==false)tracked.fingerprint=fingerprint;
+    if(!tracked||tracked.health.turnId!==turn.id){tracked={health:{turnId:turn.id,lastProgressAt:now,lastEventAt:now,state:'running',tools:[]},revision:++this.sequence};this.turns.set(key,tracked);}
+    else if(thread.progressEvidence!==false&&(prior!==undefined&&prior!==fingerprint||
+      prior===undefined&&priorSnapshot?.latestFingerprint!==undefined&&priorSnapshot.latestFingerprint!==latestFingerprint)){
+      tracked.health.lastProgressAt=now;tracked.health.observedProgressAt=now;delete tracked.health.retry;
+    }
+
+    if(thread.progressEvidence!==false){
+      if(!latestOnly)tracked.fingerprint=fingerprint;
+      tracked.latestFingerprint=latestFingerprint;
+    }
     tracked.revision=++this.sequence;
     const value=tracked.health;
     value.progressEvidence=thread.progressEvidence!==false;

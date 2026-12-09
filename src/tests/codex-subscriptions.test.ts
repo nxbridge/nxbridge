@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { Broker, type Adapters } from '../broker/coordinator.js';
 import { hostingGate, codexForegroundEndKey } from '../broker/recovery/session-hosting.js';
 import { processIdentity } from '../process/process.js';
-import type { RpcRequestOptions } from '../ipc/rpc.js';
+import {RpcClient,type RpcRequestOptions} from '../ipc/rpc.js';
 
 
 const runtimeIdentity=await processIdentity(process.pid);
@@ -33,6 +33,34 @@ test('用户状态观察只读取线程，不建立恢复订阅',async t=>{
   const peer=store.register(registration('codex','observe')),endpoint=store.endpoint(peer.id)!,calls:string[]=[];
   adapter.connect=async()=>({request:async(method:string)=>{calls.push(method);return{thread:{id:peer.sessionId,cwd:peer.cwd,status:{type:'idle'}}};}} as any);
   await adapter.observe(peer,endpoint);assert.deepEqual(calls,['thread/read']);assert.equal(adapter.hasSubscription(peer,endpoint),false);
+});
+
+test('App Server 原生进展只属于实际物理订阅，断线和同连接退订后都须取得新证据',async t=>{
+  const adapter=new CodexAdapter(DEFAULT_CONFIG,temporary(t)),store=new Store(':memory:');t.after(()=>{adapter.close();store.close();});
+  const peer=store.register(registration('codex','observed')),endpoint=store.endpoint(peer.id)!;
+  const thread={id:peer.sessionId,cwd:peer.cwd,status:{type:'active'}},install=(adapter as unknown as {
+    installPool(address:string,rpc:RpcClient):void;
+  }).installPool.bind(adapter);
+  const connect=()=>{
+    const connection:RpcClient=new RpcClient(request=>connection.receive({id:request.id,result:{thread}}),()=>{});
+    install(endpoint.address,connection);return connection;
+  };
+  let rpc=connect();
+  adapter.connect=async()=>rpc;
+  const observations:unknown[]=[];adapter.on('native',event=>observations.push(event.subscription));
+  const lease=()=>adapter.deliveryTurnSubscription(peer,endpoint);
+  const progress=()=>rpc.receive({method:'item/agentMessage/delta',params:{threadId:peer.sessionId,turnId:'turn'}});
+  await adapter.observeActive(peer,endpoint);
+  const first=lease();assert.ok(first);progress();assert.equal(observations.at(-1),first);
+  rpc.close();assert.equal(lease(),undefined);
+  rpc=connect();
+  await adapter.observeActive(peer,endpoint);
+  const second=lease();assert.ok(second);assert.notEqual(second,first);progress();assert.equal(observations.at(-1),second);
+  thread.status.type='idle';
+  assert.equal(await adapter.releaseIdle(peer,endpoint,()=>true),'released');
+  assert.equal(lease(),undefined);progress();assert.equal(observations.at(-1),undefined);
+  thread.status.type='active';await adapter.observeActive(peer,endpoint);
+  const third=lease();assert.ok(third);assert.notEqual(third,second);progress();assert.equal(observations.at(-1),third);
 });
 
 test('owner=user 的子代理不属于用户窗口观察租约，也不被自动退订',async t=>{

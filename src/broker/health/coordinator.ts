@@ -15,7 +15,7 @@ import {Questions} from '../../integration/mcp/questions.js';
 import {runtimeProfile} from '../profiles/runtime-profile.js';
 import {type PartnerProfiles} from '../profiles/partner-profile.js';
 import {randomUUID} from 'node:crypto';
-import {TurnHealthTracker,RECENT_PROGRESS_MS,SILENCE_MS,type TurnHealth} from './turn-health.js';
+import {TurnHealthTracker,RECENT_PROGRESS_MS,SILENCE_MS,type DeliveryTurnEvidence,type TurnHealth} from './turn-health.js';
 import {ForegroundHealth} from './foreground-health.js';
 import {CodexModelRequests,providerBlocked,withModelRequest} from '../../hosts/codex/codex-model-request.js';
 import type {DeliveryMessage} from '../../hosts/host-contract.js';
@@ -43,6 +43,7 @@ import {hostingGate,hostingStatus,hostingRecord} from '../recovery/session-hosti
 import {readSessionProfile,sessionFile} from '../../hosts/codex/codex-session-profile.js';
 import type {Adapters} from '../coordinator.js';
 import type {TurnEndCoordinator} from '../turn-end.js';
+import {currentMemberEndpoint} from '../rooms/member-facts.js';
 
 interface HealthEnvironment {readonly store:Store;readonly config:BridgeConfig;readonly adapters:Adapters;readonly home:string;readonly resources?:ResourceHealth;}
 interface HealthServices {readonly incidents:RuntimeIncidents;readonly deliveryHealth:DeliveryHealth;readonly communicationTips:CommunicationTips;readonly pairAnomalies:PairAnomalies;readonly idleNotices:IdleNotices;readonly profiles:PartnerProfiles;readonly foregroundHealth:ForegroundHealth;readonly managedRecovery:ManagedRecovery;readonly health:TurnHealthTracker;readonly codexDirect:CodexDirectDelivery;readonly daemons:CodexDaemons;readonly questions:Questions;readonly turnEnds:TurnEndCoordinator;}
@@ -60,6 +61,7 @@ interface HealthHooks {
  imageWakePaused(peer:Peer,endpoint:Endpoint):Promise<boolean>;
  refreshHookTrust(peer:Peer):void;
  runtimeProbeFailed(id:string):void;
+ agyDeliveryTurn?(peer:Peer,endpoint:Endpoint):DeliveryTurnEvidence|undefined;
  pumpStage(stage:string,work:()=>unknown|Promise<unknown>):Promise<boolean>;
 }
 
@@ -206,13 +208,40 @@ export class BrokerHealthCoordinator {
       return noticeScope(pair,sender,partner,this.environment.store.bindings.current(sender.id)?.epoch,this.environment.store.bindings.current(partner.id)?.epoch);
     }
 
-  private staleDelivery(sender:Peer){
-    return this.hooks.enabled(sender.id)?this.environment.store.oldestOutgoing(sender.id,Date.now()-STALE_DELIVERY_AGE_MS,
-      peer=>this.hooks.enabled(peer.id)):undefined;
+  private queuedBehindTurn(peer:Peer,now:number):boolean{
+    if(!['busy','ready'].includes(peer.state))return false;
+    const {store}=this.environment,endpoint=currentMemberEndpoint(store,peer);
+    if(!endpoint)return false;
+    const turn=this.recipientDeliveryTurn(peer,endpoint);
+    if(!turn||now<turn.at||turn.at<(store.bindings.current(peer.id)?.activatedAt??0))return false;
+    if(turn.kind==='completed')return now-turn.at<RECENT_PROGRESS_MS;
+    return peer.state==='busy'&&now-turn.at<(turn.kind==='starting'?RECENT_PROGRESS_MS:SILENCE_MS);
+  }
+
+  private recipientDeliveryTurn(peer:Peer,endpoint:Endpoint):DeliveryTurnEvidence|undefined{
+    const {store,home,adapters}=this.environment;
+    if(peer.host==='agy')return this.hooks.agyDeliveryTurn?.(peer,endpoint);
+    if(endpoint.mode==='app-server'&&peer.sessionId){
+      const subscription=adapters.codex.deliveryTurnSubscription?.(peer,endpoint);
+      return subscription&&this.services.health.deliveryTurn(endpoint.address,peer.sessionId,subscription);
+    }
+    const native=endpoint.native??endpoint,child=peer.host==='claude'&&peer.owner==='nxbridge'?claudeChild(home,peer.id):undefined;
+    const owned=child?.phase==='active'&&child.sessionId===peer.sessionId&&child.native?.pid===native.pid&&child.native?.startedAt===native.procStart;
+    const childHealth=owned&&child.health&&child.health.lastEventAt>=(store.setting<number>('claudeTurnStart:'+peer.id)??0)?child.health:undefined;
+    const health=childHealth??this.services.foregroundHealth.get(peer,endpoint);
+    if(!health||health.retry||health.state==='failed'||health.state==='needsHuman')return;
+    const turn=health.deliveryTurn;
+    if(turn&&(turn.kind==='completed'?health.state==='ready':health.state!=='ready'))return turn;
+  }
+
+  staleDeliveryFact(sender:Peer){
+    const now=Date.now();
+    return this.hooks.enabled(sender.id)?this.environment.store.oldestOutgoing(sender.id,now-STALE_DELIVERY_AGE_MS,
+      peer=>this.hooks.enabled(peer.id),peer=>this.queuedBehindTurn(peer,now)):undefined;
   }
 
   staleDeliveryNote(sender:Peer):{text:string}|undefined{
-    const fact=this.staleDelivery(sender);
+    const fact=this.staleDeliveryFact(sender);
     return fact?{text:staleDeliveryText(fact)}:undefined;
   }
 
@@ -221,7 +250,7 @@ export class BrokerHealthCoordinator {
     const pair=member.kind==='pair'?store.pairFor(sender.id):undefined;
     const scope=pair?this.noticeScope(pair,sender):
       roomNoticeScope(member.id,member.membershipId,sender,store.endpoint(sender.id)?.epoch,store.bindings.current(sender.id)?.epoch);
-    this.services.deliveryHealth.reconcileStaleDelivery(member.id,sender.id,scope,this.staleDelivery(sender));
+    this.services.deliveryHealth.reconcileStaleDelivery(member.id,sender.id,scope,this.staleDeliveryFact(sender));
   }
 
   refreshNoticeConditions(pair:Pair,site:string):void{

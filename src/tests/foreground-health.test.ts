@@ -6,7 +6,8 @@ import { temporary } from './support/temporary.js';
 import path from 'node:path';
 import { mkdirSync, writeFileSync, appendFileSync } from 'node:fs';
 import { ForegroundHealth } from '../broker/health/foreground-health.js';
-import { SILENCE_MS } from '../broker/health/turn-health.js';
+import {RECENT_PROGRESS_MS,SILENCE_MS} from '../broker/health/turn-health.js';
+import type {BrokerHealthCoordinator} from '../broker/health/coordinator.js';
 
 test('嵌入窗口的原生开始、工具、审批和结束实际生成健康记录，普通状态查询不刷新进展',async t=>{
   t.mock.timers.enable({apis:['Date'],now:2000000});
@@ -28,6 +29,69 @@ test('嵌入窗口的原生开始、工具、审批和结束实际生成健康�
   f.broker.pairAnomalies.observe(pair,f.store.peer(peer.id),health());assert.deepEqual(f.broker.pairAnomalies.issues(peer.id),[]);
   await hook('Stop',{turn_id:'previous'});assert.equal(health().state,'running','旧轮结束不能结束新轮');
   await hook('Stop',{turn_id:'current'});assert.equal(health().state,'ready');
+});
+
+test('原生 Hook 先到取件回调或重复 Stop 都不能凭空延后积压提醒',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:2000000});
+  const {broker,store,c,x}=fixture(t),pair=store.pair(c.id,x.id);
+  store.saveEndpoint({...store.endpoint(x.id)!,mode:'embedded'});
+  store.updatePeer(x.id,{state:'busy'});
+  const queued=store.accept(pair,c,'测试原文','old'),runtime=(broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth;
+  const hook=(event:string,turn:string|undefined,extra:Record<string,unknown>={})=>broker.dispatch('hook',
+    {session_id:x.sessionId,hook_event_name:event,context_key:process.pid+':test:x',turn_id:turn,
+      nxbridge_rule_output_started_at:Date.now(),...extra});
+  t.mock.timers.tick(7.2*60000);
+  await hook('PreToolUse','reconnected',{tool_name:'claude.receive_messages',tool_use_id:'pickup'});
+  await hook('PostToolUse','reconnected',{tool_name:'claude.receive_messages',tool_use_id:'pickup'});
+  assert.equal(runtime.staleDeliveryFact(c)?.id,queued.id);
+  await hook('UserPromptSubmit','work',{prompt:'真正启动轮次'});
+  assert.equal(runtime.staleDeliveryFact(c),undefined);
+  await hook('Stop','work');
+  const finished=broker.foregroundHealth.get(x)?.deliveryTurn;
+  assert.deepEqual(finished,{kind:'completed',at:Date.now()});
+  t.mock.timers.tick(RECENT_PROGRESS_MS);
+  await hook('Stop','work');
+  assert.deepEqual(broker.foregroundHealth.get(x)?.deliveryTurn,finished);
+  assert.equal(runtime.staleDeliveryFact(c)?.id,queued.id);
+});
+
+test('同一原生窗口只接受单调轮次边界，迟到开始和无编号工作回调不续期',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:2000000});
+  const {broker,store,c,x}=fixture(t),pair=store.pair(c.id,x.id),key=process.pid+':test:x';
+  const endpoint=store.endpoint(x.id)!;
+  store.saveEndpoint({...endpoint,mode:'embedded'});
+  const queued=store.accept(pair,c,'等待处理的信','old'),runtime=(broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth;
+  const hook=(event:string,id?:string,time:number|null=Date.now(),extra:Record<string,unknown>={})=>broker.dispatch('hook',{
+    session_id:x.sessionId,hook_event_name:event,context_key:key,turn_id:id,nxbridge_rule_output_started_at:time??undefined,...extra});
+  const start=(id?:string,time?:number|null)=>hook('UserPromptSubmit',id,time,{prompt:'工作'});
+  const health=()=>broker.foregroundHealth.get(x);
+  t.mock.timers.tick(7.2*60000);
+  await start(undefined);
+  await start('无开始边界',null);
+  await hook('PostToolUse',undefined,Date.now(),{tool_name:'Bash',tool_use_id:'unbound'});
+  assert.equal(runtime.staleDeliveryFact(c)?.id,queued.id);
+  const atA=Date.now();await start('A');
+  t.mock.timers.tick(1000);await hook('Stop','A');
+  t.mock.timers.tick(1000);const atB=Date.now();await start('B');
+  assert.deepEqual(health()?.deliveryTurn,{kind:'working',at:atB});
+  t.mock.timers.tick(SILENCE_MS);
+  const observed=health();
+  await start('A',atA);
+  await start('B',atB);
+  await start('未核验',null);
+  await start();
+  await hook('PostToolUse','A',atA+1001,{tool_name:'Bash',tool_use_id:'old-work'});
+  await hook('PostToolUse',undefined,Date.now(),{tool_name:'Bash',tool_use_id:'unbound'});
+  assert.deepEqual(health(),observed);
+  assert.equal(runtime.staleDeliveryFact(c)?.id,queued.id);
+  await hook('PostToolUse','B',Date.now(),{tool_name:'Bash',tool_use_id:'current'});
+  assert.equal(runtime.staleDeliveryFact(c),undefined);
+  t.mock.timers.tick(1000);await start('C');
+  assert.equal(health()?.turnId,'C');
+  assert.deepEqual(health()?.deliveryTurn,{kind:'working',at:Date.now()});
+  await hook('Stop',undefined,null);
+  assert.equal(health()?.state,'ready');
+  assert.equal(health()?.deliveryTurn,undefined,'无编号的兼容结束只撤下活动证据');
 });
 
 test('结束 hook 丢失后从同一原生历史结束事件校正，跨协调器重建和十一小时空闲不再误报',async t=>{

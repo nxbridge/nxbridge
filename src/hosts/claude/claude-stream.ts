@@ -55,7 +55,8 @@ export class ClaudeStreamHealth {
   observe(message:any):void{
     const now=this.now(),type=message?.type;
     if(type==='system'&&message.subtype==='status'&&message.status==='requesting'){
-      if(!this.value||['ready','failed'].includes(this.value.state))this.value={turnId:message.uuid??randomUUID(),lastProgressAt:now,lastEventAt:now,state:'running',tools:[]};return;
+      if(!this.value||['ready','failed'].includes(this.value.state))this.value={turnId:message.uuid??randomUUID(),lastProgressAt:now,lastEventAt:now,
+        state:'running',tools:[],deliveryTurn:{kind:'working',at:now}};return;
     }
     if(type==='control_request'&&message.request?.subtype==='can_use_tool'){
       const tool=String(message.request.tool_name??'unknown');this.human={kind:tool==='AskUserQuestion'?'question':'approval',tool};
@@ -67,7 +68,8 @@ export class ClaudeStreamHealth {
     }
     const event=type==='stream_event'?message.event:undefined;
     if(event?.type==='message_start'||type==='assistant'){
-      if(!this.value||['ready','failed'].includes(this.value.state))this.value={turnId:message.uuid??randomUUID(),lastProgressAt:now,lastEventAt:now,state:'running',tools:[]};
+      if(!this.value||['ready','failed'].includes(this.value.state))this.value={turnId:message.uuid??randomUUID(),lastProgressAt:now,lastEventAt:now,
+        state:'running',tools:[],deliveryTurn:{kind:'working',at:now}};
     }
     if(type==='result'){
       const outcome=resultOutcome(message);if(!outcome)return;
@@ -75,7 +77,9 @@ export class ClaudeStreamHealth {
       const previous=this.value;
       const active=previous&&!['ready','failed'].includes(previous.state)?previous:undefined;
       const turnId=active?.turnId??(typeof message.uuid==='string'?message.uuid:randomUUID());
-      this.value={...outcome,turnId,lastProgressAt:active?.lastProgressAt??now,lastEventAt:now,observedProgressAt:now,tools:[]};this.human=undefined;return;
+      const completed=outcome.completion==='success'&&previous?.deliveryTurn;
+      this.value={...outcome,turnId,lastProgressAt:active?.lastProgressAt??now,lastEventAt:now,observedProgressAt:now,tools:[],
+        ...(completed?{deliveryTurn:completed.kind==='completed'?completed:{kind:'completed',at:now}}:{})};this.human=undefined;return;
     }
     const v=this.value;if(!v)return;
     const blocks=type==='assistant'?message.message?.content:type==='user'?message.message?.content:[];
@@ -85,6 +89,7 @@ export class ClaudeStreamHealth {
     }
     if(event?.type==='content_block_delta'||event?.type==='content_block_start'||type==='assistant'||type==='user'&&Array.isArray(blocks)&&blocks.some(b=>b.type==='tool_result')){
       v.lastProgressAt=now;v.lastEventAt=now;v.observedProgressAt=now;
+      if(!v.completion)v.deliveryTurn={kind:'working',at:now};
       if(!this.human)v.state='running';delete v.retry;
     }
   }

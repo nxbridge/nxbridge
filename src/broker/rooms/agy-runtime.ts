@@ -13,10 +13,11 @@ import {BridgeError} from '../../shared/errors.js';
 import type {ImageAdmissionRejection} from '../../shared/image-admission.js';
 import {IMAGE_LIMITS} from '../../media/contracts.js';
 import {runtimeNoticeText,type RuntimeNotice} from '../health/contracts.js';
+import type {DeliveryTurnEvidence} from '../health/turn-health.js';
 import type {Room,RoomDelivery,RoomMember,RoomMessage} from '../../shared/room-model.js';
 import type {Store} from '../../storage/store.js';
 import type {RoomPendingActivity} from '../../storage/rooms.js';
-import type {Actor,BridgeConfig,Peer,PeerState} from '../../types.js';
+import type {Actor,BridgeConfig,Endpoint,Peer,PeerState} from '../../types.js';
 import {memberEnabled} from '../member-control.js';
 import {hostEnabled} from '../../config/host-enabled.js';
 import {agyStatusText} from '../../integration/room-copy.js';
@@ -70,6 +71,7 @@ interface Live {
   resetting?:Promise<boolean>;
   recoveryBlock?:{code:AgyRecoveryBlock;notified:boolean};
   active?:{originMessageId:string;origin?:AgyUserOrigin;imageScopes:Set<string>};
+  completedAt?:number;
 }
 interface Member {room:Room;member:RoomMember;peer:Peer;scope:AgyMemberScope}
 type DeliveryClaim=RoomDelivery;
@@ -170,6 +172,18 @@ export class AgyRoomRuntime {
       ?this.adapter.turnProgress(route):undefined;
     const status_text=agyStatusText({...current,progress,now:Date.now(),member:roomMemberName(this.store.peer(member.peerId))});
     return{...current,...(progress?{progress}:{}),...(status_text?{status_text}:{})};
+  }
+
+  deliveryTurn(peer:Peer,endpoint:Endpoint):DeliveryTurnEvidence|undefined{
+    const member=this.store.cooperationFor(peer.id),entry=member&&this.live.get(member.id);
+    if(!entry)return;
+    const route=entry.opened.route;
+    if(route.memberId!==peer.id||!this.current(route))return;
+    if(!endpoint?.active||endpoint.mode!=='agy-acp'||endpoint.runtimeId!==route.generation||endpoint.epoch!==route.generation)return;
+
+    const progress=this.adapter.turnProgress(route);
+    if(progress)return{kind:progress.kind==='submitted'?'starting':'working',at:progress.at};
+    if(entry.completedAt!==undefined)return{kind:'completed',at:entry.completedAt};
   }
 
   private setStatus(member:Member,state:AgyRoomStatus['state'],extra:Pick<AgyRoomStatus,'code'|'nextAt'|'failures'|'recoveryPossible'>={}):void{
@@ -407,6 +421,7 @@ export class AgyRoomRuntime {
               if(notice)prompt.unshift({type:'text',text:runtimeNoticeText(notice)});
               return claimed;
             });
+            delete entry.completedAt;
             return true;
           }catch(error){if(error instanceof BridgeError&&error.code==='agy_claim_changed')return false;throw error;}
         },
@@ -500,7 +515,10 @@ export class AgyRoomRuntime {
         }
       }
     });
-    if(receipt.state==='observed'&&receipt.stopReason!=='refusal'&&receipt.stopReason!=='cancelled'&&this.current(route))this.ports.completed?.(route);
+    if(receipt.state==='observed'&&receipt.stopReason!=='refusal'&&receipt.stopReason!=='cancelled'&&this.current(route)){
+      this.live.get(route.roomId)!.completedAt=Date.now();
+      this.ports.completed?.(route);
+    }
     const current=this.current(route);
     if(current&&(receipt.state==='unknown'||safelyRejected))this.failed(current,receipt.code,
       receipt.state==='unknown'&&!receipt.retryReady?'held':'ready',receipt.state==='unknown'?receipt.recoveryPossible:undefined);

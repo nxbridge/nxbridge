@@ -13,7 +13,7 @@ import type {
   AgyHeldRecovery,AgyOpenInput, AgyOpenResult, AgyPromptInput, AgyPromptReceipt, AgyReadyState, AgyRoute, AgyRuntimeEvents,
   AgyStopReason, AgyTurnProgress,
 } from './contracts.js';
-import {capabilitiesOf, contextUsage, decisionResult, offersCompact, permissionOptions, profileOptions, stopReasonOf, toolActivity,
+import {capabilitiesOf, contextUsage, decisionResult, modelProgress, offersCompact, permissionOptions, profileOptions, stopReasonOf, toolActivity,
   type AgyContextUsage, type AgyOption} from './protocol.js';
 import {AGY_CONTEXT_TARGET, agyContextAllowsCompaction, agyContextPreferences} from './context-policy.js';
 import {AgyRuntimeRecords, scopeKey, type AgyRuntimeRecord} from './runtime-record.js';
@@ -63,7 +63,8 @@ interface Runtime {
   activeRoute?:true;
   replaying: boolean;
   idleProof: boolean;
-  backgroundTools: Set<string>;
+  backgroundTools: Map<string,'pending'|'in_progress'>;
+  completedTools: Set<string>;
   recoveryPending?:'terminal'|'config_unverified';
   compactOffered?: boolean;
   openingCommands?: {sessionId:string; compact:boolean};
@@ -255,7 +256,8 @@ export class AgyAdapter implements AgyHostOps {
       record = {...record, process: {pid: process.pid, startedAt: process.startedAt}};
       this.records.set(record);
       runtime = {record, wire, contextPreferences:agyContextPreferences(env), configuredBaseUrl: configuredBaseUrl(env), state: 'held', native: new Map(), options: [], enabled: true, closing: false, configuring: false,
-        cancelling: false, promptSent: false, opening: true, replaying: true, idleProof: false, backgroundTools: new Set()};
+        cancelling: false, promptSent: false, opening: true, replaying: true, idleProof: false,
+        backgroundTools:new Map(),completedTools:new Set()};
       const current = runtime;
       this.runtimes.set(key, current);
       wire.onInbound = message => this.onInbound(current, message);
@@ -387,23 +389,8 @@ export class AgyAdapter implements AgyHostOps {
       }
       if (!runtime.replaying) {
         const activity=toolActivity(update);
-        if(activity){
-          if(activity.active){
-            runtime.backgroundTools.add(activity.id);
-            if(runtime.promptSent&&runtime.attempt&&!runtime.attempt.origin)this.cancelCompaction(runtime);
-          }
-          else if(!runtime.backgroundTools.delete(activity.id))return;
-          this.refreshIdle(runtime);
-        }
-        if(runtime.promptSent&&runtime.turnProgress){
-
-          switch(update?.sessionUpdate){
-            case 'agent_thought_chunk':runtime.turnProgress={kind:'thinking',at:Date.now()};break;
-            case 'tool_call':
-            case 'tool_call_update':runtime.turnProgress={kind:'tool',at:Date.now()};break;
-            case 'agent_message_chunk':runtime.turnProgress={kind:'response',at:Date.now()};break;
-          }
-        }
+        const progress=activity?(this.advanceTool(runtime,activity)?'tool':undefined):modelProgress(update);
+        if(progress&&runtime.promptSent&&runtime.turnProgress)runtime.turnProgress={kind:progress,at:Date.now()};
       }
       return;
     }
@@ -458,6 +445,20 @@ export class AgyAdapter implements AgyHostOps {
     this.publishNative(runtime,pending);
   }
 
+  private advanceTool(runtime:Runtime,{id,state}:NonNullable<ReturnType<typeof toolActivity>>):boolean{
+    const previous=runtime.backgroundTools.get(id);
+    if(previous===state||runtime.completedTools.has(id)||previous==='in_progress'&&state==='pending')return false;
+    if(state==='terminal'){
+      if(!runtime.backgroundTools.delete(id))return false;
+      runtime.completedTools.add(id);
+    }else{
+      runtime.backgroundTools.set(id,state);
+      if(runtime.promptSent&&runtime.attempt&&!runtime.attempt.origin)this.cancelCompaction(runtime);
+    }
+    this.refreshIdle(runtime);
+    return true;
+  }
+
   sendOwned(route:AgyRoute,input:AgyPromptInput):Promise<AgyPromptReceipt>{
     return this.runTurn(route,input);
   }
@@ -501,6 +502,7 @@ export class AgyAdapter implements AgyHostOps {
       this.saveRuntime(runtime,{phase:'active',...(compact?{needsContextRecovery:true}:{})});
       runtime.idleProof = false;
       runtime.promptActivity=false;
+      runtime.completedTools.clear();
       runtime.promptSent = true;
       if(!compact)runtime.turnProgress={kind:'submitted',at:Date.now()};
       try {

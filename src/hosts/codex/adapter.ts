@@ -60,7 +60,7 @@ import { assertSessionProfileAvailable, materializeCodexResumeSettings, resumeSe
 import {verifyCodexResumePrerequisites} from './codex-resume-prerequisites.js';
 import { CodexOwnedRoutes, exitedOwnedCodexRoute, ownedCodexLease, type OwnedCodexRoute } from './codex-owned-routes.js';
 import { CodexNativeRpc, codexStartedTurn, submitCodexMutation } from './codex-native-rpc.js';
-import { codexParent, codexSubagent, codexUserWindow } from './codex-lineage.js';
+import { codexParent, codexRuntimeEndpoint, codexSubagent, codexUserWindow } from './codex-lineage.js';
 import { codexThreadState } from './codex-thread-state.js';
 import { queueCodexWake } from './queue-wake.js';
 import type { CodexTurnCause,CodexTurnOriginProvider } from './codex-turn-origin.js';
@@ -305,7 +305,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
   rpcMetrics(){return[...this.clients.values()].reduce((sum,rpc)=>({connections:sum.connections+1,responses:sum.responses+rpc.metrics.responses,bytes:sum.bytes+rpc.metrics.bytes,parseMs:sum.parseMs+rpc.metrics.parseMs,largestBytes:Math.max(sum.largestBytes,rpc.metrics.largestBytes),timeouts:sum.timeouts+rpc.metrics.timeouts,rejected:sum.rejected+rpc.metrics.rejected}),{connections:0,responses:0,bytes:0,parseMs:0,largestBytes:0,timeouts:0,rejected:0});}
   private connecting=new Map<string,Promise<RpcClient>>();
   private attached=new Set<string>();
-  private subscriptionOwners=new Map<string,{peer:Peer;endpoint:Endpoint}>();
+  private subscriptionOwners=new Map<string,{peer:Peer;endpoint:Endpoint;rpc:RpcClient}>();
   private attaching=new Map<string,Promise<RpcClient>>();
   private threadOperations=new Map<string,Promise<unknown>>();
   private verifying=new Set<string>();
@@ -480,7 +480,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
       this.installPool(address,rpc,adopted[0]!.runtime);this.configHomes.set(address,adopted[0]!.runtime.configHome!);
       for(const {offer,current,ack} of adopted){
         const key=address+'|'+offer.sessionId;
-        this.invalidated.delete(key);this.attached.add(key);this.subscriptionOwners.set(key,current);
+        this.invalidated.delete(key);this.attached.add(key);this.subscriptionOwners.set(key,{...current,rpc});
         this.ownedRoutes.subscribed(current,rpc);observeCodexThreadIdentity(rpc,ack.thread);
         const latest=states.get(offer.sessionId);
         this.nativeStates.set(key,latest&&latest.revision>ack.revision?latest:{state:codexThreadState(ack.thread),revision:++this.nativeStateRevision});
@@ -729,7 +729,9 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     const ended=['thread/closed','thread/archived','thread/unloaded','thread/deleted'].includes(message.method??''),statusChanged=message.method==='thread/status/changed';
     if((ended||statusChanged)&&!threadId||this.disabledThreads.has(endpoint+'|'+(p.threadId??p.thread?.id)))return;
     this.hookWorkRevisions.set(endpoint,(this.hookWorkRevisions.get(endpoint)??0)+1);
-    this.emit('native',{address:endpoint,message,...(runtime?{runtime:{runtimeId:runtime.id,pid:runtime.pid??null,procStart:runtime.procStart??null}}:{})});
+    const rpc=threadId&&this.clients.get(endpoint),subscription=rpc&&threadId?
+      this.userTurnSubscription(endpoint,threadId,rpc)??(runtime&&this.ownedRoutes.nativeLease(endpoint,threadId,rpc,runtime)):undefined;
+    this.emit('native',{address:endpoint,message,subscription,...(runtime?{runtime:{runtimeId:runtime.id,pid:runtime.pid??null,procStart:runtime.procStart??null}}:{})});
     if(message.method==='thread/started'&&p.thread){
       const rpc=this.clients.get(endpoint);if(rpc)observeCodexThreadIdentity(rpc,p.thread);
       this.nativeStates.set(endpoint+'|'+p.thread.id,{state:codexThreadState(p.thread),revision:++this.nativeStateRevision});this.record(p.thread,endpoint);
@@ -975,7 +977,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
         this.record(result.thread,endpoint.address,result,peer.id,revision);
 
         if(subscribed&&result.thread.status?.type!=='notLoaded'){
-          this.attached.add(key);this.subscriptionOwners.set(key,{peer:{...peer},endpoint:{...endpoint}});
+          this.attached.add(key);this.subscriptionOwners.set(key,{peer:{...peer},endpoint:{...endpoint},rpc});
           if(peer.owner==='nxbridge'){
             const nativeState=this.nativeStates.get(key);
             this.nativeStates.set(key,{state:nativeState&&nativeState.revision>revision?nativeState.state:codexThreadState(result.thread),revision:++this.nativeStateRevision});
@@ -2090,7 +2092,23 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     return this.threadOperation(peer,endpoint,()=>this.releaseThread(peer,endpoint,guard));
   }
   hasSubscription(peer:Peer,endpoint:Endpoint):boolean{const rpc=this.clients.get(endpoint.address);return !!rpc&&!rpc.closed&&(peer.owner==='nxbridge'?this.ownedRoutes.permits({peer,endpoint},rpc):this.attached.has(endpoint.address+'|'+peer.sessionId));}
-  userSubscriptions():{peer:Peer;endpoint:Endpoint}[]{return[...this.subscriptionOwners].filter(([key,value])=>this.attached.has(key)&&codexUserWindow(value.peer)).map(([,value])=>value);}
+  private userTurnSubscription(address:string,sessionId:string,rpc:RpcClient){
+    if(rpc.closed||this.clients.get(address)!==rpc)return;
+    const key=address+'|'+sessionId,subscription=this.subscriptionOwners.get(key);
+    if(subscription?.rpc===rpc&&subscription.peer.owner==='user'&&this.attached.has(key))return subscription;
+  }
+
+  deliveryTurnSubscription(peer:Peer,endpoint:Endpoint):object|undefined{
+    const rpc=this.clients.get(endpoint.address);
+    if(!rpc||rpc.closed||!peer.sessionId)return;
+    if(peer.owner==='nxbridge')return this.ownedRoutes.leaseIdentity({peer,endpoint},rpc);
+    const subscription=this.userTurnSubscription(endpoint.address,peer.sessionId,rpc);
+    if(subscription?.peer.id!==peer.id||!codexRuntimeEndpoint(endpoint,subscription.endpoint,'route')||
+      endpoint.bindingEpoch!==subscription.endpoint.bindingEpoch)return;
+    const native=endpoint.native??endpoint,prior=subscription.endpoint.native??subscription.endpoint;
+    if(native.pid===prior.pid&&native.procStart===prior.procStart)return subscription;
+  }
+  userSubscriptions():{peer:Peer;endpoint:Endpoint}[]{return[...this.subscriptionOwners].filter(([key,value])=>this.attached.has(key)&&codexUserWindow(value.peer)).map(([, {peer,endpoint}])=>({peer,endpoint}));}
   async releaseIdle(peer:Peer,endpoint:Endpoint,guard:()=>boolean,closing=false):Promise<'retained'|'released'|'unloaded'|'idle'>{
     const key=endpoint.address+'|'+peer.sessionId;
     if(this.threadOperations.has(key))return'retained';
