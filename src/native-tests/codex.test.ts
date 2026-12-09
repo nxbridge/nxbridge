@@ -11,7 +11,9 @@ import { parse } from 'smol-toml';
 import { temporaryDirectory } from '../tests/support/temporary.js';
 import { startNativeTestHost, releaseNativeTestLaunches } from '../tests/support/native-launch.js';
 import { setupPublish as setup, uninstallPublish as uninstall } from './publish-fixture.js';
-import {CODEX_PARTNER_INSTRUCTIONS} from '../integration/instructions.js';
+import {CODEX_MCP_INSTRUCTIONS} from '../integration/instructions.js';
+import {composeMemberRules,MEMBER_RULES_REVISION} from '../integration/member-rules.js';
+import {MEMBER_RULE_HEADER_PREFIX,memberRulesHeader} from '../shared/member-rule-text.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {WAKE_NOTICE} from '../types.js';
 import {delay} from '../shared/time.js';
@@ -27,7 +29,7 @@ import { diagnose } from '../app/commands/doctor.js';
 import { readCodexHistory } from '../hosts/codex/codex-history.js';
 import { stopOwnedProcess, type OwnedIdentity } from '../process/process-stop.js';
 
-async function waitFor(predicate:()=>boolean,timeout=10000):Promise<void>{const end=Date.now()+timeout;while(!predicate()){if(Date.now()>end)throw Error('等待条件超时');await delay(50);}}
+async function waitFor(predicate:()=>boolean|Promise<boolean>,timeout=10000):Promise<void>{const end=Date.now()+timeout;while(!await predicate()){if(Date.now()>end)throw Error('等待条件超时');await delay(50);}}
 const identities=new Map<number,OwnedIdentity>();
 async function remember(pid:number|undefined):Promise<number|undefined>{if(pid)identities.set(pid,await processIdentity(pid));return pid;}
 async function stop(pid:number|undefined):Promise<void>{if(!pid)return;const identity=identities.get(pid);assert.ok(identity,'停止测试进程前必须已有代次记录');await stopOwnedProcess(identity);}
@@ -83,6 +85,7 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
     ...option('model_provider','nxbridge_test'),...option('model','gpt-5.1-codex'),
     ...option('model_providers.nxbridge_test.name','隔离协议测试'),...option('model_providers.nxbridge_test.base_url',`http://127.0.0.1:${port}/v1`),
     ...option('model_providers.nxbridge_test.wire_api','responses'),...option('model_providers.nxbridge_test.requires_openai_auth',false),
+    ...option('features.hooks',true),...option(`projects.${JSON.stringify(directory)}.trust_level`,'trusted'),
     ...option('features.apps',false),...option('features.remote_plugin',false),...option('analytics.enabled',false),...option('web_search','disabled')];
   const {child}=await startNativeTestHost(selectHostLaunch('codex',config),args,{home:serverControl,launchId:serverLaunchId,stdio:['ignore','pipe','pipe']});
   let logs='';child.stderr?.on('data',b=>{logs=(logs+b.toString()).slice(-4000);});
@@ -114,6 +117,8 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
   }
   const namespace=modelRequests[0].tools.find((tool:any)=>tool.type==='namespace'&&tool.name==='claude');
   assert.ok(namespace,'首个请求缺少直接暴露的 claude 命名空间');
+  assert.ok(JSON.stringify(modelRequests[0]).includes(JSON.stringify(CODEX_MCP_INSTRUCTIONS).slice(1,-1)),'未信任 hook 时，MCP 应提供规则入口的短指引');
+  assert.ok(!JSON.stringify(modelRequests[0]).includes(MEMBER_RULE_HEADER_PREFIX),'未信任 hook 时不应自动注入规则全文');
   assert.deepEqual(namespace.tools.map((tool:any)=>tool.name).sort(),['answer_question','ask','checkpoint','choose_partner','config','partner_profile','read_messages','receive_messages','recover_partner','resolve_native_request','select_partner','send_message','set_enabled','status']);
   const injected=modelRequests[0].input.find((item:any)=>item.type==='function_call_output'&&String(item.output).includes(incoming.message_id));assert.ok(injected);
   assert.ok(modelRequests[0].input.some((item:any)=>item.type==='function_call'&&item.call_id===injected.call_id));
@@ -159,6 +164,22 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
   assert.equal((await client.request('thread/read',{threadId:thread.id,includeTurns:false})).thread.id,thread.id);
 
 
+  const listHooks=async()=> (await client!.request('hooks/list',{cwds:[directory]})).data.flatMap((row:any)=>row.hooks??[])
+    .filter((hook:any)=>hook.pluginId==='nxbridge@nxbridge-local');
+  const hooks=await listHooks();
+  assert.equal(hooks.length,9);
+  await client.request('config/batchWrite',{edits:[{keyPath:'hooks.state',value:Object.fromEntries(hooks.map((hook:any)=>
+    [hook.key,{enabled:true,trusted_hash:hook.currentHash}])),mergeStrategy:'upsert'}],filePath:path.join(codexhome,'config.toml'),reloadUserConfig:true},{mutation:true});
+  const approved=await listHooks();
+  assert.equal(approved.length,hooks.length);
+  assert.ok(approved.every((hook:any)=>hook.trustStatus==='trusted'));
+
+
+  const completed=new Set<string>(),sessionStarts=new Map<string,number>();
+  client.on('notification',m=>{
+    if(m.method==='turn/completed')completed.add(m.params.turn.id);
+    if(m.method==='hook/completed'&&m.params.run?.eventName==='sessionStart')sessionStarts.set(m.params.threadId,(sessionStarts.get(m.params.threadId)??0)+1);
+  });
   const ledger=new Store(':memory:'),implicitAdapter=new CodexAdapter({...config,codexEndpoint:endpoint},nxhome),count=modelRequests.length;
   try{
     const placeholder=ledger.placeholder('codex',directory),implicit=await implicitAdapter.create(placeholder);
@@ -173,24 +194,33 @@ test('隔离官方 CLI：安装保留配置、直连、命名空间工具、双�
     }finally{observer.close();}
     await implicitAdapter.release(ledger.peer(external.id),ledger.endpoint(external.id)!);
     const restoredThread=await client.request('thread/resume',{threadId:implicit.sessionId});assert.equal(restoredThread.thread.id,implicit.sessionId);assert.equal(modelRequests.length,count);
-    const completed=new Set<string>();
-    client.on('notification',m=>{if(m.method==='turn/completed')completed.add(m.params.turn.id);});
-    const checkReminder=async(threadId:string,input:any)=>{
-      const before=modelRequests.length,result=await client!.request('turn/start',{threadId,...input});
+    const waitForRegistration=(threadId:string)=>waitFor(async()=>{
+      const {peers,endpoints}=await brokerCall<any>('status');
+      return peers.some((peer:any)=>peer.sessionId===threadId&&endpoints.some((ep:any)=>ep.peerId===peer.id&&ep.active&&ep.native));
+    });
+
+    const fullRules=(['gpt','unknown'] as const).map(family=>JSON.stringify(memberRulesHeader(MEMBER_RULES_REVISION)+composeMemberRules('codex',family)).slice(1,-1));
+    const checkRules=async(threadId:string,text:string)=>{
+      const before=modelRequests.length,result=await client!.request('turn/start',{threadId,input:[{type:'text',text}]});
       await waitFor(()=>completed.has(result.turn.id),10000);
       assert.equal(modelRequests.length,before+1);
       const serialized=JSON.stringify(modelRequests.at(-1));
-      assert.equal(serialized.split('nxbridge: claude=peer partner').length-1,1);
-      assert.ok(serialized.includes(JSON.stringify(CODEX_PARTNER_INSTRUCTIONS).slice(1,-1)));
+      assert.equal(serialized.split(MEMBER_RULE_HEADER_PREFIX).length-1,1,text);
+      assert.ok(fullRules.some(rules=>serialized.includes(rules)),text+'的模型请求缺少当前规则全文');
     };
-    await checkReminder(implicit.sessionId,{input:[{type:'text',text:'检查托管线程首轮提醒'}]});
-    await checkReminder(implicit.sessionId,{input:[{type:'text',text:'检查连续轮次不重复提醒'}]});
+    await waitForRegistration(implicit.sessionId);
+    await checkRules(implicit.sessionId,'检查托管线程首轮规则');
+    const firstStarts=sessionStarts.get(implicit.sessionId);
+    assert.equal(firstStarts,1);
+    await checkRules(implicit.sessionId,'检查连续轮次沿用一份规则');
+    assert.equal(sessionStarts.get(implicit.sessionId),firstStarts,'后续轮次不重新注入 SessionStart 规则');
     const beforeCompact=completed.size;
     await client.request('thread/compact/start',{threadId:implicit.sessionId});
     await waitFor(()=>completed.size>beforeCompact,15000);
-    await checkReminder(implicit.sessionId,{input:[{type:'text',text:'检查原生压缩后提醒'}]});
+    await checkRules(implicit.sessionId,'检查原生压缩后规则');
     const forked=await client.request('thread/fork',{threadId:implicit.sessionId,cwd:directory});
-    await checkReminder(forked.thread.id,{input:[{type:'text',text:'检查派生线程提醒'}]});
+    await waitForRegistration(forked.thread.id);
+    await checkRules(forked.thread.id,'检查派生线程规则');
     await client.request('thread/unsubscribe',{threadId:forked.thread.id});
     await client.request('thread/unsubscribe',{threadId:implicit.sessionId});
   }finally{implicitAdapter.close();ledger.close();}

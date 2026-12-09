@@ -10,7 +10,8 @@ import type {Peer} from '../types.js';
 import {hook,type HookExecution} from '../integration/hooks/hook-control.js';
 import {codexSessionAnchor} from '../integration/hooks/hook-output.js';
 import {temporary} from './support/temporary.js';
-import {MEMBER_RULES,familySection} from '../integration/member-rules.js';
+import {MEMBER_RULES,composeMemberRules,familySection} from '../integration/member-rules.js';
+import {memberRulesHeader} from '../shared/member-rule-text.js';
 import {modelStatus} from '../integration/mcp/model-output.js';
 
 function composer():MemberRulesComposer{
@@ -237,6 +238,32 @@ test('命令 hook 只在实际输出保留完整规则时交付回执，并剥�
   assert.equal(crowded.hookSpecificOutput.additionalContext,otherContext);
   assert.equal(crowded.nxbridge_member_rules,undefined);
   assert.equal(ack,undefined);
+});
+
+test('独立 App Server 首轮经命令 hook 送出当前全文，后续普通轮次沿用它',async t=>{
+  const f=fixture(t),home=f.broker.home,session_id=f.x.sessionId!;
+  Object.assign(f.broker.adapters,{agy:new AgyAdapter(home,{},async()=>{throw new Error('此夹具不启动原生后台。');})});
+  f.broker.installRoomSupport(MEMBER_RULES);
+  const calls:string[]=[];
+  const run=async(hook_event_name:string)=>{
+    const input={session_id,hook_event_name,source:'startup',model:'gpt-5.1-codex'};
+    let ack:(()=>Promise<void>)|undefined;
+    const execution:HookExecution={home,configHome:home,runtime:{pid:process.pid,procStart:'test',appServer:true,managedDaemon:false},
+      call:(async(method:string,params:unknown)=>{calls.push(method);return f.broker.dispatch(method,params);}) as HookExecution['call']};
+    const result=await hook('codex',input,value=>{ack=value;},execution);
+    return{output:codexSessionAnchor(input,result),ack};
+  };
+
+  assert.equal(f.store.bindings.current(f.x.id),undefined);
+  const first=await run('SessionStart');
+  assert.deepEqual(first.output,{hookSpecificOutput:{hookEventName:'SessionStart',
+    additionalContext:memberRulesHeader(MEMBER_RULES.MEMBER_RULES_REVISION)+composeMemberRules('codex','gpt')}});
+  assert.equal(f.store.endpoint(f.x.id)?.neutralRulesRevision,undefined);
+  await first.ack!();
+  assert.equal(f.store.endpoint(f.x.id)?.neutralRulesRevision,MEMBER_RULES.MEMBER_RULES_REVISION);
+  const next=await run('UserPromptSubmit');
+  assert.deepEqual(next,{output:{},ack:undefined});
+  assert.deepEqual(calls,['hook','hook.client.ack','hook']);
 });
 
 test('ACP 只确认实际发送的规则快照，途中模型变化和旧代次不能借回执提前采用新节',t=>{
