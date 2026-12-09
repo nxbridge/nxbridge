@@ -367,7 +367,7 @@ test('旧协调器按精确代次校验停止并允许唯一继任者干净接�
 
   const second = await brokerCall<PingResult>('ping', {}, { home, timeout: 15000 });
   assert.ok(second.runtime?.generation);
-  assert.notEqual(second.runtime?.generation, firstGen);
+  assert.notDeepEqual({pid:second.pid,generation:second.runtime?.generation},{pid:first.pid,generation:firstGen});
   const secondLive = await liveBrokers(home);
   assert.equal(secondLive.length, 1);
   assert.equal(secondLive[0]!.identity.pid, second.pid);

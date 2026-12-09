@@ -88,17 +88,20 @@ test('预约与端点绑定互斥，已核验的竞争启动必须先完成绑�
   assert.equal(await withBrokerStartup(home,[],async()=>true),undefined);
 });
 
-test('协调器释放绑定事务后，worker 才接管原进程异常退出留下的地址',{skip:process.platform==='win32'},async t=>{
+for(const legacy of [false,true])test(legacy?'Linux 协调器释放绑定事务后，worker 才接管旧版崩溃地址':
+  '协调器释放绑定事务后，新代 worker 使用独立地址并保留旧版崩溃入口',
+  {skip:process.platform==='win32'||legacy&&process.platform!=='linux'},async t=>{
   const temp=temporaryDirectory('/tmp'),home=temp.directory;
   await ensureHome(home);
-  const address=path.join(home,'run','cc-0000000000000000.sock');
-  const old=spawn(process.execPath,['-e',"require('node:net').createServer().listen(process.argv[1],()=>console.log('ready'))",address],{stdio:['ignore','pipe','ignore']});
+  const previousAddress=path.join(home,'run','cc-0000000000000000.sock');
+  const address=legacy?previousAddress:path.join(home,'run','cc-1111111111111111.sock');
+  const old=spawn(process.execPath,['-e',"require('node:net').createServer().listen(process.argv[1],()=>console.log('ready'))",previousAddress],{stdio:['ignore','pipe','ignore']});
   const closed=once(old,'close');
   let broker:Awaited<ReturnType<typeof listenBroker>>|undefined,worker:Awaited<ReturnType<typeof listenWorkerSocket>>|undefined;
   t.after(async()=>{if(old.exitCode===null&&old.signalCode===null)old.kill('SIGKILL');await closed;await worker?.close();await broker?.close();await temp.cleanup();});
   await Promise.race([once(old.stdout,'data'),closed.then(()=>{throw new Error('自有旧 worker 提前退出');})]);
   old.kill('SIGKILL');await closed;
-  const stale=lstatSync(address,{bigint:true});
+  const stale=lstatSync(previousAddress,{bigint:true});
   assert.ok(stale.isSocket());
 
   let entered!:()=>void,release!:()=>void;
@@ -112,9 +115,10 @@ test('协调器释放绑定事务后，worker 才接管原进程异常退出留�
   try{
     await delay(100);
     assert.equal(worker,undefined);
-    assert.equal(lstatSync(address,{bigint:true}).ino,stale.ino);
+    assert.equal(lstatSync(previousAddress,{bigint:true}).ino,stale.ino);
   }finally{release();}
   await Promise.all([startup,pending]);
+  if(!legacy)assert.equal(lstatSync(previousAddress,{bigint:true}).ino,stale.ino,'新代入口不接管旧代套接字');
   await assert.rejects(listenWorkerSocket(home,async()=>({}),address),{code:'already_running'});
   for(const [endpoint,role] of [[undefined,'broker'],[address,'worker']]){
     const rpc=await connectBroker(home,1000,endpoint);

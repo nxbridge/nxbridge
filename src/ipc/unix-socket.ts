@@ -8,6 +8,7 @@ import {parseLsofFields,readDarwinListeners} from '../process/posix/darwin-nativ
 import {psEnvironment} from '../process/posix/posix-process.js';
 import {processIdentity,type ProcessIdentity} from '../process/process.js';
 import {BridgeError,describeError} from '../shared/errors.js';
+import {delay} from '../shared/time.js';
 import {remainingTime} from '../shared/time-budget.js';
 
 type SocketStat=Pick<Stats,'dev'|'ino'|'uid'|'mode'|'isSocket'|'isDirectory'|'isSymbolicLink'>;
@@ -26,20 +27,33 @@ export function literalSocketPath(file:string):string{
   catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return path.resolve(file);throw error;}
 }
 
+function linuxSocketAddressBound(matches:(name:string)=>boolean):boolean{
+  const [header,...rows]=readFileSync('/proc/net/unix','utf8').trimEnd().split('\n');
+  if(!header?.includes('Inode Path'))throw new BridgeError('socket_address_unverified','Unix 套接字表无法核验。');
+  for(const line of rows){
+    const row=/^\S+:\s+(?:\S+\s+){5}\d+(?:\s+(.*))?$/.exec(line);
+    if(!row)throw new BridgeError('socket_address_unverified','Unix 套接字表返回未知记录。');
+    if(row[1]&&matches(row[1]))return true;
+  }
+  return false;
+}
+
 
 export async function requireSocketAddressUnbound(address:string,deadline:number):Promise<void>{
   const expected=literalSocketPath(address),basename=path.basename(expected);
   const matches=(name:string)=>name===address||name.startsWith('/')&&path.basename(name)===basename&&literalSocketPath(name)===expected;
   const occupied=()=>new BridgeError('socket_address_occupied','原公开路径仍有内核套接字绑定，保留入口。');
   if(process.platform==='linux'){
-    const [header,...rows]=readFileSync('/proc/net/unix','utf8').trimEnd().split('\n');
-    if(!header?.includes('Inode Path'))throw new BridgeError('socket_address_unverified','Unix 套接字表无法核验。');
-    for(const line of rows){
-      const row=/^\S+:\s+(?:\S+\s+){5}\d+(?:\s+(.*))?$/.exec(line);
-      if(!row)throw new BridgeError('socket_address_unverified','Unix 套接字表返回未知记录。');
-      if(row[1]&&matches(row[1]))throw occupied();
-    }
-    return;
+
+    const until=Math.min(deadline,performance.now()+1500);
+    remainingTime(until,1500);
+    do{
+      if(!linuxSocketAddressBound(matches))return;
+      const remaining=until-performance.now();
+      if(remaining<=0)break;
+      await delay(Math.min(50,remaining));
+    }while(performance.now()<until);
+    throw occupied();
   }
   if(process.platform==='darwin'){
     try{

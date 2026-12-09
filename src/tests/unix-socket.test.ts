@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {codexSocketTarget,codexSocketTargetMissing,currentCodexSocketAlias,proveUnixCodexSocket,linuxSocketListener,linuxHistoricalSocketListener,linuxOwnsOnlyLoopbackConnection,macSocketListener,type UnixSocketIo} from '../ipc/unix-socket.js';
+import {codexSocketTarget,codexSocketTargetMissing,currentCodexSocketAlias,proveUnixCodexSocket,linuxSocketListener,linuxHistoricalSocketListener,linuxOwnsOnlyLoopbackConnection,macSocketListener,requireSocketAddressUnbound,type UnixSocketIo} from '../ipc/unix-socket.js';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createConnection,createServer,type Socket} from 'node:net';
@@ -84,6 +84,21 @@ test('Linux 监听证明连接 inode 与当前进程 FD；客户端、别的 ino
   assert.equal(linuxHistoricalSocketListener(row+rebound,['socket:[99999]'],'/private/tmp/own socket',canonical),false);
   assert.equal(linuxHistoricalSocketListener(row+rebound,['socket:[12345]'],'/private/tmp/foreign',canonical),false);
   assert.equal(linuxHistoricalSocketListener(row.replace('00010000','00000000'),['socket:[12345]'],'/private/tmp/own socket',canonical),false);
+});
+
+test('Linux 清理只在原截止时间内复查套接字绑定，确认释放后才继续',{skip:process.platform!=='linux'},async t=>{
+  const address=path.join(temporary(t),'bind.sock'),server=createServer();
+  await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(address,resolve);});
+  const closed=once(server,'close'),release=setTimeout(()=>server.close(),150);
+  try{
+    await assert.rejects(requireSocketAddressUnbound(address,performance.now()+50),{code:'socket_address_occupied'});
+    assert.equal(lstatSync(address).isSocket(),true);
+    await requireSocketAddressUnbound(address,performance.now()+1000);
+  }finally{
+    clearTimeout(release);
+    if(server.listening)server.close();
+    await closed;
+  }
 });
 
 test('Linux 回收只信任目标接受的核验连接，再有客户端接入便保留后台',{skip:process.platform!=='linux'},async t=>{
