@@ -8,6 +8,7 @@ export type RoomFormationProfiles=Partial<Record<Host,ModelProfile>>;
 
 export const formationRuleReasons:Readonly<Record<string,{zh:string;en:string}>>={
   rules_carrier_unsupported:{zh:'请升级 Claude，当前版本无法接收协作规则',en:'the current Claude version cannot receive the collaboration rules; upgrade Claude'},
+  rules_delivery_unverified:{zh:'还没确认这个对话已收到协作规则',en:'delivery of the rules has not been verified in the native session'},
   rules_session_unverified:{zh:'尚未确认收到协作规则，当前没有可以自动完成的路径',en:'rule adoption has no verified automatic completion path'},
   rules_restart_incomplete:{zh:'尚未核实原 Codex 会话的重启结果',en:'the original Codex session restart is unverified'},
   rules_refresh_unavailable:{zh:'当前无法自动刷新 Codex 会话',en:'automatic Codex refresh is currently unavailable'},

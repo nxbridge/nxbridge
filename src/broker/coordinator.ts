@@ -1190,8 +1190,12 @@ export class Broker {
       rulesHold:(peer,queued)=>{
         const endpoint=currentMemberEndpoint(this.store,peer);
         if(endpoint?.neutralRulesGap?.code==='unsupported_engine')return{code:'rules_carrier_unsupported'};
+        if(endpoint?.neutralRulesGap?.code==='delivery_unverified')return{code:'rules_delivery_unverified'};
         if(services.instructions.ruleReceiptPending(peer))return{code:'waiting_rules',automatic:true};
-        return peer.host==='codex'?this.codexHooks.formationRuleHold(peer,queued):{code:'rules_session_unverified'};
+        const carrier=services.instructions.naturalRuleCarrier(peer);
+        if(peer.host==='codex')return this.codexHooks.formationRuleHold(peer,queued,carrier);
+        if(carrier&&(peer.host==='claude'||services.agyRuleCarrier(peer,carrier)))return{code:'waiting_rules',automatic:true};
+        return{code:'rules_session_unverified'};
       },
       sourcePermission:peer=>sourcePermission(this.store,peer),
       supportsRoom:peer=>this.enabled(peer.id)&&this.store.endpoint(peer.id)?.roomCapability===1
@@ -4465,6 +4469,8 @@ export class Broker {
     const rootRuleStartedAt=['root','fork'].includes(peer.kind)?ruleStartedAt:undefined;
     if(event==='SessionStart'&&rootRuleStartedAt!==undefined)this.roomServices?.instructions.codexBoundary(peer,rootRuleStartedAt);
     const synthetic=event==='UserPromptSubmit'&&isEmbeddedWake(p.prompt);
+    if(!synthetic&&rootRuleStartedAt!==undefined&&['SessionStart','PostToolUse','UserPromptSubmit'].includes(event)&&typeof p.context_key==='string')
+      this.roomServices?.instructions.observeCodexCarrier(peer,p.context_key);
     const completionContext=event==='UserPromptSubmit'?this.subagentCompletions.context(peer):undefined;
     if(event==='SessionStart'&&p.source!=='compact'||event==='UserPromptSubmit'&&typeof p.prompt==='string'&&p.prompt.trim()&&!synthetic)this.daemons.nativeInteraction(peer);
     const wakeContexts:string[]=[];

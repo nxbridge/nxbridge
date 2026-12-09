@@ -532,6 +532,50 @@ test('管理表单打开时自动提交，放回、取消和重新选择都返�
   assert.deepEqual(await f.formation.cancel(actor,manage,f.proof,true),committed);
 });
 
+for(const expired of [false,true])test(`补处理旧版规则等待不会替用户选成员或唤回过期方案：${expired}`,async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000});
+  const f=fixture(t),actor={...f.actor('old-carrier'),formationCapability:2 as const};
+  if(!expired)f.register('codex','待人工选择');
+  f.waiting.add(f.self.id);f.ports.rulesHold=()=>({code:'rules_session_unverified'});
+  const plan=await f.formation.prepare(actor);
+  if(expired)t.mock.timers.tick(601000);
+  f.ports.rulesHold=()=>({code:'waiting_rules',automatic:true});
+  await f.formation.advance(()=>true);
+  assert.equal(f.formation.inspect(actor,plan.plan_id).status,expired?'expired':'pending');
+  assert.equal(f.store.rooms.list().length,0);
+});
+
+for(const deferred of [false,true])test(`旧自动方案缺少权限快照时沿用保守限制：${deferred}`,async t=>{
+  const f=fixture(t),actor={...f.actor('old-permission'),formationCapability:2 as const};
+  f.waiting.add(f.self.id);f.ports.rulesHold=()=>({code:'rules_session_unverified'});
+  f.ports.sourcePermission=()=> 'prompting';
+  const plan=await f.formation.prepare(actor);
+  f.ports.sourcePermission=()=> 'bypass';
+  f.ports.rulesHold=()=>({code:'waiting_rules',automatic:true});
+  if(!deferred)f.waiting.clear();
+  await f.formation.advance(()=>true);
+  assert.equal(f.formation.inspect(actor,plan.plan_id).status,deferred?'queued':'committed');
+  f.waiting.clear();await f.formation.advance(()=>true);
+  assert.equal(f.reservations[0]?.find(activation=>activation.peer.host==='codex')?.sourcePermission,'unknown');
+});
+
+for(const deferred of [false,true])test(`旧自动方案在等名单锁时过期，不再组队或排队：${deferred}`,async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000});
+  const f=fixture(t),actor={...f.actor('old-deadline'),formationCapability:2 as const};
+  f.waiting.add(f.self.id);f.ports.rulesHold=()=>({code:'rules_session_unverified'});
+  const plan=await f.formation.prepare(actor);
+  f.ports.rulesHold=()=>({code:'waiting_rules',automatic:true});
+  if(!deferred)f.waiting.clear();
+  let entered!:()=>void,unlock!:()=>void;
+  const locking=new Promise<void>(resolve=>{entered=resolve;}),gate=new Promise<void>(resolve=>{unlock=resolve;});
+  f.ports.withRosterChange=async(_ids,work)=>{entered();await gate;return work();};
+  t.mock.timers.tick(plan.expires_at-Date.now()-1);
+  const advancing=f.formation.advance(()=>true);await locking;
+  t.mock.timers.tick(1);unlock();await advancing;
+  assert.equal(f.formation.inspect(actor,plan.plan_id).status,'expired');
+  assert.equal(f.store.rooms.list().length,0);assert.equal(f.reservations.length,0);
+});
+
 test('表单可使用到方案到期，提交过程中跨过期限仍完成并从提交时刻保留回执',async t=>{
   t.mock.timers.enable({apis:['Date'],now:1_000});
   const f=fixture(t),actor=f.actor('retention');f.register('codex','existing');

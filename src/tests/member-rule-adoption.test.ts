@@ -36,6 +36,19 @@ function full(rules:RoomInstructions,peer:Peer,startedAt=Date.now()){
 }
 function confirmFull(f:ReturnType<typeof setup>){f.rules.confirmCodex(full(f.rules,f.x).delivery);}
 
+test('Codex 当前代次的自然规则载体与全文回执分开核验',t=>{
+  const f=setup(t),endpoint=f.store.endpoint(f.x.id)!;
+  f.store.saveEndpoint({...endpoint,neutralRulesCapability:undefined,neutralRulesRevision:undefined});
+  const key=(pid:number)=>`${pid}:${endpoint.procStart}:${f.x.sessionId}`;
+  f.rules.observeCodexCarrier(f.x,key(endpoint.pid!+1));
+  assert.equal(f.rules.naturalRuleCarrier(f.x),undefined);
+  f.rules.observeCodexCarrier(f.x,key(endpoint.pid!));
+  assert.equal(f.rules.naturalRuleCarrier(f.x)?.epoch,endpoint.epoch);
+  assert.equal(f.rules.adopted(f.x),false);
+  f.store.saveEndpoint({...endpoint,neutralRulesCapability:undefined,neutralRulesRevision:undefined,runtimeId:'other-generation'});
+  assert.equal(f.rules.naturalRuleCarrier(f.x),undefined);
+});
+
 test('中立规则按实际家族升级旧会话，旧锁定不能抑制，成员增减也不重复全文',t=>{
   const f=setup(t);
   f.store.setSetting('codexRoomInstructions:'+f.x.id,{session:f.x.sessionId,members:[]});
@@ -242,7 +255,7 @@ test('命令 hook 只在实际输出保留完整规则时交付回执，并剥�
   assert.equal(ack,undefined);
 });
 
-test('独立 App Server 首轮经命令 hook 送出当前全文，后续普通轮次沿用它',async t=>{
+test('独立 App Server 只凭已核验的原生身份使用规则载体，首轮回执确认全文',async t=>{
   const f=fixture(t),home=f.broker.home,session_id='external-owned';
   Object.assign(f.broker.adapters,{agy:new AgyAdapter(home,{},async()=>{throw new Error('此夹具不启动原生后台。');})});
   f.broker.installRoomSupport(MEMBER_RULES);
@@ -288,6 +301,11 @@ test('独立 App Server 首轮经命令 hook 送出当前全文，后续普通�
   assert.deepEqual(first.output,{hookSpecificOutput:{hookEventName:'SessionStart',
     additionalContext:memberRulesHeader(MEMBER_RULES.MEMBER_RULES_REVISION)+composeMemberRules('codex','gpt')}});
   assert.equal(f.store.endpoint(peer.id)?.neutralRulesRevision,undefined);
+  const current=f.store.endpoint(peer.id)!;
+  assert.equal(current.pid,null);assert.equal(current.procStart,null);
+  const instructions=(f.broker as unknown as {roomServices:{instructions:RoomInstructions}}).roomServices.instructions;
+  assert.equal(instructions.naturalRuleCarrier(f.store.peer(peer.id))?.epoch,current.epoch);
+  assert.equal(instructions.adopted(f.store.peer(peer.id)),false);
   await first.ack!();
   assert.equal(f.store.endpoint(peer.id)?.neutralRulesRevision,MEMBER_RULES.MEMBER_RULES_REVISION);
   const next=await run('UserPromptSubmit');

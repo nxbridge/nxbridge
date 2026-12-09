@@ -46,6 +46,7 @@ export const errors:Record<string,string>={
   formation_choice_required:'only a user choice in the native form can commit this room plan',
   formation_candidate_not_ready:'room not formed: a chosen session lacks current rules; plan kept; user may pick another option',
   rules_carrier_unsupported:'the current Claude version cannot receive the collaboration rules; the user can upgrade Claude',
+  rules_delivery_unverified:'delivery of the rules has not been verified in the native session',
   rules_session_unverified:'rule adoption has no verified automatic completion path; room plan pending',
   rules_restart_incomplete:'the original Codex session restart is unverified; room plan pending',
   rules_refresh_unavailable:'automatic Codex refresh is currently unavailable; room plan pending',

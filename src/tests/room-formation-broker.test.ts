@@ -17,6 +17,7 @@ import {normalizedHome} from '../integration/hooks/session-bindings.js';
 import {mod,type ModExecution} from '../integration/mod/mod-control.js';
 import {hostEnabled} from '../config/host-enabled.js';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
+import type {AgyOpenResult} from '../hosts/agy/contracts.js';
 import {AgyRuntimeRecords} from '../hosts/agy/runtime-record.js';
 import {runtimeFor,saveManagedRuntime} from '../hosts/managed-runtimes.js';
 import {startOwnedCodex} from '../hosts/owned-launch-policy.js';
@@ -29,6 +30,8 @@ import type {RoomFormationChoice,RoomFormationForm,RoomFormationPlan,RoomFormati
 import {Store} from '../storage/store.js';
 import type {Actor,Host,Peer} from '../types.js';
 import * as rules from '../integration/member-rules.js';
+import {MOD_REVISION} from '../mod-revision.js';
+import {formationStateText} from '../integration/room-formation-view.js';
 import {FakeAdapter} from './support/fake-adapter.js';
 import {lifecycle} from './support/broker-fixture.js';
 import {registration} from './support/registration.js';
@@ -546,6 +549,71 @@ test('默认组队入口可以重新处理被挡住的原草稿，后续首信�
   adopted=true;
   const completed=await f.broker.dispatch('room.formation.refresh',{actor,plan_id:reopened.plan_id,version:reopened.version}) as RoomFormationPlan;
   assert.deepEqual(f.store.rooms.history(completed.receipt!.room_id).map(message=>message.body),['原草稿']);
+});
+
+for(const before of ['current','pending','blocked'] as const)test(`当前 Claude 载体等自然规则回执后自动扩员：${before}`,async t=>{
+  const f=await setup(t,'claude',true),codex=f.add('codex','保留 Codex');
+  const pair=f.store.rooms.create([f.origin.id,codex.id],{kind:'pair'});
+  const {roomServices,roomFormation}=f.broker as unknown as {roomServices:RoomServices;roomFormation:RoomFormationService};
+  const instructions=roomServices.instructions,adopted=instructions.adopted.bind(instructions);
+  t.mock.method(instructions,'adopted',(peer:Peer)=>peer.id===codex.id||adopted(peer));
+  let pending=before==='blocked';t.mock.method(instructions,'ruleReceiptPending',()=>pending);
+  const endpoint=f.store.endpoint(f.origin.id)!,setMod=(modRevision:string)=>f.store.saveEndpoint({...endpoint,modRevision});
+  setMod(before==='current'?MOD_REVISION:'b'.repeat(16));
+  const actor={...f.actor(f.origin,'carrier-grow'),formationCapability:2 as const};
+  const plan=await f.broker.dispatch('room.formation.prepare',{actor,mode:'grow'}) as RoomFormationPlan;
+  assert.equal(plan.status,before==='pending'?'pending':'queued');
+  const tick=async()=>{roomFormation.poll(()=>true);await roomFormation.drain();};
+  const read=()=>f.broker.dispatch('room.formation.get',{actor,plan_id:plan.plan_id}) as Promise<RoomFormationPlan>;
+  if(before==='blocked'){pending=false;await tick();assert.equal((await read()).status,'blocked');}
+  if(before!=='current'){setMod(MOD_REVISION);await tick();}
+  const queued=await read();
+  assert.equal(queued.status,'queued');
+  assert.equal(formationStateText(queued,'zh'),'已排队：等origin换上新规则后自动完成，无需操作。');
+  assert.equal(f.store.rooms.members(pair.id).length,2);
+  assert.equal(adopted(f.origin),false);
+  f.store.saveEndpoint({...f.store.endpoint(f.origin.id)!,neutralRulesCapability:1,neutralRulesRevision:instructions.revision});
+  await tick();
+  assert.equal((await read()).status,'committed');
+  assert.equal(f.store.rooms.members(pair.id).length,3);
+});
+
+for(const [gap,code] of [['unsupported_engine','rules_carrier_unsupported'],['delivery_unverified','rules_delivery_unverified']] as const)
+test(`当前 Claude Mod 的规则缺口仍明确阻断：${gap}`,async t=>{
+  const f=await setup(t,'claude',true),endpoint=f.store.endpoint(f.origin.id)!;
+  f.store.saveEndpoint({...endpoint,modRevision:MOD_REVISION,neutralRulesGap:{code:gap}});
+  const actor={...f.actor(f.origin,'carrier-gap'),formationCapability:2 as const};
+  const plan=await f.broker.dispatch('room.formation.prepare',{actor}) as RoomFormationPlan;
+  assert.equal(plan.status,'pending');assert.equal(plan.reason_code,code);
+  assert.equal(f.store.rooms.list().length,0);
+});
+
+test('已有 AGY 的当前原生房间路由可以排队，仍需实际规则回执才能扩员',async t=>{
+  const f=await setup(t,'claude',true),placeholder=f.store.placeholder('agy',f.home,'已有 Gemini');
+  const agy=f.store.updatePeer(placeholder.id,{sessionId:'agy-native',state:'ready'});
+  const room=f.store.rooms.create([f.origin.id,agy.id]),member=f.store.rooms.membership(room.id,agy.id)!;
+  const {roomServices,roomFormation}=f.broker as unknown as {roomServices:RoomServices;roomFormation:RoomFormationService};
+  const instructions=roomServices.instructions;
+  const source=f.store.endpoint(f.origin.id)!;
+  f.store.saveEndpoint({...source,neutralRulesCapability:1,neutralRulesRevision:instructions.revision});
+  const route={roomId:room.id,memberId:agy.id,membershipId:member.id,sessionId:agy.sessionId!,generation:'current-acp'};
+  let routeLive=true;
+  t.mock.method(f.agy,'ownedProcess',()=>routeLive?f.native:undefined);
+  const capabilities:AgyOpenResult['capabilities']={protocolVersion:1,images:false,loadSession:true,resumeSession:true,closeSession:true};
+  (roomServices as unknown as {registerAgy(open:AgyOpenResult,peer:Peer):void}).registerAgy({route,state:'ready',permission:'prompting',capabilities},agy);
+  const actor={...f.actor(f.origin,'agy-carrier-grow'),formationCapability:2 as const};
+  const plan=await f.broker.dispatch('room.formation.prepare',{actor,mode:'grow'}) as RoomFormationPlan;
+  assert.equal(plan.status,'queued');assert.equal(plan.reason_member,'已有 Gemini');assert.equal(f.store.rooms.members(room.id).length,2);
+  routeLive=false;
+  roomFormation.poll(()=>true);await roomFormation.drain();
+  const read=()=>f.broker.dispatch('room.formation.get',{actor,plan_id:plan.plan_id}) as Promise<RoomFormationPlan>;
+  assert.equal((await read()).status,'blocked');
+  routeLive=true;
+  const prepared=instructions.prepareAgy(route)!;
+  const delivery=instructions.submitAgy(route,prepared.adoption!);
+  instructions.settleAgy(route,delivery,true);
+  roomFormation.poll(()=>true);await roomFormation.drain();
+  assert.equal((await read()).status,'committed');assert.equal(f.store.rooms.members(room.id).length,3);
 });
 
 test('先前手动方案没有草稿时，后续发信回执不虚构任何已发消息',async t=>{

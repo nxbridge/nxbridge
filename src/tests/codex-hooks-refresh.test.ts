@@ -130,6 +130,16 @@ test('同一托管 Codex 原生忙碌可排队，普通等待空闲状态不能�
   assert.equal(f.calls.length,1);
 });
 
+test('可信的当前 Codex 载体可等待自然规则回执，缺失或失去信任时不能使用',async t=>{
+  const f=harness(t),peer=f.store.peer(f.x.id),endpoint=f.store.endpoint(peer.id)!;
+  await f.sweep();
+  assert.deepEqual(f.controller.formationRuleHold(peer),{code:'rules_session_unverified'});
+  assert.deepEqual(f.controller.formationRuleHold(peer,false,endpoint),{code:'waiting_rules',automatic:true});
+  f.setTrust('required');await f.sweep();
+  assert.deepEqual(f.controller.formationRuleHold(peer,false,endpoint),{code:'rules_hook_trust_required'});
+  assert.equal(f.calls.length,0);
+});
+
 for(const verdict of ['trusted','unknown'] as const)test(`已确认扩员等待协调器冷启动的原生信任结算：${verdict}`,async t=>{
   const f=harness(t),peer=f.store.updatePeer(f.x.id,{state:'busy'});
   f.mark();Object.assign(f.hooks,{nativeActive:()=>true});await f.sweep();

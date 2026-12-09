@@ -580,8 +580,8 @@ export class RoomFormation {
   }
 
   private finish(actor:Actor,ref:RoomFormationPlanRef,choice:RoomFormationChoice|undefined,proof:unknown,defer:false):Promise<RoomFormationReceipt>;
-  private finish(actor:Actor,ref:RoomFormationPlanRef,choice:RoomFormationChoice|undefined,proof:unknown,defer:true):Promise<RoomFormationCommit>;
-  private async finish(actor:Actor,ref:RoomFormationPlanRef,choice:RoomFormationChoice|undefined,proof:unknown,defer:boolean):Promise<RoomFormationCommit>{
+  private finish(actor:Actor,ref:RoomFormationPlanRef,choice:RoomFormationChoice|undefined,proof:unknown,defer:true,resumeAutomatic?:()=>boolean):Promise<RoomFormationCommit>;
+  private async finish(actor:Actor,ref:RoomFormationPlanRef,choice:RoomFormationChoice|undefined,proof:unknown,defer:boolean,resumeAutomatic?:()=>boolean):Promise<RoomFormationCommit>{
     const origin=this.origin(actor),key=commitKey(choice??ref);
     const replay=(current:Origin)=>{
       const plan=this.load(current,ref.plan_id);
@@ -601,18 +601,21 @@ export class RoomFormation {
     const affected=this.affected(origin.peer,room,selected);
     const emptyScopes=await Promise.all(selected.map(({slot,candidate})=>this.checkSelection(origin.peer,room,slot,candidate)));
     return this.ports.withRosterChange(affected,()=>this.store.transaction(()=>{
+      if(resumeAutomatic&&!resumeAutomatic())throw new BridgeError('handoff_retry','协调器正在交接，等待继续组队。');
       const current=this.origin(actor),repeated=replay(current);if(repeated)return repeated;
       const fresh=this.pending(current,ref,{admitted:true});if(choice)this.leased(fresh,choice.lease_id);
       const target=this.target(current.peer,fresh.mode),blocked=this.commitHold(current.peer,target,fresh,selected,emptyScopes,defer);
       if(blocked&&!blocked.automatic)throw this.holdError(blocked);
+      if(resumeAutomatic&&fresh.expiresAt<=Date.now())throw expired();
       if(blocked){
         fresh.status='queued';fresh.reasonCode=blocked.code;fresh.reasonMember=blocked.member;fresh.commitKey=key;
+
         fresh.intent={selections:choice?.selections??{},membershipIds:this.membershipIds(target),roomKind:target?.kind,
-          sourceSession:actor.sessionId,sourceBinding:actor.binding,sourcePermission:this.ports.sourcePermission?.(current.peer)??'unknown'};
+          sourceSession:actor.sessionId,sourceBinding:actor.binding,sourcePermission:resumeAutomatic?'unknown':this.ports.sourcePermission?.(current.peer)??'unknown'};
         delete fresh.leaseId;delete fresh.leaseUntil;
         this.store.roomFormationPlans.save(fresh);return this.view(fresh,true);
       }
-      return this.commitRoster(current.peer,target,fresh,selected,affected,actor,key);
+      return this.commitRoster(current.peer,target,fresh,selected,affected,actor,key,resumeAutomatic?'unknown':undefined);
     }));
   }
 
@@ -634,7 +637,7 @@ export class RoomFormation {
   private membershipIds(room?:Room):string[]{return room?this.store.rooms.members(room.id).map(member=>member.id).sort():[];}
 
   private commitHold(peer:Peer,room:Room|undefined,plan:Plan,selected:ReturnType<RoomFormation['selection']>,emptyScopes:(string|undefined)[],defer:boolean):FormationHold|undefined{
-    const current=this.ports.policies(peer),queued=plan.status==='queued',held=this.hold(peer,room,plan.slots,defer,current,queued);
+    const current=this.ports.policies(peer),accepted=!!plan.intent,held=this.hold(peer,room,plan.slots,defer,current,accepted);
     if(held&&!held.automatic)return held;
     if(plan.intent){
       for(const {slot} of selected){
@@ -653,7 +656,7 @@ export class RoomFormation {
       const source=this.guardCandidate(peer,room,slot,candidate,policy);
       if(emptyScopes[index]!==undefined&&this.inventoryStamp(source)!==emptyScopes[index])throw changed();
     });
-    const candidate=this.selectedHold(selected,defer,queued);
+    const candidate=this.selectedHold(selected,defer,accepted);
     return candidate&&!candidate.automatic?candidate:held??candidate;
   }
 
@@ -666,12 +669,18 @@ export class RoomFormation {
   }
 
   async advance(canAdvance:()=>boolean):Promise<void>{
-    for(const plan of this.store.roomFormationPlans.queued<Plan>()){
+    const plans=[...this.store.roomFormationPlans.queued<Plan>(),...this.store.roomFormationPlans.ruleRecovery<Plan>(Date.now())];
+    for(const plan of plans){
       if(!canAdvance())return;
-      try{await this.advancePlan(plan,canAdvance);}
+      try{
+        if(plan.status==='pending'){
+
+          await this.finish(plan.origin,{plan_id:plan.id,version:plan.version},undefined,undefined,true,canAdvance);
+        }else await this.advancePlan(plan,canAdvance);
+      }
       catch(error){
         if(!(error instanceof BridgeError))throw error;
-        if(error.code==='pair_changing'||error.code==='ref_pending')continue;
+        if(plan.status==='pending'||error.code==='pair_changing'||error.code==='ref_pending')continue;
         if(!canAdvance())return;
         this.recordHold(plan,{code:error.code});
       }
@@ -679,11 +688,12 @@ export class RoomFormation {
   }
 
   private recordHold(plan:Plan,hold:FormationHold):void{
-    if(hold.automatic&&plan.reasonCode===hold.code&&plan.reasonMember===hold.member)return;
+    if(plan.status===(hold.automatic?'queued':'blocked')&&plan.reasonCode===hold.code&&plan.reasonMember===hold.member)return;
     this.store.transaction(()=>{
       const current=this.store.roomFormationPlans.get<Plan>(plan.id);
-      if(current?.status!=='queued'||current.version!==plan.version)return;
+      if(current?.status!==plan.status||current.version!==plan.version)return;
       if(!hold.automatic){current.status='blocked';current.retiredAt=Date.now();}
+      else if(current.status==='blocked'){current.status='queued';delete current.retiredAt;}
       current.reasonCode=hold.code;current.reasonMember=hold.member;this.store.roomFormationPlans.save(current);
     });
   }
@@ -710,7 +720,7 @@ export class RoomFormation {
     await this.ports.withRosterChange(affected,()=>this.store.transaction(()=>{
       if(!canAdvance())return;
       const fresh=this.store.roomFormationPlans.get<Plan>(plan.id);
-      if(fresh?.status!=='queued'||fresh.version!==plan.version)return;
+      if(fresh?.status!==plan.status||fresh.version!==plan.version)return;
       const current=source();if(!current)return;
       const {actor,peer}=current,room=this.queuedRoom(fresh,peer),held=this.commitHold(peer,room,fresh,selected,emptyScopes,true);
       if(held){this.recordHold(fresh,held);return;}
@@ -719,7 +729,7 @@ export class RoomFormation {
   }
 
   private commitRoster(origin:Peer,target:Room|undefined,fresh:Plan,selected:ReturnType<RoomFormation['selection']>,
-    affected:string[],actor:Actor,key:string):RoomFormationReceipt{
+    affected:string[],actor:Actor,key:string,restoredPermission?:PermissionClass):RoomFormationReceipt{
       const elected=selected.map(({slot,candidate})=>({slot,candidate,peer:candidate.observed?this.store.peer(candidate.observed.peerId):
         this.store.placeholder(slot.view.host,origin.cwd,roomMemberName({host:slot.view.host}))}));
       let formed=target??this.store.rooms.create([origin.id,...elected.map(item=>item.peer.id)]);
@@ -731,7 +741,7 @@ export class RoomFormation {
         const activation={planId:fresh.id,roomId:formed.id,member:this.store.rooms.membership(formed.id,peer.id)!,peer,origin:actor,
           kind:candidate.view.kind,requestedProfile:candidate.view.kind==='new'?fresh.profiles[slot.view.host]:undefined,
 
-          sourcePermission:fresh.intent&&origin.host==='claude'&&fresh.intent.sourceSession!==origin.sessionId?'unknown':fresh.intent?.sourcePermission,
+          sourcePermission:restoredPermission??(fresh.intent&&origin.host==='claude'&&fresh.intent.sourceSession!==origin.sessionId?'unknown':fresh.intent?.sourcePermission),
           ownership:candidate.observed?.kind==='restore'?candidate.observed.ownership:undefined};
         this.ports.reserve(activation);return activation;
       });

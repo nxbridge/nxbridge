@@ -1,12 +1,14 @@
 import {randomUUID} from 'node:crypto';
 import type {Store} from '../../storage/store.js';
-import type {Host,Peer} from '../../types.js';
+import type {Endpoint,Host,Peer} from '../../types.js';
 import type {AgyRoute} from '../../hosts/agy/contracts.js';
 import {AGY_ROOM_INSTRUCTIONS,CODEX_ROOM_INSTRUCTIONS} from '../../integration/room-instructions.js';
 import type {ModelFamily} from '../../shared/model-family.js';
 import {neutralRuleCapability,type MemberRulesComposer} from '../../shared/member-rule-capability.js';
 import {memberFamilyReplacementNotice,memberRulesHeader} from '../../shared/member-rule-text.js';
 import {currentMemberEndpoint,observedMemberFacts} from './member-facts.js';
+import {MOD_REVISION} from '../../mod-revision.js';
+import {hookContextMatches} from '../../integration/hooks/session-bindings.js';
 
 export type {MemberRulesComposer} from '../../shared/member-rule-capability.js';
 interface CodexLatch {session:string;membership:string;binding?:string;members:string[]}
@@ -18,6 +20,7 @@ interface RuleState {
   sessionId:string;
   producerEpoch?:string;
   boundary?:number;
+  carrierRevision?:string;
   confirmed?:MemberRuleAdoption;
   suspendedFamily?:ModelFamily;
   pending?:MemberRuleDelivery;
@@ -32,9 +35,9 @@ export class RoomInstructions {
 
   get revision():string|undefined{return this.rules?.MEMBER_RULES_REVISION;}
 
-  private snapshot(peer:Peer):MemberRuleAdoption|undefined{
+  private snapshot(peer:Peer,endpoint=currentMemberEndpoint(this.store,peer)):MemberRuleAdoption|undefined{
     if(!this.rules||!peer.sessionId||peer.enabled===false)return;
-    const endpoint=currentMemberEndpoint(this.store,peer);if(!endpoint)return;
+    if(!endpoint)return;
     const context=peer.host==='agy'?endpoint.runtimeId:JSON.stringify([endpoint.bindingEpoch??null,
       endpoint.native?.pid??endpoint.pid,endpoint.native?.procStart??endpoint.procStart,endpoint.runtimeId??null]);
     if(context)return{memberId:peer.id,sessionId:peer.sessionId,context,revision:this.rules.MEMBER_RULES_REVISION,
@@ -62,6 +65,30 @@ export class RoomInstructions {
     const state=this.state(next),pending=state.pending;
     return !!pending&&!state.uncertain&&pending.revision===next.revision&&pending.family===next.family&&
       (pending.until===undefined?peer.host==='agy'&&peer.state==='busy':pending.until>Date.now());
+  }
+
+
+  naturalRuleCarrier(peer:Peer):Endpoint|undefined{
+    const endpoint=currentMemberEndpoint(this.store,peer),native=endpoint?.native??endpoint;
+    if(!endpoint||endpoint.neutralRulesGap||!native?.pid||!native.procStart||
+      !['ready','busy','needsHuman'].includes(peer.state))return;
+    const next=this.snapshot(peer,endpoint);if(!next)return;
+    if(peer.host==='claude')return endpoint.mode==='claude-inbox'&&endpoint.bindingEpoch&&endpoint.modRevision===MOD_REVISION?endpoint:undefined;
+    const state=this.state(next);
+    if(state.uncertain)return;
+    const current=endpoint.neutralRulesCapability===1&&endpoint.neutralRulesRevision===next.revision;
+    if(peer.host==='agy')return current&&endpoint.mode==='agy-acp'?endpoint:undefined;
+    return current||state.carrierRevision===next.revision?endpoint:undefined;
+  }
+
+  observeCodexCarrier(peer:Peer,contextKey:string):void{
+    if(peer.host!=='codex')return;
+    const endpoint=currentMemberEndpoint(this.store,peer),native=endpoint?.native??endpoint;
+    if(!native?.pid||!native.procStart)return;
+    const next=this.snapshot(peer,endpoint);
+    if(!next||!hookContextMatches(contextKey,next.sessionId,{pid:native.pid,procStart:native.procStart}))return;
+    const state=this.state(next);
+    if(state.carrierRevision!==next.revision)this.store.setSetting(stateKey(peer.id),{...state,carrierRevision:next.revision});
   }
 
   private full(host:Host,next:MemberRuleAdoption):string{

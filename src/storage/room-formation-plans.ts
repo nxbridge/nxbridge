@@ -40,6 +40,17 @@ export class RoomFormationPlans {
       .all(...(peerId?[peerId]:[])).map(row=>JSON.parse(String(row.data)) as T);
   }
 
+  ruleRecovery<T extends RoomFormationRow>(now:number):T[]{
+
+    return statement(this.db,`SELECT data FROM pair_selections WHERE ${formationRow}
+      AND json_extract(data,'$.reasonCode')='rules_session_unverified'
+      AND ((status='blocked' AND json_type(data,'$.intent')='object') OR
+        (status='pending' AND expires_at>? AND json_extract(data,'$.origin.formationCapability')=2
+          AND json_array_length(data,'$.slots')>1
+          AND NOT EXISTS(SELECT 1 FROM json_each(data,'$.slots') WHERE json_extract(value,'$.view.mode') NOT IN ('self','auto_create'))))`)
+      .all(now).map(row=>JSON.parse(String(row.data)) as T);
+  }
+
   latestOutcome<T extends RoomFormationRow>(peerId:string):T|undefined{
     const row=statement(this.db,`SELECT data FROM pair_selections WHERE peer_id=? AND ${formationRow}
       AND json_type(data,'$.intent')='object' ORDER BY rowid DESC LIMIT 1`).get(peerId);

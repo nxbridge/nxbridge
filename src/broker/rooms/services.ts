@@ -171,10 +171,24 @@ export class RoomServices {
     this.store.updatePeer(peer.id,{model:profile.model,effort:profile.effort});
   }
 
-  agyProfile(peer:Peer,endpoint:Endpoint){
+  private agyRoute(peer:Peer,endpoint:Endpoint){
     const opened=this.agyOpen.get(peer.id),cooperation=this.store.cooperationFor(peer.id);
     if(!opened||opened.route.sessionId!==peer.sessionId||opened.route.generation!==endpoint.runtimeId||
       opened.route.roomId!==cooperation?.id||opened.route.membershipId!==cooperation?.membershipId)return;
+    return opened.route;
+  }
+
+  agyRuleCarrier(peer:Peer,endpoint:Endpoint):boolean{
+    const route=this.agyRoute(peer,endpoint);
+    if(!route)return false;
+    try{
+      const native=this.adapters.agy.ownedProcess(route);
+      return !!native&&native.pid===endpoint.pid&&native.startedAt===endpoint.procStart;
+    }catch(error){if(error instanceof BridgeError&&error.code==='agy_stale_route')return false;throw error;}
+  }
+
+  agyProfile(peer:Peer,endpoint:Endpoint){
+    if(!this.agyRoute(peer,endpoint))return;
     return this.adapters.agy.roomProfile(peer,endpoint);
   }
 

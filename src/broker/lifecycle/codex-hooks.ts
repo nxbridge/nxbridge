@@ -325,12 +325,13 @@ export class CodexHooks {
   }
 
 
-  formationRuleHold(peer:Peer,queued=false):{code:string;automatic?:true}{
+  formationRuleHold(peer:Peer,queued=false,carrier?:Endpoint):{code:string;automatic?:true}{
     const attempt=[...this.attempts.values()].find(value=>value.peerId===peer.id&&value.sessionId===peer.sessionId&&value.held);
     if(attempt)return this.activeRuntime===attempt.source.runtimeId?{code:'waiting_rules',automatic:true}:{code:'rules_restart_incomplete'};
-    const target=this.automaticTarget(peer,this.hooks.endpoint(peer));
+    const refreshTarget=this.automaticTarget(peer,this.hooks.endpoint(peer)),carrierHome=carrier?.configHome??this.config.codexHome;
+    const target=carrier&&carrierHome?{endpoint:carrier,configHome:carrierHome}:refreshTarget;
     if(!target)return{code:'rules_session_unverified'};
-    if(!this.hooks.autoRefresh()||this.serviceOutdated()||this.recordErrors.length||this.attemptsUnavailable||codexHookInstallPending(this.home))
+    if(this.serviceOutdated()||this.recordErrors.length||this.attemptsUnavailable||codexHookInstallPending(this.home))
       return{code:'rules_refresh_unavailable'};
     const trust=this.trust.snapshot(target.configHome,peer.cwd),route=JSON.stringify(codexRuntimeRoute(target.endpoint)),prior=this.attempts.get(route);
     if(trust.trust==='required')return{code:'rules_hook_trust_required'};
@@ -342,7 +343,11 @@ export class CodexHooks {
       if((initial||checking)&&this.now()-(this.refreshStartedAt??(this.formationObservedAt??=this.now()))<30_000)
         return{code:'waiting_rules',automatic:true};
     }
-    if(!this.stale(peer,target.endpoint,target.configHome)||trust.trust!=='trusted')return{code:'rules_session_unverified'};
+    if(trust.trust!=='trusted')return{code:'rules_session_unverified'};
+    const stale=this.stale(peer,target.endpoint,target.configHome);
+    if(carrier===target.endpoint&&!stale&&!this.hooks.evidence(peer).hookError)return{code:'waiting_rules',automatic:true};
+    if(!refreshTarget||!stale||!codexRuntimeEndpoint(refreshTarget.endpoint,target.endpoint,'route'))return{code:'rules_session_unverified'};
+    if(!this.hooks.autoRefresh())return{code:'rules_refresh_unavailable'};
     const work=prior?.nativeWork;
     const nativeWork=work?.kind==='active'||work?.kind==='queue'||!!work&&'verdict'in work&&work.verdict==='verified_live';
     const retry=this.readinessRetries.get(route),checkingTimeout=prior?.code==='timeout'&&!!retry&&this.now()<retry.resetAt;
