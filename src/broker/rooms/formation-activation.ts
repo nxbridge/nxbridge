@@ -28,7 +28,7 @@ export interface FormationActivation {
   nextAt?:number;
 }
 
-function sourcePermission(store:Store,peer:Peer):PermissionClass{
+export function sourcePermission(store:Store,peer:Peer):PermissionClass{
   const endpoint=currentMemberEndpoint(store,peer);
   if(!endpoint)return'unknown';
   if(peer.host==='codex'){
@@ -64,7 +64,7 @@ export function reserveFormationActivation(store:Store,record:RoomFormationActiv
   if(!source||source.owner!=='user'||room?.id!==record.roomId||!room.membershipId)throw new BridgeError('formation_changed','发起窗口的房间成员已改变，无法预留组队启动。');
   store.setSetting(key(record.peer.id),{planId:record.planId,roomId:record.roomId,membershipId:record.member.id,
     sessionId:record.peer.sessionId,kind:record.kind,
-    source:{peerId:source.id,membershipId:room.membershipId,sessionId:source.sessionId},permission:sourcePermission(store,source),
+    source:{peerId:source.id,membershipId:room.membershipId,sessionId:source.sessionId},permission:record.sourcePermission??sourcePermission(store,source),
     ownership:record.ownership,state:'pending'} satisfies FormationActivation);
 }
 

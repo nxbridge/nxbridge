@@ -11,7 +11,7 @@ import {VERSION} from '../../version.js';
 import type {
   AgyCapabilities, AgyHostOps, AgyMemberScope, AgyNativeReplyInput, AgyNativeReplyReceipt, AgyNativeRequest,
   AgyHeldRecovery,AgyOpenInput, AgyOpenResult, AgyPromptInput, AgyPromptReceipt, AgyReadyState, AgyRoute, AgyRuntimeEvents,
-  AgyStopReason,
+  AgyStopReason, AgyTurnProgress,
 } from './contracts.js';
 import {capabilitiesOf, contextUsage, decisionResult, offersCompact, permissionOptions, profileOptions, stopReasonOf, toolActivity,
   type AgyContextUsage, type AgyOption} from './protocol.js';
@@ -58,6 +58,7 @@ interface Runtime {
   attempt?: AgyTurnInput;
   promptSent: boolean;
   promptActivity?:boolean;
+  turnProgress?:AgyTurnProgress;
   opening: boolean;
   activeRoute?:true;
   replaying: boolean;
@@ -353,6 +354,11 @@ export class AgyAdapter implements AgyHostOps {
     for(const pending of runtime.native.values())this.publishNative(runtime,pending);
   }
 
+  turnProgress(route:AgyRoute):AgyTurnProgress|undefined{
+    const runtime=this.currentRuntime(route);
+    if(runtime?.activeRoute&&runtime.state==='busy'&&runtime.promptSent)return runtime.turnProgress;
+  }
+
   private publishNative(runtime:Runtime,pending:PendingNative):void{
     if(!runtime.activeRoute)return;
     pending.published=true;
@@ -388,6 +394,15 @@ export class AgyAdapter implements AgyHostOps {
           }
           else if(!runtime.backgroundTools.delete(activity.id))return;
           this.refreshIdle(runtime);
+        }
+        if(runtime.promptSent&&runtime.turnProgress){
+
+          switch(update?.sessionUpdate){
+            case 'agent_thought_chunk':runtime.turnProgress={kind:'thinking',at:Date.now()};break;
+            case 'tool_call':
+            case 'tool_call_update':runtime.turnProgress={kind:'tool',at:Date.now()};break;
+            case 'agent_message_chunk':runtime.turnProgress={kind:'response',at:Date.now()};break;
+          }
         }
       }
       return;
@@ -487,6 +502,7 @@ export class AgyAdapter implements AgyHostOps {
       runtime.idleProof = false;
       runtime.promptActivity=false;
       runtime.promptSent = true;
+      if(!compact)runtime.turnProgress={kind:'submitted',at:Date.now()};
       try {
         call = runtime.wire.request('session/prompt', {sessionId: route.sessionId, prompt: input.content}, compact?COMPACT_MS:undefined, result => {
           runtime.promptSent = false;
@@ -568,6 +584,7 @@ export class AgyAdapter implements AgyHostOps {
     } finally {
       if (runtime.attempt === input) {
         runtime.promptSent = false;
+        runtime.turnProgress=undefined;
         runtime.turnUsage=undefined;
         runtime.attempt = undefined;
         runtime.cancelling = false;

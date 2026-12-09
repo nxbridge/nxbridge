@@ -4132,8 +4132,8 @@ test('组房间：有不可用或无候选的槽位时不弹表单、不提交�
   const result=await formationSend(h.$,{status:'formation_required',plan},{interactive:true});
   assert.equal(h.nativeCalls.length,0);assert.deepEqual(ops(h),[]);
   assert.equal(result.success,false);
-  assert.equal(result.display,'没法组成房间：Gemini 暂时加不进来（还没查清有哪些可用的会话），消息没有发出。处理好后再发一次就会重新组房间；不需要的成员也可以在 nxbridge 配置里关掉。');
-  assert.match(result.message,/^room not formed: gemini unavailable \(inventory_unverified\); message not sent; tell user/);
+  assert.equal(result.display,'组队暂缓。Gemini 暂时加不进来（还没查清有哪些可用的会话），消息没有发出。');
+  assert.match(result.message,/^room formation pending: gemini unavailable \(inventory_unverified\); message not sent/);
   const empty=await formRoom(h.$,formationPlan([{slot_id:'codex',host:'codex',mode:'choose',candidates:[]}]),{interactive:true});
   assert.deepEqual(empty,{status:'blocked',slots:[{slot_id:'codex',host:'codex',reason_code:'no_candidates'}]});
 
@@ -4229,8 +4229,47 @@ test('组房间：/nxbridge pair 由本人输入时打开组房间表单并给�
 
 test('组房间：不可用原因按后台代码译成中文，不认识的给出代码',async()=>{
   const {formationText}=await formationModule();
-  const codes={waiting_rules:'还在等成员换上新规则',room_promotion_pending:'房间正在升级',inventory_unverified:'还没查清有哪些可用的会话',creation_disabled:'当前配置不允许新建后台成员',formation_unavailable:'暂时没法组房间',host_specific:'原因代码 host_specific'};
-  for(const [code,text] of Object.entries(codes))assert.ok(formationText({status:'blocked',slots:[{slot_id:'agy',host:'agy',reason_code:code}]}).startsWith(`没法组成房间：Gemini 暂时加不进来（${text}）。`),code);
+  const codes={waiting_rules:'还在等成员换上新规则',room_promotion_pending:'还在等之前的消息确认送达，原来的配对照常可用',inventory_unverified:'还没查清有哪些可用的会话',creation_disabled:'当前配置不允许新建后台成员',formation_unavailable:'暂时没法组房间',host_specific:'原因代码 host_specific'};
+  for(const [code,text] of Object.entries(codes))assert.ok(formationText({status:'blocked',slots:[{slot_id:'agy',host:'agy',reason_code:code}]}).startsWith(`组队暂缓。Gemini 暂时加不进来（${text}）。`),code);
+});
+
+test('组队排队不重开表单，旧稿保留并如实说明后来的消息',async()=>{
+  const queued=formationPlan([codexSlot],{status:'queued',reason_code:'waiting_rules',draft_pending:true});
+  const h=await formationHarness(queued),{formationSend}=await formationModule();
+  const first=await formationSend(h.$,{status:'formation_required',plan:queued},{interactive:true});
+  assert.equal(first.success,true);assert.match(first.message,/automatically.*no user action needed.*original draft/);
+  const second=await formationSend(h.$,{status:'formation_required',plan:queued,pending_draft:true},{interactive:true});
+  assert.equal(second.success,false);assert.match(second.message,/latest message was not sent or queued/);
+  assert.equal(h.nativeCalls.length,0);assert.deepEqual(ops(h),[]);
+});
+
+test('组队排队：新 Mod 以原生表单取消原计划，能力声明来自实际加载的页面',async()=>{
+  const queued=formationPlan([codexSlot],{status:'queued',reason_code:'waiting_rules',reason_member:'Codex'});
+  const h=await formationHarness(queued),{observeFormation,formationOpenCall}=await formationModule();
+  const schema=h.tools.find((tool:any)=>tool.name==='choose_partner').inputSchema;
+  assert.deepEqual(schema.properties.mode.enum,['form','grow']);assert.equal(schema.properties.plan_id.type,'string');
+  observeFormation({capabilities:{formation:1,formation_queue:true}},true);
+  try{
+    h.nativeResult(answering((q:any)=>{
+      assert.match(q.question,/已排队：等Codex换上新规则后自动完成，无需操作。/);
+      return '取消计划';
+    }));
+    const result=await formationOpenCall(h.$,{plan_id:'plan'},async()=>({}),true);
+    assert.match(result.result,/user cancelled/);
+    assert.deepEqual(ops(h),['formation-get','formation-form','formation-cancel']);
+    assert.equal(h.calls.find((call:any)=>call.operation==='formation-cancel').formation_capability,2);
+  }finally{observeFormation(FORMATION_CAPS,true);}
+});
+
+for(const choice of ['保留计划','取消计划','重新核对成员'])test(`组队排队的原生表单遇到后台已经提交时返回回执：${choice}`,async()=>{
+  const queued=formationPlan([codexSlot],{status:'queued',reason_code:'waiting_rules'});
+  const h=await formationHarness(queued),{formationOpenCall}=await formationModule();
+  const operation=choice==='保留计划'?'formation-release':'formation-cancel';
+  h.nativeResult(answering(()=>choice));
+  h.response(operation,{...queued,status:'committed',receipt:formationReceipt()});
+  const result=await formationOpenCall(h.$,{plan_id:'plan'},async()=>({}),true);
+  assert.match(result.result,/room formed/);
+  assert.deepEqual(ops(h),['formation-get','formation-form',operation]);
 });
 
 test('组房间：已在房间里时只读列出成员，不弹表单也不提供换人或离开',async()=>{
@@ -4287,7 +4326,7 @@ test('组房间：之前的消息还在等组房间时，表单先说明这次�
   const suffix='; an earlier message still awaits room formation; this message was not sent or queued';
   const cases:[any,string,string][]=[
     [{status:'released'},'选择框没能完成（超时或打不开），没有组房间，之前那条消息仍在等组房间，这次的新消息没有发出；下次发信时会再问你。','room not formed (form timed out or unavailable, not a user decline); next send asks again'],
-    [{status:'blocked',slots:[{slot_id:'agy',host:'agy',reason_code:'waiting_rules'}]},'没法组成房间：Gemini 暂时加不进来（还在等成员换上新规则），之前那条消息仍在等组房间，这次的新消息没有发出。处理好后再发一次就会重新组房间；不需要的成员也可以在 nxbridge 配置里关掉。','room not formed: gemini unavailable (waiting_rules); tell user (they may disable that member in config); never pick or drop members yourself'],
+    [{status:'blocked',slots:[{slot_id:'agy',host:'agy',reason_code:'waiting_rules'}]},'组队暂缓。Gemini 暂时加不进来（还在等成员换上新规则），之前那条消息仍在等组房间，这次的新消息没有发出。','room formation pending: gemini unavailable (waiting_rules); report the pending condition if relevant'],
     [{status:'changed'},'你选择的时候成员情况变了，这次没有组成房间，之前那条消息仍在等组房间，这次的新消息没有发出；再发一次会重新问你。','room not formed: members changed while the form was open; resend to be asked again'],
     [{status:'held'},'另一个窗口正开着这次组房间的选择框，请到那边选；之前那条消息仍在等组房间，这次的新消息没有发出。','room not formed: another window has this room form open; user picks there'],
     [{status:'closed',plan_status:'expired'},'这次组房间已经结束（已过期），之前那条消息仍在等组房间，这次的新消息没有发出；再发一次会重新问你。','room not formed: plan expired; resend to be asked again'],
@@ -4354,7 +4393,7 @@ test('组房间：之前的待定计划没带消息时，只说这次的新消�
   const suffix='; an earlier room plan is pending; this message was not sent or queued';
   const cases:[any,string,string][]=[
     [{status:'released'},'选择框没能完成（超时或打不开），没有组房间，这次的新消息没有发出；下次发信时会再问你。','room not formed (form timed out or unavailable, not a user decline); next send asks again'],
-    [{status:'blocked',slots:[{slot_id:'agy',host:'agy',reason_code:'waiting_rules'}]},'没法组成房间：Gemini 暂时加不进来（还在等成员换上新规则），这次的新消息没有发出。处理好后再发一次就会重新组房间；不需要的成员也可以在 nxbridge 配置里关掉。','room not formed: gemini unavailable (waiting_rules); tell user (they may disable that member in config); never pick or drop members yourself'],
+    [{status:'blocked',slots:[{slot_id:'agy',host:'agy',reason_code:'waiting_rules'}]},'组队暂缓。Gemini 暂时加不进来（还在等成员换上新规则），这次的新消息没有发出。','room formation pending: gemini unavailable (waiting_rules); report the pending condition if relevant'],
     [{status:'changed'},'你选择的时候成员情况变了，这次没有组成房间，这次的新消息没有发出；再发一次会重新问你。','room not formed: members changed while the form was open; resend to be asked again'],
     [{status:'held'},'另一个窗口正开着这次组房间的选择框，请到那边选；这次的新消息没有发出。','room not formed: another window has this room form open; user picks there'],
     [{status:'closed',plan_status:'cancelled'},'这次组房间已经结束（已取消），这次的新消息没有发出；再发一次会重新问你。','room not formed: plan cancelled; resend to be asked again'],
@@ -4397,22 +4436,21 @@ test('组房间：提交时租约已被更新的表单换掉，说明选择没�
 
 test('组房间：计划整体被挡住时不领取表单，说明原因；成员关闭也能按槽位说明',async()=>{
   const {formRoom,formationText,formationModel}=await formationModule();
-  const tail='处理好后再发一次就会重新组房间；不需要的成员也可以在 nxbridge 配置里关掉。';
-  const reasons={waiting_rules:'还在等房间里的成员换上新规则',member_disabled:'有成员的 nxbridge 已在设置里关闭',formation_unavailable:'暂时没法组房间',something_new:'原因代码 something_new'};
+  const reasons={waiting_rules:'成员还在确认协作规则',member_disabled:'有成员的 nxbridge 已关闭',formation_unavailable:'暂时没法组房间',something_new:'原因代码 something_new'};
   for(const [code,text] of Object.entries(reasons)){
     const plan=formationPlan([codexSlot],{reason_code:code}),h=await formationHarness(plan);
     const outcome=await formRoom(h.$,plan,{interactive:true});
     assert.deepEqual(outcome,{status:'blocked',plan_reason:code,slots:[]},code);
     assert.deepEqual(ops(h),[],code);assert.equal(h.nativeCalls.length,0);
-    assert.equal(formationText(outcome,{draft:true}),`没法组成房间：${text}，消息没有发出。${tail}`);
-    assert.equal(formationModel(outcome,{draft:true}),`room not formed: ${code}; message not sent; tell user (they may disable that member in config); never pick or drop members yourself`);
+    assert.equal(formationText(outcome,{draft:true}),`组队暂缓。${text}，消息没有发出。`);
+    assert.equal(formationModel(outcome,{draft:true}),`room formation pending: ${code}; message not sent`+(code==='waiting_rules'?'; report the pending condition if relevant':''));
   }
 
   const plan=formationPlan([codexSlot]),h=await formationHarness(plan);
   h.response('formation-form',{plan_id:'plan',version:1,lease_id:'late',expires_at:NOW+600000,plan:{...plan,reason_code:'waiting_rules'}});
   assert.equal((await formRoom(h.$,plan,{interactive:true})).plan_reason,'waiting_rules');
   assert.deepEqual(ops(h),['formation-form','formation-release']);assert.equal(h.nativeCalls.length,0);
-  assert.equal(formationText({status:'blocked',slots:[{slot_id:'codex',host:'codex',reason_code:'member_disabled'}]}),`没法组成房间：Codex 暂时加不进来（已在设置里关闭）。${tail}`);
+  assert.equal(formationText({status:'blocked',slots:[{slot_id:'codex',host:'codex',reason_code:'member_disabled'}]}),'组队暂缓。Codex 暂时加不进来（已在设置里关闭）。');
 });
 
 test('组房间：领取时后台说不用选，读回现状；已组成就给结果，否则按成员情况变了处理',async()=>{
@@ -4435,7 +4473,7 @@ test('组房间：还没换上新规则的窗口照样可选并说明；提交�
   const plan=formationPlan([stale]);
   const [q]=formationQuestions(plan,NOW);
   assert.equal(q.options[0].label,'已打开的窗口「乙」');
-  assert.equal(q.options[0].description,'proj · 最近活动 1 分钟前 · 这个窗口还没换上新规则，选它这次组不成房间');
+  assert.equal(q.options[0].description,'proj · 最近活动 1 分钟前 · 尚未确认收到协作规则');
   const notReady={code:'formation_candidate_not_ready',message:'候选未就绪',user_text:'Codex「乙」尚未换上新规则'};
 
   let h=await formationHarness(plan);let round=0;
@@ -4461,10 +4499,10 @@ test('组房间：还没换上新规则的窗口照样可选并说明；提交�
   assert.equal(h.nativeCalls.length,2);
   assert.deepEqual(h.calls.filter((c:any)=>c.operation==='formation-release').map((c:any)=>c.lease_id),['lease-1','lease-2']);
   assert.equal(ops(h).includes('formation-cancel'),false);
-  assert.equal(formationText(outcome,{draft:true}),'没法组成房间：Codex「乙」尚未换上新规则，消息没有发出。处理好后再发一次就会重新组房间；不需要的成员也可以在 nxbridge 配置里关掉。');
+  assert.equal(formationText(outcome,{draft:true}),'组队暂缓。Codex「乙」尚未换上新规则，消息没有发出。');
   assert.equal(formationModel(outcome,{draft:true}),'room not formed: a chosen session lacks current rules; message not sent; plan kept; user may pick another option');
   assert.equal(formationModel(outcome,{draft:true,pending:'draft'}),'room not formed: a chosen session lacks current rules; plan kept; user may pick another option; an earlier message still awaits room formation; this message was not sent or queued');
-  assert.equal(formationText(outcome,{draft:true,pending:'draft'}),'没法组成房间：Codex「乙」尚未换上新规则，之前那条消息仍在等组房间，这次的新消息没有发出。处理好后再发一次就会重新组房间；不需要的成员也可以在 nxbridge 配置里关掉。');
+  assert.equal(formationText(outcome,{draft:true,pending:'draft'}),'组队暂缓。Codex「乙」尚未换上新规则，之前那条消息仍在等组房间，这次的新消息没有发出。');
 
   h=await formationHarness(plan);
   h.nativeResult(answering((q:any)=>q.options[0].label));
@@ -4479,10 +4517,10 @@ test('组房间：有槽位受阻时按槽位点名说明，忽略计划上的�
   const outcome=await formRoom(h.$,plan,{interactive:true});
   assert.deepEqual(outcome,{status:'blocked',slots:[{slot_id:'agy',host:'agy',reason_code:'workspace_untrusted'}]});
   assert.deepEqual(ops(h),[]);
-  assert.match(formationText(outcome),/^没法组成房间：Gemini 暂时加不进来（这个文件夹在 Gemini 里还没设为信任）。/);
+  assert.match(formationText(outcome),/^组队暂缓。Gemini 暂时加不进来（这个文件夹在 Gemini 里还没设为信任）。/);
   const slot=(host:string,reason_code:string)=>formationText({status:'blocked',slots:[{slot_id:host,host,reason_code}]});
-  assert.match(slot('codex','invalid_config'),/^没法组成房间：Codex 暂时加不进来（nxbridge 配置有误（可运行 nxbridge doctor 查看））。/);
-  assert.match(slot('agy','host_disabled'),/^没法组成房间：Gemini 暂时加不进来（已在配置里关闭（hosts\.agy\.enabled=false））。/);
+  assert.match(slot('codex','invalid_config'),/^组队暂缓。Codex 暂时加不进来（nxbridge 配置有误（可运行 nxbridge doctor 查看））。/);
+  assert.match(slot('agy','host_disabled'),/^组队暂缓。Gemini 暂时加不进来（已在配置里关闭（hosts\.agy\.enabled=false））。/);
   assert.match(slot('claude','host_disabled'),/hosts\.claude\.enabled=false/);
 
   assert.equal((await formRoom(h.$,formationPlan([codexSlot],{reason_code:'waiting_rules'}),{interactive:true})).plan_reason,'waiting_rules');
@@ -4503,7 +4541,7 @@ test('组房间：后台抛出 formation_unavailable 时 /nxbridge pair 和 choo
 
   h=await formationHarness(plan);
   h.response('formation-prepare',formationPlan([codexSlot],{reason_code:'formation_unavailable'}));
-  assert.match((await formationCommand(h.$,{args:'pair',origin:{kind:'composer'}})).text,/^没法组成房间：暂时没法组房间。/);
+  assert.match((await formationCommand(h.$,{args:'pair',origin:{kind:'composer'}})).text,/^组队暂缓。暂时没法组房间。/);
   assert.equal(h.calls.some((c:any)=>c.operation==='pair-code'),false);
 });
 

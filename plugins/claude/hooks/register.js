@@ -6,9 +6,7 @@ import { observeAutoDecision, autoModeText } from './auto-mode.js';
 import { switchStart, switchCall, switchCommand, SWITCH_COMMAND } from './switch.js';
 import { pairingStart, pairingCall, partnerProfileCall, choosePartner, lostReasonText, lostPartnerName, setPairingInteractive, pickInChat, pairingModelResult, noPairOptionsText, selectionModelJson } from './pairing.js';
 import { nativeFormCall, nativeFormFailure, isNativeForm } from './native-form.js';
-import { formationSend, formationCommand, formationOpenCall, observeFormation, formationSupport } from './formation.js';
-
-const FORMATION_SEND={formation_capability:1};
+import { formationSend, formationCommand, formationOpenCall, observeFormation, formationSupport, formationClientOptions } from './formation.js';
 import { recoveryStart, recoveryCall, recoveryCompact, compactions } from './recovery.js';
 import { MOD_REVISION } from './integration-revision.js';
 import { deliverNotice, noticePrompt, noticeFailure, isMonitorRecipient, preSubmitBusy, retryable, hasHeld, takeHeld, settleHeld, noticePickup, upgradeHeld } from './notices.js';
@@ -912,10 +910,10 @@ export function register(on) {
         : `codex peer: none for this window (pairs of other windows not shown); first SendMessage to ${ADDRESS} pairs on demand`;
 
       const members=rosterLines(roster);
-      const enrollment=status.agy_enrollment?.status_text?.en;
+      const enrollment=status.agy_enrollment?.status_text?.en,formation=status.formation_plan?.message;
       if (result && result.result && typeof result.result.listing === 'string') {
 
-        return { result: { ...result.result, listing: result.result.listing + (line === undefined ? '' : '\n' + line + (status.paired && hostingModel(status.partner?.hosting) ? '; ' + hostingModel(status.partner.hosting) : '')) + [...members,...(typeof enrollment==='string'&&enrollment?[enrollment]:[]),...noteLines(status)].map(note => '\n' + note).join('') }, ...(result.context ? { context: result.context } : {}) };
+        return { result: { ...result.result, listing: result.result.listing + (line === undefined ? '' : '\n' + line + (status.paired && hostingModel(status.partner?.hosting) ? '; ' + hostingModel(status.partner.hosting) : '')) + [...members,...[enrollment,formation].filter(value=>typeof value==='string'&&value),...noteLines(status)].map(note => '\n' + note).join('') }, ...(result.context ? { context: result.context } : {}) };
       }
       return result;
     } catch { return result; }
@@ -958,7 +956,7 @@ export function register(on) {
       const links=e.agentId?undefined:linksFor(context),observed=links?.observed.length;
       const evidence=links?(observed>links.linked?links.observed[observed-1]:turnSource(undefined,context)):undefined;
 
-      const original = await call($, 'send', { context, message: e.message, via: e.agentId, agents, callId: e.tool_use_id,turnId,...(evidence?{auto_reply_to:evidence.id,auto_reply_text:evidence.text}:{}),...(replyExpected?{reply_expected:true}:{}),...roomFields,...FORMATION_SEND });
+      const original = await call($, 'send', { context, message: e.message, via: e.agentId, agents, callId: e.tool_use_id,turnId,...(evidence?{auto_reply_to:evidence.id,auto_reply_text:evidence.text}:{}),...(replyExpected?{reply_expected:true}:{}),...roomFields,...formationClientOptions() });
       if(links&&original?.message_id)links.linked=Math.max(links.linked,observed);
 
       if((await captureContext($))!==context)return{result:{success:!!original?.message_id,message:`send result belongs to the previous conversation; check it there before retrying${original?.message_id?'; message_id='+original.message_id:''}`,display:original?.message_id?'原对话的消息已保存':'对话已切换，请回原对话查看发送结果'}};

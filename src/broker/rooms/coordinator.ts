@@ -9,6 +9,8 @@ import {hostLabel,type Actor,type Host,type Peer} from '../../types.js';
 import {requireMemberEnabled} from '../member-control.js';
 import {roomImageSelection,type PreparedRoomImages} from './images.js';
 import {roomAddressRank,roomAlias,roomMemberName,type RoomRouteMember} from './presentation.js';
+import {resolveRoomMessageId} from './message-ids.js';
+import {ambiguousMessageError} from '../../shared/message-ids.js';
 import {observedMemberFacts} from './member-facts.js';
 
 export interface RoomSendRequest {
@@ -157,7 +159,7 @@ export class RoomCoordinator {
   private readonly factSnapshots=new Map<string,RoomMemberObservation>();
   constructor(private store:Store,private ports:RoomCoordinatorPorts){}
 
-  get capabilities(){return{room:true,...(this.ports.formation?{formation:1 as const}:{}),images:!!this.ports.imageAttachments,...(this.ports.imageAttachments?{imageLimits:{
+  get capabilities(){return{room:true,...(this.ports.formation?{formation:1 as const,formation_queue:true as const}:{}),images:!!this.ports.imageAttachments,...(this.ports.imageAttachments?{imageLimits:{
     per_image_bytes:IMAGE_LIMITS.originalBytes,total_bytes:IMAGE_LIMITS.aggregateBytes,count:IMAGE_LIMITS.count}}:{})};}
 
   context(actor:Actor,peer=this.store.resolve(actor),allowChild=false):RoomContext{
@@ -222,14 +224,12 @@ export class RoomCoordinator {
     return resolveRoomMember(this.store,members,selector);
   }
 
-  private resolveReply(roomId:string,reference:string):RoomMessage{
+  private resolveReply(roomId:string,reference:string,filter?:(message:RoomMessage)=>boolean):RoomMessage{
     const kind=this.store.rooms.room(roomId)!.kind;
-    const message=this.store.rooms.message(reference);
-    if(message?.roomId===roomId)return message;
-    if(message||!reference||!/^[\w-]+$/.test(reference))throw invalidReply(reference,kind);
-    const ids=this.store.rooms.messageIdsStartingWith(roomId,reference);
-    if(ids.length!==1)throw invalidReply(reference,kind,ids.length>1);
-    return this.store.rooms.message(ids[0]!)!;
+    const resolved=resolveRoomMessageId(this.store,roomId,reference,filter);
+    if(resolved.status==='ok')return resolved.message;
+    if(resolved.status==='ambiguous')throw ambiguousMessageError('ambiguous_reply',reference,resolved.candidates);
+    throw invalidReply(reference,kind,false);
   }
 
 
@@ -356,10 +356,15 @@ export class RoomCoordinator {
 
   read(actor:Actor,input:{message_ids?:readonly string[];before?:number;limit?:number}={}){
     const {room,member}=this.context(actor);
-    const messages=input.message_ids?input.message_ids.map(reference=>this.resolveReply(room.id,reference)):
-      this.store.rooms.history(room.id,input);
-    const visible=messages.filter(message=>!!this.store.rooms.recoveryMessage(room.id,member.id,message.id));
-    if(input.message_ids&&visible.length!==messages.length)throw new BridgeError('message_unavailable','消息不属于当前成员已发布的房间历史。');
+    const visibleToMember=(message:RoomMessage)=>!!this.store.rooms.recoveryMessage(room.id,member.id,message.id);
+    const visible=input.message_ids
+      ?input.message_ids.map(reference=>{
+        const resolved=resolveRoomMessageId(this.store,room.id,reference,visibleToMember);
+        if(resolved.status==='ok')return resolved.message;
+        if(resolved.status==='ambiguous')throw ambiguousMessageError('ambiguous_reply',reference,resolved.candidates);
+        throw new BridgeError('message_unavailable','消息不属于当前成员已发布的房间历史。');
+      })
+      :this.store.rooms.history(room.id,input).filter(visibleToMember);
     return{room_id:room.id,messages:visible.map(message=>({...message,body:this.ports.readBody?.(message)??message.body,
       deliveries:this.store.rooms.deliveries(message.id)}))};
   }

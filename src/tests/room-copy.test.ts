@@ -154,6 +154,21 @@ const roomStatus={self:{id:'c1'},room:{kind:'room',paused:false},self_member_id:
   agy:{state:'offline',code:'agy_quota',nextAt:Date.now()+120_000,memberId:'g1'},
   native_requests:[{request_id:'r1',kind:'permission',expires_at:Date.now()+60_000,claimed:false,label:'Gemini'}]};
 
+test('房间和全局状态显示当前 ACP 进度，静默后提示多久没有更新',()=>{
+  const now=1_000_000,agy={state:'busy',memberId:'g1',progress:{kind:'response' as const,at:now-59_999}};
+  const members=roomStatus.members.map(member=>member.member_id==='g1'?{...member,state:'busy'}:member);
+  const status={...roomStatus,members,agy};
+  assert.match(formatRoomStatus(status,now),/成员：Gemini · 工作中 · Gemini：正在写回复（59 秒前）/);
+  assert.match(formatGlobalRoomRows([{members,agy}],[],now)[0]!,/Gemini：正在写回复（59 秒前）/);
+  assert.match(formatRoomStatus(status,now+1),/Gemini：已 1 分钟没有新进度/);
+  assert.match(agyStatusText({...agy,now:now+60_001})!.en,/no new progress for 2 min$/);
+  assert.equal(agyStatusText({...agy,now,progress:{kind:'submitted',at:now}})!.zh,'Gemini：正在处理，还没有进度');
+  assert.equal(agyStatusText({...agy,now,progress:{kind:'submitted',at:now-60_000}})!.zh,'Gemini：已 1 分钟没有新进度');
+  assert.equal(agyStatusText({...agy,now,progress:{kind:'thinking',at:now-2000}})!.zh,'Gemini：正在思考（2 秒前）');
+  assert.equal(agyStatusText({...agy,now,progress:{kind:'tool',at:now-1000}})!.zh,'Gemini：正在使用工具（1 秒前）');
+  assert.match(agyStatusText({...agy,state:'waiting_user',now})!.zh,/在等你确认一个请求/);
+});
+
 test('新成员没启动或在等待时，状态行写明原因；英文给模型、中文给用户，不带原生报错，未知代码给出代码',()=>{
   const codes=['formation_origin_changed','formation_origin_disabled','formation_activation_held','formation_permission_changed','autonomous_policy_unavailable','session_unverified'];
   for(const code of codes){

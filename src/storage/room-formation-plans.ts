@@ -35,6 +35,17 @@ export class RoomFormationPlans {
     return row?JSON.parse(String(row.data)) as T:undefined;
   }
 
+  queued<T extends RoomFormationRow>(peerId?:string):T[]{
+    return statement(this.db,`SELECT data FROM pair_selections WHERE status='queued' AND ${formationRow}${peerId?' AND peer_id=?':''}`)
+      .all(...(peerId?[peerId]:[])).map(row=>JSON.parse(String(row.data)) as T);
+  }
+
+  latestOutcome<T extends RoomFormationRow>(peerId:string):T|undefined{
+    const row=statement(this.db,`SELECT data FROM pair_selections WHERE peer_id=? AND ${formationRow}
+      AND json_type(data,'$.intent')='object' ORDER BY rowid DESC LIMIT 1`).get(peerId);
+    return row?JSON.parse(String(row.data)) as T:undefined;
+  }
+
   save(plan:RoomFormationRow):void{
 
     statement(this.db,`INSERT INTO pair_selections(id,peer_id,call_key,code,status,expires_at,data)

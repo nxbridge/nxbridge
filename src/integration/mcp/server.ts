@@ -104,7 +104,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
   const hooks=new McpHook(connection),hookReceipts=new Map<string|number,string>();
   const brokerCall=<T=any>(method:string,params:unknown={},options:{timeout?:number;mutation?:boolean}={})=>connection.request<T>(method,params,options);
   const agyLaunch=host==='agy'?(options.agyLaunch??agyMcpLaunch()):undefined;
-  type RoomCapabilities={room?:boolean;images?:boolean;formation?:1};
+  type RoomCapabilities={room?:boolean;images?:boolean;formation?:1;formation_queue?:true};
   let capabilities:Promise<RoomCapabilities>|undefined;
   const roomCapabilities=():Promise<RoomCapabilities>=>capabilities??=brokerCall<{capabilities?:RoomCapabilities}>('ping',{}, {timeout:1500})
     .then(value=>value?.capabilities??{}).catch(()=>{capabilities=undefined;return{};});
@@ -198,7 +198,8 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
       const legacyPicker=(initial:unknown)=>elicitPartner(server,initial,
         (method,params)=>brokerCall(method,{actor,...params},{mutation:['pair.selection.commit','pair.selection.resolve'].includes(method)}),
         {signal:extra.signal,relatedRequestId:extra.requestId,timeout:600000});
-      const formationRpc=<T>(method:string,params:Record<string,unknown>)=>brokerCall<T>(method,{actor,...params},
+      const formationRpc=async<T>(method:string,params:Record<string,unknown>)=>brokerCall<T>(method,
+        {actor:(await roomCapabilities()).formation_queue?{...actor,formationCapability:2}:actor,...params},
         {mutation:method!=='room.formation.get',timeout:45000});
       const formationForm=(initial:Parameters<typeof elicitRoomFormation>[1],fromSend=false)=>elicitRoomFormation(server,initial,formationRpc,
         {signal:extra.signal,relatedRequestId:extra.requestId},actor.memberId,fromSend);
@@ -235,7 +236,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
             if(!supported.room)throw new BridgeError('room_unavailable','当前协调器未启用房间发信。');
             if(args.image_refs?.length&&!supported.images)throw new BridgeError('room_images_unavailable','当前协调器未启用图片发信。');
           }
-          value=await brokerCall('send',{actor:host==='codex'?{...actor,formationCapability:1}:actor,...args},{mutation:true});
+          value=await brokerCall('send',{actor:host==='codex'?{...actor,formationCapability:(await roomCapabilities()).formation_queue?2:1}:actor,...args},{mutation:true});
           if(host==='codex')value=formationNeeded(value)?await formationForm(value,true):await legacyPicker(value);
           break;
         }

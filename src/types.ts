@@ -189,7 +189,7 @@ export interface RegisterInput {
 export interface Actor {
   host: Host;
 
-  formationCapability?:1;
+  formationCapability?:1|2;
   memberId?:string;
   sessionId: string;
   callId: string;

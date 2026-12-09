@@ -21,7 +21,10 @@ const PROFILE_SPEC={name:'partner_profile',isDeferred:true,description:'view/cha
 
 
 const memberProfile={type:'object',properties:{model:{type:'string'},effort:{anyOf:[{type:'string'},{type:'number',minimum:0}]},service_tier:{type:'string'}},additionalProperties:false};
-const OPEN_SPEC={name:'choose_partner',isDeferred:true,description:"open the native room-forming form for the user: per enabled member host, an existing/restorable session or a new background member; in a room already: shows members + adds missing enabled hosts (no replace/leave here); older backends: legacy partner picker. use when user asks to form a room or add members; you never pick, user does. profiles: only from user's words, per host {model?, effort?, service_tier?} for a new background member",inputSchema:{type:'object',properties:{profiles:{type:'object',properties:{claude:memberProfile,codex:memberProfile,agy:memberProfile},additionalProperties:false}},additionalProperties:false}};
+const OPEN_SPEC={name:'choose_partner',isDeferred:true,description:"open the native room-forming form for the user: per enabled member host, an existing/restorable session or a new background member; in a room already: shows members + adds missing enabled hosts (no replace/leave here); older backends: legacy partner picker. use when user asks to form a room or add members; you never pick, user does. profiles: only from user's words, per host {model?, effort?, service_tier?} for a new background member",inputSchema:{type:'object',properties:{
+  mode:{type:'string',enum:['form','grow'],description:'form a room or invite missing eligible hosts'},
+  plan_id:{type:'string',minLength:1,description:'reopen the saved plan and keep its original draft'},
+  profiles:{type:'object',properties:{claude:memberProfile,codex:memberProfile,agy:memberProfile},additionalProperties:false}},additionalProperties:false}};
 let tool,openTool,profileTool,interactiveWindow=false;
 export const setPairingInteractive=value=>{interactiveWindow=value;};
 export async function pairingStart($){tool=(await $.tool.register(SPEC)).tool;openTool=(await $.tool.register(OPEN_SPEC)).tool;profileTool=(await $.tool.register(PROFILE_SPEC)).tool;}

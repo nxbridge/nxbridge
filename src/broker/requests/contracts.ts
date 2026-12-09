@@ -4,7 +4,7 @@ import {HOSTS} from '../../shared/host-metadata.js';
 
 export const text=z.string().min(1).max(262144);
 export const host=z.enum(HOSTS);
-export const actorSchema=z.object({host,memberId:text.optional(),sessionId:text,callId:text,via:z.string().optional(),turnId:text.optional(),binding:z.object({key:text,epoch:text}).optional(),formationCapability:z.literal(1).optional()});
+export const actorSchema=z.object({host,memberId:text.optional(),sessionId:text,callId:text,via:z.string().optional(),turnId:text.optional(),binding:z.object({key:text,epoch:text}).optional(),formationCapability:z.literal([1,2]).optional()});
 const roomSelector=z.string().trim().min(1).max(512);
 export const roomSendSchema=z.object({
   actor:actorSchema,message:z.string().max(262144).default(''),to:z.union([roomSelector,z.array(roomSelector).min(1)]).optional(),

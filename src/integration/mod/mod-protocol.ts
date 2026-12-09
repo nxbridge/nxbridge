@@ -43,7 +43,7 @@ export const claudeHumanPromptSchema=z.object({human_origin:userSurfaceSchema,hu
 
 
 export const modContextSchema=z.object({
-  room_capability:z.literal(1).optional(),formation_capability:z.literal(1).optional(),image_receiver:nativeImageReceiverSchema.optional(),
+  room_capability:z.literal(1).optional(),formation_capability:z.literal([1,2]).optional(),image_receiver:nativeImageReceiverSchema.optional(),
   neutral_rules_capability:z.literal(1).optional(),neutral_rules_revision:z.string().min(1).max(128).optional(),
   neutral_rules_gap:memberRulesGapSchema.optional(),
   sessionId:z.string(),inbox:z.string().min(1),cwd:z.string().optional(),

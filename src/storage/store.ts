@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { pairLossKey, recordPairLoss, type PairLossCause } from '../broker/pairing/pair-loss.js';
 import {BridgeError} from '../shared/errors.js';
+import {MESSAGE_ID_PREFIX_RE,SHORT_MESSAGE_ID_MIN,ambiguousMessageError,minimalDisambiguatingPrefixes} from '../shared/message-ids.js';
 import {legacyManagedPeerName} from '../shared/host-metadata.js';
 import {legacyMessageText,validateMessageText,type MessageContent} from '../shared/message-content.js';
 import type {CodexNativeWorkBlocker} from '../shared/codex-native-work.js';
@@ -666,7 +667,9 @@ export class Store {
     return this.transaction(()=>{
       const previous=statement(this.db,'SELECT '+messageFields+' FROM messages WHERE sender=? AND call_id=?').get(sender.id,callId);
       if(previous){const m=messageFrom(previous),record=this.roomLedger?.message(m.id),saved=record?.attachments??[];
-        if(m.pairId!==pair.id||m.body!==body||m.inReplyTo!==(inReplyTo??null)||!!m.replyExpected!==replyExpected
+        const sameReply=m.inReplyTo===(inReplyTo??null)||!!m.inReplyTo&&!!inReplyTo&&MESSAGE_ID_PREFIX_RE.test(inReplyTo)&&m.inReplyTo.startsWith(inReplyTo)&&
+          (inReplyTo.length>=SHORT_MESSAGE_ID_MIN||this.pairMessageIdsStartingWith([pair.id],sender.id,inReplyTo,2).length===1);
+        if(m.pairId!==pair.id||m.body!==body||!sameReply||!!m.replyExpected!==replyExpected
           ||record?.intent==='operator'||record?.intent==='close'
           ||saved.length!==attachments.length||saved.some((attachment,index)=>attachment.ref!==attachments[index]?.ref))throw new BridgeError('idempotency_conflict','同一次工具调用不能改变配对、消息正文、图片或回复约定。');
         if(record)this.roomLedger!.retry(pair.id,record.senderMembershipId,sender.id,callId,'',routing?.requestKey,true);
@@ -676,7 +679,26 @@ export class Store {
       const to=resolveRoomRecipient(pairMemberIds(pair),sender.id);
       if(!to)throw new BridgeError('unpaired','当前会话不是已配对成员。');
       if(this.pairFor(sender.id)?.id!==pair.id)throw new BridgeError('unpaired','原配对已解除，不能向旧搭档发送。');
-      if(inReplyTo){const original=this.message(inReplyTo);if(original.pairId!==pair.id||original.from!==to||original.to!==sender.id)throw new BridgeError('invalid_reply','回复关联必须指向当前搭档发来的消息。');}
+      if(inReplyTo){
+        let original=this.getMessage(inReplyTo);
+        if(!original&&MESSAGE_ID_PREFIX_RE.test(inReplyTo)){
+          const matched=this.pairMessageIdsStartingWith([pair.id],sender.id,inReplyTo,6);
+          if(matched.length>1){
+            const floor=Math.max(SHORT_MESSAGE_ID_MIN,inReplyTo.length+1);
+            const base=minimalDisambiguatingPrefixes(matched,floor);
+            const verified=matched.map((id,index)=>{
+              for(let len=Math.max(floor,base[index]!.length);len<id.length;len++){
+                if(this.pairMessageIdsStartingWith([pair.id],sender.id,id.slice(0,len),2).length<=1)return id.slice(0,len);
+              }
+              return id;
+            });
+            throw ambiguousMessageError('ambiguous_reply',inReplyTo,[...new Set(verified)]);
+          }
+          if(matched.length===1)original=this.getMessage(matched[0]!);
+        }
+        if(!original||original.pairId!==pair.id||original.from!==to||original.to!==sender.id)throw new BridgeError('invalid_reply','回复关联必须指向当前搭档发来的消息。');
+        inReplyTo=original.id;
+      }
       const now=Date.now();
       let id:string;
       if(this.roomLedger){
@@ -694,6 +716,20 @@ export class Store {
   }
   getMessage(id: string): Message|undefined {const row=statement(this.db,'SELECT '+messageFields+' FROM messages WHERE id=?').get(id);return row?messageFrom(row):undefined;}
   message(id: string): Message {const message=this.getMessage(id);if(!message)throw new BridgeError('message_missing','消息不存在。');return message;}
+  pairMessageIdsStartingWith(pairIds:readonly string[],peerId:string,prefix:string,limit=6):string[]{
+    if(!pairIds.length||!prefix)return[];
+    return statement(this.db,'SELECT id FROM messages WHERE pair_id IN (SELECT value FROM json_each(?)) AND (sender=? OR recipient=?) AND substr(id,1,length(?))=? ORDER BY created_at DESC,id DESC LIMIT ?')
+      .all(JSON.stringify(pairIds),peerId,peerId,prefix,prefix,limit).map(row=>row.id as string);
+  }
+  pairMessageIdPageStartingWith(pairIds:readonly string[],peerId:string,prefix:string,cursor:{createdAt:number;id:string}|undefined,limit:number):{id:string;createdAt:number}[]{
+    if(!pairIds.length||!prefix)return[];
+    const rows=cursor===undefined
+      ?statement(this.db,'SELECT id,created_at FROM messages WHERE pair_id IN (SELECT value FROM json_each(?)) AND (sender=? OR recipient=?) AND substr(id,1,length(?))=? ORDER BY created_at DESC,id DESC LIMIT ?')
+        .all(JSON.stringify(pairIds),peerId,peerId,prefix,prefix,limit)
+      :statement(this.db,'SELECT id,created_at FROM messages WHERE pair_id IN (SELECT value FROM json_each(?)) AND (sender=? OR recipient=?) AND substr(id,1,length(?))=? AND (created_at<? OR (created_at=? AND id<?)) ORDER BY created_at DESC,id DESC LIMIT ?')
+        .all(JSON.stringify(pairIds),peerId,peerId,prefix,prefix,cursor.createdAt,cursor.createdAt,cursor.id,limit);
+    return rows.map(row=>({id:row.id as string,createdAt:Number(row.created_at)}));
+  }
   messageByCall(sender:string,callId:string):Message|undefined{const r=statement(this.db,'SELECT '+messageFields+' FROM messages WHERE sender=? AND call_id=?').get(sender,callId);return r?messageFrom(r):undefined;}
   messages(limit=100): Message[] {return statement(this.db,'SELECT '+messageFields+' FROM messages ORDER BY rowid DESC LIMIT ?').all(limit).map(messageFrom).reverse();}
   messagesFor(pairId:string):Message[]{

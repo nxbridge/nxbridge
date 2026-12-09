@@ -80,7 +80,9 @@ export class PairSelections {
   private sweep():void{
     statement(this.db,"UPDATE pair_selections SET status='expired',data=json_set(data,'$.status','expired') WHERE status='pending' AND expires_at<=? AND "+legacySelectionRow).run(Date.now());
 
-    statement(this.db,`DELETE FROM pair_selections WHERE expires_at<? AND (NOT (${legacySelectionRow}) OR (status!='pending'
+    statement(this.db,`DELETE FROM pair_selections WHERE expires_at<? AND ((NOT (${legacySelectionRow})
+      AND (status NOT IN ('queued','blocked') OR (status='blocked' AND json_extract(data,'$.reasonCode') IN ('formation_origin_changed','stale_context'))))
+      OR (${legacySelectionRow} AND status!='pending'
       AND NOT (status='expired' AND COALESCE(json_extract(data,'$.reason'),'') IN ('lineage_unverified','lineage_choice') AND COALESCE(json_type(data,'$.draft'),'')='object')))
       AND NOT EXISTS (SELECT 1 FROM settings s WHERE s.key='implicitPartner:'||pair_selections.peer_id
         AND CASE WHEN json_valid(s.value) THEN COALESCE(json_extract(s.value,'$.creationPending'),1)<>0

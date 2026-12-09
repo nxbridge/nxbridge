@@ -29,6 +29,7 @@ interface Hooks {
   servingBuildId():string|undefined;
   inFlight(requestId:string):boolean;
   endpoint(peer:Peer):Endpoint|undefined;evidence(peer:Peer):IntegrationEvidence;
+  nativeActive?(peer:Peer,endpoint:Endpoint):boolean;
   progress(peer:Peer,endpoint:Endpoint):unknown;
   workProgress?(peer:Peer,endpoint:Endpoint):unknown;
   readiness(peer:Peer,endpoint:Endpoint):Promise<{ready:boolean;progress?:unknown;blocker?:CodexNativeWorkBlocker;error?:string;code?:string}>;
@@ -58,6 +59,9 @@ export class CodexHooks {
   private attempts:Map<string,Attempt>;
   private observed=new Map<string,string>();
   private checking?:Promise<void>;
+  private refreshStartedAt?:number;
+  private refreshCompleted=false;
+  private formationObservedAt?:number;
   private work?:Promise<void>;
   private activeRuntime?:string;
   private invalidAttemptsFile?:string;
@@ -312,13 +316,51 @@ export class CodexHooks {
     const attempt=[...this.attempts.values()].find(value=>value.peerId===id&&value.sessionId===peer.sessionId&&value.held);
     if(attempt)return this.activeRuntime===attempt.source.runtimeId?'restart_in_progress':'restart_incomplete';
   }
+  private automaticTarget(peer:Peer,endpoint:Endpoint|undefined){
+    const configHome=endpoint?.configHome??this.config.codexHome;
+    if(peer.owner!=='nxbridge'||peer.host!=='codex'||!this.hooks.enabled(peer.id)||!this.store.pairFor(peer.id)||
+      !automaticRoute(endpoint)||!configHome||
+      this.store.endpoints(peer.id).some(value=>value.active&&value.mode==='embedded'))return;
+    return{endpoint,configHome};
+  }
+
+
+  formationRuleHold(peer:Peer,queued=false):{code:string;automatic?:true}{
+    const attempt=[...this.attempts.values()].find(value=>value.peerId===peer.id&&value.sessionId===peer.sessionId&&value.held);
+    if(attempt)return this.activeRuntime===attempt.source.runtimeId?{code:'waiting_rules',automatic:true}:{code:'rules_restart_incomplete'};
+    const target=this.automaticTarget(peer,this.hooks.endpoint(peer));
+    if(!target)return{code:'rules_session_unverified'};
+    if(!this.hooks.autoRefresh()||this.serviceOutdated()||this.recordErrors.length||this.attemptsUnavailable||codexHookInstallPending(this.home))
+      return{code:'rules_refresh_unavailable'};
+    const trust=this.trust.snapshot(target.configHome,peer.cwd),route=JSON.stringify(codexRuntimeRoute(target.endpoint)),prior=this.attempts.get(route);
+    if(trust.trust==='required')return{code:'rules_hook_trust_required'};
+    if(queued){
+      const key=JSON.stringify([path.resolve(target.configHome),path.resolve(peer.cwd)]);
+      const initial=!this.refreshCompleted&&!this.observed.has(key)&&existsSync(path.join(target.configHome,'plugins','cache','nxbridge-local','nxbridge'));
+      const checking=!!this.checking&&!!trust.revision&&trust.checkedAt===undefined;
+
+      if((initial||checking)&&this.now()-(this.refreshStartedAt??(this.formationObservedAt??=this.now()))<30_000)
+        return{code:'waiting_rules',automatic:true};
+    }
+    if(!this.stale(peer,target.endpoint,target.configHome)||trust.trust!=='trusted')return{code:'rules_session_unverified'};
+    const work=prior?.nativeWork;
+    const nativeWork=work?.kind==='active'||work?.kind==='queue'||!!work&&'verdict'in work&&work.verdict==='verified_live';
+    const retry=this.readinessRetries.get(route),checkingTimeout=prior?.code==='timeout'&&!!retry&&this.now()<retry.resetAt;
+    if(prior?.blocked&&!prior.blocker&&!nativeWork&&!checkingTimeout)
+      return{code:'rules_refresh_unavailable'};
+    if(!codexOpenRestartEligible(peer)&&!(peer.state==='busy'&&(nativeWork||this.hooks.nativeActive?.(peer,target.endpoint))))
+      return{code:'rules_session_unverified'};
+    return{code:'waiting_rules',automatic:true};
+  }
   private stale(peer:Peer,endpoint:Endpoint,configHome:string):boolean{
     const evidence=this.hooks.evidence(peer);
     return this.marked(peer,endpoint,configHome)||evidence.hookTrustIssue==='hooks_restart_required'&&!!evidence.hookRuntime&&codexRuntimeEndpoint(endpoint,evidence.hookRuntime,'route');
   }
   refresh():Promise<void>{
     if(this.checking)return this.checking;
-    const work=this.refreshInner().finally(()=>{if(this.checking===work)this.checking=undefined;});
+    if(this.hooks.paused())return Promise.resolve();
+    this.refreshStartedAt=this.now();
+    const work=this.refreshInner().finally(()=>{this.refreshCompleted=true;if(this.checking===work)this.checking=undefined;});
     return this.checking=work;
   }
   private async refreshInner():Promise<void>{
@@ -367,9 +409,10 @@ export class CodexHooks {
       const candidates=this.store.peers().filter(peer=>peer.owner==='nxbridge'&&peer.host==='codex'&&['root','fork'].includes(peer.kind)&&!!this.store.pairFor(peer.id));
       for(const candidate of candidates){
         if(this.hooks.paused())return;
-        const peer=this.store.getPeer(candidate.id),endpoint=peer&&this.hooks.endpoint(peer),configHome=endpoint?.configHome??this.config.codexHome;
-        if(!peer||!this.hooks.enabled(peer.id)||!codexOpenRestartEligible(peer)||!automaticRoute(endpoint)||!configHome)continue;
-        if(this.store.endpoints(peer.id).some(value=>value.active&&value.mode==='embedded')||this.trust.current(configHome,peer.cwd)!=='trusted'||!this.stale(peer,endpoint,configHome))continue;
+        const peer=this.store.getPeer(candidate.id),target=peer&&codexOpenRestartEligible(peer)&&this.automaticTarget(peer,this.hooks.endpoint(peer));
+        if(!peer||!target)continue;
+        const {endpoint,configHome}=target;
+        if(this.trust.current(configHome,peer.cwd)!=='trusted'||!this.stale(peer,endpoint,configHome))continue;
         if([...this.attempts.values()].some(attempt=>attempt.held&&attempt.peerId===peer.id&&attempt.sessionId===peer.sessionId))continue;
         const key=JSON.stringify(codexRuntimeRoute(endpoint)),previous=this.attempts.get(key);
         const trustRevision=this.trust.snapshot(configHome,peer.cwd).revision;

@@ -11,6 +11,7 @@ import {BridgeError} from '../shared/errors.js';
 import type {RoomFormationPlan,RoomFormationReceipt} from '../shared/room-formation.js';
 import {temporary} from './support/temporary.js';
 import {formationReceiptModel,formationReceiptText} from '../integration/room-formation-view.js';
+import {confirmFormation,type FormationRpc} from '../integration/room-formation-confirm.js';
 
 const actor={host:'codex',sessionId:'root',memberId:'member',callId:'tool-call',binding:{key:'window',epoch:'current'}} as const;
 const plan:RoomFormationPlan={plan_id:'plan',version:1,expires_at:Date.now()+600000,status:'pending',slots:[
@@ -33,7 +34,7 @@ const meta={threadId:'root',sessionId:'root',callId:actor.callId};
 
 type Call={method:string;params:Record<string,any>};
 function brokerFixture(options:{initial?:RoomFormationPlan;legacy?:boolean;unsupported?:boolean;changed?:boolean;
-  pendingDraft?:boolean;pendingPlan?:boolean;superseded?:boolean;notReady?:number}={}){
+  pendingDraft?:boolean;pendingPlan?:boolean;superseded?:boolean;notReady?:number;deferred?:boolean}={}){
   const calls:Call[]=[];
   let current=options.initial??plan,commits=0,notReady=options.notReady??0;
   const call=(async(method:string,params:Record<string,any>={},_options?:unknown)=>{
@@ -41,7 +42,7 @@ function brokerFixture(options:{initial?:RoomFormationPlan;legacy?:boolean;unsup
     if(method==='launch.capture'||method==='messages.pending-hint')return{};
     calls.push({method,params});
     switch(method){
-      case'ping':return{capabilities:{room:true,...(options.legacy?{}:{formation:1})}};
+      case'ping':return{capabilities:{room:true,...(options.legacy?{}:{formation:1}),...(options.deferred?{formation_queue:true}:{})}};
       case'send':return{status:'formation_required',plan:current,...(options.pendingDraft||options.pendingPlan?
         {reason_code:'formation_pending',pending_plan:true,...(options.pendingDraft?{pending_draft:true}:{})}:{})};
       case'pair.code':return{status:'legacy'};
@@ -150,7 +151,7 @@ for(const repeats of [false,true])test(`等待新规则的候选仍可选，拒�
   const f=await mcpFixture(t,request=>{
     shown++;
     assert.equal(request.params.mode,'form');
-    assert.match(JSON.stringify(request.params.requestedSchema),/这个窗口还没换上新规则，选它这次组不成房间/);
+    assert.match(JSON.stringify(request.params.requestedSchema),/尚未确认收到协作规则/);
     if(shown===2)assert.match(request.params.message,/窗口甲还没换上新规则/);
     return{action:'accept',content:shown===1?{claude:'attach-a',agy:'new-g'}:
       {claude:repeats?'attach-a-fresh':'new-a-fresh',agy:'new-g-fresh'}};
@@ -229,6 +230,34 @@ test('自动组房间回执不领取用户表单，旧协调器仅进入原配�
     assert.equal((await old.invoke('choose_partner',{})).value.status,'legacy');
     assert.ok(old.calls.some(call=>call.method==='pair.code'));
   }
+});
+
+test('已授权的自动排队不会弹表单，后续请求可核对或取消原计划',async t=>{
+  const queued={...plan,status:'queued' as const,reason_code:'waiting_rules',draft_pending:true as const};
+  const automatic=await mcpFixture(t,()=>assert.fail('已排队的自动组房间无需表单'),brokerFixture({initial:queued,deferred:true}));
+  const result=await automatic.invoke('choose_partner',{mode:'grow'});
+  assert.equal(result.value.status,'queued');assert.deepEqual(automatic.methods(),['prepare']);
+  assert.match(result.value.message,/automatically.*no action is needed/);
+  assert.equal(automatic.calls.find(call=>call.method==='room.formation.prepare')?.params.actor.formationCapability,2);
+  const after=await mcpFixture(t,()=>assert.fail('发信不得打开计划管理表单'),brokerFixture({initial:queued,deferred:true,pendingDraft:true}));
+  const later=await after.invoke();
+  assert.equal(later.value.status,'queued');assert.equal(later.value.new_message_queued,false);
+  assert.deepEqual(after.methods(),[]);
+  const manage=await mcpFixture(t,()=>({action:'accept',content:{action:'cancel'}}),brokerFixture({initial:queued,deferred:true}));
+  assert.equal((await manage.invoke('choose_partner',{plan_id:'plan'})).value.status,'formation_cancelled');
+  assert.deepEqual(manage.methods(),['get','form','cancel']);
+});
+
+for(const action of ['dismiss','decline','repick'] as const)test(`原生管理表单与后台提交同时发生时使用真实回执：${action}`,async()=>{
+  const queued={...plan,status:'queued' as const,reason_code:'waiting_rules'},calls:string[]=[];
+  const rpc:FormationRpc=async<T>(method:string):Promise<T>=>{
+    calls.push(method);
+    if(method==='room.formation.form')return{plan:queued,lease_id:'lease',expires_at:queued.expires_at} as T;
+    return{...queued,status:'committed',receipt} as T;
+  };
+  const result=await confirmFormation(queued,rpc,'mcp',async()=>({action}));
+  assert.equal(result.plan.status,'committed');assert.equal(result.receipt,receipt);
+  assert.deepEqual(calls,['room.formation.form',action==='dismiss'?'room.formation.release':'room.formation.cancel']);
 });
 
 test('终端沿用原计划，拒绝空白和越界编号，只用有效人工输入提交',async()=>{

@@ -130,16 +130,16 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     case'checkpoint':return request('checkpoint',{actor,input:input.input},{mutation:true}).then(modelCheckpointResult);
     case'recovery':return request('recovery.facts',{actor},{start:false,timeout:2000});
     case'room-status':return request('room.status',{actor});
-    case'formation-prepare':return request('room.formation.prepare',{actor,...(input.mode?{mode:input.mode}:{}),...(input.requested_profiles?{requested_profiles:input.requested_profiles}:{})},{mutation:true,timeout:45000});
-    case'formation-get':return request('room.formation.get',{actor,plan_id:input.plan_id});
-    case'formation-refresh':return request('room.formation.refresh',{actor,plan_id:input.plan_id,version:input.version,...(input.requested_profiles?{requested_profiles:input.requested_profiles}:{})},{mutation:true,timeout:45000});
+    case'formation-prepare':return request('room.formation.prepare',{actor:{...actor,formationCapability},...(input.mode?{mode:input.mode}:{}),...(input.requested_profiles?{requested_profiles:input.requested_profiles}:{})},{mutation:true,timeout:45000});
+    case'formation-get':return request('room.formation.get',{actor:{...actor,formationCapability},plan_id:input.plan_id});
+    case'formation-refresh':return request('room.formation.refresh',{actor:{...actor,formationCapability},plan_id:input.plan_id,version:input.version,...(input.requested_profiles?{requested_profiles:input.requested_profiles}:{})},{mutation:true,timeout:45000});
     case'formation-form':case'formation-commit':case'formation-cancel':case'formation-release':{
       const operation=input.operation.slice('formation-'.length);
       if(input.agentId)throw new BridgeError('subagent_denied','组队表单只接受当前主窗口。');
-      return request('room.formation.'+operation,{actor,plan_id:input.plan_id,
+      return request('room.formation.'+operation,{actor:{...actor,formationCapability},plan_id:input.plan_id,
         ...(['form','commit'].includes(operation)?{version:input.version}:{}),
         ...(operation!=='form'?{lease_id:input.lease_id}:{}),...(operation==='commit'?{selections:input.selections}:{}),
-        source:'mod',credential:input.read_credential},{mutation:true,timeout:45000});
+        ...(operation==='cancel'&&input.reopen===true?{reopen:true}:{}),source:'mod',credential:input.read_credential},{mutation:true,timeout:45000});
     }
     case'image-capture':return request('image.capture',{actor:{...actor,turnId:input.turn_id??actor.turnId},credential:input.read_credential,input:input.input??input},{mutation:true});
     case'native-user-status':case'native-user-claim':case'native-user-answer':case'native-user-release':{

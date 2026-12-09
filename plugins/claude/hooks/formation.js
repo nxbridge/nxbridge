@@ -29,23 +29,39 @@ export const FORMATION={
 };
 const isCode=(error,kind)=>FORMATION[kind].includes(error?.code);
 
-let formationCap;
+let formationCap,queueCap=false;
 export function observeFormation(value,authoritative=false){
   const caps=value&&typeof value==='object'&&value.capabilities&&typeof value.capabilities==='object'?value.capabilities:undefined;
-  if(caps)formationCap=caps.formation===true||typeof caps.formation==='number'&&caps.formation>=1;
-  else if(authoritative)formationCap=false;
+  if(caps){formationCap=caps.formation===true||typeof caps.formation==='number'&&caps.formation>=1;queueCap=caps.formation_queue===true;}
+  else if(authoritative){formationCap=false;queueCap=false;}
 }
 
 export const formationSupport=()=>formationCap;
+export const formationClientOptions=()=>({formation_capability:queueCap?2:1});
 const HOST_LABEL={claude:'Claude',codex:'Codex',agy:'Gemini'};
 export const hostLabel=host=>HOST_LABEL[host]??String(host);
 
-const SLOT_REASON={workspace_untrusted:host=>`这个文件夹在 ${hostLabel(host)} 里还没设为信任`,invalid_config:'nxbridge 配置有误（可运行 nxbridge doctor 查看）',host_disabled:host=>`已在配置里关闭（hosts.${host}.enabled=false）`,member_disabled:'已在设置里关闭',waiting_rules:'还在等成员换上新规则',room_promotion_pending:'房间正在升级',inventory_unverified:'还没查清有哪些可用的会话',creation_disabled:'当前配置不允许新建后台成员',formation_unavailable:'暂时没法组房间',formation_launch_pending:'之前一次后台启动或回收的结果还没核实，运行 nxbridge status 查看怎么处理'};
+const SLOT_REASON={workspace_untrusted:host=>`这个文件夹在 ${hostLabel(host)} 里还没设为信任`,invalid_config:'nxbridge 配置有误（可运行 nxbridge doctor 查看）',host_disabled:host=>`已在配置里关闭（hosts.${host}.enabled=false）`,member_disabled:'已在设置里关闭',waiting_rules:'还在等成员换上新规则',room_promotion_pending:'还在等之前的消息确认送达，原来的配对照常可用',inventory_unverified:'还没查清有哪些可用的会话',creation_disabled:'当前配置不允许新建后台成员',formation_unavailable:'暂时没法组房间',formation_launch_pending:'之前的后台启动或回收仍在核对'};
 const slotReason=(code,host)=>{const text=code?SLOT_REASON[code]??'原因代码 '+code:'原因未知';return typeof text==='function'?text(host):text;};
 
-const PLAN_REASON={waiting_rules:'还在等房间里的成员换上新规则',member_disabled:'有成员的 nxbridge 已在设置里关闭',formation_unavailable:'暂时没法组房间',formation_launch_pending:'之前一次后台启动或回收的结果还没核实，运行 nxbridge status 查看怎么处理'};
+const PLAN_REASON={waiting_rules:'成员还在确认协作规则',room_promotion_pending:'还在等之前的消息确认送达，原来的配对照常可用',
+  room_promotion_unverified:'之前的原生投递缺少可核实的回执或退役凭据，原来的配对照常可用',
+  member_disabled:'有成员的 nxbridge 已关闭',host_disabled:'有宿主已停用',formation_unavailable:'暂时没法组房间',
+  formation_host_missing:'计划中的宿主启动入口已不可用',
+  formation_launch_pending:'之前的后台启动或回收仍在核对',rules_carrier_unsupported:'请升级 Claude，当前版本无法接收协作规则',
+  rules_refresh_unavailable:'当前无法自动刷新 Codex 会话',rules_hook_trust_required:'需要在 Codex 确认信任 nxbridge 的规则 hook',
+  rules_restart_incomplete:'尚未核实原 Codex 会话的重启结果',rules_session_unverified:'尚未确认收到协作规则，当前没有可以自动完成的路径',
+  formation_changed:'候选、成员名单或启动配置已改变',formation_origin_changed:'原发起窗口或对话已改变',image_ref_unavailable:'原消息的图片引用已失效',room_paused:'房间已暂停'};
 const planReason=code=>PLAN_REASON[code]??'原因代码 '+code;
-const planBlocked=plan=>plan.status==='pending'&&typeof plan.reason_code==='string'&&plan.reason_code?{status:'blocked',plan_reason:plan.reason_code,slots:[]}:undefined;
+const transient=code=>['waiting_rules','room_promotion_pending','formation_launch_pending'].includes(code);
+const reasonMember=plan=>(plan?.reason_member??'房间成员').replace(/[\u0000-\u001f\u007f-\u009f]/g,' ');
+const blockedPlanText=plan=>plan.reason_code?.startsWith('rules_')?
+  `这次组不成房间：${reasonMember(plan)}换不上新规则（${planReason(plan.reason_code)}）。`:`组队暂缓。${planReason(plan.reason_code)}。`;
+export const formationPlanText=plan=>plan?.status==='queued'?
+  `已排队：${plan.reason_code==='waiting_rules'?`等${reasonMember(plan)}换上新规则后自动完成，无需操作`:`${planReason(plan.reason_code)}。条件满足后自动完成，无需操作`}。${plan.draft_pending?'你的消息已保存，房间组好后自动发出。':''}`:
+  plan?.status==='blocked'?blockedPlanText(plan):undefined;
+const planBlocked=plan=>plan.status==='pending'&&typeof plan.reason_code==='string'&&plan.reason_code?
+  {status:'blocked',plan_reason:plan.reason_code,slots:[],...(plan.reason_member?{reason_member:plan.reason_member}:{})}:undefined;
 
 const stopOf=plan=>{const slots=blockedSlots(plan);return slots.length?{status:'blocked',slots}:planBlocked(plan);};
 const cwdTail=cwd=>typeof cwd==='string'?cwd.split(/[\\/]+/).filter(Boolean).at(-1):undefined;
@@ -60,7 +76,7 @@ const profileText=(facts,profile)=>{const parts=[facts?.model??profile?.model,fa
 function candidateOption(slot,candidate,now){
   const host=hostLabel(slot.host),facts=candidate.facts??{},seen=relativeTime(facts.last_active_at,now);
 
-  if(candidate.kind==='attach')return{label:`已打开的窗口「${facts.name}」`,description:[cwdTail(facts.cwd),seen&&'最近活动 '+seen,facts.rules_ready===false&&'这个窗口还没换上新规则，选它这次组不成房间'].filter(Boolean).join(' · ')};
+  if(candidate.kind==='attach')return{label:`已打开的窗口「${facts.name}」`,description:[cwdTail(facts.cwd),seen&&'最近活动 '+seen,facts.rules_ready===false&&'尚未确认收到协作规则'].filter(Boolean).join(' · ')};
   if(candidate.kind==='restore')return{label:`接回之前的后台 ${host}「${facts.name}」`,description:'接着它原来的会话，保留之前的上下文'+(seen?' · 上次活动 '+seen:'')};
   return{label:`新建后台 ${host}`,description:`由 nxbridge 在后台新开一个 ${host}${profileText(facts,slot.requested_profile)}，看不到之前的上下文`};
 }
@@ -128,14 +144,14 @@ async function askSlots($,questions,expiresAt,prefix){
 async function quietly(run){try{return await run();}catch{return undefined;}}
 
 
-export async function formRoom($,plan,{interactive=false,inTurn=false,agentId,prefix}={}){
+export async function formRoom($,plan,{interactive=false,inTurn=false,agentId,prefix,manage=false}={}){
   if(agentId)return{status:'subagent'};
-  const context=await captureContext($),refresh=id=>call($,FORMATION.ops.get,{plan_id:id,context});
-  const recover=(error,id,version)=>isCode(error,'expired')?refresh(id):call($,FORMATION.ops.refresh,{plan_id:id,version,context});
+  const context=await captureContext($),fields={context,...formationClientOptions()},refresh=id=>call($,FORMATION.ops.get,{plan_id:id,...fields});
+  const recover=(error,id,version)=>isCode(error,'expired')?refresh(id):call($,FORMATION.ops.refresh,{plan_id:id,version,...fields});
 
   let current=plan,retried=false,waiting=false,lease,notReady;
 
-  const settle=async op=>{const held=lease;lease=undefined;if(held)await quietly(()=>call($,op,held));};
+  const settle=async op=>{const held=lease;lease=undefined;if(held)return quietly(()=>call($,op,held));};
   try{
     for(;;){
       if(current?.disabled===true)return{status:'off'};
@@ -143,13 +159,42 @@ export async function formRoom($,plan,{interactive=false,inTurn=false,agentId,pr
       if(current?.status==='formation_current')return{status:'current',room_id:current.room_id,members:Array.isArray(current.members)?current.members:[]};
       if(!current||!Array.isArray(current.slots))return{status:'failed',error:{message:'后台没有给出组房间计划',model_message:'room plan missing from backend'},uncertain:false};
       if(current.status==='committed'&&current.receipt)return{status:'committed',receipt:current.receipt};
+      if(current.status==='queued'||current.status==='blocked'){
+        if(!manage||!interactive)return{status:current.status,plan:current};
+        manage=false;
+        let form;
+        try{form=await call($,FORMATION.ops.form,{plan_id:current.plan_id,version:current.version,...fields});}
+        catch(error){if(!isCode(error,'reshow'))throw error;current=await refresh(current.plan_id);continue;}
+        lease={plan_id:form.plan_id,lease_id:form.lease_id,...fields};
+        if(inTurn&&!waiting){waiting=true;await call($,'state',{state:'needsHuman',context});}
+        const header='组队计划',question=formationPlanText(form.plan),keep='保留计划',cancel='取消计划',repick='重新核对成员';
+        const options=[{label:keep,description:'保留当前选择'},{label:cancel,description:'结束这次组队计划'},
+          {label:repick,description:'重新查看可用成员'}];
+        const result=await quietly(()=>nativeForm($,[{header,question,multiSelect:false,options}],
+          {timeoutMs:Math.max(1000,form.expires_at-Date.now()-3000)}));
+        const answer=result?.result?.answers?.[question];
+        if(answer!==cancel&&answer!==repick){
+          current=await settle(FORMATION.ops.release)??await refresh(current.plan_id);
+          if(current.status==='pending')return{status:'changed'};
+          continue;
+        }
+        try{current=await call($,FORMATION.ops.cancel,{...lease,...(answer===repick?{reopen:true}:{})});lease=undefined;}
+        catch(error){
+          const latest=await quietly(()=>refresh(form.plan_id));
+          if(latest?.status!=='committed'&&latest?.status!=='cancelled')throw error;
+          current=latest;lease=undefined;
+        }
+        if(current.status==='cancelled')return{status:'cancelled'};
+        if(answer===repick&&current.status==='pending')current=await recover(undefined,current.plan_id,current.version);
+        continue;
+      }
       if(current.status!=='pending')return{status:'closed',plan_status:current.status};
 
       const stopped=stopOf(current);
       if(stopped)return stopped;
       if(formationQuestions(current).length&&!interactive)return{status:'no_user'};
       let form;
-      try{form=await call($,FORMATION.ops.form,{plan_id:current.plan_id,version:current.version,context});}
+      try{form=await call($,FORMATION.ops.form,{plan_id:current.plan_id,version:current.version,...fields});}
       catch(error){
         if(isCode(error,'unsupported'))return{status:'unsupported'};
         if(isCode(error,'held'))return{status:'held'};
@@ -160,7 +205,7 @@ export async function formRoom($,plan,{interactive=false,inTurn=false,agentId,pr
       }
       if(form?.disabled===true)return{status:'off'};
 
-      lease={plan_id:form.plan_id,lease_id:form.lease_id,context};
+      lease={plan_id:form.plan_id,lease_id:form.lease_id,...fields};
       const fresh=form.plan;
       if(fresh.status==='committed'&&fresh.receipt){lease=undefined;return{status:'committed',receipt:fresh.receipt};}
       const freshStop=stopOf(fresh);
@@ -173,11 +218,17 @@ export async function formRoom($,plan,{interactive=false,inTurn=false,agentId,pr
 
         const latest=await quietly(()=>refresh(form.plan_id));
         if(latest?.status==='committed'&&latest.receipt){lease=undefined;return{status:'committed',receipt:latest.receipt};}
+        if(latest?.status==='queued'||latest?.status==='blocked'){lease=undefined;return{status:latest.status,plan:latest};}
         if(latest?.status&&latest.status!=='pending'){lease=undefined;return{status:'closed',plan_status:latest.status};}
       }
       if(answered.cancel){await settle(FORMATION.ops.cancel);return{status:'cancelled',reason:answered.cancel};}
       if(answered.release){await settle(FORMATION.ops.release);return{status:'released'};}
-      try{const receipt=await call($,FORMATION.ops.commit,{plan_id:form.plan_id,version:form.version,lease_id:form.lease_id,selections:answered.selections,context});lease=undefined;return receipt?.disabled===true?{status:'off'}:{status:'committed',receipt};}
+      try{const result=await call($,FORMATION.ops.commit,{plan_id:form.plan_id,version:form.version,lease_id:form.lease_id,selections:answered.selections,...fields});
+        lease=undefined;
+        if(result?.disabled===true)return{status:'off'};
+        if(result?.status==='queued'||result?.status==='blocked')return{status:result.status,plan:result};
+        if(result?.status==='cancelled')return{status:'cancelled'};
+        return{status:'committed',receipt:result};}
       catch(error){
         if(isCode(error,'reshow')&&!retried){retried=true;await settle(FORMATION.ops.release);current=await recover(error,form.plan_id,form.version);continue;}
         if(isCode(error,'reshow')){await settle(FORMATION.ops.release);return{status:'changed'};}
@@ -187,13 +238,14 @@ export async function formRoom($,plan,{interactive=false,inTurn=false,agentId,pr
         if(isCode(error,'notReady')){
           const text=(typeof error.user_text==='string'&&error.user_text.trim()?error.user_text.trim():'选中的会话还没换上新规则').replace(/[。.]+$/,'');
           await settle(FORMATION.ops.release);
-          const refreshed=retried?undefined:await quietly(()=>call($,FORMATION.ops.refresh,{plan_id:form.plan_id,version:form.version,context}));
+          const refreshed=retried?undefined:await quietly(()=>call($,FORMATION.ops.refresh,{plan_id:form.plan_id,version:form.version,...fields}));
           if(!refreshed)return{status:'not_ready',user_text:text};
           retried=true;notReady=text;current=refreshed;continue;
         }
 
         const latest=await quietly(()=>refresh(form.plan_id));
         if(latest?.status==='committed'&&latest.receipt){lease=undefined;return{status:'committed',receipt:latest.receipt};}
+        if(latest?.status==='queued'||latest?.status==='blocked'){lease=undefined;return{status:latest.status,plan:latest};}
 
         if(!latest)lease=undefined;
         await settle(FORMATION.ops.release);
@@ -260,15 +312,17 @@ export const currentModel=outcome=>`already in room ${outcome.room_id}: `+outcom
 const blockedText=slots=>slots.map(slot=>`${hostLabel(slot.host)} 暂时加不进来（${slotReason(slot.reason_code,slot.host)}）`).join('；');
 
 export function formationText(outcome,{draft=false,pending=false}={}){
+  if(outcome.plan)return formationPlanText(outcome.plan)+(pending?'这次的新消息没有发出或排队。':'');
   const clause=pending==='plan'?'，这次的新消息没有发出':PENDING_UNSENT,unsent=pending?clause:draft?'，消息没有发出':'';
   switch(outcome.status){
     case'committed':return receiptText(outcome.receipt,{draft,pending});
     case'cancelled':return pending==='plan'?'没有组房间，这次的新消息没有发出；下次发信时会再问你。':pending?'没有组房间，之前那条消息和这次的新消息都没有发出；下次发信时会再问你。':draft?'没有组房间，消息没有发出；下次发信时会再问你。':'没有组房间，什么都没有改；之后发信时会再问你。';
     case'released':return`选择框没能完成（超时或打不开），没有组房间${unsent}；${draft||pending?'下次发信时':'之后发信时'}会再问你。`;
     case'current':return currentText(outcome);
-    case'blocked':return`没法组成房间：${outcome.plan_reason?planReason(outcome.plan_reason):blockedText(outcome.slots)}${unsent}。处理好后再发一次就会重新组房间；不需要的成员也可以在 nxbridge 配置里关掉。`;
+    case'blocked':return outcome.plan_reason?.startsWith('rules_')?blockedPlanText({reason_code:outcome.plan_reason,reason_member:outcome.reason_member})+(draft?'消息没有发出。':''):
+      `组队暂缓。${outcome.plan_reason?planReason(outcome.plan_reason):blockedText(outcome.slots)}${unsent}。`;
     case'changed':return`你选择的时候成员情况变了，这次没有组成房间${unsent}；再发一次会重新问你。`;
-    case'not_ready':return`没法组成房间：${outcome.user_text}${unsent}。处理好后再发一次就会重新组房间；不需要的成员也可以在 nxbridge 配置里关掉。`;
+    case'not_ready':return`组队暂缓。${outcome.user_text}${unsent}。`;
     case'replaced':return`这个组房间的选择框已经在别处重新打开，这里的选择没有生效${unsent}；请在最新打开的那个选择框里选。`;
     case'held':return`另一个窗口正开着这次组房间的选择框，请到那边选${pending?'；'+clause.slice(1):draft?'；消息先不发出':''}。`;
     case'closed':return`这次组房间已经结束（${outcome.plan_status==='expired'?'已过期':'已取消'}）${unsent}；再发一次会重新问你。`;
@@ -281,6 +335,8 @@ export function formationText(outcome,{draft=false,pending=false}={}){
 }
 
 export function formationModel(outcome,{draft=false,pending=false}={}){
+  if(outcome.plan)return(outcome.status==='queued'?`room plan saved (${outcome.plan.reason_code}); formation continues automatically when ready; no user action needed${outcome.plan.draft_pending?'; original draft will be submitted after formation':''}`:
+    `room plan blocked (${outcome.plan.reason_code})`)+(pending?'; this latest message was not sent or queued':'');
   if(pending&&outcome.status!=='committed'){
 
 
@@ -296,7 +352,8 @@ export function formationModel(outcome,{draft=false,pending=false}={}){
     case'released':return`room not formed (form timed out or unavailable, not a user decline)${unsent}; next send asks again`;
     case'current':return currentModel(outcome);
 
-    case'blocked':return`room not formed: ${outcome.plan_reason?outcome.plan_reason:outcome.slots.map(slot=>`${hostModel(slot.host)} unavailable (${slot.reason_code})`).join(', ')}${unsent}; tell user (they may disable that member in config); never pick or drop members yourself`;
+    case'blocked':return`room formation pending: ${outcome.plan_reason?outcome.plan_reason:outcome.slots.map(slot=>`${hostModel(slot.host)} unavailable (${slot.reason_code})`).join(', ')}${unsent}`+
+      (transient(outcome.plan_reason)||outcome.slots.some(slot=>transient(slot.reason_code))?'; report the pending condition if relevant':'');
 
     case'changed':return`room not formed: members changed while the form was open${unsent}; resend to be asked again`;
 
@@ -325,7 +382,7 @@ export async function formationSend($,response,{interactive=false,agentId}={}){
   const pending=response.pending_draft===true?'draft':response.pending_plan===true?'plan':false;
   const outcome=await formRoom($,response.plan,{interactive,inTurn:true,agentId,...(pending?{prefix:pending==='plan'?PLAN_SEND_PREFIX:PENDING_SEND_PREFIX}:{})});
   const receipt=outcome.status==='committed'?outcome.receipt:undefined;
-  return{success:!pending&&!!receipt&&(receipt.draft_sent===true||!!receipt.draft_message_id),message:formationModel(outcome,{draft:true,pending}),display:formationText(outcome,{draft:true,pending})};
+  return{success:!pending&&(!!receipt&&(receipt.draft_sent===true||!!receipt.draft_message_id)||outcome.status==='queued'&&outcome.plan.draft_pending===true),message:formationModel(outcome,{draft:true,pending}),display:formationText(outcome,{draft:true,pending})};
 }
 const openPrefix=plan=>plan?.pending_draft===true?{prefix:PENDING_OPEN_PREFIX}:{};
 
@@ -333,9 +390,9 @@ export async function formationCommand($,e){
   if(!/^pair\s*$/.test(e.args?.trim()??''))return pairingCommand($,e);
   if(!attestedHuman(e,await inputSource($,e))||formationCap===false)return pairingCommand($,e);
   let plan;
-  try{plan=await call($,FORMATION.ops.prepare,{context:await captureContext($)});}
+  try{plan=await call($,FORMATION.ops.prepare,{context:await captureContext($),...formationClientOptions()});}
   catch(error){if(isCode(error,'unsupported'))return pairingCommand($,e);return{text:'没能打开组房间的选择框：'+(error?.message??String(error))+'。'};}
-  const outcome=await formRoom($,plan,{interactive:true,...openPrefix(plan)});
+  const outcome=await formRoom($,plan,{interactive:true,manage:plan.pending_plan===true,...openPrefix(plan)});
   return outcome.status==='unsupported'?pairingCommand($,e):{text:formationText(outcome)};
 }
 
@@ -356,9 +413,15 @@ export async function formationOpenCall($,e,next,interactive){
   if(!interactive||formationCap===false)return openPartnerCall($,e,next);
   let plan;
   const profiles=requestedProfiles(e.profiles);
-  try{plan=await call($,FORMATION.ops.prepare,{context:await captureContext($),...(profiles?{requested_profiles:profiles}:{})});}
+  try{
+    const fields={context:await captureContext($),...formationClientOptions()};
+    if(e.plan_id){
+      plan=await call($,FORMATION.ops.get,{plan_id:e.plan_id,...fields});
+      if(plan.status==='pending'&&(profiles||stopOf(plan)))plan=await call($,FORMATION.ops.refresh,{plan_id:e.plan_id,version:plan.version,...fields,...(profiles?{requested_profiles:profiles}:{})});
+    }else plan=await call($,FORMATION.ops.prepare,{...fields,...(e.mode?{mode:e.mode}:{}),...(profiles?{requested_profiles:profiles}:{})});
+  }
 
   catch(error){if(isCode(error,'unsupported'))return openPartnerCall($,e,next);return{result:'room form failed: '+modelMessage(error)+'; tell user to type /nxbridge pair'};}
-  const outcome=await formRoom($,plan,{interactive:true,inTurn:true,...openPrefix(plan)});
+  const outcome=await formRoom($,plan,{interactive:true,inTurn:true,manage:!!e.plan_id||plan.pending_plan===true,...openPrefix(plan)});
   return outcome.status==='unsupported'?openPartnerCall($,e,next):{result:formationModel(outcome)};
 }

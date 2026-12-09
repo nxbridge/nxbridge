@@ -1,6 +1,6 @@
 # nxbridge
 
-nxbridge 让同一台电脑上的 Claude Code、Codex CLI 和 Gemini（通过 `agy` 命令行）互相发消息，在同一个“房间”里像平等的同事一样协作。三者地位完全相同，任意两个或三个都可以组成房间。每一方仍然是各自的官方程序，各有自己的上下文和权限。
+nxbridge 让同一台电脑上的 Claude Code、Codex CLI 和 Antigravity CLI 互相发消息，在同一个“房间”里像平等的同事一样协作。三者地位完全相同，任意两个或三个都可以组成房间。每一方仍然是各自的官方程序，各有自己的上下文和权限。
 
 nxbridge 不调用其他模型，不会替你回答审批，也不会把一个成员变成另一个成员的子代理。
 
@@ -36,9 +36,9 @@ nxbridge 不调用其他模型，不会替你回答审批，也不会把一个�
 ## 需要什么
 
 - Node.js 24～26（需要内置的 `node:sqlite`）。
-- 已登录的 Claude Code 和 Codex CLI。Gemini 可选，见下面关于 `agy` 的一条。已测试的版本是 Claude Code 2.1.308、2.1.316、2.1.317、2.1.332 和 2.1.337，Codex 0.164.0 和 0.166.0。版本号带 `-dev` 的 Claude Code 构建按未测试处理，即使数字已达到组房间需要的 2.1.332。组房间需要的版本见下。
+- 已登录的 Claude Code、Codex CLI 和 Antigravity CLI（`agy`，见下面一条）。已测试的版本是 Claude Code 2.1.308、2.1.316、2.1.317、2.1.332 和 2.1.337，Codex 0.164.0 和 0.166.0。版本号带 `-dev` 的 Claude Code 构建按未测试处理，即使数字已达到组房间需要的 2.1.332。组房间需要的版本见下。
 - Codex 至少需要 0.164.0，安装和更新会拒绝更旧或无法识别的版本，并提示升级。Claude 比已测版本旧时，仍以必需能力检查为准。
-- 想让 Gemini 参加，需要装好 `agy`（Gemini 的命令行），并让它能登录：在终端运行一次 `agy acp --login`；也可以按 agy 的说明改用 API key（环境变量 `GEMINI_API_KEY`）或 Google Cloud 凭据。nxbridge 沿用 agy 自己的登录和计费设置，不改动它们；在 Windows 上新设的环境变量，下一次启动 Gemini 时就会用上。nxbridge 先在 PATH 里找 `agy`，再找默认安装位置（Windows 是 `%LOCALAPPDATA%\agy\bin\agy.exe`，其他系统是 `~/.local/bin/agy`）；装在别处时，用配置项 `hosts.agy.binary` 写明完整路径。找不到 `agy` 时，组房间只算 Claude 和 Codex。
+- Antigravity CLI 要装好 `agy` 并能登录：在终端运行一次 `agy acp --login`；也可以按 agy 的说明改用 API key（环境变量 `GEMINI_API_KEY`）或 Google Cloud 凭据。nxbridge 沿用 agy 自己的登录和计费设置，不改动它们；在 Windows 上新设的环境变量，下一次启动 Gemini 时就会用上。nxbridge 先在 PATH 里找 `agy`，再找默认安装位置（Windows 是 `%LOCALAPPDATA%\agy\bin\agy.exe`，其他系统是 `~/.local/bin/agy`）；装在别处时，用配置项 `hosts.agy.binary` 写明完整路径。找不到某个宿主的程序时，组房间不算它，比如找不到 `agy` 就不算 Gemini。
 - 组房间和给房间加成员，需要 Claude Code 2.1.332 或更新的版本，nxbridge 才能确认 Claude 收到了成员规则。版本更早或读不出版本号时，已有的房间照常通信，但这个 Claude 不会组新房间，它所在的房间也不会加入新成员；安装、更新和 `nxbridge doctor` 会提示。升级 Claude Code 后自动恢复。
 - Codex 不管通过 WebSocket 还是 HTTP 连接模型服务（包括自定义中转），都能正常收到消息。
 - 已在 Windows 和 WSL（Ubuntu-22.04）上验证过。其他 Linux 发行版应该可以用，但没有单独测过。

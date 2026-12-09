@@ -1,6 +1,7 @@
 import type { Peer } from '../../types.js';
 import { codexView, claudeView } from './questions.js';
 import {errors} from './model-error.js';
+import {formationStateText} from '../room-formation-view.js';
 import {missingClaudeInboxModelText,missingCodexSocketModelText} from '../../broker/health/runtime-incidents.js';
 import { displayTimestamp } from '../../shared/time.js';
 import type { RuntimeAvailability } from '../../broker/health/contracts.js';
@@ -148,6 +149,8 @@ function modelQuestions(questions:any[],selfId:string,host:string){
 }
 
 export function modelStatus(status:any):Record<string,unknown>{
+  const plan=status.formation_plan??status.self?.formation_plan;
+  const formation=plan?{formation_plan:{...plan,message:formationStateText(plan,'en')}}:{};
   const agy=status.agy?{...status.agy,...(status.agy.status_text?{status_text:{en:status.agy.status_text.en}}:{})}:undefined;
   const agyEnrollment=status.agy_enrollment?{...status.agy_enrollment,
     ...(status.agy_enrollment.status_text?{status_text:{en:status.agy_enrollment.status_text.en}}:{})}:undefined;
@@ -155,7 +158,7 @@ export function modelStatus(status:any):Record<string,unknown>{
     members:status.members,self_member_id:status.self_member_id,capabilities:status.capabilities,
     ...(status.permission_edges?.length?{permission_edges:status.permission_edges}:{}),
     ...(status.lines?{lines:status.lines}:{}),...(status.native_requests?.length?{native_requests:status.native_requests}:{}),
-    ...(agy?{agy}:{}),...(agyEnrollment?{agy_enrollment:agyEnrollment}:{}),
+    ...(agy?{agy}:{}),...(agyEnrollment?{agy_enrollment:agyEnrollment}:{}),...formation,
     ...(status.images?{images:status.images}:{}),...(status.questions?.length?{questions:modelQuestions(status.questions,status.self_member_id,
       status.members?.find((member:any)=>member.member_id===status.self_member_id)?.host)}:{}),
     ...(status.notes?.length?{notes:status.notes}:{})};
@@ -187,6 +190,7 @@ export function modelStatus(status:any):Record<string,unknown>{
   const windowRecovery=status.window_recovery,pairLoss=status.pair_lost?pairLossClockView(status.pair_lost):undefined;
   const replacement=pairLoss?.replacement;
   return{paired:status.paired,...(status.capabilities?{capabilities:status.capabilities}:{}),...(status.notes?.length?{notes:status.notes}:{}),
+    ...formation,
     ...(status.promotion_hold?{promotion_hold:status.promotion_hold}:{}),
     ...(agyEnrollment?{agy_enrollment:agyEnrollment}:{}),
     ...(status.incidents?.length?{incidents:status.incidents.map(incidentClockView)}:{}),

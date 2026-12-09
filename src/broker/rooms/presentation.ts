@@ -3,9 +3,13 @@ import type {Store} from '../../storage/store.js';
 import type {RoomReceiptToken} from '../../hosts/host-contract.js';
 import {roomReplyHint} from '../../integration/room-copy.js';
 import {memberDisplayName} from '../../shared/host-metadata.js';
+import {SHORT_MESSAGE_ID_MIN} from '../../shared/message-ids.js';
 import {hostLabel,type Peer} from '../../types.js';
+import {shortRoomMessageId} from './message-ids.js';
 
 export type RoomRouteMember=Pick<Peer,'host'>&Partial<Pick<Peer,'id'|'name'|'owner'>>;
+export interface RoomHeaderOptions {shortIds?:boolean;omitReplyHint?:boolean}
+export interface ReceivedRoomMessageOptions {shortMessageId?:boolean;shortRefs?:boolean}
 
 export function roomMemberName(member:RoomRouteMember):string{
   return memberDisplayName(member);
@@ -25,21 +29,38 @@ export function roomAlias(store:Store,roomId:string,peerId:string):string{
     name:peer.id;
 }
 
-export function roomHeader(store:Store,message:RoomMessage,delivery:RoomDelivery,receipt?:RoomReceiptToken):string{
+export function roomHeader(store:Store,message:RoomMessage,delivery:RoomDelivery,receipt?:RoomReceiptToken,options:RoomHeaderOptions={}):string{
   const from=roomAlias(store,message.roomId,message.senderId);
   const names=store.rooms.deliveries(message.id).filter(copy=>copy.addressed).map(copy=>roomAlias(store,message.roomId,copy.peerId));
   const to=message.intent==='operator'?'op':message.broadcast?'all':names.join(',')||'none';
-  const parent=message.inReplyTo?' '+(store.rooms.room(message.roomId)!.kind==='room'?'re=':'in_reply_to=')+message.inReplyTo:'';
-  return`[nxbridge message_id=${message.id} from ${JSON.stringify(from)} to ${JSON.stringify(to)} topic ${message.topicId?.slice(0,8)??'-'}${message.intent==='close'?' intent=close':''}${delivery.replyRequired?' reply_expected':''}${parent}${receipt?' room_receipt='+receipt.id+' room_anchor='+receipt.anchor:''}; ${roomReplyHint(store.peer(delivery.peerId).host,from,message.id)}]`;
+  const id=options.shortIds?shortRoomMessageId(store,message.roomId,message.id):message.id;
+  const replyId=message.inReplyTo?(options.shortIds?shortRoomMessageId(store,message.roomId,message.inReplyTo):message.inReplyTo):undefined;
+  const parent=replyId?' '+(store.rooms.room(message.roomId)!.kind==='room'?'re=':'in_reply_to=')+replyId:'';
+  const topic=!message.inReplyTo&&message.topicId?' topic '+message.topicId.slice(0,8):'';
+  const hint=options.omitReplyHint?'':'; '+roomReplyHint(store.peer(delivery.peerId).host,from,message.id);
+  return`[nxbridge message_id=${id} from ${JSON.stringify(from)} to ${JSON.stringify(to)}${topic}${message.intent==='close'?' intent=close':''}${delivery.replyRequired?' reply_expected':''}${parent}${receipt?' room_receipt='+receipt.id+' room_anchor='+receipt.anchor:''}${hint}]`;
 }
 
-export function receivedRoomMessage(store:Store,message:RoomMessage,delivery:RoomDelivery,body=message.body){
-  return{message_id:message.id,room_id:message.roomId,topic_id:message.topicId,
-    from:roomAlias(store,message.roomId,message.senderId),sender_member_id:message.senderId,
-    to:store.rooms.deliveries(message.id).filter(copy=>copy.addressed).map(copy=>roomAlias(store,message.roomId,copy.peerId)),
-    addressed:delivery.addressed,reply_expected:delivery.replyRequired,intent:message.intent,
-    ...(message.inReplyTo?{in_reply_to:message.inReplyTo,reply_source:message.replySource}:{}),
-    message:body,header:roomHeader(store,message,delivery),image_refs:message.attachments.map(attachment=>attachment.ref)};
+
+export function receivedRoomMessage(store:Store,message:RoomMessage,delivery:RoomDelivery,body=message.body,options:ReceivedRoomMessageOptions={}){
+  const names=store.rooms.deliveries(message.id).filter(copy=>copy.addressed).map(copy=>roomAlias(store,message.roomId,copy.peerId));
+  const to=message.intent==='operator'?'op':message.broadcast?'all':names;
+  const id=options.shortMessageId?shortRoomMessageId(store,message.roomId,message.id):message.id;
+  const inReplyTo=message.inReplyTo?(options.shortRefs?shortRoomMessageId(store,message.roomId,message.inReplyTo):message.inReplyTo):undefined;
+  const topicId=!message.inReplyTo&&message.topicId?(options.shortRefs?message.topicId.slice(0,8):message.topicId):undefined;
+  const imageRefs=message.attachments.map(attachment=>attachment.ref);
+  return{
+    message_id:id,
+    from:roomAlias(store,message.roomId,message.senderId),
+    to,
+    ...(delivery.addressed?{addressed:true as const}:{}),
+    ...(delivery.replyRequired?{reply_expected:true as const}:{}),
+    ...(message.intent!=='message'?{intent:message.intent}:{}),
+    ...(topicId?{topic_id:topicId}:{}),
+    ...(inReplyTo?{in_reply_to:inReplyTo,...(message.replySource!=='explicit'?{reply_source:message.replySource}:{})}:{}),
+    message:body,
+    ...(imageRefs.length?{image_refs:imageRefs}:{}),
+  };
 }
 
 export function roomInboxBatchHeader(header:string,messageIds:readonly string[]):string{
@@ -51,5 +72,6 @@ export function roomInboxReceipt(header:string):{messageId:string;roomReceipt:Ro
   if(/[\r\n]/.test(header)||!header.endsWith(']'))return;
   const opening=/^\[nxbridge (?:message_id=|system_notice source=[\w-]+ notice_id=)([\w:.-]+)(?: |\])/.exec(header);
   const token=/ room_receipt=([\w-]+) room_anchor=([\w:.-]+)(?:;|\])/.exec(header);
-  if(opening&&token&&opening[1]===token[2])return{messageId:opening[1]!,roomReceipt:{id:token[1]!,anchor:token[2]!}};
+  if(opening&&token&&(opening[1]===token[2]||opening[1]!.length>=SHORT_MESSAGE_ID_MIN&&token[2]!.startsWith(opening[1]!)))
+    return{messageId:token[2]!,roomReceipt:{id:token[1]!,anchor:token[2]!}};
 }

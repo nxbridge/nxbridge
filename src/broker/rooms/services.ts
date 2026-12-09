@@ -21,6 +21,8 @@ import {RoomInstructions,type MemberRulesComposer} from './instructions.js';
 import {observedMemberFacts} from './member-facts.js';
 import {RoomReplyDuties} from './reply-duties.js';
 import {receivedRoomMessage} from './presentation.js';
+import {agyTaskContext} from './agy-context.js';
+import {resolveRoomMessageId} from './message-ids.js';
 import type {RoomContext} from './coordinator.js';
 import type {CodexFunctionOutput} from '../../hosts/host-contract.js';
 import type {RoomInjectionOutput} from '../../hosts/codex/codex-direct.js';
@@ -36,7 +38,7 @@ export interface RoomServicePorts extends Omit<RoomRuntimePorts,'renderCodex'> {
   userRequestEnded(origin:AgyUserOrigin,id:string,roomId:string):void;
   deliveryHeld(message:RoomMessage,delivery:import('../../shared/room-model.js').RoomDelivery,code:string,recoveryPossible?:true):void;
   recoveryBlocked?(senderId:string,route:AgyRoute,code:AgyRecoveryBlock):void;
-  notices?(peer:Peer,endpoint:Endpoint):readonly RuntimeNotice[];
+  notices?(peer:Peer,endpoint:Endpoint,draining?:true):readonly RuntimeNotice[];
   memberViews?(roomId:string):readonly RoomMemberView[];
   replyOwed?(waitingMemberId:string,id:string,message:string):void;
   recoveryFacts?(route:AgyRoute):string|undefined;
@@ -51,6 +53,12 @@ export class RoomServices {
   readonly instructions:RoomInstructions;
   readonly replyDuties:RoomReplyDuties;
   private readonly agyOpen=new Map<string,AgyOpenResult>();
+  private readonly agyDeliveredFacts=new Map<string,string>();
+  private readonly agyPendingFacts=new Map<string,string>();
+
+  private agyFactsKey(route:AgyRoute):string{
+    return [route.roomId,route.membershipId,route.generation,route.sessionId].join(':');
+  }
 
   constructor(private store:Store,config:BridgeConfig,private adapters:Adapters,home:string,ports:RoomServicePorts,rules?:MemberRulesComposer){
     this.nativeUser=new NativeRoomUser(store,ports.userRequest,ports.userRequestEnded);
@@ -70,6 +78,7 @@ export class RoomServices {
     }});
     this.runtime=new RoomRuntime(store,adapters.claude,{...ports,
       automaticAllowed:async(peer,endpoint)=>!await this.imageWakePaused(peer,endpoint),
+      rulesAdopted:peer=>this.instructions.adopted(peer),
       exposeImages:(peer,endpoint,turnId,scopes)=>{
         this.images.exposed(peer,endpoint,turnId,scopes);
         ports.exposeImages?.(peer,endpoint,turnId,scopes);
@@ -83,27 +92,39 @@ export class RoomServices {
       registered:(open,peer)=>this.registerAgy(open,peer),
       rulesSubmitting:(route,rules)=>rules?this.instructions.submitAgy(route,rules):this.instructions.agyReadyWithoutRules(route),
       rulesSettled:(route,rules,observed)=>this.instructions.settleAgy(route,rules,observed),
-      completed:route=>this.replyDuties.ended(store.peer(route.memberId)),
+      completed:route=>{
+        const key=this.agyFactsKey(route),pending=this.agyPendingFacts.get(key);
+        this.agyPendingFacts.delete(key);
+        if(pending)this.agyDeliveredFacts.set(key,pending);
+        this.replyDuties.ended(store.peer(route.memberId));
+      },
       imageRejected:(route,scopes,rejection)=>{
         const peer=store.peer(route.memberId);
         for(const scope of scopes)this.images.recordNativeRejection(peer,scope,rejection);
       },
       render:async(open,originals,contextRecovery)=>{
+        const factsRouteKey=this.agyFactsKey(open.route);
+        this.agyPendingFacts.delete(factsRouteKey);
         const peer=store.peer(open.route.memberId),endpoint=store.endpoint(peer.id);
         if(!endpoint||await this.images.wakePaused(peer,endpoint,'agy-acp'))throw new BridgeError('image_scope_paused','该原生线路的图片输入已被模型服务拒绝。');
         const prepared=this.instructions.prepareAgy(open.route,contextRecovery),recovery=contextRecovery&&ports.recoveryFacts?.(open.route);
         if(contextRecovery&&(!recovery||!prepared))throw new BridgeError('agy_context_recovery_unavailable','暂时无法准备 AGY 的恢复上下文。');
         const prefix=[prepared?.text,recovery].filter(Boolean).join('\n\n'),rows=[];
         const textLimit=IMAGE_LIMITS.textBytes-(prefix?Buffer.byteLength(prefix):0);
-        const memberFacts=ports.memberViews?.(open.route.roomId).map(({member_id,model,model_family,user_window})=>
+        const rawFacts=ports.memberViews?.(open.route.roomId).map(({member_id,model,model_family,user_window})=>
           ({member_id,model,model_family,user_window}));
+        const factsSnapshot=rawFacts?.length?JSON.stringify(rawFacts):undefined;
+        const needFacts=!!factsSnapshot&&(contextRecovery===true||this.agyDeliveredFacts.get(factsRouteKey)!==factsSnapshot);
 
-        const packet=(messages:unknown[],facts=memberFacts)=>JSON.stringify({room_id:open.route.roomId,messages,
+        const packet=(messages:unknown[],facts=needFacts?rawFacts:undefined,context?:ReturnType<typeof agyTaskContext>)=>JSON.stringify({room_id:open.route.roomId,
+          ...(context?.operator&&!context.observed.some(message=>message.intent==='operator')?{latest_observed_op:context.operator}:{}),
+          ...(context?.observed.length?{current_context:{newer_than:context.newerThan,purpose:'already observed; apply newer state, do not repeat completed work',messages:context.observed}}:{}),
+          ...(context?.line?{newer_pending:context.line}:{}),messages,
           ...(facts?.length?{member_facts:facts}:{})});
-        let facts=memberFacts;
+        let facts=needFacts?rawFacts:undefined;
         const selected=[];
         for(const original of originals){
-          const row=receivedRoomMessage(store,original.message,original.delivery,ports.body(original.message));
+          const row=receivedRoomMessage(store,original.message,original.delivery,ports.body(original.message),{shortMessageId:true,shortRefs:true});
           let bytes=Buffer.byteLength(packet([...rows,row],facts));
           if(!selected.length&&facts?.length&&bytes>textLimit){
             facts=[];
@@ -115,10 +136,18 @@ export class RoomServices {
           }
           selected.push(original);rows.push(row);
         }
+        const context=agyTaskContext(store,open.route,selected);
+
+        while(context.observed.length&&Buffer.byteLength(packet(rows,facts,context))>textLimit)context.observed.shift();
+        if(Buffer.byteLength(packet(rows,facts,context))>textLimit&&facts?.length)facts=[];
+        if(Buffer.byteLength(packet(rows,facts,context))>textLimit)context.line=undefined;
+        if(Buffer.byteLength(packet(rows,facts,context))>textLimit)context.operator=undefined;
         const messages=selected.map(original=>original.message);
-        const text=packet(rows,facts);
+        const text=packet(rows,facts,context);
         const prepend=(wire:unknown)=>prefix?[{type:'text' as const,text:prefix},...wire as import('../../hosts/agy/contracts.js').AgyPromptContent[]]:wire;
         const rendered=await this.images.render(peer,endpoint,'agy-acp',text,this.assets(peer,messages),prepend);
+        if(facts?.length&&factsSnapshot)this.agyPendingFacts.set(factsRouteKey,factsSnapshot);
+        else this.agyPendingFacts.delete(factsRouteKey);
         return{content:prepend(rendered.wire) as import('../../hosts/agy/contracts.js').AgyPromptContent[],count:selected.length,imageScope:rendered.scopeRevision,
           ...(prepared?.adoption?{rules:prepared.adoption}:{}),contextRecovery};
       },
@@ -132,7 +161,12 @@ export class RoomServices {
     this.store.saveEndpoint({peerId:peer.id,mode:'agy-acp',address:'agy:'+open.route.generation,epoch:open.route.generation,
       runtimeId:open.route.generation,pid:native?.pid??null,procStart:native?.startedAt??null,seenAt:Date.now(),active:true,roomCapability:1,
       ...neutralRuleCapability(this.instructions.revision)});
-    this.store.afterCommit('agy_room_open',()=>this.agyOpen.set(peer.id,open));
+    this.store.afterCommit('agy_room_open',()=>{
+      this.agyOpen.set(peer.id,open);
+      const currentKey=this.agyFactsKey(open.route),prefix=open.route.roomId+':'+open.route.membershipId+':';
+      for(const map of [this.agyDeliveredFacts,this.agyPendingFacts])
+        for(const key of map.keys())if(key.startsWith(prefix)&&key!==currentKey)map.delete(key);
+    });
     const profile=this.adapters.agy.modelProfile(peer);
     this.store.updatePeer(peer.id,{model:profile.model,effort:profile.effort});
   }
@@ -167,7 +201,13 @@ export class RoomServices {
     if(!value||typeof value!=='object')return value;
     const peer=this.store.resolve(actor);if(!peer)return value;
     const result=value as {messages?:{message_id?:string;id?:string}[]};
-    const messages=(result.messages??[]).flatMap(row=>{const message=this.store.rooms.message(row.message_id??row.id??'');return message?[message]:[];});
+    const roomId=this.store.cooperationFor(peer.id)?.id;
+    const messages=(result.messages??[]).flatMap(row=>{
+      const ref=row.message_id??row.id??'';
+      let message=this.store.rooms.message(ref);
+      if(!message&&roomId&&ref){const resolved=resolveRoomMessageId(this.store,roomId,ref);if(resolved.status==='ok')message=resolved.message;}
+      return message?[message]:[];
+    });
     if(!messages.some(message=>message.attachments.length)&&!selectedRefs?.length)return value;
 
     const refs=[...new Set(messages.flatMap(message=>message.attachments.map(attachment=>attachment.ref)))];
@@ -199,6 +239,7 @@ export class RoomServices {
   }
 
   poll():void{this.runtime.poll();this.agy.poll();}
+  drain(paused:boolean):void{this.runtime.drain(paused);this.agy.drain(paused);}
   handoffReady():boolean{return this.runtime.handoffReady()&&this.agy.handoffReady();}
   async stop(releaseOwned:boolean):Promise<void>{this.nativeUser.close();await this.agy.stop(releaseOwned);await this.runtime.stop();}
   status(peer:Peer){

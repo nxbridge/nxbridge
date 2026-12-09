@@ -57,6 +57,13 @@ export class RoomInstructions {
     return !state.pending&&!state.uncertain&&!state.suspendedFamily&&state.confirmed?.revision===next.revision&&state.confirmed.family===next.family;
   }
 
+  ruleReceiptPending(peer:Peer):boolean{
+    const next=this.snapshot(peer);if(!next)return false;
+    const state=this.state(next),pending=state.pending;
+    return !!pending&&!state.uncertain&&pending.revision===next.revision&&pending.family===next.family&&
+      (pending.until===undefined?peer.host==='agy'&&peer.state==='busy':pending.until>Date.now());
+  }
+
   private full(host:Host,next:MemberRuleAdoption):string{
     return memberRulesHeader(next.revision)+
       this.rules!.composeMemberRules(host,next.family);

@@ -47,6 +47,11 @@ export interface AgyOpenInput {
 }
 
 export type AgyReadyState = 'ready' | 'busy' | 'waiting_user' | 'held' | 'offline';
+export interface AgyTurnProgress {
+  readonly kind:'submitted'|'thinking'|'tool'|'response';
+
+  readonly at:number;
+}
 export type AgyRecoveryBlock='agy_recovery_close_unverified'|'agy_recovery_close_unsupported'|'agy_recovery_already_used'
   |'agy_recovery_active_tools'|'agy_recovery_config_unverified';
 export type AgyHeldRecovery='available'|Exclude<AgyRecoveryBlock,'agy_recovery_close_unverified'>;
@@ -123,6 +128,8 @@ export interface AgyHostOps {
 
   activateOwned(route:AgyRoute):void;
   sendOwned(route: AgyRoute, input: AgyPromptInput): Promise<AgyPromptReceipt>;
+
+  turnProgress(route:AgyRoute):AgyTurnProgress|undefined;
   compactIdle(route: AgyRoute, authorize: () => boolean): Promise<AgyPromptReceipt | undefined>;
   contextRecoveryNeeded(route: AgyRoute): true | undefined;
   answerNative(route: AgyRoute, requestKey: string, input: AgyNativeReplyInput): Promise<AgyNativeReplyReceipt>;

@@ -263,6 +263,40 @@ test('信息通知等原文带入同一原生结果，行动通知单独唤醒�
   assert.deepEqual(JSON.parse(f.wires[1]!.output as string).messages,[]);
 });
 
+test('派工作业排入微任务后开始排空，不再为新原文恢复后台',async t=>{
+  let recoveries=0;
+  const f=setup(t,{allowed:peer=>peer.sessionId==='x',recover:async()=>{recoveries++;}});
+  f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'offline'});f.store.deactivate(f.x.id);
+  const work=f.send(f.c,'before-drain');
+  f.runtime.poll();f.runtime.drain(true);await settle(f.runtime);
+  assert.equal(recoveries,0);assert.equal(f.delivery(work.id).attempts,0);
+  f.runtime.drain(false);f.runtime.poll();await settle(f.runtime);
+  assert.equal(recoveries,1);
+});
+
+for(const host of ['claude','codex'] as const)test('排空保留当前用户请求的兜底通知，原文和其他通知仍排队：'+host,async t=>{
+  const session=host==='claude'?'c':'x',facts=new Map<string,RuntimeNotice>(),outcomes=new Map<string,RuntimeNotice['state']>();
+  const f=setup(t,{
+    allowed:peer=>peer.sessionId===session,
+    notices:(_peer,_endpoint,draining)=>[...facts.values()].filter(notice=>
+      (!outcomes.has(notice.id)||outcomes.get(notice.id)==='pending')&&(!draining||notice.kind==='room:native_user')),
+    prepareNotice:(_peer,id)=>{const notice=facts.get(id);if(notice)outcomes.set(id,'unknown');return notice;},
+    noticeOutcome:(_peer,id,state)=>outcomes.set(id,state),noticeCanContinue:()=>true,
+  });
+  const recipient=host==='claude'?f.c:f.x,sender=host==='claude'?f.x:f.c,work=f.send(sender,'queued-work',recipient);
+  facts.set('ordinary',{id:'ordinary',kind:'room:member_joined',state:'pending',message:'普通提醒',wake:true});
+  f.runtime.drain(true);f.runtime.poll();await settle(f.runtime);
+  assert.equal(f.wires.length+f.claude.delivered.length,0);
+  facts.set('approval',{id:'approval',kind:'room:native_user',state:'pending',message:'当前轮次的用户请求',wake:true});
+  f.runtime.poll();await settle(f.runtime);
+  assert.equal(f.delivery(work.id,recipient).state,'accepted');assert.equal(f.delivery(work.id,recipient).attempts,0);
+  const wire=host==='claude'?f.claude.delivered[0]!.body:JSON.stringify(f.wires[0]!.output);
+  assert.match(wire,/当前轮次的用户请求/);assert.doesNotMatch(wire,/原文 queued-work|普通提醒/);
+  assert.equal(outcomes.has('ordinary'),false);
+  f.runtime.drain(false);f.runtime.poll();await settle(f.runtime);
+  assert.equal(f.delivery(work.id,recipient).attempts,1);
+});
+
 type WakeWork='none'|'progress'|'addressed'|'backlog';
 function wakeFixture(t:TestContext,host:'claude'|'codex',work:WakeWork,options:Partial<RoomRuntimePorts>={}){
   const receiverSession=host==='claude'?'c':'x';

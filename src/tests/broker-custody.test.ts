@@ -123,6 +123,28 @@ function holdNativeProbe(f:ReturnType<typeof fixture>,entered:ReturnType<typeof 
   };
 }
 
+test('房间先排空时工具仍可结算；取消交接恢复派工，再次交接才封存',async t=>{
+  const f=fixture(t),abort=new AbortController();
+  let idle=false,draining=false,committed=false;
+  const internal=f.broker as unknown as {scheduling:boolean;armSchedulers():void;roomServices:{drain(paused:boolean):void;handoffReady():boolean}};
+  internal.roomServices={drain:paused=>{draining=paused;},handoffReady:()=>idle};
+  internal.scheduling=true;
+  const arms=t.mock.method(internal,'armSchedulers',()=>{});
+  const pending=assert.rejects(f.broker.sealForHandoff({updateId:'room-wait',signal:abort.signal,
+    commit:()=>{committed=true;}}),{code:'handoff_drain_interrupted'});
+  assert.equal(draining,true);assert.equal(f.codex.paused,false);
+  await f.broker.dispatch('ping',{});
+  await assert.rejects(f.broker.sealForHandoff({updateId:'concurrent',signal:new AbortController().signal,commit:()=>{}}),{code:'handoff_busy'});
+  abort.abort();await pending;
+  assert.equal(draining,false);assert.equal(committed,false);assert.equal(f.codex.paused,false);
+  assert.equal(arms.mock.callCount(),0);
+  await f.broker.dispatch('ping',{});
+  idle=true;
+  (await f.broker.sealForHandoff({updateId:'room-ready',signal:new AbortController().signal,
+    commit:()=>{committed=true;}})).close();
+  assert.equal(committed,true);
+});
+
 test('封存等待公开请求和 Mod 的实际内层工作，丢弃迟到生产者写入',async t=>{
   const f=fixture(t),actual=barrier(),outer=barrier(),entered=barrier();
 

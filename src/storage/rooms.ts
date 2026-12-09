@@ -105,9 +105,17 @@ export class RoomLedger {
       JOIN rooms r ON r.id=d.room_id WHERE d.peer_id=? AND m.left_at IS NULL AND r.archived=0 AND r.paused=0
       AND d.eligibility='ready' AND d.state='accepted' LIMIT 1`).get(peerId);
   }
-  messageIdsStartingWith(roomId:string,prefix:string):string[]{
-    return statement(this.db,`SELECT id FROM room_messages WHERE room_id=? AND substr(id,1,length(?))=? ORDER BY accepted_order LIMIT 2`)
-      .all(roomId,prefix,prefix).map(row=>row.id as string);
+  messageIdsStartingWith(roomId:string,prefix:string,limit=2):string[]{
+    return statement(this.db,`SELECT id FROM room_messages WHERE room_id=? AND substr(id,1,length(?))=? ORDER BY accepted_order LIMIT ?`)
+      .all(roomId,prefix,prefix,limit).map(row=>row.id as string);
+  }
+  messageIdPageStartingWith(roomId:string,prefix:string,afterOrder:number|undefined,limit:number):{id:string;order:number}[]{
+    const rows=afterOrder===undefined
+      ?statement(this.db,`SELECT id,accepted_order FROM room_messages WHERE room_id=? AND substr(id,1,length(?))=? ORDER BY accepted_order LIMIT ?`)
+        .all(roomId,prefix,prefix,limit)
+      :statement(this.db,`SELECT id,accepted_order FROM room_messages WHERE room_id=? AND substr(id,1,length(?))=? AND accepted_order>? ORDER BY accepted_order LIMIT ?`)
+        .all(roomId,prefix,prefix,afterOrder,limit);
+    return rows.map(row=>({id:row.id as string,order:Number(row.accepted_order)}));
   }
   owedReplies(roomId:string,peerId:string,senderIds:readonly string[]):string[]{
     return statement(this.db,`SELECT m.id ${replyDutySource} AND d.room_id=? AND d.peer_id=?
@@ -338,6 +346,21 @@ export class RoomLedger {
     return statement(this.db,'SELECT '+messageFields+' FROM room_messages m WHERE m.room_id=?'+
       (before===undefined?'':' AND m.accepted_order<?')+' ORDER BY m.accepted_order DESC LIMIT ?')
       .all(roomId,...(before===undefined?[]:[before]),limit).map(messageFrom).reverse();
+  }
+  taskTopics(originals:readonly Pick<RoomMessage,'id'|'topicId'>[]):string[]{
+
+    const children=statement(this.db,'SELECT DISTINCT topic_id FROM room_messages WHERE in_reply_to IN ('+
+      originals.map(()=>'?').join(',')+') AND topic_id IS NOT NULL').all(...originals.map(original=>original.id));
+    return [...new Set([...originals.flatMap(original=>original.topicId?[original.topicId]:[]),...children.map(row=>row.topic_id as string)])];
+  }
+  observedTaskContext(membershipId:string,after:number,topics:readonly string[]):RoomMessage[]{
+    const base='SELECT '+messageFields+` FROM room_messages m
+      JOIN message_recipients d ON d.message_id=m.id WHERE d.membership_id=? AND d.eligibility='ready'
+      AND d.state IN ('contextObserved','responded') AND m.accepted_order>? AND `;
+    const operator=statement(this.db,base+"m.intent='operator' ORDER BY m.accepted_order DESC LIMIT 1").all(membershipId,after).map(messageFrom);
+    const related=topics.length?statement(this.db,base+"m.intent<>'operator' AND m.topic_id IN ("+topics.map(()=>'?').join(',')+
+      ') ORDER BY m.accepted_order DESC LIMIT 3').all(membershipId,after,...topics).map(messageFrom):[];
+    return [...related,...operator].sort((left,right)=>left.order-right.order);
   }
   recoveryIds(roomId:string,membershipId:string):{recent:string[];outstanding:string[]}{
     const recent=statement(this.db,`SELECT m.id FROM room_messages m

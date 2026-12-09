@@ -1,4 +1,5 @@
 import {HOST_METADATA} from '../shared/host-metadata.js';
+import {formationRuleReasons} from '../shared/room-formation.js';
 import type {RoomFormationCandidate,RoomFormationMemberReceipt,RoomFormationPlan,RoomFormationReceipt,RoomFormationSlot} from '../shared/room-formation.js';
 
 export function formationQuestions(plan:RoomFormationPlan){
@@ -21,7 +22,7 @@ function formationOption(slot:RoomFormationSlot,{key,kind,facts}:RoomFormationCa
   if(kind==='attach'){
     const project=facts.cwd?.split(/[\\/]/).filter(Boolean).at(-1);
     return{key,label:`已打开的窗口「${name}」`,description:[project&&oneLine(project),at&&'最近活动 '+at,
-      facts.rules_ready===false&&'这个窗口还没换上新规则，选它这次组不成房间'].filter(Boolean).join(' · ')};
+      facts.rules_ready===false&&'尚未确认收到协作规则'].filter(Boolean).join(' · ')};
   }
   if(kind==='restore')return{key,label:`接回之前的后台 ${host}「${name}」`,
     description:'接着它原来的会话，保留之前的上下文'+(at?' · 上次活动 '+at:'')};
@@ -31,6 +32,42 @@ function formationOption(slot:RoomFormationSlot,{key,kind,facts}:RoomFormationCa
 
 export const blockedFormation=(plan:RoomFormationPlan)=>plan.slots.some(slot=>slot.mode==='unavailable')||
   !!plan.reason_code&&plan.reason_code!=='formation_pending';
+
+const holdText:Record<string,{zh:string;en:string}>={
+  ...formationRuleReasons,
+  waiting_rules:{zh:'成员还在确认协作规则',en:'members are confirming the collaboration rules'},
+  room_promotion_pending:{zh:'还在等之前的消息确认送达，原来的配对照常可用',en:'a previous native delivery still needs its receipt; the pair remains usable'},
+  room_promotion_unverified:{zh:'之前的原生投递缺少可核实的回执或退役凭据，原来的配对照常可用',en:'a previous native delivery lacks a verifiable receipt or retirement evidence; the pair remains usable'},
+  formation_launch_pending:{zh:'之前的后台启动或回收仍在核对',en:'a previous background launch or retirement is still unverified'},
+  formation_candidate_not_ready:{zh:'所选窗口尚未确认收到协作规则',en:'the chosen window has not confirmed adoption of the collaboration rules'},
+  member_disabled:{zh:'成员已停用',en:'a member is disabled'},
+  host_disabled:{zh:'宿主已停用',en:'a host is disabled'},
+  formation_host_missing:{zh:'计划中的宿主启动入口已不可用',en:'a host in the plan is no longer installed'},
+  formation_changed:{zh:'候选、成员名单或启动配置已改变',en:'a candidate, roster or launch configuration changed'},
+  formation_origin_changed:{zh:'原发起窗口或对话已改变',en:'the requesting window or conversation changed'},
+  image_ref_unavailable:{zh:'原消息的图片引用已失效',en:'the original draft attachment is no longer available'},
+  room_paused:{zh:'房间已暂停',en:'the room was paused'},
+};
+
+export function formationHoldText(code:string|undefined,language:'zh'|'en'):string{
+  return code?holdText[code]?.[language]??code:language==='zh'?'组队条件尚未满足':'formation prerequisites are pending';
+}
+
+type FormationStatusView={status:RoomFormationPlan['status'];reason_code?:string;reason_member?:string;draft_pending?:boolean};
+export function blockedFormationText(plan:Pick<RoomFormationPlan,'reason_code'|'reason_member'>):string{
+  const reason=formationHoldText(plan.reason_code,'zh'),member=oneLine(plan.reason_member??'房间成员');
+  return plan.reason_code?.startsWith('rules_')?`这次组不成房间：${member}换不上新规则（${reason}）。`:`组队暂缓。${reason}。`;
+}
+
+export function formationStateText(plan:FormationStatusView,language:'zh'|'en'):string|undefined{
+  const reason=formationHoldText(plan.reason_code,language);
+  if(plan.status==='queued'){
+    if(language==='en')return `Room plan saved. Waiting while ${reason}. Formation continues automatically when ready; no action is needed.${plan.draft_pending?' The original draft will be submitted when the room is formed.':''}`;
+    const waiting=plan.reason_code==='waiting_rules'?`等${oneLine(plan.reason_member??'房间成员')}换上新规则后自动完成，无需操作`:`${reason}。条件满足后自动完成，无需操作`;
+    return `已排队：${waiting}。${plan.draft_pending?'你的消息已保存，房间组好后自动发出。':''}`;
+  }
+  if(plan.status==='blocked')return language==='zh'?blockedFormationText(plan):`The room plan is blocked. ${reason}.`;
+}
 
 export function priorFormationPrompt(pendingDraft:boolean,fromSend=false):string{
   if(pendingDraft)return fromSend?

@@ -6,7 +6,7 @@ import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import test, {type TestContext} from 'node:test';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
-import type {AgyNativeRequest, AgyOpenInput, AgyPromptInput, AgyPromptReceipt, AgyRuntimeEvents} from '../hosts/agy/contracts.js';
+import type {AgyNativeRequest, AgyOpenInput, AgyPromptInput, AgyPromptReceipt, AgyRoute, AgyRuntimeEvents} from '../hosts/agy/contracts.js';
 import {AgyStdio,openAgyStdio} from '../hosts/agy/stdio.js';
 import {encodePeerMessage} from '../hosts/claude/claude-inbox.js';
 import {inboundAdmission} from '../hosts/claude/claude-inbound.js';
@@ -15,6 +15,8 @@ import {processIdentity} from '../process/process.js';
 import {Store} from '../storage/store.js';
 import {deliveryHealthKey,type RuntimeNotice} from '../broker/health/contracts.js';
 import {AgyRoomRuntime,type AgyRoomPorts} from '../broker/rooms/agy-runtime.js';
+import {randomUUID} from 'node:crypto';
+import {agyTaskContext} from '../broker/rooms/agy-context.js';
 import {formationActivation,reserveFormationActivation} from '../broker/rooms/formation-activation.js';
 import {PartnerProfiles} from '../broker/profiles/partner-profile.js';
 import {Broker,type Adapters} from '../broker/coordinator.js';
@@ -112,6 +114,7 @@ createInterface({input:process.stdin}).on('close',()=>bridge?.stdin.end()).on('l
     case 'session/prompt':
       promptId=request.id;
       promptCount++;
+      if(mode==='passive-progress')break;
       if(mode.startsWith('compact-')){
         if(request.params.prompt[0]?.text==='/compact'){
           if(mode==='compact-permission'){nativePermission('compact-permission');break;}
@@ -170,6 +173,30 @@ createInterface({input:process.stdin}).on('close',()=>bridge?.stdin.end()).on('l
     case 'session/cancel':
       if(mode!=='native') finish('cancelled');
       break;
+    case '_fixture/progress': {
+      const chunk={content:{type:'text',text:'private-chunk'}};
+      switch(request.params.phase){
+        case 'ignored':
+          send({method:'session/update',params:{sessionId:'other-session',update:{sessionUpdate:'agent_message_chunk',...chunk}}});
+          send(update('usage_update',{used:100,size:200}));
+          break;
+        case 'thinking': send(update('agent_thought_chunk',chunk));break;
+        case 'tool':
+          send(update('tool_call',{toolCallId:'private-tool-id',title:'private-title',status:'in_progress',
+            rawInput:{command:'private-args'},locations:[{path:'private-file'}]}));
+          break;
+        case 'response': send(update('agent_message_chunk',chunk));break;
+        case 'tool_done':
+          send(update('tool_call_update',{toolCallId:'private-tool-id',status:'completed',rawOutput:'private-log'}));
+          break;
+        case 'complete':
+          batch({id:promptId,result:{stopReason:'end_turn'}},update('agent_message_chunk',chunk));
+          break;
+        case 'disconnect': process.exit(0);
+      }
+      reply({});
+      break;
+    }
     case '_fixture/complete_tool':
       if(mode==='background-exits')send(update('tool_call_update',{toolCallId:'background',status:'failed'}));
       if(mode==='load-activity')send(update('tool_call_update',{toolCallId:'live',status:'completed'}));
@@ -349,6 +376,64 @@ function roomFixture(t:TestContext,modes:string[],options:Partial<AgyRoomPorts>=
   };
   return{...f,store,config,adapter,runtime,pair,promote,send,held};
 }
+
+test('AGY 房间只读取当前 ACP 轮次的进度，不唤醒成员或保存原生内容',async t=>{
+  let wakes=0,route:AgyRoute|undefined;
+  const f=roomFixture(t,['passive-progress'],{wake:()=>{wakes++;},registered:open=>{route=open.route;}});
+  const pair=f.pair('progress'),member=f.promote(pair);
+  const status=()=>f.runtime.status(member.roomId)!;
+  const advance=(phase:string)=>f.wires[0]!.request('_fixture/progress',{phase}).response;
+  const start=async(callId:string)=>{
+    f.send(pair.c,member.roomId,callId);
+    f.runtime.poll();
+    await until(()=>status().progress?.kind==='submitted');
+  };
+  await start('first');
+  const submitted=status().progress!,initialWakes=wakes;
+  assert.ok(route);
+  assert.match(status().status_text!.en,/awaiting its first progress update/);
+  await advance('ignored');
+  assert.deepEqual(status().progress,submitted);
+  const outgoing=f.messages().length;
+  status();status();
+
+  for(const [phase,kind] of [['thinking','thinking'],['tool','tool'],['response','response'],['tool_done','tool']] as const){
+    await advance(phase);
+    const observed=status();
+    assert.deepEqual(observed.progress,{kind,at:observed.progress?.at});
+    assert.ok(observed.progress!.at>=submitted.at);
+    assert.doesNotMatch(JSON.stringify(observed),/private-/);
+  }
+
+  assert.equal(f.messages().length,outgoing+4);
+  assert.equal(wakes,initialWakes);
+  assert.equal(f.adapter.turnProgress({...route,generation:'old-generation'}),undefined);
+  assert.equal(f.adapter.turnProgress({...route,sessionId:'wrong-session'}),undefined);
+  assert.deepEqual(f.store.setting('agyRoomStatus:'+route.memberId),{
+    memberId:route.memberId,membershipId:route.membershipId,state:'busy',
+  });
+
+  const restarted=new AgyRoomRuntime(f.store,f.config,new AgyAdapter(f.input.cwd),{
+    shouldWake:()=>false,render:async()=>({content:[],count:0}),wake:()=>{},
+  });
+  assert.equal(restarted.status(member.roomId)?.progress,undefined);
+  assert.equal(restarted.status(member.roomId)?.status_text,undefined);
+
+  await advance('complete');
+  await until(()=>f.runtime.handoffReady());
+  assert.equal(status().state,'ready');
+  assert.equal(status().progress,undefined);
+  await start('second');
+  const beforeLateTool=status().progress;
+  await advance('tool_done');
+  assert.deepEqual(status().progress,beforeLateTool);
+  await advance('thinking');
+  await assert.rejects(advance('disconnect'),{code:'agy_disconnected'});
+  assert.equal(f.adapter.turnProgress(route),undefined);
+  await until(()=>status().state==='offline');
+  assert.equal(status().progress,undefined);
+  assert.equal(f.count('session/prompt'),2);
+});
 
 test('组队中的 Gemini 可在没有草稿时采用历史会话 ID 打开新的成员代次',async t=>{
   const f=roomFixture(t,['normal','normal']),c=f.store.register(registration('claude','source',{cwd:f.input.cwd})),
@@ -1055,6 +1140,135 @@ test('已就绪的旧配对保持原名单，明确加入 Gemini 后只用新的
   await until(()=>f.wires[0]!.closed);
   assert.equal(f.store.rooms.membership(p.pair.id,agy.peerId)?.id,agy.id);
   assert.equal(f.runtime.status(p.pair.id)?.state,'disabled');
+});
+
+test('最新用户转达先投递，旧任务只复述已观察的新状态，原文各自只领取一次',async t=>{
+  const contexts:ReturnType<typeof agyTaskContext>[]=[],origins:string[]=[];
+  let store!:Store;
+  const f=roomFixture(t,['normal'],{
+    authorizeOrigin:(message,actor)=>({peerId:message.senderId,sessionId:actor.sessionId,endpointEpoch:actor.sessionId}),
+    render:async(open,batch)=>{
+      contexts.push(agyTaskContext(store,open.route,batch));origins.push(batch[0]!.message.senderId);
+      return{content:batch.map(item=>({type:'text',text:item.message.body})),count:batch.length};
+    },
+  });
+  store=f.store;
+  const pair=f.pair('latest'),agy=f.promote(pair),older=f.send(pair.x,pair.pair.id,'old-work'),
+    latest=f.send(pair.c,pair.pair.id,'latest-user-state','operator');
+  f.runtime.poll();
+  await until(()=>store.rooms.deliveryFor(latest.id,agy.peerId)?.state==='contextObserved');
+  assert.equal(store.rooms.deliveryFor(older.id,agy.peerId)?.attempts,0);
+  assert.equal(store.rooms.deliveryFor(older.id,agy.peerId)?.state,'accepted');
+  f.runtime.poll();
+  await until(()=>store.rooms.deliveryFor(older.id,agy.peerId)?.state==='contextObserved');
+  assert.deepEqual(origins,[pair.c.id,pair.x.id]);
+  assert.deepEqual(contexts[0]!.observed,[]);
+  assert.equal(contexts[1]!.newerThan,older.id.slice(0,8));
+  assert.deepEqual(contexts[1]!.observed.map(message=>message.message_id),[latest.id.slice(0,8)]);
+  assert.equal(contexts[1]!.observed[0]!.intent,'operator');
+  for(const message of [older,latest])assert.equal(store.rooms.deliveryFor(message.id,agy.peerId)?.attempts,1);
+  assert.equal(f.count('session/prompt'),2);
+});
+
+test('较新的同话题记录不会挤掉最新用户转达，历史上下文不生成新领件',async t=>{
+  const f=roomFixture(t,[]),pair=f.pair('context-cap'),agy=f.promote(pair),first=f.send(pair.x,pair.pair.id,'old');
+  const op=f.send(pair.c,pair.pair.id,'new-op','operator');
+  const topic=randomUUID();
+  const newer=[op,...Array.from({length:5},(_,index)=>f.store.rooms.accept({roomId:pair.pair.id,
+    expectedRevision:f.store.rooms.room(pair.pair.id)!.revision,senderId:pair.c.id,callId:'follow-'+index,
+    body:'后续状态 '+index,inReplyTo:first.id,topic:{id:topic,expectedRevision:f.store.rooms.topics.topic(topic)?.revision},addressees:[]}).message)];
+  for(const message of newer){
+    const copy=f.store.rooms.deliveryFor(message.id,agy.peerId)!;
+    assert.equal(f.store.rooms.claim(copy,'observed-context',copy.attempts),true);
+    f.store.rooms.transition(copy,'contextObserved');
+  }
+  const route={roomId:pair.pair.id,memberId:agy.peerId,membershipId:agy.id,generation:'context',sessionId:'context'};
+  const context=agyTaskContext(f.store,route,[{message:first,delivery:f.store.rooms.deliveryFor(first.id,agy.peerId)!}]);
+  assert.equal(context.observed.length,4);assert.equal(context.operator,op.id.slice(0,8));
+  assert.ok(context.observed.some(message=>message.message_id===op.id.slice(0,8)));
+  assert.deepEqual(context.observed.map(message=>message.message_id),[op,...newer.slice(-3)].map(message=>message.id.slice(0,8)));
+  assert.equal(f.store.rooms.deliveryFor(first.id,agy.peerId)?.attempts,0);
+  assert.equal(f.wires.length,0);
+});
+
+test('不同用户来源的新任务只给待处理定位，不预读正文或提前领取',async t=>{
+  const contexts:ReturnType<typeof agyTaskContext>[]=[],batches:string[][]=[];
+  let store!:Store;
+  const f=roomFixture(t,['normal'],{
+    authorizeOrigin:(message,actor)=>({peerId:message.senderId,sessionId:actor.sessionId,endpointEpoch:actor.sessionId}),
+    render:async(open,batch)=>{
+      contexts.push(agyTaskContext(store,open.route,batch));batches.push(batch.map(item=>item.message.id));
+      return{content:batch.map(item=>({type:'text',text:item.message.body})),count:batch.length};
+    },
+  });store=f.store;
+  const pair=f.pair('pending'),agy=f.promote(pair),first=f.send(pair.x,pair.pair.id,'first');
+  const newer=store.rooms.accept({roomId:pair.pair.id,expectedRevision:store.rooms.room(pair.pair.id)!.revision,
+    senderId:pair.c.id,callId:'newer',body:'独立用户任务',inReplyTo:first.id,topic:{id:randomUUID()},addressees:[]}).message;
+  f.runtime.rememberOrigin(newer,{host:pair.c.host,sessionId:pair.c.sessionId!,memberId:pair.c.id,callId:'newer'});
+  f.runtime.poll();await until(()=>store.rooms.deliveryFor(first.id,agy.peerId)?.state==='contextObserved');
+  assert.deepEqual(batches,[[first.id]]);
+  assert.deepEqual(contexts[0]!.observed,[]);
+  assert.match(contexts[0]!.line!,new RegExp(newer.id.slice(0,8)));
+  assert.doesNotMatch(JSON.stringify(contexts),/独立用户任务/);
+  assert.equal(store.rooms.deliveryFor(newer.id,agy.peerId)?.state,'accepted');
+  assert.equal(store.rooms.deliveryFor(newer.id,agy.peerId)?.attempts,0);
+});
+
+test('异步渲染期间到达的用户转达先于旧任务，旧渲染不认领或退避',async t=>{
+  const entered=pendingValue<true>(),release=pendingValue<true>();let calls=0;
+  const f=roomFixture(t,['normal'],{render:async(_open,batch)=>{
+    if(++calls===1){entered.resolve(true);await release.promise;}
+    return{content:batch.map(item=>({type:'text',text:item.message.body})),count:batch.length};
+  }}),pair=f.pair('render-op'),agy=f.promote(pair),old=f.send(pair.x,pair.pair.id,'old');
+  f.runtime.poll();await entered.promise;
+  const latest=f.send(pair.c,pair.pair.id,'current','operator');release.resolve(true);
+  await until(()=>f.runtime.handoffReady());
+  assert.equal(f.count('session/prompt'),0);assert.equal(f.runtime.status(pair.pair.id)?.nextAt,undefined);
+  assert.equal(f.store.rooms.deliveryFor(old.id,agy.peerId)?.attempts,0);
+  f.runtime.poll();await until(()=>f.store.rooms.deliveryFor(latest.id,agy.peerId)?.state==='contextObserved');
+  assert.equal(f.store.rooms.deliveryFor(old.id,agy.peerId)?.attempts,0);
+  assert.equal(f.count('session/prompt'),1);
+});
+
+test('异步渲染期间开始排空不会产生投递失败或退避，解除后原任务立即可领',async t=>{
+  const entered=pendingValue<true>(),release=pendingValue<true>();let calls=0;
+  const f=roomFixture(t,['normal'],{render:async(_open,batch)=>{
+    if(++calls===1){entered.resolve(true);await release.promise;}
+    return{content:batch.map(item=>({type:'text',text:item.message.body})),count:batch.length};
+  }}),pair=f.pair('render-drain'),agy=f.promote(pair),work=f.send(pair.x,pair.pair.id,'work');
+  f.runtime.poll();await entered.promise;
+  f.runtime.drain(true);release.resolve(true);
+  await until(()=>f.runtime.handoffReady());
+  assert.equal(f.count('session/prompt'),0);
+  assert.equal(f.runtime.status(pair.pair.id)?.code,undefined);
+  assert.equal(f.runtime.status(pair.pair.id)?.nextAt,undefined);
+  assert.equal(f.store.rooms.deliveryFor(work.id,agy.peerId)?.attempts,0);
+  f.runtime.drain(false);f.runtime.poll();
+  await until(()=>f.store.rooms.deliveryFor(work.id,agy.peerId)?.state==='contextObserved');
+  assert.equal(f.count('session/prompt'),1);
+});
+
+test('排空期间保留当前原生用户答复，新任务保持待领，解除后继续原会话',async t=>{
+  const shown=pendingValue<Parameters<NonNullable<AgyRoomPorts['nativeUser']>['present']>[0]>(),
+    decision=pendingValue<{kind:'permission';outcome:'selected';optionId:string}>();
+  const f=roomFixture(t,['native'],{
+    authorizeOrigin:(message,actor)=>({peerId:message.senderId,sessionId:actor.sessionId,endpointEpoch:actor.sessionId}),
+    nativeUser:{present:input=>{shown.resolve(input);return decision.promise;}},
+  }),pair=f.pair('drain'),agy=f.promote(pair),first=f.send(pair.x,pair.pair.id,'active');
+  f.runtime.poll();await shown.promise;
+  const sessionId=f.store.peer(agy.peerId).sessionId;
+  f.runtime.drain(true);
+  const next=f.send(pair.x,pair.pair.id,'queued');f.runtime.poll();
+  assert.equal(f.runtime.handoffReady(),false);
+  decision.resolve({kind:'permission',outcome:'selected',optionId:'once'});
+  await until(()=>f.store.rooms.deliveryFor(first.id,agy.peerId)?.state==='contextObserved');
+  await until(()=>f.runtime.handoffReady());
+  assert.equal(f.count('session/prompt'),1);
+  assert.equal(f.store.rooms.deliveryFor(next.id,agy.peerId)?.state,'accepted');
+  f.runtime.drain(false);f.runtime.poll();
+  await until(()=>f.store.rooms.deliveryFor(next.id,agy.peerId)?.state==='contextObserved');
+  assert.equal(f.store.peer(agy.peerId).sessionId,sessionId);
+  assert.equal(f.count('session/prompt'),2);
 });
 
 test('原生权限停在发起用户窗口时，另一房间继续投递；旧窗口的决定不会提交',async t=>{

@@ -221,11 +221,11 @@ test('旧配对 Claude 原生信封、Codex 取件与注入共用转达标记并
     close_topic:true,message:'撤回 Codex 任务'}) as {message_id:string};
   const closedToClaude=await f.broker.dispatch('send',{actor:f.actor(f.x,'to-claude-close'),to:'all',in_reply_to:taskToClaude.id,
     close_topic:true,message:'撤回 Claude 任务'}) as {message_id:string};
-  const result=f.broker.receive(f.actor(f.x,'operator-pickup')) as {messages:{message_id:string;intent:string;header:string;reply_expected:boolean}[]};
+  const result=f.broker.receive(f.actor(f.x,'operator-pickup')) as {messages:{message_id:string;to?:string|string[];intent?:string;header?:string;reply_expected?:boolean}[]};
   assert.equal(result.messages[0]?.message_id,toCodex.message_id);assert.equal(result.messages[0]?.intent,'operator');
-  assert.match(result.messages[0]?.header??'',/to "op"/);assert.equal(result.messages[0]?.reply_expected,false);
+  assert.equal(result.messages[0]?.to,'op');assert.equal(result.messages[0]?.header,undefined);assert.equal(result.messages[0]?.reply_expected,undefined);
   const closed=result.messages.find(row=>row.message_id===closedToCodex.message_id);
-  assert.equal(closed?.intent,'close');assert.match(closed?.header??'',/to "all".*intent=close/);
+  assert.equal(closed?.intent,'close');assert.equal(closed?.to,'all');assert.equal(closed?.header,undefined);
   assert.equal(f.store.message(toCodex.message_id).state,'unknown');
   await pump();
   const delivered=f.claude.delivered.find(message=>message.id===toClaude.message_id);
@@ -244,8 +244,8 @@ test('旧配对 Claude 原生信封、Codex 取件与注入共用转达标记并
   const toInjection=await f.broker.dispatch('send',{actor:f.actor(f.c,'to-codex-injected'),to:'op',message:'需要 Codex 原生续跑的转达'}) as {message_id:string};
   await pump();
   const injected=f.codex.injected.flatMap(row=>JSON.parse(row.output).messages as typeof result.messages).find(row=>row.message_id===toInjection.message_id);
-  assert.equal(injected?.intent,'operator');assert.equal(injected?.reply_expected,false);
-  assert.match(injected?.header??'',/to "op"/);
+  assert.equal(injected?.intent,'operator');assert.equal(injected?.reply_expected,undefined);
+  assert.equal(injected?.to,'op');assert.equal(injected?.header,undefined);
   assert.equal(f.store.message(toInjection.message_id).state,'contextObserved');
 });
 

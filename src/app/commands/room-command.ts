@@ -7,7 +7,7 @@ import {HOST_METADATA,HOSTS} from '../../shared/host-metadata.js';
 import type {Actor,Host} from '../../types.js';
 import type {Room} from '../../shared/room-model.js';
 import type {RoomFormationPlan,RoomFormationProfiles} from '../../shared/room-formation.js';
-import {blockedFormation,formationQuestions,formationReceiptText,priorFormationPrompt} from '../../integration/room-formation-view.js';
+import {blockedFormation,blockedFormationText,formationQuestions,formationReceiptText,formationStateText,priorFormationPrompt} from '../../integration/room-formation-view.js';
 import {confirmFormation,type FormationDisplay,type FormationOutcome} from '../../integration/room-formation-confirm.js';
 
 const usage=[
@@ -111,15 +111,26 @@ interface TerminalForm {
 export function terminalFormationForm(terminal:TerminalForm):FormationDisplay{
   return async(plan,expiresAt,retryNotice)=>{
     const questions=formationQuestions(plan);
+    const timeLeft=expiresAt-Date.now();
+    if(timeLeft<=0)return{action:'dismiss'};
+    const signal=AbortSignal.timeout(timeLeft);
+    const state=formationStateText(plan,'zh');
+    if(state){
+      terminal.write(state+' 输入 q 取消计划，输入 r 重新核对成员，按回车保留计划。\n');
+      try{
+        const action=(await terminal.read('选择：',signal)).trim().toLowerCase();
+        if(signal.aborted)return{action:'dismiss'};
+        if(action==='q')return{action:'decline'};
+        if(action==='r')return{action:'repick'};
+      }catch(error){if(!signal.aborted&&(error as {name?:string}).name!=='AbortError')throw error;}
+      return{action:'dismiss'};
+    }
     if(retryNotice)terminal.write(retryNotice.replace(/[\u0000-\u001f\u007f-\u009f]/g,' ')+'\n');
     terminal.write('给每个成员选一项，按顺序输入编号（如 1,3），回车确认。输入 q 明确取消，按 Ctrl+C 关闭表单。\n');
     for(const {host,options} of questions){
       terminal.write(host+'：\n');
       options.forEach((option,index)=>terminal.write(`  ${index+1}) ${option.label}${option.description?' · '+option.description:''}\n`));
     }
-    const timeLeft=expiresAt-Date.now();
-    if(timeLeft<=0)return{action:'dismiss'};
-    const signal=AbortSignal.timeout(timeLeft);
     while(!signal.aborted){
       let line:string;
       try{line=(await terminal.read('选择：',signal)).trim();}
@@ -145,7 +156,9 @@ interface RoomCommandIo {
 export async function runRoomCommand(args:RoomCommandArgs,{origin,call,terminal}:RoomCommandIo):Promise<void>{
   const terminal_origin=await origin();
   if(!terminal_origin)throw new BridgeError('user_terminal_required','请在独立的交互终端中运行 nxbridge room。');
-  const actor=await call<Actor>('room.formation.origin',{member_id:args.memberId,terminal_origin});
+  const currentActor=await call<Actor>('room.formation.origin',{member_id:args.memberId,terminal_origin});
+  const {capabilities}=await call<{capabilities?:{formation_queue?:true}}>('ping');
+  const actor:Actor=capabilities?.formation_queue?{...currentActor,formationCapability:2}:currentActor;
   const rpc=<T>(method:string,params:Record<string,unknown>)=>call<T>(method,{actor,...params,
     ...(['room.formation.form','room.formation.commit','room.formation.cancel'].includes(method)?{terminal_origin}:{})},
     {mutation:method!=='room.formation.get',timeout:45000});
@@ -162,16 +175,18 @@ export async function runRoomCommand(args:RoomCommandArgs,{origin,call,terminal}
   }
   if(initial.pending_plan||initial.pending_draft)terminal.write(priorFormationPrompt(initial.pending_draft===true)+'\n');
   const {plan,receipt,reason,userText}=await confirmFormation(initial.status==='formation_required'?initial.plan:initial,rpc,'terminal',
-    terminalFormationForm(terminal));
+    terminalFormationForm(terminal),initial.status==='queued'&&initial.pending_plan===true||initial.status==='blocked'||!!args.planId);
   if(receipt){terminal.write(formationReceiptText(receipt)+'\n');return;}
+  const state=formationStateText(plan,'zh');
+  if(state){terminal.write(state+'\n');return;}
   if(plan.status==='cancelled'){terminal.write('已取消组房间。\n');return;}
   if(plan.status==='expired'){terminal.write('组房间计划已过期。\n');return;}
   const blocked=plan.slots.filter(slot=>slot.mode==='unavailable').map(slot=>HOST_METADATA[slot.host].label+'（'+(slot.reason_code??'状态未知')+'）');
   const detail=reason==='held'?'当前表单已由另一个窗口接手。':reason==='blocked'?
-    '组房间条件尚未满足'+(blocked.length?'，暂不可用：'+blocked.join('、'):plan.reason_code?'（'+plan.reason_code+'）':'')+'。':
+    blocked.length?'组房间条件尚未满足，暂不可用：'+blocked.join('、')+'。':blockedFormationText(plan):
     reason==='candidate_not_ready'?(userText??'所选窗口还没换上新规则。').replace(/[\u0000-\u001f\u007f-\u009f]/g,' '):
     reason==='changed'?'成员情况发生变化，请重新查看并确认。':'本次未确认选择。';
-  terminal.write(detail+` 计划保留，可运行 nxbridge room ${args.mode} --member ${args.memberId} --plan ${plan.plan_id} 继续。\n`);
+  terminal.write(detail+(reason==='blocked'?'':` 计划保留，可运行 nxbridge room ${args.mode} --member ${args.memberId} --plan ${plan.plan_id} 继续。`)+'\n');
 }
 
 export async function roomCommand(args:string[]):Promise<void>{

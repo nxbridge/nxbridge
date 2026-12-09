@@ -9,6 +9,7 @@ import {displayTimestamp} from '../../shared/time.js';
 import type {CooperationMembership,RoomMemberView} from '../../shared/room-model.js';
 import type {Peer} from '../../types.js';
 import {References} from '../delivery/references.js';
+import {resolveRoomMessageId} from '../rooms/message-ids.js';
 
 export { CODEX_DEVELOPER_ANCHOR, codexSessionAnchor } from '../../integration/hooks/hook-output.js';
 export const checkpointSchema=z.object({action:z.enum(['set','get','clear']),path:z.string().min(1).max(1024).optional()}).strict();
@@ -106,7 +107,11 @@ export class Recovery {
     if(members)facts.push(this.rosterFacts(members));
     const agy=this.agyStatus?.(roomId);if(agy)facts.push(agy);
     if(options.includeMessages){
-      const ids=[...new Set(options.messageIds??[...outstanding,...recent])].slice(0,13);
+      const rawIds=options.messageIds??[...outstanding,...recent];
+      const ids=[...new Set(rawIds.flatMap(raw=>{
+        const resolved=resolveRoomMessageId(this.store,roomId,raw,message=>!!rooms.recoveryMessage(roomId,memberId,message.id));
+        return resolved.status==='ok'?[resolved.message.id]:[];
+      }))].slice(0,13);
       const references=new References(this.store);
       let remaining=12*1024;
       for(const id of ids){

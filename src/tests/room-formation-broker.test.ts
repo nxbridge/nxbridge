@@ -7,6 +7,7 @@ import path from 'node:path';
 import test,{type TestContext} from 'node:test';
 import {Broker,type Adapters} from '../broker/coordinator.js';
 import {RoomFormationHosts} from '../broker/rooms/formation-hosts.js';
+import type {RoomFormationService} from '../broker/rooms/formation-service.js';
 import type {RoomFormationInventoryRequest} from '../broker/rooms/formation.js';
 import type {RoomServices} from '../broker/rooms/services.js';
 import {formationActivation} from '../broker/rooms/formation-activation.js';
@@ -504,6 +505,47 @@ test('规则恢复后新发信只完成旧草稿，新文没有悄悄替换或�
   assert.equal(second.pending_plan,true);assert.equal(second.pending_draft,true);
   const messages=f.store.rooms.history(second.plan.receipt!.room_id);
   assert.equal(messages.length,1);assert.equal(messages[0]!.body,'旧草稿');
+});
+
+test('已确认的规则投递在途时首信排队，协调器只提交原草稿一次',async t=>{
+  const f=await setup(t,'codex',true);
+  const {roomServices,roomFormation}=f.broker as unknown as {roomServices:RoomServices;roomFormation:RoomFormationService};
+  let adopted=false;
+  t.mock.method(roomServices.instructions,'adopted',()=>adopted);
+  t.mock.method(roomServices.instructions,'ruleReceiptPending',()=>!adopted);
+  const actor={...f.actor(f.origin,'queued-first'),formationCapability:2 as const};
+  const sent=await f.broker.dispatch('send',{actor,message:'原始首信'}) as {plan:RoomFormationPlan};
+  assert.equal(sent.plan.status,'queued');assert.equal(sent.plan.draft_pending,true);
+  assert.equal((f.broker.status(actor) as {self:{formation_plan:{status:string}}}).self.formation_plan.status,'queued');
+  const next=await f.broker.dispatch('send',{actor:{...actor,callId:'later'},message:'之后的首信'}) as {plan:RoomFormationPlan;pending_plan:boolean};
+  assert.equal(next.pending_plan,true);assert.equal(next.plan.plan_id,sent.plan.plan_id);
+  assert.equal(f.store.rooms.list().length,0);
+  adopted=true;
+  roomFormation.poll(()=>true);await roomFormation.drain();
+  const plan=await f.broker.dispatch('room.formation.get',{actor,plan_id:sent.plan.plan_id}) as RoomFormationPlan;
+  assert.equal(plan.status,'committed');
+  assert.deepEqual(f.store.rooms.history(plan.receipt!.room_id).map(message=>message.body),['原始首信']);
+});
+
+test('默认组队入口可以重新处理被挡住的原草稿，后续首信不会替换它',async t=>{
+  const f=await setup(t,'codex',true);
+  const {roomServices,roomFormation}=f.broker as unknown as {roomServices:RoomServices;roomFormation:RoomFormationService};
+  let pending=true,adopted=false;
+  t.mock.method(roomServices.instructions,'adopted',()=>adopted);
+  t.mock.method(roomServices.instructions,'ruleReceiptPending',()=>pending);
+  const actor={...f.actor(f.origin,'original'),formationCapability:2 as const};
+  const first=await f.broker.dispatch('send',{actor,message:'原草稿'}) as {plan:RoomFormationPlan};
+  assert.equal(first.plan.status,'queued');
+  pending=false;roomFormation.poll(()=>true);await roomFormation.drain();
+  const later=await f.broker.dispatch('send',{actor:{...actor,callId:'later'},message:'后来首信'}) as {plan:RoomFormationPlan;pending_plan:boolean;pending_draft:boolean};
+  assert.equal(later.plan.status,'blocked');assert.equal(later.pending_plan,true);assert.equal(later.pending_draft,true);
+  const management=await f.broker.dispatch('room.formation.prepare',{actor:{...actor,callId:'manage'}}) as RoomFormationPlan;
+  assert.equal(management.plan_id,first.plan.plan_id);assert.equal(management.status,'blocked');
+  const form=await f.broker.dispatch('room.formation.form',{actor,plan_id:management.plan_id,version:management.version,source:'mcp'}) as RoomFormationForm;
+  const reopened=await f.broker.dispatch('room.formation.cancel',{actor,plan_id:form.plan_id,lease_id:form.lease_id,source:'mcp',reopen:true}) as RoomFormationPlan;
+  adopted=true;
+  const completed=await f.broker.dispatch('room.formation.refresh',{actor,plan_id:reopened.plan_id,version:reopened.version}) as RoomFormationPlan;
+  assert.deepEqual(f.store.rooms.history(completed.receipt!.room_id).map(message=>message.body),['原草稿']);
 });
 
 test('先前手动方案没有草稿时，后续发信回执不虚构任何已发消息',async t=>{

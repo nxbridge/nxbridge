@@ -31,6 +31,7 @@ interface FormationServicePorts extends Omit<RoomFormationPorts,'policies'|'obse
 
 export class RoomFormationService {
   readonly formation:RoomFormation;
+  private queuedWork?:Promise<void>;
 
   constructor(private store:Store,private ports:FormationServicePorts){
     this.formation=new RoomFormation(store,{
@@ -41,6 +42,15 @@ export class RoomFormationService {
         ports.hosts.committed(receipt,activations);
       },
     });
+  }
+
+  get pending():boolean{return !!this.queuedWork;}
+  drain():Promise<void>|undefined{return this.queuedWork;}
+
+  poll(canAdvance:()=>boolean):void{
+    if(this.queuedWork)return;
+    const work=this.store.faults.run('room_formation_queued',()=>this.formation.advance(canAdvance));
+    this.queuedWork=work.then(()=>{},()=>{}).finally(()=>{this.queuedWork=undefined;});
   }
 
   private peer(actor:Actor):Peer{
@@ -54,6 +64,8 @@ export class RoomFormationService {
   async prepare(actor:Actor,request:RoomFormationRequest={}):Promise<Prepared|Current>{
     const replay=this.formation.replay(actor,request);if(replay)return this.finishAutomatic(actor,replay);
     const peer=this.peer(actor);
+    const waiting=this.formation.waiting(actor);
+    if(waiting){const {plan,...prior}=waiting;return{...plan,...prior};}
     await this.ports.syncInventory(peer);
     const current=this.peer(actor),room=this.store.rooms.roomFor(current.id),mode=request.mode??(room?'grow':'form');
     if(room&&mode==='grow'){
@@ -65,8 +77,8 @@ export class RoomFormationService {
     try{plan=await this.formation.prepare(actor,request);}
     catch(error){
       if(!(error instanceof BridgeError)||error.code!=='formation_pending')throw error;
-      const prior=error as BridgeError&{formation_plan:RoomFormationPlan;draft_pending:boolean};
-      const refreshed=await this.formation.refresh(actor,prior.formation_plan,request.requestedProfiles);
+      const prior=error as BridgeError&{formation_plan:RoomFormationPlan;draft_pending:boolean;retained?:boolean};
+      const refreshed=prior.retained?prior.formation_plan:await this.formation.refresh(actor,prior.formation_plan,request.requestedProfiles);
       plan={...refreshed,pending_plan:true,...(prior.draft_pending?{pending_draft:true}:{})};
     }
     return this.finishAutomatic(actor,plan);
@@ -74,8 +86,8 @@ export class RoomFormationService {
 
   private async finishAutomatic(actor:Actor,plan:Prepared):Promise<Prepared>{
     if(plan.status==='pending'&&!plan.reason_code&&!plan.slots.some(slot=>slot.mode==='choose'||slot.mode==='unavailable')){
-      const receipt=await this.formation.commitAutomatic(actor,plan);
-      plan={...plan,status:'committed',receipt};
+      const result=actor.formationCapability===2?await this.formation.submit(actor,plan):await this.formation.commitAutomatic(actor,plan);
+      plan='members' in result?{...plan,status:'committed',receipt:result}:{...plan,...result};
     }
     return plan;
   }
@@ -118,11 +130,14 @@ export class RoomFormationService {
     }
     if(method==='room.formation.commit'){
       const input=versionedInput.extend({...nativeProof,lease_id:z.string().uuid(),selections:z.record(text,text)}).strict().parse(raw);
-      return this.formation.commit(input.actor,input,input);
+      return input.actor.formationCapability===2?this.formation.submit(input.actor,input,input,input):this.formation.commit(input.actor,input,input);
     }
-    if(method==='room.formation.cancel'||method==='room.formation.release'){
-      const input=leaseInput.strict().parse(raw);
-      return method==='room.formation.cancel'?this.formation.cancel(input.actor,input,input):this.formation.release(input.actor,input);
+    if(method==='room.formation.cancel'){
+      const input=leaseInput.extend({reopen:z.literal(true).optional()}).strict().parse(raw);
+      return this.formation.cancel(input.actor,input,input,input.reopen);
+    }
+    if(method==='room.formation.release'){
+      const input=leaseInput.strict().parse(raw);return this.formation.release(input.actor,input);
     }
     throw new BridgeError('unknown_method','未知的组队操作。');
   }

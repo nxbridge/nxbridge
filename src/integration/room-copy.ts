@@ -3,7 +3,7 @@
 
 
 
-import type {AgyRecoveryBlock} from '../hosts/agy/contracts.js';
+import type {AgyRecoveryBlock,AgyTurnProgress} from '../hosts/agy/contracts.js';
 import type {Host} from '../types.js';
 import type {MemberRulesGap} from '../shared/member-rule-capability.js';
 
@@ -34,6 +34,8 @@ export interface RoomErrorParams {
   name?:string;ref?:string;
 
   members?:readonly string[];
+
+  candidates?:readonly string[];
 }
 export interface RoomErrorText {model:string;user?:string}
 type Entry=(p:RoomErrorParams)=>RoomErrorText;
@@ -77,7 +79,8 @@ const ERRORS:Record<string,Entry>={
 
   unknown_room_member:p=>({model:`not sent: no member '${p.name??'?'}'${members(p)}; fix to + resend`,user:`没有名叫“${p.name??''}”的成员。${membersZh(p)}`}),
   ambiguous_room_member:p=>({model:`not sent: name '${p.name??'?'}' matches several members; use member id${members(p)}`,user:`有多个成员叫“${p.name??''}”，需要用成员编号区分。`}),
-  ambiguous_reply:p=>({model:`not sent: reply ref ${p.ref??'?'} matches several msgs; use longer id or header's reply address`,user:'回复编号对应多条消息，需要写得更完整。'}),
+  ambiguous_reply:p=>({model:`not sent: reply ref ${p.ref??'?'} matches several msgs; use longer id${p.candidates?.length?': '+p.candidates.join(', '):" or header's reply address"}`,user:'回复编号对应多条消息，需要写得更完整。'}),
+  ambiguous_ref:p=>({model:`nxref msg:${p.ref??'?'} matches several msgs; use longer id${p.candidates?.length?': '+p.candidates.join(', '):''}`,user:'引用的消息编号对应多条消息，需要写得更完整。'}),
   unknown_reply:p=>({model:`not sent: reply ref ${p.ref??'?'} matches no msg here; use header's reply address`,user:'回复编号对不上这里的任何消息。'}),
   invalid_room_route:()=>({model:'not sent: to / in_reply_to / close_topic conflict; fix one + resend',user:'收件人、回复编号和结束话题的标记互相冲突。'}),
   room_addressee_required:()=>({model:'not sent: reply_expected needs named addressee(s), not all/op',user:'需要对方回复时，要点名发给具体成员。'}),
@@ -248,12 +251,28 @@ export function roomErrorText(code:string,params:RoomErrorParams={}):RoomErrorTe
 }
 
 
-export interface AgyStatusInput {state:string;code?:string;nextAt?:number;now:number;member?:string;host?:Host;recoveryPossible?:true}
+export interface AgyStatusInput {state:string;code?:string;nextAt?:number;now:number;member?:string;host?:Host;recoveryPossible?:true;progress?:AgyTurnProgress}
+const AGY_PROGRESS_TEXT:Record<Exclude<AgyTurnProgress['kind'],'submitted'>,{zh:string;en:string}>={
+  thinking:{zh:'正在思考',en:'thinking activity'},
+  tool:{zh:'正在使用工具',en:'tool activity'},
+  response:{zh:'正在写回复',en:'response activity'},
+};
 
 
 
 
-export function agyStatusText({state,code,nextAt,now,member='Gemini',host='agy',recoveryPossible}:AgyStatusInput):{zh:string;en:string}|undefined{
+export function agyStatusText({state,code,nextAt,now,member='Gemini',host='agy',recoveryPossible,progress}:AgyStatusInput):{zh:string;en:string}|undefined{
+  if(state==='busy'&&progress){
+    const seconds=Math.max(0,Math.floor((now-progress.at)/1000));
+    if(seconds>=60){
+      const minutes=Math.floor(seconds/60);
+      return{en:`${member}: no new progress for ${minutes} min`,zh:`${member}：已 ${minutes} 分钟没有新进度`};
+    }
+    if(progress.kind==='submitted')
+      return{en:`${member}: turn submitted, awaiting its first progress update`,zh:`${member}：正在处理，还没有进度`};
+    const text=AGY_PROGRESS_TEXT[progress.kind];
+    return{en:`${member}: ${text.en} (${seconds}s ago)`,zh:`${member}：${text.zh}（${seconds} 秒前）`};
+  }
   const wait=relativeWait(nextAt,now);
 
   if(state==='disabled')return{en:`${member}: off (hosts.${host}.enabled=false); not woken`,zh:`${member} 已在设置里关闭（hosts.${host}.enabled=false），不会被唤醒`};
@@ -387,7 +406,10 @@ interface NativeRequestView {kind?:string;expires_at?:number;label?:string}
 
 const memberName=(member:MemberView)=>{const name=member.label??member.name??hostName(member.host),host=hostName(member.host);return name.toLowerCase()===host.toLowerCase()?name:`${name}（${host}）`;};
 const memberLine=(member:MemberView,agy:string|undefined,self:boolean)=>{const failure=launchFailureText(member.launch_failure?.code)?.zh;return`${self?'本窗口':'成员'}：${memberName(member)} · ${STATE_ZH[member.state??'']??member.state??'未知'}${member.enabled===false?' · nxbridge 已关闭':''}${agy?' · '+agy:''}${failure?' · '+failure:''}${fallbackText(member)?' · '+fallbackText(member):''}`;};
-const agyText=(agy:any,member:MemberView,now:number)=>agy&&member.host==='agy'&&(!agy.memberId||agy.memberId===member.member_id)?agyStatusText({state:agy.state,code:agy.code,nextAt:agy.nextAt,now,member:member.label??member.name??'Gemini',host:member.host,recoveryPossible:agy.recoveryPossible})?.zh:undefined;
+const agyText=(agy:any,member:MemberView,now:number)=>agy&&member.host==='agy'&&(!agy.memberId||agy.memberId===member.member_id)?agyStatusText({
+  state:agy.state,code:agy.code,nextAt:agy.nextAt,now,member:member.label??member.name??'Gemini',host:member.host,
+  recoveryPossible:agy.recoveryPossible,progress:agy.progress,
+})?.zh:undefined;
 
 export function nativeRequestLines(requests:readonly NativeRequestView[]|undefined,now:number):string[]{
   const counts=new Map<string,number>();

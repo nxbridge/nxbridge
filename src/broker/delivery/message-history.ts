@@ -2,6 +2,8 @@ import { z } from 'zod';
 import {displayTimestamp} from '../../shared/time.js';
 import type { Store } from '../../storage/store.js';
 import { References } from './references.js';
+import {resolvePairMessageId} from '../rooms/message-ids.js';
+import {ambiguousMessageError} from '../../shared/message-ids.js';
 import {BridgeError} from '../../shared/errors.js';
 import {pairMemberIds,type Peer} from '../../types.js';
 import { modelPeerName } from '../../integration/mcp/model-output.js';
@@ -12,11 +14,15 @@ export const READ_MESSAGES_TOOL={name:'read_messages',description:"re-read msgs 
 
 export function readMessages(store:Store,peer:Peer,input:unknown){
   const {message_ids}=readMessagesSchema.parse(input),references=new References(store),messages=[],unavailable:string[]=[];
+  const pairIds=store.pairHistory(peer.id).map(pair=>pair.id);
   for(const id of message_ids){
     try{
-      const message=store.message(id),pair=store.pairById(message.pairId);
+      const resolved=resolvePairMessageId(store,pairIds,peer.id,id);
+      if(resolved.status==='ambiguous')throw ambiguousMessageError('ambiguous_reply',id,resolved.candidates);
+      if(resolved.status==='missing'){unavailable.push(id);continue;}
+      const message=resolved.message,pair=store.pairById(message.pairId);
       if(!pair||!pairMemberIds(pair).includes(peer.id)||message.from!==peer.id&&message.to!==peer.id){unavailable.push(id);continue;}
-      messages.push({message_id:id,pair_id:pair.id,from:modelPeerName(store.peer(message.from)),to:modelPeerName(store.peer(message.to)),direction:message.from===peer.id?'outgoing':'incoming',message:references.message(message),state:message.state,created_at:displayTimestamp(message.createdAt),...(message.inReplyTo?{in_reply_to:message.inReplyTo}:{})});
+      messages.push({message_id:message.id,pair_id:pair.id,from:modelPeerName(store.peer(message.from)),to:modelPeerName(store.peer(message.to)),direction:message.from===peer.id?'outgoing':'incoming',message:references.message(message),state:message.state,created_at:displayTimestamp(message.createdAt),...(message.inReplyTo?{in_reply_to:message.inReplyTo}:{})});
     }catch(error){
       if(!(error instanceof BridgeError)||!['message_missing','ref_missing'].includes(error.code))throw error;
       unavailable.push(id);

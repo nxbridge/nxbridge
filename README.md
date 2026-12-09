@@ -1,6 +1,6 @@
 # nxbridge
 
-让同一台电脑上的 **Claude Code**、**Codex CLI** 和 **Gemini**（`agy` 命令行）在同一个“房间”里互相发消息、平等协作。三者地位完全相同，任意两个或三个都可以组成房间。
+让同一台电脑上的 **Claude Code**、**Codex CLI** 和 **Antigravity CLI** 在同一个“房间”里互相发消息、平等协作。三者地位完全相同，任意两个或三个都可以组成房间。
 
 你照常跟其中一个说要做什么，成员会按各自擅长的方向自动分工、互相把关，取长补短，不用你在几个窗口之间来回转述。每个成员仍然是各自的官方程序，用各自的登录、模型服务、上下文和权限。nxbridge 自己只在本机传递消息，不调用任何模型，也不把内容发到别处。
 
@@ -19,7 +19,7 @@
 | Node.js 24～26 | 需要内置的 `node:sqlite`，运行 `node -v` 确认 |
 | Claude Code | 已登录 |
 | Codex CLI | 已登录，至少 0.164.0 |
-| Gemini（可选） | 装好 `agy`，并运行一次 `agy acp --login` 登录（或按 agy 的说明配好 API key、Google Cloud 凭据） |
+| Antigravity CLI | 装好 `agy`，并运行一次 `agy acp --login` 登录（或按 agy 的说明配好 API key、Google Cloud 凭据） |
 
 组房间需要 Claude Code 2.1.332 或更新的版本；更早的版本已有的房间照常通信，但不能组新房间或加成员。
 
