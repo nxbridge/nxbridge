@@ -32,6 +32,18 @@ async function setup(t:TestContext){
   }};
 }
 
+test('同一成员重启使用新控制地址，不接管旧代次遗留的入口',linux,async t=>{
+  const f=await setup(t),failure=new Error('尚未创建实际原生进程');
+  const attempt=()=>ensureClaudeChild(f.home,f.config,f.peer,undefined,undefined,()=>{throw failure;});
+  await assert.rejects(attempt(),error=>error===failure);
+  const previous=claudeChild(f.home,f.peer.id)!;
+  await assert.rejects(attempt(),error=>error===failure);
+  const next=claudeChild(f.home,f.peer.id)!;
+  assert.notEqual(next.launchId,previous.launchId);assert.notEqual(next.address,previous.address);
+  assert.equal(next.sessionId,previous.sessionId);assert.ok(Buffer.byteLength(path.basename(next.address))<=24);
+  assert.equal(existsSync(f.marker),false);
+});
+
 test('旧启动记录尚无 worker 身份时保留未知，不能把未填 PID 当成没有启动',linux,async t=>{
   const f=await setup(t);atomicJson(claudeChildFile(f.home,f.peer.id),f.record);
   await assert.rejects(ensureClaudeChild(f.home,f.config,f.peer),{code:'claude_child_pending'});

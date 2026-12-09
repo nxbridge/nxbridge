@@ -102,6 +102,7 @@ test('Codex 首次发信由一份原生表单收齐各宿主的选择，模型�
   const sent=await f.invoke();
   assert.equal(sent.isError,undefined);
   assert.equal(sent.value.status,'committed');assert.equal(sent.value.draft_message_id,'saved-original');assert.equal(sent.value.draft_sent,false);
+  assert.equal(sent.value.send_outcome,'accepted');assert.equal(sent.value.message_id,'saved-original');assert.equal(sent.value.persisted,true);
   assert.doesNotMatch(sent.text,/private-lease/);
   assert.equal(requests.length,1);
   const form=requests[0]!.params;
@@ -176,6 +177,7 @@ test('确认旧待发消息的房间时明确说明新消息从未入队',async 
   assert.equal(value.status,'formation_previous_draft');
   assert.equal(value.new_message_sent,false);assert.equal(value.new_message_queued,false);
   assert.equal(value.receipt.draft_message_id,'saved-original');
+  assert.equal(value.send_outcome,'rejected');assert.equal(value.message_id,undefined);assert.equal(value.persisted,false);
   assert.match(value.message,/Earlier message saved-original/);
   assert.equal(f.calls.filter(call=>call.method==='send').length,1);
 });

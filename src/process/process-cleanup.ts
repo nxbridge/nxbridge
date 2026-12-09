@@ -56,13 +56,13 @@ export async function retireUnconfirmedContainers(home:string,options:{peerId?:s
 
 export async function releaseOwnedOfflineStatus(home:string,config:BridgeConfig,options:{purge?:boolean}={}):Promise<{notes:string[];pending:boolean}>{
   const notes:string[]=[],information:string[]=[],filename=path.join(home,'nxbridge.db');let store:Store|undefined;
+  if((await Promise.all(ownedProcesses(home).records.filter(value=>value.role==='broker').map(value=>ownedRecordState(value)))).some(state=>state!=='dead'))
+    return{notes:['仍有登记的协调器未确认退出，已保留账本以供核验。'],pending:true};
   if(existsSync(filename))try{store=Store.openMaintenance(filename);}catch(error){notes.push('配对账本无法读取，保留原文件；仅按可核验的外部归属处理：'+describeError(error));}
   const codex=new CodexAdapter(config,home),claude=new ClaudeAdapter(config,home);
   codex.on('diagnostic',(message:string)=>information.push(message));
   try{
     if(store)notes.push(...await migrateLegacyOwnership(home,store));
-    for(const record of ownedProcesses(home).records.filter(value=>value.role==='broker'))try{await releaseOwnedProcess(record);}catch(error){notes.push('broker 回收未完成：'+describeError(error));}
-    if((await Promise.all(ownedProcesses(home).records.filter(value=>value.role==='broker').map(value=>ownedRecordState(value)))).some(state=>state!=='dead'))return{notes,pending:true};
     const peers=store?.peers()??[];
     let bindings:ReturnType<typeof nativeOwnershipRecords>=[];
     try{bindings=nativeOwnershipRecords(home,(_peerId,note)=>notes.push(note));}catch(error){notes.push('原生后台归属无法完整读取：'+describeError(error));}

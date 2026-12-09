@@ -2,7 +2,7 @@ import {z} from 'zod';
 import type {Store} from '../../storage/store.js';
 import {otherHost,type Actor,type BridgeConfig,type Peer} from '../../types.js';
 import type {RuntimeAvailability} from '../health/contracts.js';
-import type {SendIntent} from './pair-selection.js';
+import {selectionMessageId,type SendIntent} from './pair-selection.js';
 import {actorSchema,text} from '../requests/contracts.js';
 import {implicitPartnerWork} from './implicit-partner.js';
 import {RuntimeRecoveryHold,BridgeError} from '../../shared/errors.js';
@@ -26,7 +26,11 @@ export class SelectionResolver {
       if(input.action==='create')await this.resolvingSelections.get(input.selection_id)?.catch(()=>{});
       const provisional=this.store.selections.provisionalPartner(input.actor,input.selection_id),root=this.store.resolve(input.actor)!;
       const result=await this.ports.applySelection(raw);
-      if(provisional)this.ports.retireImplicitPartner(root,provisional.id);
+      if(provisional)try{this.ports.retireImplicitPartner(root,provisional.id);}
+      catch(error){
+        if(!selectionMessageId(result))throw error;
+        this.store.faults.failed('after_commit:selection_retirement',error);
+      }
       return result;
     }
   

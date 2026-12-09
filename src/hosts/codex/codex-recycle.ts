@@ -277,14 +277,14 @@ export async function inspectCodexRecycleOld(home:string,old:CodexRecycleGenerat
   return ownedProcessState({pid:old.pid,startedAt:old.procStart});
 }
 
-export async function stopCodexRecycleOld(home:string,old:CodexRecycleGeneration,deadline:number,markSignal:()=>void,force=false):Promise<void> {
+export async function stopCodexRecycleOld(home:string,old:CodexRecycleGeneration,deadline:number,markSignal:()=>void,force=false,prepareSignal?:()=>Promise<void>):Promise<void> {
   const record=exactOld(home,old);
   const boot=currentLinuxBootId();
   if(old.bootId&&boot&&old.bootId!==boot)throw authorityError();
   if(!record||!owners(home,old).length)throw authorityError();
   const native=await verifyCodexNativeGeneration(record.value,home);
   await verifyDedicatedCodex(record.value.endpoint,native);
-  await stopOwnedProcess(native,{deadline,force,beforeSignal:()=>{
+  await stopOwnedProcess(native,{deadline,force,prepareSignal,beforeSignal:()=>{
     if(Date.now()>=deadline||!exactOld(home,old)||!owners(home,old).length)throw authorityError();
     markSignal();
   }});

@@ -11,11 +11,46 @@ import {ensureHome} from '../ipc/home.js';
 import {BridgeError} from '../shared/errors.js';
 import {custodyPrepareRejected,custodyUpdaterUnconfirmed} from '../shared/custody-rejection.js';
 import {brokerUpdateDiagnostics,brokerUpdateFailure} from '../install/broker-update-diagnostics.js';
+import {currentStartupToken,reserveBrokerStartup} from '../broker/broker-startup.js';
+import {processIdentity} from '../process/process.js';
 import {temporary} from './support/temporary.js';
 
 const candidate={owner:'nxbridge-publish-v1' as const,buildId:'0.1.1-123456789abc',version:'0.1.1',files:{[CUSTODY_MANIFEST_ENTRY]:'fixture'},dependencies:{}};
 const old={pid:2147483646,runtime:{generation:'old',buildId:'0.1.1-2441d4ab28d8'}};
 const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+
+test('旧入口的 ECONNREFUSED 不能单独启动协调器',async t=>{
+  const home=temporary(t);let attempts=0;
+  const error=Object.assign(Error('隔离入口拒绝连接'),{code:'ECONNREFUSED'});
+  const broker=(async(_method,_params,options)=>{
+    if(options?.reserved)attempts++;
+    throw error;
+  }) as typeof brokerCall;
+  const result=await updateBroker(home,candidate,broker);
+  assert.equal(result.failure?.code,'ECONNREFUSED');
+  assert.equal(attempts,0);
+});
+
+test('更新复用发布入口前的同一预约，仅在旧写入者核验通过后解除启动限制',async t=>{
+  const home=temporary(t),startup=await reserveBrokerStartup(home,await processIdentity(process.pid));
+  let ambiguous=true,cleared=false,starts=0;
+  const broker=(async(_method,_params,options)=>{
+    assert.equal(await currentStartupToken(home),startup.token);
+    if(!options?.reserved)throw Object.assign(Error('旧入口尚未就绪'),{code:ambiguous?'ECONNREFUSED':'ENOENT'});
+    assert.equal(cleared,true);
+    starts++;
+    return{pid:process.pid,runtime:{generation:'new',buildId:candidate.buildId}};
+  }) as typeof brokerCall;
+  const options={startup,onLegacyCleared:()=>{assert.equal(cleared,false);cleared=true;}};
+  try{
+    assert.equal((await updateBroker(home,candidate,broker,undefined,undefined,options)).restarted,false);
+    assert.equal(cleared,false);
+    ambiguous=false;
+    assert.equal((await updateBroker(home,candidate,broker,undefined,undefined,options)).restarted,true);
+    assert.equal(await currentStartupToken(home),startup.token);
+    assert.equal(starts,1);
+  }finally{await startup();}
+});
 
 for(const changed of [false,true])test(changed?'接班待结算期间换代不能采用另一协调器的结果':'IPC 已服务时只轮询同代接班结果，未结算的计数不能提前报告',async t=>{
   const home=temporary(t);let reads=0,launches=0;
@@ -96,30 +131,27 @@ function oldQuestions(home:string,expiry:number){
   db.prepare("INSERT INTO questions VALUES('awaiting_user',?)").run(expiry);return db;
 }
 
-test('公开 0.1.1 沿用旧版排空流程，并携带原协调器精确代次和启动预约',async t=>{
+test('公开 0.1.1 按连接能力选择旧版排空，并携带原协调器精确代次和启动预约',async t=>{
   const home=temporary(t),db=oldQuestions(home,Date.now()-1000),steps:string[]=[];
   db.prepare("UPDATE questions SET status='answered' WHERE status='awaiting_user'").run();db.close();
-  const serving={...old,runtime:{...old.runtime,buildId:'0.1.1-965cfcc58ae0'}};
-  const broker=(async(method,params,options)=>{
+  const serving={...old,runtime:{...old.runtime,buildId:'0.1.1-647860bfa1e3'}};
+  const broker=(async(method,_params,options)=>{
     steps.push(method);
-    if(method==='shutdown'){
-      const request=params as Record<string,unknown>;
-      assert.equal(options?.start,false);assert.equal(options?.mutation,true);
-      assert.equal(request.releaseOwned,false);
-      assert.deepEqual(request.expectedBroker,{pid:serving.pid,generation:serving.runtime.generation});
-      assert.equal(typeof request.startupToken,'string');assert.ok(request.startupToken);
-      return{stopping:true};
-    }
     assert.equal(method,'ping');
     return options?.reserved?{pid:process.pid,runtime:{generation:'public-upgrade',buildId:candidate.buildId},handoff:{protocol:CUSTODY_PROTOCOL,used:false,transferred:0,held:0}}:serving;
   }) as typeof brokerCall;
-  const result=await updateBroker(home,candidate,broker);
+  const result=await updateBroker(home,candidate,broker,undefined,undefined,{shutdown:async(_home,request)=>{
+    steps.push('shutdown');
+    assert.deepEqual(request?.expected,{pid:serving.pid,startedAt:serving.runtime.generation});
+    assert.ok(request?.startupToken);
+    return{state:'stopping'};
+  }});
   assert.equal(result.restarted,true);assert.equal(result.error,undefined);
   assert.deepEqual(steps,['ping','shutdown','ping']);
   assert.deepEqual(result.handoff,{supported:false,used:false,transferred:0,held:0});
 });
 
-for(const buildId of ['0.1.1-965cfcc58ae0','0.1.1-965cfcc58ae1'])test('公开旧版仍等待活动问题，近似但未核验的构建不能授权停止：'+buildId,async t=>{
+for(const buildId of ['0.1.1-965cfcc58ae0','0.1.1-965cfcc58ae1'])test('支持精确代次的旧版等待活动问题，与构建编号无关：'+buildId,async t=>{
   const home=temporary(t),steps:string[]=[];
   oldQuestions(home,Date.now()-1000).close();
   const serving={...old,runtime:{...old.runtime,buildId}};
@@ -129,14 +161,14 @@ for(const buildId of ['0.1.1-965cfcc58ae0','0.1.1-965cfcc58ae1'])test('公开旧
   const result=await updateBroker(home,candidate,broker);
   assert.equal(result.restarted,false);
   assert.deepEqual(steps,['ping','ping']);
-  assert.equal((result.error as BridgeError).code,buildId==='0.1.1-965cfcc58ae0'?'handoff_legacy_wait':'handoff_unsupported');
+  assert.equal((result.error as BridgeError).code,'handoff_legacy_wait');
 });
 
-test('已知旧版有旧问题时延后更新，未知版不会停止或尝试交接',async t=>{
+test('旧版有活动问题时延后更新，未知交接协议不会停止或尝试交接',async t=>{
   for(const known of [false,true]){
     const home=temporary(t),steps:string[]=[];
     if(known)oldQuestions(home,Date.now()-1000).close();
-    const serving=known?old:{...old,runtime:{...old.runtime,buildId:'0.1.1-111111111111'}};
+    const serving=known?old:{...old,handoff:{protocol:-1}};
     const broker=(async(method,_params,options)=>{
       assert.equal(options?.start,false);steps.push(method);
       assert.equal(method,'ping');return serving;
@@ -152,7 +184,6 @@ test('已知旧版按原到期时间等待活动问题，完成后立即接班',
   const home=temporary(t),db=oldQuestions(home,Date.now()+2500),steps:string[]=[],checkpoints:any[]=[];
   const broker=(async(method,_params,options)=>{
     steps.push(method);
-    if(method==='shutdown')return{stopping:true};
     return options?.start===false?old:{pid:process.pid,runtime:{generation:'next',buildId:candidate.buildId},handoff:{protocol:CUSTODY_PROTOCOL,used:false,transferred:0,held:0}};
   }) as typeof brokerCall;
   try{
@@ -161,7 +192,7 @@ test('已知旧版按原到期时间等待活动问题，完成后立即接班',
       if(message.startsWith(prefix)){checkpoints.push(JSON.parse(message.slice(prefix.length)));return;}
       steps.push('progress');assert.deepEqual(steps,['ping','progress']);
       setTimeout(()=>db.prepare("UPDATE questions SET status='answered' WHERE status='awaiting_user'").run(),50);
-    });
+    },{shutdown:async()=>{steps.push('shutdown');return{state:'stopping'};}});
     assert.equal(result.restarted,true);assert.deepEqual(steps,['ping','progress','shutdown','ping']);
     assert.deepEqual(checkpoints.map(value=>value.phase),['preflight','reserved','legacy_drain','wait_ready','ready']);
     assert.ok(checkpoints.every((value,index)=>value.buildId===candidate.buildId&&value.elapsedMs>=(checkpoints[index-1]?.elapsedMs??0)));

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'smol-toml';
 import { preparePlugins, setup, uninstall, type SetupServices } from '../install/setup.js';
@@ -12,6 +12,9 @@ import { forgetOwnedProcess,ownedProcesses,prepareProcessRegistry,processRegistr
 import { saveManagedRuntime,runtimeFor } from '../hosts/managed-runtimes.js';
 import { managedMarker } from '../install/installation.js';
 import { unknownContainerFixture } from './unknown-container-fixture.js';
+import {brokerOwnerFile,withBrokerOwnerGuard} from '../broker/broker-owner.js';
+import {installationEnabled} from '../ipc/ipc.js';
+import {Store} from '../storage/store.js';
 
 import { fixture } from './setup-fixture.js';
 
@@ -44,7 +47,11 @@ test('用户修改的 shim 与命名空间保留；明确 purge 只清除可核�
   const preserved:any=await uninstall(f.home,{purge:true},f.services);assert.equal(preserved.purged,false);assert.equal(readFileSync(shim,'utf8'),'用户替换的命令');assert.equal(existsSync(f.home),true);
   assert.match(readFileSync(configFile,'utf8'),/保留用户修改/);
   const clean=fixture(t);await setup({home:clean.home},clean.services);writeFileSync(path.join(clean.home,'history.txt'),'自有历史','utf8');
-  assert.equal((await uninstall(clean.home,{purge:true},clean.services) as any).purged,true);assert.equal(existsSync(clean.home),false);assert.equal(existsSync(clean.codex),true);
+  assert.equal((await uninstall(clean.home,{purge:true},clean.services) as any).purged,true);
+  assert.deepEqual(readdirSync(clean.home).sort(),['run','setup-state.json']);
+  assert.equal(installationEnabled(clean.home),false);
+  assert.equal(existsSync(brokerOwnerFile(clean.home)),true);
+  assert.equal(existsSync(clean.codex),true);
 });
 
 test('普通卸载保留未知容器，明确 purge 收尾不再被信息提示或无原生 PID 的预约阻塞',{skip:process.platform!=='win32'},async t=>{
@@ -52,8 +59,31 @@ test('普通卸载保留未知容器，明确 purge 收尾不再被信息提示�
   saveManagedRuntime(f.home,{id:record.proof.launchId!,owner:managedMarker(f.home),kind:'owned',state:'starting',createdAt:Date.now(),endpoint:'unix://purge-unconfirmed'});
   try{
     const normal=await uninstall(f.home,{},f.services) as any;assert.equal(normal.purged,false);assert.equal(ownedProcesses(f.home).records.length,1);assert.ok(runtimeFor(f.home,{id:record.proof.launchId}));
-    const purged=await uninstall(f.home,{purge:true},f.services) as any;assert.equal(purged.purged,true);assert.deepEqual(purged.failures,[]);assert.equal(purged.processes.removed,true);assert.match(purged.notes.join(' '),/未确认.*全部退出/);assert.equal(existsSync(f.home),false);assert.equal(existsSync(record.completionFile!),false);
+    const purged=await uninstall(f.home,{purge:true},f.services) as any;assert.equal(purged.purged,true);assert.deepEqual(purged.failures,[]);assert.equal(purged.processes.removed,true);assert.match(purged.notes.join(' '),/未确认.*全部退出/);assert.equal(installationEnabled(f.home),false);assert.equal(existsSync(record.completionFile!),false);
   }finally{forgetOwnedProcess(record);}
+});
+
+test('卸载 purge 在协调器持锁时保留账本，锁释放后清除数据仍保留同一锁 inode',async t=>{
+  const f=fixture(t);
+  await setup({home:f.home},f.services);
+  const ledger=path.join(f.home,'nxbridge.db');
+  const store=Store.openLegacyFixture(ledger);
+  store.event('purge.fixture',{message:'待清除的历史'});
+  store.close();
+  const history=readFileSync(ledger);
+  const file=brokerOwnerFile(f.home);
+  const before=await withBrokerOwnerGuard(f.home,async()=>{
+    const inode=statSync(file,{bigint:true});
+    const result=await uninstall(f.home,{purge:true},f.services) as {purged:boolean};
+    assert.equal(result.purged,false);
+    assert.deepEqual(readFileSync(ledger),history);
+    return inode;
+  });
+  const result=await uninstall(f.home,{purge:true},f.services) as {purged:boolean;failures:string[]};
+  assert.equal(result.purged,true,JSON.stringify(result.failures));
+  assert.equal(existsSync(ledger),false);
+  assert.equal(statSync(file,{bigint:true}).ino,before.ino);
+  assert.equal(installationEnabled(f.home),false);
 });
 
 test('明确 purge 清除记录提交前遗留的孤立完成凭据，普通卸载保留',async t=>{

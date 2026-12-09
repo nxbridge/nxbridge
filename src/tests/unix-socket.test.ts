@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {codexSocketTarget,codexSocketTargetMissing,currentCodexSocketAlias,proveUnixCodexSocket,linuxSocketListener,macSocketListener,type UnixSocketIo} from '../ipc/unix-socket.js';
+import {codexSocketTarget,codexSocketTargetMissing,currentCodexSocketAlias,proveUnixCodexSocket,linuxSocketListener,linuxHistoricalSocketListener,linuxOwnsOnlyLoopbackConnection,macSocketListener,type UnixSocketIo} from '../ipc/unix-socket.js';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {createServer} from 'node:net';
+import {createConnection,createServer,type Socket} from 'node:net';
 import {symlinkSync,lstatSync,writeFileSync,realpathSync} from 'node:fs';
 import path from 'node:path';
 import {ensureHome,removeDanglingCodexSockets,removeOwnedSocket} from '../ipc/home.js';
@@ -76,6 +76,27 @@ test('Linux 监听证明连接 inode 与当前进程 FD；客户端、别的 ino
   assert.equal(linuxSocketListener(row,['socket:[67890]'],'/private/tmp/own socket',canonical),false);
   assert.equal(linuxSocketListener(row.replace('00010000','00000000'),['socket:[12345]'],'/private/tmp/own socket',canonical),false);
   assert.equal(linuxSocketListener(row,['socket:[12345]'],'/private/tmp/foreign',canonical),false);
+  const rebound=row.replace('12345','67890');
+  assert.equal(linuxSocketListener(row+rebound,['socket:[12345]'],'/private/tmp/own socket',canonical),false,'路径被重新绑定时，旧监听器仍持有的 inode 不能证明当前端点');
+  assert.equal(linuxSocketListener(row+rebound,['socket:[67890]'],'/private/tmp/own socket',canonical),false);
+  assert.equal(linuxHistoricalSocketListener(row+rebound,['socket:[12345]'],'/private/tmp/own socket',canonical),true);
+  assert.equal(linuxHistoricalSocketListener(row+rebound,['socket:[67890]'],'/private/tmp/own socket',canonical),true);
+  assert.equal(linuxHistoricalSocketListener(row+rebound,['socket:[99999]'],'/private/tmp/own socket',canonical),false);
+  assert.equal(linuxHistoricalSocketListener(row+rebound,['socket:[12345]'],'/private/tmp/foreign',canonical),false);
+  assert.equal(linuxHistoricalSocketListener(row.replace('00010000','00000000'),['socket:[12345]'],'/private/tmp/own socket',canonical),false);
+});
+
+test('Linux 回收只信任目标接受的核验连接，再有客户端接入便保留后台',{skip:process.platform!=='linux'},async t=>{
+  const sockets:Socket[]=[],server=createServer(socket=>sockets.push(socket));
+  await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+  t.after(async()=>{for(const socket of sockets)socket.destroy();await new Promise<void>(resolve=>server.close(()=>resolve()));});
+  const port=(server.address() as {port:number}).port,address='ws://127.0.0.1:'+port;
+  const dial=async()=>{const accepted=once(server,'connection'),socket=createConnection({port,host:'127.0.0.1'});sockets.push(socket);await accepted;return socket.localPort!;};
+  const inspector=await dial();
+  assert.equal(linuxOwnsOnlyLoopbackConnection(address,process.pid,inspector),true);
+  assert.equal(linuxOwnsOnlyLoopbackConnection(address,process.pid,port),false);
+  await dial();
+  assert.equal(linuxOwnsOnlyLoopbackConnection(address,process.pid,inspector),false);
 });
 
 test('Darwin 监听证明使用相同 PID 的内核 FD；连接、仅绑定和非流式 FD 都不算',async()=>{

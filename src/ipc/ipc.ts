@@ -1,6 +1,6 @@
 import net from 'node:net';
 import { EventEmitter } from 'node:events';
-import { existsSync, unlinkSync, openSync, closeSync, lstatSync } from 'node:fs';
+import { existsSync, unlinkSync, openSync, closeSync, lstatSync, linkSync, renameSync, type BigIntStats } from 'node:fs';
 import { spawn } from 'node:child_process';
 import {timingSafeEqual} from 'node:crypto';
 import path from 'node:path';
@@ -17,8 +17,8 @@ import { RpcClient, type RpcMessage } from './rpc.js';
 import { modelError } from '../integration/mcp/model-error.js';
 import { z } from 'zod';
 import { probeProcesses, processAncestors, processIdentity, type ProcessIdentity } from '../process/process.js';
-import {installedBrokerEntry} from '../install/runtime-install.js';
-import { ownedProcesses, ownedRecordPredatesBoot, prepareProcessRegistry, rememberOwnedChild } from '../process/owned-processes.js';
+import {installedBrokerEntry,requireNoOtherBroker,pendingBrokerRuntime} from '../install/runtime-install.js';
+import { ownedProcesses, ownedRecordPredatesBoot, prepareProcessRegistry } from '../process/owned-processes.js';
 import { launchIndependentWindows, WINDOWS_BACKGROUND_TIMEOUT_MS, WINDOWS_BACKGROUND_EXIT_TIMEOUT_MS } from '../process/windows/windows-background.js';
 import { backgroundRetryContext, recordBackgroundState, requireBackgroundRetry } from '../hosts/background-state.js';
 import { randomUUID } from 'node:crypto';
@@ -26,8 +26,12 @@ import { reserveBrokerStartup, startupHeldElsewhere, currentStartupToken, withWo
 import { remainingTime } from '../shared/time-budget.js';
 import {QUESTION_POLL_RPC_MS} from '../shared/question-poll-budget.js';
 import { CUSTODY_ENV, type CustodyDescriptor } from '../broker/custody-protocol.js';
+import {readBrokerUpgradePending} from './broker-upgrade.js';
+import {scheduleBrokerUpgradeResume} from './broker-upgrade-trigger.js';
+import {requireSocketAddressUnbound} from './unix-socket.js';
 import { parseCustodyPrepareReason } from '../shared/custody-rejection.js';
 import { CLI_PATH } from '../shared/package-location.js';
+import {probeBrokerOwner,brokerEndpointIdentity,sameBrokerEndpoint,type BrokerOwner,type BrokerEndpointIdentity} from './broker-owner.js';
 
 export type ServiceOrigin=Pick<ProcessIdentity,'pid'|'startedAt'|'name'>[];
 let originQuery:Promise<ServiceOrigin>|undefined;
@@ -39,6 +43,9 @@ export function serviceOrigin(timeout=10000):Promise<ServiceOrigin>{
 const MAX_LINE=2*1024*1024;
 const MAX_RESPONSE_LINE=256*1024*1024;
 const BROKER_READY_ATTEMPTS=60,BROKER_READY_POLL_MS=150;
+type UnixSocketIdentity=Pick<BigIntStats,'dev'|'ino'|'uid'>;
+const sameUnixSocket=(current:BigIntStats|undefined,expected:UnixSocketIdentity)=>!!current?.isSocket()&&
+  current.dev===expected.dev&&current.ino===expected.ino&&current.uid===expected.uid;
 function lines(socket:net.Socket,receive:(line:string)=>void,maxLine:number|(()=>number)=MAX_RESPONSE_LINE):void {
   socket.setEncoding('utf8');
 
@@ -68,6 +75,12 @@ export function installationEnabled(home:string):boolean{
   const state=path.join(home,'setup-state.json');
   return!existsSync(state)||!readJson<{disabled?:boolean}>(state).disabled;
 }
+export function requireBrokerUpgradeComplete(home:string,deadline?:number):void{
+  if(readBrokerUpgradePending(home)){
+    scheduleBrokerUpgradeResume(home,id=>pendingBrokerRuntime(home,id),deadline);
+    throw new BridgeError('broker_upgrade_pending','旧协调器切换尚未完成，本次未启动新写入者；AI 可运行 nxbridge update 继续核验和恢复。');
+  }
+}
 async function pingBroker(home:string,timeout=500,deadline?:number):Promise<RpcClient>{
   const rpc=await connectBroker(home,remainingTime(deadline,timeout));
   try{await rpc.request('ping',{}, {timeout:remainingTime(deadline,timeout)});return rpc;}catch(error){rpc.close();throw error;}
@@ -77,6 +90,7 @@ type BrokerStartOptions={bootstrap?:boolean;reserved?:boolean;deadline?:number;c
 export async function ensureBroker(home=bridgeHome(),options:BrokerStartOptions={}):Promise<RpcClient>{
   if(options.bootstrap||options.reserved)return ensureBrokerNow(home,options);
   if(!installationEnabled(home))throw new BridgeError('uninstalled','nxbridge 已卸载；运行 setup 后重新启用。');
+  scheduleBrokerUpgradeResume(home,id=>pendingBrokerRuntime(home,id),options.deadline);
   try{return await pingBroker(home,2000,options.deadline);}catch(error){
     const code=(error as {code?:string}).code;
     if(code==='ipc_token_invalid')throw error;
@@ -100,8 +114,22 @@ async function ensureBrokerNow(home:string,options:BrokerStartOptions):Promise<R
     catch(error){const code=(error as {code?:string}).code;if(code==='ipc_token_invalid')throw error;if(code!=='stopping')break;if(attempt===39)throw error;await delay(budget(50));}
   }
   budget(2000);
+  requireBrokerUpgradeComplete(home,options.deadline);
   await ensureHome(home);
   const logfile=path.join(home,'run','broker.log');
+
+  const awaitOwner=async()=>{
+    for(let attempt=0;probeBrokerOwner(home).state==='held';attempt++){
+      if(attempt===20)throw new DeliveryError('broker_busy','原协调器仍持有写入权，但当前没有完成响应；本次未重复启动。请运行 nxbridge doctor 检查。');
+      await delay(budget(BROKER_READY_POLL_MS));
+      try{return await pingBroker(home,500,options.deadline);}catch(error){if((error as {code?:string}).code==='ipc_token_invalid')throw error;}
+    }
+  };
+  const responsive=await awaitOwner();if(responsive)return responsive;
+  requireBrokerUpgradeComplete(home,options.deadline);
+  const failed=probeBrokerOwner(home).owner?.failure;
+  if(!options.bootstrap&&!options.reserved&&failed&&failed.retryAt>Date.now())
+    throw new BridgeError('broker_start_backoff','协调器上次启动失败（'+failed.code+'），正在退避；本次未重复拉起，请运行 nxbridge doctor 检查。');
 
   const awaitStarter=async():Promise<RpcClient|undefined>=>{
     const deadline=Date.now()+WINDOWS_BACKGROUND_TIMEOUT_MS+WINDOWS_BACKGROUND_EXIT_TIMEOUT_MS+BROKER_READY_ATTEMPTS*BROKER_READY_POLL_MS;
@@ -124,7 +152,7 @@ async function ensureBrokerNow(home:string,options:BrokerStartOptions):Promise<R
   await prepareProcessRegistry(home);
   if(!installationEnabled(home))throw new BridgeError('uninstalled','nxbridge 已卸载；运行 setup 后重新启用。');
   let releaseStartup:StartupReservation|undefined;
-  if(process.platform==='win32'&&!options.reserved){
+  if(!options.reserved){
     const caller=origin.find(value=>value.pid===process.pid);
     if(!caller)throw new BridgeError('broker_origin_unverified','无法核验协调器启动调用方。');
     try{releaseStartup=await reserveBrokerStartup(home,caller);}
@@ -138,11 +166,16 @@ async function ensureBrokerNow(home:string,options:BrokerStartOptions):Promise<R
   try{
 
   try{return await pingBroker(home,500,options.deadline);}catch{}
+
+  const owner=probeBrokerOwner(home);
+  if(owner.state==='held')throw new DeliveryError('broker_busy','另一协调器已取得写入权；本次未重复启动，请稍后重试。');
+  await requireNoOtherBroker(home,undefined,owner.owner);
+  requireBrokerUpgradeComplete(home,options.deadline);
   budget(2000);
 
   loadConfig(home);
   const runtime=installedBrokerEntry(home);
-  const startupToken=process.platform==='win32'||options.reserved?await currentStartupToken(home):undefined;
+  const startupToken=await currentStartupToken(home);
   const environment=neutralEnvironment({NXBRIDGE_HOME:home,NXBRIDGE_SERVICE_ORIGIN:JSON.stringify(origin),NXBRIDGE_BROKER_STARTUP_TOKEN:startupToken,[CUSTODY_ENV]:options.custody?JSON.stringify(options.custody):undefined},true);
   let launchError:unknown;
   if(process.platform==='win32'){
@@ -159,7 +192,7 @@ async function ensureBrokerNow(home:string,options:BrokerStartOptions):Promise<R
   if(child.pid)atomicJson(path.join(home,'run','launch-broker.json'),{pid:child.pid,spawnedAt:Date.now(),environment:environment.report},{durability:'buffered'});
   child.unref();closeSync(fd);
   child.on('error',error=>{launchError=error;});
-  await rememberOwnedChild(home,child,'broker');
+
   }
   let last:unknown;
   for(let attempt=0;attempt<BROKER_READY_ATTEMPTS;attempt++){
@@ -180,7 +213,7 @@ export async function detachService():Promise<void> {
   const runtime=installedBrokerEntry(bridgeHome());
   const child=spawn(runtime.node,['--no-warnings',raw?CLI_PATH:runtime.entry,'service'],{cwd:bridgeHome(),env:neutralEnvironment({NXBRIDGE_HOME:bridgeHome(),NXBRIDGE_SERVICE_ORIGIN:process.env.NXBRIDGE_SERVICE_ORIGIN,NXBRIDGE_BROKER_STARTUP_TOKEN:startupToken,[CUSTODY_ENV]:raw}).env,detached:true,windowsHide:true,stdio:['ignore',process.stdout,process.stderr]});
   child.on('error',error=>{process.stderr.write(describeError(error)+'\n');process.exitCode=1;});
-  child.unref();await rememberOwnedChild(bridgeHome(),child,'broker');
+  child.unref();
 }
 
 
@@ -247,7 +280,7 @@ export function localRpcServer(secret:string,handler:(method:string,params:unkno
       }).catch(error=>{process.stderr.write('本地 RPC 响应写入失败：'+describeError(error)+'\n');socket.destroy();}).finally(()=>{inflight--;});
     },MAX_LINE);
   });
-  const listen=(address:string)=>new Promise<void>((resolve,reject)=>{
+  const bind=(address:string)=>new Promise<void>((resolve,reject)=>{
     server.once('error',reject);
     const onListening=()=>{server.off('error',reject);resolve();};
     const pendingInstances=process.platform==='win32'?process.env.NODE_PENDING_PIPE_INSTANCES:undefined;
@@ -258,17 +291,51 @@ export function localRpcServer(secret:string,handler:(method:string,params:unkno
     try{server.listen({path:address,exclusive:true},onListening);}
     finally{process.env.NODE_PENDING_PIPE_INSTANCES=pendingInstances;}
   });
+  let binding:{address:string;identity:UnixSocketIdentity}|undefined;
+  const closeBound=async()=>{
+    const previous=binding;binding=undefined;
+    for(const socket of sockets)socket.destroy();
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+
+    if(previous&&sameUnixSocket(lstatSync(previous.address,{bigint:true,throwIfNoEntry:false}),previous.identity))unlinkSync(previous.address);
+  };
+  const listen=async(address:string,replace?:UnixSocketIdentity):Promise<void>=>{
+    if(process.platform==='win32'){await bind(address);return;}
+
+    const nonce=randomUUID().replaceAll('-','').slice(0,20),directory=path.dirname(address);
+    const actual=path.join(directory,'b-'+nonce+'.s'),pending=path.join(directory,'l-'+nonce+'.s');
+    await bind(actual);
+    let identity:BigIntStats|undefined;
+    try{
+      identity=lstatSync(actual,{bigint:true});
+      if(replace){
+        linkSync(actual,pending);
+        if(!sameUnixSocket(lstatSync(address,{bigint:true,throwIfNoEntry:false}),replace))
+          throw new BridgeError('socket_changed','发布前 Unix socket 已改变，保留当前入口。');
+        renameSync(pending,address);
+      }else linkSync(actual,address);
+      binding={address,identity};
+    }catch(error){
+      if(identity&&sameUnixSocket(lstatSync(pending,{bigint:true,throwIfNoEntry:false}),identity))unlinkSync(pending);
+      await closeBound();
+      if((error as NodeJS.ErrnoException).code==='EEXIST')throw Object.assign(new Error('协调器地址已存在。'),{code:'EADDRINUSE'});
+      throw error;
+    }
+  };
   let closing:Promise<void>|undefined;
-  const close=()=>closing??=new Promise<void>(resolve=>{for(const s of sockets)s.destroy();server.close(()=>resolve());});
-  return{listen,close};
+  const close=()=>closing??=closeBound();
+  const endpointIdentity=():BrokerEndpointIdentity|undefined=>binding?{address:binding.address,dev:String(binding.identity.dev),ino:String(binding.identity.ino),uid:String(binding.identity.uid)}:undefined;
+  return{listen,close,endpointIdentity};
 }
+
+type BrokerListener={close:()=>Promise<void>;identity?:BrokerEndpointIdentity};
 
 export function listenWorkerSocket(home:string,handler:(method:string,params:unknown)=>Promise<unknown>,address:string):Promise<{close:()=>Promise<void>}>{
-  return withWorkerSocketStartup(home,()=>listenBroker(home,handler,address));
+  return withWorkerSocketStartup(home,()=>listenBroker(home,handler,address,undefined,true));
 }
 
 
-export async function listenServiceBroker(home:string,handler:(method:string,params:unknown)=>Promise<unknown>):Promise<{close:()=>Promise<void>}>{
+export async function listenServiceBroker(home:string,handler:(method:string,params:unknown)=>Promise<unknown>,owner?:BrokerOwner):Promise<BrokerListener>{
   if(process.platform!=='win32'){
     const location=ownedSocketSelection(home);
     if(location.kind==='legacy'&&!checkPrivateSocketDirectory(location.directory)){
@@ -281,12 +348,13 @@ export async function listenServiceBroker(home:string,handler:(method:string,par
       await socketDirectory(home);
     }
   }
-  return listenBroker(home,handler);
+  owner?.assertCurrent();
+  return listenBroker(home,handler,ipcAddress(home),owner);
 }
 
 
-export async function listenBroker(home:string,handler:(method:string,params:unknown)=>Promise<unknown>,address=ipcAddress(home)):Promise<{close:()=>Promise<void>}>{
-  const server=localRpcServer(ipcToken(home),handler),listen=()=>server.listen(address);
+export async function listenBroker(home:string,handler:(method:string,params:unknown)=>Promise<unknown>,address=ipcAddress(home),owner?:BrokerOwner,reclaimVacantWorker=false):Promise<BrokerListener>{
+  const server=localRpcServer(ipcToken(home),handler),listen=(replace?:UnixSocketIdentity)=>server.listen(address,replace);
   try{await listen();}catch(error){
     if((error as NodeJS.ErrnoException).code!=='EADDRINUSE')throw error;
 
@@ -306,13 +374,23 @@ export async function listenBroker(home:string,handler:(method:string,params:unk
     }
     if(!posix)throw error;
     const current=lstatSync(address,{bigint:true,throwIfNoEntry:false});
+    if(current&&!owner){
+
+      if(!reclaimVacantWorker||process.platform!=='linux')throw error;
+      await requireSocketAddressUnbound(address,performance.now()+1500);
+    }
+    if(owner){
+      owner.assertCurrent();
+
+      if(current&&!sameBrokerEndpoint(brokerEndpointIdentity(address),owner.previous?.endpoint))
+        throw new BridgeError('broker_legacy_unverified','旧协调器入口仍存在且归属无法核验；本次未替换，请使用显式 broker 修复命令。');
+    }
     if(current){
       if(!refused||!observed)throw error;
       if(!current.isSocket()||current.uid!==observed.uid||current.dev!==observed.dev||current.ino!==observed.ino)
         throw new BridgeError('socket_changed','连接核验期间 Unix socket 已改变，保留当前入口。');
-      unlinkSync(address);
     }
-    await listen();
+    await listen(current);
   }
-  return {close:server.close};
+  return {close:server.close,identity:server.endpointIdentity()};
 }

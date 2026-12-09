@@ -148,6 +148,20 @@ test('实际接续越过已退出的后台和失败预约，重复预检仍沿�
   assert.equal(runtimeFor(home,{id:ready.id})?.value.launchReady,true);
 });
 
+test('已确认退出的失败预约保留尚待核验的原生创建证据',async t=>{
+  const home=temporary(t),adapter=new CodexAdapter(DEFAULT_CONFIG,home),peerId='peer',sessionId='managed-session';
+  t.after(()=>adapter.close());
+  const reservation:ManagedRuntime={id:randomUUID(),peerId,sessionId,owner:managedMarker(home),kind:'owned',state:'failed',
+    endpoint:'unix://'+path.join(home,'reservation.sock'),createdAt:1,pid:process.pid,procStart:'exited-generation',configHome:home,
+    unregisteredCreation:{attempt:randomUUID(),cwd:home}};
+  saveManagedRuntime(home,reservation);
+  t.mock.method(adapter as any,'prepareRuntimeLaunch',async()=>{throw new BridgeError('fixture_preflight','在测试里停止实际进程启动');});
+  await assert.rejects(adapter.ensureEndpoint(home,peerId,undefined,sessionId,home),{code:'fixture_preflight'});
+  const retained=runtimeFor(home,{id:reservation.id})?.value;
+  assert.equal(retained?.nativeExited,true);
+  assert.deepEqual(retained?.unregisteredCreation,reservation.unregisteredCreation);
+});
+
 test('执行成功但版本不可解析的已知启动来源进入输入变化等待，不反复探测',async t=>{
   const home=temporary(t),profile=record(home,'entry','codex 0.167.1','known-session');
   saveUserProfile(home,profile);

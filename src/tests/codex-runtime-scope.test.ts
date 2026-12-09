@@ -7,11 +7,13 @@ import {codexMcpCommandContext, finishStoppedCodexMcp} from '../hosts/codex/code
 import {assertCodexRuntimeScope, codexHookRestartReadiness, forgetAbsentChildControls, probeCodexChildWork} from '../hosts/codex/codex-runtime-work.js';
 import {CodexAdapter, type CodexThread} from '../hosts/codex/adapter.js';
 import {observeCodexThreadIdentity} from '../hosts/codex/codex-evidence.js';
+import {assertIdleDuplicateCodexThread,retireIdleCodexDuplicate} from '../hosts/codex/codex-duplicate-retirement.js';
 import {preparedLaunchEnvironment, removeManagedRuntime, runtimeFor, saveManagedRuntime, type ManagedRuntime} from '../hosts/managed-runtimes.js';
 import type {LaunchProfile} from '../hosts/launch-profiles.js';
 import {managedMarker} from '../install/installation.js';
 import {RpcClient, type RpcMessage} from '../ipc/rpc.js';
 import {processIdentity} from '../process/process.js';
+import {recordSpawnedProcess} from '../process/owned-processes.js';
 import {matchesMcpCommand} from '../process/mcp-command.js';
 import {BridgeError} from '../shared/errors.js';
 import {parseCodexNativeWorkBlocker} from '../shared/codex-native-work.js';
@@ -140,6 +142,36 @@ test('末轮事件必须属于当前会话且完整写入，错误身份和追�
   writeFileSync(file,historyHeader(thread.id)+complete+'{"type":');
   await assert.rejects(durable(thread),{code:'history_not_persisted'});
   writeFileSync(file,historyHeader(thread.id)+complete);await durable(thread);
+});
+
+test('重复后台只有确证卸载、队列和终端为空且原末轮落盘才可退休',async t=>{
+  const loaded:string[]=[],thread={...root,status:{type:'notLoaded'},turns:[{id:'last',status:'completed'}]},f=native(t,[thread],loaded);
+  const directory=path.join(f.home,'sessions'),file=path.join(directory,root.id+'.jsonl');mkdirSync(directory);
+  f.threads.set(root.id,{...thread,path:file});
+  const history=historyHeader(root.id)+JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'last'}})+'\n';
+  const inspect=()=>assertIdleDuplicateCodexThread(f.rpc,f.home,root.id,performance.now()+3000);
+  writeFileSync(file,history+'{','utf8');
+  await assert.rejects(inspect(),{code:'history_not_persisted'});
+  writeFileSync(file,history,'utf8');
+  loaded.push('foreign');await assert.rejects(inspect(),{code:'runtime_duplicate_in_use'});loaded.length=0;
+  f.queue.set(root.id,[{id:'queued'}]);await assert.rejects(inspect(),{code:'delivery_unsettled'});f.queue.clear();
+  f.terminals.set(root.id,[{processId:'terminal'}]);await assert.rejects(inspect(),{code:'session_busy'});f.terminals.clear();
+  f.replyTerminals({result:{data:[] as unknown[],nextCursor:'unknown'}});await assert.rejects(inspect(),{code:'native_work_unverified'});f.replyTerminals(undefined);
+  await inspect();
+  assert.ok(f.calls.every(method=>['thread/loaded/list','thread/read','thread/turns/list','thread/queue/list','thread/backgroundTerminals/list'].includes(method)));
+});
+
+test('重复后台登记的父进程不能代替容器构建和原生声明收据',async t=>{
+  const home=temporary(t),identity=await processIdentity(process.pid);
+  const keeper:ManagedRuntime={id:randomUUID(),owner:managedMarker(home),kind:'owned',state:'ready',endpoint:'unix://keeper',pid:identity.pid,
+    procStart:identity.startedAt,peerId:'member',sessionId:'session',configHome:home,createdAt:1};
+  const duplicate:ManagedRuntime={...keeper,id:randomUUID(),endpoint:'unix://duplicate',pid:2147483647,procStart:'recorded-native',dedicated:true};
+  saveManagedRuntime(home,keeper);saveManagedRuntime(home,duplicate);
+  await recordSpawnedProcess(home,{role:'codex-runtime',identity:{pid:duplicate.pid!,startedAt:duplicate.procStart!,parentPid:identity.pid,name:'测试后台'},
+    parent:identity,proof:{kind:'spawn',launchId:duplicate.id},peerId:duplicate.peerId,configHome:home});
+  await assert.rejects(retireIdleCodexDuplicate({home,cwd:home,keeper,duplicate,guard:()=>{},
+    connect:async()=>assert.fail('没有容器和原生声明收据时不能连接候选进程')}),{code:'runtime_duplicate_unverified'});
+  assert.equal(runtimeFor(home,{id:duplicate.id})?.value.state,'ready');
 });
 
 test('阶段预算不够一次完整子任务探针时不发送、不遗留未确认预约，下次可以重新核验',async t=>{

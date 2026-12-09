@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { mkdtempSync, rmdirSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
@@ -6,7 +6,7 @@ import { retireDeadOwnedProcess, recordSpawnedProcess, rememberOwnedChild, owned
 import { ownedProcessState } from '../process-stop.js';
 import {BridgeError,describeError} from '../../shared/errors.js';
 import { deferBackgroundRetry } from '../../hosts/background-state.js';
-import { windowsHookIdentityHelper } from './windows-hook-identity.js';
+import {preparedWindowsHelper,windowsHookIdentityHelper} from './windows-hook-identity.js';
 import { remainingTime } from '../../shared/time-budget.js';
 import { randomUUID } from 'node:crypto';
 import { processRegistryDirectory } from '../owned-processes.js';
@@ -24,6 +24,15 @@ function backgroundRequest(cwd:string,logfile:string,completionFile:string,execu
   const fields=[cwd,logfile,completionFile,executable,...args];
   if(fields.some(value=>value.includes('\0')))throw new BridgeError('launch_command_invalid','Windows 启动路径和参数不能包含 NUL 字符。');
   return Buffer.from(fields.join('\0'),'utf16le').toString('base64')+'\n';
+}
+
+
+export function launchCachedWindowsMaintenance(executable:string,args:string[],cwd:string,env:NodeJS.ProcessEnv,logfile:string,deadline?:number):boolean{
+  const binary=preparedWindowsHelper(cwd);
+  if(!binary)return false;
+  execFileSync(binary,['background','broker'],{env,windowsHide:true,maxBuffer:8192,timeout:remainingTime(deadline,350),
+    input:backgroundRequest(cwd,logfile,'',executable,args)+'resume\n'});
+  return true;
 }
 
 

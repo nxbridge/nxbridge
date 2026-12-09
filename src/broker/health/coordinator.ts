@@ -22,8 +22,8 @@ import type {DeliveryMessage} from '../../hosts/host-contract.js';
 import {claudeChild,type ClaudeChildRecord} from '../../hosts/claude/claude-child.js';
 import {normalizeClaudeTurnHealth} from '../../hosts/claude/claude-stream.js';
 import {probeProcesses} from '../../process/process.js';
-import {DeliveryHealth} from './delivery.js';
-import {noticeScope,unsettledCount,type RuntimeAvailability,type RuntimeNotice} from './contracts.js';
+import {DeliveryHealth,STALE_DELIVERY_AGE_MS,staleDeliveryText} from './delivery.js';
+import {noticeScope,roomNoticeScope,unsettledCount,type RuntimeAvailability,type RuntimeNotice} from './contracts.js';
 import {readCodexThread} from '../../hosts/codex/codex-evidence.js';
 import {readCodexPendingTools} from '../../hosts/codex/codex-pending-tools.js';
 import {RuntimeIncidents,missingClaudeInboxModelText,missingCodexSocketModelText} from './runtime-incidents.js';
@@ -206,6 +206,24 @@ export class BrokerHealthCoordinator {
       return noticeScope(pair,sender,partner,this.environment.store.bindings.current(sender.id)?.epoch,this.environment.store.bindings.current(partner.id)?.epoch);
     }
 
+  private staleDelivery(sender:Peer){
+    return this.hooks.enabled(sender.id)?this.environment.store.oldestOutgoing(sender.id,Date.now()-STALE_DELIVERY_AGE_MS,
+      peer=>this.hooks.enabled(peer.id)):undefined;
+  }
+
+  staleDeliveryNote(sender:Peer):{text:string}|undefined{
+    const fact=this.staleDelivery(sender);
+    return fact?{text:staleDeliveryText(fact)}:undefined;
+  }
+
+  reconcileStaleDelivery(sender:Peer):void{
+    const {store}=this.environment,member=store.cooperationFor(sender.id);if(!member)return;
+    const pair=member.kind==='pair'?store.pairFor(sender.id):undefined;
+    const scope=pair?this.noticeScope(pair,sender):
+      roomNoticeScope(member.id,member.membershipId,sender,store.endpoint(sender.id)?.epoch,store.bindings.current(sender.id)?.epoch);
+    this.services.deliveryHealth.reconcileStaleDelivery(member.id,sender.id,scope,this.staleDelivery(sender));
+  }
+
   refreshNoticeConditions(pair:Pair,site:string):void{
     const {store}=this.environment;
       if(!this.hooks.enabled(pair.claude)||!this.hooks.enabled(pair.codex))return;
@@ -261,7 +279,9 @@ export class BrokerHealthCoordinator {
     }
 
   admitNotices(pair:Pair,sender:Peer,selected:RuntimeNotice[],scope:string,requireWake=false,readyBoundary=false):RuntimeNotice[]{
-      return this.environment.store.transaction(()=>selected.flatMap(n=>{
+      return this.environment.store.transaction(()=>{
+        if(selected.length)this.reconcileStaleDelivery(sender);
+        return selected.flatMap(n=>{
         const allowReady=readyBoundary&&this.services.turnEnds.ready(pair,true);
         const prepared=this.services.deliveryHealth.prepare(pair.id,sender.id,n.id,scope,false,requireWake,allowReady);
         if(prepared){
@@ -270,7 +290,8 @@ export class BrokerHealthCoordinator {
           if(value&&prepared.componentIds?.includes(value.id)){value.alertAdmitted=true;this.environment.store.setSetting(key,value);}
         }
         return prepared?[prepared]:[];
-      }));
+        });
+      });
     }
 
   outageRecovery(peer:Peer,admit:boolean,noticeId?:string):RuntimeNotice|undefined{
@@ -469,9 +490,13 @@ export class BrokerHealthCoordinator {
     const {store}=this.environment;
       if(Date.now()-this.deliveryHealthCheckedAt<5000)return;this.deliveryHealthCheckedAt=Date.now();
       const monitor=Date.now()-this.unqueuedHealthCheckedAt>=30000;if(monitor)this.unqueuedHealthCheckedAt=Date.now();
+      if(monitor)await Promise.allSettled(store.activeGroupMembers().map(id=>this.hooks.pumpStage('stale_delivery:'+id,()=>{
+        if(!this.hooks.stopped()&&!this.hooks.startupPending?.(id))this.reconcileStaleDelivery(store.peer(id));
+      })));
       await Promise.allSettled(store.pairs().filter(pair=>!pair.paused).flatMap(pair=>[pair.codex,pair.claude].map(id=>({pair,id}))).map(({pair,id})=>this.hooks.pumpStage('delivery_health:'+id,async()=>{
         const sender=store.peer(id),partner=store.peer(partnerOf(pair,id)),counts=store.deliveryCounts(pair.id,id);
         if(this.hooks.startupPending?.(id))return;
+        if(monitor)this.reconcileStaleDelivery(sender);
         if(!this.hooks.enabled(id)||!this.hooks.enabled(partner.id))return;
         if(!monitor&&!unsettledCount(counts)&&!this.services.deliveryHealth.active(pair.id,id)&&!this.services.deliveryHealth.hasPending(pair.id,id))return;
         const availability=await this.deliveryAvailability(sender,partner);

@@ -16,6 +16,7 @@ import { currentLaunchCapture } from '../../hosts/launch-profiles.js';
 import { ASK_TOOL, ANSWER_TOOL, codexAskSchema } from './questions.js';
 import { modelError } from './model-error.js';
 import { modelToolResult } from './model-output.js';
+import {committedSendId,sendOutcome} from './send-outcome.js';
 import { CONFIGURATION_TOOL } from '../../config/config-in-host.js';
 import { processIdentity } from '../../process/process.js';
 import { elicitPartner } from '../../broker/pairing/pair-elicitation.js';
@@ -146,6 +147,13 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
       inputSchema:{...tool.inputSchema,properties:formationChooseProperties}}:tool.name==='select_partner'?{...tool,
       description:'legacy pair picker only (room plans: reopen the native form via choose_partner; only the user confirms them there): commit user\'s explicit partner choice only; never choose yourself. pass selection_id + key (choose), or action: create/adopt/wait/unpair/cancel. create may include model + effort for new owned partner'}:tool):tools}));
   server.setRequestHandler(CallToolRequestSchema,async(request,extra)=>{
+    const sending=request.params.name==='send_message';
+    let sendRequestId:string|undefined;
+    const result=(value:unknown,isError=false)=>({...(isError?{isError:true}:{}),content:[{type:'text' as const,text:JSON.stringify(value)}]});
+    const off=(peer:Pick<Peer,'host'|'id'>)=>{
+      const value=memberOffResultFor(peer);
+      return sending?result(sendOutcome(value),true):result(value);
+    };
     try{
       if(host==='agy'&&!agyToolNames.has(request.params.name))throw Object.assign(new BridgeError('unknown_tool','当前 Gemini 会话只使用房间工具。'),{model_message:AGY_UNKNOWN_TOOL_MESSAGE});
       if(request.params.name===CODEX_HOOK_TOOL){
@@ -162,7 +170,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
         if(disabled){
 
           codexPartnerActor(identity.actor,{id:disabled.peerId,kind:identity.registration.kind});
-          locallyDisabled=true;if(request.params.name!=='status')return{content:[{type:'text' as const,text:JSON.stringify(memberOffResultFor({host,id:disabled.peerId}))}]};
+          locallyDisabled=true;if(request.params.name!=='status')return off({host,id:disabled.peerId});
           actor={...identity.actor,memberId:disabled.peerId,sessionId:disabled.sessionId!};
         }else{
         locallyDisabled=false;
@@ -170,7 +178,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
         identity.registration.endpoint.bridge=await bridgeIdentity();
         identity.registration.endpoint.mcpForm=!!server.getClientCapabilities()?.elicitation?.form;
 
-        const registered=await registerMcpIdentity<{id:string;enabled?:boolean;kind?:Peer['kind'];binding?:Actor['binding']}>(connection,'mcp.register',identity.registration);actor=codexPartnerActor(identity.actor,registered);if(registered.enabled===false)return{content:[{type:'text' as const,text:JSON.stringify(memberOffResultFor({host,id:registered.id}))}]};await capture(actor.sessionId,await codexRuntime!);
+        const registered=await registerMcpIdentity<{id:string;enabled?:boolean;kind?:Peer['kind'];binding?:Actor['binding']}>(connection,'mcp.register',identity.registration);actor=codexPartnerActor(identity.actor,registered);if(registered.enabled===false)return off({host,id:registered.id});await capture(actor.sessionId,await codexRuntime!);
         }
       }else if(host==='agy'){
         const identity=await requireAgyMcpIdentity(agyLaunch,await bridgeIdentity(),params=>brokerCall('agy.mcp.identity',params));
@@ -179,7 +187,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
         const identity=await claudeIdentity(),address=process.env.CLAUDE_CODE_MESSAGING_SOCKET;
         localContext={host,sessionId:identity.record.sessionId,pid:identity.pid,procStart:identity.native.startedAt};
         const disabled=disabledMember(bridgeHome(),localContext);
-        if(disabled){locallyDisabled=true;if(request.params.name!=='status')return{content:[{type:'text' as const,text:JSON.stringify(memberOffResultFor({host,id:disabled.peerId}))}]};actor={host,sessionId:disabled.sessionId!,memberId:disabled.peerId,callId:randomUUID()};}
+        if(disabled){locallyDisabled=true;if(request.params.name!=='status')return off({host,id:disabled.peerId});actor={host,sessionId:disabled.sessionId!,memberId:disabled.peerId,callId:randomUUID()};}
         else{
         locallyDisabled=false;
         if(claudeRootTool(request.params.name))await brokerCall('claude.mcp.consume',{
@@ -236,8 +244,20 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
             if(!supported.room)throw new BridgeError('room_unavailable','当前协调器未启用房间发信。');
             if(args.image_refs?.length&&!supported.images)throw new BridgeError('room_images_unavailable','当前协调器未启用图片发信。');
           }
-          value=await brokerCall('send',{actor:host==='codex'?{...actor,formationCapability:(await roomCapabilities()).formation_queue?2:1}:actor,...args},{mutation:true});
-          if(host==='codex')value=formationNeeded(value)?await formationForm(value,true):await legacyPicker(value);
+          const sender:Actor=host==='codex'?{...actor,formationCapability:(await roomCapabilities()).formation_queue?2:1}:actor;
+          sendRequestId=sender.callId;
+          const original=await brokerCall('send',{actor:sender,...args},{mutation:true});
+          value=original;
+          if(host==='codex'){
+            const messageId=committedSendId(original);
+            try{
+              const selected=formationNeeded(original)?await formationForm(original,true):await legacyPicker(original);
+              value=messageId&&committedSendId(selected)!==messageId?original:selected;
+            }catch(error){
+              if(!messageId)throw error;
+              value={...original,selection_error:modelError(error).code};
+            }
+          }
           break;
         }
         case'choose_partner':{
@@ -265,11 +285,18 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
       }
       if(['read_messages','receive_messages'].includes(request.params.name)&&value&&typeof value==='object'&&'mcp_content' in value)
         return{content:value.mcp_content as CallToolResult['content']};
-      return{content:[{type:'text' as const,text:JSON.stringify(modelToolResult(request.params.name,value))}]};
+      const output=modelToolResult(request.params.name,value);
+      if(sending){const outcome=sendOutcome(output,sendRequestId);return result(outcome,outcome.send_outcome==='rejected'||outcome.send_outcome==='unknown');}
+      return result(output);
     }catch(error){
       if(!(error instanceof BridgeError)&&!(error instanceof z.ZodError))process.stderr.write(JSON.stringify({type:'mcp.error',tool:request.params.name,error:error instanceof Error?error.stack:String(error)})+'\n');
       const {user_text:_userText,...detail}=modelError(error);
-      return{isError:true,content:[{type:'text' as const,text:JSON.stringify(detail)}]};
+      if(sending){
+        const uncertain=sendRequestId!==undefined&&detail.uncertain===true;
+        return result({...detail,uncertain,...(sendRequestId!==undefined?{request_id:sendRequestId}:{}),
+          ...(uncertain?{send_outcome:'unknown'}:{send_outcome:'rejected',persisted:false})},true);
+      }
+      return result(detail,true);
     }
   });
   const transport=options.transport??new StdioServerTransport(),onEnd=()=>{void server.close();};

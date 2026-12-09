@@ -22,6 +22,7 @@ import {modelError} from '../integration/mcp/model-error.js';
 import {roomHeader} from '../broker/rooms/presentation.js';
 import {BridgeError} from '../shared/errors.js';
 import type {RuntimeNotice} from '../broker/health/contracts.js';
+import type {BrokerHealthCoordinator} from '../broker/health/coordinator.js';
 
 class ImageCodex extends FakeAdapter {
   async imageState(peer:Peer){
@@ -83,6 +84,42 @@ test('未配对时明确的第三方地址不会进入自动配对草稿',async 
   const f=setup(t);
   await assert.rejects(f.broker.dispatch('send',{actor:f.actor(f.x,'unpaired-target'),to:f.y.id,message:'先验证地址'}),{code:'room_required'});
   assert.equal(f.store.messages().length,0);assert.equal(f.store.cooperationFor(f.x.id),undefined);
+});
+
+test('已入账的配对消息保留原回执，即使提交后的投递说明查询失败',async t=>{
+  const f=setup(t);
+  f.store.pair(f.c.id,f.x.id);
+  const runtime=(f.broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth;
+  t.mock.method(runtime,'communicationTip',()=>{throw new Error('提交后读取投递说明失败');});
+  const actor=f.actor(f.x,'pair-post-commit'),result=await f.broker.dispatch('send',{actor,message:'只入账一次'}) as Record<string,unknown>;
+  const saved=f.store.messageByCall(f.x.id,'x:pair-post-commit');
+  assert.ok(saved);
+  assert.equal(result.message_id,saved.id);
+  assert.equal(result.persisted,true);
+  assert.equal(result.read_confirmed,false);
+  assert.equal(result.status,'unverified');
+  assert.ok(f.store.faults.status().some(fault=>fault.stage==='send_result:pair'));
+  await assert.rejects(f.broker.dispatch('send',{actor,message:'原编号不能提交另一条消息'}),{code:'idempotency_conflict'});
+  assert.equal(f.store.messages().length,1);
+});
+
+test('房间发送区分写入回滚和提交后的展示失败',async t=>{
+  const f=setup(t),room=f.store.rooms.create([f.c.id,f.x.id,f.y.id]);
+  const services=(f.broker as unknown as {roomServices:RoomServices}).roomServices;
+  const actor=f.actor(f.x,'room-post-commit'),input={actor,message:'保持本次原编号',to:f.c.id};
+  const remember=t.mock.method(services,'remember',()=>{throw new Error('入账事务内保存证据失败');});
+  await assert.rejects(f.broker.dispatch('room.send',input),/入账事务内保存证据失败/);
+  assert.deepEqual(f.store.rooms.history(room.id),[]);
+  remember.mock.restore();
+  t.mock.method(services.agy,'status',()=>{throw new Error('提交后读取成员状态失败');});
+  const result=await f.broker.dispatch('room.send',input) as Record<string,unknown>;
+  const saved=f.store.rooms.history(room.id);
+  assert.equal(saved.length,1);
+  assert.equal(result.message_id,saved[0]!.id);
+  assert.equal(result.room_id,room.id);
+  assert.equal(result.persisted,true);
+  assert.equal(result.status,'unverified');
+  assert.ok(f.store.faults.status().some(fault=>fault.stage==='send_result:room'));
 });
 
 function pixel():Buffer{

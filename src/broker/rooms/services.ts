@@ -39,6 +39,7 @@ export interface RoomServicePorts extends Omit<RoomRuntimePorts,'renderCodex'> {
   deliveryHeld(message:RoomMessage,delivery:import('../../shared/room-model.js').RoomDelivery,code:string,recoveryPossible?:true):void;
   recoveryBlocked?(senderId:string,route:AgyRoute,code:AgyRecoveryBlock):void;
   notices?(peer:Peer,endpoint:Endpoint,draining?:true):readonly RuntimeNotice[];
+  prepareWorkNotice?(peer:Peer,maxBytes:number):RuntimeNotice|undefined;
   memberViews?(roomId:string):readonly RoomMemberView[];
   replyOwed?(waitingMemberId:string,id:string,message:string):void;
   recoveryFacts?(route:AgyRoute):string|undefined;
@@ -86,6 +87,7 @@ export class RoomServices {
       renderCodex:(peer,endpoint,text,messages)=>this.renderCodex(peer,endpoint,text,messages)});
     this.agy=new AgyRoomRuntime(store,config,adapters.agy,{
       shouldWake:ports.shouldWake,wake:ports.wake,
+      prepareWorkNotice:ports.prepareWorkNotice,workNoticeOutcome:ports.noticeOutcome,
       prepareProfile:ports.prepareProfile,profileHeld:ports.profileHeld,
       authorizeOrigin:ports.authorizeOrigin,deliveryHeld:ports.deliveryHeld,recoveryBlocked:ports.recoveryBlocked,nativeUser:this.nativeUser,
       mcpServers:(scope:AgyMemberScope,token:string)=>[agyMcpServer(CLI_PATH,home,scope,token)],

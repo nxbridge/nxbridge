@@ -28,6 +28,20 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
       await detachService();
       break;
     }
+    case 'service-resume-upgrade':{
+      if(args.length!==1)break;
+      const {resumeBrokerUpgrade}=await import('../install/resume-broker-upgrade.js');
+      await resumeBrokerUpgrade(args[0]!);
+      break;
+    }
+    case 'broker':
+    case 'repair':{
+      const {brokerCommand,repairCommand}=await import('./commands/broker-command.js');
+      const result=await(command==='broker'?brokerCommand(args):repairCommand(args));
+      if(result&&typeof result==='object'&&'error' in result&&result.error)process.exitCode=1;
+      print(result);
+      break;
+    }
     case 'bootstrap':{
       const {bootstrapBackground}=await import('../hosts/background-bootstrap.js');
       const result=await bootstrapBackground();
@@ -51,7 +65,7 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
     case 'update':{
       const {setupArguments,SETUP_HELP}=await import('../install/setup-arguments.js');
       const parsed=setupArguments(args);
-      if(parsed.help)process.stdout.write(SETUP_HELP);else {const {setup}=await import('../install/setup.js');print(await setup(parsed.options));}
+      if(parsed.help)process.stdout.write(SETUP_HELP);else {const {setup}=await import('../install/setup.js');print(await setup({...parsed.options,repairLegacy:command==='update'}));}
       break;
     }
     case 'uninstall':{

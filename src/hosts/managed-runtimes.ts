@@ -6,7 +6,8 @@ import { managedMarker } from '../install/installation.js';
 import {BridgeError} from '../shared/errors.js';
 import {atomicWriteText} from '../storage/atomic-file.js';
 import {stateDirectory} from '../storage/state-directory.js';
-import { ownedProcesses, ownedRecordState, ownedRecordPredatesBoot, currentLinuxBootId, type OwnedProcessRecord } from '../process/owned-processes.js';
+import { ownedContainerComplete, ownedProcesses, ownedRecordState, ownedRecordPredatesBoot, currentLinuxBootId, type OwnedProcessRecord } from '../process/owned-processes.js';
+import { probeProcesses } from '../process/process.js';
 import { ownedProcessState, type OwnedIdentity, type ProcessState } from '../process/process-stop.js';
 import type { SessionProfile } from './codex/codex-session-profile.js';
 import type { LaunchProfileAffinity, LaunchProfileDecision } from './launch-profiles.js';
@@ -17,6 +18,8 @@ export interface ManagedRuntime extends LaunchProfileAffinity {
   configHome?:string;launchMethod?:string;createdAt:number;error?:string;failureCode?:string;launchSettled?:boolean;bootstrapRevision?:string;
 
   launchReady?:true;
+
+  nativeExited?:true;
 
   posixLaunchOwner?:OwnedIdentity;
   dedicated?:boolean;launchCommandKey?:string;version?:string;sessionId?:string;authenticatedLoopback?:boolean;
@@ -31,6 +34,7 @@ export interface ManagedRuntime extends LaunchProfileAffinity {
   threadUnloadDelaySecs?:number;bootId?:string;
 }
 export interface RuntimeRecord {file:string;value:ManagedRuntime}
+type RuntimeSelector={peerId?:string;endpoint?:string;id?:string};
 
 
 export function provedManagedSessionLaunch(peerId:string|undefined,sessionId:string|undefined,prior:ManagedRuntime|undefined):boolean{
@@ -46,6 +50,7 @@ export function managedSessionLaunchAffinity(peerId:string|undefined,sessionId:s
 
 function preserveRuntimeReadiness(runtime:ManagedRuntime):ManagedRuntime{
   if(runtime.kind==='owned'&&runtime.state==='ready')runtime.launchReady=true;
+  if(runtime.state!=='failed')delete runtime.nativeExited;
   return runtime;
 }
 
@@ -78,8 +83,9 @@ export function managedRuntimeToken(home:string,endpoint:string):string|undefine
 }
 export async function assertManagedRuntimeEndpoint(home:string,endpoint:string,verified?:{pid:number;procStart:string}):Promise<void>{
   if(!/^ws:\/\/127\.0\.0\.1:\d+$/.test(endpoint))return;
-  const runtime=runtimeFor(home,{endpoint})?.value;if(!runtime?.authenticatedLoopback)return;
-  const known=verified&&verified.pid===runtime.pid&&verified.procStart===runtime.procStart?'alive':undefined;
+  const records=await reconcileManagedRuntimeConflicts(home,{endpoint});
+  const runtime=runtimeFor(home,{endpoint},records.records)?.value;if(!runtime?.authenticatedLoopback)return;
+  const known=records.states.get(runtime.id)??(verified&&verified.pid===runtime.pid&&verified.procStart===runtime.procStart?'alive':undefined);
   if(runtime.state==='failed'||!runtime.pid||!runtime.procStart||await managedRuntimeNativeState(home,runtime,known)!=='alive')throw new BridgeError('runtime_endpoint_unverified','认证后台的原生进程代次未确认存活，未连接或发送凭证。');
 }
 export async function managedRemoteAuthentication(home:string,args:string[]):Promise<{args:string[];env:Record<string,string>} >{
@@ -109,13 +115,17 @@ export function managedRuntimes(home:string):RuntimeRecord[]{
   const legacy=path.join(home,'run','codex-runtime.json');
   if(existsSync(legacy)){
     const value=readJson<Omit<ManagedRuntime,'id'|'owner'|'kind'|'state'>>(legacy);
-    if(!result.some(r=>r.value.endpoint===value.endpoint))result.push({file:legacy,value:{...value,id:'legacy',owner:managedMarker(home),kind:'legacy',state:'ready'}});
+    if(!result.some(r=>r.value.endpoint===value.endpoint&&r.value.pid&&r.value.pid===value.pid&&r.value.procStart&&r.value.procStart===value.procStart))
+      result.push({file:legacy,value:{...value,id:'legacy',owner:managedMarker(home),kind:'legacy',state:value.nativeExited?'failed':'ready'}});
   }
   return result;
 }
-export function runtimeFor(home:string,selector:{peerId?:string;endpoint?:string;id?:string},records?:readonly RuntimeRecord[]):RuntimeRecord|undefined{
-  const found=(records??managedRuntimes(home)).filter(r=>(selector.peerId===undefined||r.value.peerId===selector.peerId)&&(selector.endpoint===undefined||r.value.endpoint===selector.endpoint)&&(selector.id===undefined||r.value.id===selector.id));
-  const active=found.filter(r=>r.value.state!=='failed');
+function matchesSelector(value:ManagedRuntime,selector:RuntimeSelector):boolean{
+  return (selector.peerId===undefined||value.peerId===selector.peerId)&&(selector.endpoint===undefined||value.endpoint===selector.endpoint)&&(selector.id===undefined||value.id===selector.id);
+}
+export function runtimeFor(home:string,selector:RuntimeSelector,records?:readonly RuntimeRecord[]):RuntimeRecord|undefined{
+  const found=(records??managedRuntimes(home)).filter(r=>matchesSelector(r.value,selector));
+  const active=found.filter(r=>!r.value.nativeExited);
   if(active.length>1)throw new BridgeError('runtime_ambiguous','该成员有多个尚未核验结束的运行时，未启动第二个。');
   return active[0]??found.sort((a,b)=>b.value.createdAt-a.value.createdAt)[0];
 }
@@ -138,7 +148,84 @@ function matchesRuntime(record:OwnedProcessRecord,runtime:ManagedRuntime):boolea
 function runtimePredatesBoot(runtime:ManagedRuntime,records:OwnedProcessRecord[]=[]):boolean{
   if(process.platform!=='linux')return false;
   const current=currentLinuxBootId();
-  return!!runtime.bootId&&!!current&&runtime.bootId!==current||records.some(record=>matchesRuntime(record,runtime)&&ownedRecordPredatesBoot(record));
+  if(runtime.bootId&&current)return runtime.bootId!==current;
+  const matching=records.filter(record=>matchesRuntime(record,runtime));
+  return matching.length>0&&matching.every(ownedRecordPredatesBoot);
+}
+
+function recordedNativeState(runtime:ManagedRuntime,owned:OwnedProcessRecord[],probe:(identity:OwnedIdentity)=>Promise<ProcessState>,known?:ProcessState):Promise<ProcessState>|undefined{
+  if(runtime.nativeExited||runtimePredatesBoot(runtime,owned))return Promise.resolve('dead');
+  const direct=runtime.pid&&runtime.procStart?{pid:runtime.pid,startedAt:runtime.procStart}:undefined;
+  const identities=new Map([...(direct?[direct]:[]),...owned.flatMap(record=>record.native?[record.native]:[])].map(identity=>[identity.pid+':'+identity.startedAt,identity]));
+  if(identities.size>1)return Promise.resolve('unknown');
+  const identity=identities.values().next().value;
+  if(identity)return known&&direct?Promise.resolve(known):probe(identity);
+}
+
+
+export function pendingManagedRuntimeEvidence(runtime:ManagedRuntime):boolean{
+  return !!(runtime.unregisteredCreation||runtime.sessionVerification||runtime.coldResumeUnconfirmed);
+}
+
+
+export async function reconcileManagedRuntimeConflicts(home:string,scope?:RuntimeSelector|((value:ManagedRuntime)=>boolean),options:{probeAll?:boolean;dryRun?:boolean;validate?:()=>void}={}):Promise<{records:RuntimeRecord[];states:Map<string,ProcessState>;exits:string[]}>{
+  const select=typeof scope==='function'?scope:scope?(value:ManagedRuntime)=>matchesSelector(value,scope):()=>true;
+  const records=managedRuntimes(home).filter(({value})=>select(value));
+  const pending=records.filter(({value})=>!value.nativeExited);
+  const counts=new Map<string,number>();
+  const keys=({value}:RuntimeRecord)=>['endpoint:'+value.endpoint,...(value.peerId?['peer:'+value.peerId]:[])];
+  if(!scope&&!options.probeAll)for(const record of pending)for(const key of keys(record))counts.set(key,(counts.get(key)??0)+1);
+  const candidates=options.probeAll?pending:scope?pending.length>1?pending:[]:pending.filter(record=>keys(record).some(key=>counts.get(key)!>1));
+  const states=new Map<string,ProcessState>(records.filter(({value})=>value.nativeExited).map(({value})=>[value.id,'dead']));
+  const exits:string[]=[];
+  if(!candidates.length)return{records,states,exits};
+  const proofs=ownedProcesses(home).records;
+  const nativeIdentities=new Map<string,Promise<ProcessState>>();
+  const probe=(identity:OwnedIdentity)=>{
+    const key=identity.pid+':'+identity.startedAt,prior=nativeIdentities.get(key);
+    if(prior)return prior;
+    const checked=probeProcesses([{pid:identity.pid,procStart:identity.startedAt}]).then(([state])=>state!);
+    nativeIdentities.set(key,checked);return checked;
+  };
+  const associated=(runtime:ManagedRuntime,proofs:OwnedProcessRecord[])=>proofs.filter(record=>matchesRuntime(record,runtime));
+  await Promise.all(candidates.map(async({value:runtime})=>{
+    const owned=associated(runtime,proofs);
+    const native=recordedNativeState(runtime,owned,probe);
+    let state:ProcessState='unknown';
+    if(native)state=await native;
+    else{
+
+      const containers=owned.filter(record=>record.windowsJob||record.posixGroup);
+      if(containers.length&&containers.every(ownedContainerComplete))state='dead';
+      else if(runtime.posixLaunchOwner&&!runtime.pid&&!runtime.wrapperPid&&!owned.length&&await probe(runtime.posixLaunchOwner)==='dead')state='dead';
+      else if(runtime.launchSettled&&!runtime.pid&&!owned.length){
+        const wrapper=runtime.wrapperPid&&runtime.wrapperProcStart?{pid:runtime.wrapperPid,startedAt:runtime.wrapperProcStart}:undefined;
+        if(!runtime.wrapperPid||wrapper&&await probe(wrapper)==='dead')state='dead';
+      }
+    }
+    states.set(runtime.id,state);
+  }));
+  const current=managedRuntimes(home).filter(({value})=>select(value));
+  if(scope&&JSON.stringify(current)!==JSON.stringify(records))throw new BridgeError('runtime_changed','核验期间托管运行时记录已改变，请重试。');
+  const checked=new Map(candidates.map(record=>[record.file,record]));
+  const latestProofs=ownedProcesses(home).records;
+  options.validate?.();
+  for(const record of current){
+    const {value:runtime}=record,snapshot=checked.get(record.file);
+    if(!snapshot||states.get(runtime.id)==='unknown')continue;
+    if(JSON.stringify(snapshot)!==JSON.stringify(record)||JSON.stringify(associated(runtime,proofs))!==JSON.stringify(associated(runtime,latestProofs))){
+      if(scope)throw new BridgeError('runtime_changed','核验期间托管运行时归属已改变，请重试。');
+      states.delete(runtime.id);continue;
+    }
+    if(states.get(runtime.id)!=='dead')continue;
+    if(!['starting','ready','failed'].includes(runtime.state)){states.set(runtime.id,'unknown');continue;}
+    exits.push(runtime.id);
+    if(options.dryRun)continue;
+    runtime.launchReady=snapshot.value.launchReady;
+    runtime.state='failed';runtime.nativeExited=true;
+    writeExistingRuntime(record);
+  }
+  return{records:current,states,exits};
 }
 async function abandonedPosixLaunch(home:string,runtime:ManagedRuntime):Promise<boolean>{
   const owner=runtime.posixLaunchOwner;
@@ -167,15 +254,10 @@ export async function managedRuntimeState(home:string,runtime:ManagedRuntime,rec
 
 
 export async function managedRuntimeNativeState(home:string,runtime:ManagedRuntime,knownNativeState?:ProcessState):Promise<ProcessState>{
-  if(runtimePredatesBoot(runtime))return'dead';
-  if(runtime.pid&&runtime.procStart&&(process.platform!=='linux'||runtime.bootId))return knownNativeState??ownedProcessState({pid:runtime.pid,startedAt:runtime.procStart});
+  if(runtime.nativeExited||runtimePredatesBoot(runtime))return'dead';
+  if(runtime.pid&&runtime.procStart&&(process.platform!=='linux'||runtime.bootId))return recordedNativeState(runtime,[],ownedProcessState,knownNativeState)!;
   const records=ownedProcesses(home).records.filter(record=>matchesRuntime(record,runtime));
-  if(runtimePredatesBoot(runtime,records))return'dead';
-  if(runtime.pid&&runtime.procStart)return knownNativeState??ownedProcessState({pid:runtime.pid,startedAt:runtime.procStart});
-  const natives=new Map(records.filter(record=>record.native).map(record=>[record.native!.pid+':'+record.native!.startedAt,record.native!]));
-  if(natives.size>1)return'unknown';
-  if(natives.size)return ownedProcessState([...natives.values()][0]!);
 
-  return managedRuntimeState(home,runtime);
+  return recordedNativeState(runtime,records,ownedProcessState,knownNativeState)??managedRuntimeState(home,runtime,records);
 }
 

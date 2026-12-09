@@ -423,7 +423,7 @@ public static class NxHookIdentity {
   if(args.Length==2&&args[0]=="background")return NxBackground.Run(args[1]);
   if(args.Length>=2&&args[0]=="read-result"){
    if(args[1]!="probe"&&args[1]!="ancestors"&&args[1]!="process"&&args[1]!="job-members"&&args[1]!="job-state"
-    &&args[1]!="codex"&&args[1]!="claude"&&args[1]!="codex-hook"&&args[1]!="claude-hook")return 1;
+    &&args[1]!="codex"&&args[1]!="claude"&&args[1]!="codex-hook"&&args[1]!="claude-hook"&&args[1]!="broker-pipe-owner"&&args[1]!="file-owners")return 1;
    TextWriter originalOutput=Console.Out;
    using(StringWriter result=new StringWriter()){
     int code;Console.SetOut(result);
@@ -472,6 +472,7 @@ public static class NxHookIdentity {
    if(args.Length>0&&args[0]=="job-root")return NxJobHolder.Declare(args);
    if(args.Length>0&&(args[0]=="job-members"||args[0]=="job-stop"||args[0]=="job-state"))return Job(args);
    if(args.Length>0&&args[0]=="ancestors")return Ancestors(args);
+   if(args.Length==5&&args[0]=="broker-pipe-owner")return NxBrokerPipeOwner.Query(args);
    string host=args.Length==2?args[0]:"codex";bool hook=host=="codex-hook"||host=="claude-hook";if(hook)host=host.Substring(0,host.Length-5);exact=host=="process";if(!exact&&host!="codex"&&host!="claude")throw new ArgumentException("invalid native host");
    uint pid;if((args.Length!=1&&args.Length!=2)||!UInt32.TryParse(args[args.Length-1],out pid)||pid==0)throw new ArgumentException("invalid ancestor pid");
    HashSet<uint> seen=new HashSet<uint>();long childCreated=Int64.MaxValue;
@@ -493,6 +494,39 @@ public static class NxHookIdentity {
    Console.Error.WriteLine(exact&&handles.Count!=0&&WaitForSingleObject(handles[0],0)==0?exactProcessMissing:error.Message);return 1;
   }
   finally{foreach(IntPtr handle in handles)CloseHandle(handle);}
+ }
+}
+                         
+static class NxBrokerPipeOwner {
+ [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint pid);
+ [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr OpenProcess(uint access,bool inherit,uint pid);
+ [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetProcessTimes(IntPtr process,out long created,out long exited,out long kernel,out long user);
+ [DllImport("kernel32.dll",SetLastError=true)] static extern uint WaitForSingleObject(IntPtr process,uint milliseconds);
+ [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+ [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(IntPtr process,uint access,out IntPtr token);
+ public static int Query(string[] args) {
+  uint expected=UInt32.Parse(args[2]);long started=Int64.Parse(args[3]);int timeout=Int32.Parse(args[4]);
+  if(args[1].Length==0){Console.Write(SameUser(expected,started)?"true":"false");return 0;}
+  bool verified=false;
+  using(var pipe=new System.IO.Pipes.NamedPipeClientStream(".",args[1],System.IO.Pipes.PipeDirection.InOut,System.IO.Pipes.PipeOptions.None,System.Security.Principal.TokenImpersonationLevel.Anonymous)) {
+   pipe.Connect(timeout);
+   uint pid;if(!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out pid))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+   verified=pid==expected&&SameUser(pid,started);
+  }
+  Console.Write(verified?"true":"false");return 0;
+ }
+ static bool SameUser(uint pid,long started){
+  IntPtr process=OpenProcess(0x101000,false,pid),token=IntPtr.Zero;
+  if(process==IntPtr.Zero)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+  try{
+   long created,exited,kernel,user;
+   if(!GetProcessTimes(process,out created,out exited,out kernel,out user)||!OpenProcessToken(process,8,out token))
+    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+   using(var actual=new System.Security.Principal.WindowsIdentity(token))
+   using(var own=System.Security.Principal.WindowsIdentity.GetCurrent()){
+    return created==started&&actual.User.Equals(own.User)&&WaitForSingleObject(process,0)==258;
+   }
+  }finally{if(token!=IntPtr.Zero)CloseHandle(token);CloseHandle(process);}
  }
 }
                                                    
@@ -945,7 +979,10 @@ public static class NxFileOwners {
     else if(error!=0)throw new System.ComponentModel.Win32Exception(error);
    }while(error==234);
    var output=new List<string>();
-   for(int i=0;i<count;i++)output.Add("{\\"pid\\":"+rows[i].process.pid+",\\"name\\":"+NxHookIdentity.Json(rows[i].name??"")+"}");
+   for(int i=0;i<count;i++){
+    var start=rows[i].process.started;long ticks=((long)(uint)start.dwHighDateTime<<32)|(uint)start.dwLowDateTime;
+    output.Add("{\\"pid\\":"+rows[i].process.pid+",\\"name\\":"+NxHookIdentity.Json(rows[i].name??"")+",\\"startedAt\\":"+NxHookIdentity.Json(ticks.ToString())+"}");
+   }
    Console.Write("["+String.Join(",",output.ToArray())+"]");return 0;
   }finally{RmEndSession(handle);}
  }

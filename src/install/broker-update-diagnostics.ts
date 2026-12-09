@@ -8,6 +8,12 @@ const messages={
   handoff_legacy_wait:'旧协调器仍有未完成的问题。处理完成后运行 nxbridge update 接班。',
   handoff_legacy_unverified:'无法核验旧协调器的问题状态，已保留该进程。稍后运行 nxbridge update 重试。',
   broker_generation_unknown:'无法核验当前协调器代次，更新等待确认。',
+  broker_owner_busy:'原协调器仍持有写入权，更新等待其响应。',
+  broker_owner_unverified:'连接提供的代次与写入权记录不一致，更新等待确认。',
+  broker_legacy_repair_required:'仍有已核验的旧协调器在运行。可运行 nxbridge repair 查看，或运行 nxbridge update 继续。',
+  broker_legacy_unverified:'部分旧协调器的归属尚未核验。可运行 nxbridge repair 查看相关代次。',
+  ECONNREFUSED:'旧入口拒绝连接。可运行 nxbridge repair 查看目前的协调器证据。',
+  broker_shutdown_unconfirmed:'无法确认原协调器已经接受排空请求，更新等待确认。',
   handoff_candidate_unsupported:'候选版本不支持协调器交接，已保留正在服务的协调器。',
   handoff_descriptor_invalid:'交接凭据与本次安装不匹配。',
   handoff_not_ready:'原协调器尚未释放数据库和公开地址。',
@@ -22,6 +28,7 @@ const codes=new Set(['ENOENT','ECONNREFUSED','ECONNRESET','EPIPE','EACCES','EPER
   'timeout','broker_timeout','disconnected','starting','stopping','ipc_token_invalid','broker_generation_unknown','handoff_candidate_unsupported',
   'handoff_descriptor_invalid','handoff_not_ready','handoff_unsupported','handoff_rejected','handoff_busy','handoff_legacy_wait',
   'handoff_legacy_unverified','broker_changed','broker_update_unconfirmed','broker_startup_busy','broker_reservation_lost',
+  'broker_owner_busy','broker_owner_unverified','broker_legacy_repair_required','broker_legacy_unverified','broker_shutdown_unconfirmed',
   'broker_start_pending','broker_start_failed','broker_origin_unverified','uninstalled','native_identity_unavailable',
   'process_census_incomplete','process_identity_unknown','process_identity_invalid','process_missing']);
 function knownCode(error:unknown):string|undefined{

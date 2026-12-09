@@ -104,7 +104,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     return{notices,...(deferred?{deferred:true}:{})};
   }
   if(input.operation==='monitor-ack'){
-    await acknowledgeRuntimeNotice(home,'claude',identity.record.sessionId,native,z.string().parse(input.notice_id),z.enum(['submitted','denied','unknown','not_submitted']).parse(input.state),typeof input.error==='string'?input.error:undefined);return{recorded:true};
+    await acknowledgeRuntimeNotice(home,'claude',identity.record.sessionId,native,z.string().parse(input.notice_id),z.enum(['submitted','denied','unknown','not_submitted']).parse(input.state),typeof input.error==='string'?input.error:undefined,undefined,undefined,binding);return{recorded:true};
   }
   registration.contextStart=input.operation==='context-start'||input.contextStart===true;
   if(registration.contextStart)registration.boundaryStartedAt=z.number().finite().optional().parse(input.boundary_started_at)??performance.timeOrigin;

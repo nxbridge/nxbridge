@@ -322,6 +322,19 @@ export async function readWindowsProcessGenerations(pids:number[],timeout:number
 }
 
 
+export async function windowsBrokerPipeOwner(address:string|undefined,identity:Pick<ProcessIdentity,'pid'|'startedAt'>,deadline:number):Promise<boolean>{
+  const name=address?.slice('\\\\.\\pipe\\'.length)??'';
+  const helper=await windowsHookIdentityHelper(undefined,remainingTime(deadline,3000));
+  return readProcessSnapshot<boolean>(helper,['broker-pipe-owner',name,String(identity.pid),identity.startedAt,
+    String(remainingTime(deadline,1000))],deadline);
+}
+
+export async function readWindowsFileOwners(filename:string,deadline:number):Promise<{pid:number;startedAt:string}[]>{
+  const helper=await windowsHookIdentityHelper(undefined,remainingTime(deadline,3000));
+  return readProcessSnapshot(helper,['file-owners',filename],deadline);
+}
+
+
 export async function stopWindowsProcess(identity:Pick<ProcessIdentity,'pid'|'startedAt'>,timeout:number,options:{deadline?:number;beforeSignal?:()=>void|false}={}):Promise<void>{
   const helper=await windowsHookIdentityHelper(identityHome());
   if(options.beforeSignal?.()===false)return;

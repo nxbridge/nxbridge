@@ -6,6 +6,20 @@ import { daemonDelivery } from '../broker/delivery/delivery-guidance.js';
 import { formatStatus } from '../integration/mcp/presentation.js';
 import { MOD_REVISION } from '../mod-revision.js';
 
+test('用户提交旧式配对草稿后，后续配对检查失败仍返回原消息回执',async t=>{
+  const {store,broker,c}=fixture(t);
+  const actor={host:'claude' as const,sessionId:'c',callId:'selection-draft'};
+  const selection=await broker.dispatch('send',{actor,message:'确认搭档后入账'}) as {selection_id:string;candidates:{key:string}[]};
+  const params={actor,selection_id:selection.selection_id};
+  await assert.rejects(broker.dispatch('pair.selection.commit',{...params,key:'失效候选'}),{code:'selection_expired'});
+  assert.equal(store.messages().length,0);
+  t.mock.method(broker as unknown as {finalizeSelection:()=>Promise<void>},'finalizeSelection',async()=>{throw new Error('提交后的核验失败');});
+  const saved=await broker.dispatch('pair.selection.commit',{...params,key:selection.candidates[0]!.key}) as Record<string,unknown>;
+  const original=store.messageByCall(c.id,'c:selection-draft');
+  assert.ok(original);assert.equal(saved.message_id,original.id);assert.equal(saved.persisted,true);assert.equal(saved.status,'paired');
+  assert.equal(store.messages().length,1);
+});
+
 test('共享 daemon 的发送、状态和选择回执明确等待目标窗口原生输入，取件后提示消失',async t=>{
   const {store,broker,c,x}=fixture(t,{compatibilityWake:'strict'});
   store.saveEndpoint({...store.endpoint(x.id)!,mode:'embedded',configHome:path.resolve('/isolated-codex'),daemon:{address:'unix://test-daemon'}});

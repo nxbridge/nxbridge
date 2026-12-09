@@ -18,6 +18,9 @@ import { ownedProcessState } from '../process/process-stop.js';
 import { ownedProcesses, releaseOwnedProcess, rememberOwnedChild } from '../process/owned-processes.js';
 import { temporaryDirectory } from './support/temporary.js';
 import { requireIndependentWindows } from './support/windows-job.js';
+import {untilUpgrade,upgradeFixture} from './support/broker-upgrade-fixture.js';
+import {reserveBrokerStartup} from '../broker/broker-startup.js';
+import {processIdentity} from '../process/process.js';
 
 
 const source=                             embeddedSource("csharp", `
@@ -139,4 +142,41 @@ test('拒绝 breakaway 的实际 Job 内执行 bootstrap，预检失败保留旧
   assert.deepEqual(methods,['ping']);assert.deepEqual(readFileSync(state),before);assert.equal(existsSync(path.join(home,'run','broker-startup.db')),false);
   assert.equal((await brokerCall<any>('ping',{}, {home,start:false})).pid,process.pid);
   writeFileSync(close,'close','utf8');await until(async()=>await ownedProcessState(owner.identity)==='dead'&&await ownedProcessState(result.runner)==='dead','私有 Job 未退出');
+});
+
+test('短调用结束并关闭私有 Windows Job 后，已登记的升级恢复继续完成',{skip:process.platform!=='win32'},async t=>{
+  if(!await requireIndependentWindows(t))return;
+  const f=await upgradeFixture(t);
+  f.publish();f.record();
+  const root=f.root,home=f.home,compiler=path.join(root,'compiler'),runner=path.join(root,'short-hook.mjs');
+  const close=path.join(root,'close'),failure=path.join(root,'controller-error'),resultFile=path.join(root,'short-exit.json');
+  mkdirSync(compiler);
+  const moduleUrl=(name:string)=>JSON.stringify(pathToFileURL(path.join(PACKAGE_ROOT,'dist',name+'.js')).href);
+  writeFileSync(runner,`import{atomicJson}from ${moduleUrl('shared/files')};
+import{windowsHookIdentityHelper}from ${moduleUrl('process/windows/windows-hook-identity')};
+import{processIdentity}from ${moduleUrl('process/process')};
+import{pendingBrokerRuntime}from ${moduleUrl('install/runtime-install')};
+import{scheduleBrokerUpgradeResume}from ${moduleUrl('ipc/broker-upgrade-trigger')};
+const home=${JSON.stringify(home)};
+await windowsHookIdentityHelper(home);
+const identity=await processIdentity(process.pid),began=performance.now();
+scheduleBrokerUpgradeResume(home,id=>pendingBrokerRuntime(home,id),began+450);
+atomicJson(${JSON.stringify(resultFile)},{identity,elapsed:performance.now()-began});`,'utf8');
+  const startup=await reserveBrokerStartup(home,await processIdentity(process.pid));
+  try{
+    const controller=await startController(t,home,root,{runner,compiler,close,error:failure,
+      ready:path.join(root,'unused-ready'),membership:path.join(root,'unused-membership')},true,false);
+    const short=await untilUpgrade(()=>{
+      if(existsSync(failure))throw Error(readFileSync(failure,'utf8'));
+      if(existsSync(resultFile))return JSON.parse(readFileSync(resultFile,'utf8')) as {identity:Awaited<ReturnType<typeof processIdentity>>;elapsed:number};
+    },'短调用未返回');
+    assert.ok(short.elapsed<500,`升级触发耗时 ${short.elapsed}ms`);
+    await untilUpgrade(async()=>await ownedProcessState(short.identity)==='dead'?true:undefined,'短调用被维护助手的管道阻塞');
+    const resume=await untilUpgrade(()=>ownedProcesses(home).records.find(record=>record.role==='host-control'&&
+      record.identity.pid!==controller.identity.pid),'独立升级恢复者未启动');
+    writeFileSync(close,'close','utf8');
+    await untilUpgrade(async()=>await ownedProcessState(controller.identity)==='dead'?true:undefined,'私有调用 Job 未关闭');
+    assert.equal(await ownedProcessState(resume.identity),'alive','恢复者必须在调用方 Job 关闭后存活');
+  }finally{await startup();}
+  assert.equal((await untilUpgrade(()=>f.ping().catch(()=>undefined),'旧调用 Job 退出后没有完成升级')).runtime.buildId,f.buildId);
 });

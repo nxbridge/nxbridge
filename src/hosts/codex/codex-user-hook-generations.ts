@@ -123,7 +123,7 @@ export function codexUserHookCandidates(peers:readonly Peer[],endpoints:readonly
 function registeredCandidates(home:string):CodexUserHookCandidate[]{
   const file=path.join(home,'nxbridge.db');
   if(!existsSync(file))return [];
-  const db=new Database(file,{readOnly:true,timeout:1500});
+  const db=new Database(file,{readOnly:true,timeout:0});
   const rows=<T>(sql:string)=>db.prepare(sql).all().flatMap(row=>{
     try{return [JSON.parse(String(row.data)) as T];}catch{return [];}
   });

@@ -30,6 +30,13 @@ export const errors:Record<string,string>={
   not_uncertain:'only unknown delivery can be retried',session_changed:'session changed; retry once; repeats -> tell user',receipt_target:'receipt target mismatch',
   unknown_method:'unsupported operation',starting:'broker starting; retry',broker_timeout:'broker connect timeout',uninstalled:'nxbridge uninstalled; human re-enables via nxbridge setup',
   broker_start_failed:'broker start failed; log: ~/.nxbridge/run/broker.log',already_running:'broker already running',invalid_socket:'invalid broker socket',
+  broker_busy:'broker writer is alive but unresponsive; this call not submitted; AI may run nxbridge repair, then nxbridge repair --apply for verified targets; do not replay earlier unknown writes',
+  broker_owner_busy:'broker writer still held; no second broker started; AI may run nxbridge repair to inspect',
+  broker_owner_changed:'broker writer authority changed; business fenced; AI may run nxbridge repair to inspect',
+  broker_owner_unverified:'broker ownership unverified; nothing stopped; AI may run nxbridge repair to inspect',
+  broker_legacy_unverified:'old broker ownership unverified; new writer blocked; AI may run nxbridge repair; unknown processes preserved',
+  broker_start_backoff:'previous broker start failed; automatic starts backing off; AI may run nxbridge repair to inspect',
+  broker_upgrade_pending:'broker upgrade not finished; no new writer started; AI may run nxbridge update to finish verified recovery',
   invalid_arguments:'invalid args',token_missing:'auth token env missing',partner_starting:'partner not ready',embedded_active:'embedded session active; release before remote resume',
   inbox_unavailable:'claude inbox unavailable',unknown_tool:'unknown partner tool',invalid_inbox:'invalid claude inbox',stale_session:'stale session process',
   claude_identity_missing:'claude process identity unavailable',offline:'partner offline',stale_endpoint:'stale endpoint; re-register',peer_key_mismatch:'peer key/process mismatch',
@@ -97,7 +104,7 @@ export const errors:Record<string,string>={
 export const MODEL_ERROR_FALLBACK='call failed (unmapped nxbridge error); tell user (originating window)';
 export const referenceDeny=(reason:string)=>`nxref not expanded: ${reason}; fix ref or inline text`;
 
-export function modelError(error:unknown):{code:string;message:string;user_text?:string;host?:Host;uncertain?:boolean;phase?:StoragePhase;operation?:string;sqliteCode?:number;enable_command?:string}{
+export function modelError(error:unknown):{code:string;message:string;user_text?:string;host?:Host;uncertain?:boolean;phase?:StoragePhase;operation?:string;sqliteCode?:number;enable_command?:string;status_text?:{en:string;zh:string}}{
   error=storageError(error,'sqlite');
   const detail=error as {code?:unknown;message?:unknown;model_message?:string;user_text?:string;host?:unknown;uncertain?:boolean;phase?:StoragePhase;operation?:string;sqliteCode?:number;enable_command?:unknown;issues?:{path:unknown[];message:string}[]};
   const code=error instanceof BridgeError?error.code:typeof detail?.code==='string'?detail.code:detail?.issues?'invalid_arguments':'tool_error';
@@ -106,7 +113,9 @@ export function modelError(error:unknown):{code:string;message:string;user_text?
   const host=HOSTS.find(host=>host===detail?.host);
   const message=detail?.model_message??(detail?.issues?'invalid args: '+detail.issues.map(i=>`${i.path.join('.')||'$'}: ${i.message.replace(/\s+/g,' ')}`).join('; '):['disconnected','timeout'].includes(code)?
     `${code==='disconnected'?'connection lost':'confirmation timeout'}; ${detail?.uncertain===true?'outcome unknown, may have applied; resend may duplicate':'no unconfirmed write; retry ok'}`:enable_command?`nxbridge is off for this member; nothing sent or started; pair + queued msgs kept; human re-enables in an independent terminal: ${enable_command}`:code==='process_identity_unknown'&&typeof detail.message==='string'?errors[code]+'; '+detail.message:errors[code]??MODEL_ERROR_FALLBACK);
-  return{code,message,...(user_text?{user_text}:{}),...(host?{host}:{}),...(enable_command?{enable_command}:{}),...(code==='storage_busy'?{uncertain:detail.uncertain!==false}:error instanceof DeliveryError||typeof detail?.uncertain==='boolean'?{uncertain:detail.uncertain===true}:{}),...(detail.phase?{phase:detail.phase}:{}),...(detail.operation?{operation:detail.operation}:{}),...(detail.sqliteCode===undefined?{}:{sqliteCode:detail.sqliteCode})};
+  const status_text=code==='broker_busy'?{en:'Broker unresponsive; AI can run nxbridge repair to inspect and repair --apply for verified targets.',zh:'协调器持续未响应；AI 可运行 nxbridge repair 查看，再用 nxbridge repair --apply 修复已核验的目标。'}:
+    code==='broker_upgrade_pending'?{en:'Broker upgrade pending; automatic broker recovery will resume with backoff. AI can run nxbridge update or nxbridge repair to inspect.',zh:'协调器升级尚未完成，将按退避策略自动续跑恢复；AI 也可运行 nxbridge update 或 nxbridge repair 查看。'}:undefined;
+  return{code,message,...(user_text?{user_text}:{}),...(host?{host}:{}),...(enable_command?{enable_command}:{}),...(status_text?{status_text}:{}),...(code==='storage_busy'?{uncertain:detail.uncertain!==false}:error instanceof DeliveryError||typeof detail?.uncertain==='boolean'?{uncertain:detail.uncertain===true}:{}),...(detail.phase?{phase:detail.phase}:{}),...(detail.operation?{operation:detail.operation}:{}),...(detail.sqliteCode===undefined?{}:{sqliteCode:detail.sqliteCode})};
 }
 
 export function errorLine(error:unknown,withModelMessage=true):string{

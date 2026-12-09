@@ -794,6 +794,12 @@ node nxbridge.mjs update --from .
 
 正在运行的协调器不支持交接时，更新会先停掉旧协调器再启动新的。还有搭档问题没答完时，会先等一会儿；等不到就先不切换，旧协调器照常运行，更新结果会写明原因和重试的命令。后台 Codex 正在做的一轮不会因为更新被打断，做完、放开会话后，nxbridge 按原会话接回，这期间发给它的消息先保留。
 
+更新会核验本次安装遗留的旧协调器，输出已确认退出的进程代次。若归属仍无法核验，更新会停在旧协调器切换前，并显示原因。
+
+`nxbridge broker status` 查看协调器和写入权状态。`nxbridge broker stop` 请求当前协调器排空后关闭，随后客户端仍可按需启动。`nxbridge broker restart` 优先采用交接协议，接续已有后台会话。
+
+`nxbridge repair` 预览协调器恢复。确认后运行 `nxbridge repair --apply` 才执行恢复。`nxbridge repair --member <ID>` 查看指定托管成员的运行时记录，需要处理时添加 `--apply`。
+
 Windows 上如果更新结果提示“独立后台尚未启动”，再按“提示需要初始化（Windows）”的说明运行一次 `nxbridge bootstrap`。
 
 ## 卸载
@@ -801,7 +807,7 @@ Windows 上如果更新结果提示“独立后台尚未启动”，再按“提
 ```sh
 nxbridge uninstall --dry-run   # 先看会做什么
 nxbridge uninstall             # 卸载，保留配置和消息记录
-nxbridge uninstall --purge     # 连同 ~/.nxbridge 一起删除
+nxbridge uninstall --purge     # 清除私有数据，保留停用标记和协调器锁文件
 ```
 
 两家 CLI 自己的会话历史始终不会被删除。

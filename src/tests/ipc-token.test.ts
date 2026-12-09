@@ -8,7 +8,9 @@ import test,{type TestContext} from 'node:test';
 import {reserveBrokerStartup} from '../broker/broker-startup.js';
 import {ensureHome} from '../ipc/home.js';
 import {connectBroker,ensureBroker,listenBroker} from '../ipc/ipc.js';
-import {preflightIpcTokenRepair,repairIpcToken} from '../ipc/token-repair.js';
+import {preflightIpcTokenRepair,repairIpcToken} from '../install/ipc-token-repair.js';
+import {managedMarker} from '../install/installation.js';
+import {atomicJson} from '../shared/files.js';
 import {rememberOwnedChild} from '../process/owned-processes.js';
 import {processIdentity} from '../process/process.js';
 import {persistentSocketDirectory} from '../process/posix/persistent-socket-directory.js';
@@ -53,11 +55,15 @@ test('损坏的 IPC 令牌阻止启动和连接，原文件保留',async t=>{
   }
 });
 
-async function oldBroker(t:TestContext){
+async function oldBroker(t:TestContext,installed=true){
   const home=temporary(t),file=path.join(home,'run','token');
   await ensureHome(home);
-  const code="require('node:net').createServer(socket=>socket.destroy()).listen(process.argv[1],()=>process.stdout.write('ready'))";
-  const child=spawn(process.execPath,['-e',code,ipcAddress(home)],{stdio:['ignore','pipe','inherit']});
+  const buildId='0.1.1-token',directory=path.join(home,installed?'runtime':'other',buildId),entry=path.join(directory,'nxbridge.mjs');
+  mkdirSync(directory,{recursive:true});
+  atomicJson(path.join(directory,'.nxbridge-runtime.json'),{owner:managedMarker(home)});
+  atomicJson(path.join(directory,'publish.json'),{owner:'nxbridge-publish-v1',buildId,version:'0.1.1',files:{'nxbridge.mjs':'fixture'}});
+  writeFileSync(entry,"import net from 'node:net'; net.createServer(socket=>socket.destroy()).listen(process.env.TEST_BROKER_ADDRESS,()=>process.stdout.write('ready'));",'utf8');
+  const child=spawn(process.execPath,[entry,'service'],{env:{...process.env,TEST_BROKER_ADDRESS:ipcAddress(home)},stdio:['ignore','pipe','inherit']});
   const closed=once(child,'close');
   t.after(async()=>{
     if(child.exitCode===null&&child.signalCode===null)child.kill();
@@ -66,7 +72,7 @@ async function oldBroker(t:TestContext){
   await Promise.race([once(child.stdout,'data'),closed.then(()=>assert.fail('隔离旧协调器未开始监听'))]);
   assert.ok(await rememberOwnedChild(home,child,'broker'));
   writeFileSync(file,'','utf8');
-  return{home,file,closed};
+  return{home,file,closed,child};
 }
 
 test('持有启动预约时，仅关闭已登记的旧协调器再更换令牌',async t=>{
@@ -74,6 +80,15 @@ test('持有启动预约时，仅关闭已登记的旧协调器再更换令牌',
   try{assert.equal(await repairIpcToken(home,startup),true);}finally{await startup();}
   await closed;
   assert.match(readFileSync(file,'utf8'),/^[a-f0-9]{64}$/);
+});
+
+test('坏令牌修复拒绝仅有进程登记和同名监听的不同安装脚本',async t=>{
+  const {home,file,child}=await oldBroker(t,false),startup=await reserveBrokerStartup(home,await processIdentity(process.pid));
+  try{await assert.rejects(repairIpcToken(home,startup),{code:'ipc_token_repair_blocked'});}
+  finally{await startup();}
+  assert.equal(child.exitCode,null);
+  assert.equal(child.signalCode,null);
+  assert.equal(readFileSync(file,'utf8'),'');
 });
 
 test('旧进程停止后监听短暂残留时等待释放，释放前不更换令牌',async t=>{

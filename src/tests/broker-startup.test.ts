@@ -12,6 +12,15 @@ import { temporary, temporaryDirectory } from './support/temporary.js';
 import { ensureHome } from '../ipc/home.js';
 import { connectBroker, listenBroker, listenWorkerSocket } from '../ipc/ipc.js';
 
+test('生命周期服务在预约期间同时需要令牌与来源，预约释放后允许原持锁者恢复',async t=>{
+  const home=temporary(t),owner=await processIdentity(process.pid),release=await reserveBrokerStartup(home,owner);t.after(release);
+  assert.equal(await withBrokerStartup(home,[owner],async()=>true,undefined,true),undefined);
+  assert.equal(await withBrokerStartup(home,[],async()=>true,release.token,true),undefined);
+  assert.equal(await withBrokerStartup(home,[owner],async()=>true,release.token,true),true);
+  await release();
+  assert.equal(await withBrokerStartup(home,[owner],async()=>true,release.token,true),true);
+});
+
 test('提示只观察本安装未到期的预约，从缺失到释放都不改变预约',async t=>{
   const home=temporary(t),other=temporary(t),owner=await processIdentity(process.pid),pending=startupReservationNoticeObserver(home);
   assert.equal(pending(),false);

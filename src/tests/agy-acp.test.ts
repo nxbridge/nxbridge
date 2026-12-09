@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
-import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import test, {type TestContext} from 'node:test';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
@@ -13,7 +13,8 @@ import {inboundAdmission} from '../hosts/claude/claude-inbound.js';
 import type {Endpoint, Message, Peer, PermissionClass} from '../types.js';
 import {processIdentity} from '../process/process.js';
 import {Store} from '../storage/store.js';
-import {deliveryHealthKey,type RuntimeNotice} from '../broker/health/contracts.js';
+import {deliveryHealthKey,roomNoticeScope,type RuntimeNotice} from '../broker/health/contracts.js';
+import {DeliveryHealth,STALE_DELIVERY_AGE_MS} from '../broker/health/delivery.js';
 import {AgyRoomRuntime,type AgyRoomPorts} from '../broker/rooms/agy-runtime.js';
 import {randomUUID} from 'node:crypto';
 import {agyTaskContext} from '../broker/rooms/agy-context.js';
@@ -253,7 +254,7 @@ function fixture(t: TestContext, modes: string[], events?: AgyRuntimeEvents, per
   const input: AgyOpenInput = {
     scope: {roomId: 'room', memberId: 'agy', membershipId: 'member-one'}, cwd: home, executable: process.execPath, intent: 'create',
   };
-  const messages = (): Record<string, any>[] => readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const messages = (): Record<string, any>[] => existsSync(log)?readFileSync(log,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line)):[];
   const count = (method: string) => messages().filter(message => message.method === method).length;
   return {adapter,input,messages,count,wires,beforeCleanup:(stop:()=>Promise<void>)=>cleanup.push(stop)};
 }
@@ -1001,6 +1002,60 @@ test('AGY 只在实际来信的 ACP 提示中携带当前成员事实',async t=>
   const second=send('second');await broker.pump();
   await until(()=>store.rooms.deliveryFor(second.id,target.id)?.state==='contextObserved');
   assert.equal(packets()[1].member_facts[0].model,'gpt-6.2-astra');
+});
+
+test('AGY 房间提醒只随已获准的 ACP 工作提示进入上下文，按原生回执结算一次',async t=>{
+  const f=fixture(t,['passive-progress']),store=new Store(':memory:'),agy=f.adapter();
+  const config={...DEFAULT_CONFIG,agyRooms:true,agyBinary:process.execPath,implicit:'never' as const};
+  const broker=new Broker(store,config,{agy,claude:new FakeAdapter(),codex:new FakeAdapter()} as unknown as Adapters,f.input.cwd);
+  f.beforeCleanup(async()=>{try{await broker.stop();}finally{store.close();}});
+  broker.installRoomSupport();
+  const codex=store.register(registration('codex','worker',{cwd:f.input.cwd})),target=store.placeholder('agy',f.input.cwd);
+  const room=store.rooms.create([codex.id,target.id]),member=store.rooms.membership(room.id,target.id)!;
+  const send=(callId:string)=>store.rooms.accept({roomId:room.id,expectedRevision:room.revision,senderId:codex.id,
+    callId,body:'工作 '+callId,addressees:[{peerId:target.id,replyRequired:false}]}).message;
+  const complete=()=>f.wires[0]!.request('_fixture/progress',{phase:'complete'}).response;
+  const opened=send('open');
+  await broker.pump();await until(()=>f.count('session/prompt')===1);
+  await complete();await until(()=>store.rooms.deliveryFor(opened.id,target.id)?.state==='contextObserved');
+  const peer=store.peer(target.id),scope=roomNoticeScope(room.id,member.id,peer,store.endpoint(peer.id)?.epoch,store.bindings.current(peer.id)?.epoch);
+  const replied=store.rooms.accept({roomId:room.id,expectedRevision:room.revision,senderId:peer.id,callId:'awaiting-reply',
+    body:'请答复',addressees:[{peerId:codex.id,replyRequired:true}]}).message;
+  const repliedCopy=store.rooms.deliveryFor(replied.id,codex.id)!;
+  assert.ok(store.rooms.transition(repliedCopy,'contextObserved'));
+  const health=new DeliveryHealth(store),active=[
+    {id:'reply-owed:'+repliedCopy.membershipId+':'+replied.id,kind:'room:reply_owed'},
+    {id:'delivery-held',kind:'room:delivery_terminal'},
+    {id:'recovery-blocked',kind:'room:delivery_terminal'},
+  ];
+  for(const notice of active)health.enqueue(room.id,peer.id,{...notice,message:'既有提醒 '+notice.id,
+    state:'pending',tier:4,scope,consumesNoticeCredit:false});
+  const cutoff=Date.now()-STALE_DELIVERY_AGE_MS,old=store.rooms.accept({roomId:room.id,expectedRevision:room.revision,
+    senderId:peer.id,callId:'old-outgoing',body:'禁止重带的发件原文',addressees:[{peerId:codex.id,replyRequired:false}]},cutoff-1).message;
+  const copy=store.rooms.deliveryFor(old.id,codex.id)!;
+  assert.ok(store.rooms.claim(copy,null,0));
+  assert.ok(store.rooms.transition(copy,'unknown'));
+  const overdueId='stale-delivery:'+old.id,ids=[...active.map(notice=>notice.id),overdueId];
+  health.reconcileStaleDelivery(room.id,peer.id,scope,store.oldestOutgoing(peer.id,cutoff));
+  await broker.pump();
+  assert.equal(f.count('session/prompt'),1);
+  for(const id of ids)assert.equal(health.noticeState(room.id,peer.id,id),'pending');
+  const work=send('attach');
+  await broker.pump();await until(()=>f.count('session/prompt')===2);
+  const texts=()=>f.messages().filter(frame=>frame.method==='session/prompt').at(-1)!.params.prompt
+    .filter((block:{type:string})=>block.type==='text').map((block:{text:string})=>block.text).join('\n');
+  for(const notice of active)assert.ok(texts().includes('既有提醒 '+notice.id));
+  assert.ok(texts().includes(old.id));assert.doesNotMatch(texts(),/禁止重带的发件原文/);
+  for(const id of ids)assert.equal(health.noticeState(room.id,peer.id,id),'unknown');
+  await complete();
+  await until(()=>store.rooms.deliveryFor(work.id,target.id)?.state==='contextObserved');
+  for(const id of ids)assert.equal(health.noticeState(room.id,peer.id,id),'submitted');
+  const next=send('next');
+  await broker.pump();await until(()=>f.count('session/prompt')===3);
+  assert.doesNotMatch(texts(),/既有提醒|stale-delivery:/);
+  await complete();
+  await until(()=>store.rooms.deliveryFor(next.id,target.id)?.state==='contextObserved');
+  assert.equal(store.rooms.deliveryFor(old.id,codex.id)?.attempts,1);
 });
 
 test('AGY 原生轮次结束后仍欠回复，通知原发件人一次且保留已核验原文',async t=>{

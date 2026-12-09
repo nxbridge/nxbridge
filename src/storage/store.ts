@@ -23,7 +23,7 @@ import {emptyDeliveryCounts,type DeliveryCounts} from '../broker/health/contract
 import { initializeSchema, RECONCILABLE_MESSAGE_STATES } from './schema.js';
 import {initializeRoomSchema,ledgerVersion,pairRoomMessageColumns,repairRoomSchema} from './schema-rooms.js';
 import {ROOM_SCHEMA_VERSION} from '../shared/room-schema-version.js';
-import {canTransitionDelivery,RoomLedger} from './rooms.js';
+import {canTransitionDelivery,RoomLedger,type OutstandingDeliveryFact} from './rooms.js';
 import {MediaLedger} from './media.js';
 import type {CooperationMembership,RoomAttachment,RoomDelivery} from '../shared/room-model.js';
 import { hookContextMatches, registrationWindow, SessionBindings, windowKey } from '../integration/hooks/session-bindings.js';
@@ -59,9 +59,8 @@ const messageFrom = (r: Row): Message => ({ id:r.id as string,pairId:r.pair_id a
 
 function openDatabase(filename:string):DatabaseSync{
   const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
-  const db=new DatabaseSync(filename);
-  try{db.exec(                          embeddedSource("sql", `PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON`));return db;}
-  catch(error){db.close();throw error;}
+
+  return new DatabaseSync(filename,{timeout:0,enableForeignKeyConstraints:true});
 }
 
 export class Store {
@@ -803,6 +802,20 @@ export class Store {
       statement(this.db,'SELECT state,count(*) AS count FROM messages WHERE pair_id=? AND sender=? GROUP BY state').all(pairId,senderId);
     for(const r of rows)if(Object.hasOwn(counts,r.state as string))counts[r.state as keyof DeliveryCounts]=Number(r.count);
     return counts;
+  }
+  oldestOutgoing(peerId:string,cutoff:number,available?:(peer:Peer)=>boolean):OutstandingDeliveryFact|undefined{
+    const scope=this.cooperationFor(peerId);
+    if(!scope||scope.paused)return;
+    const recipients=this.cooperationMembers(scope.id).filter(id=>{
+      const peer=id===peerId?undefined:this.getPeer(id);
+      return !!peer&&peer.enabled!==false&&!['paused','needsHuman'].includes(peer.state)&&available?.(peer)!==false;
+    });
+    if(!recipients.length)return;
+    if(scope.membershipId)return this.roomLedger?.oldestOutgoing(scope.id,scope.membershipId,cutoff,JSON.stringify(recipients));
+    const row=statement(this.db,`SELECT id,state,created_at AS createdAt FROM messages
+      WHERE pair_id=? AND sender=? AND recipient=? AND state IN ('accepted','unknown') AND created_at<=?
+      ORDER BY created_at,rowid LIMIT 1`).get(scope.id,peerId,recipients[0]!,cutoff) as OutstandingDeliveryFact|undefined;
+    return row&&{...row};
   }
   incomingDeliveryCounts(peerId:string):DeliveryCounts{
     const member=this.cooperationFor(peerId);

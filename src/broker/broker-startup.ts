@@ -190,9 +190,12 @@ export async function reserveBrokerStartup(home:string,owner:Owner):Promise<Star
   return Object.assign(release,{token,assertCurrent:(deadline?:number)=>assertStartupReservation(home,token,deadline)});
 }
 
-export async function withBrokerStartup<T>(home:string,origin:Owner[],start:()=>Promise<T>,token?:string):Promise<T|undefined>{
+export async function withBrokerStartup<T>(home:string,origin:Owner[],start:()=>Promise<T>,token?:string,requireToken=false):Promise<T|undefined>{
   return checked(home,(_db,owner)=>{
-    if(token&&owner?.token!==token)return;
+
+
+    if(owner&&(requireToken||token!==undefined)&&owner.token!==token)return;
+    if(!owner&&token&&!requireToken)return;
     if(owner&&!origin.some(p=>p.pid===owner.pid&&p.startedAt===owner.generation))return;
     return start();
   },token);

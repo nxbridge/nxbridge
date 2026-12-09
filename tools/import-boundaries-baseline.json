@@ -39,7 +39,6 @@
   "src/ipc/ipc.ts -> src/hosts/background-state.ts",
   "src/ipc/ipc.ts -> src/install/runtime-install.ts",
   "src/ipc/ipc.ts -> src/integration/mcp/model-error.ts",
-  "src/ipc/token-repair.ts -> src/broker/broker-startup.ts",
   "src/ipc/unix-socket.ts -> src/hosts/macos-tui.ts",
   "src/process/host-command.ts -> src/broker/profiles/profile-arguments.ts",
   "src/process/host-command.ts -> src/hosts/host-control.ts",

@@ -1,5 +1,5 @@
 import { connectBroker, ensureBroker, installationEnabled, serviceOrigin } from '../ipc/ipc.js';
-import {preflightIpcTokenRepair,repairIpcToken} from '../ipc/token-repair.js';
+import {preflightIpcTokenRepair,repairIpcToken} from '../install/ipc-token-repair.js';
 import {bridgeHome} from '../shared/local-paths.js';
 import {delay} from '../shared/time.js';
 import { processIdentity } from '../process/process.js';

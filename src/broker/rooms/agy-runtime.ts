@@ -11,6 +11,8 @@ import {scopeKey} from '../../hosts/agy/runtime-record.js';
 import {processAncestors} from '../../process/process.js';
 import {BridgeError} from '../../shared/errors.js';
 import type {ImageAdmissionRejection} from '../../shared/image-admission.js';
+import {IMAGE_LIMITS} from '../../media/contracts.js';
+import {runtimeNoticeText,type RuntimeNotice} from '../health/contracts.js';
 import type {Room,RoomDelivery,RoomMember,RoomMessage} from '../../shared/room-model.js';
 import type {Store} from '../../storage/store.js';
 import type {RoomPendingActivity} from '../../storage/rooms.js';
@@ -34,6 +36,8 @@ export interface AgyRoomPorts {
   rulesSubmitting?(route:AgyRoute,rules:MemberRuleAdoption|undefined):MemberRuleDelivery|true|undefined;
   rulesSettled?(route:AgyRoute,rules:MemberRuleDelivery|undefined,observed:boolean):void;
   completed?(route:AgyRoute):void;
+  prepareWorkNotice?(peer:Peer,maxBytes:number):RuntimeNotice|undefined;
+  workNoticeOutcome?(peer:Peer,id:string,state:'pending'|'submitted'|'unknown'):void;
   shouldWake(original:RoomPendingActivity):boolean;
 
   render(open:AgyOpenResult,originals:readonly AgyRoomOriginal[],contextRecovery?:true):Promise<AgyRoomRender>;
@@ -372,6 +376,8 @@ export class AgyRoomRuntime {
     }
     let claims:DeliveryClaim[]=[];
     let rulesDelivery:MemberRuleDelivery|undefined;
+    let notice:RuntimeNotice|undefined;
+    const prompt=[...content],noticeBudget=IMAGE_LIMITS.textBytes-content.reduce((bytes,block)=>bytes+(block.type==='text'?Buffer.byteLength(block.text):0),0);
     const imageScopes=new Set(imageScope?[imageScope]:[]);
     let observed=false;
     let drainFenced=false;
@@ -380,7 +386,7 @@ export class AgyRoomRuntime {
       const result=await this.adapter.sendOwned(route,{
         origin:{messageId:first.message.id,senderMemberId:first.message.senderId,
           senderSessionId:origin?.sessionId??this.store.getPeer(first.message.senderId)?.sessionId??''},
-        content,contextRecovery,
+        content:prompt,contextRecovery,
         beforeSubmit:()=>{
           if(this.draining){drainFenced=true;return false;}
           const current=this.current(route);
@@ -396,6 +402,9 @@ export class AgyRoomRuntime {
                 if(!admission)throw claimChanged();
                 if(admission!==true)rulesDelivery=admission;
               }
+
+              if(noticeBudget>0)notice=this.ports.prepareWorkNotice?.(current.peer,noticeBudget);
+              if(notice)prompt.unshift({type:'text',text:runtimeNoticeText(notice)});
               return claimed;
             });
             return true;
@@ -404,7 +413,7 @@ export class AgyRoomRuntime {
         receipt:receipt=>{
           if(receipt.state==='unknown'&&receipt.imageRejection&&this.current(route))
             this.ports.imageRejected?.(route,[...imageScopes],receipt.imageRejection);
-          this.settle(route,claims,receipt,rulesDelivery);
+          this.settle(route,claims,receipt,rulesDelivery,notice);
         },
       });
       observed=result.state==='observed'&&result.stopReason!=='refusal'&&result.stopReason!=='cancelled';
@@ -462,17 +471,21 @@ export class AgyRoomRuntime {
     if(entry&&sameRoute(entry.opened.route,route)&&this.current(route))entry.active?.imageScopes.add(scope);
   }
 
-  private settle(route:AgyRoute,claims:readonly DeliveryClaim[],receipt:AgyPromptReceipt,rules?:MemberRuleDelivery):void{
+  private settle(route:AgyRoute,claims:readonly DeliveryClaim[],receipt:AgyPromptReceipt,rules?:MemberRuleDelivery,notice?:RuntimeNotice):void{
 
     if(receipt.state==='submitted')return;
     const safelyRejected=receipt.state==='not_submitted'||receipt.state==='not_processed';
     this.store.transaction(()=>{
 
-      if(this.current(route)){
+      const current=this.current(route);
+      if(current){
         if(safelyRejected)this.ports.rulesSettled?.(route,rules,false);
         else if(receipt.state==='observed'&&receipt.stopReason!=='refusal'&&receipt.stopReason!=='cancelled')
           this.ports.rulesSettled?.(route,rules,true);
       }
+      const noticePeer=notice&&(current??this.current(route,true))?.peer;
+      if(notice&&noticePeer)this.ports.workNoticeOutcome?.(noticePeer,notice.id,safelyRejected?'pending':
+        receipt.state==='observed'&&receipt.stopReason!=='refusal'&&receipt.stopReason!=='cancelled'?'submitted':'unknown');
       for(const claim of claims){
         const state=safelyRejected?'accepted':receipt.state==='unknown'?'unknown':
           receipt.stopReason==='refusal'?'refused':receipt.stopReason==='cancelled'?'unknown':'contextObserved';

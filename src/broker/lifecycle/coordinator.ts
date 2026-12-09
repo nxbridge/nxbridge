@@ -22,8 +22,9 @@ import {ownedProcesses,ownedRecordState} from '../../process/owned-processes.js'
 import {creationBootChanged,currentCreationBoot} from '../../process/creation-boot.js';
 import {probeProcesses,liveProcess} from '../../process/process.js';
 import {hasCodexSocketPath} from '../health/probe.js';
-import {managedRuntimes,managedRuntimeState,runtimeFor} from '../../hosts/managed-runtimes.js';
+import {managedRuntimes,managedRuntimeState,runtimeFor,reconcileManagedRuntimeConflicts,provedManagedSessionLaunch,type ManagedRuntime} from '../../hosts/managed-runtimes.js';
 import {commitCodexLaunchProof} from '../recovery/codex-launch-proof.js';
+import {boundCodexRuntime} from '../recovery/duplicate-codex-runtime.js';
 import {partnerConfigHome} from '../pairing/pair-restore.js';
 import {launchInputFingerprint,parkLaunchFailure,launchReadFailureNeedsRecheck} from '../../hosts/launch-park.js';
 import {retryableRestartConfigFailure} from '../../hosts/launch-failure.js';
@@ -78,6 +79,7 @@ interface LifecycleHooks {
   foldRecycleReceipt?(peer:Peer,receipt:CodexContextReceipt):void;
   roomNoticeScope?(peer:Peer):string;
   creationDeliveryHeld?(delivery:RoomDelivery):void;
+  observeRuntimeDuplicates?(snapshot:Awaited<ReturnType<typeof reconcileManagedRuntimeConflicts>>):void;
 }
 export type StoredLaunchProof=ManagedIncident['proof']&{sessionId:string;restorePairId?:string};
 
@@ -343,9 +345,10 @@ export class BrokerLifecycleCoordinator {
       if(runtimeIds.size>1)throw missing();
       if(peer.host==='codex'){
         const memberRuntimes=()=>managedRuntimes(home).filter(({value})=>value.peerId===id);
-        const records=memberRuntimes();
-        if(!runtimeId&&records.length>1)throw missing();
-        const runtime=(runtimeId?records.find(({value})=>value.id===runtimeId):records[0])?.value;
+        await reconcileManagedRuntimeConflicts(home,{peerId:id});guard();
+        const records=memberRuntimes(),submissions=records.filter(({value})=>value.unregisteredCreation||value.sessionId);
+        if(!runtimeId&&(submissions.length>1||!submissions.length&&records.length>1))throw missing();
+        const runtime=(runtimeId?records.find(({value})=>value.id===runtimeId):submissions[0]??records[0])?.value;
         if(!runtime){
 
           if(mode==='continue'&&formation?.state==='submitted'&&formation.creationRuntimeId&&formation.creationBoot&&!implicit.length&&!records.length){
@@ -425,6 +428,17 @@ export class BrokerLifecycleCoordinator {
     if(this.hooks.stopped()||this.retiring.has(peer.id)||!(room?store.membershipMatches(peer.id,room):store.pairFor(peer.id))&&!provisional)
       throw new BridgeError('peer_releasing','成员已离开当前协作会话，未启动后台进程。');
     const pending=this.preparing.get(peer.id);if(pending)return pending;
+    if(peer.host==='codex'){
+      const membership=store.cooperationFor(peer.id);
+      const {records,states}=await reconcileManagedRuntimeConflicts(this.environment.home,{peerId:peer.id});
+      const current=store.peer(peer.id);
+      this.requireEnabled(current);this.codexRecycle.requireUnfenced(peer.id);
+      if(this.hooks.stopped()||this.retiring.has(peer.id)||this.services.takeovers.get(peer.id)||current.owner!==peer.owner||current.sessionId!==peer.sessionId||!store.membershipMatches(peer.id,membership))
+        throw new BridgeError('session_changed','核验后台期间原会话或成员归属已改变。');
+      const active=this.preparing.get(peer.id);if(active)return active;
+      const bound=boundCodexRuntime(peer,store.endpoints(peer.id),records);
+      if(!bound||states.get(bound.keeper.id)!=='alive')runtimeFor(this.environment.home,{peerId:peer.id},records);
+    }
     const paired=store.pairFor(peer.id),originId=provisional?.peerId??(paired?partnerOf(paired,peer.id):undefined);
     const implicit=originId&&implicitPartnerWork(store,originId);
     const retained=implicit&&implicit.reservation.peerId===peer.id?implicit:undefined;
@@ -435,12 +449,9 @@ export class BrokerLifecycleCoordinator {
       const resumed=this.preparing.get(peer.id);if(resumed)return resumed;
       peer=store.peer(peer.id);
     }
-    if(peer.host==='codex'&&!peer.sessionId&&!retained){
-      const runtime=runtimeFor(this.environment.home,{peerId:peer.id})?.value;
-      if(runtime?.unregisteredCreation||runtime?.sessionId){
-        await this.reconcileUnregisteredCreation(peer,'continue');
-        const resumed=this.preparing.get(peer.id);if(resumed)return resumed;
-      }
+    if(peer.host==='codex'&&!peer.sessionId&&!retained&&managedRuntimes(this.environment.home).some(({value})=>value.peerId===peer.id&&(value.unregisteredCreation||value.sessionId))){
+      await this.reconcileUnregisteredCreation(peer,'continue');
+      const resumed=this.preparing.get(peer.id);if(resumed)return resumed;
     }
     const launch=store.setting<StoredLaunchProof>('managedLaunchProof:'+peer.id);
     const activeRuntime=peer.host==='codex'?store.endpoint(peer.id)?.runtimeId:undefined;
@@ -796,8 +807,18 @@ export class BrokerLifecycleCoordinator {
   private recoveryIncident(peer:Peer,room?:CooperationMembership):ManagedIncident{
     const {store}=this.environment;
     const pair=room??store.cooperationFor(peer.id);if(!pair)throw new BridgeError('unpaired','成员已离开房间，未恢复。');
-    const endpoint=store.endpoints(peer.id).sort((a,b)=>b.seenAt-a.seenAt)[0],runtime=peer.host==='codex'?runtimeFor(this.environment.home,{peerId:peer.id})?.value:undefined;
-    const saved=store.setting<ManagedIncident['proof']&{sessionId:string}>('managedLaunchProof:'+peer.id),proof=runtime?{runtimeId:runtime.id,configHome:runtime.configHome,executable:runtime.executable,version:runtime.version,profileId:runtime.profileId,profileSource:runtime.profileSource}:saved?.sessionId===peer.sessionId?saved:{};
+    const endpoint=store.endpoints(peer.id).sort((a,b)=>b.seenAt-a.seenAt)[0],native=endpoint?.native??endpoint;
+    const saved=store.setting<ManagedIncident['proof']&{sessionId:string}>('managedLaunchProof:'+peer.id);
+    let runtime:ManagedRuntime|undefined;
+    if(peer.host==='codex'){
+      const records=managedRuntimes(this.environment.home).filter(({value})=>value.peerId===peer.id);
+      runtime=records.find(({value})=>endpoint?.runtimeId===value.id&&endpoint.address===value.endpoint&&native?.pid===value.pid&&native?.procStart===value.procStart&&(!value.sessionId||value.sessionId===peer.sessionId))?.value;
+      if(!runtime&&saved?.sessionId!==peer.sessionId){
+        const proved=records.filter(({value})=>provedManagedSessionLaunch(peer.id,peer.sessionId??undefined,value));
+        if(proved.length===1)runtime=proved[0]!.value;
+      }
+    }
+    const proof=runtime?{runtimeId:runtime.id,configHome:runtime.configHome,executable:runtime.executable,version:runtime.version,profileId:runtime.profileId,profileSource:runtime.profileSource}:saved?.sessionId===peer.sessionId?saved:{};
     const incident=this.services.managedRecovery.observe(peer,pair,endpoint,proof);
     if(!incident.notice){const health=this.services.runtimeHealth.peerHealth(peer),children=store.peers().filter(child=>child.kind==='subagent'&&['busy','starting','needsHuman','unknown'].includes(child.state)&&(child.rootPeerId===peer.id||child.parentId===peer.sessionId)).map(child=>child.sessionId!).filter(Boolean).slice(0,32);incident.notice={incident_id:incident.id,partner:peer.name,happened:'native endpoint unavailable at '+displayTimestamp(incident.openedAt),nxbridge_did:'read-only reconciliation',msgs:{held:0,uncertain:0},wake:false,...(health&&!['ready','failed'].includes(health.state)||children.length?{interrupted:{turn_id:health?.turnId,tools:health?.tools.slice(0,16)??[],children,effects:'prior tool effects require history inspection; nothing replayed'}}:{})};store.setSetting(managedRecoveryKey(peer.id),incident);}
     return incident;
@@ -827,6 +848,11 @@ export class BrokerLifecycleCoordinator {
     const {store}=this.environment;
     if(this.fastObserving)return this.fastObserving;
     const work=(async()=>{
+      if(this.hooks.stopped())return;
+      await this.pumpStage('managed_runtime_liveness',async()=>{
+        const snapshot=await reconcileManagedRuntimeConflicts(this.environment.home);
+        this.hooks.observeRuntimeDuplicates?.(snapshot);
+      });
       const members=[...store.pairs().flatMap(pair=>pairMemberIds(pair)),...store.activeGroupMembers()];
       for(const id of members){
         if(this.hooks.stopped())return;
@@ -1384,7 +1410,8 @@ export class BrokerLifecycleCoordinator {
   private rememberManagedLaunch(id:string):void{
     const peer=this.environment.store.peer(id);if(peer.owner!=='nxbridge'||!peer.sessionId)return;
     if(peer.host==='codex'){
-      const runtime=runtimeFor(this.environment.home,{peerId:id})?.value;
+      const records=managedRuntimes(this.environment.home),bound=boundCodexRuntime(peer,this.environment.store.endpoints(id),records);
+      const runtime=bound?.keeper??runtimeFor(this.environment.home,{peerId:id},records)?.value;
       if(runtime)commitCodexLaunchProof(this.environment.store,peer,runtime);
       return;
     }

@@ -11,6 +11,12 @@ import { temporary } from './support/temporary.js';
 import {roomErrorText} from '../integration/room-copy.js';
 import {modelRoomError} from '../integration/mcp/room-error.js';
 
+test('协调器持锁但持续未响应时给 AI 明确的本地修复路径，保持本次未提交',()=>{
+  const result=modelError(new DeliveryError('broker_busy','原协调器未响应'));
+  assert.equal(result.uncertain,false);assert.match(result.message,/this call not submitted/);
+  assert.match(result.status_text!.en,/nxbridge repair/);assert.match(result.status_text!.zh,/AI/);
+});
+
 test('Zod 直接与 IPC 往返保留字段路径，身份缺失不归类为用户参数错误',async t=>{
   const schema=z.object({questions:z.array(z.object({id:z.string()}))}),input={questions:[{id:1}]};
   const checked=schema.safeParse(input);assert.equal(checked.success,false);if(checked.success)return;

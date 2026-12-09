@@ -17,4 +17,6 @@ export interface HealthStorage {
 }
 export const deliveryHealthKey=(pairId:string,senderId:string)=>`turnHealthDelivery:${pairId}:${senderId}`;
 export const noticeScope=(pair:Pair,sender:Peer,partner:Peer,senderEpoch?:string,partnerEpoch?:string)=>JSON.stringify([pair.id,sender.id,sender.sessionId,senderEpoch,partner.id,partner.sessionId,partnerEpoch]);
+export const roomNoticeScope=(roomId:string|undefined,membershipId:string|null|undefined,sender:Peer,endpointEpoch?:string,bindingEpoch?:string)=>
+  JSON.stringify([roomId,membershipId,sender.id,sender.sessionId,endpointEpoch,bindingEpoch]);
 export function runtimeNoticeText(notice:RuntimeNotice):string{return`[nxbridge system_notice source=${notice.source??'runtime_monitor'} notice_id=${notice.id}]\n${notice.message}`;}

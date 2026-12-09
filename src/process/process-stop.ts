@@ -25,9 +25,10 @@ export function verifyStopAncestry(identity:OwnedIdentity,chain:ProcessAncestry)
   const newer=oldest&&(/^\d+$/.test(oldest)&&/^\d+$/.test(identity.startedAt)?BigInt(identity.startedAt)>BigInt(oldest):Date.parse(identity.startedAt+' UTC')>Date.parse(oldest+' UTC'));
   if(!newer)throw new BridgeError('process_identity_unknown','调用者的祖先链尚不可完整核验，保留进程及归属记录。');
 }
-export async function stopOwnedProcess(identity:OwnedIdentity,options:{timeout?:number;deadline?:number;force?:boolean;beforeSignal?:()=>void}={}):Promise<void>{
+export async function stopOwnedProcess(identity:OwnedIdentity,options:{timeout?:number;deadline?:number;force?:boolean;prepareSignal?:()=>Promise<void>;beforeSignal?:()=>void}={}):Promise<void>{
   if(!Number.isSafeInteger(identity.pid)||identity.pid<=0||!identity.startedAt)throw new BridgeError('process_identity_unknown','无法核验自有进程代次，保留进程及归属记录。');
   verifyStopAncestry(identity,await processAncestry(process.pid,64));
+  if(options.prepareSignal)await options.prepareSignal();
   if(process.platform==='win32'){
 
     if(!/^\d+$/.test(identity.startedAt))return;
