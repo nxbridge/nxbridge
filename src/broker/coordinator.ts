@@ -4629,46 +4629,53 @@ export class Broker {
     const completionNotice=event==='UserPromptSubmit'?completionWakeId(p.prompt):undefined;
     const childWakeId=event==='UserPromptSubmit'?ownChildrenWakeId(p.prompt):undefined;
     const member=this.store.cooperationFor(peer.id);
-    const roomWake=synthetic&&member?.kind==='room';
     const nativeTurnId=typeof p.turn_id==='string'&&p.turn_id?p.turn_id:undefined,toolId=typeof p.tool_use_id==='string'?p.tool_use_id:undefined;
     const hookBoundary=rootRuleStartedAt??null;
-    if(roomWake){
-      const endpoint=this.store.endpoint(peer.id);
-      const current=()=>!!completionContext&&this.store.cooperationFor(peer.id)?.membershipId===member?.membershipId
-        &&this.subagentCompletions.context(peer)===completionContext&&!!endpoint&&codexRuntimeEndpoint(this.store.endpoint(peer.id),endpoint,'route')
-        &&!this.takeovers.get(peer.id)&&!this.takeoverPermissions.holdsDelivery(peer.id)&&this.subagentContextAllowed(peer,true);
+    if(synthetic){
+      const endpoint=this.store.endpoint(peer.id),roomWake=member?.kind==='room';
+      const current=()=>{
+        const membership=this.store.cooperationFor(peer.id);
+        return !!completionContext&&membership?.kind===member?.kind&&membership?.membershipId===member?.membershipId
+          &&this.subagentCompletions.context(peer)===completionContext&&!!endpoint&&codexRuntimeEndpoint(this.store.endpoint(peer.id),endpoint,'route');
+      };
+      const allowed=()=>this.subagentContextAllowed(peer,true)&&
+        (!roomWake||!this.takeovers.get(peer.id)&&!this.takeoverPermissions.holdsDelivery(peer.id));
+
+      const currentTurn=()=>endpoint?.mode!=='embedded'||!nativeTurnId||hookBoundary===null||
+        this.foregroundHealth.canStart(peer,nativeTurnId,hookBoundary);
       const child=()=>this.subagentCompletions.available(peer)&&(childWakeId?
         this.subagentCompletions.wakeMatches(peer,childWakeId):!!member?.legacyMember&&this.subagentCompletions.hasOwnWake(peer));
-      if(!current()||(childWakeId?!child():!this.roomServices?.runtime.acceptsWake(peer)&&!child()&&!completionNotice))return{continue:false};
+      const roomWork=(inbox:boolean|undefined)=>childWakeId?child():inbox||child()||!!completionNotice;
+      if(!current()||childWakeId&&!roomWake)return{continue:false};
+      if(roomWake&&(!allowed()||!roomWork(this.roomServices?.runtime.acceptsWake(peer))))return{continue:false};
 
       await this.runtimeHealth.refreshCodexPermission(peer,p.transcript_path);
-      if(!current())return{continue:false};
-      const inbox=this.roomServices?.runtime.acceptsWake(peer);
-      if(completionNotice&&!this.turnEnds.consumeQueued(peer,completionNotice,nativeTurnId))return{continue:false};
-      if(childWakeId?!child():!inbox&&!child()&&!completionNotice)return{continue:false};
-      if(inbox)wakeContexts.push(ROOM_WAKE_NOTICE);
-      this.wakeSignals.consumed(peer.id,completionContext!);
-      this.subagentCompletions.started(peer,true);
-    }else if(childWakeId||completionNotice&&!this.turnEnds.consumeQueued(peer,completionNotice,nativeTurnId))return{continue:false};
-    if(synthetic&&!roomWake){
-      const endpoint=this.store.endpoint(peer.id);
-      if(endpoint&&typeof p.turn_id==='string'&&this.store.pendingCount(peer.id))this.turnEndEvidence.partner(peer,endpoint,p.turn_id,this.store.pendingFacts(peer.id).map(message=>message.id));
-      this.wakeSignals.consumed(peer.id);
-      this.subagentCompletions.started(peer,true);
-      const discard=()=>{this.store.event('wake.discarded',{peerId:peer.id,sessionId:id});return{continue:false};};
-      if(!this.subagentContextAllowed(peer,true))return discard();
+      if(!current()||!currentTurn())return{continue:false};
 
-      if(this.subagentCompletions.available(peer))this.store.updatePeer(peer.id,{state:'busy'});
-      if(!completionNotice&&!this.store.pendingCount(peer.id)){
-        const notices=await this.runtimeHealth.prepareNotices(actor,undefined,true,true,true);
-        const currentEndpoint=this.store.endpoint(peer.id);
-        if(!endpoint||!codexRuntimeEndpoint(currentEndpoint,endpoint,'route')||currentEndpoint?.bindingEpoch!==endpoint.bindingEpoch)return discard();
-        if(!this.subagentContextAllowed(peer,true)||!notices.length&&!this.subagentCompletions.available(peer))return discard();
+      if(!roomWake&&completionNotice&&!this.turnEnds.consumeQueued(peer,completionNotice,nativeTurnId))return{continue:false};
+      if(!allowed())return{continue:false};
+      if(roomWake){
+        const inbox=this.roomServices?.runtime.acceptsWake(peer);
+        if(!roomWork(inbox))return{continue:false};
+        if(inbox)wakeContexts.push(ROOM_WAKE_NOTICE);
+      }else if(!completionNotice&&!this.store.pendingCount(peer.id)){
+        const discard=()=>{this.store.event('wake.discarded',{peerId:peer.id,sessionId:id});return{continue:false};};
+        const pair=this.store.pairFor(peer.id);
+        if(!pair)return discard();
+        const scope=this.runtimeHealth.noticeScope(pair,peer),offered=await this.runtimeHealth.prepareNotices(actor,undefined,false);
+        const currentPair=this.store.pairFor(peer.id);
+        if(!current()||!currentTurn()||!allowed()||!currentPair||this.runtimeHealth.noticeScope(currentPair,peer)!==scope)return discard();
+        const notices=this.runtimeHealth.admitNotices(currentPair,peer,offered,scope,true,true);
+        if(!notices.length&&!this.subagentCompletions.available(peer)&&!this.store.pendingCount(peer.id))return discard();
         if(notices.length){
-          for(const notice of notices)for(const id of notice.interventionIds??(notice.interventionId?[notice.interventionId]:[])){this.turnEnds.entered(peer,id);if(typeof p.turn_id==='string')this.turnEnds.started(peer,p.turn_id,id);}
+          for(const notice of notices)for(const id of notice.interventionIds??(notice.interventionId?[notice.interventionId]:[])){this.turnEnds.entered(peer,id);if(nativeTurnId)this.turnEnds.started(peer,nativeTurnId,id);}
           wakeContexts.push('nxbridge: runtime health facts only; no partner message pickup required',...notices.map(runtimeNoticeText));
         }
       }
+      if(roomWake&&completionNotice&&!this.turnEnds.consumeQueued(peer,completionNotice,nativeTurnId))return{continue:false};
+      if(!roomWake&&endpoint&&nativeTurnId&&this.store.pendingCount(peer.id))this.turnEndEvidence.partner(peer,endpoint,nativeTurnId,this.store.pendingFacts(peer.id).map(message=>message.id));
+      this.wakeSignals.consumed(peer.id,roomWake?completionContext:undefined);
+      this.subagentCompletions.started(peer,true);
     }
     const timing=z.object({identityMs:z.number().nonnegative(),registrationMs:z.number().nonnegative(),elapsedBeforeBrokerMs:z.number().nonnegative()}).safeParse(p.nxbridge_timing);
     this.store.setSetting('lastHook',{peerId:peer.id,event,at:Date.now(),...(typeof p.turn_id==='string'?{turnId:p.turn_id}:{}),...(timing.success?{timing:timing.data}:{})});
@@ -4678,8 +4685,10 @@ export class Broker {
     if(event==='Interrupt'&&!recoveredInterrupt){this.questions.cancelPeer(peer.id);this.store.updatePeer(peer.id,{state:'paused',pauseReason:'interrupted'});}
     if(event==='SessionEnd'){this.store.endContext(actor);return{};}
     if(event==='UserPromptSubmit'){
-      if(this.store.endpoint(peer.id)?.mode==='embedded'&&
-        !this.foregroundHealth.observe(peer,'start',nativeTurnId,undefined,!synthetic,undefined,undefined,hookBoundary))return synthetic?{continue:false}:{};
+      if(this.store.endpoint(peer.id)?.mode==='embedded'){
+        const observed=this.foregroundHealth.observe(peer,'start',nativeTurnId,undefined,!synthetic,undefined,undefined,hookBoundary);
+        if(!observed&&!synthetic)return{};
+      }
       this.store.setSetting('communicationTurn:'+peer.id,randomUUID());
       if(typeof p.turn_id==='string')this.turnEnds.begin(peer,p.turn_id);
       this.store.updatePeer(peer.id,{state:'busy',...(!synthetic&&typeof p.prompt==='string'&&p.prompt.trim()?{activityAt:Date.now()}:{})});
@@ -4717,14 +4726,13 @@ export class Broker {
       const endpoint=this.store.endpoint(peer.id);
       if(endpoint){const observed=observeCodexPermission(endpoint,peer.sessionId,{approval:codexHookApproval(permission)},'native-hook');this.store.saveEndpoint(observed);this.store.updatePeer(peer.id,{permission:daemonPermission(observed.codexPermission??{})});}
     }
-    if(!roomWake)await this.runtimeHealth.refreshCodexPermission(peer,p.transcript_path);
+    if(!synthetic)await this.runtimeHealth.refreshCodexPermission(peer,p.transcript_path);
 
     if(event==='PostToolUse'&&typeof p.tool_name==='string'&&(p.tool_name.endsWith('receive_messages')||/^(?:mcp__(?:claude|plugin_nxbridge_(?:claude|codex))__|claude\.)?read_messages$/.test(p.tool_name))){
       for(const id of receivedIds(p.tool_response))try{const m=this.store.message(id);if(m.to===peer.id&&['unknown','runtimeQueued'].includes(m.state)){this.store.transition(m.id,'contextObserved','宿主 PostToolUse 确认取件输出进入上下文');this.communicationTips.partnerReceived(peer,m);}this.store.faults.recovered('tool_receipt:'+peer.id);}catch(error){if(!(error instanceof BridgeError&&error.code==='message_missing'))this.store.faults.failed('tool_receipt:'+peer.id,error);}
     }
     const contexts:string[]=[...wakeContexts];
     if(event==='UserPromptSubmit'){
-      if(synthetic&&!roomWake&&(!this.subagentContextAllowed(peer,true)||this.subagentCompletions.context(peer)!==completionContext))return{continue:false};
       if(this.subagentContextAllowed(peer,synthetic)){const completion=this.subagentCompletions.consume(peer,completionContext);if(completion)contexts.push(completion);}
     }
     if(event==='UserPromptSubmit'&&typeof p.prompt==='string'&&/^\s*nxbridge\s+(?:pickup|收信)\s*$/i.test(p.prompt)){

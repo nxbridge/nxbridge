@@ -16,6 +16,7 @@ import {normalizedHome} from '../integration/hooks/session-bindings.js';
 import {processIdentity} from '../process/process.js';
 import {ROOM_WAKE_NOTICE,HEALTH_WAKE_NOTICE,ownChildrenWakeId,type Actor} from '../types.js';
 import type {RoomReceiveResult} from '../broker/rooms/runtime.js';
+import type {BrokerHealthCoordinator} from '../broker/health/coordinator.js';
 import {fixture} from './support/broker-fixture.js';
 import {registration} from './support/registration.js';
 
@@ -30,12 +31,16 @@ function setup(t:TestContext,senderHost:'claude'|'agy'='claude',third=false,lega
   const room=pair?f.store.rooms.room(pair.id)!:f.store.rooms.create([f.x.id,sender.id,...(third?[other.id]:[])]);
   f.broker.installRoomSupport({MEMBER_RULES_REVISION:'mr:wake-fixture',composeMemberRules:()=> 'current neutral rules',familySection:()=>''});
   const actor:Actor={host:'codex',sessionId:f.x.sessionId!,memberId:f.x.id,callId:'room-wake'};
-  const prompt=(text=ROOM_WAKE_NOTICE)=>f.broker.dispatch('hook',{session_id:f.x.sessionId,hook_event_name:'UserPromptSubmit',actor,prompt:text,turn_id:'room-prompt-turn'}) as
+  const context_key=`${endpoint.pid}:${endpoint.procStart}:${f.x.sessionId}`;
+  const turn=()=>({turn_id:randomUUID(),context_key,nxbridge_rule_output_started_at:Date.now()});
+  const prompt=(text=ROOM_WAKE_NOTICE,fields:Partial<ReturnType<typeof turn>>=turn())=>f.broker.dispatch('hook',{
+    session_id:f.x.sessionId,hook_event_name:'UserPromptSubmit',actor,prompt:text,...fields}) as
     Promise<{continue?:boolean;hookSpecificOutput?:{additionalContext:string}}>;
+  const stop=(turn_id:string)=>f.broker.dispatch('hook',{session_id:f.x.sessionId,actor,hook_event_name:'Stop',...turn(),turn_id});
   const send=(callId:string,intent:'message'|'progress'='message')=>f.store.rooms.accept({roomId:room.id,
     expectedRevision:f.store.rooms.room(room.id)!.revision,senderId:sender.id,callId,body:'保留原文 '+callId,intent,
     addressees:[{peerId:f.x.id,replyRequired:intent==='message'}]}).message;
-  return{...f,room,actor,prompt,send,endpoint};
+  return{...f,room,actor,turn,prompt,stop,send,endpoint};
 }
 
 for(const sender of ['claude','agy'] as const)for(const third of [false,true])test(`${sender} 向 ${third?'三':'两'}人成员房间的前台 Codex 发信，由同一窗口取件`,async t=>{
@@ -82,7 +87,7 @@ test('只有进展、暂停或异步检查期间暂停的房间不会产生空�
 
 test('原生唤醒等待权限观察时换了端点，不会登记旧轮次或消费新收件',async t=>{
   const f=setup(t),original=f.send('pending-before-endpoint-rotation');
-  const refresh=t.mock.method((f.broker as any).runtimeHealth,'refreshCodexPermission',async()=>{
+  const refresh=t.mock.method((f.broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth,'refreshCodexPermission',async()=>{
     f.store.deactivate(f.x.id,f.endpoint.epoch);
     f.store.saveEndpoint({...f.endpoint,epoch:'replaced-wake-endpoint'});
   });
@@ -196,17 +201,17 @@ test('升级前后记录的子结果共用一次房间唤醒，独立于被动�
   assert.deepEqual(await f.prompt(),{continue:false});
   await poll();await poll();
   assert.equal(sent.length,1);assert.ok(ownChildrenWakeId(sent[0]));
-  const accepted=await f.prompt(sent[0]);
+  const first=f.turn(),accepted=await f.prompt(sent[0],first);
   assert.match(accepted.hookSpecificOutput!.additionalContext,/own_subagents_completed/);
   assert.match(accepted.hookSpecificOutput!.additionalContext,/before-promotion.*after-promotion/);
   assert.doesNotMatch(accepted.hookSpecificOutput!.additionalContext,/room msgs\/notices pending/);
-  assert.deepEqual(await f.prompt(sent[0]),{continue:false});
+  assert.deepEqual(await f.prompt(sent[0],first),{continue:false});
   assert.equal(f.store.rooms.deliveryFor(progress.id,f.x.id)?.attempts,0);
   assert.equal(ledger.status(peer())?.awaitingContext,0);
   assert.equal(ledger.status(peer())?.unconfirmed,2);
   assert.equal(ledger.blocked(peer()),false);
 
-  f.store.updatePeer(f.x.id,{state:'ready'});
+  await f.stop(first.turn_id);
   await complete('old-membership');
   t.mock.timers.tick(CODEX_WAKE_RETRY_MS);
   await poll();
@@ -222,6 +227,16 @@ test('升级前后记录的子结果共用一次房间唤醒，独立于被动�
   assert.deepEqual(await f.prompt(sent[1]),{continue:false});
   assert.equal(ledger.status(peer())?.awaitingContext,1);
   await poll();assert.equal(sent.length,3);
+  const reserved=ledger.status(peer());
+  const refresh=t.mock.method((f.broker as any).runtimeHealth,'refreshCodexPermission',async()=>{
+    t.mock.timers.tick(1);
+    const next=f.turn();
+    assert.equal(f.broker.foregroundHealth.observe(peer(),'start',next.turn_id,undefined,true,undefined,undefined,next.nxbridge_rule_output_started_at),true);
+  });
+  assert.deepEqual(await f.prompt(sent[2]),{continue:false});
+  refresh.mock.restore();
+  assert.deepEqual(ledger.status(peer()),reserved,'权限观察期间启动了新轮次，迟到 Hook 保留当前子结果预约');
+  t.mock.timers.tick(1);
   const resumed=await f.prompt(sent[2]);
   assert.match(resumed.hookSpecificOutput!.additionalContext,/new-membership/);
   assert.doesNotMatch(resumed.hookSpecificOutput!.additionalContext,/old-membership/);
@@ -240,6 +255,41 @@ test('升级前已经提交的原生父唤醒由升级后 hook 直接消费',asy
   assert.doesNotMatch(accepted.hookSpecificOutput!.additionalContext,/room msgs\/notices pending/);
   assert.equal(ledger.status(peer)?.awaitingContext,0);
   assert.equal(ledger.blocked(peer),false);
+});
+
+test('缺少宿主边界的旧配对 Hook 仍能投递，重复编号不会刷新健康证据',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=setup(t,'claude',false,true),pair=f.store.pairFor(f.x.id)!;
+  f.store.accept(pair,f.c,'等待取件的原文','legacy-repeat');
+  const legacy={turn_id:randomUUID()};
+  assert.notEqual((await f.prompt(HEALTH_WAKE_NOTICE,legacy)).continue,false);
+  const health=f.broker.foregroundHealth.get(f.x);
+  assert.equal(health?.turnId,legacy.turn_id);
+  t.mock.timers.tick(1000);
+  const accepted=await f.prompt(HEALTH_WAKE_NOTICE,legacy);
+  assert.match(accepted.hookSpecificOutput!.additionalContext,/receive_messages/);
+  assert.deepEqual(f.broker.foregroundHealth.get(f.x),health);
+});
+
+test('旧配对 Hook 在健康通知探测期间落后时保留通知租约',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=setup(t,'claude',false,true),pair=f.store.pairFor(f.x.id)!;
+  f.broker.deliveryHealth.enqueue(pair.id,f.x.id,{id:'health-fact',state:'pending',source:'turn_health',kind:'explicit_recovery',message:'待领取的健康通知'});
+  const health=(f.broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth;
+  const prepare=health.prepareNotices.bind(health);
+  const probe=t.mock.method(health,'prepareNotices',async(...args:Parameters<typeof prepare>)=>{
+    const offered=await prepare(...args);
+    assert.equal(offered.length,1);
+    t.mock.timers.tick(1);
+    const next=f.turn();
+    assert.equal(f.broker.foregroundHealth.observe(f.x,'start',next.turn_id,undefined,true,undefined,undefined,next.nxbridge_rule_output_started_at),true);
+    return offered;
+  });
+  assert.deepEqual(await f.prompt(HEALTH_WAKE_NOTICE),{continue:false});
+  probe.mock.restore();
+  assert.equal(f.broker.deliveryHealth.due(pair.id,f.x.id),true);
+  t.mock.timers.tick(1);
+  assert.match((await f.prompt(HEALTH_WAKE_NOTICE)).hookSpecificOutput!.additionalContext,/待领取的健康通知/);
 });
 
 test('App Server 房间只提交一轮子结果唤醒，父轮次原生读取后结算',async t=>{
@@ -368,17 +418,25 @@ test('嵌入房间重复空轮次有上限，旧收件不会挡住真正的新�
   assert.equal(f.store.setting('embeddedWake:'+f.x.id),undefined,'未提交不消耗物理间隔');
   pauseAtWrite=false;
   f.store.rooms.setPaused(f.room.id,false);
-  const stop=(turn_id:string)=>f.broker.dispatch('hook',{session_id:f.x.sessionId,actor:f.actor,hook_event_name:'Stop',turn_id});
-  const runWithoutPickup=async()=>{
+  const runWithoutPickup=async(turn:ReturnType<typeof f.turn>)=>{
     consume();
-    assert.notEqual((await f.prompt(sent.at(-1)?.input[0].text)).continue,false);
-    await stop('room-prompt-turn');
+    assert.notEqual((await f.prompt(sent.at(-1)?.input[0].text,turn)).continue,false);
+    await f.stop(turn.turn_id);
     assert.equal(f.store.peer(f.x.id).state,'ready');
   };
+  let previous:ReturnType<typeof f.turn>|undefined;
   for(let i=1;i<=CODEX_WAKE_MAX_ATTEMPTS;i++){
     await pollRoom(f);
     assert.equal(sent.length,i);
-    await runWithoutPickup();
+    if(previous){
+      const receiptKey='embeddedWake:'+f.x.id,receipt=f.store.setting<{nativeId?:string}>(receiptKey);
+      assert.ok(receipt?.nativeId);
+      assert.deepEqual(await f.prompt(sent.at(-1)?.input[0].text,previous),{continue:false});
+      assert.deepEqual(f.store.setting(receiptKey),receipt,'重复 Hook 不清除下一轮的原生收条');
+      assert.equal(f.store.peer(f.x.id).state,'ready');
+    }
+    previous=f.turn();
+    await runWithoutPickup(previous);
     await pollRoom(f);
     assert.equal(sent.length,i,'空轮次结束也保留本次原生间隔');
     t.mock.timers.tick(CODEX_WAKE_RETRY_MS);
@@ -390,7 +448,7 @@ test('嵌入房间重复空轮次有上限，旧收件不会挡住真正的新�
   const fresh=f.send('newer-unread');
   await pollRoom(f);
   assert.equal(sent.length,CODEX_WAKE_MAX_ATTEMPTS+1);
-  await runWithoutPickup();
+  await runWithoutPickup(f.turn());
   const delivery=f.store.rooms.deliveryFor(fresh.id,f.x.id)!;
   f.store.rooms.transition(delivery,'contextObserved',{evidence:'其他原生方式只证明新信已读'});
   t.mock.timers.tick(CODEX_WAKE_RETRY_MS);

@@ -119,7 +119,7 @@ test('Codex 活动证据绑定到实际订阅，概要和最新项交替读取�
   const {broker,store,c,x,codex}=fixture(t),pair=store.pair(c.id,x.id),endpoint=store.endpoint(x.id)!;
   const runtime=(broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth;
   const queued=store.accept(pair,c,'等活动线程处理','queued'),fact=()=>runtime.staleDeliveryFact(c);
-  const turn={id:'native-turn',status:'inProgress',items:[]},thread={id:x.sessionId,status:{type:'active'},turns:[turn]};
+  const turn={id:'native-turn',status:'inProgress',items:[]},thread={id:x.sessionId,status:{type:'active'},turns:[turn],progressEvidence:false};
   let subscription:object={};codex.deliveryTurnSubscription=()=>subscription;
   const native=(method:string,params:object)=>codex.emit('native',{address:endpoint.address,
     message:{method,params:{threadId:x.sessionId,...params}},subscription});

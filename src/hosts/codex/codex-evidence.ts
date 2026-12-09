@@ -100,6 +100,8 @@ export function readCodexThread(rpc:RpcClient,threadId:string,options:ThreadRead
       }
 
       const value={...thread,turns:turns.reverse()};
+
+      if(value.turns.at(-1)?.status==='inProgress')value.progressEvidence=false;
       return options.progress?await readProgress(rpc,value,codexEvidenceTimeout(options.deadline,options.timeout??3000)):value;
     }catch(error){
       if(codexThreadUnmaterialized(error as {code?:unknown;message?:string},threadId))return{...thread,turns:[],...(options.progress&&thread.status?.type==='active'?{progressEvidence:false}:{})};

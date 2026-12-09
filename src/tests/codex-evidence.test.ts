@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { RpcClient, clearRpcFaults, type RpcMessage } from '../ipc/rpc.js';
 import { readCodexThread, readCodexItems } from '../hosts/codex/codex-evidence.js';
-import {TurnHealthTracker} from '../broker/health/turn-health.js';
+import {SILENCE_MS,TurnHealthTracker} from '../broker/health/turn-health.js';
 import { CodexNativeRpc } from '../hosts/codex/codex-native-rpc.js';
 import { CodexOwnedRoutes, type OwnedCodexRoute } from '../hosts/codex/codex-owned-routes.js';
 import { RuntimeRecoveryHold } from '../shared/errors.js';
@@ -388,10 +388,15 @@ test('长轮次概要不变时只读取最新一项，持续的新工具进展�
     if(method==='thread/turns/list'){assert.equal(params.limit,1);assert.equal(params.itemsView,'summary');return{data:[{id:'turn',status:'inProgress',items:[]}]};}
     assert.equal(method,'thread/items/list');assert.equal(params.limit,1);assert.equal(params.turnId,'turn');assert.equal(params.sortDirection,'desc');return{data:[{turnId:'turn',item}]};
   });t.after(()=>rpc.close());
-  const health=new TurnHealthTracker(),read=async()=>health.read('endpoint',await readCodexThread(rpc,'t',{progress:true}));await read();
-  for(let i=1;i<=20;i++){t.mock.timers.tick(60000);item={id:String(i),type:'mcpToolCall',status:'completed'};assert.equal((await read())?.state,'running');}
+  const health=new TurnHealthTracker(),read=async()=>health.read('endpoint',await readCodexThread(rpc,'t',{progress:true}));
+  const summary=async()=>{const thread=await readCodexThread(rpc,'t');assert.equal(thread.progressEvidence,false);return health.read('endpoint',thread);};
+  await summary();const initial=health.get('endpoint','t')!.lastProgressAt;
+  t.mock.timers.tick(SILENCE_MS);await read();
+  for(let i=0;i<3;i++){t.mock.timers.tick(1000);await summary();await read();}
+  assert.equal(health.get('endpoint','t')!.lastProgressAt,initial,'首次尾项补证及读取形态切换都不冒充新进展');
+  for(let i=1;i<=20;i++){t.mock.timers.tick(60000);item={id:String(i),type:'mcpToolCall',status:'completed'};assert.equal((await read())?.state,'running');await summary();await read();assert.equal(health.get('endpoint','t')!.lastProgressAt,Date.now());}
   const progress=health.get('endpoint','t')!.lastProgressAt;t.mock.timers.tick(60000);item={id:'incoming',type:'functionCallOutput',namespace:'claude',name:'receive_messages'};await read();assert.equal(health.get('endpoint','t')!.lastProgressAt,progress);
-  assert.equal(requests.filter(request=>request.method==='thread/items/list').length,22);
+  assert.equal(requests.filter(request=>request.method==='thread/items/list').length,45);
 });
 
 test('最新条目读取不支持时明确保留进展未知，不重试该方法或回退全历史',async t=>{

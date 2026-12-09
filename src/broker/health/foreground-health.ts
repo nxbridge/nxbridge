@@ -38,21 +38,30 @@ export class ForegroundHealth {
     const value=endpoint.nativeHealth;if(!value)return;
     return currentHealthIssue({...value,tools:[...value.tools],state:['ready','failed','needsHuman'].includes(value.state)?value.state:value.retry?'networkRetrying':value.tools.length?'waitingTool':Date.now()-value.lastProgressAt>=SILENCE_MS?'silent':'running'});
   }
-  observe(peer:Peer,kind:NativeEvent,turnId?:string,toolId?:string,progress=true,toolResult?:any,toolName?:string,
-    boundaryAt:number|null=Date.now()):boolean{
+  canStart(peer:Peer,turnId:string,boundaryAt:number):boolean{
+    return this.observation(peer,'start',turnId,boundaryAt)!==undefined;
+  }
+
+  private observation(peer:Peer,kind:NativeEvent,turnId:string|undefined,boundaryAt:number|null){
     const endpoint=this.store.endpoint(peer.id),binding=this.store.bindings.current(peer.id);
-    if(!endpoint?.active||endpoint.mode==='app-server'||!['root','fork'].includes(peer.kind)||binding?.transitioning)return false;
+    if(!endpoint?.active||endpoint.mode==='app-server'||!['root','fork'].includes(peer.kind)||binding?.transitioning)return;
     const now=Date.now(),previous=this.get(peer,endpoint),startedAt=boundaryAt??now,qualified=!!turnId&&boundaryAt!==null;
-    if(startedAt<0||startedAt>now||binding&&peer.sessionId&&!this.store.bindings.acceptsBoundary(binding,peer.sessionId,startedAt))return false;
+    if(startedAt<0||startedAt>now||binding&&peer.sessionId&&!this.store.bindings.acceptsBoundary(binding,peer.sessionId,startedAt))return;
 
     const start=kind==='start',terminal=kind==='ready'||kind==='paused'||kind==='failed';
-    if(previous&&(startedAt<(previous.nativeStartedAt??0)||turnId&&previous.turnId!==turnId&&kind!=='start'))return false;
+    if(previous&&(startedAt<(previous.nativeStartedAt??0)||turnId&&previous.turnId!==turnId&&!start))return;
     if(start&&previous&&(turnId&&previous.turnId===turnId||
-      startedAt<=(previous.nativeStartedAt??previous.deliveryTurn?.at??-Infinity)))return false;
-    if(!qualified&&previous?.nativeStartedAt!==undefined){
+      startedAt<=(previous.nativeStartedAt??previous.deliveryTurn?.at??-Infinity)))return;
 
-      if(!terminal)return false;
-    }
+    if(!qualified&&previous?.nativeStartedAt!==undefined&&!terminal)return;
+    return{endpoint,now,previous,startedAt,qualified,start,terminal};
+  }
+
+  observe(peer:Peer,kind:NativeEvent,turnId?:string,toolId?:string,progress=true,toolResult?:any,toolName?:string,
+    boundaryAt:number|null=Date.now()):boolean{
+    const observation=this.observation(peer,kind,turnId,boundaryAt);
+    if(!observation)return false;
+    const {endpoint,now,previous,startedAt,qualified,start,terminal}=observation;
     const value:TurnHealth=start||!previous?{turnId:turnId??randomUUID(),lastProgressAt:startedAt,lastEventAt:startedAt,state:'running',tools:[],source:'native-hook'}:
       {...previous,tools:[...previous.tools],lastEventAt:Math.max(previous.lastEventAt,startedAt)};
     const nativeWork=progress&&(!(kind==='tool_start'||kind==='tool_end')||!!toolId);
