@@ -785,12 +785,15 @@ export class Store {
     const boundary=new Set(contract.boundary);
     return statement(this.db,'SELECT '+(body?messageFields:factColumns)+" FROM messages WHERE pair_id=? AND recipient=? AND state='contextObserved' AND updated_at>=? ORDER BY rowid").all(pairId,peerId,Math.max(since,contract.at)).filter(row=>row.updated_at!==contract.at||!boundary.has(row.id as string));
   }
-  referenceCandidates(peerId:string,pairId?:string):{kind:'msg'|'agent';id:string;text:string}[]{
+  referenceCandidates(peerId:string,pairId?:string,membershipId?:string):{kind:'msg'|'agent';id:string;text:string}[]{
     const selector=this.roomLedger?{table:'room_messages',key:'room_id'}:{table:'messages',key:'pair_id'};
+    const visibility=this.roomLedger&&membershipId
+      ?" AND (m.sender_membership_id=? OR EXISTS(SELECT 1 FROM message_recipients d WHERE d.message_id=m.id AND d.membership_id=? AND d.eligibility='ready'))"
+      :'';
     const messages=pairId?statement(this.db,`SELECT m.id,CAST(CASE WHEN s.key IS NULL THEN m.body ELSE json_extract(s.value,'$') END AS BLOB) AS text
       FROM ${selector.table} m LEFT JOIN settings s ON s.key='ref:message:'||m.id
-      WHERE m.${selector.key}=? AND CASE WHEN s.key IS NULL THEN m.snapshot_required=0 WHEN json_valid(s.value) THEN json_type(s.value,'$')='text' END
-      ORDER BY m.rowid DESC LIMIT 128`).all(pairId):[];
+      WHERE m.${selector.key}=?${visibility} AND CASE WHEN s.key IS NULL THEN m.snapshot_required=0 WHEN json_valid(s.value) THEN json_type(s.value,'$')='text' END
+      ORDER BY m.rowid DESC LIMIT 128`).all(pairId,...(visibility?[membershipId!,membershipId!]:[])):[];
     const range=familyRange('ref:agent:'+peerId),prefix=range[0],agents=statement(this.db,'SELECT key,value FROM settings WHERE key>=? AND key<? ORDER BY updated_at DESC,rowid DESC LIMIT 128').all(...range);
     return[...messages.map(r=>({kind:'msg' as const,id:r.id as string,text:sqliteText(r.text)})),...agents.flatMap(r=>{const id=String(r.key).slice(prefix.length),text=this.decode<unknown>('agent_reference',String(r.key),String(r.value));return typeof text==='string'?[{kind:'agent' as const,id,text}]:[];})];
   }

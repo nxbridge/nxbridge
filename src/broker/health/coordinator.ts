@@ -211,11 +211,15 @@ export class BrokerHealthCoordinator {
   private queuedBehindTurn(peer:Peer,now:number):boolean{
     if(!['busy','ready'].includes(peer.state))return false;
     const {store}=this.environment,endpoint=currentMemberEndpoint(store,peer);
-    if(!endpoint)return false;
+    return !!endpoint&&!!this.recentRecipientDeliveryTurn(peer,endpoint,now);
+  }
+
+  recentRecipientDeliveryTurn(peer:Peer,endpoint:Endpoint,now=Date.now()):DeliveryTurnEvidence|undefined{
+    const {store}=this.environment;
     const turn=this.recipientDeliveryTurn(peer,endpoint);
-    if(!turn||now<turn.at||turn.at<(store.bindings.current(peer.id)?.activatedAt??0))return false;
-    if(turn.kind==='completed')return now-turn.at<RECENT_PROGRESS_MS;
-    return peer.state==='busy'&&now-turn.at<(turn.kind==='starting'?RECENT_PROGRESS_MS:SILENCE_MS);
+    if(!turn||now<turn.at||turn.at<(store.bindings.current(peer.id)?.activatedAt??0))return;
+    if(turn.kind==='completed')return now-turn.at<RECENT_PROGRESS_MS?turn:undefined;
+    if(peer.state==='busy'&&now-turn.at<(turn.kind==='starting'?RECENT_PROGRESS_MS:SILENCE_MS))return turn;
   }
 
   private recipientDeliveryTurn(peer:Peer,endpoint:Endpoint):DeliveryTurnEvidence|undefined{

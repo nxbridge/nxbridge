@@ -23,6 +23,7 @@ import { configClient } from '../hosts/codex/stdio-codex.js';
 import { pruneProcessOwnership, releaseOwnedOfflineStatus } from '../process/process-cleanup.js';
 import { brokerCall } from '../ipc/ipc.js';
 import { removeInstalledWrappers, updateInstalledWrappers } from '../hosts/shell.js';
+import { agyHookDirectory } from '../hosts/agy/hook-bundle.js';
 import { cacheBelongsTo, installedCacheDirectories, inside, markMarketplace, ownsMarketplace, planShim, recoverManagedFiles, removeManagedFiles, type ManagedFile } from './installation.js';
 import { processIdentity } from '../process/process.js';
 import { ownedProcessState } from '../process/process-stop.js';
@@ -676,7 +677,7 @@ export async function uninstall(home=bridgeHome(),options:{dryRun?:boolean;purge
   const allRemoved=!state.claudeInstalled&&!state.codexInstalled&&!state.claudeMarketplace&&!state.codexMarketplace;
   if(!allRemoved&&(recorded||ownedRoot))save();
   let managed={removed:[] as string[],notes:[] as string[],remaining:state.managedFiles??[]};
-  if(allRemoved){managed=removeManagedFiles(state.managedFiles??[],home);state.managedFiles=managed.remaining;notes.push(...managed.notes);if(recorded||ownedRoot)save();if(ownedRoot)try{rmSync(root,{recursive:true,force:true});}catch(error){failures.push('删除自有插件目录失败：'+describeError(error));}}
+  if(allRemoved){managed=removeManagedFiles(state.managedFiles??[],home);state.managedFiles=managed.remaining;notes.push(...managed.notes);if(recorded||ownedRoot)save();if(ownedRoot)try{rmSync(root,{recursive:true,force:true});}catch(error){failures.push('删除自有插件目录失败：'+describeError(error));}const agyHooks=agyHookDirectory(home);if(existsSync(agyHooks))try{rmSync(agyHooks,{recursive:true,force:true});}catch(error){failures.push('删除 AGY 钩子目录失败：'+describeError(error));}}
   if(allRemoved&&stopped)try{
     const cleanup=await pruneRuntimes(home,true);notes.push(...cleanup.notes);
     if(cleanup.protected.length)failures.push('仍有活 broker 引用旧运行代码，版本目录暂时保留。');

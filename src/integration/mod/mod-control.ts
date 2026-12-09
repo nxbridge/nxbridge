@@ -36,6 +36,7 @@ export async function mod(input:any,execution?:ModExecution):Promise<unknown>{
 }
 async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   const stop=input.operation==='turn-stop-check'?claudeTurnStopSchema.parse({turn_id:input.turn_id,stop_hook_active:input.stop_hook_active,stats:input.stats,background:input.background,deadline_at:input.deadline_at}):undefined;
+  const heartbeat=input.operation==='status'&&input.heartbeat===true&&input.model_view!==true;
   if(stop&&!stop.stop_hook_active&&(stop.deadline_at===undefined||stop.deadline_at<=Date.now()))return{};
   const home=execution?.home??bridgeHome(),configHome=execution?.configHome??claudeHome(),rawRequest=execution?.request??brokerCall;
   if(input.operation==='context-end'){
@@ -60,7 +61,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     if(!OFF_ALLOWED.includes(input.operation))return offValue(input.operation);
     const actor:Actor={host:'claude',memberId:disabled.peerId,sessionId:disabled.sessionId??identity.record.sessionId,callId:typeof input.callId==='string'?input.callId:randomUUID()};
     if(input.operation==='switch')return rawRequest('member.switch',{actor,...switchParams(input)},{mutation:true});
-    const status=await rawRequest<object>('status',{actor,model_view:input.model_view===true});
+    const status=await rawRequest<object>('status',{actor,model_view:input.model_view===true,...(heartbeat?{heartbeat:true}:{})});
     return input.operation==='status-human'?{text:`${memberOffResult.message}\n${formatStatus(status)}`}:{...status,...memberOffResult};
   }
   if(typeof input.mod_version==='string'&&input.mod_version.length<100)registration.endpoint.modVersion=input.mod_version;
@@ -164,7 +165,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     case'pair-code':return request('pair.code',{actor});
     case'pair-code-commit':{if(input.origin!=='composer'||input.agentId)throw new BridgeError('pairing_human_origin_required','配对码必须由本窗口用户输入。');return request('pair.code.commit',{actor,code:input.code,origin:'composer',composer_credential:input.composer_credential},{mutation:true});}
     case'switch':return request('member.switch',{actor,...switchParams(input)},{mutation:true});
-    case'status':return request('status',{actor,model_view:input.model_view===true});
+    case'status':return request('status',{actor,model_view:input.model_view===true,...(heartbeat?{heartbeat:true}:{})});
     case'status-human':return{text:formatStatus(await request('status',{actor}))};
     case'observe':return request('observe',{actor,message_id:input.message_id,message_ids:input.message_ids,room_receipt:input.room_receipt,
       credential:input.read_credential,turn_id:input.turn_id,item_id:input.item_id,state:input.state,admission:input.admission});

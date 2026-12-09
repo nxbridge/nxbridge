@@ -255,6 +255,7 @@ for(const [label,entry] of [['CLI',CLI_PATH],['stdio',path.join(PACKAGE_ROOT,'di
         ids.push(actual.pid);
         return{actor,peer:{id:actor.memberId,host:'agy',sessionId},route:{...scope,sessionId,generation:'native-process'}};
       }
+      if(method==='messages.pending-hint')return{};
       assert.equal(method,'status');assert.deepEqual(params,{actor,model_view:true});
       return{capabilities:{room:true,images:true},self_member_id:actor.memberId};
     });
@@ -337,4 +338,96 @@ test('Codex 备用 MCP 按工具清单拒绝档位字段，合法选择仍交给
     const accepted=await client.callTool({name,arguments:args,_meta:meta});
     assert.notEqual(accepted.isError,true);assert.equal(calls.filter(call=>call.method===method).length,1);
   }
+});
+
+test('MCP 待读投影覆盖所有宿主（含 AGY）与 mcp_content 工具结果，变更门控保留计数底线并在变化/空箱/重绑后恢复明细',async t=>{
+  let currentHint:Record<string,unknown>={unread_pending:{total:1,addressed:1,items:[{id:'abcdef12',from:'Claude',addressed:true,age_s:4}],hint:'unread room msgs waiting'}};
+  let currentBindingEpoch='bind-1';
+  const makeServer=async(host:'codex'|'agy',responses:Record<string,unknown>)=>{
+    const home=temporary(t),scope={roomId:'room-1',memberId:'agy-member',membershipId:'gen-1'};
+    const agyOpts=agyMcpServer('test-entry',home,scope,'hint-token','test-node');
+    const agyLaunch=host==='agy'?agyMcpLaunch(Object.fromEntries(agyOpts.env.map(({name,value})=>[name,value]))):undefined;
+    const calls:{method:string;params:any}[]=[],connection=new BrokerSession(home),rpc=new RpcClient(()=>{},()=>{});
+    t.mock.method(connection,'connect',async()=>rpc);
+    t.mock.method(connection,'request',async(method:string,params:any)=>{
+      calls.push({method,params});
+      if(method==='agy.mcp.identity')return{route:{...scope,sessionId:'agy-session',generation:'gen-1'},
+        peer:{id:scope.memberId,sessionId:'agy-session',host:'agy'} as Peer,
+        actor:{host:'agy',memberId:scope.memberId,sessionId:'agy-session',callId:'verified-call'}} satisfies AgyMcpIdentity;
+      if(method==='ping')return{capabilities:{room:true,images:true}};
+      if(method==='mcp.register')return{id:'registered-member',kind:'root',enabled:true,binding:{epoch:currentBindingEpoch}};
+      if(method==='messages.pending-hint')return currentHint;
+      if(Object.hasOwn(responses,method))return typeof responses[method]==='function'?(responses[method] as ()=>unknown)():responses[method];
+      return{ok:true};
+    });
+    const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+    const server=await serveMcp(host,{connection,transport:serverTransport,agyLaunch,codexRuntime:Promise.resolve({pid:process.pid,procStart:'hint-test',appServer:true,managedDaemon:false})});
+    const client=new Client({name:'hint-test',version:'1'});
+    t.after(async()=>{await client.close();await server.close();rpc.close();});
+    await client.connect(clientTransport);
+    return{client,calls};
+  };
+
+
+  const agyRoomSend={
+    persisted:true,message_id:'11111111-1111-4111-8111-111111111111',status:'sent',
+    model_text:'sent; topic new; to Claude; message_id=11111111',
+    deliveries:[{messageId:'11111111-1111-4111-8111-111111111111',peerId:'c',state:'accepted',attempts:0}],
+    tip:'nxbridge tip: cites room msg abcdef12 without a reply link',
+    unread_pending:currentHint.unread_pending,
+  };
+  const agy=await makeServer('agy',{
+    status:{room:{id:'room-1',kind:'room'},room_id:'room-1',roster_revision:1,members:[],self_member_id:'agy-member',capabilities:{room:true}},
+    'messages.read':{mcp_content:[{type:'text',text:'{"messages":[]}'},{type:'image',data:'AA==',mimeType:'image/png'}]},
+    send:()=>({...agyRoomSend,unread_pending:currentHint.unread_pending}),
+  });
+
+  const agyStatus=await agy.client.callTool({name:'status',arguments:{}}) as {content:{type:string;text?:string}[]};
+  assert.deepEqual(JSON.parse(agyStatus.content[0]!.text!).unread_pending,currentHint.unread_pending);
+
+  currentHint={unread_pending:{total:1,addressed:1,items:[{id:'abcdef12',from:'Claude',addressed:true,age_s:25}],hint:'unread room msgs waiting'}};
+  const agyRead=await agy.client.callTool({name:'read_messages',arguments:{message_ids:['abcdef12']}}) as {content:{type:string;text?:string}[]};
+  assert.equal(agyRead.content.length,3,'mcp_content 追加待读文本块');
+  assert.deepEqual(JSON.parse(agyRead.content[2]!.text!),{unread_pending:{total:1,addressed:1,unchanged:true}});
+
+  const hintCallsBeforeSend=agy.calls.filter(c=>c.method==='messages.pending-hint').length;
+  const agySent=await agy.client.callTool({name:'send_message',arguments:{to:'Claude',message:'ok'}}) as {isError?:boolean;content:{text:string}[]};
+  assert.notEqual(agySent.isError,true);
+  const agySentJson=JSON.parse(agySent.content[0]!.text);
+  assert.equal(agySentJson.send_outcome,'accepted');
+  assert.equal(agySentJson.persisted,true);
+  assert.equal(agySentJson.message_id,agyRoomSend.message_id);
+  assert.equal('deliveries' in agySentJson,false);
+  assert.deepEqual(agySentJson.unread_pending,{total:1,addressed:1,unchanged:true});
+  assert.equal(agy.calls.filter(c=>c.method==='messages.pending-hint').length,hintCallsBeforeSend,'send 已返回 unread_pending 时不重复查询 pending-hint');
+
+  const changedHint={unread_pending:{total:2,addressed:1,operator:1,items:[{id:'abcdef12',from:'Claude',addressed:true,age_s:30},{id:'99999999',from:'Claude',intent:'operator',age_s:1}],hint:'unread room msgs waiting'}};
+  currentHint=changedHint;
+  const agyChanged=await agy.client.callTool({name:'status',arguments:{}}) as {content:{text:string}[]};
+  assert.deepEqual(JSON.parse(agyChanged.content[0]!.text).unread_pending,changedHint.unread_pending);
+
+  const agyChangedRepeat=await agy.client.callTool({name:'status',arguments:{}}) as {content:{text:string}[]};
+  assert.deepEqual(JSON.parse(agyChangedRepeat.content[0]!.text).unread_pending,{total:2,addressed:1,operator:1,unchanged:true});
+
+  currentHint={};
+  const agyEmpty=await agy.client.callTool({name:'status',arguments:{}}) as {content:{text:string}[]};
+  assert.equal('unread_pending' in JSON.parse(agyEmpty.content[0]!.text),false);
+  currentHint=changedHint;
+  const agyAfterEmpty=await agy.client.callTool({name:'status',arguments:{}}) as {content:{text:string}[]};
+  assert.deepEqual(JSON.parse(agyAfterEmpty.content[0]!.text).unread_pending,changedHint.unread_pending);
+
+
+  const codex=await makeServer('codex',{
+    receive:{mcp_content:[{type:'text',text:'{"messages":[]}'}]},
+  });
+  const codexRecv=await codex.client.callTool({name:'receive_messages',arguments:{},_meta:{threadId:'root',sessionId:'root'}}) as {content:{type:string;text?:string}[]};
+  assert.equal(codexRecv.content.length,2);
+  assert.deepEqual(JSON.parse(codexRecv.content[1]!.text!),changedHint);
+  const codexRecvRepeat=await codex.client.callTool({name:'receive_messages',arguments:{},_meta:{threadId:'root',sessionId:'root'}}) as {content:{type:string;text?:string}[]};
+  assert.deepEqual(JSON.parse(codexRecvRepeat.content[1]!.text!),{unread_pending:{total:2,addressed:1,operator:1,unchanged:true}});
+  currentBindingEpoch='bind-2';
+  const codexBindingRebound=await codex.client.callTool({name:'receive_messages',arguments:{},_meta:{threadId:'root',sessionId:'root'}}) as {content:{type:string;text?:string}[]};
+  assert.deepEqual(JSON.parse(codexBindingRebound.content[1]!.text!),changedHint,'binding 重绑后恢复完整待读明细');
+  const codexSessionRebound=await codex.client.callTool({name:'receive_messages',arguments:{},_meta:{threadId:'root-2',sessionId:'root-2'}}) as {content:{type:string;text?:string}[]};
+  assert.deepEqual(JSON.parse(codexSessionRebound.content[1]!.text!),changedHint,'session 重绑后恢复完整待读明细');
 });

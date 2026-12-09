@@ -191,6 +191,7 @@ export const AGY_REASONS:Record<string,AgyReason>={
   agy_native_request_reused:{en:'duplicate request id from agy; reconnecting',zh:'agy 重复使用了请求编号，正在重连'},
   agy_stop_unverified:{en:'turn end or process close could not be confirmed',zh:'这一轮的结束或进程关闭没能确认'},
   agy_unconfirmed:{en:'outcome of a submitted msg unknown; not replayed',zh:'已提交的消息结果不明，不会自动重发'},
+  agy_midturn_unconfirmed:{en:'mid-turn delivery could not be verified in transcript; not auto-replayed',zh:'轮中插入的消息没能在记录里确认，不会自动重发'},
   image_scope_paused:{en:'model service refused images (or no image endpoint)',zh:'模型服务拒绝了图片'},
   image_text_limit:{en:'msg text too long to send w/ images',zh:'带图片的消息正文太长'},
   agy_prompt_limit:{en:'msg + room rules exceed its prompt limit',zh:'消息加上房间规则后超过了它的提示长度上限'},
@@ -209,6 +210,7 @@ export const AGY_REASONS:Record<string,AgyReason>={
   agy_recovery_config_unverified:{en:'held: a model-setting change got no answer, so its state is unverified; msgs kept until agy reconnects or the user has Gemini disabled + re-enabled',
     zh:'模型设置的修改没有得到回应，现在的状态没法确认：消息先保留，等 agy 重新连上，或者你让成员把 Gemini 停用再启用'},
   agy_native_user_unavailable:{en:'a user request went unanswered (no eligible window, or expired); got "cancelled"',zh:'有一个确认请求没等到回答（没有能弹出的窗口，或已超时），已按“取消”告诉它'},
+  agy_native_user_ambiguous:{en:'a user request went unanswered (multiple active user windows in one batch); got "cancelled"',zh:'有一个确认请求没等到回答（同一批消息来自多个活动用户窗口），已按“取消”告诉它'},
 
   agy_refusal:{en:'refused the msg',zh:'拒收了这条消息'},
   agy_cancelled:{en:'cancelled its turn; outcome unknown, not auto-replayed',zh:'取消了这一轮，这条消息有没有处理过不确定，不会自动重发'},
@@ -451,6 +453,7 @@ export function formatRoomStatus(status:any,now=Date.now()):string{
     ...nativeRequestLines(status?.native_requests,now),
     ...questionRoutingLines(status?.questions,members,now,selfId),
     ...(status?.agy_enrollment?.status_text?.zh?[status.agy_enrollment.status_text.zh]:[]),
+    ...(status?.outbound?.status_text?.zh?[status.outbound.status_text.zh]:[]),
   ].join('\n');
 }
 

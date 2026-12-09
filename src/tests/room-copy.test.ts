@@ -41,11 +41,11 @@ const UNMAPPED=['pairing_human_origin_required','room_changed','agy_room_duplica
 const AGY_RUNTIME=['agy_unavailable','agy_previous_unresolved','agy_render_unavailable','agy_stop_unverified','agy_open_pending',
   'agy_stale_route','agy_adapter_closed','agy_launch_path','agy_open_conflict','agy_session_unverified','agy_resume_unsupported','agy_open_unverified',
   'agy_native_request_reused','agy_not_idle','agy_empty_prompt','agy_images_unsupported','agy_submit_fenced',
-  'agy_protocol_version','agy_unconfirmed',
+  'agy_protocol_version','agy_unconfirmed','agy_midturn_unconfirmed',
   'agy_record_unverified','agy_disconnected','agy_invalid_frame','agy_rpc_timeout','agy_frame_limit','agy_quota','agy_login_required','agy_rpc_-32000',
   'agy_idle_unverified','agy_recovery_resetting','agy_recovery_close_unverified','agy_recovery_close_unsupported','agy_recovery_already_used',
   'agy_recovery_active_tools','agy_recovery_config_unverified',
-  'agy_native_user_unavailable','agy_refusal','agy_cancelled'];
+  'agy_native_user_unavailable','agy_native_user_ambiguous','agy_refusal','agy_cancelled'];
 
 test('每个未映射的房间代码都有英文模型文字；用户文字是中文且叫“房间”',()=>{
   for(const code of [...UNMAPPED,...ROOM_ONLY_CODES,...ROOM_CONTEXT_OVERRIDES,...AGY_RUNTIME]){

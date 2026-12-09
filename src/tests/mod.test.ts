@@ -1817,6 +1817,14 @@ test('ListAgents 原样显示后台给模型的 Gemini 纳入说明',async()=>{
   assert.ok(!listing.includes(status_text.zh));
 });
 
+test('ListAgents 原样附加协调器给当前发件人的英语摘要',async()=>{
+  const h=await harness(),original={result:{listing:'本机列表'}},status_text={en:'Sent messages pending · Codex 2 queued',zh:'发件待处理'};
+  h.response('status',{paired:true,partner:{state:'ready'},outbound:{status_text}});
+  const listing=(await h.run('tool.call',{tool:'ListAgents'},async()=>original)).result.listing;
+  assert.equal(listing.split('\n').at(-1),status_text.en);
+  assert.ok(!listing.includes(status_text.zh));
+});
+
 test('Mod 不把 held 的 receive 观察当成已读，只对实际入库内容报告上下文',async()=>{
   const h=await harness(),text='[nxbridge message_id=1234-abcd]正文';
   await h.run('session.receive',{origin:{kind:'peer'},text},async()=>({consumed:'held'}));

@@ -39,6 +39,8 @@ export interface AgyOpenInput {
   cwd: string;
   executable: string;
   env?: NodeJS.ProcessEnv;
+  extraEnv?: Readonly<Record<string, string>>;
+  addDirs?: readonly string[];
   mcpServers?: readonly AgyStdioMcpServer[];
 
   authorize?: () => void;
@@ -56,6 +58,13 @@ export type AgyRecoveryBlock='agy_recovery_close_unverified'|'agy_recovery_close
   |'agy_recovery_active_tools'|'agy_recovery_config_unverified';
 export type AgyHeldRecovery='available'|Exclude<AgyRecoveryBlock,'agy_recovery_close_unverified'>;
 
+export interface AgyTranscriptRoot {
+  readonly rawRoot: string;
+  readonly realRoot: string;
+  readonly dev?: bigint;
+  readonly ino?: bigint;
+}
+
 export interface AgyOpenResult {
   route: AgyRoute;
   capabilities: AgyCapabilities;
@@ -63,6 +72,8 @@ export interface AgyOpenResult {
   permission: PermissionClass;
 
   configuredBaseUrl?: string | null;
+
+  transcriptRoot?: AgyTranscriptRoot;
 }
 
 export type AgyPromptContent =
@@ -123,11 +134,18 @@ export interface AgyRuntimeEvents {
   diagnostic?(message: string): void;
 }
 
+export interface AgyOwnedProcess extends OwnedIdentity {
+  contained?: boolean;
+  executable?: string;
+}
+
 export interface AgyHostOps {
   openOwned(input: AgyOpenInput): Promise<AgyOpenResult>;
 
   activateOwned(route:AgyRoute):void;
   sendOwned(route: AgyRoute, input: AgyPromptInput): Promise<AgyPromptReceipt>;
+
+  promptInProgress?(route: AgyRoute, originMessageId?: string): boolean;
 
   turnProgress(route:AgyRoute):AgyTurnProgress|undefined;
   compactIdle(route: AgyRoute, authorize: () => boolean): Promise<AgyPromptReceipt | undefined>;
@@ -139,7 +157,7 @@ export interface AgyHostOps {
   recoverHeld(route:AgyRoute,authorize:()=>void):Promise<boolean>;
   disconnectOwned(route: AgyRoute): Promise<void>;
   ownedSession(scope:AgyMemberScope):string|undefined;
-  ownedProcess(route:AgyRoute):OwnedIdentity|undefined;
+  ownedProcess(route:AgyRoute):AgyOwnedProcess|undefined;
   previousProcessState(scope:AgyMemberScope):Promise<'none'|'alive'|'dead'|'unknown'>;
   modelProfile(peer: Peer): ModelProfile;
   setProfile(peer: Peer, endpoint: Endpoint, profile: ModelProfile, guard: () => void): Promise<ModelProfile>;

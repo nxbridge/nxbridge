@@ -260,6 +260,7 @@ for(const outcome of ['ready','unknown'] as const)test(`重启后自动启动原
   }
   assert.equal(f.store.peer(peer.id).sessionId,'implicit-'+peer.id);
   const runtime=new RoomRuntime(f.store,f.claude,{allowed:()=>true,recover:f.prepareMember,body:message=>message.body,wake:()=>{},
+    codexDirectCapable:()=>true,
     codexTransport:()=>({injectionState:f.codex.injectionState.bind(f.codex),continueInjected:f.codex.continueInjected.bind(f.codex),
       inject:async(target,endpoint,callId,body,authorize)=>{
         authorize?.();assert.equal(typeof body,'string');await f.codex.inject(target,endpoint,callId,body as string);

@@ -90,6 +90,7 @@ test('Claude 实时 modRevision 与规则门禁：beforeSubmit 重构消息头�
     automaticAllowed:async()=>{onBeforeAllow?.();return true;},
     recover:async()=>{},
     body:m=>m.body,
+    codexDirectCapable:()=>false,
     codexTransport:()=>({injectionState:async()=>({} as never),inject:async()=>({} as never),continueInjected:async()=>''}),
     wakeCodex:async()=>false,
     wake:()=>{},
@@ -201,6 +202,7 @@ test('AGY member_facts 仅在首投、变化或恢复时发送；预算省略或
   let userWindow:'here'|'unknown'='unknown';
   const services=new RoomServices(f.store,{...f.broker.config,agyBinary:process.execPath},{claude:f.claude,codex:f.codex,agy:agyAdapter} as never,f.broker.home,{
     allowed:()=>true,recover:async()=>{},body:m=>m.body,
+    codexDirectCapable:()=>false,
     codexTransport:()=>({injectionState:async()=>({} as never),inject:async()=>({} as never),continueInjected:async()=>''}),
     wakeCodex:async()=>false,wake:()=>{},shouldWake:()=>true,
     authorizeOrigin:()=>undefined,userRequest:()=>{},userRequestEnded:()=>{},deliveryHeld:()=>{},

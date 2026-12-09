@@ -355,6 +355,6 @@ async function callOnce($,operation,payload,deadline,renewComposer=false){
 export async function read($,operation){
   const context=await captureContext($),result=await smallRead($,context,operation,async()=>active===context&&await $.session.id()===context.sessionId);
   if(result.handled){noteOff(operation,result.value);return result.value??(operation==='monitor'?{notices:[]}:undefined);}
-  const value=await call($,operation,{context});
+  const value=await call($,operation,{context,...(operation==='status'?{heartbeat:true}:{})});
   return active===context&&await $.session.id()===context.sessionId?value:operation==='monitor'?{notices:[]}:undefined;
 }

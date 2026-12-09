@@ -16,15 +16,17 @@ import {brokerOwnerFile,withBrokerOwnerGuard} from '../broker/broker-owner.js';
 import {installationEnabled} from '../ipc/ipc.js';
 import {Store} from '../storage/store.js';
 
+import {ensureAgyHookDir} from '../hosts/agy/hook-bundle.js';
 import { fixture } from './setup-fixture.js';
 
 test('卸载预览不写文件；正常卸载恢复配置、删除自有入口并保留账本',async t=>{
   const f=fixture(t);writeFileSync(path.join(f.codex,'config.toml'),'[features]\ncode_mode=true\n','utf8');await setup({home:f.home},f.services);
   f.retainCache();
+  const agyHooks=ensureAgyHookDir(f.home);
   writeFileSync(path.join(f.home,'nxbridge.db'),'保留账本','utf8');
   const snapshot=readFileSync(path.join(f.home,'setup-state.json'),'utf8');
-  const preview:any=await uninstall(f.home,{dryRun:true,purge:true},f.services);assert.equal(preview.dryRun,true);assert.ok(preview.actions.some((action:string)=>action.includes(f.home)));assert.equal(readFileSync(path.join(f.home,'setup-state.json'),'utf8'),snapshot);
-  const removed:any=await uninstall(f.home,{},f.services);assert.equal(removed.removed,true);assert.equal(removed.purged,false);assert.equal(existsSync(path.join(f.home,'marketplace')),false);assert.equal(readFileSync(path.join(f.home,'nxbridge.db'),'utf8'),'保留账本');
+  const preview:any=await uninstall(f.home,{dryRun:true,purge:true},f.services);assert.equal(preview.dryRun,true);assert.ok(preview.actions.some((action:string)=>action.includes(f.home)));assert.equal(readFileSync(path.join(f.home,'setup-state.json'),'utf8'),snapshot);assert.equal(existsSync(agyHooks),true);
+  const removed:any=await uninstall(f.home,{},f.services);assert.equal(removed.removed,true);assert.equal(removed.purged,false);assert.equal(existsSync(path.join(f.home,'marketplace')),false);assert.equal(existsSync(agyHooks),false);assert.equal(readFileSync(path.join(f.home,'nxbridge.db'),'utf8'),'保留账本');
   assert.equal((parse(readFileSync(path.join(f.codex,'config.toml'),'utf8')) as any).features.code_mode,true);
   assert.equal(existsSync(path.join(f.bin,process.platform==='win32'?'nxbridge.cmd':'nxbridge')),false);
   assert.equal(existsSync(f.cache('claude')),false);assert.equal(existsSync(f.cache('codex')),false);

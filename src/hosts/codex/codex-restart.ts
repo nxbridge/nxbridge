@@ -28,7 +28,7 @@ import { timeCodexRestart, traceCodexRestartMcpCleanup,traceCodexRestartReplacem
 import type {CodexRuntimeRoute} from './codex-lineage.js';
 
 export interface CodexRestartResult {endpoint:string;oldPid:number;pid:number;resumed:any;notes?:string[];mcpCleanup?:McpCleanupReceipt[]}
-export interface RestartSelector extends TargetSelector {partner?:true;expected_runtime?:CodexRuntimeRoute;preserve_pause?:true;hooks_refresh?:true}
+export interface RestartSelector extends TargetSelector {partner?:true;expected_runtime?:CodexRuntimeRoute;expected_membership_id?:string;preserve_pause?:true;hooks_refresh?:true}
 interface Runtime {endpoint:string;pid:number;procStart?:string}
 interface CodexStopOptions extends SessionProfileReadOptions {
   peer:Peer;endpoint:Endpoint;home:string;connect:(address:string)=>Promise<RpcClient>;guard:(stage?:'prepare')=>void;

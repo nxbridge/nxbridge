@@ -90,6 +90,11 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
       await hookCommand(args);
       break;
     }
+    case 'agy-hook':{
+      const {agyHookCommand}=await import('../integration/hooks/agy-hook.js');
+      await agyHookCommand(args[0]);
+      break;
+    }
     case 'codex':{
       const {launchCodex}=await import('../hosts/launch.js');
       process.exitCode=await launchCodex(args);

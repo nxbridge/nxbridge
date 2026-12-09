@@ -15,6 +15,24 @@ type Transaction=<T>(fn:()=>T)=>T;
 export type RoomPendingMessage=Pick<RoomMessage,'id'|'roomId'|'senderId'|'senderMembershipId'|'order'|'topicId'|'intent'|'broadcast'|'inReplyTo'|'createdAt'|'contentType'>;
 export interface RoomPendingActivity {message:RoomPendingMessage;delivery:RoomDelivery}
 export interface OutstandingDeliveryFact {id:string;state:'accepted'|'unknown';createdAt:number}
+export type RoomOutboundBucket='accepted'|'topic_held'|'sending'|'runtimeQueued'|'held'|'unknown'|'awaiting_reply';
+export type RoomOutboundActiveKind='initial_offer'|'midturn_offer'|'midturn_observed';
+export interface RoomOutboundActiveCopy {
+  messageId:string;topicId?:string;attempts:number;epoch:string;kind:RoomOutboundActiveKind;
+}
+export interface RoomOutboundActiveDelivery {
+  membershipId:string;copies:readonly RoomOutboundActiveCopy[];
+}
+export interface RoomOutboundCopy {
+  messageId:string;topicId:string|null;peerId:string;addressed:0|1;
+  replyRequired:0|1;replyOpen:0|1;repliedAt:number|null;replyMessageId:string|null;completed:0|1;
+  state:RoomDeliveryState;eligibility:'ready'|'deferred';activeDelivery:RoomOutboundActiveKind|null;
+}
+export interface RoomOutboundFacts {
+  recent:RoomOutboundCopy[];
+  totals:{peerId:string;bucket:RoomOutboundBucket;count:number}[];
+  activeTotals?:{peerId:string;offered:number;observed:number}[];
+}
 export interface RoomReplyDuty {
   messageId:string;roomId:string;owingMemberId:string;owingMembershipId:string;waitingMemberId:string;waitingMembershipId:string;
 }
@@ -122,6 +140,26 @@ export class RoomLedger {
     return statement(this.db,`SELECT m.id ${replyDutySource} AND d.room_id=? AND d.peer_id=?
       AND m.sender_id IN (SELECT value FROM json_each(?)) ORDER BY m.accepted_order DESC LIMIT 2`)
       .all(roomId,peerId,JSON.stringify(senderIds)).map(row=>row.id as string);
+  }
+  recentVisibleIds(roomId:string,membershipId:string,limit=128,scanLimit=512):string[]{
+
+    return statement(this.db,`SELECT m.id FROM (SELECT id,sender_membership_id,accepted_order FROM room_messages
+      WHERE room_id=? ORDER BY accepted_order DESC LIMIT ?) m
+      WHERE m.sender_membership_id=? OR EXISTS(SELECT 1 FROM message_recipients d WHERE d.message_id=m.id AND d.membership_id=? AND d.eligibility='ready')
+      ORDER BY m.accepted_order DESC LIMIT ?`).all(roomId,scanLimit,membershipId,membershipId,limit).map(row=>row.id as string);
+  }
+  openTopicOwedReplies(roomId:string,membershipId:string,topicId:string,senderIds:readonly string[],excludeMessageId?:string|null):{id:string;senderId:string}[]{
+    if(!senderIds.length)return[];
+    return statement(this.db,`SELECT d.message_id,m.sender_id FROM message_recipients d JOIN room_messages m ON m.id=d.message_id
+      LEFT JOIN work_topics t ON t.id=m.topic_id
+      WHERE d.room_id=? AND d.membership_id=? AND m.topic_id=? AND d.eligibility='ready'
+      AND d.reply_required=1 AND d.replied_at IS NULL AND d.state NOT IN ('refused','expired')
+      AND t.closed_at IS NULL AND ${noDirectClosure}
+      AND m.sender_id IN (SELECT value FROM json_each(?))
+      ${excludeMessageId?'AND d.message_id<>?':''}
+      ORDER BY m.accepted_order DESC LIMIT 5`)
+      .all(roomId,membershipId,topicId,JSON.stringify(senderIds),...(excludeMessageId?[excludeMessageId]:[]))
+      .map(row=>({id:row.message_id as string,senderId:row.sender_id as string}));
   }
   replyDuties(selector:{owingMemberId?:string;waitingMemberId?:string}):RoomReplyDuty[]{
     const clauses:string[]=[],params:string[]=[];
@@ -407,6 +445,65 @@ export class RoomLedger {
   }
   pending(peerId?:string):RoomDelivery[]{return this.pendingDeliveries(peerId,false);}
   pendingGroup(peerId?:string):RoomDelivery[]{return this.pendingDeliveries(peerId,true);}
+  outboundFacts(roomId:string,senderMembershipId:string,active?:RoomOutboundActiveDelivery):RoomOutboundFacts{
+
+
+    const row=statement(this.db,`WITH copies AS (
+      SELECT m.id AS message_id,m.accepted_order,m.topic_id,d.peer_id,d.membership_id,d.addressed,
+        d.reply_required,d.replied_at,d.state,d.eligibility,d.attempts,d.delivery_epoch,
+        (d.reply_required=1 AND d.replied_at IS NULL AND d.state NOT IN ('refused','expired')
+          AND t.closed_at IS NULL AND ${noDirectClosure}) AS reply_open
+      FROM room_messages m JOIN rooms r ON r.id=m.room_id AND r.kind='room' AND r.archived=0
+      JOIN room_members sender ON sender.id=m.sender_membership_id AND sender.left_at IS NULL
+      JOIN message_recipients d ON d.message_id=m.id AND d.eligibility IN ('ready','deferred')
+      JOIN room_members recipient ON recipient.id=d.membership_id AND recipient.left_at IS NULL
+      LEFT JOIN work_topics t ON t.id=m.topic_id
+      WHERE m.room_id=? AND m.sender_membership_id=?
+    ), classified AS MATERIALIZED (
+      SELECT copies.*,CASE
+        WHEN eligibility='deferred' THEN 'topic_held'
+        WHEN state IN ('accepted','sending','runtimeQueued','held','unknown') THEN state
+        WHEN state='contextObserved' AND reply_open THEN 'awaiting_reply'
+      END AS bucket,
+        (eligibility='ready' AND state IN ('contextObserved','responded') AND NOT reply_open) AS completed
+      FROM copies
+    ), active_copies AS MATERIALIZED (
+      SELECT c.message_id,c.membership_id,c.peer_id,j.value->>'kind' AS kind
+      FROM json_each(?) j CROSS JOIN classified c ON c.membership_id=? AND c.message_id=j.value->>'messageId'
+      WHERE c.eligibility='ready' AND c.attempts=j.value->>'attempts' AND c.delivery_epoch=j.value->>'epoch'
+        AND c.topic_id IS j.value->>'topicId'
+        AND c.state=CASE WHEN j.value->>'kind'='midturn_observed' THEN 'contextObserved' ELSE 'sending' END
+    ), latest AS (
+      SELECT DISTINCT message_id,accepted_order FROM classified WHERE bucket IS NOT NULL
+      ORDER BY accepted_order DESC LIMIT 5
+    )
+    SELECT (
+      SELECT json_group_array(json_object('messageId',c.message_id,'topicId',c.topic_id,'peerId',c.peer_id,
+        'addressed',c.addressed,'state',c.state,'eligibility',c.eligibility,
+        'activeDelivery',a.kind,'completed',c.completed,'replyRequired',c.reply_required,
+        'replyOpen',c.reply_open,'repliedAt',c.replied_at,'replyMessageId',(
+          SELECT reply.id FROM room_messages reply
+          JOIN message_recipients visible ON visible.message_id=reply.id AND visible.membership_id=? AND visible.eligibility='ready'
+          WHERE reply.room_id=? AND reply.accepted_order>c.accepted_order
+            AND reply.sender_membership_id=c.membership_id AND reply.intent<>'operator'
+            AND reply.reply_source='explicit' AND (reply.in_reply_to=c.message_id OR reply.original_reply_to=c.message_id)
+          ORDER BY reply.accepted_order DESC LIMIT 1
+        )) ORDER BY c.accepted_order DESC,c.membership_id)
+      FROM latest JOIN classified c ON c.message_id=latest.message_id
+      LEFT JOIN active_copies a ON a.message_id=c.message_id AND a.membership_id=c.membership_id
+    ) AS recent, (
+      SELECT json_group_array(json_object('peerId',peer_id,'bucket',bucket,'count',n)) FROM (
+        SELECT peer_id,bucket,count(*) AS n FROM classified WHERE bucket IS NOT NULL GROUP BY peer_id,bucket
+      )
+    ) AS totals, (
+      SELECT json_group_array(json_object('peerId',peer_id,'offered',offered,'observed',observed)) FROM (
+        SELECT peer_id,sum(kind<>'midturn_observed') AS offered,sum(kind='midturn_observed') AS observed FROM active_copies GROUP BY peer_id
+      )
+    ) AS active_totals`).get(roomId,senderMembershipId,JSON.stringify(active?.copies??[]),active?.membershipId??null,
+      senderMembershipId,roomId)!;
+    const activeTotals=JSON.parse(row.active_totals as string);
+    return{recent:JSON.parse(row.recent as string),totals:JSON.parse(row.totals as string),...(activeTotals.length?{activeTotals}:{})};
+  }
   oldestOutgoing(roomId:string,senderMembershipId:string,cutoff:number,recipients:Record<string,boolean>):OutstandingDeliveryFact|undefined{
 
     const row=statement(this.db,`SELECT m.id,d.state,m.created_at AS createdAt
@@ -431,6 +528,28 @@ export class RoomLedger {
       JOIN rooms r ON r.id=d.room_id AND r.kind='room' AND r.archived=0 ${options.includePaused?'':'AND r.paused=0'}
       JOIN room_messages m ON m.id=d.message_id WHERE d.peer_id=? AND d.eligibility='ready' AND d.state='accepted'
       ORDER BY m.accepted_order`).all(peerId).map(row=>({delivery:deliveryFrom(row),message:pendingMessageFrom(row)}));
+  }
+
+  pendingGroupProjection(peerId:string,membershipId:string,limit=5):{total:number;addressed:number;operator:number;items:RoomPendingActivity[]}{
+    const counts=statement(this.db,`SELECT count(*) AS total,
+      coalesce(sum(CASE WHEN d.addressed=1 THEN 1 ELSE 0 END),0) AS addressed,
+      coalesce(sum(CASE WHEN d.addressed=0 AND m.intent='operator' THEN 1 ELSE 0 END),0) AS operator
+      FROM message_recipients d JOIN room_members rm ON rm.id=d.membership_id AND rm.left_at IS NULL
+      JOIN rooms r ON r.id=d.room_id AND r.kind='room' AND r.archived=0 AND r.paused=0
+      JOIN room_messages m ON m.id=d.message_id
+      WHERE d.peer_id=? AND d.membership_id=? AND d.eligibility='ready' AND d.state='accepted'`).get(peerId,membershipId) as
+      {total:number;addressed:number;operator:number}|undefined;
+    const total=Number(counts?.total??0),addressed=Number(counts?.addressed??0),operator=Number(counts?.operator??0);
+    if(!total)return{total:0,addressed:0,operator:0,items:[]};
+    const items=statement(this.db,`SELECT d.*,m.id,m.sender_id,m.sender_membership_id,m.accepted_order,m.topic_id,m.intent,m.broadcast,
+      m.in_reply_to,m.original_reply_to,m.created_at,m.content_type
+      FROM message_recipients d JOIN room_members rm ON rm.id=d.membership_id AND rm.left_at IS NULL
+      JOIN rooms r ON r.id=d.room_id AND r.kind='room' AND r.archived=0 AND r.paused=0
+      JOIN room_messages m ON m.id=d.message_id
+      WHERE d.peer_id=? AND d.membership_id=? AND d.eligibility='ready' AND d.state='accepted'
+      ORDER BY CASE WHEN d.addressed=1 OR m.intent='operator' THEN 0 ELSE 1 END,m.accepted_order LIMIT ?`)
+      .all(peerId,membershipId,limit).map(row=>({delivery:deliveryFrom(row),message:pendingMessageFrom(row)}));
+    return{total,addressed,operator,items};
   }
   private pendingDeliveries(peerId:string|undefined,groupOnly:boolean):RoomDelivery[]{
     return statement(this.db,`SELECT d.* FROM message_recipients d JOIN room_members rm ON rm.id=d.membership_id AND rm.left_at IS NULL

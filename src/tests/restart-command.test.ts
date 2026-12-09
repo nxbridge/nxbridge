@@ -95,6 +95,23 @@ test('原生工作进程的代次凭证随停止前拒绝返回，不靠解析�
   await assert.rejects(restartCommand({},home),error=>{assert.equal((error as any).restartPhase,'before_stop');assert.deepEqual((error as any).restartBlocker,blocker);return true;});
 });
 
+for(const membership of ['captured','replacement',undefined])test('自动刷新目标预检保留最初的房间成员归属：'+membership,async t=>{
+  const home=temporary(t);await ensureHome(home);let mutations=0;
+  const server=await listenBroker(home,async(method,params:any)=>{
+    if(method==='ping')return{pid:process.pid};
+    if(method==='codex.restart.target'){
+      assert.equal(params.pair_id,'original-room');assert.equal(params.expected_membership_id,'captured');
+      return{owner:'nxbridge',peer_id:'chosen',pair_id:'original-room',membership_id:membership,session_id:'same',
+        broker:{pid:process.pid,generation:'same-broker',windowsIndependent:true}};
+    }
+    assert.equal(method,'codex.restart');assert.equal(params.pair_id,'original-room');
+    assert.equal(params.expected_membership_id,'captured');mutations++;return{restarted:true,text:'原会话刷新完成'};
+  });t.after(()=>server.close());
+  const operation=restartCommand({peer_id:'chosen',pair_id:'original-room',expected_membership_id:'captured'},home);
+  if(membership==='captured'){assert.equal((await operation).restarted,true);assert.equal(mutations,1);}
+  else{await assert.rejects(operation,{code:'session_changed',restartPhase:'before_stop'});assert.equal(mutations,0);}
+});
+
 test('搭档命令从预检到停止保留原生调用方及配对围栏，拒绝原因指明等待或停止',async t=>{
   const home=temporary(t);await ensureHome(home);const native={host:'claude' as const,pid:101,procStart:'caller'};let failure='';
   const server=await listenBroker(home,async(method,params:any)=>{

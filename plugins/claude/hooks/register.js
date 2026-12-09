@@ -910,10 +910,10 @@ export function register(on) {
         : `codex peer: none for this window (pairs of other windows not shown); first SendMessage to ${ADDRESS} pairs on demand`;
 
       const members=rosterLines(roster);
-      const enrollment=status.agy_enrollment?.status_text?.en,formation=status.formation_plan?.message;
+      const enrollment=status.agy_enrollment?.status_text?.en,formation=status.formation_plan?.message,outbound=status.outbound?.status_text?.en;
       if (result && result.result && typeof result.result.listing === 'string') {
 
-        return { result: { ...result.result, listing: result.result.listing + (line === undefined ? '' : '\n' + line + (status.paired && hostingModel(status.partner?.hosting) ? '; ' + hostingModel(status.partner.hosting) : '')) + [...members,...[enrollment,formation].filter(value=>typeof value==='string'&&value),...noteLines(status)].map(note => '\n' + note).join('') }, ...(result.context ? { context: result.context } : {}) };
+        return { result: { ...result.result, listing: result.result.listing + (line === undefined ? '' : '\n' + line + (status.paired && hostingModel(status.partner?.hosting) ? '; ' + hostingModel(status.partner.hosting) : '')) + [...members,...[enrollment,formation,outbound].filter(value=>typeof value==='string'&&value),...noteLines(status)].map(note => '\n' + note).join('') }, ...(result.context ? { context: result.context } : {}) };
       }
       return result;
     } catch { return result; }

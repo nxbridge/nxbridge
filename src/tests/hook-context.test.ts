@@ -17,15 +17,13 @@ test('自有 App Server 的离线重复会话不遮住原生 hook；真实活动
   assert.equal(store.setting<any>('lastHook')?.peerId,x.id);assert.match(output.hookSpecificOutput.additionalContext,/receive_messages/);
   const actor={host:'codex',sessionId:x.sessionId,memberId:x.id,callId:'hint',turnId:'turn-one'};
   assert.ok((await broker.dispatch('messages.pending-hint',actor) as any).pending_inbound);
-  assert.deepEqual(await broker.dispatch('messages.pending-hint',actor),{});
-  assert.ok((await broker.dispatch('messages.pending-hint',{...actor,turnId:'turn-two'}) as any).pending_inbound);
+  assert.ok((await broker.dispatch('messages.pending-hint',actor) as any).pending_inbound,'同一轮内重复查询不再被一次锁存吞掉');
+  assert.ok((await broker.dispatch('messages.pending-hint',{host:'codex',sessionId:x.sessionId,memberId:x.id,callId:'no-turn'}) as any).pending_inbound,'不依赖 Codex 专属 turnId');
   const next={...actor,turnId:'turn-three'};
   assert.deepEqual(await broker.dispatch('messages.pending-hint',{...next,hint_deadline:Date.now()-1}),{});
-  assert.equal(store.setting('pendingHintTurn:'+x.id),'turn-two');
   store.updatePeer(x.id,{enabled:false});assert.deepEqual(await broker.dispatch('messages.pending-hint',next),{});store.updatePeer(x.id,{enabled:true});
   const child=store.register(registration('codex','hint-child',{kind:'subagent',parentId:x.sessionId!}));
   assert.deepEqual(await broker.dispatch('messages.pending-hint',{...next,sessionId:child.sessionId,memberId:child.id}),{});
-  assert.equal(store.setting('pendingHintTurn:'+x.id),'turn-two');
   assert.ok((await broker.dispatch('messages.pending-hint',next) as any).pending_inbound);
   store.saveEndpoint({...store.endpoint(x.id)!,peerId:duplicate.id,epoch:'conflicting-window',address:'unix://conflicting'});
   for(let i=0;i<2;i++)await assert.rejects(broker.dispatch('hook',{session_id:x.sessionId,hook_event_name:'PostToolUse',context_key:key}),{code:'ambiguous_context'});

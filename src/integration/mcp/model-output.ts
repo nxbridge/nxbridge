@@ -3,6 +3,7 @@ import { codexView, claudeView } from './questions.js';
 import {errors} from './model-error.js';
 import {formationStateText} from '../room-formation-view.js';
 import {missingClaudeInboxModelText,missingCodexSocketModelText} from '../../broker/health/runtime-incidents.js';
+import {UNREAD_TIP_LINE_PREFIX} from '../../broker/rooms/pending-projection.js';
 import { displayTimestamp } from '../../shared/time.js';
 import type { RuntimeAvailability } from '../../broker/health/contracts.js';
 import type { IncidentStatus } from '../../broker/health/runtime-incidents.js';
@@ -125,7 +126,22 @@ export function modelToolResult(name:string,value:unknown):unknown{
   if(!value||typeof value!=='object')return value;
   const result=value as Record<string,any>;
   switch(name){
-    case 'send_message':case 'choose_partner':case 'select_partner':return modelSelectionResult(result);
+    case 'send_message':{
+
+
+      if(result.status==='sent'&&typeof result.model_text==='string'&&Array.isArray(result.deliveries)){
+        const {
+          deliveries:_d,room_id:_r,topic_id:_t,in_reply_to:_ir,reply_source:_rs,new_topic:_nt,intent:_in,resolved_addressees:_ra,reused,tip,
+          ...rest
+        }=result;
+        const cleanedTip=result.unread_pending&&typeof tip==='string'
+          ?tip.split('\n').filter((line:string)=>!line.startsWith(UNREAD_TIP_LINE_PREFIX)).join('\n')
+          :tip;
+        return{...rest,...(cleanedTip?{tip:cleanedTip}:{}),...(reused?{reused:true}:{})};
+      }
+      return modelSelectionResult(result);
+    }
+    case 'choose_partner':case 'select_partner':return modelSelectionResult(result);
     case 'receive_messages':return result.partner_profile?{...result,partner_profile:profileClockView(result.partner_profile)}:value;
     case 'partner_profile':return profileClockView(result);
     case 'recover_partner':return modelRecoveryResult(result);
@@ -159,6 +175,8 @@ export function modelStatus(status:any):Record<string,unknown>{
     members:status.members,self_member_id:status.self_member_id,capabilities:status.capabilities,
     ...(status.permission_edges?.length?{permission_edges:status.permission_edges}:{}),
     ...(status.lines?{lines:status.lines}:{}),...(status.native_requests?.length?{native_requests:status.native_requests}:{}),
+    ...(status.outbound?{outbound:{recipients:status.outbound.recipients,recent:status.outbound.recent,
+      status_text:{en:status.outbound.status_text.en}}}:{}),
     ...(agy?{agy}:{}),...(agyEnrollment?{agy_enrollment:agyEnrollment}:{}),...formation,
     ...(status.images?{images:status.images}:{}),...(status.questions?.length?{questions:modelQuestions(status.questions,status.self_member_id,
       status.members?.find((member:any)=>member.member_id===status.self_member_id)?.host)}:{}),

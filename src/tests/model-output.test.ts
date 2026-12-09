@@ -221,3 +221,50 @@ test('各入口共用的错误行保留重试与开关字段，人类原文和�
   const off=JSON.parse(errorLine(Object.assign(new BridgeError('member_disabled','已关闭'),{enable_command:'nxbridge on codex --member m'}),false));
   assert.equal(off.enable_command,'nxbridge on codex --member m');assert.equal(off.message,'已关闭');assert.equal('model_message' in off,false);
 });
+
+test('房间 send_message 精简输出剥离冗余账本并保留 persisted/message_id/tip/unread_pending 及扩展字段，不影响选择和配对形状',()=>{
+  const rawRoomSend={
+    persisted:true,
+    message_id:'11111111-1111-4111-8111-111111111111',
+    room_id:'room-1',
+    topic_id:'topic-1',
+    new_topic:true,
+    intent:'message',
+    status:'sent',
+    model_text:'sent; topic new; to Codex; message_id=11111111',
+    resolved_addressees:['Codex'],
+    deliveries:[{messageId:'11111111-1111-4111-8111-111111111111',peerId:'p1',state:'accepted',attempts:0}],
+    tip:'line1\nline2',
+    unread_pending:{total:1,addressed:1,items:[{id:'22222222',from:'Claude',addressed:true,age_s:3}],hint:'unread room msgs waiting; call receive_messages'},
+    selection_error:'form_timeout',
+    reused:false,
+  };
+  const compact=modelToolResult('send_message',rawRoomSend) as Record<string,unknown>;
+  assert.deepEqual(compact,{
+    persisted:true,
+    message_id:'11111111-1111-4111-8111-111111111111',
+    status:'sent',
+    model_text:'sent; topic new; to Codex; message_id=11111111',
+    tip:'line1\nline2',
+    unread_pending:rawRoomSend.unread_pending,
+    selection_error:'form_timeout',
+  });
+  assert.equal('deliveries' in compact,false);
+  assert.equal('reused' in compact,false);
+  const reused=modelToolResult('send_message',{...rawRoomSend,reused:true}) as Record<string,unknown>;
+  assert.equal(reused.reused,true);
+  const selection={status:'selection_required',selection_id:'sel-1',expires_at:at,candidates:[{key:'k',observed_at:at,activity_at:at,opened_at:at}]};
+  assert.equal((modelToolResult('send_message',selection) as any).selection_id,'sel-1');
+  const claudeFallback=modelToolResult('send_message',{
+    ...rawRoomSend,
+    tip:'nxbridge tip: cites room msg 22222222 without a reply link\nnxbridge tip: unread (1 addressed/1 total): 22222222 from Claude (3s) (unread room msgs waiting)',
+  }) as Record<string,unknown>;
+  assert.equal(claudeFallback.tip,'nxbridge tip: cites room msg 22222222 without a reply link','MCP 已有 unread_pending 时剥离 Claude 降级路径的重复未读行');
+  const claudeUnreadOnly=modelToolResult('send_message',{
+    ...rawRoomSend,
+    tip:'nxbridge tip: unread (1 addressed/1 total): 22222222 from Claude (3s) (unread room msgs waiting)',
+  }) as Record<string,unknown>;
+  assert.equal('tip' in claudeUnreadOnly,false,'仅剩重复未读行时省略空 tip 字段');
+  const pairSend={status:'queued',persisted:true,message_id:'pair-msg',tip:'pair tip'};
+  assert.deepEqual(modelToolResult('send_message',pairSend),pairSend);
+});

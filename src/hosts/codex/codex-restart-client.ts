@@ -39,7 +39,10 @@ export async function restartCodexClient(params:RestartSelector,home=bridgeHome(
 
 async function requireRestartTarget(params:RestartSelector,home:string):Promise<{target:RestartTarget;manual?:RestartResult}>{
   try{
+    const {expected_membership_id}=params;
     const target=await brokerCall<RestartTarget>('codex.restart.target',params,{home,...(params.hooks_refresh?{start:false}:{})});
+    if(expected_membership_id&&target.membership_id!==expected_membership_id)
+      throw new BridgeError('session_changed','预检期间目标房间成员归属已改变，未停止任何后台。');
     if(params.session_id&&target.session_id&&params.session_id!==target.session_id)throw new BridgeError('session_changed','预检期间目标原会话已经变化，未停止任何后台。');
     if(target.owner==='user'&&target.text)return{target,manual:{text:target.text,restarted:false}};
     const runtime=target.runtime;

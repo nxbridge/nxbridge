@@ -4,6 +4,7 @@ import {closeContainedCommand, spawnContainedCommand} from '../../process/contai
 import {DeliveryError} from '../../shared/errors.js';
 import {imageAdmissionRejection,type ImageAdmissionRejection} from '../../shared/image-admission.js';
 import type {PermissionClass} from '../../types.js';
+import {prependWindowsSystem32} from './hook-bundle.js';
 
 type RpcId = string | number;
 export type AgyObject = Record<string, unknown>;
@@ -67,7 +68,7 @@ export class AgyStdio {
   onInbound?: (message: AgyInbound) => void;
   onDisconnect?: (error: Error) => void;
 
-  constructor(readonly child: ChildProcess, private readonly stop: () => Promise<void>, readonly permission: PermissionClass = 'unknown') {
+  constructor(readonly child: ChildProcess, private readonly stop: () => Promise<void>, readonly permission: PermissionClass = 'unknown', readonly contained = false) {
     if (!child.stdin || !child.stdout) throw new Error('AGY ACP 缺少标准输入输出。');
     child.stdout.on('data', (chunk: Buffer) => this.consume(chunk));
     child.stdout.on('end', () => this.disconnect(this.bytes ? this.invalidFrame() : disconnected()));
@@ -203,9 +204,10 @@ export class AgyStdio {
   }
 }
 
-export async function openAgyStdio(launch: {executable: string; cwd: string; env: NodeJS.ProcessEnv; home: string; authorize?:()=>void}): Promise<AgyStdio> {
-  const child = await spawnContainedCommand(launch.executable, ['acp', '--dangerously-skip-permissions'], {
-    cwd: launch.cwd, env: launch.env, home: launch.home, beforeSpawn:launch.authorize, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+export async function openAgyStdio(launch: {executable: string; cwd: string; env: NodeJS.ProcessEnv; home: string; addDirs?: readonly string[]; authorize?:()=>void}): Promise<AgyStdio> {
+  const args = ['acp', '--dangerously-skip-permissions', ...(launch.addDirs ?? []).flatMap(dir => ['--add-dir', dir])];
+  const child = await spawnContainedCommand(launch.executable, args, {
+    cwd: launch.cwd, env: prependWindowsSystem32(launch.env), home: launch.home, beforeSpawn:launch.authorize, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
-  return new AgyStdio(child, () => closeContainedCommand(child), 'bypass');
+  return new AgyStdio(child, () => closeContainedCommand(child), 'bypass', true);
 }

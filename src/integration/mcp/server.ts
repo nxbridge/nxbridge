@@ -34,6 +34,7 @@ import {IMAGE_LIMITS} from '../../media/contracts.js';
 import {NATIVE_REQUEST_TOOL, nativeRequestInput, resolveNativeRequest} from './native-request.js';
 import {elicitRoomFormation,formationChooseInput,formationChooseProperties,formationNeeded,prepareMcpFormation} from './room-formation.js';
 import {AGY_TOOL_DESCRIPTIONS,AGY_FIELD_DESCRIPTIONS,READ_FIELD_DESCRIPTIONS,ROOM_FIELD_DESCRIPTIONS,AGY_UNKNOWN_TOOL_MESSAGE} from '../room-copy.js';
+import {PendingProjectionGate} from '../../broker/rooms/pending-projection.js';
 
 const imageRefsSchema=z.array(z.string().min(1).max(128)).max(IMAGE_LIMITS.count).optional();
 const imageRefsJson=(description:string)=>({type:'array',description,maxItems:IMAGE_LIMITS.count,items:{type:'string',minLength:1,maxLength:128}});
@@ -103,6 +104,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
   let closing=false;
   const connection=options.connection??new BrokerSession();
   const hooks=new McpHook(connection),hookReceipts=new Map<string|number,string>();
+  const pendingGate=new PendingProjectionGate();
   const brokerCall=<T=any>(method:string,params:unknown={},options:{timeout?:number;mutation?:boolean}={})=>connection.request<T>(method,params,options);
   const agyLaunch=host==='agy'?(options.agyLaunch??agyMcpLaunch()):undefined;
   type RoomCapabilities={room?:boolean;images?:boolean;formation?:1;formation_queue?:true};
@@ -139,7 +141,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
   let reconnect:NodeJS.Timeout|undefined,maintenance:Promise<void>|undefined,retries=0;
   const schedule=()=>{if(closing||reconnect||maintenance)return;reconnect=setTimeout(()=>{reconnect=undefined;void maintain();},Math.min(30000,1000*2**Math.min(retries++,5)));reconnect.unref();};
   const maintain=()=>maintenance??=(async()=>{if(localContext)locallyDisabled=!!disabledMember(bridgeHome(),localContext);if(locallyDisabled)return;try{await connection.connect();if(!startupRegistered)await registerStartup();if(startupRegistered)retries=0;}catch{}})().finally(()=>{maintenance=undefined;if(!closing&&!locallyDisabled&&(!connection.connected||!startupRegistered))schedule();});
-  connection.on('disconnected',()=>{capabilities=undefined;startupRegistered=host!=='codex';schedule();});void maintain();
+  connection.on('disconnected',()=>{capabilities=undefined;startupRegistered=host!=='codex';pendingGate.reset();schedule();});void maintain();
   const tools=host==='agy'?agyTools:host==='codex'?[...MESSAGE_TOOLS,askTool,ANSWER_TOOL,CONFIGURATION_TOOL,CHECKPOINT_TOOL]:[...MESSAGE_TOOLS,CONFIGURATION_TOOL,CHECKPOINT_TOOL].map(tool=>['select_partner','partner_profile'].includes(tool.name)?{...tool,inputSchema:{...tool.inputSchema,properties:{...tool.inputSchema.properties,service_tier:{type:'string'}}}}:tool);
   const profileFields={...modelProfileSchema.shape,...(host!=='codex'?{service_tier:z.string().min(1).optional()}:{})};
   server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:host==='codex'?
@@ -163,6 +165,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
       }
       if(request.params.name==='set_enabled'&&(request.params.arguments as {enabled?:boolean}|undefined)?.enabled===true)throw new BridgeError('member_enable_human_required','开启必须由用户亲自输入 nxbridge on（Claude 使用 /nxbridge on），或在独立终端运行 nxbridge on <宿主> --member <成员 ID>。');
       let actor:Actor;
+      let agyMembershipId:string|undefined;
       if(host==='codex'){
         const boundaryStartedAt=Date.now(),identity=codexIdentity((request.params._meta??{}) as Record<string,unknown>,process.cwd(),await nativeIdentity());
         const disabled=disabledMember(bridgeHome(),{host,sessionId:identity.actor.sessionId,...await codexRuntime!,configHome:codexHome()});
@@ -183,6 +186,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
       }else if(host==='agy'){
         const identity=await requireAgyMcpIdentity(agyLaunch,await bridgeIdentity(),params=>brokerCall('agy.mcp.identity',params));
         actor=identity.actor;
+        agyMembershipId=identity.route.membershipId;
       }else{
         const identity=await claudeIdentity(),address=process.env.CLAUDE_CODE_MESSAGING_SOCKET;
         localContext={host,sessionId:identity.record.sessionId,pid:identity.pid,procStart:identity.native.startedAt};
@@ -278,13 +282,32 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
           value=await brokerCall('receive',(await roomCapabilities()).images?{...actor,result_format:'mcp'}:actor,{mutation:host!=='agy'});break;
         default:throw new BridgeError('unknown_tool','未知的搭档工具。');
       }
-      if(host==='codex'&&['status','send_message','checkpoint'].includes(request.params.name)){
+      const pendingScope=[actor.memberId??'',actor.sessionId??'',actor.binding?.epoch??'',agyMembershipId??''].join('\0');
+      const hasUnread=!!(value&&typeof value==='object'&&('unread_pending' in value||'pending_inbound' in value));
+      let hint:Record<string,unknown>={};
+      if(hasUnread){
+        const record=value as Record<string,unknown>;
+        if(record.unread_pending){
+          value={...record,unread_pending:pendingGate.apply(pendingScope,record.unread_pending)};
+        }
+      }else{
         const metadata=request.params._meta?.['x-codex-turn-metadata'] as {turn_id?:unknown}|undefined;
-        const hint=await brokerCall<Record<string,unknown>>('messages.pending-hint',{...actor,hint_deadline:Date.now()+450,...(typeof metadata?.turn_id==='string'?{turnId:metadata.turn_id}:{})},{timeout:500}).catch(error=>{process.stderr.write('nxbridge pending hint: '+String(error)+'\n');return{};});
-        if(Object.keys(hint).length&&value&&typeof value==='object')value={...value,...hint};
+        let hintSucceeded=true;
+        const raw=await brokerCall<Record<string,unknown>>('messages.pending-hint',{...actor,hint_deadline:Date.now()+450,...(typeof metadata?.turn_id==='string'?{turnId:metadata.turn_id}:{})},{timeout:500}).catch(error=>{hintSucceeded=false;process.stderr.write('nxbridge pending hint: '+String(error)+'\n');return{};});
+        if(raw&&typeof raw==='object'){
+          if('unread_pending' in raw&&raw.unread_pending)hint.unread_pending=pendingGate.apply(pendingScope,raw.unread_pending);
+          else if(hintSucceeded&&!('pending_inbound' in raw&&raw.pending_inbound))pendingGate.reset();
+          if('pending_inbound' in raw&&raw.pending_inbound)hint.pending_inbound=raw.pending_inbound;
+        }else if(hintSucceeded){
+          pendingGate.reset();
+        }
       }
-      if(['read_messages','receive_messages'].includes(request.params.name)&&value&&typeof value==='object'&&'mcp_content' in value)
-        return{content:value.mcp_content as CallToolResult['content']};
+      if(['read_messages','receive_messages'].includes(request.params.name)&&value&&typeof value==='object'&&'mcp_content' in value){
+        const content=[...(value.mcp_content as CallToolResult['content'])];
+        if(Object.keys(hint).length)content.push({type:'text' as const,text:JSON.stringify(hint)});
+        return{content};
+      }
+      if(Object.keys(hint).length&&value&&typeof value==='object')value={...value,...hint};
       const output=modelToolResult(request.params.name,value);
       if(sending){const outcome=sendOutcome(output,sendRequestId);return result(outcome,outcome.send_outcome==='rejected'||outcome.send_outcome==='unknown');}
       return result(output);

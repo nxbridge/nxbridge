@@ -343,6 +343,40 @@ test('信任前不重启，忙碌与原生后台任务结束后才按原会话�
   await f.sweep();assert.equal(f.calls.length,1);
 });
 
+for(const change of ['leave','rejoin'] as const)test('原生空闲核验期间离开或重入不继承旧成员的自动刷新：'+change,async t=>{
+  const f=harness(t),room=f.store.cooperationFor(f.x.id)!;
+  f.store.rooms.join(room.id,f.store.placeholder('agy',f.home).id);
+  const membership=f.store.cooperationFor(f.x.id)!,readiness=f.hooks.readiness;
+  f.mark();f.store.updatePeer(f.x.id,{state:'offline'});
+  f.hooks.readiness=async()=>{
+    f.store.rooms.leave(room.id,f.x.id);
+    if(change==='rejoin')f.store.rooms.join(room.id,f.x.id);
+    return{ready:true};
+  };
+  await f.sweep();assert.equal(f.calls.length,0);
+  if(change==='rejoin'){
+    assert.notEqual(f.store.cooperationFor(f.x.id)?.membershipId,membership.membershipId);
+    f.hooks.readiness=readiness;await f.sweep();assert.equal(f.calls.length,1);
+  }else assert.equal(f.store.cooperationFor(f.x.id),undefined);
+});
+
+for(const group of [false,true])test('正常卸载的离线后台在当前协作中继续核验空闲，离开后不刷新：'+group,async t=>{
+  const f=harness(t);
+  if(group){
+    const room=f.store.cooperationFor(f.x.id)!;
+    f.store.rooms.join(room.id,f.store.placeholder('agy',f.home).id);
+    assert.equal(f.store.pairFor(f.x.id),undefined);
+  }
+  f.mark();f.store.updatePeer(f.x.id,{state:'offline'});f.ready(false);
+  await f.sweep();assert.equal(f.calls.length,0);
+  assert.equal(f.controller.runtimeIssues([f.x.id])[0]?.state,'waiting_idle');
+  f.ready(true);f.progress();await f.sweep();assert.equal(f.calls.length,1);
+  f.mark();f.store.updatePeer(f.x.id,{state:'offline'});
+  const room=f.store.cooperationFor(f.x.id)!;
+  f.store.rooms.leave(room.id,f.x.id);await f.sweep();
+  assert.equal(f.calls.length,1);assert.deepEqual(f.controller.runtimeIssues([f.x.id]),[]);
+});
+
 test('重启等待本轮消息泵结束并串行处理多个后台，不等待自己',async t=>{
   const f=harness(t),second=f.add();f.mark();
   let finishPump!:()=>void;f.setPump(new Promise<void>(resolve=>{finishPump=resolve;}));

@@ -11,8 +11,9 @@ import {VERSION} from '../../version.js';
 import type {
   AgyCapabilities, AgyHostOps, AgyMemberScope, AgyNativeReplyInput, AgyNativeReplyReceipt, AgyNativeRequest,
   AgyHeldRecovery,AgyOpenInput, AgyOpenResult, AgyPromptInput, AgyPromptReceipt, AgyReadyState, AgyRoute, AgyRuntimeEvents,
-  AgyStopReason, AgyTurnProgress,
+  AgyStopReason, AgyTranscriptRoot, AgyTurnProgress,
 } from './contracts.js';
+import {pinAgyTranscriptRoot,refreshPinnedTranscriptRoot} from './hook-bundle.js';
 import {capabilitiesOf, contextUsage, decisionResult, modelProgress, offersCompact, permissionOptions, profileOptions, stopReasonOf, toolActivity,
   type AgyContextUsage, type AgyOption} from './protocol.js';
 import {AGY_CONTEXT_TARGET, agyContextAllowsCompaction, agyContextPreferences} from './context-policy.js';
@@ -45,6 +46,7 @@ interface Runtime {
   record: AgyRuntimeRecord;
   wire: AgyStdio;
   contextPreferences: ReturnType<typeof agyContextPreferences>;
+  transcriptRoot: AgyTranscriptRoot;
   capabilities?: AgyCapabilities;
   configuredBaseUrl?: string | null;
   state: AgyReadyState;
@@ -96,7 +98,10 @@ export class AgyAdapter implements AgyHostOps {
 
   ownedSession(scope:AgyMemberScope):string|undefined{return this.records.get(scope)?.sessionId;}
 
-  ownedProcess(route:AgyRoute){return this.find(route).record.process;}
+  ownedProcess(route:AgyRoute){
+    const runtime=this.find(route);
+    return runtime.record.process?{...runtime.record.process,contained:runtime.wire.contained,executable:runtime.record.executable}:undefined;
+  }
 
   async previousProcessState(scope:AgyMemberScope):Promise<'none'|'alive'|'dead'|'unknown'>{
     const record=this.records.get(scope);
@@ -177,7 +182,8 @@ export class AgyAdapter implements AgyHostOps {
 
   private openResult(runtime: Runtime): AgyOpenResult {
     return {route: this.route(runtime)!, capabilities: runtime.capabilities!, state: runtime.state, permission: runtime.wire.permission,
-      ...(runtime.configuredBaseUrl === undefined ? {} : {configuredBaseUrl: runtime.configuredBaseUrl})};
+      ...(runtime.configuredBaseUrl === undefined ? {} : {configuredBaseUrl: runtime.configuredBaseUrl}),
+      transcriptRoot: runtime.transcriptRoot};
   }
 
   openOwned(input: AgyOpenInput): Promise<AgyOpenResult> {
@@ -239,7 +245,9 @@ export class AgyAdapter implements AgyHostOps {
       }
     }
 
-    const env={...(launchEnvironment??process.env)};
+    const env={...(launchEnvironment??process.env),...(input.extraEnv??{})};
+    const contextPreferences=agyContextPreferences(env);
+    const launchTranscriptRoot=pinAgyTranscriptRoot(path.dirname(contextPreferences.settingsFile));
     if (this.closed) throw hold('agy_adapter_closed', 'AGY 适配器已关闭。');
     const nativeCwd=previous?.cwd??cwd;
     let record: AgyRuntimeRecord = {version: 1, scope, generation: randomUUID(), cwd:nativeCwd, executable, phase: 'starting', sessionId: previousId,
@@ -251,11 +259,11 @@ export class AgyAdapter implements AgyHostOps {
     const abort=()=>{if(wire)void wire.close().catch(()=>this.diagnostic('AGY 取消启动后的进程回收尚未确认。'));};
     input.signal?.addEventListener('abort',abort,{once:true});
     try {
-      wire = await this.launch({executable, cwd:nativeCwd, env, home: this.home, authorize:input.authorize});
+      wire = await this.launch({executable, cwd:nativeCwd, env, home: this.home, addDirs: input.addDirs, authorize:input.authorize});
       const process = await processIdentity(wire.child.pid!);
       record = {...record, process: {pid: process.pid, startedAt: process.startedAt}};
       this.records.set(record);
-      runtime = {record, wire, contextPreferences:agyContextPreferences(env), configuredBaseUrl: configuredBaseUrl(env), state: 'held', native: new Map(), options: [], enabled: true, closing: false, configuring: false,
+      runtime = {record, wire, contextPreferences, transcriptRoot: launchTranscriptRoot, configuredBaseUrl: configuredBaseUrl(env), state: 'held', native: new Map(), options: [], enabled: true, closing: false, configuring: false,
         cancelling: false, promptSent: false, opening: true, replaying: true, idleProof: false,
         backgroundTools:new Map(),completedTools:new Set()};
       const current = runtime;
@@ -306,6 +314,7 @@ export class AgyAdapter implements AgyHostOps {
       }
 
       if(wire.closed)throw new DeliveryError('agy_disconnected','AGY 打开会话后原生连接已断开。',true);
+      current.transcriptRoot=refreshPinnedTranscriptRoot(current.transcriptRoot);
       this.phase(current,current.backgroundTools.size||current.native.size?'held':'ready');
       current.idleProof=true;
       current.opening=false;
@@ -461,6 +470,13 @@ export class AgyAdapter implements AgyHostOps {
 
   sendOwned(route:AgyRoute,input:AgyPromptInput):Promise<AgyPromptReceipt>{
     return this.runTurn(route,input);
+  }
+
+
+  promptInProgress(route:AgyRoute,originMessageId?:string):boolean{
+    const runtime=this.currentRuntime(route);
+    return !!runtime&&(runtime.state==='busy'||runtime.state==='waiting_user')&&runtime.promptSent&&!!runtime.attempt?.origin&&
+      (originMessageId===undefined||runtime.attempt.origin.messageId===originMessageId);
   }
 
   contextRecoveryNeeded(route:AgyRoute):true|undefined{

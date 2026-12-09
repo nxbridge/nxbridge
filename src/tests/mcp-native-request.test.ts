@@ -23,6 +23,8 @@ async function fixture(t:TestContext,handler?:FormHandler,remaining=10000,reques
   t.mock.method(connection,'request',async(method:string,params:any)=>{
     if(method==='mcp.register'){registrations.push(params);return{id:'member',kind:'root'};}
     if(method==='launch.capture')return{};
+
+    if(method==='messages.pending-hint')return{};
     calls.push({method,params});
     if(method==='native-user.claim'){
       if(params.request_id!==requestId)throw new BridgeError('native_request_expired','原生请求已经结束。');

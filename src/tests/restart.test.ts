@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { fixture,lifecycle } from './support/broker-fixture.js';
 import { registration } from './support/registration.js';
 import { manualCodexRestart, restartArguments } from '../hosts/codex/codex-restart.js';
-import { assertNoPendingCodexWork } from '../hosts/codex/codex-runtime-work.js';
+import { assertNoPendingCodexWork,assertCodexWorkIdle } from '../hosts/codex/codex-runtime-work.js';
 import { RpcClient } from '../ipc/rpc.js';
 import {BridgeError} from '../shared/errors.js';
 import {CodexNativeWorkError} from '../shared/codex-native-work.js';
@@ -43,6 +43,19 @@ test('显式会话不能绕过预检固定的成员或配对',async t=>{
   for(const selector of [{session_id:'x',peer_id:other.id,pair_id:pair.id},{session_id:'x',peer_id:f.x.id,pair_id:'another-pair'}]){
     await assert.rejects(f.broker.dispatch('codex.restart.target',selector),{code:'pair_selector_mismatch'});
     await assert.rejects(f.broker.dispatch('codex.restart',selector),{code:'pair_selector_mismatch'});
+  }
+  assert.equal(f.codex.ensured,0);assert.equal(f.codex.created.length,0);
+});
+
+for(const group of [false,true])test('配对和房间的重启预检均保留真实成员归属：'+group,async t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);
+  if(group)f.store.rooms.join(pair.id,f.store.placeholder('agy',f.x.cwd).id);
+  f.store.updatePeer(f.x.id,{owner:'nxbridge'});
+  const membership=f.store.cooperationFor(f.x.id)!,selector={peer_id:f.x.id,pair_id:pair.id};
+  const target=await f.broker.dispatch('codex.restart.target',selector) as any;
+  assert.ok(membership.membershipId);assert.equal(target.membership_id,membership.membershipId);
+  for(const method of ['codex.restart.target','codex.restart']){
+    await assert.rejects(f.broker.dispatch(method,{...selector,expected_membership_id:'previous-membership'}),{code:'session_changed'});
   }
   assert.equal(f.codex.ensured,0);assert.equal(f.codex.created.length,0);
 });
@@ -87,7 +100,7 @@ test('协调器代次不符的拒绝同样证明尚未提交停止并保留请�
 test('忙碌、审批、挂起问题、共享宿主和未确认消息都阻止自动重启',async t=>{
   const {store,broker,c,x,codex}=fixture(t);const pair=store.pair(c.id,x.id);store.updatePeer(x.id,{owner:'nxbridge'});
   let called=0;(codex as any).restart=async()=>{called++;throw Error('不应启动');};
-  for(const state of ['busy','needsHuman','offline','unknown','starting'] as const){store.updatePeer(x.id,{state});await assert.rejects(broker.dispatch('codex.restart',{}),{code:'session_busy'});}
+  for(const state of ['busy','needsHuman','unknown','starting'] as const){store.updatePeer(x.id,{state});await assert.rejects(broker.dispatch('codex.restart',{}),{code:'session_busy'});}
   store.updatePeer(x.id,{state:'ready'});
   broker.questions.create(pair,x,{host:'codex',sessionId:'x',callId:'pending'},{questions:[{header:'选择',id:'q',question:'选择方案？',options:[{label:'甲',description:'甲'},{label:'乙',description:'乙'}]}]});
   await assert.rejects(broker.dispatch('codex.restart.target',{}),{code:'question_pending'});await assert.rejects(broker.dispatch('codex.restart',{}),{code:'question_pending'});broker.questions.cancelPeer(x.id);
@@ -99,6 +112,32 @@ test('忙碌、审批、挂起问题、共享宿主和未确认消息都阻止�
   const other=store.register(registration('codex','other'));
   await assert.rejects(broker.dispatch('codex.restart',{}),{code:'shared_runtime'});
   store.deactivate(other.id);assert.equal(called,0);assert.equal(store.currentPair()?.id,pair.id);
+});
+
+for(const status of ['notLoaded','active','unknown','rebound'] as const)test('离线托管线程只按当前原生证明决定重启：'+status,async t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);
+  f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'offline'});
+  let inspected=0,stopped=0;
+  (f.codex as any).restart=async(peer:Peer,endpoint:Endpoint,guard:()=>void,options:CodexRestartOptions)=>{
+    inspected++;guard();
+    if(status==='rebound'){
+      f.store.deactivate(peer.id,endpoint.epoch);
+      f.store.saveEndpoint({...endpoint,epoch:'new-generation',runtimeId:'new-runtime'});guard();
+    }
+    assertCodexWorkIdle({id:peer.sessionId!,cwd:peer.cwd,status:{type:status==='rebound'?'notLoaded':status},turns:[]},true);
+    options.onStopSubmitted?.();stopped++;
+    f.store.adopt(peer.id,registration('codex','x',{state:'ready',endpoint:{...endpoint,address:'replacement',epoch:'replacement'}}));
+    return{endpoint:'replacement',oldPid:1,pid:2,resumed:{model:'gpt-6.1-sol',reasoningEffort:'xhigh'}};
+  };
+  if(status==='notLoaded'){
+    const result=await f.broker.dispatch('codex.restart',{peer_id:f.x.id}) as any;
+    assert.equal(result.restarted,true);assert.equal(result.session_id,'x');assert.equal(stopped,1);
+    assert.equal(f.store.currentPair()?.id,pair.id);
+  }else{
+    await assert.rejects(f.broker.dispatch('codex.restart',{peer_id:f.x.id}),{code:status==='rebound'?'session_changed':'session_busy',restartPhase:'before_stop'});
+    assert.equal(stopped,0);
+  }
+  assert.equal(inspected,1);
 });
 
 test('中断后的 paused peer 可交给原生空闲核验，重启保留配对暂停',async t=>{

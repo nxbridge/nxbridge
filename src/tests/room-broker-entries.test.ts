@@ -3,18 +3,22 @@ import {observedUserOrigin} from '../broker/rooms/native-user.js';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync} from 'node:fs';
 import path from 'node:path';
+import {pathToFileURL} from 'node:url';
 import test,{type TestContext} from 'node:test';
 import {crc32,deflateSync} from 'node:zlib';
 import {Broker,type Adapters} from '../broker/coordinator.js';
 import type {RoomServices} from '../broker/rooms/services.js';
+import type {AgyActiveDelivery} from '../broker/rooms/agy-runtime.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
 import {openModReadReceipt} from '../integration/mod/mod-read-receipt.js';
+import {mod,type ModExecution} from '../integration/mod/mod-control.js';
 import {ImageSnapshots} from '../media/snapshots.js';
 import {atomicJson} from '../shared/files.js';
+import {PACKAGE_ROOT} from '../shared/package-location.js';
 import type {Room,RoomAttachment} from '../shared/room-model.js';
 import {Store} from '../storage/store.js';
-import type {Actor,Peer} from '../types.js';
+import type {Actor,Endpoint,Peer} from '../types.js';
 import {FakeAdapter} from './support/fake-adapter.js';
 import {registration} from './support/registration.js';
 import {temporaryDirectory} from './support/temporary.js';
@@ -23,6 +27,7 @@ import {roomHeader} from '../broker/rooms/presentation.js';
 import {BridgeError} from '../shared/errors.js';
 import type {RuntimeNotice} from '../broker/health/contracts.js';
 import type {BrokerHealthCoordinator} from '../broker/health/coordinator.js';
+import {formatRoomStatus} from '../integration/room-copy.js';
 
 class ImageCodex extends FakeAdapter {
   async imageState(peer:Peer){
@@ -30,10 +35,10 @@ class ImageCodex extends FakeAdapter {
   }
 }
 
-function setup(t:TestContext){
+function setup(t:TestContext,agyRooms=false){
   const scratch=temporaryDirectory(),home=scratch.directory,store=new Store(':memory:');
   const codex=new ImageCodex(),claude=new FakeAdapter(),agy=new AgyAdapter(home,{},async()=>{throw new Error('此夹具不会启动原生后台。');});
-  const config={...DEFAULT_CONFIG,agyRooms:false,implicit:'never' as const,codexBinary:process.execPath,claudeBinary:process.execPath,
+  const config={...DEFAULT_CONFIG,agyRooms,implicit:'never' as const,codexBinary:process.execPath,claudeBinary:process.execPath,
     codexHome:home,claudeHome:home};
   const broker=new Broker(store,config,{codex,claude,agy} as unknown as Adapters,home);
   t.after(async()=>{await broker.stop();store.close();await scratch.cleanup();});
@@ -56,6 +61,246 @@ function setup(t:TestContext){
       addressees:[{peerId:recipient.id,replyRequired:false}],...(attachments.length?{contentType:'text_images',attachments}:{})}).message;
   return{broker,store,c,x,y,actor,accept,home};
 }
+
+test('房间发件状态按成员统计积压，限制最近原文数，且保留独立的回执与关联回复',async t=>{
+  const f=setup(t), ledger=f.store.rooms;
+  const gemini=f.store.register(registration('agy','gemini',{state:'ready',endpoint:{
+    mode:'agy-acp',address:'agy-acp://fixture',epoch:'agy-generation',pid:process.pid,procStart:'test',runtimeId:'agy-generation',
+  }}));
+  const room=ledger.create([f.x.id,f.c.id,f.y.id,gemini.id]);
+  const membership=(peer:Peer)=>ledger.membership(room.id,peer.id)!.id;
+  const original=(id:string,recipient:Peer)=>ledger.delivery({messageId:id,membershipId:membership(recipient)})!;
+  const changed=(id:string,recipient:Peer,state:'unknown'|'contextObserved'|'runtimeQueued'|'held')=>{
+    const delivery=original(id,recipient);
+    assert.ok(ledger.claim(delivery,'private-epoch',delivery.attempts));
+    assert.ok(ledger.transition(delivery,state,{evidence:'私有宿主证据'}));
+  };
+  const accept=(sender:Peer,callId:string,options:Partial<Parameters<typeof ledger.accept>[0]>={})=>ledger.accept({
+    roomId:room.id,expectedRevision:ledger.room(room.id)!.revision,senderId:sender.id,callId,body:'私有消息正文 '+callId,
+    addressees:[],...options,
+  }).message;
+  const older=Array.from({length:6},(_,i)=>accept(f.x,'older-'+i));
+  const topicId=randomUUID();
+  const mixed=accept(f.x,'mixed',{topic:{id:topicId},addressees:[{peerId:f.c.id,replyRequired:true},{peerId:gemini.id,replyRequired:true}],
+    deferredMembershipIds:[membership(f.y)]});
+  changed(mixed.id,f.c,'unknown');
+  changed(mixed.id,gemini,'contextObserved');
+  const reply=accept(f.c,'linked-reply',{inReplyTo:mixed.id,topic:{id:topicId,expectedRevision:ledger.topic(topicId)!.revision}});
+  const latest=accept(f.x,'latest');
+  changed(latest.id,f.c,'runtimeQueued');
+  changed(latest.id,gemini,'held');
+  assert.ok(ledger.claim(original(latest.id,f.y),'private-epoch'));
+  const optional=accept(f.c,'optional-reply',{inReplyTo:latest.id});
+  const completed=accept(f.x,'completed');
+  for(const recipient of [f.c,f.y,gemini])changed(completed.id,recipient,'contextObserved');
+  const foreign=accept(f.y,'other-member');
+  ledger.setPaused(room.id,true);
+
+  type Outbound=NonNullable<ReturnType<typeof import('../broker/rooms/outbound-status.js').roomOutboundStatus>>;
+  const read=async(model_view=false)=>f.broker.dispatch('status',{actor:f.actor(f.x,'outbound-status'),model_view}) as Promise<{outbound:Outbound}>;
+  const scope=membership(f.x),before=ledger.outboundFacts(room.id,scope),events=f.store.events();
+  const raw=await read(),model=await read(true),result=model.outbound;
+  assert.deepEqual(ledger.outboundFacts(room.id,scope),before);
+  assert.deepEqual(f.store.events(),events);
+  assert.deepEqual(result.recent.map(message=>message.message_id),[latest.id,mixed.id,...older.slice(-3).reverse().map(message=>message.id)]);
+  assert.deepEqual(Object.fromEntries(result.recipients.map(recipient=>[recipient.member_id,recipient.counts])),{
+    [f.c.id]:{accepted:6,runtimeQueued:1,unknown:1},[f.y.id]:{accepted:6,sending:1,topic_held:1},
+    [gemini.id]:{accepted:6,awaiting_reply:1,held:1},
+  });
+  assert.ok(result.recipients.every(recipient=>recipient.queued_reason==='room_paused'));
+  const copies=result.recent[1]!.recipients;
+  assert.deepEqual(copies.find(copy=>copy.member_id===f.c.id),{member_id:f.c.id,addressed:true,transport:'unknown',eligibility:'ready',
+    evidence:'submission outcome unknown',reply_required:true,reply_open:false,reply_recorded:true,linked_reply_id:reply.id});
+  assert.deepEqual(copies.find(copy=>copy.member_id===f.y.id),{member_id:f.y.id,addressed:false,transport:'accepted',eligibility:'deferred',
+    evidence:'saved',reason:'topic_held'});
+  assert.equal(copies.find(copy=>copy.member_id===gemini.id)?.reply_open,true);
+  assert.equal(result.recent[0]!.recipients.find(copy=>copy.member_id===f.c.id)?.linked_reply_id,optional.id);
+  assert.deepEqual(result.recent[0]!.recipients.find(copy=>copy.member_id===f.y.id),{
+    member_id:f.y.id,addressed:false,transport:'sending',eligibility:'ready',evidence:'delivery claimed',
+  });
+  const serialized=JSON.stringify(result);
+  for(const absent of [foreign.id,completed.id,'私有消息正文','私有宿主证据','private-epoch'])assert.ok(!serialized.includes(absent));
+  assert.equal(result.status_text.en,raw.outbound.status_text.en);
+  assert.equal(result.status_text.zh,undefined);
+  assert.match(raw.outbound.status_text.zh,/6 条待送/);
+  assert.ok(formatRoomStatus(raw).includes(raw.outbound.status_text.zh));
+  const roster=await f.broker.dispatch('room.status',{actor:f.actor(f.x,'roster')});
+  assert.ok(!Object.hasOwn(roster as object,'outbound'));
+
+  ledger.setPaused(room.id,false);
+  f.store.updatePeer(f.c.id,{state:'paused'});
+  f.store.updatePeer(f.y.id,{state:'busy'});
+  const runtime=(f.broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth;
+  const evidence=t.mock.method(runtime,'recentRecipientDeliveryTurn',()=>undefined);
+  const reasons=async()=>Object.fromEntries((await read(true)).outbound.recipients.map(recipient=>[recipient.member_id,recipient.queued_reason]));
+  assert.equal((await reasons())[f.c.id],'member_paused');
+  assert.equal((await reasons())[f.y.id],undefined);
+  assert.equal((await reasons())[gemini.id],'disabled');
+  evidence.mock.mockImplementation((peer:Peer)=>peer.id===f.y.id?{kind:'working',at:Date.now()}:undefined);
+  const active=(await read(true)).outbound;
+  assert.equal(active.recipients.find(recipient=>recipient.member_id===f.y.id)?.queued_reason,'recipient_active');
+  assert.equal(active.recent[0]!.recipients.find(copy=>copy.member_id===f.y.id)?.evidence,'delivery claimed');
+
+  ledger.leave(room.id,f.y.id);
+  ledger.join(room.id,f.y.id);
+  const rejoined=(await read(true)).outbound;
+  assert.ok(!rejoined.recipients.some(recipient=>recipient.member_id===f.y.id));
+  assert.ok(rejoined.recent.every(message=>!message.recipients.some(copy=>copy.member_id===f.y.id)));
+  ledger.leave(room.id,f.x.id);
+  ledger.join(room.id,f.x.id);
+  assert.equal((await read(true)).outbound,undefined);
+  assert.deepEqual(ledger.outboundFacts(room.id,scope),{recent:[],totals:[]});
+});
+
+test('发件状态只将当前 AGY 轮次的精确副本显示为已提交或已观察',async t=>{
+  const f=setup(t,true),ledger=f.store.rooms,agy=f.store.placeholder('agy',f.x.cwd),generation='private-agy-generation',sessionId='private-agy-session';
+  f.store.updatePeer(agy.id,{sessionId,state:'busy'});
+  const endpoint:Endpoint={peerId:agy.id,mode:'agy-acp',address:'agy:'+generation,epoch:generation,runtimeId:generation,
+    pid:null,procStart:null,seenAt:Date.now(),active:true,roomCapability:1};
+  f.store.saveEndpoint(endpoint);
+  const room=ledger.create([f.x.id,f.c.id,f.y.id,agy.id]),membershipId=ledger.membership(room.id,agy.id)!.id;
+  const accept=(callId:string,replyRequired=false,sender=f.x,inReplyTo?:string,topicId?:string)=>ledger.accept({
+    roomId:room.id,expectedRevision:ledger.room(room.id)!.revision,senderId:sender.id,callId,body:'私有原文 '+callId,
+    addressees:replyRequired?[{peerId:agy.id,replyRequired}]:[],inReplyTo,...(topicId?{topic:{id:topicId}}:{}),
+  }).message;
+  const claim=(id:string,peer=agy,epoch=generation)=>{
+    const key={messageId:id,membershipId:ledger.membership(room.id,peer.id)!.id};
+    assert.ok(ledger.claim(key,epoch));
+    const {messageId,attempts}=ledger.delivery(key)!;
+    return{messageId,attempts,epoch};
+  };
+  const change=(id:string,state:'accepted'|'contextObserved'|'unknown',peer=agy)=>{
+    assert.ok(ledger.transition({messageId:id,membershipId:ledger.membership(room.id,peer.id)!.id},state));
+  };
+  const older=claim(accept('older-offer').id);
+  const settled=claim(accept('settled-observation').id);
+  change(settled.messageId,'contextObserved');
+  for(const peer of [f.c,f.y]){
+    claim(settled.messageId,peer);
+    change(settled.messageId,'contextObserved',peer);
+  }
+  const foreign=claim(accept('foreign-offer',false,f.y).id);
+  const obsoleteAttempt=claim(accept('obsolete-attempt').id);
+  change(obsoleteAttempt.messageId,'accepted');
+  claim(obsoleteAttempt.messageId);
+  const obsoleteEpoch=claim(accept('obsolete-epoch').id,agy,'obsolete-epoch');
+  const initial=claim(accept('initial-offer').id);
+  claim(initial.messageId,f.y);
+  const topicId=randomUUID(),midturn={...claim(accept('midturn-offer',false,f.x,undefined,topicId).id),topicId};
+  const observed=claim(accept('open-duty',true).id);
+  change(observed.messageId,'contextObserved');
+  claim(observed.messageId,f.c);
+  change(observed.messageId,'contextObserved',f.c);
+  const unknown=claim(accept('unknown-with-reply',true).id);
+  change(unknown.messageId,'unknown');
+  const reply=accept('reply',false,agy,unknown.messageId);
+  const queued=accept('queued');
+
+  const services=(f.broker as unknown as {roomServices:RoomServices}).roomServices;
+  const activeDelivery=t.mock.method(services.agy,'activeDelivery',():AgyActiveDelivery|undefined=>undefined);
+  type Outbound=NonNullable<ReturnType<typeof import('../broker/rooms/outbound-status.js').roomOutboundStatus>>;
+  const read=async(model_view=true)=>(await f.broker.dispatch('status',{actor:f.actor(f.x,'active-outbound'),model_view}) as {outbound:Outbound}).outbound;
+  const recipient=(status:Outbound)=>status.recipients.find(value=>value.member_id===agy.id);
+  const copy=(status:Outbound,id:string,peer=agy)=>status.recent.find(value=>value.message_id===id)?.recipients.find(value=>value.member_id===peer.id);
+  const idle=await read();
+  assert.equal(copy(idle,initial.messageId)?.evidence,'delivery claimed');
+  assert.equal(recipient(idle)?.active_delivery,undefined,'宿主 busy 或仅领取均不足以证明原文已提交');
+
+  const active:AgyActiveDelivery={roomId:room.id,membershipId,sessionId,generation,startedAt:Date.now(),
+    initialClaims:[older,foreign,initial,obsoleteAttempt,{...obsoleteEpoch,epoch:generation},unknown],
+    midturnOffered:[midturn],midturnObserved:[observed,settled]};
+  activeDelivery.mock.mockImplementation(()=>active);
+  const durable=ledger.outboundFacts(room.id,ledger.membership(room.id,f.x.id)!.id),events=f.store.events();
+  const result=await read(),raw=await read(false);
+  assert.deepEqual(result.recent.map(value=>value.message_id),[queued.id,unknown.messageId,observed.messageId,midturn.messageId,initial.messageId]);
+  assert.deepEqual(recipient(result)?.counts,recipient(idle)?.counts);
+  assert.deepEqual(recipient(result)?.active_delivery,{offered:3,observed:2});
+  assert.equal(copy(result,queued.id)?.active_delivery,undefined);
+  assert.equal(copy(result,initial.messageId)?.active_delivery,'initial_offer');
+  assert.equal(copy(result,initial.messageId,f.y)?.active_delivery,undefined);
+  assert.equal(copy(result,midturn.messageId)?.active_delivery,'midturn_offer');
+  assert.equal(copy(result,observed.messageId)?.active_delivery,'midturn_observed');
+  assert.equal(copy(result,observed.messageId)?.reply_open,true);
+  assert.equal(copy(result,observed.messageId)?.completed,undefined);
+  assert.equal(copy(result,observed.messageId,f.c)?.completed,true);
+  assert.deepEqual(copy(result,unknown.messageId),{member_id:agy.id,addressed:true,transport:'unknown',eligibility:'ready',
+    evidence:'submission outcome unknown',reply_required:true,reply_open:false,reply_recorded:true,linked_reply_id:reply.id});
+  assert.match(result.status_text.en,/3 offered this turn \(not yet confirmed\).*2 confirmed seen this turn/);
+  assert.match(raw.status_text.zh,/3 条已送给它这一轮（还没确认看到）.*2 条已确认它这一轮看到了/);
+  for(const absent of ['私有原文',generation,sessionId,membershipId,foreign.messageId,settled.messageId])
+    assert.ok(!JSON.stringify(result).includes(absent));
+  assert.deepEqual(ledger.outboundFacts(room.id,ledger.membership(room.id,f.x.id)!.id),durable);
+  assert.deepEqual(f.store.events(),events);
+
+  activeDelivery.mock.mockImplementation(()=>({...active,midturnOffered:[{...midturn,topicId:randomUUID()}]}));
+  assert.equal(copy(await read(),midturn.messageId)?.active_delivery,undefined);
+  change(midturn.messageId,'contextObserved');
+  activeDelivery.mock.mockImplementation(()=>({...active,midturnOffered:[],midturnObserved:[observed,settled,midturn]}));
+  assert.equal(copy(await read(),midturn.messageId)?.active_delivery,'midturn_observed');
+  activeDelivery.mock.mockImplementation(()=>undefined);
+  const ended=await read();
+  assert.equal(recipient(ended)?.active_delivery,undefined);
+  assert.equal(copy(ended,midturn.messageId)?.transport,'contextObserved');
+  assert.equal(copy(ended,midturn.messageId)?.completed,true);
+
+  for(const stale of [{roomId:'other-room'},{sessionId:'other-session'},{membershipId:'old-membership'},{generation:'old-generation'}]){
+    activeDelivery.mock.mockImplementation(()=>({...active,...stale}));
+    assert.equal(recipient(await read())?.active_delivery,undefined);
+  }
+  activeDelivery.mock.mockImplementation(()=>active);
+  f.store.saveEndpoint({...endpoint,pendingContext:true});
+  assert.equal(recipient(await read())?.active_delivery,undefined);
+  f.store.deactivate(agy.id);
+  f.store.saveEndpoint({...endpoint,epoch:'new-epoch'});
+  assert.equal(recipient(await read())?.active_delivery,undefined);
+  f.store.deactivate(agy.id);
+  f.store.saveEndpoint(endpoint);
+  ledger.leave(room.id,agy.id);
+  ledger.join(room.id,agy.id);
+  const rejoined=await read();
+  assert.equal(recipient(rejoined),undefined);
+  assert.ok(rejoined.recent.every(value=>value.recipients.every(item=>item.member_id!==agy.id)));
+});
+
+test('Claude 状态心跳走备用进程时跳过发件积压查询，主动状态仍可读取',async t=>{
+  const f=setup(t,true),agy=f.store.placeholder('agy',f.x.cwd),room=f.store.rooms.create([f.c.id,f.x.id,f.y.id,agy.id]);
+  const services=(f.broker as unknown as {roomServices:RoomServices}).roomServices;
+  const original=f.accept(room,f.c,f.x,'heartbeat-outbound','心跳无需读取的原文');
+  const native=await import(pathToFileURL(path.join(PACKAGE_ROOT,'plugins/claude/hooks/mod-control.js')).href);
+  native.setModVersion(undefined);
+  const endpoint=f.store.endpoint(f.c.id)!,pid=endpoint.pid!,procStart=endpoint.procStart!,sessionId=f.c.sessionId!;
+  const credential={id:'a'.repeat(64),secret:'b'.repeat(64)};
+  const execution:ModExecution={home:f.home,configHome:f.home,
+    identity:{pid,record:{sessionId,cwd:f.home,procStart},native:{pid,parentPid:1,name:'claude',startedAt:procStart}},
+    request:async<T>(method:string,params:unknown)=>{
+
+      if(method==='register')return {...f.c,binding:f.actor(f.c,'fixture').binding} as T;
+      if(method==='mod.read.open')throw new BridgeError('mod_read_unavailable','夹具未启动只读通道。');
+      return f.broker.dispatch(method,params) as Promise<T>;
+    }};
+  const statusCalls:{heartbeat?:boolean;model_view?:boolean;read_credential?:unknown}[]=[];
+  const sdk={session:{id:async()=>sessionId,cwd:async()=>f.home},env:{get:async()=>endpoint.address},plugin:{root:'/plugin'},
+    process:{run:async(_args:string[],options:{stdin:string})=>{
+      const input=JSON.parse(options.stdin);
+      if(input.operation==='status')statusCalls.push(input);
+      const value=input.operation==='control-open'?{credential}:await mod(input,execution);
+      return{exitCode:0,stdout:JSON.stringify(value)};
+    }}};
+  const query=t.mock.method(f.store.rooms,'outboundFacts');
+  const active=t.mock.method(services,'outboundActiveDelivery');
+  const lightweight=await native.read(sdk,'status');
+  assert.equal(lightweight.room_id,room.id);
+  assert.equal(lightweight.outbound,undefined);
+  assert.equal(query.mock.callCount(),0);
+  assert.equal(active.mock.callCount(),0);
+  const direct=await native.call(sdk,'status',{model_view:true});
+  assert.equal(direct.outbound.recent[0].message_id,original.id);
+  assert.equal(query.mock.callCount(),1);
+  assert.equal(active.mock.callCount(),1);
+  assert.deepEqual(statusCalls.map(value=>[value.heartbeat,value.model_view,value.read_credential]),[
+    [true,undefined,credential],[undefined,true,credential],
+  ]);
+});
 
 test('AGY 工具身份入口校验请求后交给当前原生进程归属核验',async t=>{
   const f=setup(t),services=(f.broker as unknown as {roomServices:RoomServices}).roomServices;
@@ -529,4 +774,76 @@ test('Claude 终止回执只暂停实际收过图片的线路，历史与原文�
   assert.equal(recovered.wire.some(block=>block.type==='image'),false);
   assert.equal(f.store.rooms.deliveryFor(note.id,f.c.id)?.state,'accepted');
   assert.ok(f.store.media.get(image.ref));
+});
+
+test('房间待读投影跨宿主无锁存、点名与 op 优先且有界不领取；发信后反馈失败不破坏已提交结果',async t=>{
+  const f=setup(t),agy=f.store.register(registration('agy','agy-proj',{name:'Gemini',model:'gemini-4-neon',state:'ready'}));
+  const room=f.store.rooms.create([f.c.id,f.x.id,agy.id]);
+  const xActor=f.actor(f.x,'proj-x'),gActor=f.actor(agy,'proj-g');
+
+  for(let i=0;i<4;i++)f.store.rooms.accept({roomId:room.id,expectedRevision:room.revision,senderId:f.c.id,callId:'cc-'+i,body:'cc '+i,addressees:[{peerId:agy.id,replyRequired:false}]});
+  const dir1=f.store.rooms.accept({roomId:room.id,expectedRevision:room.revision,senderId:f.c.id,callId:'dir-1',body:'addressed 1',addressees:[{peerId:f.x.id,replyRequired:true}]}).message;
+  const op1=f.store.rooms.accept({roomId:room.id,expectedRevision:room.revision,senderId:f.c.id,callId:'op-1',intent:'operator',broadcast:true,body:'user relay',addressees:[]}).message;
+  const dir2=f.store.rooms.accept({roomId:room.id,expectedRevision:room.revision,senderId:agy.id,callId:'dir-2',body:'addressed 2',addressees:[{peerId:f.x.id,replyRequired:false}]}).message;
+
+  const h1=await f.broker.dispatch('messages.pending-hint',{...xActor,callId:'h1'}) as any;
+  const h2=await f.broker.dispatch('messages.pending-hint',{...xActor,callId:'h2'}) as any;
+  assert.equal(h1.unread_pending.total,7);
+  assert.equal(h1.unread_pending.addressed,2,'addressed 只计入实际点名副本');
+  assert.equal(h1.unread_pending.operator,1,'未点名的 op 单独计数');
+  assert.equal(h1.unread_pending.items.length,5,'最多 5 条有界投影');
+  assert.deepEqual(h1.unread_pending.items.slice(0,3).map((i:any)=>i.id),[dir1.id.slice(0,8),op1.id.slice(0,8),dir2.id.slice(0,8)],'点名与 op 排在非点名之前');
+  assert.equal(h1.unread_pending.items[0].reply_expected,true);
+  assert.equal(h1.unread_pending.items[1].intent,'operator');
+  assert.deepEqual(h2.unread_pending.items.map((i:any)=>i.id),h1.unread_pending.items.map((i:any)=>i.id),'无单轮锁存，重复查询仍返回当前待读');
+
+
+  assert.deepEqual(await f.broker.dispatch('messages.pending-hint',{...gActor,callId:'hg-off'}),{});
+  f.broker.config.agyRooms=true;
+  const hg=await f.broker.dispatch('messages.pending-hint',{...gActor,callId:'hg'}) as any;
+  assert.equal(hg.unread_pending.total,6);
+  assert.equal(hg.unread_pending.addressed,4);
+  assert.equal(hg.unread_pending.operator,1);
+  assert.equal(hg.unread_pending.hint,'arrive at your next step/turn; read_messages(ids) only if needed now');
+
+  await f.broker.dispatch('messages.read',{actor:{...gActor,callId:'g-read'},message_ids:[op1.id.slice(0,8)]});
+  const hgAfterRead=await f.broker.dispatch('messages.pending-hint',{...gActor,callId:'hg-2'}) as any;
+  assert.equal(hgAfterRead.unread_pending.total,6);
+  assert.equal(f.store.rooms.deliveryFor(dir1.id,f.x.id)?.state,'accepted');
+  assert.equal(f.store.rooms.deliveryFor(dir1.id,f.x.id)?.attempts,0);
+
+
+  const key=process.pid+':test:'+f.x.sessionId;
+  f.store.register(registration('codex',f.x.sessionId!,{endpoint:{mode:'embedded',address:'',epoch:'x',pid:process.pid,procStart:'test'}}));
+  await f.broker.dispatch('hook',{session_id:f.x.sessionId,context_key:key,hook_event_name:'SessionStart'});
+  const post=await f.broker.dispatch('hook',{session_id:f.x.sessionId,context_key:key,hook_event_name:'PostToolUse',tool_name:'exec_command'}) as any;
+  assert.match(post.hookSpecificOutput.additionalContext,/receive_messages/);
+  assert.ok(post.hookSpecificOutput.additionalContext.includes(dir1.id.slice(0,8)));
+
+
+  const sent=await f.broker.dispatch('send',{actor:f.actor(f.x,'room-send-feedback'),to:f.c.name,message:'Gemini: please check '+dir1.id.slice(0,8)}) as any;
+  assert.equal(sent.status,'sent');
+  assert.equal(sent.persisted,true);
+  assert.equal(sent.tips,undefined,'协调器只返回单一 tip 字段');
+  assert.ok(sent.unread_pending&&sent.unread_pending.addressed===2&&sent.unread_pending.operator===1);
+  assert.match(sent.tip,/direct Gemini, who is not addressed/);
+  assert.ok(sent.tip.includes(dir1.id.slice(0,8))&&/without a reply link/.test(sent.tip));
+  assert.doesNotMatch(sent.tip,/unread \(/,'Codex 已有 unread_pending 时不重复输出未读提示行');
+  const claudeSent=await f.broker.dispatch('send',{actor:f.actor(f.c,'claude-send-unread'),to:f.x.name,message:'ack'}) as any;
+  assert.match(claudeSent.tip,/unread \(1 addressed\//,'Claude 端在 tip 中收到未读提示行');
+
+
+  f.store.rooms.leave(room.id,agy.id);
+  assert.deepEqual(await f.broker.dispatch('messages.pending-hint',{...gActor,callId:'hg-left'}),{});
+  f.store.rooms.join(room.id,agy.id);
+  assert.deepEqual(await f.broker.dispatch('messages.pending-hint',{...gActor,callId:'hg-rejoin'}),{},'重入后旧代次副本不进入新成员代次投影');
+
+
+  t.mock.method(f.broker.communicationTips,'recordRoom',()=>{throw new Error('feedback boom');});
+  const resilient=await f.broker.dispatch('send',{actor:f.actor(f.x,'room-send-fault'),to:f.c.name,message:'still committed'}) as any;
+  assert.equal(resilient.status,'sent');
+  assert.equal(resilient.persisted,true);
+  assert.ok(resilient.message_id&&f.store.rooms.message(resilient.message_id)?.body==='still committed');
+  assert.match(resilient.model_text,/sent; topic new; to /);
+  assert.equal(resilient.tip,undefined);
 });
