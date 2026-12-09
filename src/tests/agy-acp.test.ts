@@ -278,6 +278,16 @@ createInterface({input:process.stdin}).on('close',cleanupAll).on('line', line =>
       const agentsDir=path.join(addDir,'.agents');
       const hooksJson=JSON.parse(readFileSync(path.join(agentsDir,'hooks.json'),'utf8'));
       const cmd=hooksJson['nxbridge-midturn'].PreInvocation[0].command;
+      if(spawnMode==='tool_nested'){
+        // 模拟深层工具子进程（至少 depth 3）套壳调用官方钩子命令：额外套一层 node 包装，确保 macOS bash 对 sh -c 执行 exec 优化后仍有 depth >= 3。
+        const inner=process.platform==='win32'
+          ?'const {spawn}=require("node:child_process");const c=spawn("cmd",["/s","/c",'+JSON.stringify(cmd)+'],{cwd:'+JSON.stringify(agentsDir)+',stdio:["pipe","pipe","ignore"],windowsHide:true});c.stdout.pipe(process.stdout);process.stdin.resume();setTimeout(()=>process.exit(0),15000);process.stdin.on("end",()=>{try{c.kill();}catch{}process.exit(0);});'
+          :'const {spawn}=require("node:child_process");const c=spawn("/bin/sh",["-c",'+JSON.stringify(cmd)+'],{cwd:'+JSON.stringify(agentsDir)+',stdio:["pipe","pipe","ignore"]});c.stdout.pipe(process.stdout);process.stdin.resume();setTimeout(()=>process.exit(0),15000);process.stdin.on("end",()=>{try{c.kill();}catch{}process.exit(0);});';
+        const outer='const {spawn}=require("node:child_process");const c=spawn(process.execPath,["-e",'+JSON.stringify(inner)+'],{stdio:["pipe","pipe","ignore"],windowsHide:true});c.stdout.pipe(process.stdout);process.stdin.resume();setTimeout(()=>process.exit(0),15000);process.stdin.on("end",()=>{try{c.stdin.end();}catch{}try{c.kill();}catch{}process.exit(0);});';
+        const h=spawn(process.execPath,['-e',outer],{stdio:['pipe','pipe','ignore'],windowsHide:true});
+        waitPid(h);
+        break;
+      }
       if(spawnMode==='tool_deep'){
         // 模拟深层工具子进程（depth 3）套壳调用官方钩子命令，必须被官方层级校验拒绝。
         const runner=process.platform==='win32'
@@ -1636,7 +1646,7 @@ test('H5 --add-dir 专用 PreInvocation 钩子目录、条件 System32 置顶与
   await assert.rejects(f.runtime.hookEvent({token:hookToken,event:'PreInvocation',conversation_id:sessionId,
     invocation_num:1,initial_num_steps:3,transcript_path:transcriptPath,hook_pid:toolShellPid,started_at:Date.now()}),{code:'agy_mcp_unverified'},
     '经普通命令外壳派生的工具子进程必须拒绝');
-  const toolDeepPid=((await f.wires[0]!.request('_fixture/spawn_hook',{mode:'tool_deep'}).response) as {pid:number}).pid;
+  const toolDeepPid=((await f.wires[0]!.request('_fixture/spawn_hook',{mode:'tool_nested'}).response) as {pid:number}).pid;
   await assert.rejects(f.runtime.hookEvent({token:hookToken,event:'PreInvocation',conversation_id:sessionId,
     invocation_num:1,initial_num_steps:3,transcript_path:transcriptPath,hook_pid:toolDeepPid,started_at:Date.now()}),{code:'agy_mcp_unverified'},
     '深层工具子进程套壳调用官方钩子命令（depth 3）必须拒绝');
