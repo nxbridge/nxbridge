@@ -35,7 +35,7 @@ import {declareOwnedNative,retireDeadOwnedProcess,ownedProcesses,ownedRecordStat
 import {ownedProcessState,type OwnedIdentity} from '../../process/process-stop.js';
 import {currentCreationBoot,type CreationBoot} from '../../process/creation-boot.js';
 import { managedMarker } from '../../install/installation.js';
-import { managedRuntimes, runtimeFor, saveManagedRuntime, writeExistingRuntime, removeManagedRuntime, managedRuntimeState, managedRuntimeNativeState, managedRuntimeToken,createRuntimeToken,localCodexEndpoint,assertManagedRuntimeEndpoint,preparedLaunchEnvironment,managedSessionLaunchAffinity,provedManagedSessionLaunch,type ManagedRuntime, type RuntimeRecord } from '../managed-runtimes.js';
+import { managedRuntimes, runtimeFor, saveManagedRuntime, writeExistingRuntime, removeManagedRuntime, managedRuntimeState, managedRuntimeNativeState, managedRuntimeToken,createRuntimeToken,localCodexEndpoint,assertManagedRuntimeEndpoint,preparedLaunchEnvironment,managedSessionLaunchAffinity,provedManagedSessionLaunch,reconcileManagedRuntimeConflicts,pendingManagedRuntimeEvidence,type ManagedRuntime, type RuntimeRecord } from '../managed-runtimes.js';
 import { launchIndependentWindows } from '../../process/windows/windows-background.js';
 import { requireDedicatedCodex, verifyCodexNativeGeneration, verifyDedicatedCodex, verifyDedicatedCodexArguments, requireRestoreBootstrap, restoreBootstrapKey, CODEX_RESTORE_BOOTSTRAP } from './codex-isolation.js';
 import {hookTrustFromList} from './codex-hook-trust.js';
@@ -506,6 +506,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     const existing=this.clients.get(endpoint);if(existing&&!existing.closed)return existing;
     const pending=this.connecting.get(endpoint);if(pending)return pending;
     const ready=(async()=>{
+      await reconcileManagedRuntimeConflicts(this.home,{endpoint});
       const proof=await this.prepareConnectionProof(endpoint);
       const runtime=runtimeFor(this.home,{endpoint})?.value;
       const rpc=await timeCodexRestart('native_handshake',()=>connectAppServer(endpoint,this.config,this.tokens.get(endpoint),this.home));
@@ -816,7 +817,9 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     const pending=this.attaching.get(key);if(pending)return pending;
     const verificationScope=this.verificationSubject(peer);
     const work=(async()=>{
-      const runtime=runtimeFor(this.home,{endpoint:endpoint.address})?.value,native=endpoint.native??endpoint;
+      const {records}=await reconcileManagedRuntimeConflicts(this.home,{endpoint:endpoint.address});
+      this.requireMember(peer.id);
+      const runtime=runtimeFor(this.home,{endpoint:endpoint.address},records)?.value,native=endpoint.native??endpoint;
       const existing=this.clients.get(endpoint.address);
       if(existing)this.ownedRoutes.adoptCreation({peer,endpoint},existing);
       const external=!runtime&&existing&&this.ownedRoutes.permits({peer,endpoint},existing);
@@ -1341,8 +1344,11 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
   }
   async restart(peer:Peer,endpoint:Endpoint,guard:(stage?:'prepare')=>void,options:CodexRestartOptions={}):Promise<CodexRestartResult>{
     this.requireMember(peer.id);
+    const {records}=await reconcileManagedRuntimeConflicts(this.home,runtime=>runtime.peerId===peer.id||runtime.endpoint===endpoint.address);
+    this.requireMember(peer.id);
     if(this.restarting.has(peer.id)||this.starting.has(peer.id))throw new BridgeError('restart_in_progress','目标托管运行时正在启动或重启，请稍后重试。');
-    const original=runtimeFor(this.home,{endpoint:endpoint.address})?.value,interrupted=options.verificationRecovery?original:undefined;
+    runtimeFor(this.home,{peerId:peer.id},records);
+    const original=runtimeFor(this.home,{endpoint:endpoint.address},records)?.value,interrupted=options.verificationRecovery?original:undefined;
     if(options.identityMigration&&(peer.owner!=='nxbridge'||!peer.sessionId||original?.peerId!==peer.id||endpoint.daemon||!localCodexEndpoint(this.home,endpoint.address)))throw new BridgeError('unowned_runtime','无法确认这个后台 Codex 只属于 nxbridge，迁移没有停止它。');
     if(options.verificationRecovery&&(peer.owner!=='nxbridge'||!interrupted?.dedicated||interrupted.peerId!==peer.id||interrupted.sessionVerification?.sessionId!==peer.sessionId))throw new BridgeError('unowned_runtime','缺少待核验原线程的独占运行时证明，未停止任何进程。');
     const automatic=options.beforeStop!==undefined||options.lostSocketRecovery===true;
@@ -1615,14 +1621,12 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
   }
   private async ensureEndpointInner(cwd=process.cwd(),peerId?:string,sessionId?:string,configHome?:string,requesterSession?:string,beforeLaunch?:()=>void|Promise<void>,affinity?:LaunchProfileAffinity,prepared?:PreparedRuntimeLaunch,recycleGuard?:()=>void,readInterruptedHistory?:ReadInterruptedHistory):Promise<string>{
     this.requireMember(peerId);
-    let records=managedRuntimes(this.home).filter(r=>peerId?r.value.peerId===peerId:!r.value.peerId&&(!configHome||r.value.configHome&&sameDirectory(r.value.configHome,configHome)));
-
-    const states=new Map<string,Awaited<ReturnType<typeof managedRuntimeNativeState>>>();
-    for(const record of records){
-      const state=await managedRuntimeNativeState(this.home,record.value);states.set(record.value.id,state);
-      if(state==='dead'&&record.value.state!=='failed'){
-        this.clients.get(record.value.endpoint)?.close();record.value.state='failed';if(record.value.kind==='owned')saveManagedRuntime(this.home,record.value);
-      }
+    const inScope=(runtime:ManagedRuntime)=>peerId?runtime.peerId===peerId:!runtime.peerId&&(!configHome||!!runtime.configHome&&sameDirectory(runtime.configHome,configHome));
+    const reconciled=await reconcileManagedRuntimeConflicts(this.home,inScope,{probeAll:true}),{states}=reconciled;
+    let records=reconciled.records;
+    for(const {value} of records){
+      const client=this.clients.get(value.endpoint);
+      if(client&&states.get(value.id)==='dead'&&!this.hasEndpointSibling(value))client.close();
     }
     if(!peerId){
       for(const record of records.filter(r=>r.value.state==='failed'&&r.value.threadUnloadDelaySecs!==0))if(states.get(record.value.id)!=='dead')throw new BridgeError('runtime_launch_unconfirmed','旧后台的启动尚未核验结束，保留启动预约，不再创建第二个进程。');
@@ -1643,22 +1647,23 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     records.sort((a,b)=>b.value.createdAt-a.value.createdAt);
     const previous=usable[0]??records[0];
     const proved=records.find(({value})=>provedManagedSessionLaunch(peerId,sessionId,value));
+    if(peerId&&!sessionId&&records.some(({value})=>value.unregisteredCreation))
+      throw new RuntimeRecoveryHold('session_unverified','原生创建请求仍待核验，保留原预约。');
     if(previous){
       const saved=previous.value;
       if(saved.failureCode==='bootstrap_required')requireBackgroundRetry(this.home);
       if(saved.configHome)this.configHomes.set(saved.endpoint,saved.configHome);
       const state=states.get(saved.id)!;
       if(state==='dead'){
-        this.clients.get(saved.endpoint)?.close();
-        if(saved.state!=='failed'){saved.state='failed';if(saved.kind==='owned')saveManagedRuntime(this.home,saved);}
         if(await managedRuntimeState(this.home,saved)==='dead'){
-          this.reportSocketCleanup(await removeOwnedSocket(this.home,saved.endpoint));
+          if(!this.hasEndpointSibling(saved))this.reportSocketCleanup(await removeOwnedSocket(this.home,saved.endpoint));
 
-          if(previous!==proved)removeManagedRuntime(previous);
+          if(previous!==proved&&!saved.sessionId&&!pendingManagedRuntimeEvidence(saved))removeManagedRuntime(previous);
         }
       }
       else{
         if(prepared)throw new BridgeError('runtime_ambiguous','原会话已有另一个存活或尚未核验的运行时，未重复恢复。');
+        if(sessionId&&saved.sessionId&&saved.sessionId!==sessionId)throw new RuntimeRecoveryHold('session_unverified','仍未退出的后台登记了其他会话，保留原会话和启动记录。');
         const failed=saved.state==='failed';
         try{
 
@@ -1676,6 +1681,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
           const undeclared=containers.length===1?containers[0]:undefined;
           if(!saved.pid&&!saved.procStart&&undeclared?.posixGroup&&!undeclared.native&&undeclared.parent&&await ownedProcessState(undeclared.parent)==='dead'){
 
+            if(pendingManagedRuntimeEvidence(saved)||this.hasEndpointSibling(saved))throw error;
             await releaseOwnedProcess(undeclared);
             removeManagedRuntime(previous);this.reportSocketCleanup(await removeOwnedSocket(this.home,saved.endpoint));
           }else{
@@ -1685,8 +1691,8 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
         }
       }
     }
-    const prior=previous?.value;
-    const proof=managedSessionLaunchAffinity(peerId,sessionId,proved?.value??prior,affinity);
+    const prior=proved?.value??previous?.value;
+    const proof=managedSessionLaunchAffinity(peerId,sessionId,prior,affinity);
     const {launch,authenticatedLoopback}=prepared??await this.prepareRuntimeLaunch(cwd,peerId,sessionId,configHome??prior?.configHome,requesterSession,proof);
     this.requireMember(peerId);
     for(const note of launch.notes)this.emit('diagnostic',note);
@@ -1696,6 +1702,10 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     if(sessionVerification)await timeCodexRestart('resume_prerequisites',()=>verifyCodexResumePrerequisites({home:this.home,configHome:launch.configHome,launch,profile:sessionVerification.profile}));
     const posixLaunchOwner=process.platform==='win32'?undefined:await processIdentity(process.pid).then(({pid,startedAt})=>({pid,startedAt}));
     await timeCodexRestart('before_launch',()=>beforeLaunch?.());
+
+    const checked=new Map(reconciled.records.map(({value})=>[value.id,JSON.stringify(value)]));
+    if(managedRuntimes(this.home).some(({value})=>inScope(value)&&(!value.nativeExited&&(peerId||value.threadUnloadDelaySecs===0)||checked.get(value.id)!==JSON.stringify(value))))
+      throw new BridgeError('runtime_changed','启动预检期间出现新的或有变化的运行时，未重复启动。');
     const environmentProfile=launchEnvironmentProfile(launch);
     const saved:ManagedRuntime={id:runtimeId,...(peerId?{peerId}:{}),owner:managedMarker(this.home),kind:'owned',state:'starting',endpoint,configHome:launch.configHome,launchMethod:launch.method,createdAt:Date.now(),bootstrapRevision:backgroundState(this.home)?.revision,executable:launch.executable.command,launchCommandKey:recycleCommandKey(launch.executable),version:launch.version??launch.profile?.version,profileId:environmentProfile?.id,profileSource:launchProfileSource(environmentProfile),profileSourceDecision:launch.profileSourceDecision,launchEnvironment:preparedLaunchEnvironment(launch.env),sessionId,threadUnloadDelaySecs:0,...(posixLaunchOwner?{posixLaunchOwner}:{}),...(authenticatedLoopback?{authenticatedLoopback:true}:{}),...(sessionVerification?{sessionVerification}:{})};
     timeCodexRestart('reserve_runtime',()=>saveManagedRuntime(this.home,saved));traceCodexRestartReplacement(runtimeId);
@@ -1741,9 +1751,9 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
         Object.assign(saved,{state:'ready',pid:identity.pid,procStart:identity.startedAt,configHome:launch.configHome,dedicated,version:saved.version??codexServerVersion(connected)});saveManagedRuntime(this.home,saved);recordHostLaunch(this.home,'codex-app-server',launch,identity.pid);
 
         if(peerId&&sessionId&&!recycleGuard)this.emit('managedLaunchReady',{peerId,sessionId,runtimeId});
-        if(proved&&states.get(proved.value.id)==='dead')try{
+        if(proved&&states.get(proved.value.id)==='dead'&&!pendingManagedRuntimeEvidence(proved.value))try{
           if(await managedRuntimeState(this.home,proved.value)==='dead'){
-            this.reportSocketCleanup(await removeOwnedSocket(this.home,proved.value.endpoint));removeManagedRuntime(proved);
+            if(!this.hasEndpointSibling(proved.value))this.reportSocketCleanup(await removeOwnedSocket(this.home,proved.value.endpoint));removeManagedRuntime(proved);
           }
         }catch(error){this.emit('diagnostic','旧后台启动记录暂未清理：'+describeError(error));}
         return endpoint;
@@ -2026,7 +2036,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     const loaded:ManagedRuntime[]=[];
     for(const {value} of managedRuntimes(this.home)){
       if(value.state!=='ready'||!value.configHome||!sameDirectory(value.configHome,configHome)||!value.pid||!value.procStart)continue;
-      if(await ownedProcessState({pid:value.pid,startedAt:value.procStart})!=='alive')continue;
+      if(await managedRuntimeNativeState(this.home,value)!=='alive')continue;
       if(await this.sessionState({sessionId},{address:value.endpoint,configHome:value.configHome})==='alive')loaded.push(value);
     }
     if(loaded.length>1)throw new BridgeError('runtime_ambiguous','同一会话在多个自有后台中加载，请先在原窗口核对。');
@@ -2133,6 +2143,9 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     return notes.length?notes.join('；'):undefined;
   }
   private reportSocketCleanup(note:string|undefined):void{if(note)this.emit('diagnostic',note);}
+  private hasEndpointSibling(saved:ManagedRuntime):boolean{
+    return managedRuntimes(this.home).some(({value})=>value.id!==saved.id&&value.endpoint===saved.endpoint&&!value.nativeExited);
+  }
   private async verifyReleaseEndpoint(runtime:ManagedRuntime,native:Awaited<ReturnType<typeof verifyCodexNativeGeneration>>):Promise<void>{
     await verifyDedicatedCodex(runtime.endpoint,native);
   }
@@ -2192,7 +2205,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     if(await managedRuntimeState(this.home,saved)==='dead'){
       guard?.();
       if(unregistered&&!saved.launchSettled){saved.launchSettled=true;writeExistingRuntime(record);}
-      this.reportSocketCleanup(await removeOwnedSocket(this.home,saved.endpoint));
+      if(!this.hasEndpointSibling(saved))this.reportSocketCleanup(await removeOwnedSocket(this.home,saved.endpoint));
       for(const value of owned)if(await ownedRecordState(value)==='dead')await retireDeadOwnedProcess(value,'dead-generation',guard);
       finish();return;
     }
@@ -2223,7 +2236,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
 
     guard?.();saved.launchSettled=true;if(saved.kind==='owned')saveManagedRuntime(this.home,saved);
     if(await managedRuntimeState(this.home,saved)!=='dead')return'托管运行时仍有无法核验的进程，保留预约和归属记录。';
-    guard?.();this.reportSocketCleanup(await removeOwnedSocket(this.home,saved.endpoint));finish();
+    guard?.();if(!this.hasEndpointSibling(saved))this.reportSocketCleanup(await removeOwnedSocket(this.home,saved.endpoint));finish();
   }
   close():void {this.coldResumeSealed=true;this.deferredNative=undefined;for(const rpc of this.clients.values())rpc.close();this.clients.clear();this.recycleAcks.clear();this.nativeStates.clear();this.subscriptionOwners.clear();this.ownedRoutes.clear();}
 }

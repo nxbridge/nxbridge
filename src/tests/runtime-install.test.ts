@@ -8,8 +8,8 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { temporary, temporaryAlias } from './support/temporary.js';
-import { activeRuntime, fileHashes, inspectRuntime, ownsRuntime, pointerDetails, pruneRuntimes, stageRuntime, verifyPublish } from '../install/runtime-install.js';
-import { installShim, planShim } from '../install/installation.js';
+import { activeRuntime, fileHashes, inspectRuntime, ownsRuntime, pointerDetails, pruneRuntimes, registerRuntimeProcess, runtimeProcessRecords, stageRuntime, verifyPublish } from '../install/runtime-install.js';
+import { installShim, managedMarker, planShim } from '../install/installation.js';
 import {atomicJson,readJson} from '../shared/files.js';
 import {CLI_PATH,PACKAGE_ROOT} from '../shared/package-location.js';
 import {delay} from '../shared/time.js';
@@ -18,6 +18,23 @@ import { rememberOwnedChild } from '../process/owned-processes.js';
 import { windowsHelperStatus } from '../process/windows/windows-hook-identity.js';
 
 const execute=promisify(execFile);
+test('入口登记区分协调器和 Claude worker，并保留旧格式证据',async t=>{
+  const home=temporary(t),run=path.join(home,'run');
+  assert.deepEqual(runtimeProcessRecords(home),{records:[],notes:[]});
+  mkdirSync(run);
+  const legacy=path.join(run,'runtime-672-legacy_start.json');
+  atomicJson(legacy,{owner:managedMarker(home),pid:672,generation:'legacy start',entry:CLI_PATH});
+  const current=await registerRuntimeProcess(home,{role:'broker',lockAware:true});
+  assert.equal(current.record.lockAware,1);
+  assert.equal(runtimeProcessRecords(home).records.find(value=>value.file===legacy)?.record.role,undefined);
+  const worker=await registerRuntimeProcess(home,{role:'claude-worker'});
+  assert.equal(worker.file,current.file);
+  assert.equal(runtimeProcessRecords(home).records.find(value=>value.file===worker.file)?.record.role,'claude-worker');
+  assert.equal(runtimeProcessRecords(home).records.find(value=>value.file===worker.file)?.record.lockAware,undefined);
+  atomicJson(path.join(run,'runtime-673-wrong.json'),{owner:managedMarker(home),pid:673,generation:'changed',entry:CLI_PATH});
+  assert.match(runtimeProcessRecords(home).notes.join(' '),/runtime-673-wrong\.json/);
+});
+
 function manifestFor(source:string){
   const manifest=readJson<any>(path.join(source,'publish.json'));manifest.files=fileHashes(source,['publish.json']);
   manifest.buildId=manifest.version+'-'+createHash('sha256').update(JSON.stringify({files:manifest.files,dependencies:manifest.dependencies})).digest('hex').slice(0,12);atomicJson(path.join(source,'publish.json'),manifest);return manifest;

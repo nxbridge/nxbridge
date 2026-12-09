@@ -10,7 +10,7 @@ export const RECONCILABLE_MESSAGE_STATES="('unknown','runtimeQueued')";
 
 
 export function initializeSchema(db: DatabaseSync): void {
-  db.exec(                          embeddedSource("sql", `PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON`));
+  db.exec(                          embeddedSource("sql", `PRAGMA busy_timeout=0; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON`));
   const readVersion=()=>{
     const version=Number(db.prepare(                          embeddedSource("sql", `PRAGMA user_version`)).get()?.user_version??0);
     if(version>VERSION)throw new BridgeError('schema_newer','数据库来自较新版本，请使用相应版本，不能直接降级。');

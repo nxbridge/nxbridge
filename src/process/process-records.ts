@@ -6,7 +6,7 @@ import { probeProcesses } from './process.js';
 import {DEFAULT_RETENTION} from '../config/defaults.js';
 import {BridgeError,describeError} from '../shared/errors.js';
 import {type RetentionConfig} from '../types.js';
-import { managedRuntimes, managedRuntimeState, removeManagedRuntime, runtimeFor, type ManagedRuntime, type RuntimeRecord } from '../hosts/managed-runtimes.js';
+import { managedRuntimes, managedRuntimeState, pendingManagedRuntimeEvidence, removeManagedRuntime, runtimeFor, type ManagedRuntime, type RuntimeRecord } from '../hosts/managed-runtimes.js';
 import { capLog } from '../storage/logs.js';
 import { claudeChild, type ClaudeChildRecord } from '../hosts/claude/claude-child.js';
 import { nativeOwnership, nativeOwnershipRecords, type NativeOwnership } from './owned-native.js';
@@ -81,11 +81,13 @@ export async function pruneDeadProcessRecords(home:string,options:{retention?:Pa
   const recordState=(record:OwnedProcessRecord)=>process.platform==='linux'&&ownedRecordPredatesBoot(record)?'dead':containers.get(record.id)??byIdentity.get(key(record.identity.pid,record.identity.startedAt));
   let owned=0,removedRuntime=0,artifacts=0;
   const activeLaunches=new Set(snapshot.records.filter(record=>recordState(record)!=='dead').map(record=>record.proof.launchId));
+  const pendingLaunches=new Set(managed.filter(({value})=>pendingManagedRuntimeEvidence(value)).map(({value})=>value.kind==='legacy'?value.endpoint:value.id));
   try{
     const states=await Promise.all(managed.map(record=>managedRuntimeState(home,record.value,snapshot.records)));
-    for(let i=0;i<managed.length;i++)if(states[i]!=='dead'||managed[i]!.value.peerId&&options.referencedPeers?.has(managed[i]!.value.peerId!))activeLaunches.add(managed[i]!.value.id);else if(managed[i]!.value.failureCode!=='bootstrap_required')try{removeManagedRuntime(managed[i]!);removedRuntime++;}catch(error){notes.push('失效托管运行时记录清理未完成：'+describeError(error));}
+    for(let i=0;i<managed.length;i++)if(states[i]!=='dead'||pendingManagedRuntimeEvidence(managed[i]!.value)||managed[i]!.value.peerId&&options.referencedPeers?.has(managed[i]!.value.peerId!))activeLaunches.add(managed[i]!.value.id);else if(managed[i]!.value.failureCode!=='bootstrap_required')try{removeManagedRuntime(managed[i]!);removedRuntime++;}catch(error){notes.push('失效托管运行时记录清理未完成：'+describeError(error));}
   }catch(error){notes.push('保留无法核验的托管运行时记录：'+describeError(error));}
   for(const record of snapshot.records)if(recordState(record)==='dead')try{
+    if(record.proof.launchId&&pendingLaunches.has(record.proof.launchId))continue;
     const referenced=!!record.peerId&&!!options.referencedPeers?.has(record.peerId);
     if(referenced&&!supersededNativeGeneration(record,bindings.get(record.role+':'+record.peerId)))continue;
 

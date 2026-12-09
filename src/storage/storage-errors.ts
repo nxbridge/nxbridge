@@ -28,10 +28,15 @@ export function preSubmitError(error:unknown,operation:string,phase:StoragePhase
 }
 
 
-export async function retryStorageReceipt(work:(remaining:()=>number)=>void,timeoutMs=3000):Promise<void>{
-  const deadline=performance.now()+Math.max(0,timeoutMs),remaining=()=>Math.max(0,Math.min(1000,Math.floor(deadline-performance.now())));
-  for(let attempt=0;;attempt++){
-    try{work(remaining);return;}
-    catch(error){const typed=storageError(error,'receipt');if(!(typed instanceof StorageBusyError)||attempt>=2||performance.now()>=deadline)throw typed;await delay(Math.min(50*(attempt+1),Math.max(0,deadline-performance.now())));}
+export async function retryStorageReceipt(work:()=>void,timeoutMs=3000):Promise<void>{
+  const deadline=performance.now()+(Number.isFinite(timeoutMs)?Math.max(0,timeoutMs):0);
+  for(let wait=50;;wait=Math.min(wait*2,250)){
+    try{work();return;}
+    catch(error){
+      const typed=storageError(error,'receipt'),remaining=deadline-performance.now();
+      if(!(typed instanceof StorageBusyError)||typed.phase!=='prepare'||typed.uncertain!==false||remaining<=0)throw typed;
+      await delay(Math.min(wait,remaining));
+      if(performance.now()>=deadline)throw typed;
+    }
   }
 }

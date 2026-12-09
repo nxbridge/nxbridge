@@ -24,21 +24,22 @@ function sameNative(value:HealthSnapshot,native:Native):boolean{
 export async function collectRuntimeNotices(home:string,host:Host,sessionId:string,native:Native,contextKey?:string,modVersion?:string,modRevision?:string,options:{admit?:boolean;noticeId?:string;binding?:{key:string;epoch:string};deadline?:number;readyBoundary?:boolean;onDeferred?:()=>void}={}):Promise<RuntimeNotice[]>{
   const timeout=(limit:number)=>remainingTime(options.deadline,limit);
   if(!installationEnabled(home))return[];
-  const value=readHealthSnapshot(home,host,sessionId,contextKey,native,timeout(300));
+  timeout(300);
+  const value=readHealthSnapshot(home,host,sessionId,contextKey,native);
   if(!value||!sameNative(value,native))return[];
   if(value.sender.enabled===false)return[];
   const claimant={host,peerId:value.sender.id,sessionId,...native};
   if(options.binding&&(value.binding?.key!==options.binding.key||value.binding.epoch!==options.binding.epoch))return[];
 
   if(options.admit!==false&&options.deadline!==undefined&&options.deadline-performance.now()<4500)return[];
-  if(value.change&&!value.change.admitted)return updateHealthSnapshot(home,host,sessionId,contextKey,(_health,current,storage)=>sameNative(current,native)?changeNotices(storage,current.sender,options):[],native,timeout(3000))??[];
+  if(value.change&&!value.change.admitted)return updateHealthSnapshot(home,host,sessionId,contextKey,(_health,current,storage)=>sameNative(current,native)?changeNotices(storage,current.sender,options):[],native)??[];
   if(value.pair.archived&&!value.loss)return[];
   if(value.partner.enabled===false)return[];
 
   if(value.loss)return updateHealthSnapshot(home,host,sessionId,contextKey,(_health,current,storage)=>{
     if(!current.loss||current.loss.id!==value.loss!.id||!sameNative(current,native))return[];
     return lossNotices(storage,current.sender,current.loss,options);
-  },native,timeout(3000))??[];
+  },native)??[];
   let brokerState:'blocked'|'unknown'='blocked',brokerFailure='broker endpoint unavailable';
   let requested=false;
   try{
@@ -70,6 +71,7 @@ export async function collectRuntimeNotices(home:string,host:Host,sessionId:stri
   if(availability.state!=='blocked')availability.state=brokerState;
   availability.reasons.unshift(brokerFailure);
   if(bridge[0]&&bridge[0]!=='alive')availability.reasons.push(bridge[0]==='dead'?'sender MCP bridge exited or PID generation changed':'sender MCP bridge PID generation unverifiable');
+  timeout(3000);
   return updateHealthSnapshot(home,host,sessionId,contextKey,(health,current)=>{
     if(current.scope!==value.scope||!sameNative(current,native))return[];
     health.observe(current.pair,current.sender,current.partner,current.counts,availability,true,current.scope);
@@ -78,21 +80,20 @@ export async function collectRuntimeNotices(home:string,host:Host,sessionId:stri
 
     const fresh=notices.filter(n=>!n.source);
     return options.admit===false?fresh.map(n=>noticeSignal(n) as RuntimeNotice):fresh.flatMap(n=>{const prepared=health.prepare(current.pair.id,current.sender.id,n.id,current.scope,true);return prepared?[prepared]:[];});
-  },native,timeout(3000))??[];
+  },native)??[];
 }
 export async function acknowledgeRuntimeNotice(home:string,host:Host,sessionId:string,native:Native,id:string,state:'submitted'|'denied'|'unknown'|'not_submitted',error?:string,contextKey?:string,timeoutMs=3000):Promise<void>{
   if(isBrokerOutageNotice(id)){
     if(state==='denied'||state==='not_submitted'){const value=readHealthSnapshot(home,host,sessionId,contextKey,native);if(value&&sameNative(value,native)){if(host==='claude')assertClaudeSession(value.senderEndpoint?.configHome,sessionId,native);releaseBrokerOutageClaim(home,{host,peerId:value.sender.id,sessionId,...native},id);}}
     return;
   }
-  await retryStorageReceipt(remaining=>{
-  if(state==='submitted')acknowledgeContextSnapshot(home,host,sessionId,native,id,contextKey,remaining());
-  updateHealthSnapshot(home,host,sessionId,contextKey,(health,value,storage)=>{
+  const deadline=performance.now()+timeoutMs,remaining=()=>Math.max(0,deadline-performance.now());
+  if(state==='submitted')await retryStorageReceipt(()=>acknowledgeContextSnapshot(home,host,sessionId,native,id,contextKey),remaining());
+  await retryStorageReceipt(()=>updateHealthSnapshot(home,host,sessionId,contextKey,(health,value,storage)=>{
     if(!sameNative(value,native))return;
     if(state==='not_submitted')health.outcome(value.pair.id,value.sender.id,id,'pending',error?.slice(0,1200));
     else if(value.change?.id===id){if(value.change.admitted)storage.setSetting(pairChangeKey(value.sender.id),{...value.change,state,...(error?{error:error.slice(0,1200)}:{})});}
     else if(value.loss?.id===id){if(value.loss.admitted)storage.setSetting(pairLossKey(value.sender.id),{...value.loss,state,...(error?{error:error.slice(0,1200)}:{})});}
     else health.outcome(value.pair.id,value.sender.id,id,state,error?.slice(0,1200));
-  },native,remaining());
-  },timeoutMs);
+  },native),remaining());
 }

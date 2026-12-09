@@ -246,10 +246,12 @@ export async function formRoom($,plan,{interactive=false,inTurn=false,agentId,pr
         const latest=await quietly(()=>refresh(form.plan_id));
         if(latest?.status==='committed'&&latest.receipt){lease=undefined;return{status:'committed',receipt:latest.receipt};}
         if(latest?.status==='queued'||latest?.status==='blocked'){lease=undefined;return{status:latest.status,plan:latest};}
+        if(latest?.status==='cancelled'){lease=undefined;return{status:'cancelled'};}
 
-        if(!latest)lease=undefined;
+        const uncertain=error?.uncertain!==false;
+        if(uncertain)lease=undefined;
         await settle(FORMATION.ops.release);
-        return{status:'failed',error,uncertain:!latest&&error?.uncertain!==false};
+        return{status:'failed',error,uncertain};
       }
     }
   }catch(error){
@@ -373,16 +375,23 @@ export function formationModel(outcome,{draft=false,pending=false}={}){
 
     case'unsupported':return`room forming unsupported by backend${unsent}`;
 
-    default:return'room form failed: '+modelMessage(outcome.error)+(outcome.uncertain?'; outcome uncertain; check ListAgents before resending':unsent+'; tell user');
+    default:return'room form failed: '+modelMessage(outcome.error)+(outcome.uncertain?'; outcome uncertain; check status and do not resend while the original may still commit':unsent+'; tell user');
   }
 }
 
 
-export async function formationSend($,response,{interactive=false,agentId}={}){
+export async function formationSend($,response,{interactive=false,agentId,requestId}={}){
   const pending=response.pending_draft===true?'draft':response.pending_plan===true?'plan':false;
+  const suffix=requestId?'; request_id='+requestId:'';
+  if(typeof response.plan?.plan_id!=='string'||!response.plan.plan_id.trim())
+    return{success:false,message:'Send outcome unknown. No formation plan or committed message receipt was returned.'+suffix,display:'发送结果未确认'};
   const outcome=await formRoom($,response.plan,{interactive,inTurn:true,agentId,...(pending?{prefix:pending==='plan'?PLAN_SEND_PREFIX:PENDING_SEND_PREFIX}:{})});
   const receipt=outcome.status==='committed'?outcome.receipt:undefined;
-  return{success:!pending&&(!!receipt&&(receipt.draft_sent===true||!!receipt.draft_message_id)||outcome.status==='queued'&&outcome.plan.draft_pending===true),message:formationModel(outcome,{draft:true,pending}),display:formationText(outcome,{draft:true,pending})};
+  const id=typeof receipt?.draft_message_id==='string'&&receipt.draft_message_id.trim()?receipt.draft_message_id:undefined;
+  if(outcome.status==='committed'&&(!receipt||receipt.draft_sent===true&&!id))
+    return pending?{success:false,message:'The latest message was neither sent nor queued. The earlier message has no committed receipt.'+suffix,display:'这次的新消息没有发出，之前的消息结果未确认'}:
+      {success:false,message:'Room formed, but no committed message receipt was returned. Check status before any retry.'+suffix,display:'房间已组成，发送结果未确认'};
+  return{success:!pending&&!!id,message:formationModel(outcome,{draft:true,pending})+(outcome.uncertain?suffix:''),display:formationText(outcome,{draft:true,pending})};
 }
 const openPrefix=plan=>plan?.pending_draft===true?{prefix:PENDING_OPEN_PREFIX}:{};
 

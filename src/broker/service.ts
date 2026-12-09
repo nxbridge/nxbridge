@@ -3,13 +3,13 @@ import {z} from 'zod';
 import {Store} from '../storage/store.js';
 import {createHostAdapters} from './host-adapters.js';
 import {BridgeError,describeError} from '../shared/errors.js';
-import {bridgeHome} from '../shared/local-paths.js';
+import {bridgeHome,ipcAddress} from '../shared/local-paths.js';
 import {ensureHome,removeDanglingCodexSockets} from '../ipc/home.js';
 import {loadConfig} from '../config/load.js';
 import {ConfigurationReload} from '../config/config-reload.js';
-import {installationEnabled,listenServiceBroker,serviceOrigin} from '../ipc/ipc.js';
+import {installationEnabled,listenServiceBroker,serviceOrigin,type ServiceOrigin} from '../ipc/ipc.js';
 import {neutralEnvironmentAsync} from '../process/environment.js';
-import {registerRuntimeProcess} from '../install/runtime-install.js';
+import {registerRuntimeProcess,runtimeManifest,requireNoOtherBroker} from '../install/runtime-install.js';
 import {unlinkSync,existsSync} from 'node:fs';
 import {withBrokerStartup,assertStartupReservation} from './broker-startup.js';
 import {forgetOwnedProcess,ownedProcesses,registerCurrentProcess} from '../process/owned-processes.js';
@@ -22,20 +22,86 @@ import {CUSTODY_ENV,CUSTODY_PROTOCOL,emptyCustodyResult,parseCustodyDescriptor} 
 import {brokerStartupDiagnostics} from './startup-diagnostics.js';
 import {STARTUP_SERVING_METHODS} from './startup-routes.js';
 import {MEMBER_RULES} from '../integration/member-rules.js';
+import {acquireBrokerOwner,brokerEndpointIdentity,sameBrokerEndpoint,removeBrokerEndpoint,type BrokerOwner,type BrokerEndpointIdentity} from './broker-owner.js';
+import {delay} from '../shared/time.js';
+import {shutdownResponsiveBroker} from './broker-shutdown.js';
+import {probeProcesses,processIdentity} from '../process/process.js';
 
 export async function runService(home=bridgeHome()):Promise<void>{
-  const startupToken=process.env.NXBRIDGE_BROKER_STARTUP_TOKEN;
+  await ensureHome(home);
+  if(!installationEnabled(home))return;
+  let halted=false;
+  const halt=()=>{halted=true;},signals:NodeJS.Signals[]=process.platform==='win32'?['SIGINT','SIGTERM','SIGBREAK']:['SIGINT','SIGTERM'];
+  for(const signal of signals)process.on(signal,halt);
+  let owner:BrokerOwner|undefined;
+  let runtime:Awaited<ReturnType<typeof registerRuntimeProcess>>|undefined,ownership:Awaited<ReturnType<typeof registerCurrentProcess>>|undefined;
+  try{
+    const inherited=z.array(z.object({pid:z.number().int().positive(),startedAt:z.string(),name:z.string()})).safeParse(process.env.NXBRIDGE_SERVICE_ORIGIN?JSON.parse(process.env.NXBRIDGE_SERVICE_ORIGIN):undefined);
+    const origin=inherited.success?inherited.data:await serviceOrigin();
+    const self=await processIdentity(process.pid),startupToken=process.env.NXBRIDGE_BROKER_STARTUP_TOKEN;
+
+    const entered=await withBrokerStartup(home,origin,async()=>{
+      if(halted||!installationEnabled(home))return;
+      try{return owner=await acquireBrokerOwner(home,self,{buildId:runtimeManifest()?.buildId});}catch(error){if(error instanceof BridgeError&&error.code==='broker_owner_busy')return;throw error;}
+    },startupToken,true);
+    if(!entered||!owner)return;
+    if(!installationEnabled(home))return;
+    await requireNoOtherBroker(home,{pid:owner.record.pid,startedAt:owner.record.startedAt},owner.previous);
+    runtime=await registerRuntimeProcess(home,{role:'broker',lockAware:true});
+    ownership=ownedProcesses(home).records.find(record=>record.role==='broker'&&record.identity.pid===owner!.record.pid&&record.identity.startedAt===owner!.record.startedAt)??await registerCurrentProcess(home,'broker');
+    while(!halted&&installationEnabled(home)){
+      const displaced=await serveOwnedBroker(home,owner,origin,runtime,ownership,startupToken);
+      if(!displaced||halted)break;
+
+      let lastShutdown=0;
+      let stoppedReplacement:{endpoint:BrokerEndpointIdentity;pid:number;startedAt:string}|undefined;
+      while(!halted&&installationEnabled(home)){
+        owner.assertCurrent();
+        const observed=brokerEndpointIdentity(ipcAddress(home));
+        if(!observed)break;
+        if(stoppedReplacement&&sameBrokerEndpoint(observed,stoppedReplacement.endpoint)&&
+          (await probeProcesses([{pid:stoppedReplacement.pid,procStart:stoppedReplacement.startedAt}],1500))[0]==='dead'){
+          removeBrokerEndpoint(observed,owner.assertCurrent);continue;
+        }
+        if(Date.now()-lastShutdown>=10000){
+          lastShutdown=Date.now();
+          const result=await shutdownResponsiveBroker(home,{exclude:{pid:owner.record.pid,startedAt:owner.record.startedAt},deadline:performance.now()+2000}).catch(()=>undefined);
+          if(result?.state==='stopping'&&result.pid&&result.generation&&sameBrokerEndpoint(brokerEndpointIdentity(observed.address),observed))
+            stoppedReplacement={endpoint:observed,pid:result.pid,startedAt:result.generation};
+        }
+        await delay(1000);
+      }
+      if(!halted&&installationEnabled(home))await requireNoOtherBroker(home,{pid:owner.record.pid,startedAt:owner.record.startedAt},owner.previous);
+    }
+  }catch(error){
+    if(owner&&owner.record.state!=='released'){
+      const code=(error as {code?:string}).code??'broker_start_failed',previous=owner.previous?.failure;
+      const count=previous?.code===code&&Date.now()-previous.at<60000?previous.count+1:1;
+      owner.record.failure={code,at:Date.now(),count,retryAt:Date.now()+Math.min(30000,1000*2**Math.min(count,5))};
+      try{owner.update('degraded',undefined,code);}catch{                         }
+    }
+    throw error;
+  }finally{
+    try{if(ownership)forgetOwnedProcess(ownership);if(runtime&&existsSync(runtime.file))unlinkSync(runtime.file);}
+    finally{owner?.release();for(const signal of signals)process.off(signal,halt);}
+  }
+}
+
+async function serveOwnedBroker(home:string,writer:BrokerOwner,origin:ServiceOrigin,runtime:Awaited<ReturnType<typeof registerRuntimeProcess>>,ownership:Awaited<ReturnType<typeof registerCurrentProcess>>,startupToken?:string):Promise<boolean|undefined>{
   const custodyEnv=process.env[CUSTODY_ENV];
   const descriptor=custodyEnv?parseCustodyDescriptor(custodyEnv):undefined;
   const trace=descriptor&&process.platform==='win32'?brokerStartupDiagnostics(home,descriptor.buildId,descriptor.expected):undefined;
   let broker:Broker|undefined,started:Promise<void>|undefined,server:Awaited<ReturnType<typeof listenServiceBroker>>|undefined;
-  let runtime:Awaited<ReturnType<typeof registerRuntimeProcess>>|undefined,store:Store|undefined,ownership:Awaited<ReturnType<typeof registerCurrentProcess>>|undefined;
+  let store:Store|undefined;
   let holder:CustodyHolder|undefined,sealing:Promise<ParkedCustody>|undefined,stopping:Promise<string[]>|undefined,closeWork:Promise<void>|undefined;
   let irreversible=false,ready=false,fullyStarted=false,closing=false,starting=true;
+  let displaced=false,endpoint:BrokerEndpointIdentity|undefined,ownershipWatch:NodeJS.Timeout|undefined;
+  let finished!:()=>void;const closed=new Promise<void>(resolve=>{finished=resolve;});
   const signals:NodeJS.Signals[]=process.platform==='win32'?['SIGINT','SIGTERM','SIGBREAK']:['SIGINT','SIGTERM'];
   const closeStore=()=>{store?.close();store=undefined;};
   const close=()=>closeWork??=(async()=>{
     closing=true;
+    clearInterval(ownershipWatch);
     try{
       holder?.close();
       await started?.catch(()=>{});await sealing?.catch(()=>{});
@@ -43,9 +109,8 @@ export async function runService(home=bridgeHome()):Promise<void>{
       finally{
 
         closeStore();await server?.close();
-        if(ownership)forgetOwnedProcess(ownership);if(runtime&&existsSync(runtime.file))unlinkSync(runtime.file);
       }
-    }finally{for(const signal of signals)process.off(signal,terminate);}
+    }finally{for(const signal of signals)process.off(signal,terminate);finished();}
   })();
   const reportClose=(error:unknown)=>{process.stderr.write('协调器关闭未完成：'+describeError(error)+'\n');process.exitCode=1;};
   const terminate=()=>{
@@ -59,20 +124,30 @@ export async function runService(home=bridgeHome()):Promise<void>{
   delete process.env.NXBRIDGE_BROKER_STARTUP_TOKEN;delete process.env[CUSTODY_ENV];
   const environmentWork=()=>neutralEnvironmentAsync({NXBRIDGE_HOME:home,NXBRIDGE_SERVICE_ORIGIN:process.env.NXBRIDGE_SERVICE_ORIGIN});
   const environment=await(trace?trace.measure('persistent_environment',environmentWork):environmentWork());
-  if(closing)return;
+  if(closing)return displaced;
   for(const key of Object.keys(process.env))delete process.env[key];Object.assign(process.env,environment.env);
-  await ensureHome(home);
-  if(closing)return;
-  const inherited=z.array(z.object({pid:z.number().int().positive(),startedAt:z.string(),name:z.string()})).safeParse(process.env.NXBRIDGE_SERVICE_ORIGIN?JSON.parse(process.env.NXBRIDGE_SERVICE_ORIGIN):undefined);
-  const origin=inherited.success?inherited.data:await serviceOrigin();
-  if(closing)return;
+  if(closing)return displaced;
   const validate=()=>validateCustodyStartup(home,descriptor!,startupToken,origin);
   const incoming=descriptor?await(trace?trace.measure('validate_custody',validate):validate()):undefined;
-  if(closing)return;
+  if(closing)return displaced;
   let custodyResult={...emptyCustodyResult(),held:incoming?.offered??0};
   trace?.mark('listen','begin');
+  const checkWriter=()=>{
+    writer.assertCurrent();
+    if(endpoint&&!sameBrokerEndpoint(brokerEndpointIdentity(endpoint.address),endpoint))
+      throw new BridgeError('broker_endpoint_changed','公开协调器入口已改变，暂停业务并保留写入权，等待原入口安全退出。');
+  };
+  const fence=(error:unknown)=>{
+    if(closing)return;
+    displaced=error instanceof BridgeError&&error.code==='broker_endpoint_changed';
+    if(displaced)writer.update('degraded',undefined,'broker_endpoint_changed');
+    else process.exitCode=1;
+    process.stderr.write('协调器暂停：'+describeError(error)+'\n');
+    terminate();
+  };
   try{const listening=await withBrokerStartup(home,origin,async()=>closing?undefined:server=await listenServiceBroker(home,async(method,params)=>{
     if(closing)throw new BridgeError('stopping','协调器正在关闭。');
+    try{checkWriter();}catch(error){fence(error);throw error;}
 
     if(!broker||!ready||!fullyStarted&&!STARTUP_SERVING_METHODS.has(method))throw new BridgeError('starting','协调器正在恢复，请稍后重试。');
     if(method==='broker.handoff.prepare'){
@@ -96,22 +171,26 @@ export async function runService(home=bridgeHome()):Promise<void>{
     }
     const result=await broker.dispatch(method,params);
     return method==='ping'?{...result as object,handoff:{protocol:CUSTODY_PROTOCOL,...custodyResult,...(!fullyStarted?{pending:true}:{})}}:result;
-  }),startupToken);if(!listening)return;server=listening;}
+  },writer),startupToken,true);if(!listening)return false;server=listening;}
   catch(error){
     trace?.mark('listen','failed');
-    if(error instanceof BridgeError&&error.code==='already_running')return;throw error;
+    if(error instanceof BridgeError&&error.code==='already_running')return false;throw error;
   }
-  if(closing||!installationEnabled(home))return;
+  if(closing||!installationEnabled(home))return displaced;
   trace?.mark('listen','end');
   const boundServer=server;
-    runtime=await registerRuntimeProcess(home);
+    endpoint=boundServer.identity;
+    try{checkWriter();}catch(error){fence(error);return displaced;}
+    writer.update('starting',endpoint);
+    ownershipWatch=setInterval(()=>{try{checkWriter();}catch(error){fence(error);}},1000);
     trace?.mark('register','end',undefined,runtime.record.generation);
-    if(closing||!installationEnabled(home))return;
+    if(closing||!installationEnabled(home))return displaced;
+
+    checkWriter();
     store=Store.openBroker(path.join(home,'nxbridge.db'));
     const configurationReload=new ConfigurationReload(home),config=loadConfig(home);
     const removedSockets=removeDanglingCodexSockets(home);if(removedSockets.length)store.event('socket.dangling.cleaned',{paths:removedSockets});
-    ownership=await registerCurrentProcess(home,'broker');
-    if(closing)return;
+    if(closing)return displaced;
     const windowsIndependent=process.platform!=='win32'||ownedProcesses(home).records.some(value=>value.role==='broker'&&value.windowsIndependent&&value.identity.pid===process.pid&&value.identity.startedAt===ownership!.identity.startedAt);
     const resources=new ResourceHealth(resourceSampler(home));
     broker=new Broker(store,config,createHostAdapters({config,home,startupBroker:{pid:ownership.identity.pid,startedAt:ownership.identity.startedAt}}),home,origin,{entry:runtime.record.entry,generation:runtime.record.generation,buildId:runtime.record.buildId,windowsIndependent},resources,configurationReload,()=>holder?.inProgress===true);
@@ -120,7 +199,7 @@ export async function runService(home=bridgeHome()):Promise<void>{
       if(closing||stopping)throw new BridgeError('stopping','协调器正在关闭。');
       const pending=(async()=>{
         const parked=await broker!.sealForHandoff({...options,commit:()=>{options.commit();irreversible=true;}});
-        try{store=undefined;await boundServer.close();return parked;}
+        try{store=undefined;clearInterval(ownershipWatch);await boundServer.close();writer.release();return parked;}
         catch(error){parked.close();throw error;}
       })();
       sealing=pending;
@@ -130,16 +209,21 @@ export async function runService(home=bridgeHome()):Promise<void>{
     const acquisition=await(trace?trace.measure('claim',claim):claim());
     if(acquisition)custodyResult=acquisition.result;
     try{
-      if(closing)return;
+      if(closing)return displaced;
       started=broker.start(acquisition,trace,()=>{ready=true;});await started;
     }
     finally{if(acquisition){custodyResult=acquisition.result;acquisition.close();}}
-    if(closing)return;
-    fullyStarted=true;
+    if(closing)return displaced;
+    writer.update('serving',endpoint);
     trace?.mark('ready','end',undefined,runtime.record.generation);
-  }catch(error){trace?.mark('startup','failed');throw error;}
+    fullyStarted=true;
+  }catch(error){closing=true;trace?.mark('startup','failed');throw error;}
   finally{
-    starting=false;trace?.finish();
-    if(closing||!fullyStarted)await close().catch(reportClose);
+    starting=false;
+    try{trace?.finish();}catch(error){closing=true;throw error;}
+    finally{if(closing||!fullyStarted)await close().catch(reportClose);}
   }
+
+  if(fullyStarted)await closed;
+  return displaced;
 }

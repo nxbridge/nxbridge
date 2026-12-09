@@ -64,15 +64,18 @@ function deliverySnapshot(db:DatabaseSync,value:HealthSnapshot):HealthDeliverySn
   const dependencyTimes=[...deliveryIssueRows(db,value.pair.id,value.partner.id).filter(row=>['accepted','sending','runtimeQueued','held','unknown'].includes(row.state as string)).map(row=>Number(row.created_at)),...expectedReplyRows(db,value.pair.id,value.partner.id).map(row=>Number(row.updated_at))];
   return{...value,counts,...(dependencyTimes.length?{dependencySince:Math.min(...dependencyTimes)}:{})};
 }
-function openHealthDatabase(home:string,readOnly:boolean,busyTimeoutMs=3000):DatabaseSync|undefined{
+function openHealthDatabase(home:string,readOnly:boolean):DatabaseSync|undefined{
   const filename=path.join(home,'nxbridge.db');if(!existsSync(filename))return;
   const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
-  const db=new DatabaseSync(filename,{readOnly});
-  try{db.exec('PRAGMA busy_timeout='+Math.max(0,Math.floor(readOnly?Math.min(300,busyTimeoutMs):busyTimeoutMs)));return db;}
-  catch(error){db.close();throw storageError(error,'health.open');}
+  try{return new DatabaseSync(filename,{readOnly,timeout:0});}
+  catch(error){throw storageError(error,'health.open','prepare');}
 }
-export function readHealthSnapshot(home:string,host:Host,sessionId:string,contextKey?:string,native?:{pid:number;procStart:string},busyTimeoutMs=300,checkImageWake=false):HealthSnapshot|undefined{
-  const db=openHealthDatabase(home,true,busyTimeoutMs);if(!db)return;
+function beginHealthWrite(db:DatabaseSync,operation:string):void{
+  try{db.exec(                          embeddedSource("sql", `BEGIN IMMEDIATE`));}
+  catch(error){throw storageError(error,operation,'prepare');}
+}
+export function readHealthSnapshot(home:string,host:Host,sessionId:string,contextKey?:string,native?:{pid:number;procStart:string},checkImageWake=false):HealthSnapshot|undefined{
+  const db=openHealthDatabase(home,true);if(!db)return;
   try{
     db.exec(                          embeddedSource("sql", `BEGIN`));
     const value=snapshot(db,host,sessionId,contextKey,native);
@@ -89,19 +92,19 @@ export function readHealthSnapshot(home:string,host:Host,sessionId:string,contex
   }catch(error){throw storageError(error,'health.read');}finally{rollbackSqlite(db);db.close();}
 }
 
-export function updateHealthSnapshot<T>(home:string,host:Host,sessionId:string,contextKey:string|undefined,work:(health:DeliveryHealth,value:HealthDeliverySnapshot,storage:HealthStorage)=>T,native?:{pid:number;procStart:string},busyTimeoutMs=3000):T|undefined{
-  const db=openHealthDatabase(home,false,busyTimeoutMs);if(!db)return;
+export function updateHealthSnapshot<T>(home:string,host:Host,sessionId:string,contextKey:string|undefined,work:(health:DeliveryHealth,value:HealthDeliverySnapshot,storage:HealthStorage)=>T,native?:{pid:number;procStart:string}):T|undefined{
+  const db=openHealthDatabase(home,false);if(!db)return;
   try{
-    db.exec(                          embeddedSource("sql", `BEGIN IMMEDIATE`));requireSqliteTransaction(db,true);const current=snapshot(db,host,sessionId,contextKey,native);if(!current)return;assertSnapshotSession(current);const value=deliverySnapshot(db,current);
+    beginHealthWrite(db,'health.update');requireSqliteTransaction(db,true);const current=snapshot(db,host,sessionId,contextKey,native);if(!current)return;assertSnapshotSession(current);const value=deliverySnapshot(db,current);
     const storage:HealthStorage={transaction:fn=>fn(),getPeer:id=>{const row=statement(db,'SELECT data FROM peers WHERE id=?').get(id);return row?JSON.parse(row.data as string) as Peer:undefined;},deliveryDependencySince:(pairId,recipient)=>pairId===value.pair.id&&recipient===value.partner.id?value.dependencySince:undefined,setting:<V>(key:string)=>{const r=statement(db,'SELECT value FROM settings WHERE key=?').get(key);return r?JSON.parse(r.value as string) as V:undefined;},setSetting:(key,value)=>writeSetting(db,key,value),event:(type,data)=>{statement(db,'INSERT INTO events(created_at,type,data) VALUES(?,?,?)').run(Date.now(),type,JSON.stringify(data));}};
     const result=work(new DeliveryHealth(storage),value,storage);assertSqliteTransaction(db);db.exec(                          embeddedSource("sql", `COMMIT`));return result;
   }catch(error){throw storageError(error,'health.update');}finally{rollbackSqlite(db);db.close();}
 }
 
-export function acknowledgeContextSnapshot(home:string,host:Host,sessionId:string,native:{pid:number;procStart:string},id:string,contextKey?:string,busyTimeoutMs=3000):void{
-  const db=openHealthDatabase(home,false,busyTimeoutMs);if(!db)return;
+export function acknowledgeContextSnapshot(home:string,host:Host,sessionId:string,native:{pid:number;procStart:string},id:string,contextKey?:string):void{
+  const db=openHealthDatabase(home,false);if(!db)return;
   try{
-    db.exec(                          embeddedSource("sql", `BEGIN IMMEDIATE`));const value=snapshot(db,host,sessionId,contextKey,native);
+    beginHealthWrite(db,'health.ack');const value=snapshot(db,host,sessionId,contextKey,native);
     const recorded=value?.senderEndpoint?.native??value?.senderEndpoint;
     if(value&&recorded?.pid===native.pid&&recorded.procStart===native.procStart){assertSnapshotSession(value);db.prepare(                          embeddedSource("sql", `UPDATE context_notices SET acknowledged=1 WHERE id=? AND recipient=? AND pair_id=?`)).run(id,value.sender.id,value.pair.id);}
     db.exec(                          embeddedSource("sql", `COMMIT`));

@@ -107,6 +107,13 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
       print(await brokerCall('runtime.retire',{peer_id:args[1]},{mutation:true,timeout:30000}));
       break;
     }
+    case 'runtime':{
+      if(args[0]!=='repair'||args[1]!=='--member'||!args[2]||args[2].startsWith('-')||!(args.length===3||args.length===4&&args[3]==='--apply'))
+        throw new BridgeError('invalid_arguments','用法为 nxbridge runtime repair --member <托管成员ID> [--apply]。');
+      const {brokerCall}=await import('../ipc/ipc.js'),apply=args[3]==='--apply';
+      print(await brokerCall('runtime.repair',{peer_id:args[2],apply},{start:false,mutation:apply,timeout:30000}));
+      break;
+    }
     case 'status':{
       const {brokerCall}=await import('../ipc/ipc.js');
       const {formatGlobalStatus}=await import('../integration/mcp/presentation.js');

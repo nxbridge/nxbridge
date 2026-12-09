@@ -3,4 +3,4 @@ export const HELP_BODY='nxbridge：Claude 与 Codex 的平等搭档通信\n\n命
 import { RECOVER_RECYCLE_HELP } from '../broker/stuck-session-text.js';
 export const RECOVERY_HELP=RECOVER_RECYCLE_HELP;
 
-export const HELP_TEXT=HELP_INTRO+HELP_BODY+'\n房间：在独立终端运行 nxbridge room form --member <成员ID> 组房间。支持邀请成员、退出、暂停、继续和归档。用 nxbridge room --help 查看命令。\n\n'+RECOVERY_HELP+'\n';
+export const HELP_TEXT=HELP_INTRO+HELP_BODY+'\n房间：在独立终端运行 nxbridge room form --member <成员ID> 组房间。支持邀请成员、退出、暂停、继续和归档。用 nxbridge room --help 查看命令。\n\n使用 nxbridge runtime repair --member <托管成员ID> 预览运行时核验。加 --apply 记录已确认退出的代次。\n\n'+RECOVERY_HELP+'\n';

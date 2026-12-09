@@ -950,6 +950,14 @@ export function register(on) {
       if(pending.length)return{result:{success:false,message:pendingUploadText(pending),display:'图片还在上传，未发送'}};
     }
     if (!e.message) return { result: { success: false, message: 'nxbridge: msg body required (idle notify unsupported); partner state -> ListAgents', display: '未发送' } };
+    let acceptedMessageId;
+
+    const receiptId=value=>{
+      if(value?.persisted===false||value?.disabled===true||typeof value?.message_id!=='string'||!value.message_id.trim())return;
+      if(value.status==='selection_required'&&value.reason!=='hosting'||['formation_required','lineage_held','bootstrap_required','selection_declined'].includes(value.status))return;
+      if(value.status==='launch_precondition'&&value.persisted!==true)return;
+      return value.message_id;
+    };
     try {
       const context=await captureContext($),turnId=turns.get(e.agentId??'root')?.turnId;
       const agents = e.agentId ? await $.agent.list() : undefined;
@@ -957,22 +965,32 @@ export function register(on) {
       const evidence=links?(observed>links.linked?links.observed[observed-1]:turnSource(undefined,context)):undefined;
 
       const original = await call($, 'send', { context, message: e.message, via: e.agentId, agents, callId: e.tool_use_id,turnId,...(evidence?{auto_reply_to:evidence.id,auto_reply_text:evidence.text}:{}),...(replyExpected?{reply_expected:true}:{}),...roomFields,...formationClientOptions() });
-      if(links&&original?.message_id)links.linked=Math.max(links.linked,observed);
+      acceptedMessageId=receiptId(original);
+      if(links&&acceptedMessageId)links.linked=Math.max(links.linked,observed);
 
-      if((await captureContext($))!==context)return{result:{success:!!original?.message_id,message:`send result belongs to the previous conversation; check it there before retrying${original?.message_id?'; message_id='+original.message_id:''}`,display:original?.message_id?'原对话的消息已保存':'对话已切换，请回原对话查看发送结果'}};
+      if((await captureContext($))!==context)return{result:{success:!!acceptedMessageId,message:`send result belongs to the previous conversation; check it there before retrying${acceptedMessageId?'; message_id='+acceptedMessageId:''}`,display:acceptedMessageId?'原对话的消息已保存':'对话已切换，请回原对话查看发送结果'}};
+      if(original?.disabled===true)return{result:{success:false,message:original.message??'nxbridge is off in this window; message not sent',display:'本窗口的 nxbridge 已关闭，消息未发送'}};
 
-      if(original?.status==='formation_required')return{result:await formationSend($,original,{interactive:interactive&&!e.agentId,agentId:e.agentId})};
+      if(original?.status==='formation_required')return{result:await formationSend($,original,{interactive:interactive&&!e.agentId,agentId:e.agentId,requestId:e.tool_use_id})};
 
-      if(original?.status==='sent'&&original.persisted===true&&original.message_id)
-        return{result:{success:true,message:withTip(roomSendText(original)??`saved for delivery; message_id=${original.message_id}; do not resend`,original),display:'消息已保存，等待成员接收'}};
-      const selected = await choosePartner($,original,interactive&&!e.agentId);
+      if(original?.status==='sent'&&original.persisted===true&&acceptedMessageId)
+        return{result:{success:true,message:withTip(roomSendText(original)??`saved for delivery; message_id=${acceptedMessageId}; do not resend`,original),display:'消息已保存，等待成员接收'}};
+      const selected = original&&await choosePartner($,original,interactive&&!e.agentId);
+      acceptedMessageId??=receiptId(selected);
 
-      const pairWarning = selected.status==='paired' ? pairPermission(selected.permission_guidance) : undefined;
+      const pairWarning = selected?.status==='paired' ? pairPermission(selected.permission_guidance) : undefined;
       if(pairWarning)try{$.ui.toast(pairWarning.user);}catch{}
-      const response = selected.status==='paired'?{...selected,status:'queued'}:selected;
+      const response={...selected,...(selected?.status==='paired'?{status:'queued'}:{}),...(acceptedMessageId?{message_id:acceptedMessageId}:{})};
 
       if(response.status==='pick_in_chat')return{result:{success:false,message:'not sent yet (held until pairing); '+pickInChat(response)+'; original message sends after commit, do not resend',display:'等你告诉 Claude 要配哪个 Codex 窗口'}};
       if(response.status==='no_pair_options')return{result:{success:false,message:'not sent: '+pairingModelResult(response)+(response.pairing_code?'; original message sends after pairing by code, do not resend':''),display:noPairOptionsText(response)}};
+      if(!acceptedMessageId){
+        if(['selection_required','bootstrap_required','launch_precondition','lineage_held'].includes(response.status)&&response.selection_id)
+          return{result:{success:false,message:response.status==='selection_required'?selectionModelJson({...response,persisted:false}):`${response.message??'draft pending'}; selection_id=${response.selection_id}; no message receipt yet; do not resend the draft`,display:response.reason==='pair_lost'?'原配对已断开，等待选择恢复或新建':'原消息暂留草稿，等待配对或后台就绪'}};
+        if(response.status==='selection_declined'||response.status==='unpaired')
+          return{result:{success:false,message:response.message??'No message was sent.',display:'配对未完成，消息未发送'}};
+        return{result:{success:false,message:`send outcome unknown; no committed message receipt; check status and do not resend while the original may still commit${e.tool_use_id?'; request_id='+e.tool_use_id:''}`,display:'发送结果未确认'}};
+      }
 
 
       if(response.status==='selection_required'&&response.reason==='hosting')return{result:{success:true,message:withTip(`saved, NOT delivered: partner Codex window closed (pair kept); ask user: continue original session in bg / wait for window / new partner / unpair; commit user's answer via select_partner selection_id=${response.selection_id} action=adopt|wait|create|unpair; never choose yourself; do not resend; message_id=${response.message_id}${hostingModel(response.hosting)?'; '+hostingModel(response.hosting):''}`,response),display:'消息已保存：搭档的 Codex 窗口已关闭，等你选择怎么处理'}};
@@ -1012,14 +1030,15 @@ export function register(on) {
 
       return { result: { success: true, message: withTip(`${response.message??'saved; queued for delivery; read not confirmed'}; message_id=${response.message_id}${pairWarning?'; '+pairWarning.model:''}`,response), display: (response.status==='observed'?'已确认原生上下文或回信':'消息已保存并排队，未确认已读')+(pairWarning?'。'+pairWarning.user:'') } };
     } catch (error) {
+      if(acceptedMessageId)return{result:{success:true,message:`saved; later confirmation unavailable; message_id=${acceptedMessageId}; do not resend`,display:'消息已保存，后续状态未确认'}};
 
-      return { result: { success: false, message: modelMessage(error), display: error?.uncertain === true ? '发送结果未确认' : typeof error?.user_text === 'string' && error.user_text.trim() ? '未发送：' + error.user_text.trim() : '未发送' } };
+      return { result: { success: false, message: modelMessage(error)+(error?.uncertain===true&&e.tool_use_id?'; request_id='+e.tool_use_id:''), display: error?.uncertain === true ? '发送结果未确认' : typeof error?.user_text === 'string' && error.user_text.trim() ? '未发送：' + error.user_text.trim() : '未发送' } };
     }
   }).catch(($, e, next) => {
 
 
 
-    if (isMonitorRecipient(e.to) || typeof e.to === 'string' && /^nxbridge\s*:/i.test(e.to.trim())) return { result: { success: false, message: 'outcome unknown: nxbridge send hook failed/timed out; msg may still arrive -> check ListAgents first, resend once only if not delivered', display: '发送结果未确认（nxbridge 没有及时响应）' } };
+    if (isMonitorRecipient(e.to) || typeof e.to === 'string' && /^nxbridge\s*:/i.test(e.to.trim())) return { result: { success: false, message: 'outcome unknown: nxbridge send hook failed/timed out; message may still arrive; check status before any retry'+(e.tool_use_id?'; request_id='+e.tool_use_id:''), display: '发送结果未确认（nxbridge 没有及时响应）' } };
     if (!next.called) return next(e);
     throw next.error;
   });

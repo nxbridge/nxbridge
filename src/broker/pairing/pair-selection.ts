@@ -21,6 +21,12 @@ import {requireMemberEnabled} from '../member-control.js';
 import {formationLaunchPending} from '../rooms/formation-activation.js';
 
 export interface SendIntent {actor:Actor;message:string;to?:string|string[];in_reply_to?:string;auto_reply_to?:string;auto_reply_text?:string;reply_expected?:boolean;close_topic?:boolean;image_refs?:string[];intent?:'progress';roomRequestKey?:string}
+
+export function selectionMessageId(value:unknown):string|undefined{
+  const receipt=value as {message_id?:unknown;persisted?:boolean;status?:string}|undefined;
+  if(typeof receipt?.message_id==='string'&&receipt.message_id&&(receipt.persisted===true||
+      receipt.persisted===undefined&&receipt.status==='paired'))return receipt.message_id;
+}
 export interface PairCandidate {
   key:string;member_id:string;host:Host;session_id:string|null;name:string;cwd:string;
   kind:Peer['kind'];owner:Peer['owner'];state:Peer['state'];observed_at:number;activity_at:number|null;
@@ -352,7 +358,8 @@ export class PairSelections {
           const adopted=this.store.adopt(old.id,conflict.input,conflict.memberId);this.store.setSetting(key,null);if(old.owner==='nxbridge'||hostingRecord(this.store,old)?.background)recordManagedAdoption(this.store,adopted,conflict.input,original);else if(hostingRecord(this.store,adopted))writeHosting(this.store,adopted,{phase:undefined,reason:undefined,verified:true});
           const incident=this.store.setting<Record<string,unknown>>('managedRecovery:'+old.id);if(incident)this.store.setSetting('managedRecovery:'+old.id,{...incident,state:'closed'});
           if(peer.id===conflict.memberId){s.peerId=adopted.id;if(s.draft)s.draft.actor={...s.draft.actor,memberId:adopted.id};}
-          const result=s.draft?send(s.draft):{};s.status='committed';s.receipt={...(result as object),status:'paired',pair_id:pair.id,partner_name:this.store.peer(partnerOf(pair,s.peerId)).name,continued_same_session:true,message:'same session + original pair continued; held msgs kept; unknown msgs not replayed'};this.save(s);this.store.event('context.managed.selected',{peerId:old.id,pairId:pair.id});return s.receipt;
+          const result=s.draft?send(s.draft):{},saved=(result as {message_id?:string}).message_id;
+          s.status='committed';s.receipt={...(result as object),...(saved?{persisted:true}:{}),status:'paired',pair_id:pair.id,partner_name:this.store.peer(partnerOf(pair,s.peerId)).name,continued_same_session:true,message:'same session + original pair continued; held msgs kept; unknown msgs not replayed'};this.save(s);this.store.event('context.managed.selected',{peerId:old.id,pairId:pair.id});return s.receipt;
         }
         const loss=candidate.former_partner&&s.lossId?pairLossView(this.store,peer,config,true):undefined;
         if(loss?.partner_id===candidate.member_id&&(loss.id!==s.lossId||loss.restore_state==='gone'))throw new BridgeError('pair_restore_unavailable','原搭档会话已不存在或配对记录已改变，未创建新会话。');

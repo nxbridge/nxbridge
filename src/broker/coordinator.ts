@@ -96,7 +96,7 @@ import { hookContextMatches, registrationWindow, windowKey } from '../integratio
 import { preSubmitError } from '../storage/storage-errors.js';
 import { contextNotice } from './health/context-notices.js';
 import type { TargetSelector } from './pairing/admin-target.js';
-import {runtimeFor,localCodexEndpoint,saveManagedRuntime} from '../hosts/managed-runtimes.js';
+import {runtimeFor,localCodexEndpoint,saveManagedRuntime,reconcileManagedRuntimeConflicts} from '../hosts/managed-runtimes.js';
 import {commitCodexLaunchProof} from './recovery/codex-launch-proof.js';
 import {completeRestartProfile} from '../hosts/codex/codex-restart-profile.js';
 import { Recovery } from './recovery/recovery.js';
@@ -131,7 +131,7 @@ import { bindModReadReceipt, readModReadReceipt, type ModReadReceipt } from '../
 import {lossNotices,pairLoss,pairLossKey,type PairLossCause} from './pairing/pair-loss.js';
 import { pairLossView, restorableOwnedPartner, partnerConfigHome, refreshRestoreObservations, verifyOwnedPartnerHistories } from './pairing/pair-restore.js';
 import {verifySessionHistory} from './recovery/session-history.js';
-import type { SendIntent } from './pairing/pair-selection.js';
+import {selectionMessageId,type SendIntent} from './pairing/pair-selection.js';
 import { EmbeddedWakeSignals } from '../ipc/embedded-wake.js';
 import { CodexWakeSignals, CODEX_WAKE_RETRY_MS } from '../hosts/codex/codex-wake.js';
 import { readMessages, readMessagesSchema } from './delivery/message-history.js';
@@ -821,6 +821,7 @@ export class Broker {
     this.communicationTips.cooperation.restarted();
     await this.pumpStage('startup_legacy',()=>{captureLegacyTakeovers(this.store,this.home);});
     await this.pumpStage('startup_controls',()=>{writeMemberControls(this.home,this.store);});
+    await this.pumpStage('startup_managed_runtimes',()=>reconcileManagedRuntimeConflicts(this.home));
     await this.memberLifecycle.reconcileMembersAtStartup(id=>this.runtimeEndpoint(id));
     await this.pumpStage('startup_receipts',()=>this.store.recoverEmbeddedReceipts());
     await this.pumpStage('startup_questions',()=>this.questions.sweep());
@@ -1320,13 +1321,17 @@ export class Broker {
       const control={room_id:message.roomId,topic_id:message.topicId,in_reply_to:message.inReplyTo,intent:message.intent,reused};
       return {...await this.pairSendResult(saved,input,{control:true}),...control};
     }
-    const resolved_addressees=deliveries.filter(delivery=>delivery.addressed).map(delivery=>roomAlias(this.store,message.roomId,delivery.peerId));
-    const agy=this.roomServices?.agy.status(message.roomId);
-    const unavailable=agy?.status_text&&agy.state!=='busy'&&deliveries.some(delivery=>(delivery.addressed||message.broadcast)&&delivery.peerId===agy.memberId)?[agy.status_text.en]:[];
-    return{message_id:message.id,room_id:message.roomId,topic_id:message.topicId,in_reply_to:message.inReplyTo,
-      reply_source:message.replySource,resolved_addressees,new_topic:!message.inReplyTo,intent:message.intent,deliveries,reused,
-      persisted:true,status:'sent',model_text:roomSendResult({messageId:shortRoomMessageId(this.store,message.roomId,message.id),topicId:message.topicId,
-        inReplyTo:message.inReplyTo,replySource:message.replySource,addressees:resolved_addressees,intent:message.intent,broadcast:message.broadcast,unavailable})};
+    const receipt={message_id:message.id,room_id:message.roomId,topic_id:message.topicId,in_reply_to:message.inReplyTo,
+      reply_source:message.replySource,new_topic:!message.inReplyTo,intent:message.intent,deliveries,reused,persisted:true};
+    try{
+      const resolved_addressees=deliveries.filter(delivery=>delivery.addressed).map(delivery=>roomAlias(this.store,message.roomId,delivery.peerId));
+      const agy=this.roomServices?.agy.status(message.roomId);
+      const unavailable=agy?.status_text&&agy.state!=='busy'&&deliveries.some(delivery=>(delivery.addressed||message.broadcast)&&delivery.peerId===agy.memberId)?[agy.status_text.en]:[];
+      const model_text=roomSendResult({messageId:shortRoomMessageId(this.store,message.roomId,message.id),topicId:message.topicId,
+        inReplyTo:message.inReplyTo,replySource:message.replySource,addressees:resolved_addressees,intent:message.intent,broadcast:message.broadcast,unavailable});
+      this.store.faults.recovered('send_result:room');
+      return{...receipt,resolved_addressees,status:'sent',model_text};
+    }catch(error){return{...receipt,...this.committedSendFallback(message.id,'room',error)};}
   }
   private async prepareOwnImages(input:SendIntent,sender:Peer):Promise<SendIntent>{
     const selection=roomImageSelection(input.message,input.image_refs);
@@ -1697,6 +1702,15 @@ export class Broker {
     const release=this.memberLifecycle.queueRetirements([target.id]);
     this.background('implicit-retirement:'+target.id,()=>this.memberLifecycle.releaseOwned(release));
   }
+  private async afterSelectionCommit(receipt:unknown,work:()=>Promise<unknown>):Promise<unknown>{
+    try{return await work();}
+    catch(error){
+      const messageId=selectionMessageId(receipt);
+      if(!messageId)throw error;
+      const fallback=this.committedSendFallback(messageId,'pair',error),saved=receipt as {status?:string};
+      return{...saved,...fallback,status:saved.status??fallback.status};
+    }
+  }
   private async applySelection(raw:unknown):Promise<unknown>{
     const p=z.object({actor:actorSchema,selection_id:text,key:text.optional(),action:z.enum(['choose','create','cancel','unpair','adopt','wait']).optional(),...codexProfileSchema.shape}).parse(raw);
     if(hasProfile(p)&&p.action!=='create')throw new BridgeError('invalid_arguments','模型、推理强度和服务档位只能在新建后台搭档（action=create）时指定；要改当前的后台搭档，用 partner_profile。');
@@ -1714,7 +1728,11 @@ export class Broker {
       try{const applied=result.hosting_action==='adopt'?await this.transfers.adopt(target):target.owner==='nxbridge'?await this.transfers.release(target):await this.transfers.wait(target);const {error:_error,...choice}=result as typeof result&{error?:unknown};queueMicrotask(()=>void this.pump());return this.store.selections.hostingResult(p.actor,p.selection_id,{...choice,...applied as object},true);}
       catch(error){return this.store.selections.hostingResult(p.actor,p.selection_id,{...result,hosting:this.hostingStatus(this.store.peer(target.id)),error:{code:(error as BridgeError).code,message:describeError(error)}});}
     }
-    if(this.store.selections.committed(p.actor,p.selection_id)){const sender=this.actor(p.actor),pair=this.store.pairFor(sender.id);if(pair)await this.finalizeSelection(sender,pair);return pair?{...await this.selectionDelivery(view,this.store.peer(partnerOf(pair,sender.id))) as object,selection_id:p.selection_id}:view;}
+    if(this.store.selections.committed(p.actor,p.selection_id))return this.afterSelectionCommit(view,async()=>{
+      const sender=this.actor(p.actor),pair=this.store.pairFor(sender.id);
+      if(pair)await this.finalizeSelection(sender,pair);
+      return pair?{...await this.selectionDelivery(view,this.store.peer(partnerOf(pair,sender.id))) as object,selection_id:p.selection_id}:view;
+    });
     if(view.status==='selection_declined'||view.status==='unpaired')return view;
     if(p.action==='create'){this.requireIndependentBackground();profileDefaults(this.home,this.config,otherHost(root.host),codexProfileSchema.parse(p));}
     if(!p.action||p.action==='choose'){
@@ -1728,8 +1746,11 @@ export class Broker {
           const loss=pairLoss(this.store,root),home=partnerConfigHome(this.store,peer,loss?.partner_id===peer.id?loss.partner_config_home:undefined);
           await verifyOwnedPartnerHistories(this.store,[peer],home?new Map([[peer.id,home]]):undefined);
           const sender=this.actor(p.actor),previous=this.store.pairFor(sender.id),result=this.store.selections.commit(p.actor,p,this.config,intent=>this.selectionSend(intent,false,this.store.pairFor(sender.id)!));
-          await this.resumeRestoredPair(this.store.pairFor(peer.id)!,home?new Map([[peer.id,home]]):undefined);await this.finalizeSelection(sender,previous);
-          return this.selectionDelivery(result,peer);
+          return this.afterSelectionCommit(result,async()=>{
+            await this.resumeRestoredPair(this.store.pairFor(peer.id)!,home?new Map([[peer.id,home]]):undefined);
+            await this.finalizeSelection(sender,previous);
+            return this.selectionDelivery(result,peer);
+          });
         },this.store.pairFor(root.id)?.id,[root.id,peer.id]);
       }
       const availability=await this.runtimeHealth.probeRuntime(peer,true);
@@ -1740,9 +1761,15 @@ export class Broker {
       }
     }
     const sender=this.actor(p.actor),previous=this.store.pairFor(sender.id),result=this.store.selections.commit(p.actor,p,this.config,intent=>this.selectionSend(intent,false));
-    const selectedPair=this.store.pairFor(sender.id);if(p.action==='create'&&hasProfile(p)&&selectedPair)this.profiles.set(this.store.peer(partnerOf(selectedPair,sender.id)),codexProfileSchema.parse(p));
-    const adopted=view.candidates?.find(candidate=>candidate.key===p.key)?.continuation_of,lease=adopted?this.takeovers.get(adopted):undefined;if(adopted&&lease?.adopted)await this.memberLifecycle.returnTakeover(adopted,lease.id);await this.finalizeSelection(sender,previous);const pair=this.store.pairFor(sender.id);
-    return pair?{...await this.selectionDelivery(result,this.store.peer(partnerOf(pair,sender.id))) as object,selection_id:p.selection_id}:result;
+    return this.afterSelectionCommit(result,async()=>{
+      const selectedPair=this.store.pairFor(sender.id);
+      if(p.action==='create'&&hasProfile(p)&&selectedPair)this.profiles.set(this.store.peer(partnerOf(selectedPair,sender.id)),codexProfileSchema.parse(p));
+      const adopted=view.candidates?.find(candidate=>candidate.key===p.key)?.continuation_of,lease=adopted?this.takeovers.get(adopted):undefined;
+      if(adopted&&lease?.adopted)await this.memberLifecycle.returnTakeover(adopted,lease.id);
+      await this.finalizeSelection(sender,previous);
+      const pair=this.store.pairFor(sender.id);
+      return pair?{...await this.selectionDelivery(result,this.store.peer(partnerOf(pair,sender.id))) as object,selection_id:p.selection_id}:result;
+    });
   }
   private async resumeRestoredPair(pair:Pair,homes?:ReadonlyMap<string,string>):Promise<void>{
 
@@ -2029,10 +2056,8 @@ export class Broker {
     input=await this.prepareOwnImages(input,invoking);
     this.requireEnabled(invoking);const invokingPair=this.store.pairFor(invoking.id);if(invokingPair)this.requireEnabled(this.store.peer(partnerOf(invokingPair,invoking.id)));
     if(this.startupActive||invokingPair&&this.startupBlocked(invokingPair.codex)){
-      const {sender,pair}=this.pairedSender(input.actor,undefined,true),saved=this.acceptMessage(sender,pair,input,false),message=this.store.message(saved.message_id);
-      const observed=['contextObserved','responded'].includes(message.state);
-      return{...saved,persisted:true,status:observed?'observed':'queued',delivery_state:message.state,read_confirmed:observed,
-        route_recovery_pending:true,message:'saved; route recovery pending; not submitted or awakened by this request'};
+      const {sender,pair}=this.pairedSender(input.actor,undefined,true),saved=this.acceptMessage(sender,pair,input,false);
+      return this.pairSendResult(saved,input,{});
     }
     await this.syncPendingWindows(invokingPair?new Set(pairMemberIds(invokingPair)):undefined);
 
@@ -2094,7 +2119,21 @@ export class Broker {
     }):this.send(input,false,excluded);}catch(error){if(error instanceof BridgeError&&['selection_required','bootstrap_required'].includes(error.code)){const view=this.store.selections.create(this.actor(input.actor),input.actor,this.config,input,error.code==='bootstrap_required'?error.code:undefined) as {selection_id:string};return excluded.size?this.store.selections.refresh(input.actor,view.selection_id,this.config,this.selectionResolver.currentExclusions(excluded)):view;}throw error;}
     return this.pairSendResult(saved,input,{stagedPartner,previouslyPaired});
   }
-  private async pairSendResult(saved:{message_id:string},input:RoomSendRequest,{stagedPartner=false,previouslyPaired=true,control=false}){
+
+  private committedSendFallback(messageId:string,scope:'room'|'pair',error:unknown){
+    this.pumpFailed('send_result:'+scope,error);
+    queueMicrotask(()=>void this.pump());
+    return{message_id:messageId,persisted:true,status:'unverified',read_confirmed:false,
+      message:'Message saved. Delivery status unavailable. Do not resend.'};
+  }
+  private async pairSendResult(saved:{message_id:string},input:RoomSendRequest,options:{stagedPartner?:boolean;previouslyPaired?:boolean;control?:boolean}){
+    try{
+      const result=await this.pairSendDetails(saved,input,options);
+      this.store.faults.recovered('send_result:pair');
+      return result;
+    }catch(error){return this.committedSendFallback(saved.message_id,'pair',error);}
+  }
+  private async pairSendDetails(saved:{message_id:string},input:RoomSendRequest,{stagedPartner=false,previouslyPaired=true,control=false}){
     const message=this.store.message(saved.message_id),sender=this.store.peer(message.from),partner=this.store.peer(message.to),pair=this.store.pairById(message.pairId)!;
     if(this.startupActive||this.startupBlocked(pair.codex)){
       const observed=['contextObserved','responded'].includes(message.state);
@@ -3908,6 +3947,22 @@ export class Broker {
       },scope,[p.claude,p.codex]);}
       case'pause':{const pair=this.targetPair(raw);this.store.setPaused(true,pair.id);this.questions.sweep();return{paused:true,pair_id:pair.id};}
       case'reload':{this.configurationReload.apply(()=>this.applyConfiguration());return{reloaded:true};}
+      case'runtime.repair':{
+        const {peer_id,apply}=z.object({peer_id:z.string().uuid(),apply:z.boolean().default(false)}).strict().parse(raw),peer=this.store.peer(peer_id);
+        const membership=this.store.cooperationFor(peer.id);
+        if(peer.host!=='codex'||peer.owner!=='nxbridge'||!membership)throw new BridgeError('runtime_repair_target','请选择仍在协作中的托管 Codex 成员。');
+        const validate=()=>{
+          if(this.producersPaused)throw new BridgeError('handoff_retry','协调器正在交接，请重连后重试。');
+          const current=this.store.peer(peer.id);
+          this.requireEnabled(current);
+          if(current.owner!==peer.owner||current.sessionId!==peer.sessionId||!this.store.membershipMatches(peer.id,membership))
+            throw new BridgeError('session_changed','成员归属或原会话已改变，请重新查看状态。');
+        };
+        validate();
+        const {records,states,exits}=await reconcileManagedRuntimeConflicts(this.home,{peerId:peer.id},{dryRun:!apply,validate});
+        return{peer_id:peer.id,session_id:peer.sessionId,preview:!apply,confirmed_exits:exits,runtimes:records.map(({value})=>({id:value.id,state:value.state,
+          pid:value.pid??null,proc_start:value.procStart??null,native_state:states.get(value.id)??'unchecked',exit_recorded:value.nativeExited===true}))};
+      }
       case'runtime.retire':{
         const {peer_id}=z.object({peer_id:z.string().uuid()}).strict().parse(raw),peer=this.store.peer(peer_id);
         if(peer.owner!=='nxbridge'||this.store.cooperationFor(peer.id))throw new BridgeError('runtime_in_use','只允许回收已离开房间、由 nxbridge 启动的成员；协作中的成员或用户窗口保持运行。');

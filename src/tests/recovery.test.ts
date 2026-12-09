@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { promisify } from 'node:util';
 import { WebSocketServer } from 'ws';
 import { CodexAdapter } from '../hosts/codex/adapter.js';
 import { exitedOwnedCodexRoute } from '../hosts/codex/codex-owned-routes.js';
@@ -21,6 +23,8 @@ import { managedMarker } from '../install/installation.js';
 import { runtimeFor, saveManagedRuntime } from '../hosts/managed-runtimes.js';
 import { recordManagedSessionLaunch } from '../hosts/launch-profiles.js';
 import { processIdentity } from '../process/process.js';
+import { ensureHome } from '../ipc/home.js';
+import { listenBroker } from '../ipc/ipc.js';
 import { HEALTH_WAKE_NOTICE } from '../types.js';
 
 async function completePump(work:Promise<unknown>):Promise<void>{
@@ -69,7 +73,7 @@ for(const reason of ['restart_incomplete','interrupted',undefined] as const)test
   assert.equal(f.store.peer(f.x.id).pauseReason,reason);assert.equal(f.store.endpoint(f.x.id)?.epoch,endpoint.epoch);
 });
 
-for(const stage of ['failed','removed','before-register','legacy','legacy-live','legacy-active','legacy-foreign','unproven','alive','identity-missing','no-runtime-id','restart-stopped','restart-other'] as const)test('同会话恢复只跳过已确认退出的历史运行时：'+stage,async t=>{
+for(const stage of ['failed','duplicate-exited','removed','before-register','legacy','legacy-live','legacy-active','legacy-foreign','unproven','alive','identity-missing','no-runtime-id','restart-stopped','restart-other'] as const)test('同会话恢复只跳过已确认退出的历史运行时：'+stage,async t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),peer=f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'offline'});
   t.mock.method(f.codex,'routeExited',(...[target,address]:Parameters<FakeAdapter['routeExited']>)=>exitedOwnedCodexRoute(f.broker.home,{peer:target,endpoint:address}));
   const legacy=stage.startsWith('legacy'),alive=stage==='alive'||stage==='legacy-live';
@@ -79,7 +83,11 @@ for(const stage of ['failed','removed','before-register','legacy','legacy-live',
   const runtime={id:runtimeId,peerId:peer.id,sessionId:peer.sessionId!,owner:managedMarker(f.broker.home),kind:'owned' as const,state:'failed' as const,endpoint:old.address,configHome:old.configHome,...native,createdAt:1};
   const proof={sessionId:peer.sessionId,runtimeId,endpoint:old.address,configHome:old.configHome,...native};
   const key='managedLaunchProof:'+peer.id;
-  if(stage==='failed'||stage==='alive')saveManagedRuntime(f.broker.home,runtime);
+  if(stage==='failed'||stage==='alive'||stage==='duplicate-exited')saveManagedRuntime(f.broker.home,runtime);
+  if(stage==='duplicate-exited'){
+    saveManagedRuntime(f.broker.home,{...runtime,id:randomUUID(),state:'ready',endpoint:'unix://older-duplicate',createdAt:0});
+    assert.throws(()=>runtimeFor(f.broker.home,{peerId:peer.id}),{code:'runtime_ambiguous'});
+  }
   if(stage.startsWith('restart-')){
     const file=path.join(f.broker.home,'run','codex-restart-'+createHash('sha256').update(peer.id).digest('hex')+'.json');mkdirSync(path.dirname(file),{recursive:true});
     atomicJson(file,{version:1,owner:managedMarker(f.broker.home),peerId:peer.id,configHome:old.configHome,sourceId:stage==='restart-stopped'?runtimeId:randomUUID(),...native,profile:{sessionId:peer.sessionId,verified:true,complete:true,live:true}});
@@ -117,6 +125,51 @@ for(const stage of ['failed','removed','before-register','legacy','legacy-live',
     assert.ok(attach.mock.calls.every(call=>call.arguments[1].address===replacement.endpoint));
   }
   assert.equal(f.store.message(queued.id).attempts,0);assert.equal(f.store.message(oldUnknown.id).state,'unknown');assert.equal(f.codex.woken.length,0);
+});
+
+test('协调器启动先收敛失效重复记录，再读取成员原生端点',async t=>{
+  const f=fixture(t),manager=lifecycle(f.broker),identity=await processIdentity(process.pid),home=f.broker.home;
+  const member=f.store.updatePeer(f.x.id,{owner:'nxbridge'}),endpoint=f.store.endpoint(member.id)!;
+  const kept={id:randomUUID(),peerId:member.id,sessionId:member.sessionId!,owner:managedMarker(home),kind:'owned' as const,state:'ready' as const,
+    endpoint:endpoint.address,pid:identity.pid,procStart:identity.startedAt,createdAt:1};
+  const stale={...kept,id:randomUUID(),procStart:identity.startedAt+'-old',createdAt:2};
+  saveManagedRuntime(home,kept);saveManagedRuntime(home,stale);
+  const reconcile=manager.reconcileMembersAtStartup.bind(manager);
+  const observed=t.mock.method(manager,'reconcileMembersAtStartup',async(...args:Parameters<typeof reconcile>)=>{
+    assert.equal(runtimeFor(home,{peerId:member.id})?.value.id,kept.id);
+    assert.equal(runtimeFor(home,{endpoint:endpoint.address})?.value.id,kept.id);
+    assert.equal(runtimeFor(home,{id:stale.id})?.value.nativeExited,true);
+    return reconcile(...args);
+  });
+  await f.broker.start();assert.equal(observed.mock.callCount(),1);
+  assert.equal(f.store.peer(member.id).sessionId,kept.sessionId);
+});
+
+test('命令行预览和应用只记录协作成员已确认退出的后台代次',async t=>{
+  const f=fixture(t),home=f.broker.home,peer=f.store.updatePeer(f.x.id,{owner:'nxbridge'}),native=await processIdentity(process.pid);
+  await ensureHome(home);
+  await assert.rejects(f.broker.dispatch('runtime.repair',{peer_id:peer.id,apply:true}),{code:'runtime_repair_target'});
+  const pair=f.store.pair(f.c.id,peer.id),endpoint=f.store.endpoint(peer.id)!;
+  const message=f.store.accept(pair,f.c,'待投递原消息','repair-pending'),uncertain=f.store.accept(pair,f.c,'保留提交结果不明','repair-uncertain');
+  f.store.claim(uncertain.id);f.store.transition(uncertain.id,'unknown');
+  const runtime={id:randomUUID(),peerId:peer.id,sessionId:peer.sessionId!,owner:managedMarker(home),kind:'owned' as const,state:'ready' as const,
+    endpoint:endpoint.address,pid:native.pid,procStart:native.startedAt,createdAt:1};
+  const exited={...runtime,id:randomUUID(),procStart:native.startedAt+'-old',unregisteredCreation:{attempt:randomUUID(),cwd:home}};
+  const unknown={...runtime,id:randomUUID(),state:'starting' as const,pid:undefined,procStart:undefined};
+  for(const value of [runtime,exited,unknown])saveManagedRuntime(home,value);
+  const server=await listenBroker(home,(method,params)=>f.broker.dispatch(method,params));t.after(()=>server.close());
+  const script=`import {dispatchCommand} from ${JSON.stringify(new URL('../app/dispatch.js',import.meta.url).href)};await dispatchCommand('runtime',process.argv.slice(1));`;
+  const run=async(...args:string[])=>JSON.parse((await promisify(execFile)(process.execPath,['--input-type=module','-e',script,'repair','--member',peer.id,...args],
+    {env:{...process.env,NXBRIDGE_HOME:home},windowsHide:true})).stdout);
+  const preview=await run();assert.equal(preview.preview,true);assert.deepEqual(preview.confirmed_exits,[exited.id]);
+  assert.equal(preview.runtimes.find((row:{id:string})=>row.id===unknown.id).native_state,'unknown');
+  assert.equal(runtimeFor(home,{id:exited.id})?.value.state,'ready');
+  const result=await run('--apply');assert.equal(result.preview,false);assert.deepEqual(result.confirmed_exits,[exited.id]);
+  const retained=runtimeFor(home,{id:exited.id})!.value;assert.equal(retained.nativeExited,true);assert.deepEqual(retained.unregisteredCreation,exited.unregisteredCreation);
+  assert.equal(runtimeFor(home,{id:runtime.id})?.value.state,'ready');assert.equal(runtimeFor(home,{id:unknown.id})?.value.state,'starting');
+  assert.deepEqual((await run('--apply')).confirmed_exits,[]);
+  assert.equal(f.store.pairFor(peer.id)?.id,pair.id);assert.equal(f.store.peer(peer.id).sessionId,peer.sessionId);
+  assert.deepEqual(f.store.endpoint(peer.id),endpoint);assert.equal(f.store.message(message.id).state,'accepted');assert.equal(f.store.message(uncertain.id).state,'unknown');
 });
 
 test('投递仍被阻塞时健康后台照常完成一分钟稳定恢复观察',async t=>{
@@ -273,12 +326,17 @@ test('notLoaded 清除订阅缓存，恢复合并并发，断线重连沿用原�
   const ordinary=store.accept(pair,c,'等待原线程重新订阅','ordinary-after-restart');
   broker.subagentCompletions.record(store.peer(x.id),'child','child-turn',undefined,undefined);
   await broker.stop();
+  const obsoleteId=randomUUID();
+  saveManagedRuntime(home,{...runtimeFor(home,{id:runtimeId})!.value,id:obsoleteId,procStart:native.startedAt+'-old'});
   codex=new CodexAdapter(config,home);broker=new Broker(store,config,{codex,claude} as unknown as Adapters,home);
   t.mock.method(codex as any,'verifyColdResumeRuntime',async()=>{});
   t.mock.method(codex as any,'completionNative',async()=>{});
   const before=methods.length;
   assert.equal(store.peer(x.id).state,'ready');
   assert.equal(store.endpoint(x.id)?.active,true);
+
+  await assert.rejects(codex.attach(store.peer(x.id),endpoint),{code:'owned_subscription_waiting'});
+  assert.equal(runtimeFor(home,{id:obsoleteId})?.value.nativeExited,true);
   await restoreMember();
   const held=(await broker.dispatch('status',{}) as any).peers.find((p:any)=>p.id===x.id);
   assert.match(held.childCompletions.hold.reason,/刚重启.*核对主线程的进展/);
@@ -295,6 +353,8 @@ test('notLoaded 清除订阅缓存，恢复合并并发，断线重连沿用原�
   await completePump(broker.pump());
   const requests=methods.slice(before),resumed=requests.filter(m=>m.method==='thread/resume');
   assert.equal(resumed.length,1);
+  assert.equal(store.endpoint(x.id)?.runtimeId,runtimeId);
+  assert.equal(store.endpoint(x.id)?.pid,native.pid);
   assert.deepEqual([resumed[0]!.params.threadId,resumed[0]!.params.model,resumed[0]!.params.config.model_reasoning_effort,resumed[0]!.params.serviceTier],
     [sessionId,'gpt-6.1-sol','max','priority']);
   assert.equal(requests.filter(m=>m.method==='turn/start').length,1);

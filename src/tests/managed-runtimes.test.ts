@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, readFileSync,statSync,chmodSync,writeFileSync
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import net from 'node:net';
-import { managedRuntimes, managedRuntimeState, managedRuntimeNativeState, removeManagedRuntime, runtimeFor, saveManagedRuntime, createRuntimeToken,managedRuntimeToken,managedRemoteAuthentication,localCodexEndpoint,type ManagedRuntime } from '../hosts/managed-runtimes.js';
+import { managedRuntimes, managedRuntimeState, managedRuntimeNativeState, reconcileManagedRuntimeConflicts, removeManagedRuntime, runtimeFor, saveManagedRuntime, createRuntimeToken,managedRuntimeToken,managedRemoteAuthentication,localCodexEndpoint,type ManagedRuntime } from '../hosts/managed-runtimes.js';
 import {atomicJson} from '../shared/files.js';
 import {ensureHome} from '../ipc/home.js';
 import {delay} from '../shared/time.js';
@@ -32,8 +32,72 @@ test('失败状态的存活代次仍阻止与另一个预约重复启动',async 
   const home=temporary(t);await ensureHome(home);const identity=await processIdentity(process.pid),adapter=new CodexAdapter(DEFAULT_CONFIG,home);t.after(()=>adapter.close());
   saveManagedRuntime(home,record(home,'same',{state:'failed',configHome:home,pid:identity.pid,procStart:identity.startedAt}));
   saveManagedRuntime(home,record(home,'same',{state:'starting',endpoint:'unix://second',configHome:home}));
+  assert.throws(()=>runtimeFor(home,{peerId:'same'}),{code:'runtime_ambiguous'});
   const connecting=t.mock.method(adapter,'connect',async()=>assert.fail('多个未退出代次不能先选一个再核对'));
   await assert.rejects(adapter.ensureEndpoint(home,'same'),{code:'runtime_ambiguous'});assert.equal(connecting.mock.callCount(),0);
+});
+
+test('真实存活的两个代次都保留；一个退出后复用原端点连接和会话',async t=>{
+  const home=temporary(t);await ensureHome(home);
+  const other=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true}),closed=once(other,'close');
+  t.after(async()=>{if(other.exitCode===null&&other.signalCode===null)other.kill();await closed;});
+  await once(other,'spawn');
+  const current=await processIdentity(process.pid),earlier=await processIdentity(other.pid!),sessionId=randomUUID();
+  const survivor=record(home,'same',{state:'ready',sessionId,pid:current.pid,procStart:current.startedAt});
+  const stale=record(home,'same',{state:'failed',sessionId,pid:earlier.pid,procStart:earlier.startedAt});
+  saveManagedRuntime(home,survivor);saveManagedRuntime(home,stale);
+  const adapter=new CodexAdapter(DEFAULT_CONFIG,home);t.after(()=>adapter.close());
+  const declaration=t.mock.method(adapter as any,'declareRuntimeNative',async()=>current);
+  const connecting=t.mock.method(adapter,'connect',async()=>({}) as any);
+  const sharedClient={close:t.mock.fn()};(adapter as any).clients.set(survivor.endpoint,sharedClient);
+  await assert.rejects(adapter.ensureEndpoint(home,'same',undefined,sessionId),{code:'runtime_ambiguous'});
+  const peer={id:'same'} as Parameters<CodexAdapter['restart']>[0];
+  const endpoint={address:survivor.endpoint} as Parameters<CodexAdapter['restart']>[1];
+  await assert.rejects(adapter.restart(peer,endpoint,()=>assert.fail('多个原生代次仍存活时不应执行停止预检')),{code:'runtime_ambiguous'});
+  assert.equal(await ownedProcessState(earlier),'alive');assert.equal(connecting.mock.callCount(),0);
+  other.kill();await closed;
+  assert.equal(await adapter.ensureEndpoint(home,'same',undefined,sessionId),survivor.endpoint);
+  assert.equal(declaration.mock.calls[0]?.arguments[0]?.id,survivor.id);assert.equal(sharedClient.close.mock.callCount(),0);
+  assert.equal(runtimeFor(home,{id:stale.id})?.value.nativeExited,true);
+  assert.equal(runtimeFor(home,{peerId:'same'})?.value.id,survivor.id);
+});
+
+test('核验跨异步边界时保护更新后的原代记录与未结算提交',async t=>{
+  const home=temporary(t);await ensureHome(home);const identity=await processIdentity(process.pid);
+  const current=record(home,'same',{state:'ready',endpoint:'unix://live',pid:identity.pid,procStart:identity.startedAt});
+  const stale=record(home,'same',{state:'ready',pid:identity.pid,procStart:identity.startedAt+'-old',unregisteredCreation:{attempt:randomUUID(),cwd:home}});
+  saveManagedRuntime(home,current);saveManagedRuntime(home,stale);
+  const receipt=await recordSpawnedProcess(home,{role:'codex-runtime',identity:{...identity,startedAt:stale.procStart!},proof:{kind:'spawn',launchId:stale.id}});
+  const preview=await reconcileManagedRuntimeConflicts(home,{peerId:'same'},{probeAll:true,dryRun:true});
+  assert.deepEqual(preview.exits,[stale.id]);
+  assert.equal(runtimeFor(home,{id:stale.id})?.value.state,'ready');
+  const checking=reconcileManagedRuntimeConflicts(home,{peerId:'same'});
+  const updated={...stale,sessionId:randomUUID()};saveManagedRuntime(home,updated);
+  await assert.rejects(checking,{code:'runtime_changed'});
+  assert.equal(runtimeFor(home,{id:stale.id})?.value.state,'ready');
+  await reconcileManagedRuntimeConflicts(home,{peerId:'same'});await pruneDeadProcessRecords(home);
+  const kept=runtimeFor(home,{id:stale.id})?.value;
+  assert.equal(kept?.nativeExited,true);assert.equal(kept?.launchReady,true);assert.equal(kept?.sessionId,updated.sessionId);
+  assert.deepEqual(kept?.unregisteredCreation,stale.unregisteredCreation);
+  assert.ok(ownedProcesses(home).records.some(({id})=>id===receipt.id));
+});
+
+test('Linux 同 PID 同启动 tick 的上一轮系统启动记录也应收敛',{skip:process.platform!=='linux'},async t=>{
+  const home=temporary(t);await ensureHome(home);const identity=await processIdentity(process.pid);
+  const current=record(home,'same',{state:'ready',pid:identity.pid,procStart:identity.startedAt});
+  const stale=record(home,'same',{state:'ready',pid:identity.pid,procStart:identity.startedAt,bootId:'previous-boot'});
+  saveManagedRuntime(home,current);saveManagedRuntime(home,stale);
+  await reconcileManagedRuntimeConflicts(home);
+  assert.equal(runtimeFor(home,{id:stale.id})?.value.nativeExited,true);
+  assert.equal(runtimeFor(home,{peerId:'same'})?.value.id,current.id);
+});
+
+test('预检完成后出现另一个后台预约时不会提交新启动',async t=>{
+  const home=temporary(t);await ensureHome(home);const adapter=new CodexAdapter(DEFAULT_CONFIG,home);t.after(()=>adapter.close());
+  const runtimeId=randomUUID(),pending=record(home,'same');
+  t.mock.method(adapter as any,'prepareRuntimeLaunch',async()=>({authenticatedLoopback:true,launch:{notes:[],env:{NXBRIDGE_OWNED_LAUNCH:'codex:'+runtimeId}}}));
+  await assert.rejects(adapter.ensureEndpoint(home,'same',undefined,undefined,undefined,()=>saveManagedRuntime(home,pending)),{code:'runtime_changed'});
+  assert.equal(runtimeFor(home,{peerId:'same'})?.value.id,pending.id);assert.equal(runtimeFor(home,{id:runtimeId}),undefined);
 });
 
 test('原生恢复只借用同配置目录中实际加载的明确会话，死代次与未加载线程不接管',async t=>{
@@ -97,7 +161,8 @@ test('端口复用、失败和歧义记录不能向陌生监听者发送托管�
   saveManagedRuntime(home,{...value,state:'failed'});assert.equal(localCodexEndpoint(home,value.endpoint),false);assert.throws(()=>managedRuntimeToken(home,value.endpoint),{code:'runtime_endpoint_unverified'});
   await assert.rejects(connectAppServer(value.endpoint,DEFAULT_CONFIG,undefined,home),{code:'runtime_endpoint_unverified'});assert.equal(connections,0);
   saveManagedRuntime(home,value);saveManagedRuntime(home,{...value,id:randomUUID()});assert.equal(localCodexEndpoint(home,value.endpoint),false);
-  await assert.rejects(connectAppServer(value.endpoint,DEFAULT_CONFIG,undefined,home),{code:'runtime_ambiguous'});assert.equal(connections,0);
+  await assert.rejects(connectAppServer(value.endpoint,DEFAULT_CONFIG,undefined,home),{code:'runtime_endpoint_unverified'});assert.equal(connections,0);
+  assert.ok(managedRuntimes(home).every(({value})=>value.nativeExited));
 });
 
 test('每个成员保留独立运行时，旧单文件只读并列，不覆盖其他成员',async t=>{

@@ -59,9 +59,8 @@ const messageFrom = (r: Row): Message => ({ id:r.id as string,pairId:r.pair_id a
 
 function openDatabase(filename:string):DatabaseSync{
   const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
-  const db=new DatabaseSync(filename);
-  try{db.exec(                          embeddedSource("sql", `PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON`));return db;}
-  catch(error){db.close();throw error;}
+
+  return new DatabaseSync(filename,{timeout:0,enableForeignKeyConstraints:true});
 }
 
 export class Store {

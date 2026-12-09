@@ -3431,8 +3431,36 @@ test('SendMessage 钩子出错时发给 nxbridge 的消息明确未发送，不�
   const h=await roomHarness();let native=0;
   const broken={tool:'SendMessage',to:'nxbridge:codex',tool_use_id:'broken',get message():string{throw Error('boom');}};
   const result=await h.run('tool.call',broken,async()=>{native++;return{};});
-  assert.deepEqual(result,{result:{success:false,message:'outcome unknown: nxbridge send hook failed/timed out; msg may still arrive -> check ListAgents first, resend once only if not delivered',display:'发送结果未确认（nxbridge 没有及时响应）'}});
+  assert.deepEqual(result,{result:{success:false,message:'outcome unknown: nxbridge send hook failed/timed out; message may still arrive; check status before any retry; request_id=broken',display:'发送结果未确认（nxbridge 没有及时响应）'}});
   assert.equal(native,0);assert.equal(h.calls.some(c=>c.operation==='send'),false);
+});
+
+test('Mod 发信拒绝把停用、草稿或缺失入账凭据显示为已保存',async()=>{
+  for(const response of [
+    {disabled:true,code:'member_disabled'},
+    {status:'launch_precondition',selection_id:'saved-draft'},
+    {status:'lineage_held',selection_id:'saved-draft',persisted:true},
+    {status:'sent',persisted:true},
+    {status:'queued',persisted:false,message_id:'uncommitted'},
+    {},
+  ]){
+    const h=await roomHarness();
+    h.response('send',response);
+    const sent=(await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'当前消息',tool_use_id:'original-call'})).result;
+    assert.equal(sent.success,false,JSON.stringify(response));
+    assert.doesNotMatch(sent.message,/persisted=true|message_id=|saved; queued/);
+    assert.doesNotMatch(sent.display,/已保存/);
+    if(response.selection_id)assert.match(sent.message,/selection_id=saved-draft/);
+  }
+});
+
+test('Mod 丢失托管选择响应仍保留已经收到的原消息回执',async()=>{
+  const h=await roomHarness();
+  h.response('send',{status:'selection_required',reason:'hosting',selection_id:'host',message_id:'original-message',persisted:true});
+  h.error('selection-resolve',{message:'托管查询断开',uncertain:true});
+  const sent=(await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'原消息',tool_use_id:'original-call'})).result;
+  assert.equal(sent.success,true);assert.match(sent.message,/message_id=original-message/);
+  assert.equal(h.calls.filter(call=>call.operation==='send').length,1);
 });
 
 test('ListAgents 不等别处正在进行的名册读取；自己读最多等 2 秒；名册读取的进程超时 3 秒',async()=>{
@@ -4181,7 +4209,7 @@ test('组房间：子代理拒绝、无人可问不弹表单；表单开着时�
   assert.deepEqual(await formRoom(h.$,plan,{interactive:true}),{status:'held'});assert.equal(h.nativeCalls.length,0);
 });
 
-test('组房间：提交结果不明且查不到现状时不说消息没有发出；查到未组成时如实说失败',async()=>{
+test('组房间：查询不到结果或原计划仍待定时保留提交的不确定性',async()=>{
   const plan=formationPlan([codexSlot]),{formRoom,formationText,formationModel}=await formationModule();
   let h=await formationHarness(plan);
   h.nativeResult(answering((q:any)=>q.options[0].label));
@@ -4190,12 +4218,14 @@ test('组房间：提交结果不明且查不到现状时不说消息没有发�
   let outcome=await formRoom(h.$,plan,{interactive:true});
   assert.equal(outcome.status,'failed');assert.equal(outcome.uncertain,true);
   assert.equal(formationText(outcome,{draft:true}),'没能完成组房间：后台超时。结果不确定，可以用 /nxbridge 查看状态。');
-  assert.equal(formationModel(outcome,{draft:true}),'room form failed: backend timeout; outcome uncertain; check ListAgents before resending');
+  assert.equal(formationModel(outcome,{draft:true}),'room form failed: backend timeout; outcome uncertain; check status and do not resend while the original may still commit');
   h=await formationHarness(plan);
   h.nativeResult(answering((q:any)=>q.options[0].label));
-  h.error('formation-commit',{message:'候选已失效',model_message:'candidate gone',uncertain:true});
+  h.error('formation-commit',{message:'结果未确认',model_message:'commit unconfirmed',uncertain:true});
   outcome=await formRoom(h.$,plan,{interactive:true});
-  assert.equal(outcome.uncertain,false);assert.equal(formationModel(outcome,{draft:true}),'room form failed: candidate gone; message not sent; tell user');
+  assert.equal(outcome.uncertain,true);
+  assert.equal(ops(h).filter((op:string)=>op==='formation-commit').length,1);
+  assert.equal(ops(h).includes('formation-release'),false);
 });
 
 test('组房间：后台不认识新操作时 /nxbridge pair 和 choose_partner 退回旧的配对选择；带配对码或非本人输入仍走旧命令',async()=>{
@@ -4237,7 +4267,7 @@ test('组队排队不重开表单，旧稿保留并如实说明后来的消息',
   const queued=formationPlan([codexSlot],{status:'queued',reason_code:'waiting_rules',draft_pending:true});
   const h=await formationHarness(queued),{formationSend}=await formationModule();
   const first=await formationSend(h.$,{status:'formation_required',plan:queued},{interactive:true});
-  assert.equal(first.success,true);assert.match(first.message,/automatically.*no user action needed.*original draft/);
+  assert.equal(first.success,false);assert.match(first.message,/automatically.*no user action needed.*original draft/);
   const second=await formationSend(h.$,{status:'formation_required',plan:queued,pending_draft:true},{interactive:true});
   assert.equal(second.success,false);assert.match(second.message,/latest message was not sent or queued/);
   assert.equal(h.nativeCalls.length,0);assert.deepEqual(ops(h),[]);
@@ -4331,7 +4361,7 @@ test('组房间：之前的消息还在等组房间时，表单先说明这次�
     [{status:'held'},'另一个窗口正开着这次组房间的选择框，请到那边选；之前那条消息仍在等组房间，这次的新消息没有发出。','room not formed: another window has this room form open; user picks there'],
     [{status:'closed',plan_status:'expired'},'这次组房间已经结束（已过期），之前那条消息仍在等组房间，这次的新消息没有发出；再发一次会重新问你。','room not formed: plan expired; resend to be asked again'],
     [{status:'failed',error:{message:'后台出错',model_message:'backend error'},uncertain:false},'没能完成组房间：后台出错。之前那条消息仍在等组房间，这次的新消息没有发出。','room form failed: backend error; tell user'],
-    [{status:'failed',error:{message:'后台超时',model_message:'backend timeout'},uncertain:true},'没能完成组房间：后台超时。结果不确定，可以用 /nxbridge 查看状态；这次的新消息没有发出。','room form failed: backend timeout; outcome uncertain; check ListAgents before resending'],
+    [{status:'failed',error:{message:'后台超时',model_message:'backend timeout'},uncertain:true},'没能完成组房间：后台超时。结果不确定，可以用 /nxbridge 查看状态；这次的新消息没有发出。','room form failed: backend timeout; outcome uncertain; check status and do not resend while the original may still commit'],
   ];
   for(const [outcome,zh,en] of cases){
     assert.equal(formationText(outcome,{draft:true,pending:true}),zh,outcome.status);
@@ -4399,7 +4429,7 @@ test('组房间：之前的待定计划没带消息时，只说这次的新消�
     [{status:'closed',plan_status:'cancelled'},'这次组房间已经结束（已取消），这次的新消息没有发出；再发一次会重新问你。','room not formed: plan cancelled; resend to be asked again'],
     [{status:'no_user'},'组房间需要你在选择框里选，但这里没有可交互的界面；请在 Claude 输入框里输入 /nxbridge pair。这次的新消息没有发出。',"room not formed: needs user's pick in a native form, no interactive user here; tell user to type /nxbridge pair"],
     [{status:'failed',error:{message:'后台出错',model_message:'backend error'},uncertain:false},'没能完成组房间：后台出错。这次的新消息没有发出。','room form failed: backend error; tell user'],
-    [{status:'failed',error:{message:'后台超时',model_message:'backend timeout'},uncertain:true},'没能完成组房间：后台超时。结果不确定，可以用 /nxbridge 查看状态；这次的新消息没有发出。','room form failed: backend timeout; outcome uncertain; check ListAgents before resending'],
+    [{status:'failed',error:{message:'后台超时',model_message:'backend timeout'},uncertain:true},'没能完成组房间：后台超时。结果不确定，可以用 /nxbridge 查看状态；这次的新消息没有发出。','room form failed: backend timeout; outcome uncertain; check status and do not resend while the original may still commit'],
   ];
   for(const [outcome,zh,en] of cases){
     const text=formationText(outcome,{draft:true,pending:'plan'});
