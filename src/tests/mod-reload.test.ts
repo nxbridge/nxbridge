@@ -946,14 +946,37 @@ test('wake 已复用正在运行的后继但 Mod 未登记时等待同一代次�
   assert.equal(lifecycle(broker).deliveryActivationHold(peer.id),undefined);
 });
 
-for(const scenario of ['当前资格','成员资格变化','上次 Linux 启动'])test(`启动器返回无关用户后台句柄时不认领或停止，并暂停原入口（${scenario}）`,
+for(const scenario of ['当前资格','成员资格变化','启动结果待核验时换房','上次 Linux 启动'])test(`启动器返回无关用户后台句柄时不认领或停止，并暂停原入口（${scenario}）`,
   {skip:scenario==='上次 Linux 启动'&&process.platform!=='linux'},async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const f=backgroundFixture(t,'room'),{store,peer,broker}=f,life=lifecycle(broker);
-  const changedScope=scenario==='成员资格变化',previousBoot=scenario==='上次 Linux 启动';
+  const moveBeforeResult=scenario==='启动结果待核验时换房',changedScope=scenario==='成员资格变化'||moveBeforeResult,
+    previousBoot=scenario==='上次 Linux 启动';
   const member=store.rooms.membership(f.group.id,peer.id)!,otherSession='早已存在的用户后台',otherHandle='fedcba98',launchId=randomUUID();
   const other=store.register(registration('claude',otherSession,{state:'ready'}));
   const unrelated={id:otherHandle,sessionId:otherSession,pid:fixtureNative.pid,kind:'background',status:'idle'};
+  const exit=`nxbridge room leave --room ${f.group.id} --member ${peer.id}`;
+  let currentExit=exit;
+  const moveRoom=async(checkDetached:boolean)=>{
+    const terminal={pid:process.pid,procStart:fixtureNative.startedAt,tty:true as const};
+    const {ports}=broker.roomCoordinator as unknown as {ports:RoomCoordinatorPorts};
+    t.mock.method(ports,'authorizeRoster',async(_change:unknown,actor:unknown,raw:{terminal_origin:unknown})=>{
+      assert.equal(actor,undefined);
+      await requireExternalTerminal(terminalOriginSchema.parse(raw.terminal_origin),async()=>({complete:true,reason:'root',ancestors:[fixtureNative]}));
+    });
+    const call=<T>(method:string,params:unknown={})=>broker.dispatch(method,params) as Promise<T>;
+    assert.match(await runRoomAdmin(roomAdminArgs(exit.split(' ').slice(2)),terminal,call),/成员已退出房间/);
+    assert.equal(store.cooperationFor(peer.id),undefined);
+    assert.equal(store.rooms.room(f.group.id)?.archived,false);
+    if(checkDetached){
+      const detached=f.state()?.status_text;
+      assert.ok(detached);
+      assert.doesNotMatch(JSON.stringify(detached),/自动再试|自动继续|automatically|nxbridge config|room leave|unpair/);
+    }
+    const otherMember=store.register(registration('agy','另一房间成员'));
+    const otherRoom=await call<{id:string}>('room.create',{peer_ids:[peer.id,otherMember.id],terminal_origin:terminal});
+    currentExit=`nxbridge room leave --room ${otherRoom.id} --member ${peer.id}`;
+  };
   let reads=0,originalVisible=false,trusted=false;
   const badInputs=broker.config.claudeCommand=[process.execPath,'不透明启动脚本'];
   f.adapter.wake=async(...args)=>{
@@ -978,6 +1001,16 @@ for(const scenario of ['当前资格','成员资格变化','上次 Linux 启动'
     body:'始终归原会话的消息',callId:'原始消息',addressees:[{peerId:peer.id,replyRequired:false}]}).message;
   await f.pump();
   assert.notEqual(f.state()?.hold_code,MOD_RESUME_IDENTITY_HOLD,'仅包装器回执不能确认返回了另一个会话');
+  let priorIncidentId:string|undefined;
+  if(moveBeforeResult){
+    t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
+    const pending=pendingOwnedModLaunch(store,peer.id),incident=broker.managedRecovery.get(peer.id);
+    assert.ok(pending?.launchOutcomeUnknown&&incident?.state==='unknown');
+    assert.equal(pending.recoveryId,incident.id);assert.equal(incident.pairId,f.group.id);
+    priorIncidentId=incident.id;
+    await moveRoom(false);
+    assert.equal(pendingOwnedModLaunch(store,peer.id)?.recoveryId,priorIncidentId);
+  }
   trusted=true;t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
   const projected=f.state();
   assert.equal(projected?.hold_code,MOD_RESUME_IDENTITY_HOLD);
@@ -985,8 +1018,13 @@ for(const scenario of ['当前资格','成员资格变化','上次 Linux 启动'
   assert.match(projected?.status_text?.zh??'',/启动命令返回了另一个会话.*无法确认.*没有使用也没有结束它.*自动恢复暂停/);
   assert.match(projected?.status_text?.en??'',/cannot confirm this launch created it/);
   assert.match(projected?.status_text?.zh??'',/nxbridge config get hosts\.claude\.command/);
-  const exit=`nxbridge room leave --room ${f.group.id} --member ${peer.id}`;
-  assert.ok(projected?.status_text?.zh.includes(exit));assert.ok(projected?.status_text?.en.includes(exit));
+  assert.ok(projected.status_text.zh.includes(currentExit));assert.ok(projected.status_text.en.includes(currentExit));
+  if(moveBeforeResult){
+    const held=store.setting<OwnedModRefresh>('modReloadRestart:'+peer.id),incident=broker.managedRecovery.get(peer.id);
+    assert.equal(incident?.id,priorIncidentId);
+    assert.equal(held?.recoveryId,priorIncidentId);assert.equal(held?.roomId,f.group.id);assert.equal(held?.membershipId,member.id);
+    assert.ok(!projected.status_text.zh.includes(exit));
+  }
   assert.doesNotMatch(JSON.stringify(projected),/claude stop|fedcba98|unpair/);
   await assert.rejects(life.beginClaudeOpen(store.peer(peer.id),store.cooperationFor(peer.id)!),
     {code:'claude_mod_restart_pending',message:'这次没有打开。'+projected.status_text.zh,
@@ -1010,25 +1048,11 @@ for(const scenario of ['当前资格','成员资格变化','上次 Linux 启动'
     await assert.rejects(life.prepare(store.peer(peer.id)),{code:'claude_mod_restart_pending'});
     assert.equal(f.starts.length,starts,'更换后台实现不能绕过未核验恢复的保管');
   }finally{release.close();}
-  if(changedScope){
-    const terminal={pid:process.pid,procStart:fixtureNative.startedAt,tty:true as const};
-    const {ports}=broker.roomCoordinator as unknown as {ports:RoomCoordinatorPorts};
-    t.mock.method(ports,'authorizeRoster',async(_change:unknown,actor:unknown,raw:{terminal_origin:unknown})=>{
-      assert.equal(actor,undefined);
-      await requireExternalTerminal(terminalOriginSchema.parse(raw.terminal_origin),async()=>({complete:true,reason:'root',ancestors:[fixtureNative]}));
-    });
-    const call=<T>(method:string,params:unknown={})=>broker.dispatch(method,params) as Promise<T>;
-    assert.match(await runRoomAdmin(roomAdminArgs(exit.split(' ').slice(2)),terminal,call),/成员已退出房间/);
-    assert.equal(store.cooperationFor(peer.id),undefined);
-    assert.equal(store.rooms.room(f.group.id)?.archived,false);
-    const detached=f.state()?.status_text;
-    assert.ok(detached);
-    assert.doesNotMatch(JSON.stringify(detached),/自动再试|自动继续|automatically|nxbridge config|room leave|unpair/);
-    const otherMember=store.register(registration('agy','另一房间成员'));
-    const otherRoom=await call<{id:string}>('room.create',{peer_ids:[peer.id,otherMember.id],terminal_origin:terminal});
+  if(changedScope&&!moveBeforeResult){
+    await moveRoom(true);
     const rejoined=f.state()?.status_text;
     assert.ok(rejoined);
-    assert.ok(rejoined?.zh.includes(`nxbridge room leave --room ${otherRoom.id} --member ${peer.id}`));
+    assert.ok(rejoined.zh.includes(currentExit));
     assert.ok(!rejoined.zh.includes(exit));
   }
   broker.config.claudeCommand=undefined;
@@ -1042,8 +1066,10 @@ for(const scenario of ['当前资格','成员资格变化','上次 Linux 启动'
   assert.equal(incident?.state,'unknown');assert.equal(incident?.launchPark?.code,CLAUDE_RESUME_FLAG_HOLD);
   assert.equal(incident?.launchPark?.proof?.executable,'原 Claude');
   assert.equal(pendingOwnedModLaunch(store,peer.id),undefined);
+  const readsAtPark=lookups;
+  assert.ok(readsAtPark>=1);
   t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();await f.pump();
-  assert.ok(reads>=2);assert.equal(lookups,1);
+  assert.ok(reads>=2);assert.equal(lookups,readsAtPark,'暂停后只核对原生清单，不再尝试认领句柄');
   assert.equal(f.starts.length,1,'入口变化也不能替代原会话未退出的证据');
   assert.equal(f.stops.length,1);assert.equal(store.peer(other.id).owner,'user');
   assert.ok(store.endpoint(other.id)?.active);

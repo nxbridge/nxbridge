@@ -157,6 +157,7 @@ export class BrokerLifecycleCoordinator {
       return'permission_restore_unverified';
     if(this.isRestarting(id))return'restart_in_progress';
     const peer=this.environment.store.getPeer(id);
+    if(peer&&this.unprovenModResume(peer))return'permission_restore_unverified';
     const refresh=peer&&this.ownedModRefresh(peer);
     if(refresh?.committed&&refresh.phase==='failed'&&!matchesModSource(refresh.source,this.environment.store.endpoint(id))&&
       (!peer||!this.servingPriorMod(peer,refresh)))return'permission_restore_unverified';
@@ -1800,8 +1801,9 @@ export class BrokerLifecycleCoordinator {
           const launchPark=park??parkLaunchFailure(error,home,config,member,exact.configHome,
             {...initial.affinity,executable:exact.executable??initial.affinity?.executable});
           store.setSetting(managedRecoveryKey(id),{...incident,launchPark,ownedModRefreshProjection:true});
+
           update({phase:'failed',code:MOD_RESUME_IDENTITY_HOLD,launchPendingSince:undefined,launchOutcomeUnknown:undefined,
-            nativeLaunchId:undefined,workerLaunchId:undefined,roomId:pair?.id??initial.roomId,membershipId:pair?pair.membershipId:initial.membershipId,
+            nativeLaunchId:undefined,workerLaunchId:undefined,roomId:incident.pairId,membershipId:incident.membershipId??null,
             recoveryId:incident.id,retryAt:undefined,retries:undefined});
         });return;
       }
@@ -1909,7 +1911,7 @@ export class BrokerLifecycleCoordinator {
   private modRefreshRecoveryIncident(peer:Peer,refresh:OwnedModRefresh):ManagedIncident|undefined{
     const incident=refresh.recoveryId&&this.services.managedRecovery.get(peer.id);
     if(incident&&incident.id===refresh.recoveryId&&incident.sessionId===refresh.sessionId&&
-      incident.pairId===refresh.roomId&&incident.membershipId===refresh.membershipId)return incident;
+      incident.pairId===refresh.roomId&&(incident.membershipId??null)===refresh.membershipId)return incident;
   }
 
   publicRecoveryIncident(peer:Peer,incident:ManagedIncident):ManagedIncident{

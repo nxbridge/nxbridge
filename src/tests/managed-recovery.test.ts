@@ -335,7 +335,7 @@ test('恢复步骤直接对用户说当前这一步，只写用到的目录、�
     [['launch_provenance_missing'],/指定原安装渠道.*会话 ID/],
     [['launch_image_ambiguous'],/等 Claude 桌面端更新完成.*config set/],
     [['profile_version_unsupported','dedicated_mode_unsupported'],/更新到支持这个会话的版本.*重新打开会话/],
-    [['original_home_changed','cwd_mismatch'],/改回原来的.*有意迁移.*重新打开会话/],
+    [['cwd_mismatch'],/改回原来的.*有意迁移.*重新打开会话/],
     [['session_not_found','session_ambiguous','session_invalid','resume_not_found','rollout_not_found'],/找回会话.*历史记录.*另选搭档/],
     [['invalid_config'],/修复.*配置文件/],
     [['owned_profile_unverified','restart_profile_unverified','restart_profile_changed'],/原来的设置核对不了.*告诉 Claude，由它帮你查原因.*运行 nxbridge unpair --member [0-9a-f-]+ 解除这个配对/],
@@ -355,9 +355,16 @@ test('恢复步骤直接对用户说当前这一步，只写用到的目录、�
       if(['workspace_untrusted','trust_required'].includes(code))for(const part of [peer.cwd,incident.configHome,incident.proof.executable!,peer.host])assert.ok(step.includes(part),host+':'+code);
       if(['launch_profile_missing','profile_version_unsupported'].includes(code))assert.ok(step.includes(incident.proof.executable!));
       if(code==='profile_version_unsupported'||code==='launch_provenance_missing')assert.ok(step.includes(incident.sessionId));
-      if(['session_not_found','invalid_config','original_home_changed'].includes(code))assert.ok(step.includes(incident.configHome),host+':'+code);
+      if(['session_not_found','invalid_config'].includes(code))assert.ok(step.includes(incident.configHome),host+':'+code);
       if(/^(?:session_|resume_|rollout_)/.test(code))assert.doesNotMatch(step,/--resume|\bresume\s+\S|--last/);
     }
+    incident.preconditionCode='original_home_changed';
+    const step=recoveryUserStep(f.store,peer,incident)!;
+    assert.ok(step.includes(incident.configHome));
+    if(host==='claude'){
+      assert.match(step,/检查 Claude.*启动命令.*沿用配置目录/);
+      assert.match(recoveryUserStep(f.store,peer,incident,false)!,/launch command.*original configuration directory/);
+    }else assert.match(step,/改回原来的.*有意迁移.*重新打开会话/);
   }
 });
 

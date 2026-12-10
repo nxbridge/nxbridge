@@ -132,6 +132,7 @@ const reasons=new Map<string,Copy>([
   ['session_changed',{zh:'后台 Claude 的会话或进程在更新途中变了',en:'The native session connection or ownership changed'}],
   ['cli_missing',{zh:'找不到 Claude 程序（claude 命令）',en:'The native Claude launcher could not be found'}],
   ['session_not_found',{zh:'在原配置目录里找不到这个 Claude 会话',en:'This Claude session was not found in its original configuration directory'}],
+  ['original_home_changed',{zh:'Claude 恢复时使用了不同的配置目录',en:'The Claude resume used a different configuration directory'}],
   ['resume_identity_mismatch',{zh:'还没确认重启后的 Claude 接续的是原会话',en:'It is unverified whether the resumed Claude is the original session'}],
   ['plugin_unavailable',{zh:'重启后的 Claude 还没连上 nxbridge',en:'The new inbox connection for the same session has yet to register'}],
   ['claude_mod_permission_changed',{zh:'重启后的 Claude 权限或跨会话消息接收设置和原来不一样',en:'Native permissions or inbound policy differ from the original session'}],
