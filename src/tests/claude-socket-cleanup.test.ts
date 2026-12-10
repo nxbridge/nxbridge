@@ -103,6 +103,11 @@ for(const migrating of [false,true])test('会话恢复参数的输入停放共�
   await repair();
   assert.equal(preflights,1);assert.equal(f.stopped(),0);
   assert.equal(f.broker.managedRecovery.get(f.peer.id)?.launchPark?.code,'claude_resume_flags_unsupported');
+  if(!migrating){
+    const notice=f.broker.managedRecovery.get(f.peer.id)?.notice;
+    assert.match(notice?.user_step??'',/nxbridge config set hosts\.claude\.command/);
+    assert.doesNotMatch(notice?.user_step??'',/nxbridge (?:doctor|status)/);
+  }
   await repair();assert.equal(preflights,1);
   config.claudeCommand=['claude'];life.launchInputsChanged();
   await repair();assert.equal(preflights,2);assert.equal(f.stopped(),1,JSON.stringify(f.broker.managedRecovery.get(f.peer.id)));

@@ -19,9 +19,9 @@ import {claudeChild,childHandoff,claudeChildLaunchCause,type ClaudeChildRecord,t
 import {CLAUDE_UNRESOLVED_LAUNCH_NOTICE} from '../../hosts/claude/claude-capability.js';
 import {assertClaudeSession,assertClaudeUnwatched} from '../../hosts/claude/claude-session.js';
 import {CLAUDE_RESUME_FLAG_HOLD,claudeResumeFlagCopy} from '../../hosts/claude/claude-resume.js';
-import {nativeOwnership,nativeOwnershipRecords,saveNativeOwnership} from '../../process/owned-native.js';
+import {isNativeResumeObservation,nativeOwnership,nativeOwnershipRecords,NATIVE_RESUME_HANDBACK,saveNativeOwnership} from '../../process/owned-native.js';
 import {sameHostImage} from '../../hosts/host-launch.js';
-import {ownedProcesses,ownedRecordState} from '../../process/owned-processes.js';
+import {ownedProcesses,ownedRecordState,predatesLinuxBoot} from '../../process/owned-processes.js';
 import {creationBootChanged,currentCreationBoot} from '../../process/creation-boot.js';
 import {probeProcesses,liveProcess} from '../../process/process.js';
 import {hasCodexSocketPath} from '../health/probe.js';
@@ -1437,6 +1437,7 @@ export class BrokerLifecycleCoordinator {
         const failure=incident??this.recoveryIncident(peer);
         engine.blocked(failure,error,parkLaunchFailure(error,this.environment.home,this.environment.config,peer,failure.configHome,failure.proof));
         if(migration)blocked(error.code,describeError(error));
+        else this.publishRecovery(failure,store.peer(peer.id),'message connection recovery held: '+describeError(error));
         return;
       }
       if(!stopSubmitted&&error instanceof BridgeError&&error.code==='session_busy'){
@@ -1606,26 +1607,36 @@ export class BrokerLifecycleCoordinator {
   private async reconcileUnprovenModResume(peer:Peer):Promise<void>{
     const {store,home,config,adapters}=this.environment,id=peer.id,value=this.unprovenModResume(peer),scope=store.cooperationFor(id);
     if(!value||!scope||!this.claudeRestartAuthority(peer,scope)||store.endpoint(id)||(value.retryAt??0)>Date.now())return;
-    const proof=nativeOwnership(home,id),incident=this.modRefreshRecoveryIncident(peer,value),park=incident?.launchPark;
-    if(!proof||proof.phase!=='unproven'||proof.sessionId!==peer.sessionId||proof.releasedToUser||!resultConfigMatches(proof,value)||!incident||!park)return;
-    const error=new BridgeError(CLAUDE_RESUME_FLAG_HOLD,'');
-    const reconfigured=()=>{const changed=parkLaunchFailure(error,home,config,peer,proof.configHome,park.proof);return !!changed&&changed.fingerprint!==park.fingerprint;};
-    if(!reconfigured())return;
-    const current=()=>this.claudeRestartAuthority(peer,scope)&&!store.endpoint(id)&&JSON.stringify(this.unprovenModResume(peer))===JSON.stringify(value)&&
-      JSON.stringify(nativeOwnership(home,id))===JSON.stringify(proof)&&engineIncidentCurrent();
+    const readProof=()=>nativeOwnership(home,id,{includePreviousBoot:true});
+    const proof=readProof(),incident=this.modRefreshRecoveryIncident(peer,value),park=incident?.launchPark;
+    if(!proof?.handle||!isNativeResumeObservation(proof)||proof.sessionId!==peer.sessionId||proof.releasedToUser||
+      !resultConfigMatches(proof,value)||!incident||park?.code!==CLAUDE_RESUME_FLAG_HOLD)return;
+    const fingerprint=()=>launchInputFingerprint(home,config,peer,proof.configHome,park.proof,park.code);
+    const changed=fingerprint();
+    if(changed===park.fingerprint)return;
+    const receipt=NATIVE_RESUME_HANDBACK+JSON.stringify([incident.id,proof.id,proof.handle,scope.id,scope.membershipId,park.fingerprint,changed]);
+    const replay=proof.phase==='failed'&&proof.failure===receipt;
     const engine=this.services.managedRecovery;
-    const engineIncidentCurrent=()=>engine.get(id)?.id===incident.id&&engine.get(id)?.launchPark?.fingerprint===park.fingerprint;
-    const observe=()=>adapters.claude.observeResumeHandle?.(proof)?.catch(()=>undefined);
-    const [state]=await probeProcesses([{pid:value.source.pid,procStart:value.source.procStart}]);
-    const noHolder=state==='dead'&&await this.assertNoLiveSessionHolder(peer).then(()=>true,()=>false);
-    if(noHolder&&(await observe())?.originalAbsent&&current()&&reconfigured()){
+    const engineIncidentCurrent=()=>{
+      const latest=this.modRefreshRecoveryIncident(peer,value),before=incident.attempts.at(-1),after=latest?.attempts.at(-1);
+      return latest?.id===incident.id&&latest.state===incident.state&&latest.configHome===incident.configHome&&
+        latest.launchPark?.code===park.code&&latest.launchPark.fingerprint===park.fingerprint&&before?.id===after?.id&&before?.state===after?.state;
+    };
+    const current=()=>this.claudeRestartAuthority(peer,scope)&&!store.endpoint(id)&&JSON.stringify(this.unprovenModResume(peer))===JSON.stringify(value)&&
+      JSON.stringify(readProof())===JSON.stringify(proof)&&engineIncidentCurrent();
+    if(!replay){
+      const oldProcessGone=predatesLinuxBoot(proof.bootId)||(await probeProcesses([{pid:value.source.pid,procStart:value.source.procStart}]))[0]==='dead';
+      const observation=oldProcessGone?await adapters.claude.observeResumeHandle?.(proof)?.catch(()=>undefined):undefined;
+      const noHolder=observation?.originalAbsent&&await this.assertNoLiveSessionHolder(peer).then(()=>true,()=>false);
+      if(!current()||fingerprint()!==changed)return;
+      if(!noHolder){writeOwnedModRefresh(store,id,{...value,retryAt:Date.now()+30000});return;}
 
-      saveNativeOwnership({...proof,phase:'failed'});
-      store.transaction(()=>{
-        engine.rearm(incident);engine.absent(incident);
-        writeOwnedModRefresh(store,id,{...value,roomId:scope.id,membershipId:scope.membershipId,code:'claude_mod_launch_failed',retryAt:undefined});
-      });
-    }else if(current())writeOwnedModRefresh(store,id,{...value,retryAt:Date.now()+30000});
+      saveNativeOwnership({...proof,phase:'failed',failure:receipt});
+    }else if(!current())return;
+    store.transaction(()=>{
+      engine.rearm(incident);engine.absent(incident);
+      writeOwnedModRefresh(store,id,{...value,roomId:scope.id,membershipId:scope.membershipId,code:'claude_mod_launch_failed',retryAt:undefined});
+    });
   }
   private modLaunchHold(peer:Peer,opening=false):RuntimeRecoveryHold{
     const pending=this.pendingClaudeLaunch(peer.id)??this.unprovenModResume(peer),incident=pending&&this.modRefreshRecoveryIncident(peer,pending);
@@ -1636,9 +1647,9 @@ export class BrokerLifecycleCoordinator {
     const text=pending&&this.modLaunchStatusView(peer,pending.phase==='launching'?{...pending,code:undefined}:pending).status_text;
     const zh=text?.zh??'后台 Claude 正在重启以加载新版插件，重启后接续原会话。';
     const en=text?.en??'Background Claude is restarting in the same session to load the updated plugin.';
-    const retry=opening&&pending?.code!==MOD_RESUME_IDENTITY_HOLD;
-    return Object.assign(new RuntimeRecoveryHold('claude_mod_restart_pending',zh+(retry?'这次没有打开，请稍后再运行同样的命令。':'')),
-      {model_message:en+(retry?' This open request did not open a window. Tell the user: run the same command again shortly.':'')});
+    const parked=pending?.code===MOD_RESUME_IDENTITY_HOLD;
+    return Object.assign(new RuntimeRecoveryHold('claude_mod_restart_pending',!opening?zh:parked?'这次没有打开。'+zh:zh+'这次没有打开，请稍后再运行同样的命令。'),
+      {model_message:!opening?en:parked?'This open request did not open a window. '+en:en+' This open request did not open a window. Tell the user: run the same command again shortly.'});
   }
   private modUnknownLaunchStep(peer:Peer,refresh?:OwnedModRefresh,incident?:ManagedIncident,human=true):string|undefined{
     const {store}=this.environment;
@@ -1667,9 +1678,9 @@ export class BrokerLifecycleCoordinator {
 
   private modLaunchStatusView(peer:Peer,value:OwnedModRefresh){
     if(value.code===MOD_RESUME_IDENTITY_HOLD){
-      const configured=!!this.environment.config.claudeCommand?.length,park=this.modRefreshRecoveryIncident(peer,value)?.launchPark;
-      const status=modResumeIdentityText(configured,!!park?.proof?.executable);
-      const exit=configured?undefined:recoveryExitFor(this.environment.store,peer.id,{pairId:value.roomId,membershipId:value.membershipId});
+      const exit=recoveryExitFor(this.environment.store,peer.id);
+      const configured=!!exit&&!!this.environment.config.claudeCommand?.length,park=this.modRefreshRecoveryIncident(peer,value)?.launchPark;
+      const status=modResumeIdentityText(configured,!!exit&&!!park?.proof?.executable);
       return {state:value.phase,target_revision:value.targetRevision,hold_code:value.code,status_text:exit?
         {zh:status.zh+'不想等的话，'+exitWaitingStep(exit),en:status.en+' To stop waiting, '+exitWaitingStep(exit,false)+'.'}:status,
         user_step:undefined,reason:undefined};

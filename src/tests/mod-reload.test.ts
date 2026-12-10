@@ -10,6 +10,7 @@ import {MOD_RESUME_IDENTITY_HOLD} from '../integration/mod/owned-mod-refresh.js'
 import {fixture,lifecycle} from './support/broker-fixture.js';
 import {registration} from './support/registration.js';
 import {nativeOwnership,saveNativeOwnership} from '../process/owned-native.js';
+import {currentLinuxBootId} from '../process/owned-processes.js';
 import {claudeChildFile} from '../hosts/claude/claude-child.js';
 import {atomicJson} from '../shared/files.js';
 import {processIdentity} from '../process/process.js';
@@ -26,6 +27,9 @@ import {Broker} from '../broker/coordinator.js';
 import {formatGlobalStatus,formatStatus} from '../integration/mcp/presentation.js';
 import {ClaudeAdapter} from '../hosts/claude/adapter.js';
 import type {Endpoint,Peer} from '../types.js';
+import {roomAdminArgs,runRoomAdmin} from '../app/commands/room-command.js';
+import type {RoomCoordinatorPorts} from '../broker/rooms/coordinator.js';
+import {requireExternalTerminal,terminalOriginSchema} from '../hosts/user-origin.js';
 
 const memory=()=>{const values=new Map<string,unknown>();return{setting:<T>(key:string)=>values.get(key) as T|undefined,setSetting:(key:string,value:unknown)=>{values.set(key,value);}};};
 const REV='a'.repeat(16),NEXT='b'.repeat(16);
@@ -942,14 +946,16 @@ test('wake 已复用正在运行的后继但 Mod 未登记时等待同一代次�
   assert.equal(lifecycle(broker).deliveryActivationHold(peer.id),undefined);
 });
 
-for(const changedScope of [false,true])test(`启动器返回无关用户后台句柄时不认领或停止，并暂停原入口（${changedScope?'成员资格变化':'当前资格'}）`,async t=>{
+for(const scenario of ['当前资格','成员资格变化','上次 Linux 启动'])test(`启动器返回无关用户后台句柄时不认领或停止，并暂停原入口（${scenario}）`,
+  {skip:scenario==='上次 Linux 启动'&&process.platform!=='linux'},async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const f=backgroundFixture(t,'room'),{store,peer,broker}=f,life=lifecycle(broker);
+  const changedScope=scenario==='成员资格变化',previousBoot=scenario==='上次 Linux 启动';
   const member=store.rooms.membership(f.group.id,peer.id)!,otherSession='早已存在的用户后台',otherHandle='fedcba98',launchId=randomUUID();
   const other=store.register(registration('claude',otherSession,{state:'ready'}));
   const unrelated={id:otherHandle,sessionId:otherSession,pid:fixtureNative.pid,kind:'background',status:'idle'};
   let reads=0,originalVisible=false,trusted=false;
-  broker.config.claudeCommand=[process.execPath,'不透明启动脚本'];
+  const badInputs=broker.config.claudeCommand=[process.execPath,'不透明启动脚本'];
   f.adapter.wake=async(...args)=>{
     saveNativeOwnership({...nativeOwnership(broker.home,peer.id)!,id:launchId,phase:'intent',handle:otherHandle,native:undefined});
     await f.seedLaunch(...args);throw new BridgeError('resume_identity_mismatch','启动脚本返回其他后台句柄');
@@ -975,10 +981,16 @@ for(const changedScope of [false,true])test(`启动器返回无关用户后台�
   trusted=true;t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
   const projected=f.state();
   assert.equal(projected?.hold_code,MOD_RESUME_IDENTITY_HOLD);
+  assert.ok(projected?.status_text);
   assert.match(projected?.status_text?.zh??'',/启动命令返回了另一个会话.*无法确认.*没有使用也没有结束它.*自动恢复暂停/);
   assert.match(projected?.status_text?.en??'',/cannot confirm this launch created it/);
   assert.match(projected?.status_text?.zh??'',/nxbridge config get hosts\.claude\.command/);
-  assert.doesNotMatch(JSON.stringify(projected),/claude stop|fedcba98|room leave|unpair/);
+  const exit=`nxbridge room leave --room ${f.group.id} --member ${peer.id}`;
+  assert.ok(projected?.status_text?.zh.includes(exit));assert.ok(projected?.status_text?.en.includes(exit));
+  assert.doesNotMatch(JSON.stringify(projected),/claude stop|fedcba98|unpair/);
+  await assert.rejects(life.beginClaudeOpen(store.peer(peer.id),store.cooperationFor(peer.id)!),
+    {code:'claude_mod_restart_pending',message:'这次没有打开。'+projected.status_text.zh,
+      model_message:'This open request did not open a window. '+projected.status_text.en});
   assert.equal(life.deliveryActivationHold(peer.id),'permission_restore_unverified');
   assert.equal(nativeOwnership(broker.home,peer.id)?.sessionId,peer.sessionId);
   assert.equal(nativeOwnership(broker.home,peer.id)?.handle,otherHandle);
@@ -998,7 +1010,26 @@ for(const changedScope of [false,true])test(`启动器返回无关用户后台�
     await assert.rejects(life.prepare(store.peer(peer.id)),{code:'claude_mod_restart_pending'});
     assert.equal(f.starts.length,starts,'更换后台实现不能绕过未核验恢复的保管');
   }finally{release.close();}
-  if(changedScope){store.rooms.leave(f.group.id,peer.id);store.rooms.join(f.group.id,peer.id);}
+  if(changedScope){
+    const terminal={pid:process.pid,procStart:fixtureNative.startedAt,tty:true as const};
+    const {ports}=broker.roomCoordinator as unknown as {ports:RoomCoordinatorPorts};
+    t.mock.method(ports,'authorizeRoster',async(_change:unknown,actor:unknown,raw:{terminal_origin:unknown})=>{
+      assert.equal(actor,undefined);
+      await requireExternalTerminal(terminalOriginSchema.parse(raw.terminal_origin),async()=>({complete:true,reason:'root',ancestors:[fixtureNative]}));
+    });
+    const call=<T>(method:string,params:unknown={})=>broker.dispatch(method,params) as Promise<T>;
+    assert.match(await runRoomAdmin(roomAdminArgs(exit.split(' ').slice(2)),terminal,call),/成员已退出房间/);
+    assert.equal(store.cooperationFor(peer.id),undefined);
+    assert.equal(store.rooms.room(f.group.id)?.archived,false);
+    const detached=f.state()?.status_text;
+    assert.ok(detached);
+    assert.doesNotMatch(JSON.stringify(detached),/自动再试|自动继续|automatically|nxbridge config|room leave|unpair/);
+    const otherRoom=store.rooms.create([peer.id,store.register(registration('agy','另一房间成员')).id]);
+    const rejoined=f.state()?.status_text;
+    assert.ok(rejoined);
+    assert.ok(rejoined?.zh.includes(`nxbridge room leave --room ${otherRoom.id} --member ${peer.id}`));
+    assert.ok(!rejoined.zh.includes(exit));
+  }
   if(!changedScope)broker.config.claudeCommand=undefined;
   originalVisible=true;t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
   if(!changedScope){
@@ -1019,9 +1050,55 @@ for(const changedScope of [false,true])test(`启动器返回无关用户后台�
   assert.equal(store.rooms.message(originalMessage.id)?.body,originalMessage.body);
   assert.equal(store.rooms.delivery({messageId:originalMessage.id,membershipId:member.id})?.attempts,0);
   if(!changedScope){
-    originalVisible=false;t.mock.timers.tick(60000);
+    const key='modReloadRestart:'+peer.id,ledger=(store as unknown as {db:{exec:(sql:string)=>void}}).db;
+    const official=new ClaudeAdapter(broker.config,broker.home);
+    t.after(()=>official.close());
+    f.adapter.observeResumeHandle=proof=>official.observeResumeHandle(proof);
+    const daemon=path.join(broker.home,'daemon.status.json');
+    atomicJson(daemon,{});
+    if(previousBoot){
+      const proof=nativeOwnership(broker.home,peer.id)!,refresh=store.setting<OwnedModRefresh>(key)!;
+      assert.ok(currentLinuxBootId());
+      saveNativeOwnership({...proof,bootId:randomUUID()});
+      store.setSetting(key,{...refresh,source:{...refresh.source,pid:fixtureNative.pid,procStart:fixtureNative.startedAt}});
+      assert.equal(nativeOwnership(broker.home,peer.id),undefined,'上次启动的 PID 和代次可与当前进程完全相同');
+    }
+    const binding=()=>nativeOwnership(broker.home,peer.id,{includePreviousBoot:true});
+    t.mock.timers.tick(60000);await life.schedulePairedRecovery(peer.id,false);
+    assert.equal(binding()?.phase,'unproven','登记损坏不是原会话已退出的证明');
+    assert.ok(f.state()?.status_text?.zh.includes(exit));
+    unlinkSync(daemon);
+    t.mock.timers.tick(60000);
+    ledger.exec(`CREATE TEMP TRIGGER interrupt_handback BEFORE INSERT ON settings WHEN NEW.key='${key}'
+      BEGIN SELECT RAISE(ABORT,'模拟归属提交后账本事务中断'); END`);
+    try{
+      assert.equal(await life.schedulePairedRecovery(peer.id,false),false);
+      assert.equal(binding()?.phase,'failed');
+      assert.equal(store.setting<OwnedModRefresh>(key)?.code,MOD_RESUME_IDENTITY_HOLD);
+      assert.deepEqual(broker.managedRecovery.get(peer.id)?.launchPark,incident?.launchPark);
+    }finally{ledger.exec('DROP TRIGGER interrupt_handback');}
+    const receipt=binding();
+    const observe=t.mock.method(f.adapter,'observeResumeHandle',async()=>undefined);
+    broker.config.claudeCommand=badInputs;
     await life.schedulePairedRecovery(peer.id,false);
-    assert.equal(nativeOwnership(broker.home,peer.id)?.phase,'failed','独立核对原会话无持有者后交回普通恢复');
+    assert.equal(store.setting<OwnedModRefresh>(key)?.code,MOD_RESUME_IDENTITY_HOLD,'恢复原配置会继续保留门禁');
+    assert.equal(observe.mock.callCount(),0,'恢复原配置不发起原生核验');
+    if(previousBoot){
+      broker.config.claudeCommand=[process.execPath,'另一份未核验的启动脚本'];
+      atomicJson(daemon,{});
+      observe.mock.mockImplementation(proof=>official.observeResumeHandle(proof));
+      await life.schedulePairedRecovery(peer.id,false);
+      assert.equal(observe.mock.callCount(),1,'另一份改动必须重新核验');
+      assert.equal(store.setting<OwnedModRefresh>(key)?.code,MOD_RESUME_IDENTITY_HOLD);
+      assert.deepEqual(binding(),receipt,'当前清单未知时保留原回执');
+      unlinkSync(daemon);
+      t.mock.timers.tick(30000);
+    }else broker.config.claudeCommand=undefined;
+    await life.schedulePairedRecovery(peer.id,false);
+    assert.equal(observe.mock.callCount(),previousBoot?2:0);
+    if(previousBoot)assert.notEqual(binding()?.failure,receipt?.failure,'重新核验后登记新输入的回执');
+    else assert.deepEqual(binding(),receipt,'补交账本不重写归属');
+    assert.equal(store.setting<OwnedModRefresh>(key)?.code,'claude_mod_launch_failed');
     assert.equal(broker.managedRecovery.get(peer.id)?.launchPark,undefined);
     assert.equal(broker.managedRecovery.get(peer.id)?.state,'pending');
     assert.equal(f.starts.length,1,'核对和交回本身不提交启动');

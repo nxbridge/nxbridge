@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { existsSync,mkdirSync,readFileSync,writeFileSync } from 'node:fs';
-import { releaseOwnedOfflineStatus,retireUnconfirmedContainers } from '../process/process-cleanup.js';
+import { pruneProcessOwnership,releaseOwnedOfflineStatus,retireUnconfirmedContainers } from '../process/process-cleanup.js';
 import { managedRuntimes,saveManagedRuntime,runtimeFor,removeManagedRuntime } from '../hosts/managed-runtimes.js';
-import { forgetOwnedProcess,ownedProcesses,ownedRecordState,processRegistryDirectory,processRegistryRoot } from '../process/owned-processes.js';
+import { currentLinuxBootId,forgetOwnedProcess,ownedProcesses,ownedRecordState,processRegistryDirectory,processRegistryRoot,recordOwnedProcess } from '../process/owned-processes.js';
 import { managedMarker } from '../install/installation.js';
 import {atomicJson} from '../shared/files.js';
 import { processIdentity } from '../process/process.js';
@@ -27,6 +27,30 @@ test('离线清理只报告无法核验归属的旧套接字，不影响已退�
   const result=await releaseOwnedOfflineStatus(home,DEFAULT_CONFIG);
   assert.equal(result.pending,false);assert.equal(result.notes.length,1);assert.match(result.notes[0]!,/没能核实归属/);
   assert.equal(readFileSync(socket,'utf8'),'原有文件');assert.equal(runtimeFor(home,{id}),undefined);
+});
+
+test('显式 purge 只删除已无关联进程记录的恢复回执观察',async t=>{
+  const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),peerId=randomUUID(),identity=await processIdentity(process.pid);
+  t.after(temp.cleanup);
+  const binding:NativeOwnership={version:1,id:randomUUID(),home,peerId,configHome:home,phase:'unproven',
+    createdAt:Date.now(),sessionId:'原会话',handle:'fedcba98',...(currentLinuxBootId()?{bootId:randomUUID()}:{})};
+  const record=await recordOwnedProcess(home,{role:'claude-native',identity,proof:{kind:'native-session',launchId:binding.id}});
+  t.after(()=>forgetOwnedProcess(record));
+  saveNativeOwnership(binding);
+  const retained=await pruneProcessOwnership(home,true);
+  assert.equal(retained.removed,false);
+  assert.match(retained.notes.join(' '),/恢复回执观察记录.*未证明进程归属/);
+  assert.doesNotMatch(retained.notes.join(' '),/仍有对应进程或用户窗口/);
+  assert.deepEqual(nativeOwnership(home,peerId,{includePreviousBoot:true}),binding);
+  assert.equal(await ownedRecordState(record),'alive');
+  forgetOwnedProcess(record);
+  assert.match((await pruneProcessOwnership(home)).notes.join(' '),/恢复回执观察记录/);
+  assert.deepEqual(nativeOwnership(home,peerId,{includePreviousBoot:true}),binding);
+  const purged=await pruneProcessOwnership(home,true);
+  assert.equal(purged.removed,true);assert.deepEqual(purged.notes,[]);
+  assert.equal(nativeOwnership(home,peerId,{includePreviousBoot:true}),undefined);
+  assert.equal(await ownedProcessState(identity),'alive');
+  for(const suffix of ['.json','.done'])assert.equal(existsSync(path.join(processRegistryRoot(),'retired',binding.id+suffix)),false);
 });
 
 test('离线卸载回收本次空白创建的专用后台并保留预约退出证明',async t=>{
@@ -104,6 +128,24 @@ test('显式撤销未知容器仍保护已知活原生代次和用户窗口引�
       assert.deepEqual(result,{notes:[],peerIds:[]});assert.ok(ownedProcesses(home).records.some(value=>value.id===record.id));assert.ok(runtimeFor(home,{id:runtime.id}));
     }finally{forgetOwnedProcess(record);removeManagedRuntime(runtimeFor(home,{id:runtime.id})!);}
   }
+});
+
+test('容器退役保留单独的恢复回执观察和关联记录',{skip:process.platform!=='win32'},async t=>{
+  const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),peerId=randomUUID();
+  t.after(temp.cleanup);
+  const container=await unknownContainerFixture(home,peerId),identity=await processIdentity(process.pid);
+  const binding:NativeOwnership={version:1,id:container.proof.launchId!,home,peerId,configHome:home,phase:'unproven',
+    createdAt:Date.now(),sessionId:'原会话',handle:'fedcba98'};
+  const sibling=await recordOwnedProcess(home,{role:'claude-native',peerId,identity:{...identity,pid:2147483646,startedAt:'1'},
+    proof:{kind:'native-session',launchId:randomUUID()}});
+  try{
+    saveNativeOwnership(binding);
+    const retired=await retireUnconfirmedContainers(home,{peerId});
+    assert.match(retired.notes.join(' '),/撤销未知容器/);
+    assert.deepEqual(retired.peerIds,[]);
+    assert.deepEqual(ownedProcesses(home).records,[sibling]);
+    assert.deepEqual(nativeOwnership(home,peerId),binding);
+  }finally{forgetOwnedProcess(container);forgetOwnedProcess(sibling);forgetNativeOwnership(binding);}
 });
 
 test('显式退役异步核验期间出现用户绑定、新进程或新运行时，保留新的归属证据',{skip:process.platform!=='win32'},async t=>{

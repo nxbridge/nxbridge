@@ -10,10 +10,29 @@ import { ClaudeAdapter } from '../hosts/claude/adapter.js';
 import { Broker } from '../broker/coordinator.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import { Store } from '../storage/store.js';
-import { beginNativeLaunch, bindNativeLaunch, captureNativeProcess, failNativeLaunch, forgetNativeOwnership, nativeLaunchHandle, nativeOwnership, saveNativeOwnership } from '../process/owned-native.js';
+import { beginNativeLaunch, bindNativeLaunch, captureNativeProcess, failNativeLaunch, forgetNativeOwnership, nativeLaunchHandle, nativeOwnership, nativeSupervisorIdentity, saveNativeOwnership } from '../process/owned-native.js';
 import { hostControlFailure } from '../hosts/host-control.js';
 import {processIdentity} from '../process/process.js';
 import {randomUUID} from 'node:crypto';
+import {atomicJson} from '../shared/files.js';
+
+test('只将原生管理器登记缺失或有效旧代次消失视为没有管理器',async t=>{
+  const home=temporary(t),filename=path.join(home,'daemon.status.json'),identity=await processIdentity(process.pid);
+  const generation=identity.procStartFt??identity.procStart!;
+  assert.equal(await nativeSupervisorIdentity(home),undefined);
+  for(const invalid of [{},{pid:identity.pid},{pid:-1,procStart:generation},{pid:1.5,procStart:generation},
+    {pid:String(identity.pid),procStart:generation},{pid:identity.pid,procStart:42},{pid:identity.pid,procStart:'invalid'},
+    {supervisorPid:identity.pid,pid:identity.pid,procStart:generation}]){
+    atomicJson(filename,invalid);
+    await assert.rejects(nativeSupervisorIdentity(home),{code:'claude_session_unverified'});
+  }
+  writeFileSync(filename,'{','utf8');
+  await assert.rejects(nativeSupervisorIdentity(home,performance.now()),{code:'claude_session_unverified'});
+  atomicJson(filename,{supervisorPid:identity.pid,supervisorProcStart:generation});
+  assert.deepEqual(await nativeSupervisorIdentity(home),identity);
+  atomicJson(filename,{pid:identity.pid,procStart:process.platform==='darwin'?'Mon Jan  1 00:00:00 2024':'1'});
+  assert.equal(await nativeSupervisorIdentity(home),undefined);
+});
 
 test('后台意图登记后权限关闭或提交守卫拒绝均立即结算，不留下每分钟重试的无身份意图',async t=>{
   const home=temporary(t),store=new Store(':memory:'),peer=store.placeholder('claude',home),adapter=new ClaudeAdapter(DEFAULT_CONFIG,home);t.after(()=>{adapter.close();store.close();});

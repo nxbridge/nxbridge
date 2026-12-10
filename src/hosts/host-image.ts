@@ -5,6 +5,14 @@ import {type Host} from '../types.js';
 import { profileVersionSupported } from './host-version.js';
 
 const nativeVersion=/^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/;
+const standaloneClaude=/^(.*)\/\.local\/share\/claude\/versions\/([^/]+)$/;
+function standaloneClaudeLocation(image:string):RegExpExecArray|undefined{
+  const location=standaloneClaude.exec(image);
+  if(location&&nativeVersion.test(location[2]!))return location;
+}
+export function isStandaloneClaudeImage(image:string):boolean{
+  return path.posix.isAbsolute(image)&&!!standaloneClaudeLocation(image);
+}
 interface DesktopLocation {root:string;version:string;layout:'windows'|'macos'}
 export interface DesktopHostImages {version:string;images:string[];architecture?:string;revision:string}
 export interface VerifiedHostImage {image:string;version?:string}
@@ -158,11 +166,11 @@ export function updatedHostEntry(image:string,host:Host):string|undefined{
     candidates=kind==='Cellar'?[base+'/opt/'+pkg+'/'+suffix,base+'/bin/'+host]:[base+'/bin/'+host];
     allowed=relative=>versionedEntry(relative,kind+'/'+pkg+'/',suffix);
   }else{
-    const native=host==='claude'?/^(.*)\/\.local\/share\/claude\/versions\/([^/]+)$/.exec(normalized):undefined;
+    const native=host==='claude'?standaloneClaudeLocation(normalized):undefined;
     if(!native)return;
     base=native[1]!;
     const prefix='.local/share/claude/versions/';
-    candidates=[base+'/.local/bin/claude'];allowed=relative=>relative.startsWith(prefix)&&/^\d+\.\d+\.\d+(?:[-+.][\w.-]+)?$/.test(relative.slice(prefix.length));
+    candidates=[base+'/.local/bin/claude'];allowed=relative=>relative.startsWith(prefix)&&nativeVersion.test(relative.slice(prefix.length));
   }
 
   if(!path.isAbsolute(normalized))return;

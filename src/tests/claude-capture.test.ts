@@ -338,12 +338,21 @@ for(const [label,bound,hasSupervisor] of [['相同启动绑定',true,true],['仅
   test(`归属未变化时正常清理 Claude 后台：${label}`,async t=>{
     const f=await fixture(t),{adapter,sentinel,peer}=await stopFixture(t,f);
     if(!bound)forgetNativeOwnership(f.proof);
-    if(!hasSupervisor)atomicJson(path.join(f.home,'daemon.status.json'),{});
+    if(!hasSupervisor)fs.unlinkSync(path.join(f.home,'daemon.status.json'));
     await adapter.release(peer);
     assert.equal(existsSync(sentinel),hasSupervisor);assert.equal(nativeOwnership(f.home,f.peer.id),undefined);
     assert.ok(!ownedProcesses(f.home).records.some(record=>record.id===f.processProof.id));
     await assertExited(f);
   });
+
+test('原生管理器登记不完整时，释放保留后台且不提交停止',async t=>{
+  const f=await fixture(t),{adapter,sentinel,peer}=await stopFixture(t,f);
+  atomicJson(path.join(f.home,'daemon.status.json'),{supervisorPid:f.identity.pid});
+  await assert.rejects(adapter.release(peer),{code:'claude_session_unverified'});
+  assert.equal(existsSync(sentinel),false);
+  assert.equal(liveProcess(f.identity.pid),true);
+  assert.deepEqual(nativeOwnership(f.home,f.peer.id),f.proof);
+});
 
 test('上次 Linux 启动的回执不能认领或停止复用同一 PID 与代次的 Claude',{skip:process.platform!=='linux'},async t=>{
   const f=await fixture(t),{adapter,sentinel,peer}=await stopFixture(t,f),previous={...f.proof,bootId:'previous-boot'};

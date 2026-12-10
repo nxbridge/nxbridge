@@ -8,6 +8,7 @@ import {readJson,sameDirectory} from '../../shared/files.js';
 import {readJsonAfterWrite} from '../../shared/file-observation.js';
 import {runCli} from '../../process/host-command.js';
 import { prepareOwnedLaunch, recordHostLaunch, selectHostLaunch } from '../host-launch.js';
+import { isStandaloneClaudeImage } from '../host-image.js';
 import { selectSessionLaunch } from '../session-launch.js';
 import {liveProcess,processIdentity,processAncestors,processArguments,matchesProcess,type ProcessIdentity} from '../../process/process.js';
 import type { CommonHostOps, DeliveryMessage, EffectiveModelProfile, HostRuntimeProbe } from '../host-contract.js';
@@ -16,7 +17,7 @@ import { ClaudeReplySockets } from './claude-reply-sockets.js';
 import { claudeBackground, claudeBackgroundMode, requireClaudeBackground, CLAUDE_UNRESOLVED_LAUNCH_NOTICE } from './claude-capability.js';
 import { claudeChild, childCall, ensureClaudeChild, findClaudeChild, stopClaudeChild, type ClaudeChildLaunchCause } from './claude-child.js';
 import {probePeerRuntime} from '../../broker/health/probe.js';
-import { beginNativeLaunch, bindNativeLaunch, captureNativeProcess, failNativeLaunch, forgetNativeOwnership, nativeLaunchHandle, nativeOwnership, nativeOwnershipForSession, nativeSupervisorAvailable, nativeSupervisorIdentity, saveNativeOwnership } from '../../process/owned-native.js';
+import { beginNativeLaunch, bindNativeLaunch, captureNativeProcess, failNativeLaunch, forgetNativeOwnership, isNativeResumeObservation, nativeLaunchHandle, nativeOwnership, nativeOwnershipForSession, nativeSupervisorAvailable, nativeSupervisorIdentity, saveNativeOwnership } from '../../process/owned-native.js';
 import { ownedProcesses, ownedRecordMatchesGeneration, ownedRecordPredatesBoot, predatesLinuxBoot, releaseOwnedProcess, type OwnedProcessRecord } from '../../process/owned-processes.js';
 import { ownedProcessState } from '../../process/process-stop.js';
 import type { NativeOwnership } from '../../process/owned-native.js';
@@ -114,7 +115,7 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
     return childCall(this.home,child,'profile.get');
   }
   async corroborateRegistration(input:RegisterInput,proof:NativeOwnership):Promise<NativeOwnership|undefined>{
-    if(!proof.handle||proof.phase==='unproven'||proof.releasedToUser||predatesLinuxBoot(proof.bootId)||!input.endpoint.pid||!input.endpoint.procStart)return;
+    if(!proof.handle||isNativeResumeObservation(proof)||proof.releasedToUser||predatesLinuxBoot(proof.bootId)||!input.endpoint.pid||!input.endpoint.procStart)return;
     const key=JSON.stringify([proof.id,proof.peerId,proof.handle,proof.configHome,proof.phase,proof.native,input.sessionId,input.endpoint.pid,input.endpoint.procStart]),cached=this.registrationProbes.get(key);if(cached&&cached.until>Date.now())return cached.work;
     let timer:ReturnType<typeof setTimeout>|undefined;const deadline=performance.now()+1500;
     const probe=(async()=>{
@@ -243,7 +244,9 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
   }
   private async officialResumeInventory(proof:NativeOwnership):Promise<NativeAgent[]|undefined>{
     const supervisor=await nativeSupervisorIdentity(proof.configHome);
-    if(!supervisor?.image||!path.isAbsolute(supervisor.image)||!/^claude(?:\.exe)?$/i.test(supervisor.name))return;
+    if(!supervisor)return [];
+    if(!supervisor.image||!path.isAbsolute(supervisor.image)||
+      !/^claude(?:\.exe)?$/i.test(supervisor.name)&&!(process.platform!=='win32'&&isStandaloneClaudeImage(supervisor.image)))return;
 
     const config={...this.config,claudeCommand:undefined,claudeBinary:undefined,claudeHome:proof.configHome};
     const launch=selectHostLaunch('claude',config,{home:this.home,sessionId:proof.sessionId,configHome:proof.configHome,executable:supervisor.image});
@@ -256,7 +259,7 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
   }
 
   async observeResumeHandle(proof:NativeOwnership):Promise<{differentSession:boolean;originalAbsent:boolean}|undefined>{
-    if(!proof.handle||!proof.sessionId||proof.releasedToUser||!['intent','unproven'].includes(proof.phase))return;
+    if(!proof.handle||!proof.sessionId||proof.releasedToUser||proof.phase!=='intent'&&!isNativeResumeObservation(proof))return;
     const agents=await this.officialResumeInventory(proof);
     if(!agents)return;
     const returned=agents.filter(agent=>agent.id===proof.handle);
@@ -348,7 +351,7 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
     control?.guard();
     let binding=nativeOwnership(this.home,peer.id,{includePreviousBoot:true});
 
-    if(binding?.phase==='unproven'){
+    if(isNativeResumeObservation(binding)){
       if(beforeStop||control?.settled)throw new BridgeError('claude_release_pending','未核实恢复回执的进程归属，不能确认原生停止结果。');
       return;
     }

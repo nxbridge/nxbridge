@@ -4,8 +4,8 @@ import { Store } from '../storage/store.js';
 import { CodexAdapter } from '../hosts/codex/adapter.js';
 import { ClaudeAdapter } from '../hosts/claude/adapter.js';
 import { ownedProcessState } from './process-stop.js';
-import { forgetOwnedProcess, ownedProcesses, ownedRecordState, processRegistryDirectory, processRegistryRoot, releaseOwnedProcess, transferOwnedPeerToUser, retireDeadOwnedProcess, migrateRetiredCompletions, purgeableOrphanCompletion } from './owned-processes.js';
-import { forgetNativeOwnership, nativeOwnershipRecords, saveNativeOwnership } from './owned-native.js';
+import { forgetOwnedProcess, ownedProcesses, ownedRecordState, predatesLinuxBoot, processRegistryDirectory, processRegistryRoot, releaseOwnedProcess, transferOwnedPeerToUser, retireDeadOwnedProcess, migrateRetiredCompletions, purgeableOrphanCompletion } from './owned-processes.js';
+import { forgetNativeOwnership, isNativeResumeObservation, nativeOwnershipRecords, saveNativeOwnership } from './owned-native.js';
 import { migrateLegacyOwnership } from './legacy-owned.js';
 import { managedRuntimes, managedRuntimeNativeState, removeManagedRuntime } from '../hosts/managed-runtimes.js';
 import {BridgeError,describeError} from '../shared/errors.js';
@@ -46,7 +46,8 @@ export async function retireUnconfirmedContainers(home:string,options:{peerId?:s
     const undeclared=!containers.some(record=>record.native)&&!relatedRuntimes.some(record=>record.value.pid!==undefined)&&!relatedBindings.some(binding=>binding.native);
     for(const record of unconfirmed){forgetOwnedProcess(record,'explicit-unknown-retirement');notes.push(`已按显式请求撤销未知容器 ${record.identity.pid}/${record.identity.startedAt} 的归属记录；未向该容器发送信号，也未确认组内进程全部退出。`+(undeclared?'此容器未登记原生宿主身份，未声明的 App Server 可能仍在运行；以后重新配对前请核对原宿主。':''));}
     for(const runtime of relatedRuntimes){removeManagedRuntime(runtime);if(runtime.value.peerId)affected.add(runtime.value.peerId);}
-    for(const binding of relatedBindings){forgetNativeOwnership(binding);affected.add(binding.peerId);}
+
+    for(const binding of relatedBindings.filter(binding=>!isNativeResumeObservation(binding))){forgetNativeOwnership(binding);affected.add(binding.peerId);}
     for(const id of peers)affected.add(id);
   }
   const remaining=ownedProcesses(home).records,remainingRuntimes=managedRuntimes(home),remainingBindings=nativeOwnershipRecords(home);
@@ -118,12 +119,20 @@ export async function pruneProcessOwnership(home:string,purge=false):Promise<{di
     }catch(error){notes.push(`进程 ${record.identity.pid} 的归属清理未完成：${describeError(error)}`);}
   }
   let bindings:ReturnType<typeof nativeOwnershipRecords>=[];
-  try{bindings=nativeOwnershipRecords(home,(_peerId,note)=>notes.push(note));}catch(error){notes.push('原生后台归属无法完整读取，保留证据：'+describeError(error));}
+  try{bindings=nativeOwnershipRecords(home,(_peerId,note)=>notes.push(note),{includePreviousBoot:true});}catch(error){notes.push('原生后台归属无法完整读取，保留证据：'+describeError(error));}
   for(const binding of bindings){
     try{
-    const records=ownedProcesses(home).records.filter(value=>value.peerId===binding.peerId);
-    if(!records.length&&(binding.releasedToUser&&purge||binding.phase==='bound'&&binding.native&&await ownedProcessState(binding.native)==='dead'))forgetNativeOwnership(binding);
-    else notes.push(`保留 Claude ${binding.peerId} 的启动归属：${binding.phase==='intent'?'启动结果尚未核验':'仍有对应进程或用户窗口'}。`);
+      if(isNativeResumeObservation(binding)){
+        const remaining=ownedProcesses(home);
+        if(purge&&!remaining.notes.length&&!remaining.records.some(record=>record.peerId===binding.peerId||record.proof.launchId===binding.id))
+          forgetNativeOwnership(binding);
+        else notes.push(`保留 Claude ${binding.peerId} 的恢复回执观察记录：回执未证明进程归属，也未作为停止依据。`);
+        continue;
+      }
+      if(predatesLinuxBoot(binding.bootId))continue;
+      const records=ownedProcesses(home).records.filter(value=>value.peerId===binding.peerId);
+      if(!records.length&&(binding.releasedToUser&&purge||binding.phase==='bound'&&binding.native&&await ownedProcessState(binding.native)==='dead'))forgetNativeOwnership(binding);
+      else notes.push(`保留 Claude ${binding.peerId} 的启动归属：${binding.phase==='intent'?'启动结果尚未核验':'仍有对应进程或用户窗口'}。`);
     }catch(error){notes.push(`Claude ${binding.peerId} 的归属清理未完成：${describeError(error)}`);}
   }
   try{migrateRetiredCompletions(home);}catch(error){notes.push('已退出容器的完成凭据迁移未完成：'+describeError(error));}

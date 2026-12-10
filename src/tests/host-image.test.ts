@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
 import { temporaryAlias } from './support/temporary.js';
-import { relaunchHostImage, updatedHostEntry } from '../hosts/host-image.js';
+import { isStandaloneClaudeImage, relaunchHostImage, updatedHostEntry } from '../hosts/host-image.js';
 
 test('原安装自更新后只追随同渠道稳定入口，不借用 PATH、其他安装或越界链接',t=>{
   const root=temporaryAlias(t),old=path.join(root,'Cellar','codex','0.164.0','bin','codex'),current=path.join(root,'Cellar','codex','0.166.0'),opt=path.join(root,'opt');mkdirSync(path.join(current,'bin'),{recursive:true});mkdirSync(opt);writeFileSync(path.join(current,'bin','codex'),'原生入口','utf8');symlinkSync(current,path.join(opt,'codex'),process.platform==='win32'?'junction':'dir');
@@ -15,6 +15,14 @@ test('Claude 官方原生版本目录接续自身入口，任意自定义版本�
   const root=temporaryAlias(t),versions=path.join(root,'.local','share','claude','versions'),bin=path.join(root,'.local','bin');mkdirSync(versions,{recursive:true});mkdirSync(bin);const current=path.join(versions,'2.1.34');writeFileSync(current,'原生入口','utf8');symlinkSync(current,path.join(bin,'claude'));
   assert.equal(updatedHostEntry(path.join(versions,'2.1.30'),'claude'),path.join(bin,'claude'));assert.equal(updatedHostEntry(path.join(root,'custom','2.1.30'),'claude'),undefined);
   assert.equal(relaunchHostImage('C:\\tools\\codex.exe.old.123','codex','win32'),'C:\\tools\\codex.exe');
+});
+
+test('Claude 原生版本号作为映像文件名时只接受官方独立安装路径',()=>{
+  assert.equal(isStandaloneClaudeImage("/Users/example1/.local/share/claude/versions/2.1.34"),true);
+  assert.equal(isStandaloneClaudeImage("/home/example1/.local/share/claude/versions/2.1.34"),true);
+  for(const image of ["/Users/example1/custom/2.1.34","/Users/example1/.local/share/claude/versions/2.1.34.bak",
+    "/Users/example1/.local/share/other/versions/2.1.34",'.local/share/claude/versions/2.1.34'])
+    assert.equal(isStandaloneClaudeImage(image),false);
 });
 
 test('daemon 接续自身 current，VS Code 只认正式安装清单',t=>{
