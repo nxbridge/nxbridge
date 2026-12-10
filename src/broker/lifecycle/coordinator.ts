@@ -838,8 +838,9 @@ export class BrokerLifecycleCoordinator {
       if(peer.owner==='nxbridge'&&peer.sessionId)incident=this.recoveryIncident(peer);
       if(incident){
         const refresh=this.ownedModRefresh(peer);
-        if(refresh&&this.modRefreshRecoveryIncident(peer,refresh))
-          writeOwnedModRefresh(store,peer.id,{...refresh,failureCause:(error as BridgeError|null)?.code});
+        const failureCause=(error as BridgeError|null)?.code;
+        if(refresh&&refresh.failureCause!==failureCause&&this.modRefreshRecoveryIncident(peer,refresh))
+          writeOwnedModRefresh(store,peer.id,{...refresh,failureCause});
         if(recoveryPrecondition(error))this.services.managedRecovery.blocked(incident,error,parkLaunchFailure(error,this.environment.home,this.environment.config,peer,incident.configHome,incident.proof));
         else if(!['recovery_backoff','recovery_exhausted','recovery_rate_limited','recovery_not_exhausted'].includes((error as BridgeError).code)){
           const migration=this.transportMigrations.get(peer.id),interrupted=migration?.sessionId===peer.sessionId&&migration.attempts>0&&['unknown','restarting'].includes(migration.state);
@@ -1628,10 +1629,11 @@ export class BrokerLifecycleCoordinator {
     };
     const save=(phase:OwnedModRefresh['phase'],patch:Partial<OwnedModRefresh>={})=>{
       if(!scopeCurrent())return;
-      value={...value!,phase,at:phase===value!.phase?value!.at:Date.now(),code:undefined,reason:undefined,
+      const next={...value!,phase,at:phase===value!.phase?value!.at:Date.now(),code:undefined,reason:undefined,
         ...(phase!==value!.phase?{retryAt:undefined,retries:undefined}:{}),
         failureSource:undefined,failureCause:undefined,...patch};
-      writeOwnedModRefresh(store,id,value);
+      if(JSON.stringify(next)!==JSON.stringify(value))writeOwnedModRefresh(store,id,next);
+      value=next;
     };
     const retryLater=(code:string|undefined,reason:string|undefined)=>{
       const retries=Math.min((value!.retries??0)+1,5),retryAt=Date.now()+Math.min(60000,5000*2**(retries-1));

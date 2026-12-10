@@ -298,8 +298,17 @@ export async function retireCodexRecycleOld(home:string,old:CodexRecycleGenerati
   const [ownersState,unattested]=await Promise.all([Promise.all(scope.map(ownedRecordState)),
     Promise.all((work?.unattested??[]).map(holder=>ownedProcessState({pid:holder.pid,startedAt:holder.procStart})))]);
   const leftover=unattested.filter(state=>state==='alive').length;
-  if(unattested.some(state=>state!=='dead')||ownersState.some(state=>state!=='dead')||record&&await managedRuntimeState(home,record.value)!=='dead')
-    throw Object.assign(new BridgeError('codex_recycle_old_holder','原后台还有未核验结束的监督进程或后代，暂停恢复同一会话。'),{leftover});
+  const unresolved=unattested.some(state=>state!=='dead')||ownersState.some(state=>state!=='dead');
+  const runtimeState=!unresolved&&record?await managedRuntimeState(home,record.value):undefined;
+  if(unresolved||runtimeState&&runtimeState!=='dead')
+    throw Object.assign(new BridgeError('codex_recycle_old_holder','原后台还有未核验结束的监督进程或后代，暂停恢复同一会话。'),{
+      leftover,oldHolderEvidence:{
+        owners:scope.map((owner,index)=>({role:owner.role,pid:owner.identity.pid,procStart:owner.identity.startedAt,
+          container:owner.posixGroup?'posix_group':owner.windowsJob?'windows_job':undefined,state:ownersState[index]})),
+        unattested:work?.unattested?.map(({pid,procStart,role,parentPid},index)=>({pid,procStart,role,parentPid,state:unattested[index]})),
+        runtime:record&&{state:runtimeState??'not_checked',nativeExited:record.value.nativeExited,wrapperPid:record.value.wrapperPid,wrapperProcStart:record.value.wrapperProcStart}
+      }
+    });
   guard();
   for(const owner of scope){
     if(!owners(home,old).some(current=>current.id===owner.id))continue;

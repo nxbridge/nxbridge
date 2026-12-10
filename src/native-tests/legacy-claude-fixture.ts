@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import { ClaudeAdapter } from '../hosts/claude/adapter.js';
 import { Store } from '../storage/store.js';
+import {preSubmitError,retryStorageReceipt} from '../storage/storage-errors.js';
 import type { BridgeConfig } from '../types.js';
 import { prepareOwnedLaunch, selectHostLaunch } from '../hosts/host-launch.js';
 import { beginNativeLaunch, saveNativeOwnership, nativeLaunchHandle, bindNativeLaunch } from '../process/owned-native.js';
@@ -14,9 +15,23 @@ import {psEnvironment} from '../process/posix/posix-process.js';
 
 
 export async function pairLegacyClaude(home:string,cwd:string,config:BridgeConfig,sourceId:string):Promise<void>{
-  const store=new Store(path.join(home,'nxbridge.db')),adapter=new ClaudeAdapter(config,home),configHome=config.claudeHome!;
+  const adapter=new ClaudeAdapter(config,home),configHome=config.claudeHome!;
+
+  const writeLedger=async<T>(work:(store:Store)=>T):Promise<T>=>{
+    let result!:T;
+    await retryStorageReceipt(()=>{
+      let store:Store|undefined,entered=false;
+      try{
+        store=Store.openMaintenance(path.join(home,'nxbridge.db'));
+        const ledger=store;
+        result=ledger.transaction(()=>{entered=true;return work(ledger);});
+      }catch(error){throw entered?error:preSubmitError(error,'legacy_claude_fixture','prepare');}
+      finally{store?.close();}
+    });
+    return result;
+  };
   try{
-    const peer=store.placeholder('claude',cwd),launch=await prepareOwnedLaunch(selectHostLaunch('claude',config,{home,cwd}));
+    const peer=await writeLedger(store=>store.placeholder('claude',cwd)),launch=await prepareOwnedLaunch(selectHostLaunch('claude',config,{home,cwd}));
     let ownership=await beginNativeLaunch(home,peer,configHome);
     launch.env.NXBRIDGE_OWNED_LAUNCH='claude:'+ownership.id;launch.env.NXBRIDGE_MANAGED_PEER=peer.id;
     const output=await runCli('claude',['--bg','--name','legacy-messaging-'+peer.id],{home,config,cwd,launch,timeout:30000});
@@ -43,6 +58,6 @@ export async function pairLegacyClaude(home:string,cwd:string,config:BridgeConfi
         }
       }else{assert.ok(Date.now()<until,'既有后台夹具未就绪');await delay(100);}
     }
-    store.updatePeer(peer.id,{sessionId:ownership.sessionId});store.pair(peer.id,sourceId);
-  }finally{adapter.close();store.close();}
+    await writeLedger(store=>{store.updatePeer(peer.id,{sessionId:ownership.sessionId});store.pair(peer.id,sourceId);});
+  }finally{adapter.close();}
 }

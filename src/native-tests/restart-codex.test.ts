@@ -18,9 +18,9 @@ import {delay} from '../shared/time.js';
 import {ensureHome,removeOwnedSocket} from '../ipc/home.js';
 import {codexSocketAlias,codexSocketTargetMissing} from '../ipc/unix-socket.js';
 import {PACKAGE_ROOT} from '../shared/package-location.js';
-import {codexArguments,liveProcess,processAncestors,processIdentity} from '../process/process.js';
+import {codexArguments,liveProcess,processAncestors,processDescendants,processIdentity} from '../process/process.js';
 import {ownedProcessState} from '../process/process-stop.js';
-import {releaseOwnedProcess,rememberOwnedChild} from '../process/owned-processes.js';
+import {ownedContainerComplete,ownedProcesses,releaseOwnedProcess,rememberOwnedChild} from '../process/owned-processes.js';
 import {windowsHookIdentityHelper} from '../process/windows/windows-hook-identity.js';
 import {BridgeError,RuntimeRecoveryHold} from '../shared/errors.js';
 import { FakeAdapter } from '../tests/support/fake-adapter.js';
@@ -437,14 +437,28 @@ await server.connect(new StdioServerTransport());
     await wait(()=>requests.length>beforeActive&&store.peer(peer.id).state==='busy');
   }
   const beforeRecycle=requests.length;
-  const wedge=t.mock.method(codex,'attach',async()=>{throw new RuntimeRecoveryHold('native_thread_wedged','隔离测试：原生串行队列不可用');});
-  try{await assert.rejects(lifecycle.prepare(store.peer(peer.id)),{code:'native_thread_wedged'});}finally{wedge.mock.restore();}
-  assert.equal((store.setting<{trigger:string}>('codexRecycleCandidate:'+peer.id))?.trigger,'native_thread_wedged',
-    JSON.stringify({endpointRuntime:recycleSource.runtimeId,record:runtimeFor(home,{peerId:peer.id})?.value.sessionId,session:peer.sessionId}));
-  assert.ok((await restored.request('thread/loaded/list',{limit:100})).data.includes(peer.sessionId),'隔离回收触发时，旧会话必须仍在原生后台驻留');
   let recycleStatus:ReturnType<typeof lifecycle.recoveryStatus>;
   let acceptedRevision:string|undefined;
+  const retireFailures:{at:number;code?:string;message:string;evidence?:unknown}[]=[];
+  const recycleHost=codex.recycleHost.bind(codex);
+  const traceRetire=t.mock.method(codex,'recycleHost',(...args:Parameters<typeof recycleHost>)=>{
+    const host=recycleHost(...args),retireOld=host.retireOld;
+    host.retireOld=async(...input)=>{
+      try{await retireOld(...input);}
+      catch(error){
+        if(error instanceof Error)retireFailures.push({at:Date.now(),code:error instanceof BridgeError?error.code:undefined,message:error.message,
+          evidence:(error as {oldHolderEvidence?:unknown}).oldHolderEvidence});
+        throw error;
+      }
+    };
+    return host;
+  });
   try{
+    const wedge=t.mock.method(codex,'attach',async()=>{throw new RuntimeRecoveryHold('native_thread_wedged','隔离测试：原生串行队列不可用');});
+    try{await assert.rejects(lifecycle.prepare(store.peer(peer.id)),{code:'native_thread_wedged'});}finally{wedge.mock.restore();}
+    assert.equal((store.setting<{trigger:string}>('codexRecycleCandidate:'+peer.id))?.trigger,'native_thread_wedged',
+      JSON.stringify({endpointRuntime:recycleSource.runtimeId,record:runtimeFor(home,{peerId:peer.id})?.value.sessionId,session:peer.sessionId}));
+    assert.ok((await restored.request('thread/loaded/list',{limit:100})).data.includes(peer.sessionId),'隔离回收触发时，旧会话必须仍在原生后台驻留');
     await wait(async()=>{
       await broker.pump();recycleStatus=lifecycle.recoveryStatus(store.peer(peer.id));
       const revision=recycleStatus?.recycle?.revision;
@@ -455,7 +469,25 @@ await server.connect(new StdioServerTransport());
       }
       return recycleStatus?.recycle?.phase==='ready';
     });
-  }catch(error){t.diagnostic(JSON.stringify(recycleStatus));throw error;}
+  }catch(error){
+    const timings=store.events(0,10000).filter(event=>event.type==='codex.restart.timing').map(event=>event.data as CodexRestartTiming);
+    const pendingGroups=ownedProcesses(home).records.filter(owner=>owner.proof.launchId===recycleSource.runtimeId&&owner.posixGroup);
+    const groups=await Promise.all(pendingGroups.map(async owner=>{
+      const {pid,startedAt}=owner.identity;
+      const members=await processDescendants(owner.identity,owner)
+        .then(rows=>rows.map(({pid,parentPid,name,startedAt,state})=>({pid,parentPid,name,startedAt,state})))
+        .catch(error=>({error:String(error)}));
+      return{pid,startedAt,complete:ownedContainerComplete(owner),members};
+    }));
+    const oldLog=path.join(home,'run','codex-'+recycleSource.runtimeId+'.log');
+    const supervisorErrors=existsSync(oldLog)?readFileSync(oldLog,'utf8').split(/\r?\n/)
+      .filter(line=>/原生宿主状态暂不可核验|无法解析进程身份|Command failed: \/(bin\/ps|usr\/bin\/pgrep)/.test(line)).slice(-5):[];
+    t.diagnostic(JSON.stringify({recycleStatus,groups,supervisorErrors,timings:timings.filter(value=>value.incidentId===recycleStatus?.incident_id)}));
+    throw error;
+  }finally{
+    traceRetire.mock.restore();
+    if(retireFailures.length)t.diagnostic(JSON.stringify({retireFailures}));
+  }
   const recycled=store.endpoint(peer.id)!;pids.add(recycled.pid!);addresses.add(recycled.address);
   assert.notEqual(recycled.pid,recycleSource.pid);
   assert.equal(store.peer(peer.id).sessionId,peer.sessionId);
