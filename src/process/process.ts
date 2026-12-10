@@ -67,14 +67,16 @@ export async function processAncestors(pid:number,depth=1,timeout=10000):Promise
 }
 
 let ownIdentity:Promise<ProcessIdentity>|undefined;
-export async function processIdentity(pid: number): Promise<ProcessIdentity> {
+export function processIdentity(pid:number):Promise<ProcessIdentity>;
+export function processIdentity(pid:number,options:{deadline?:number}):Promise<ProcessIdentity>;
+export async function processIdentity(pid:number,options?:{deadline?:number}):Promise<ProcessIdentity> {
   const read=async()=>{
-    const result = (await processAncestors(pid))[0];
+    const result = (await processAncestors(pid,1,remainingTime(options?.deadline,10000)))[0];
     if (!result) throw new BridgeError('process_missing', '会话进程已经结束。');
     return result;
   };
 
-  if(pid!==process.pid)return read();
+  if(pid!==process.pid||options?.deadline!==undefined)return read();
   if(!ownIdentity){ownIdentity=read();void ownIdentity.catch(()=>{ownIdentity=undefined;});}
   return ownIdentity;
 }
@@ -191,8 +193,10 @@ const probeBatches=new Map<number,ProbeRequest[]>();
 const probeDiagnostics:{batches:number;requests:number;nativeQueries:number;nativeDurationMs:number;last?:{at:number;durationMs:number;pidCount:number;outcome:'ok'|'timeout'|'failed';code?:string}}={batches:0,requests:0,nativeQueries:0,nativeDurationMs:0};
 export const processProbeStatus=()=>({...probeDiagnostics,...(probeDiagnostics.last?{last:{...probeDiagnostics.last}}:{})});
 
-export function probeProcesses(records:{pid:number;procStart:string}[],timeout=1500):Promise<ProbeState[]>{
+export function probeProcesses(records:{pid:number;procStart:string}[],timeout=1500,deadline?:number):Promise<ProbeState[]>{
   if(!records.length)return Promise.resolve([]);probeDiagnostics.requests++;
+
+  if(deadline!==undefined)return probeProcessesNow(records,timeout,deadline);
   return new Promise((resolve,reject)=>{
     const pending=probeBatches.get(timeout);if(pending){pending.push({records,resolve,reject});return;}
     const batch:ProbeRequest[]=[{records,resolve,reject}];probeBatches.set(timeout,batch);
@@ -203,7 +207,7 @@ export function probeProcesses(records:{pid:number;procStart:string}[],timeout=1
   });
 }
 
-async function probeProcessesNow(records:{pid:number;procStart:string}[],timeout:number):Promise<ProbeState[]>{
+async function probeProcessesNow(records:{pid:number;procStart:string}[],timeout:number,deadline?:number):Promise<ProbeState[]>{
   if(!records.length)return[];
   const identities=new Map<number,{generation:string;ticks?:string;localTicks?:string}>(),missing=new Set<number>();
   const valid=(pid:number)=>Number.isSafeInteger(pid)&&pid>0;
@@ -211,7 +215,7 @@ async function probeProcessesNow(records:{pid:number;procStart:string}[],timeout
   if(process.platform==='win32'&&pids.length){
     const began=performance.now();
     try{
-      for(const row of await readWindowsProcessGenerations(pids,timeout))if(row.missing)missing.add(row.pid);else if(row.generation)identities.set(row.pid,{generation:row.generation,ticks:row.ticks,localTicks:row.localTicks});
+      for(const row of await readWindowsProcessGenerations(pids,remainingTime(deadline,timeout)))if(row.missing)missing.add(row.pid);else if(row.generation)identities.set(row.pid,{generation:row.generation,ticks:row.ticks,localTicks:row.localTicks});
       probeDiagnostics.last={at:Date.now(),durationMs:performance.now()-began,pidCount:pids.length,outcome:'ok'};
     }catch(error){
       const detail=error as {killed?:boolean;code?:string};probeDiagnostics.last={at:Date.now(),durationMs:performance.now()-began,pidCount:pids.length,outcome:detail.killed||detail.code==='ETIMEDOUT'||detail.code==='timeout'?'timeout':'failed',...(typeof detail.code==='string'?{code:detail.code}:{})};
@@ -222,7 +226,7 @@ async function probeProcessesNow(records:{pid:number;procStart:string}[],timeout
     }
   }else{
     await Promise.all(pids.map(async pid=>{
-      try{const identity=await processIdentity(pid);if(['Z','X'].includes(identity.state??''))missing.add(pid);else identities.set(pid,{generation:identity.startedAt});}
+      try{const identity=await processIdentity(pid,{deadline});if(['Z','X'].includes(identity.state??''))missing.add(pid);else identities.set(pid,{generation:identity.startedAt});}
       catch(error){if((error as BridgeError).code==='process_missing')missing.add(pid);}
     }));
   }

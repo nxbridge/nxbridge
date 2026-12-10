@@ -1557,10 +1557,10 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
       },
       inspectOld:old=>this.inspectRecycleOld(old),
       stop:(old,deadline,_guard,markSignal,force)=>stopCodexRecycleOld(home,old,deadline,markSignal,force),
-      retireOld:async(old,guard,work)=>{
+      retireOld:async(old,guard,work,drainUntil)=>{
         guard();
         this.clients.get(old.endpoint)?.close();
-        this.reportSocketCleanup(await retireCodexRecycleOld(home,old,guard,work));
+        this.reportSocketCleanup(await retireCodexRecycleOld(home,old,guard,work,drainUntil));
       },
       prepareLaunch:async source=>{
         if(!source.launch)throw new BridgeError('launch_provenance_missing','原启动记录不完整，未启动替代后台。');

@@ -43,13 +43,15 @@ type Basis=CodexRecycleBasis;
 interface Attempt extends Basis { id:string; at:number; stopDeadline:number; ledger:CodexRecycleLedger }
 interface StopRetry { reason:string; basis?:Basis }
 type StopRequested = { phase:'stop_requested'; attempt:Attempt; signal?:'unsubmitted'|'possibly_submitted'; stopRetry?:StopRetry };
-type Stopped = { phase:'stopped'; attempt:Attempt };
+type Stopped = { phase:'stopped'; attempt:Attempt; drainUntil?:number };
 type LaunchRequested = { phase:'launch_requested'; attempt:Attempt; launch:CodexRecycleLaunch };
 type Verifying = { phase:'verifying'; attempt:Attempt; launch:CodexRecycleLaunch; fresh:CodexRecycleGeneration; resumeSubmitted:boolean };
 type Consumed = StopRequested | Stopped | LaunchRequested | Verifying;
 type Retiring = { phase:'retiring'; verification:Verifying; failure:{code:string;reason:string} };
 const deadlineReason={alive:'停止期限已过，原进程仍在运行。',dead:'停止期限已过，已确认原进程退出，替代后台尚未启动。',
   unknown:'停止期限已过，原进程的退出结果仍未确认。'};
+
+const ownedDrainMs=5000;
 export type CodexRecycleOperation = Stage & (
   | { phase:'observing'; basis?:Basis; retrySample?:string }
   | { phase:'awaiting_partner'; basis:Basis; retrySample?:string }
@@ -74,7 +76,7 @@ export interface CodexRecyclePorts {
   persistProfile(evidence:Available):void;
   inspectOld(old:CodexRecycleGeneration):Promise<'alive'|'dead'|'unknown'>;
   stop(old:CodexRecycleGeneration,deadline:number,guard:()=>void,markSignal:()=>void,force:boolean):Promise<void>;
-  retireOld(old:CodexRecycleGeneration,guard:()=>void,work:CodexRecycleWork):Promise<void>;
+  retireOld(old:CodexRecycleGeneration,guard:()=>void,work:CodexRecycleWork,drainUntil?:number):Promise<void>;
   prepareLaunch(profile:CodexRecycleProfileRef):Promise<CodexRecycleLaunch>;
   launch(intent:CodexRecycleLaunch,guard:()=>void,profile:CodexRecycleProfileRef):Promise<void>;
   inspectLaunch(intent:CodexRecycleLaunch):Promise<
@@ -425,12 +427,14 @@ export class CodexRecycle {
             commit(stopping,()=>this.recovery.recordRecycle(incident.peerId,this.now()));
           },!!attempt.acceptance&&busy(attempt.decision.work));
           guard();
+          stage=stopping;
         }
-        stage={phase:'stopped',attempt:stage.attempt};commit(stage);
+        stage={phase:'stopped',attempt:stage.attempt,
+          ...(stage.signal==='possibly_submitted'?{drainUntil:Math.min(stage.attempt.stopDeadline,this.now()+ownedDrainMs)}:{})};commit(stage);
       }
       if(stage.phase==='stopped'){
         const {attempt}=stage;
-        try{await ports.retireOld(attempt.old,guard,attempt.decision.work);guard();}
+        try{await ports.retireOld(attempt.old,guard,attempt.decision.work,stage.drainUntil);guard();}
         catch(error){fail(error,stage);return result();}
         let launch:CodexRecycleLaunch;
         try{launch=await ports.prepareLaunch(attempt.profile);guard();}

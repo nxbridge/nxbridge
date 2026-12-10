@@ -542,6 +542,14 @@ for(const leftover of [undefined,2])test(`${leftover===undefined?'无法确认':
   assert.match(notices[0]!.message,leftover===undefined?/processes it started may still be running \(not confirmed gone\)/:/2 processes it started are still running and unattested/);
   assert.ok(notices[0]!.message.includes(RECYCLE_CLEANUP_USER_STEP));
   assert.deepEqual(f.effects,{stops:1,launches:0,subscriptions:0});
+  const old=f.recovery.get(f.peer.id)!,stage=old.recycle;
+  assert.ok(stage?.phase==='held'&&stage.paused?.phase==='stopped');
+
+  delete stage.paused.drainUntil;f.store.setSetting('managedRecovery:'+f.peer.id,old);f.store.deactivate(f.peer.id);
+  f.retireHook();f.reopenControl(true);await f.control.advance(f.peer);
+  assert.equal(f.recovery.get(f.peer.id)?.recycle?.phase,'ready');
+  assert.equal(f.delivery.peek(f.pair.id,f.sender.id).some(notice=>notice.kind?.startsWith('codex_recycle_held:')),false);
+  assert.deepEqual(f.effects,{stops:1,launches:1,subscriptions:1});
 });
 
 test('普通接续从长输出之前找回持久回执，只通知一次仍未确认的原消息',async t=>{

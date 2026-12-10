@@ -449,11 +449,15 @@ test('核对替代进程期间授权消失时保留可见阻塞和原启动记�
 
 test('旧进程退出后 broker 停止，恢复时沿用同一尝试继续启动',async()=>{
   const f=fixture(),retire=f.ports.retireOld;
-  f.ports.retireOld=async(_old,guard)=>{f.authority(false);guard();};
+  let drainUntil:number|undefined;
+  f.ports.retireOld=async(_old,guard,_work,until)=>{drainUntil=until;f.authority(false);guard();};
   await f.run();const held=f.want('held');
   assert.ok(held.phase==='held'&&held.paused?.phase==='stopped'&&codexRecycleFenced(f.current()));
+  assert.equal(held.paused.drainUntil,6000);assert.equal(drainUntil,6000);
   assert.equal(codexRecycleFenced({...f.current(),state:'closed'}),false);
-  f.tick(60000);f.authority(true);f.ports.retireOld=retire;f.restore();await f.run();f.want('ready');
+  f.tick(60000);f.authority(true);
+  f.ports.retireOld=async(...args)=>{assert.equal(args[3],drainUntil);await retire(...args);};
+  f.restore();await f.run();f.want('ready');
   assert.deepEqual(f.seen.effects,['profile','stop','retire','launch','resume']);
 });
 

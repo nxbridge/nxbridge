@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { spawnPosixSupervisor } from '../process/posix/posix-supervisor.js';
+import { spawnPosixSupervisor, startPosixNative } from '../process/posix/posix-supervisor.js';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -15,6 +15,7 @@ import { managedMarker } from '../install/installation.js';
 import { processIdentity } from '../process/process.js';
 import { CodexAdapter,connectAppServer } from '../hosts/codex/adapter.js';
 import { verifyCodexNativeGeneration } from '../hosts/codex/codex-isolation.js';
+import { codexRecycleRuntimeGeneration, retireCodexRecycleOld } from '../hosts/codex/codex-recycle.js';
 import {BridgeError} from '../shared/errors.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import { Store } from '../storage/store.js';
@@ -416,6 +417,45 @@ test('包装器先退出时仍保留活跃容器，显式释放会回收其后�
   assert.equal(await adapter.releaseRuntime([],saved.endpoint),undefined);
   assert.equal(await ownedProcessState(wrapper.identity),'dead');assert.equal(await ownedProcessState(descendant),'dead');assert.equal(runtimeFor(home,{peerId:'a'}),undefined);
   await pruneDeadProcessRecords(home);assert.equal(runtimeFor(home,{peerId:'b'})?.value.error,b.error);
+});
+
+test('回收等待已交接容器自行排空，保留未分类进程并中止归属变更后的清理',{timeout:30000},async t=>{
+  if(!await requireIndependentWindows(t))return;
+  const home=temporary(t);await ensureHome(home);
+  const ready=path.join(home,'native.json'),exit=path.join(home,'exit-native');
+  const nativeSource="const fs=require('node:fs');setInterval(()=>{if(fs.existsSync(process.argv[1]))process.exit(0);},25);";
+
+  const args=['-e',`const{spawn}=require('node:child_process'),fs=require('node:fs');const native=spawn(process.execPath,['-e',${JSON.stringify(nativeSource)},process.argv[2]],{stdio:'ignore',windowsHide:true});process.on('SIGTERM',()=>setTimeout(()=>process.exit(0),750));const result=JSON.stringify({pid:native.pid});fs.writeFileSync(process.argv[1]+'.tmp',result);fs.renameSync(process.argv[1]+'.tmp',process.argv[1]);setInterval(()=>{},1000);`,ready,exit];
+  const runtime=record(home,'recycle',{endpoint:'ws://127.0.0.1:12345',state:'ready',dedicated:true,configHome:home});
+  const group=process.platform!=='win32';
+  const supervisor=group?spawnPosixSupervisor(process.execPath,args,{stdio:'ignore',waitForNative:true,home,startGated:true}):undefined;
+  const owner=supervisor?await rememberOwnedChild(home,supervisor,'codex-runtime',{peerId:runtime.peerId,posixGroup:true},runtime.id):
+    await launchIndependentWindows({home,executable:process.execPath,args,cwd:home,env:process.env,logfile:path.join(home,'wrapper.log'),role:'codex-runtime',peerId:runtime.peerId,launchId:runtime.id});
+  assert.ok(owner);
+  t.after(()=>releaseOwnedProcess(owner));
+  if(supervisor)await startPosixNative(supervisor);
+  const deadline=Date.now()+5000;
+  while(!existsSync(ready)){assert.ok(Date.now()<deadline,'原生进程未启动');await delay(20);}
+  const native=await processIdentity(JSON.parse(readFileSync(ready,'utf8')).pid);
+  await declareOwnedNative(owner,native);
+  Object.assign(runtime,{pid:native.pid,procStart:native.startedAt,wrapperPid:owner.identity.pid,wrapperProcStart:owner.identity.startedAt});
+  saveManagedRuntime(home,runtime);
+  const old=codexRecycleRuntimeGeneration(runtime);
+  writeFileSync(exit,'退出','utf8');
+  const exitDeadline=Date.now()+5000;
+  while(await ownedProcessState(native)!=='dead'){assert.ok(Date.now()<exitDeadline,'原生进程未退出');await delay(20);}
+  if(group)assert.equal(await ownedRecordState(owner),'alive','夹具必须实际覆盖仍在排空的 POSIX 容器');
+  const remaining=await processIdentity(process.pid);
+  await assert.rejects(retireCodexRecycleOld(home,old,()=>{},{activeTurnIds:[],progress:'unknown',roles:['node'],unresolved:[],
+    unattested:[{pid:remaining.pid,procStart:remaining.startedAt,role:'node'}]},Date.now()+5000),
+  {code:'codex_recycle_old_holder',leftover:1});
+  assert.ok(runtimeFor(home,{id:old.runtimeId}),'未分类进程存活时必须保留恢复记录');
+  const authorityChanged=new BridgeError('incident_changed','回收归属已经改变。');let checks=0;
+  await assert.rejects(retireCodexRecycleOld(home,old,()=>{if(++checks>1)throw authorityChanged;},undefined,Date.now()+5000),authorityChanged);
+  assert.ok(runtimeFor(home,{id:old.runtimeId}),'失去归属时必须保留恢复记录');
+  assert.equal(await retireCodexRecycleOld(home,old,()=>{},undefined,Date.now()+5000),undefined);
+  assert.equal(runtimeFor(home,{id:old.runtimeId}),undefined);
+  assert.equal(await ownedRecordState(owner),'dead');
 });
 
 test('Linux 原生程序更新删除旧入口后，已登记的别名仍可核验同一运行代次',{skip:process.platform!=='linux'},async t=>{

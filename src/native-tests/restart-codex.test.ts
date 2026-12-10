@@ -488,6 +488,7 @@ await server.connect(new StdioServerTransport());
     traceRetire.mock.restore();
     if(retireFailures.length)t.diagnostic(JSON.stringify({retireFailures}));
   }
+  assert.equal(retireFailures.some(failure=>failure.code==='codex_recycle_old_holder'),false,'自有监督器正常排空不应中断自动回收或要求人工清理');
   const recycled=store.endpoint(peer.id)!;pids.add(recycled.pid!);addresses.add(recycled.address);
   assert.notEqual(recycled.pid,recycleSource.pid);
   assert.equal(store.peer(peer.id).sessionId,peer.sessionId);

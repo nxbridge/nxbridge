@@ -322,7 +322,10 @@ export class CodexRecycleControl {
         return evidence;
       },
       stop:async(old,deadline,authorize,markSignal,force)=>{authorize();await this.services.noExternalHolder(peer);authorize();await timeCodexRestart('stop_process',()=>host.stop(old,deadline,authorize,markSignal,force));},
-      retireOld:(old,guard,work)=>timeCodexRestart('cleanup_owners',()=>host.retireOld(old,guard,work)),
+      retireOld:(old,guard,work,drainUntil)=>timeCodexRestart('cleanup_owners',async()=>{
+        await host.retireOld(old,guard,work,drainUntil);
+        guard();cancel('codex_recycle_held');
+      }),
       launch:async(intent,authorize,profile)=>{authorize();await this.services.noExternalHolder(peer);authorize();await timeCodexRestart('start_replacement',()=>host.launch(intent,authorize,profile));},
       verify:(fresh,profile,options)=>timeCodexRestart('restore_replacement',()=>host.verify(fresh,profile,options)),
       prepareUnsubscribed:async(fresh,profile)=>{unsubscribed=await host.prepareUnsubscribed(fresh,profile);},

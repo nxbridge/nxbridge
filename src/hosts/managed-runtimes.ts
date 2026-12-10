@@ -227,14 +227,14 @@ export async function reconcileManagedRuntimeConflicts(home:string,scope?:Runtim
   }
   return{records:current,states,exits};
 }
-async function abandonedPosixLaunch(home:string,runtime:ManagedRuntime):Promise<boolean>{
+async function abandonedPosixLaunch(home:string,runtime:ManagedRuntime,deadline?:number):Promise<boolean>{
   const owner=runtime.posixLaunchOwner;
-  if(!owner||await ownedProcessState(owner)!=='dead')return false;
+  if(!owner||await ownedProcessState(owner,{deadline})!=='dead')return false;
 
   const current=runtimeFor(home,{id:runtime.id})?.value;
   return current?.posixLaunchOwner?.pid===owner.pid&&current.posixLaunchOwner.startedAt===owner.startedAt;
 }
-export async function managedRuntimeState(home:string,runtime:ManagedRuntime,records?:OwnedProcessRecord[]):Promise<ProcessState>{
+export async function managedRuntimeState(home:string,runtime:ManagedRuntime,records?:OwnedProcessRecord[],deadline?:number):Promise<ProcessState>{
   const proof=records??ownedProcesses(home).records,identities=new Map<string,{identity:{pid:number;startedAt:string};record?:OwnedProcessRecord}>();
   if(runtimePredatesBoot(runtime,proof))return'dead';
   let containerProof=false;
@@ -244,10 +244,10 @@ export async function managedRuntimeState(home:string,runtime:ManagedRuntime,rec
     const key=record.identity.pid+':'+record.identity.startedAt,previous=identities.get(key)?.record;
     if(!previous?.windowsJob&&!previous?.posixGroup)identities.set(key,{identity:record.identity,record});
   }
-  const states=await Promise.all([...identities.values()].map(value=>value.record?ownedRecordState(value.record):ownedProcessState(value.identity)));
+  const states=await Promise.all([...identities.values()].map(value=>value.record?ownedRecordState(value.record,{deadline}):ownedProcessState(value.identity,{deadline})));
   if(states.includes('alive'))return'alive';
   if(states.includes('unknown'))return'unknown';
-  if(await abandonedPosixLaunch(home,runtime))return'dead';
+  if(await abandonedPosixLaunch(home,runtime,deadline))return'dead';
   if(!runtime.pid&&!runtime.launchSettled&&!containerProof)return'unknown';
   return identities.size||runtime.launchSettled?'dead':'unknown';
 }

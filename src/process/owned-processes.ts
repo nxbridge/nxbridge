@@ -11,6 +11,7 @@ import { ownedProcessState, stopOwnedProcess, type OwnedIdentity } from './proce
 import {BridgeError,describeError} from '../shared/errors.js';
 import { readWindowsJobMembers, readWindowsJobState, stopWindowsJob, stopWindowsProcess, watchWindowsJobNative } from './windows/windows-hook-identity.js';
 import { stopOwnedGroup, ownedGroupState, type ProcessState } from './process-stop.js';
+import { remainingTime } from '../shared/time-budget.js';
 import { posixSupervisorMetadata, declarePosixNative, configurePosixCompletion,cleanupPosixControl } from './posix/posix-supervisor.js';
 
 export type OwnedProcessRole='broker'|'codex-runtime'|'claude-native'|'claude-worker'|'claude-child'|'host-control'|'proxy'|'test-daemon';
@@ -265,20 +266,26 @@ export async function retireDeadOwnedProcess(record:OwnedProcessRecord,reason='d
   }
   return retireOwnedProcessRecord(record,reason,beforeSignal);
 }
-export async function ownedRecordState(record:OwnedProcessRecord):Promise<ProcessState>{
+export function ownedRecordState(record:OwnedProcessRecord):Promise<ProcessState>;
+export function ownedRecordState(record:OwnedProcessRecord,options:{deadline?:number}):Promise<ProcessState>;
+export async function ownedRecordState(record:OwnedProcessRecord,options?:{deadline?:number}):Promise<ProcessState>{
   if(ownedContainerComplete(record))return'dead';
   if(process.platform==='linux'&&ownedRecordPredatesBoot(record)){completeOwnedContainer(record);return'dead';}
+  const deadline=options?.deadline;
   if(record.windowsJob)try{
-    if(record.windowsHolder?await readWindowsJobState(record.windowsJob,record.identity,record.windowsHolder)==='alive':(await readWindowsJobMembers(record.windowsJob,record.identity)).length>0)return'alive';
+    const timeout=remainingTime(deadline,10000);
+    const alive=record.windowsHolder?await readWindowsJobState(record.windowsJob,record.identity,record.windowsHolder,timeout)==='alive':
+      (await readWindowsJobMembers(record.windowsJob,record.identity,timeout)).length>0;
+    remainingTime(deadline,10000);if(alive)return'alive';
     completeOwnedContainer(record);return'dead';
   }catch{return unknownContainerState(record);}
   if(record.posixGroup){
-    const state=await ownedGroupState(record.identity);
+    const state=await ownedGroupState(record.identity,deadline);
 
-    if(record.posixControl&&state!=='alive'&&await ownedProcessState(record.identity)==='dead')cleanupPosixControl(record.home,record.posixControl);
+    if(record.posixControl&&state!=='alive'&&await ownedProcessState(record.identity,{deadline})==='dead')cleanupPosixControl(record.home,record.posixControl);
     if(state==='dead')completeOwnedContainer(record);return state==='unknown'?unknownContainerState(record):state;
   }
-  return ownedProcessState(record.identity);
+  return ownedProcessState(record.identity,{deadline});
 }
 export async function releaseOwnedProcess(record:OwnedProcessRecord,beforeSignal?:()=>void):Promise<void>{
   const current=currentRecord(record);
