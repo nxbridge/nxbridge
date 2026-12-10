@@ -70,7 +70,7 @@ function hookRows(n:number,turnId:string,tokenId=randomUUID(),source:object={typ
 
 test('全量钩子核对越过尾部窗口并保留已采样的领件，轮次和压缩不影响已核验回执',async t=>{
   const f=fixture(t),early=hookRows(2,'early'),other=hookRows(4,'early'),late=hookRows(92,'late',undefined,{type:'harness',hook:true});
-  const tokens=new Set([late.token.id,early.token.id,randomUUID()]);
+  const tokens=new Map([[late.token.id,'late'],[early.token.id,'early'],[randomUUID(),'next-0']]);
   f.append(start(1,'early'),early.hook,early.sample(3),other.hook,other.sample(5),end(6,'early'));
   const pad=JSON.stringify(row(8,{type:'function_call_output',output:'x'.repeat(128*1024)}))+'\n';
   appendFileSync(f.file,pad.repeat(72),'utf8');
@@ -85,18 +85,18 @@ test('全量钩子核对越过尾部窗口并保留已采样的领件，轮次�
   assert.equal(first.caughtUp,false);
   assert.equal(first.bytesRead,8*1024*1024);
   assert.deepEqual(first.roomHooks.map(frame=>frame.token),[early.token]);
-  const reversed=new Set([...tokens].reverse()),done=await readCodexRoomHookEvidence(f.file,session,reversed);
+  const reversed=new Map([...tokens].reverse()),done=await readCodexRoomHookEvidence(f.file,session,reversed);
   assert.equal(done.caughtUp,true);
   assert.deepEqual(done.roomHooks.map(frame=>[frame.token,frame.roomId,frame.turnId,frame.fingerprint,frame.messageIds,frame.carrier,frame.sampledThroughSequence]),[
     [early.token,early.roomId,'early',early.fingerprint,early.messageIds,'mcp',2],
     [late.token,late.roomId,'late',late.fingerprint,late.messageIds,'command',92],
   ]);
   assert.equal((await readCodexRoomHookEvidence(f.file,session,tokens)).bytesRead,0);
-  assert.deepEqual((await readCodexRoomHookEvidence(f.file,session,new Set([other.token.id]))).roomHooks.map(frame=>frame.token),[other.token]);
+  assert.deepEqual((await readCodexRoomHookEvidence(f.file,session,new Map([[other.token.id,'early']]))).roomHooks.map(frame=>frame.token),[other.token]);
 });
 
 test('全量钩子核对跨批持有候选，但完整行与同轮采样前不确认回执',async t=>{
-  const f=fixture(t),early=hookRows(2,'active'),tokens=new Set([early.token.id]);
+  const f=fixture(t),early=hookRows(2,'active'),tokens=new Map([[early.token.id,'active']]);
   f.append(start(1,'active'),early.hook,early.sample(3,2,'foreign'),early.sample(4,1));
   const pad=JSON.stringify(row(5,{type:'function_call_output',output:'x'.repeat(128*1024)}))+'\n';
   appendFileSync(f.file,pad.repeat(72),'utf8');
@@ -117,31 +117,149 @@ test('全量钩子核对跨批持有候选，但完整行与同轮采样前不�
   assert.equal((await readCodexRoomHookEvidence(f.file,session,tokens,()=>false)).status,'unavailable');
   renameSync(f.file,f.file+'.old');f.append(f.meta,start(8,'replacement'),end(9,'replacement'));
   const fresh=await read();
-  assert.equal(fresh.caughtUp,true);
+  assert.equal(fresh.snapshotComplete,true);
+  assert.equal(fresh.caughtUp,false);
   assert.deepEqual(fresh.roomHooks,[]);
 });
 
-test('全量钩子核对在损坏和未知超大记录后保持缺席未知',async t=>{
-  for(const gap of ['{"broken":\n',JSON.stringify(row(2,{type:'message',role:'developer',text:'x'.repeat(4*1024*1024)}))+'\n']){
-    const f=fixture(t),proof=hookRows(4,'new'),tokens=new Set([proof.token.id]);
+test('全量钩子核对区分目标轮次前后的损坏，并保留独立后续终态',async t=>{
+  for(const gap of ['{"broken":\n',Buffer.from([0xc3,10]),JSON.stringify(row(2,{type:'message',role:'developer',text:'x'.repeat(4*1024*1024)}))+'\n']){
+    const f=fixture(t),old=hookRows(2,'old'),proof=hookRows(4,'new'),tokens=new Map([[old.token.id,'old'],[proof.token.id,'new']]);
+    f.append(start(1,'old'),old.hook);
     appendFileSync(f.file,gap,'utf8');
     f.append(start(3,'new'),proof.hook,proof.sample(5),end(6,'new'));
     const read=()=>readCodexRoomHookEvidence(f.file,session,tokens);
     let evidence=await read();
     for(let i=0;i<20&&evidence.bytesRead;i++)evidence=await read();
     assert.equal(evidence.status,'supported');
+    assert.equal(evidence.snapshotComplete,true);
     assert.equal(evidence.bytesRead,0);
     assert.equal(evidence.caughtUp,false);
     assert.match(evidence.reason??'',/损坏|边界/);
     assert.deepEqual(evidence.roomHooks.map(frame=>frame.token),[proof.token]);
+    assert.deepEqual(evidence.covered,[proof.token.id]);
+    assert.deepEqual(evidence.historical,[old.token.id]);
   }
 });
 
+test('超大 UTF-8 损坏跨批消耗一行，只有后续独立轮次能恢复核验',async t=>{
+  const f=fixture(t),target='target',proof=hookRows(4,target),tokens=new Map([[proof.token.id,target]]);
+  const huge=Buffer.concat([Buffer.from('{"type":"event_msg","payload":{"type":"agent_reasoning","text":"'),
+    Buffer.alloc(9*1024*1024,120),Buffer.from([0xc3]),Buffer.from('"}}\n')]);
+  appendFileSync(f.file,huge);
+  f.append(start(3,target),proof.hook,proof.sample(5),end(6,target));
+  t.mock.method(performance,'now',()=>0);
+  const read=()=>readCodexRoomHookEvidence(f.file,session,tokens);
+  const first=await read();
+  assert.equal(first.bytesRead,8*1024*1024);
+  assert.equal(first.snapshotComplete,false);
+  const next=await read();
+  assert.equal(next.caughtUp,true);
+  assert.ok(next.bytesRead>0&&next.bytesRead<huge.length);
+  assert.deepEqual(next.roomHooks.map(frame=>frame.token),[proof.token]);
+  assert.equal((await read()).bytesRead,0);
+  const ordinary=fixture(t);
+  appendFileSync(ordinary.file,Buffer.concat([huge.subarray(0,5*1024*1024),huge.subarray(-5)]));
+  assert.equal((await ordinary.read()).status,'unavailable','普通轮次读取仍拒绝窗口内损坏的 UTF-8');
+});
+
+test('见证按原生轮次编号独立维护，重复不能复活缺口前的轮次或清除其他有效见证',async t=>{
+  const f=fixture(t),token=randomUUID(),target='target',tokens=new Map([[token,target]]);
+  const read=()=>readCodexRoomHookEvidence(f.file,session,tokens);
+  f.append(start(1,'old1'),end(2,'old1'),start(3,'old2'),end(4,'old2'),start(5,target));
+  appendFileSync(f.file,'{"bad":\n','utf8');
+  f.append(start(6,'old1'),end(7,'old1'));
+  assert.deepEqual((await read()).historical,[]);
+  f.append(start(8,'fresh1'),end(9,'fresh1'),start(10,'fresh2'),end(11,'fresh2'));
+  assert.deepEqual((await read()).historical,[token]);
+  f.append(start(12,'fresh2'),end(13,'fresh2'));
+  assert.deepEqual((await read()).historical,[token]);
+  f.append(start(14,'fresh1'),end(15,'fresh1'));
+  assert.deepEqual((await read()).historical,[]);
+});
+
+test('末轮的超大用户消息、已知普通条目和压缩保留轮次边界，压缩只撤销未采样候选',async t=>{
+  const f=fixture(t),target='last',before=hookRows(4,target),after=hookRows(8,target);
+  const tokens=new Map([[before.token.id,target],[after.token.id,target]]);
+  const body='x'.repeat(4*1024*1024);
+  f.append(start(1,target),event(2,'user_message',target,{message:body}),
+    row(3,{type:'message',role:'user',content:[{type:'input_text',text:body}],
+      internal_chat_message_metadata_passthrough:{turn_id:target}}),before.hook,
+    row(6,{message:body},'compacted'),before.sample(7),after.hook,after.sample(9),end(10,target));
+  t.mock.method(performance,'now',()=>0);
+  const read=()=>readCodexRoomHookEvidence(f.file,session,tokens);
+  let result=await read();
+  while(!result.snapshotComplete&&result.bytesRead)result=await read();
+  assert.equal(result.caughtUp,true);
+  assert.deepEqual(new Set(result.covered),new Set(tokens.keys()));
+  assert.deepEqual(result.historical,[]);
+  assert.deepEqual(result.roomHooks.map(frame=>frame.token),[after.token]);
+  const ordinary=await f.read();
+  assert.equal(ordinary.latestTurnEnd?.turnId,target);
+  assert.deepEqual(ordinary.turns,[],'普通尾部读取仍不凭超大正文重建完整轮次');
+});
+
+for(const shape of ['bad-time','oversize','oversize-broken'] as const)test('迟到采样先核对归属与完整结构再处理时间和体积：'+shape,async t=>{
+  const f=fixture(t),target='target',proof=hookRows(2,target),tokens=new Map([[proof.token.id,target]]);
+  const read=()=>readCodexRoomHookEvidence(f.file,session,tokens);
+  f.append(start(1,target),proof.hook,proof.sample(3),end(4,target),start(5,'later'),end(6,'later'));
+  const first=await read();
+  assert.deepEqual(first.covered,[proof.token.id]);
+  assert.deepEqual(first.historical,[proof.token.id]);
+  const item=shape==='bad-time'?{...proof.sample(7),timestamp:'invalid'}:row(7,{
+    type:shape==='oversize-broken'?'function_call_output':'reasoning',content:'x'.repeat(4*1024*1024),
+    internal_chat_message_metadata_passthrough:{turn_id:target},
+  });
+  let text=JSON.stringify(item);
+  if(shape==='oversize')text=text.replace('"turn_id":"target"','"turn_id":"tar\\u0067et"');
+  if(shape==='oversize-broken')text=text.slice(0,-1)+',"bad":]}';
+  appendFileSync(f.file,text+'\n','utf8');
+  let result=await read();
+  while(!result.snapshotComplete&&result.bytesRead)result=await read();
+  assert.equal(result.snapshotComplete,true);
+  assert.deepEqual(result.covered,[]);
+  assert.deepEqual(result.historical,[]);
+  assert.deepEqual(result.roomHooks,[]);
+});
+
+test('后续完整轮次不能掩盖已经确认之后的回滚、原轮次重复开始或跨轮采样',async t=>{
+  const f=fixture(t),target='target',proof=hookRows(2,target),tokens=new Map([[proof.token.id,target]]);
+  const read=()=>readCodexRoomHookEvidence(f.file,session,tokens);
+  f.append(start(1,'unrelated-orphan'),start(1,target),proof.hook,proof.sample(3),end(4,target),
+    start(5,'unrelated-open'),row(6,{type:'message',role:'developer',text:'x'.repeat(4*1024*1024)}));
+  let first=await read();
+  while(!first.snapshotComplete&&first.bytesRead)first=await read();
+  assert.deepEqual(first.covered,[proof.token.id]);
+  assert.deepEqual(first.roomHooks.map(frame=>frame.token),[proof.token]);
+  f.append(end(7,'unrelated-open'));
+  assert.deepEqual((await read()).historical,[],'未知超大条目不能提供闭合见证');
+  f.append(start(7,'clean-witness'),end(8,'clean-witness'));
+  assert.deepEqual((await read()).historical,[proof.token.id]);
+  f.append(proof.sample(9));
+  const late=await read();
+  assert.deepEqual(late.covered,[]);
+  assert.deepEqual(late.historical,[]);
+  assert.deepEqual(late.roomHooks,[]);
+  f.append(start(10,target),end(11,target));
+  assert.deepEqual((await read()).historical,[]);
+  f.append(start(12,'fresh'),end(13,'fresh'));
+  assert.deepEqual((await read()).historical,[proof.token.id]);
+  f.append(start(14,'fresh'),end(15,'fresh'));
+  assert.deepEqual((await read()).historical,[],'重复的后续轮次不能充作闭合见证');
+  f.append(start(16,'another'),end(17,'another'));
+  assert.deepEqual((await read()).historical,[proof.token.id]);
+  f.append(event(18,'thread_rolled_back','another',{num_turns:1}));
+  const rolled=await read();
+  assert.equal(rolled.snapshotComplete,true);
+  assert.deepEqual(rolled.historical,[]);
+  assert.deepEqual(rolled.roomHooks,[]);
+});
+
 test('全量钩子核对撤销被中止轮次的回执，并限制同一令牌占用的空间',async t=>{
-  const f=fixture(t),abort=hookRows(2,'aborted'),retained=hookRows(6,'kept'),other=hookRows(40,'other');
+  const f=fixture(t),abort=hookRows(2,'aborted'),retained=hookRows(6,'kept'),variants=hookRows(10,'variants'),other=hookRows(40,'other');
   f.append(start(1,'aborted'),abort.hook,abort.sample(3),event(4,'turn_aborted','aborted'),
     start(5,'kept'),retained.hook,retained.sample(7),end(8,'kept'));
-  const tokens=new Set([abort.token.id,retained.token.id,other.token.id]);
+  const tokens=new Map([[abort.token.id,'aborted'],[retained.token.id,'kept']]);
   const read=()=>readCodexRoomHookEvidence(f.file,session,tokens);
   const before=await read();
   assert.equal(before.caughtUp,true);
@@ -149,14 +267,15 @@ test('全量钩子核对撤销被中止轮次的回执，并限制同一令牌�
 
   f.append(start(9,'variants'));
   for(let i=10;i<36;i+=2){
-    const variant=hookRows(i,'variants',retained.token.id);
+    const variant=hookRows(i,'variants',variants.token.id);
     f.append(variant.hook,variant.sample(i+1));
   }
   f.append(end(36,'variants'),start(39,'other'),other.hook,other.sample(41),end(42,'other'));
-  const limited=await read();
+  const limited=await readCodexRoomHookEvidence(f.file,session,new Map([...tokens,[variants.token.id,'variants'],[other.token.id,'other']]));
   assert.equal(limited.caughtUp,false);
   assert.match(limited.reason??'',/变体/);
-  assert.equal(limited.roomHooks.filter(frame=>frame.token.id===retained.token.id).length,8);
+  assert.equal(limited.roomHooks.filter(frame=>frame.token.id===variants.token.id).length,8);
+  assert.ok(!limited.covered.includes(variants.token.id)&&limited.historical.includes(variants.token.id));
   assert.ok(limited.roomHooks.some(frame=>frame.token.id===other.token.id));
 });
 

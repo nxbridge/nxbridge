@@ -2869,11 +2869,15 @@ export class Broker {
     })));
   }
   private async verifyCodexRestartHistory(peer:Peer,thread:CodexThread,guard:()=>void):Promise<Set<string>>{
-    const absent=new Set<string>(),repairKey='codexHistoryRepair:'+peer.id;
-    if(!this.store.restartUnsettled(peer.id)){if(this.store.setting(repairKey))this.store.setSetting(repairKey,null);return absent;}
-    if(this.store.cooperationFor(peer.id)?.kind==='room'){
+    const verified=new Set<string>(),repairKey='codexHistoryRepair:'+peer.id;
+    const finish=()=>{if(this.store.setting(repairKey))this.store.setSetting(repairKey,null);return verified;};
+    if(!this.store.restartUnsettled(peer.id))return finish();
+    const membership=this.store.cooperationFor(peer.id);
+    if(membership?.kind==='room'&&membership.membershipId){
       if(!this.roomServices)throw new BridgeError('delivery_unsettled','房间投递核验尚未就绪，未停止原运行时。');
-      await this.roomServices.runtime.verifyCodexHooks(peer,thread.path,guard);
+      for(const id of await this.roomServices.runtime.verifyCodexHooks(peer,thread.path,guard))verified.add(id);
+      guard();
+      if(!this.store.restartUnsettled(peer.id,verified))return finish();
     }
     const attempts=this.codexDirect.status(peer.id)?.attempts??[],cursor=attempts.flatMap(attempt=>attempt.historyCursor?[attempt.historyCursor]:[]).sort((a,b)=>a.offset-b.offset)[0];
 
@@ -2904,12 +2908,11 @@ export class Broker {
         this.store.rooms.observeLegacyCodexDelivery(peer.id,thread.id,receipt.messageId,'重启前原生完整历史确认旧配对回执');
     }
 
-    const membership=this.store.cooperationFor(peer.id);
     const messages=membership?.kind==='room'?this.store.recycleDeliveryFacts(membership.id,peer.id):this.store.reconcilable(peer.id);
     const otherContext=new Set(membership?.kind==='room'?this.store.rooms.legacyCodexDeliveries(peer.id).filter(({origin})=>origin.sessionId!==thread.id).map(({copy})=>copy.messageId):[]);
     for(const id of this.roomServices?.runtime.otherCodexContextClaims(peer)??[])otherContext.add(id);
-    for(const message of messages)if(!otherContext.has(message.id)&&(!cursor||attempts.some(attempt=>attempt.id===message.id&&attempt.historyCursor))&&!receipts.some(receipt=>receipt.messageId===message.id))absent.add(message.id);
-    return absent;
+    for(const message of messages)if(!otherContext.has(message.id)&&(!cursor||attempts.some(attempt=>attempt.id===message.id&&attempt.historyCursor))&&!receipts.some(receipt=>receipt.messageId===message.id))verified.add(message.id);
+    return verified;
   }
   private async migrateCodexIdentity(peer:Peer,endpoint:Endpoint,error:BridgeError):Promise<void>{
     this.requireEnabled(peer);

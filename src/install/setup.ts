@@ -334,7 +334,12 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
   const selectedLaunches=input.run?undefined:Object.fromEntries((['codex','claude'] as const).map(host=>{
     try{return[host,selectHostLaunch(host,installationConfig,{home})];}catch(error){throw installationFailure(host,error);}
   }));
-  if(selectedLaunches)services.run=(host,args)=>runCli(host,args,{config:installationConfig,home:controlHome??home,timeout:30000,launch:selectedLaunches[host]});
+  if(selectedLaunches){
+
+    if(!input.codexDirectory)services.codexDirectory=selectedLaunches.codex!.configHome;
+    if(!input.claudeDirectory)services.claudeDirectory=selectedLaunches.claude!.configHome;
+    services.run=(host,args)=>runCli(host,args,{config:installationConfig,home:controlHome??home,timeout:30000,launch:selectedLaunches[host]});
+  }
   if(controlHome&&!input.control)services.control=value=>configClient(value,controlHome,selectedLaunches?.codex??selectHostLaunch('codex',value,{home}));
   const diagnosticText=(host:Host)=>selectedLaunches?.[host]?launchDiagnostics(selectedLaunches[host]).text:redactDiagnosticText;
 

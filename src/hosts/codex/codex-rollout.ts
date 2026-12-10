@@ -5,6 +5,7 @@ import {open,type FileHandle} from 'node:fs/promises';
 import {setImmediate as yieldToIo} from 'node:timers/promises';
 import {BridgeError} from '../../shared/errors.js';
 import {settleFileRead} from '../../shared/file-observation.js';
+import {RolloutProjectionReader,type RolloutProjection} from './codex-rollout-projection.js';
 
 const CHUNK=64*1024,SEAM_BYTES=128;
 export const ROLLOUT_HEADER_BYTES=2*1024*1024,ROLLOUT_LINE_BYTES=4*1024*1024;
@@ -107,7 +108,8 @@ export function rolloutRecordPrefix(head:Buffer):{type?:string;timestamp?:string
   return{type:root.type,timestamp:root.timestamp,payload};
 }
 
-export type RolloutFrame={start:number;end:number}&({kind:'line';bytes:Buffer}|{kind:'oversize';head:Buffer;nul:boolean}|{kind:'prefix'});
+
+export type RolloutFrame={start:number;end:number}&({kind:'line';bytes:Buffer}|{kind:'oversize';head:Buffer;nul:boolean;projection?:RolloutProjection|null}|{kind:'prefix'});
 type AcceptFrame=(frame:RolloutFrame)=>void|false;
 
 
@@ -115,12 +117,13 @@ export class RolloutFrames {
   offset:number;
   boundary:number;
   private parts:Buffer[]=[];
-  private oversize?:{head:Buffer;nul:boolean;carry:Buffer;invalidUtf8:boolean};
-  constructor(start:number,private limit=ROLLOUT_LINE_BYTES,private skippingPrefix=false){this.offset=this.boundary=start;}
+  private oversize?:{head:Buffer;nul:boolean;carry:Buffer;invalidUtf8:boolean;projection?:RolloutProjectionReader};
+  constructor(start:number,private limit=ROLLOUT_LINE_BYTES,private skippingPrefix=false,private projectOversize=false){this.offset=this.boundary=start;}
   get partial():boolean{return this.skippingPrefix||this.offset!==this.boundary;}
   clone():RolloutFrames{
-    const copy=new RolloutFrames(this.boundary,this.limit,this.skippingPrefix);
-    copy.offset=this.offset;copy.parts=[...this.parts];copy.oversize=this.oversize&&{...this.oversize};return copy;
+    const copy=new RolloutFrames(this.boundary,this.limit,this.skippingPrefix,this.projectOversize);
+    copy.offset=this.offset;copy.parts=[...this.parts];
+    copy.oversize=this.oversize&&{...this.oversize,projection:this.oversize.projection?.clone()};return copy;
   }
   push(bytes:Buffer,accept:AcceptFrame):void{
     for(let from=0;from<bytes.length;){
@@ -135,8 +138,10 @@ export class RolloutFrames {
 
   finish(accept:AcceptFrame):void|false{
     const {boundary:start,offset:end,oversize}=this;
-    if(oversize&&(oversize.invalidUtf8||oversize.carry.length))throw invalidUtf8();
-    const frame:RolloutFrame=this.skippingPrefix?{kind:'prefix',start,end}:oversize?{kind:'oversize',start,end,head:oversize.head,nul:oversize.nul}
+    const invalid=oversize&&(oversize.invalidUtf8||oversize.carry.length>0);
+    if(invalid&&!this.projectOversize)throw invalidUtf8();
+    const frame:RolloutFrame=this.skippingPrefix?{kind:'prefix',start,end}:oversize?{kind:'oversize',start,end,head:oversize.head,nul:oversize.nul,
+      ...(this.projectOversize?{projection:!invalid&&!oversize.nul?oversize.projection?.finish()??null:null}:{})}
       :{kind:'line',start,end,bytes:this.parts.length===1?this.parts[0]!:Buffer.concat(this.parts)};
     this.boundary=end;this.parts=[];this.oversize=undefined;this.skippingPrefix=false;
     return accept(frame);
@@ -148,7 +153,7 @@ export class RolloutFrames {
       if(this.offset-this.boundary+bytes.length<=this.limit)return;
       const head=Buffer.allocUnsafe(Math.min(CHUNK,this.offset-this.boundary+bytes.length));
       let written=0;for(const part of this.parts){written+=part.copy(head,written,0,head.length-written);if(written===head.length)break;}
-      this.oversize={head,nul:false,carry:Buffer.alloc(0),invalidUtf8:false};
+      this.oversize={head,nul:false,carry:Buffer.alloc(0),invalidUtf8:false,...(this.projectOversize?{projection:new RolloutProjectionReader()}:{})};
       for(const part of this.parts)this.checkOversize(part);
       this.parts=[];
     }else this.checkOversize(bytes);
@@ -163,6 +168,7 @@ export class RolloutFrames {
     const code=window[lead]??0,expected=code>=0xc2&&code<=0xf4?(code<0xe0?2:code<0xf0?3:4):0;
     const end=expected>window.length-lead?lead:window.length;
     state.invalidUtf8=!isUtf8(window.subarray(0,end));state.carry=Buffer.from(window.subarray(end));
+    if(!state.invalidUtf8&&!state.nul)state.projection?.push(bytes);
   }
 }
 

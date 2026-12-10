@@ -861,26 +861,40 @@ export class RoomRuntime {
   }
 
 
-  async verifyCodexHooks(peer:Peer,file:string|undefined,guard:()=>void):Promise<void>{
+  async verifyCodexHooks(peer:Peer,file:string|undefined,guard:()=>void):Promise<Set<string>>{
     const member=this.store.cooperationFor(peer.id),sessionId=peer.sessionId;
-    if(member?.kind!=='room'||!member.membershipId||!sessionId)return;
-    const batches=this.store.codexRoomBatches<BatchReceipt>(member.membershipId).filter(batch=>
-      batch.sessionId===sessionId&&batch.transport==='codex'&&batch.hook&&!batch.hook.observed&&batch.claims.some(({id,claim})=>{
-        const copy=this.store.rooms.delivery({messageId:id,membershipId:member.membershipId!});
-        return copy?.state==='unknown'&&copy.attempts===claim.attempts&&copy.epoch===claim.epoch&&!this.store.rooms.isRetiredUnknown(copy,sessionId);
-      }));
-    if(!batches.length)return;
-    const tokens=new Set(batches.map(batch=>batch.id));
+    const verified=new Set<string>();
+    if(member?.kind!=='room'||!member.membershipId||!sessionId)return verified;
+    const membershipId=member.membershipId;
+    const unknown=({id,claim}:Attempt)=>{
+      const copy=this.store.rooms.delivery({messageId:id,membershipId});
+      return copy?.state==='unknown'&&copy.attempts===claim.attempts&&copy.epoch===claim.epoch&&!this.store.rooms.isRetiredUnknown(copy,sessionId);
+    };
+    const batches=this.store.codexRoomBatches<BatchReceipt>(membershipId).filter(batch=>
+      batch.sessionId===sessionId&&batch.transport==='codex'&&batch.hook&&!batch.hook.observed&&batch.claims.some(unknown));
+    if(!batches.length)return verified;
+    const tokens=new Map(batches.map(batch=>[batch.id,batch.hook!.turnId]));
+    const unverified=()=>new RuntimeRecoveryHold('history_read_unverified','旧 hook 原文的完整持久证据尚未核验，原进程和未知消息已保留，不会重发。');
+    if(tokens.size!==batches.length||[...tokens.values()].some(turnId=>!turnId))throw unverified();
     const current=()=>{guard();return !this.stopped&&this.store.getPeer(peer.id)?.sessionId===sessionId&&this.store.membershipMatches(peer.id,member);};
     while(current()){
       const evidence=await readCodexRoomHookEvidence(file,sessionId,tokens,current);
       if(!current())break;
-      if(evidence.status!=='supported'||!evidence.caughtUp&&!evidence.bytesRead)
-        throw new RuntimeRecoveryHold('history_read_unverified','旧 hook 原文的完整持久证据尚未核验，原进程和未知消息已保留，不会重发。');
-      if(evidence.caughtUp){
-        for(const frame of evidence.roomHooks)this.observed(peer,{messageId:frame.token.anchor,roomReceipt:frame.token,turnId:frame.turnId,itemId:frame.itemId},
-          {sessionId,durable:true,wholeBatch:true,messageIds:frame.messageIds,hookFrame:frame});
-        return;
+      if(evidence.status!=='supported'||!evidence.snapshotComplete&&!evidence.bytesRead)throw unverified();
+      if(evidence.snapshotComplete){
+        const covered=new Set(evidence.covered),historical=new Set(evidence.historical);
+        for(const frame of evidence.roomHooks)if(covered.has(frame.token.id)){
+          this.observed(peer,{messageId:frame.token.anchor,roomReceipt:frame.token,turnId:frame.turnId,itemId:frame.itemId},
+            {sessionId,durable:true,wholeBatch:true,messageIds:frame.messageIds,hookFrame:frame});
+        }
+        let blocked=false;
+        for(const batch of batches)for(const claim of batch.claims)if(unknown(claim)){
+
+          if(covered.has(batch.id)||historical.has(batch.id))verified.add(claim.id);
+          else blocked=true;
+        }
+        if(blocked)throw unverified();
+        return verified;
       }
       await yieldToIo();
     }

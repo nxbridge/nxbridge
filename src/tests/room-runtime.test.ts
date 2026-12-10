@@ -249,6 +249,36 @@ test('历史钩子补证只结算副本，当前原生回调才提供同轮原�
   assert.equal(seen.length,2,'重绑后的回调不能借用上一端点的任务来源');
 });
 
+for(const scenario of ['prefix-gap','historical-gap','latest-gap','latest-offered','historical-offered','mixed-ordinary'] as const)test('停止前只按原生轮次核验未知钩子原文：'+scenario,async t=>{
+  const f=setup(t),runtime=brokerRuntime(f),turnId='target-native-turn',message=f.send(f.c,'hook-copy');
+  const context=runtime.codexHookOriginals(f.x,{turnId,toolUseId:'native-tool',carrier:'mcp'},2500,()=>true);
+  assert.ok(context);
+  if(scenario==='mixed-ordinary'){
+    const ordinary=f.send(f.c,'ordinary-copy');
+    f.store.rooms.claim(f.delivery(ordinary.id),'ordinary-route');
+    f.store.rooms.transition(f.delivery(ordinary.id),'unknown');
+  }
+  const file=path.join(f.broker.home,'hook-restart.jsonl'),at=new Date().toISOString();
+  const event=(type:string,turn_id:string)=>JSON.stringify({type:'event_msg',timestamp:at,payload:{type,turn_id}})+'\n';
+  const broken='{"broken":\n';
+  const offered=JSON.stringify({type:'response_item',timestamp:at,payload:{type:'message',role:'developer',id:'hook-item',
+    content:[{type:'input_text',text:context}],internal_chat_message_metadata_passthrough:{turn_id:turnId,
+      content_item_kinds:['hooks.additional_context'],content_item_metadata:[{provenance:{type:'tool'}}]}}})+'\n';
+  writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:f.x.sessionId}})+'\n'+
+    (scenario==='prefix-gap'||scenario==='mixed-ordinary'?broken:'')+event('task_started',turnId)+
+    (scenario.endsWith('-offered')?offered+JSON.stringify({type:'compacted',timestamp:at,payload:{}})+'\n':'')+
+    (scenario==='historical-gap'||scenario==='latest-gap'?broken:'')+event('task_complete',turnId)+
+    (scenario.startsWith('historical-')?event('task_started','later')+event('task_complete','later'):''),'utf8');
+  const verifier=f.broker as unknown as {verifyCodexRestartHistory(peer:Peer,thread:{id:string;cwd:string;path:string},guard:()=>void):Promise<Set<string>>};
+  const verify=()=>verifier.verifyCodexRestartHistory(f.x,{id:f.x.sessionId!,cwd:f.x.cwd,path:file},()=>{});
+  if(scenario==='latest-gap')await assert.rejects(verify(),{code:'history_read_unverified'});
+  else if(scenario==='mixed-ordinary')await assert.rejects(verify(),{code:'delivery_unsettled'});
+  else assert.deepEqual(await verify(),new Set([message.id]));
+  assert.equal(f.delivery(message.id).state,'unknown');
+  assert.equal(f.delivery(message.id).attempts,1);
+  assert.deepEqual(f.wires,[]);
+});
+
 test('重绑端点使历史定位有歧义时，原生结束轮次仍处理欠答并保留未知原文',async t=>{
   const f=setup(t),runtime=brokerRuntime(f),turnId='overlapping-native-routes';
   const duty=f.send(f.c,'previously-observed',f.x,true);
