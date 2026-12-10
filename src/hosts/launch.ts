@@ -97,8 +97,14 @@ export async function launchCodex(args:string[]):Promise<number>{
 
 export async function preparePartnerOpen(host:Host,options:TargetSelector&{interrupt?:boolean},controller:{pid:number;procStart:string},home=bridgeHome()):Promise<any>{
   const origin=await externalTerminalOrigin(),request_id=randomUUID();
-  const request=(selector:TargetSelector,refused?:CodexRuntimeRoute)=>brokerCall<any>('open',{...selector,host,interrupt:options.interrupt??false,request_id,terminal_origin:origin,controller,
-    ...(refused?{hook_restart_refused:refused}:{})},{home,timeout:40000});
+  const request=async(selector:TargetSelector,refused?:CodexRuntimeRoute)=>{
+    const waiting=host==='claude'&&process.stderr.isTTY?setTimeout(()=>process.stderr.write('正在等待后台 Claude 完成当前操作（最多约 1 分半）…\n'),3000):undefined;
+    try{
+
+      return await brokerCall<any>('open',{...selector,host,interrupt:options.interrupt??false,request_id,terminal_origin:origin,controller,
+        ...(refused?{hook_restart_refused:refused}:{})},{home,timeout:host==='claude'?90000:40000});
+    }finally{clearTimeout(waiting);}
+  };
   let result=await request(options);
   if(host!=='codex'||!result.hookRestart)return result;
   const refresh=result.hookRestart as CodexOpenRestart,target={peer_id:refresh.peer_id,pair_id:refresh.pair_id,session_id:refresh.session_id,

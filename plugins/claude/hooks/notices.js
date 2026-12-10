@@ -1,4 +1,5 @@
 import { call, captureContext } from './mod-control.js';
+import { userMessage } from './errors.js';
 
 const queued=new Map();
 
@@ -73,7 +74,7 @@ export async function takeHeld($,context){
     if(lease.notice){entries.push({notice:lease.notice,lease,text:text(lease.notice)});continue;}
     let notice;
     try{notice=await prepare($,id,context);}
-    catch(error){if(retryable(error))lease.report('retry',preSubmitBusy(error)?'数据库繁忙':String(error?.message??error));else lease.report('unknown',String(error?.message??error));continue;}
+    catch(error){if(retryable(error))lease.report('retry',preSubmitBusy(error)?'数据库繁忙':userMessage(error));else lease.report('unknown',userMessage(error));continue;}
     if(!notice){lease.report('cancelled');continue;}
     if(typeof notice.message!=='string'||!notice.message.trim()){await ack($,notice,context,'unknown','运行时通知正文为空，未加入对话');lease.report('unknown','运行时通知正文为空');continue;}
     absorb(notice);
@@ -131,12 +132,13 @@ export async function noticePrompt($,e,next,tracker,input){
     return result;
   }catch(error){
 
-    if(!notice&&retryable(error)){report('retry',preSubmitBusy(error)?'数据库繁忙':String(error?.message??error));return{drop:'nxbridge：运行时通知暂时未能送达，稍后自动重试，无需处理'};}
-    if(notice)await ack($,notice,context,'unknown',String(error));report('unknown',String(error));throw error;
+    if(!notice&&retryable(error)){report('retry',preSubmitBusy(error)?'数据库繁忙':userMessage(error));return{drop:error?.user_text??'nxbridge：运行时通知暂时未能送达，稍后自动重试，无需处理'};}
+    const reason=userMessage(error);
+    if(notice)await ack($,notice,context,'unknown',reason);report('unknown',reason);throw error;
   }
 }
 export function noticeFailure($,e,next){
-  return !next.called&&pickup(e)?{drop:'nxbridge：运行时通知暂时无法核验，未加入对话'}:next(e);
+  return !next.called&&pickup(e)?{drop:next.error?.user_text??'nxbridge：运行时通知暂时无法核验，未加入对话'}:next(e);
 }
 export async function deliverNotice($,notice,context,report){
 

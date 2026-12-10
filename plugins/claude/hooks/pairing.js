@@ -1,6 +1,6 @@
 import { call, captureContext, OFF_TEXT, modelTime } from './mod-control.js';
 import { inputSource, attestedHuman, refuseHuman } from './human-origin.js';
-import { modelMessage } from './errors.js';
+import { modelMessage, userMessage } from './errors.js';
 import { nativeForm } from './native-form.js';
 import { hostingModel, hostingText, policyText } from './hosting.js';
 import { pairPermission } from './admission.js';
@@ -43,7 +43,7 @@ export async function openPartnerCall($,e,next){
   if(e.agentId)return{deny:'choose_partner: root session only'};
   if(!interactiveWindow)return{result:'not opened: no interactive user here; tell user to type /nxbridge pair'};
   try{return{result:pairingModelResult(await changePartner($,true))};}
-  catch(error){return{result:'picker failed: '+modelMessage(error)+'; tell user to type /nxbridge pair'};}
+  catch(error){return{result:error?.code==='stale_context'?modelMessage(error):'picker failed: '+modelMessage(error)+'; tell user to type /nxbridge pair'};}
 }
 export async function pairingCall($,e,next){
   if(e.tool!==tool)return next(e);
@@ -176,5 +176,5 @@ export async function pairingCommand($,e){
     return{text:`已与 Codex 窗口「${result.requester_name}」配对。`+(result.message_id?'对方的消息已送出。':'')+(pairPermission(result.permission_guidance)?pairPermission(result.permission_guidance).user+'。':'')};
   }
   try{return{text:humanResult(await changePartner($,false))};}
-  catch(error){return{text:'没能打开搭档选择框：'+(error?.message??String(error))+'。也可以在要配对的 Codex 窗口里输入 nxbridge pair 加配对码。'};}
+  catch(error){return{text:error?.user_text??'没能打开搭档选择框：'+userMessage(error)+'。也可以在要配对的 Codex 窗口里输入 nxbridge pair 加配对码。'};}
 }

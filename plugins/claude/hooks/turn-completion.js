@@ -2,6 +2,14 @@ import { call, captureContext } from './mod-control.js';
 
 const idOf = value => typeof value === 'string' && value.length > 0 ? value : undefined;
 const count = value => Array.isArray(value) ? value.length : undefined;
+function reloadBlocker(event) {
+  if(!Array.isArray(event.background_tasks)||!Array.isArray(event.session_crons))return 'unknown';
+  for(const task of event.background_tasks){
+    const type=task?.type;
+    if(type==='subagent'||type==='teammate'||type==='workflow')return type;
+    if(type!=='shell'&&type!=='monitor'&&type!=='MCP task')return 'unknown';
+  }
+}
 const workTool = (tool,bridgeSend) => typeof tool === 'string' && tool !== 'ListAgents' && !/^mcp__(?:nxbridge|plugin_nxbridge_codex)__/.test(tool) && !bridgeSend;
 const STOP_BUDGET_MS=1500;
 const covered = turn => turn.covered && turn.pendingTools.size === 0;
@@ -121,7 +129,7 @@ export class TurnCompletion {
     }
     const background={tasks:count(event.background_tasks),crons:count(event.session_crons)};
     if(confirmed)turn.pendingConfirmation??={facts:{turn_id:turn.id,stop_hook_active:true,stats:stats(turn),background}};
-    const attempt = {turn,prompt,confirmed,background};
+    const attempt = {turn,prompt,confirmed,background,reloadBlocker:reloadBlocker(event)};
     turn.stopPending = attempt;
     turn.stop = undefined;
     return attempt;
@@ -186,9 +194,16 @@ export async function checkTurnStop($,tracker,context,attempt,event,result,signa
   }
   if (current()) {
     closeTurnStop(attempt);
-    if(!signal.aborted)turn.stop = {prompt,background,observedAt:Date.now()};
+    if(!signal.aborted)turn.stop = {prompt,background,reloadBlocker:attempt.reloadBlocker,observedAt:Date.now()};
   }
   return result;
+}
+
+
+export function modReloadBoundary(turn) {
+  const stop=turn?.stop;
+  if(turn?.completed===undefined||turn.failed||turn.aborted||turn.stopPending||!stop?.prompt)return;
+  return {completedAt:turn.completed,blocker:stop.reloadBlocker};
 }
 
 export function turnCompletionFacts(turn) {

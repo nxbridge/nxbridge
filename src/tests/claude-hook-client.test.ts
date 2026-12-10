@@ -219,18 +219,19 @@ test('Claude 薄 hook 逐次核验官方父会话；旧版可回退，身份冲�
   broker.installRoomSupport();
   control.setModVersion('0.1.2',MOD_REVISION);
   let liveSid=replacedSid;
-  const $={session:{id:async()=>liveSid,cwd:async()=>root},env:{get:async()=>input.inbox},plugin:{root},process:{run:async(_args:unknown,{stdin}:{stdin:string})=>{
+  const $={session:{id:async()=>liveSid,cwd:async()=>root},env:{get:async()=>input.inbox},plugin:{root},agent:{list:async()=>[]},process:{run:async(_args:unknown,{stdin}:{stdin:string})=>{
     const result=await invoke('SessionStart',{testMod:true,...JSON.parse(stdin)},null);
     return{exitCode:result.code,stdout:result.out,stderr:result.err};
   }}};
   const earlierCaptures=new Map<string,number>();
   const rotations=[
     {sid:'claude-new-classic-first',end:'before',returning:false},
-    {sid:'claude-new-mod-first',end:'between',returning:false},
+    {sid:'claude-new-before-end',end:'between',returning:false},
+    {sid:'claude-new-mod-first',end:'mod-first',returning:false},
     {sid:'claude-new-after-start',end:'after',returning:false},
     {sid:'claude-new-no-end',end:'never',returning:false},
     {sid:'claude-new-classic-first',end:'before',returning:true},
-    {sid:'claude-new-mod-first',end:'between',returning:true},
+    {sid:'claude-new-before-end',end:'between',returning:true},
     {sid:'claude-new-after-start',end:'after',returning:true},
     {sid:'claude-new-no-end',end:'never',returning:true},
   ] as const;
@@ -248,14 +249,44 @@ test('Claude 薄 hook 逐次核验官方父会话；旧版可回退，身份冲�
 
     if(step.end==='between'){
       await classicEnd(true);
-      await assert.rejects(control.call($,'status'),{code:'stale_context',user_text:'Claude 正在切换会话，nxbridge 稍后会自动接上新会话。'});
+      const rejected=(copy:string)=>(error:any)=>error.code==='stale_context'&&error.user_text===copy&&error.recoverable===undefined;
+      await assert.rejects(control.call($,'status'),rejected('Claude 正在切换会话，nxbridge 稍后会自动接上新会话。'));
       assert.equal(store.bindings.current(peer.id)?.sessionId,from,'跨会话拒绝不得换掉当前租约');
+      if(step.returning){
+
+        const ended=store.bindings.current(peer.id)!.contextEndAt!;
+        const clock=t.mock.method(Date,'now',()=>ended+120_000);
+        try{
+          await assert.rejects(control.call($,'status'),rejected(`nxbridge 无法确认这次会话切换，不能自动恢复本窗口的连接。请在 Claude 空闲时关闭这个窗口，再运行 claude --resume ${liveSid} 接着当前会话。`));
+          assert.equal(store.bindings.current(peer.id)?.contextEndAt,ended);
+          store.updatePeer(peer.id,{owner:'nxbridge'});
+          try{
+            await assert.rejects(control.call($,'status'),(error:any)=>error.code==='stale_context'&&error.recoverable===undefined&&
+              error.user_text?.includes('无法确认后台 Claude')&&error.user_text?.includes(from));
+            const status=broker.status() as {peers:{id:string;claude_context_hold?:{zh:string}}[]};
+            assert.match(status.peers.find(candidate=>candidate.id===peer.id)?.claude_context_hold?.zh??'',/目前无法自动恢复/);
+          }finally{store.updatePeer(peer.id,{owner:'user'});}
+        }finally{clock.mock.restore();}
+      }
     }
+    if(step.end==='mod-first')await classicEnd(true);
     const previous=store.bindings.current(peer.id)!;
+    if(step.end==='mod-first'){
+
+      liveSid=from;await control.captureContext($);
+      liveSid=step.sid;await control.captureContext($);
+      await control.call($,'status');
+      assert.equal(store.bindings.current(peer.id)?.sessionId,liveSid);
+      assert.notEqual(store.bindings.current(peer.id)?.epoch,previous.epoch);
+      assert.equal((await control.captureContext($)).contextStart,false);
+    }
+    const afterMod=store.bindings.current(peer.id)!;
     const classic=await invoke('SessionStart',{session_id:liveSid,source:'resume'});
     assert.deepEqual(classic.calls,['hook.client.claude']);
     const successor=store.bindings.current(peer.id)!;
     assert.equal(successor.sessionId,liveSid);assert.notEqual(successor.epoch,previous.epoch);assert.equal(successor.transitioning,false);
+    if(step.returning&&step.end==='between')assert.equal(store.setting('claudeContextHold:'+peer.id),null);
+    if(step.end==='mod-first')assert.equal(successor.epoch,afterMod.epoch);
     if(step.end==='after'){
       await classicEnd(false);
       assert.deepEqual(store.bindings.current(peer.id),successor,'已离开的会话迟到结束不能改写当前租约');
@@ -264,13 +295,15 @@ test('Claude 薄 hook 逐次核验官方父会话；旧版可回退，身份冲�
     if(mustRecover){
       await assert.rejects(control.call($,'status'),{code:'stale_context',
         user_text:'nxbridge 正在恢复本窗口的连接。Claude 正常结束一轮且窗口空闲后会自动恢复，消息保留原状态。',
-        model_message:'Claude current session verified; nxbridge will reconnect automatically after a clean turn ends and the window is idle. This call did not run; do not resend automatically.'});
+        model_message:'This call did not run. nxbridge reconnects automatically after this turn ends; resend it then if still needed.',
+        recoverable:true,uncertain:false});
       const expected={key:successor.key,epoch:successor.epoch};
       const endpoint=store.endpoint(peer.id)!;
       assert.equal(endpoint.active,true);assert.equal(endpoint.bindingEpoch,expected.epoch);
       const restored=await control.recoverContextRegistration($,await control.captureContext($),Date.now(),()=>true);
       assert.deepEqual(restored?.context.binding,expected,`切回已知会话后应可自动登记（${step.end}）`);
       assert.equal((await control.captureContext($)).contextStart,false);
+      assert.equal(restored?.refusedCalls,false,'状态拒绝不会生成模型的重发提示');
       assert.equal(store.endpoint(peer.id)?.bindingEpoch,expected.epoch);
       assert.equal(successor.contextEndAt,previous.contextEndAt);
     }else{

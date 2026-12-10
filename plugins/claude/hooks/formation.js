@@ -1,5 +1,5 @@
 import { call, captureContext, OFF_TEXT } from './mod-control.js';
-import { modelMessage } from './errors.js';
+import { modelMessage, userMessage } from './errors.js';
 import { nativeForm } from './native-form.js';
 import { inputSource, attestedHuman } from './human-origin.js';
 import { pairingCommand, openPartnerCall } from './pairing.js';
@@ -400,7 +400,7 @@ export async function formationCommand($,e){
   if(!attestedHuman(e,await inputSource($,e))||formationCap===false)return pairingCommand($,e);
   let plan;
   try{plan=await call($,FORMATION.ops.prepare,{context:await captureContext($),...formationClientOptions()});}
-  catch(error){if(isCode(error,'unsupported'))return pairingCommand($,e);return{text:'没能打开组房间的选择框：'+(error?.message??String(error))+'。'};}
+  catch(error){if(isCode(error,'unsupported'))return pairingCommand($,e);return{text:error?.user_text??'没能打开组房间的选择框：'+userMessage(error)+'。'};}
   const outcome=await formRoom($,plan,{interactive:true,manage:plan.pending_plan===true,...openPrefix(plan)});
   return outcome.status==='unsupported'?pairingCommand($,e):{text:formationText(outcome)};
 }
@@ -430,7 +430,7 @@ export async function formationOpenCall($,e,next,interactive){
     }else plan=await call($,FORMATION.ops.prepare,{...fields,...(e.mode?{mode:e.mode}:{}),...(profiles?{requested_profiles:profiles}:{})});
   }
 
-  catch(error){if(isCode(error,'unsupported'))return openPartnerCall($,e,next);return{result:'room form failed: '+modelMessage(error)+'; tell user to type /nxbridge pair'};}
+  catch(error){if(isCode(error,'unsupported'))return openPartnerCall($,e,next);return{result:error?.code==='stale_context'?modelMessage(error):'room form failed: '+modelMessage(error)+'; tell user to type /nxbridge pair'};}
   const outcome=await formRoom($,plan,{interactive:true,inTurn:true,manage:!!e.plan_id||plan.pending_plan===true,...openPrefix(plan)});
   return outcome.status==='unsupported'?openPartnerCall($,e,next):{result:formationModel(outcome)};
 }

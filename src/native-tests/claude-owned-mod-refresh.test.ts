@@ -91,10 +91,24 @@ test('Windows 官方 Claude 后台：新版 Mod、核验空闲后的原生同会
   const refresh=()=>readSetting<OwnedModRefresh>('modReloadRestart:'+peerId);
   const reloadProgress=()=>readSetting<{progress?:ReloadProgress}>('modReload:'+peerId)?.progress;
   t.after(async()=>{
-    if(!complete)t.diagnostic(JSON.stringify({phase,observedReloads,latestReload:reloadProgress(),refresh:refresh(),
-      ownership:peerId&&nativeOwnership(home,peerId),peer:status?.peers.find(peer=>peer.id===peerId),
-      endpoints:status?.endpoints.filter(endpoint=>endpoint.peerId===peerId),messages:status?.messages.map(({id,state})=>({id,state})),
-      requests:requests.length,modelErrors}));
+    if(!complete){
+
+      const peers=status?.peers.filter(peer=>peer.host==='claude')??[];
+      const candidates=new Set(peers.map(peer=>peer.id));
+      t.diagnostic(JSON.stringify({phase,observedReloads,latestReload:reloadProgress(),refresh:refresh(),
+        ownership:peerId&&nativeOwnership(home,peerId),
+        peers:peers.map(({id,sessionId,owner,state,permission,model,effort,launchFailure})=>({id,sessionId,owner,state,permission,model,effort,launchFailure})),
+        endpoints:status?.endpoints.filter(endpoint=>candidates.has(endpoint.peerId)).map(endpoint=>({
+          peerId:endpoint.peerId,active:endpoint.active,pid:endpoint.pid,procStart:endpoint.procStart,epoch:endpoint.epoch,bindingEpoch:endpoint.bindingEpoch,
+          modRevision:endpoint.modRevision,modVersion:endpoint.modVersion,pendingContext:endpoint.pendingContext,
+          permission:endpoint.nativePermission,decision:endpoint.nativeDecision,inbound:endpoint.nativeInbound,profile:endpoint.nativeProfile,
+          background:endpoint.nativeBackground,health:endpoint.nativeHealth&&{
+            state:endpoint.nativeHealth.state,tools:endpoint.nativeHealth.tools.length,lastProgressAt:endpoint.nativeHealth.lastProgressAt,
+            lastEventAt:endpoint.nativeHealth.lastEventAt,completion:endpoint.nativeHealth.completion,
+          },
+        })),messages:status?.messages.map(({id,state})=>({id,state})),
+        requests:requests.length,warmupObserved:requests.some(item=>item.text.includes(warmup)),modelErrors}));
+    }
     try{db?.close();await temp.cleanup();}
     finally{model.closeAllConnections();await new Promise<void>(resolve=>model.close(()=>resolve()));restoreEnvironment();}
   });
@@ -118,7 +132,9 @@ test('Windows 官方 Claude 后台：新版 Mod、核验空闲后的原生同会
   writeFileSync(path.join(claudeHome,'.claude.json'),JSON.stringify({hasCompletedOnboarding:true,
     customApiKeyResponses:{approved:[env.ANTHROPIC_API_KEY.slice(-20)],rejected:[]},projects}),'utf8');
   const settingsPath=path.join(claudeHome,'settings.json');
-  writeFileSync(settingsPath,JSON.stringify({autoUpdatesChannel:'stable',skipDangerousModePermissionPrompt:true,permissions:{defaultMode:'default'},
+
+  writeFileSync(settingsPath,JSON.stringify({autoUpdatesChannel:'stable',skipDangerousModePermissionPrompt:true,
+    crossSessionInbound:'accept',permissions:{defaultMode:'default'},
     env:{ANTHROPIC_API_KEY:env.ANTHROPIC_API_KEY,ANTHROPIC_BASE_URL:env.ANTHROPIC_BASE_URL,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'}}),'utf8');
   await setupPublish();
   const userSettings=readFileSync(settingsPath,'utf8'),cache=installedCacheDirectories(claudeHome,'claude');
@@ -139,6 +155,7 @@ test('Windows 官方 Claude 后台：新版 Mod、核验空闲后的原生同会
   const initial=await send(warmup,'warmup');
   const first=await waitFor(async()=>{
     const view=await getStatus(),pair=view.pairs.find(item=>item.codex===source.id&&!item.archived),peer=view.peers.find(item=>item.id===pair?.claude);
+    if(peer)peerId=peer.id;
     const endpoint=view.endpoints.find(item=>item.peerId===peer?.id&&item.active);
     if(peer&&pair&&endpoint?.modRevision===oldRevision&&endpoint.bindingEpoch&&endpoint.nativeDecision?.bash==='allow'&&
       endpoint.nativeInbound?.policy==='accept'&&endpoint.nativeProfile&&idle(endpoint)&&peer.state==='ready'&&
@@ -164,7 +181,7 @@ test('Windows 官方 Claude 后台：新版 Mod、核验空闲后的原生同会
       if(progress&&progress.kind!=='waiting'&&progress.kind!=='reserved'&&(progress.completedAt??-1)>completedAt)
         return {progress} as const;
       if(inPlaceEndpoint(await getStatus()))return {inPlace:true} as const;
-    },'未收到官方宿主的重载结果',attempt===0?32000:14000);
+    },'未收到官方宿主的重载结果',attempt===0?38000:14000);
     if('inPlace' in observed){
       inPlace=true;break;
     }
@@ -180,9 +197,13 @@ test('Windows 官方 Claude 后台：新版 Mod、核验空闲后的原生同会
   }
   if(inPlace){
     stage('宿主已在原进程重载，单独验证受保护的原生停止与恢复');
+    const afterReloadTurn='OWNED_MOD_REFRESH_IN_PLACE_STOP';
+    const completed=await send(afterReloadTurn,'in-place-idle');
     const endpoint=await waitFor(async()=>{
-      const current=inPlaceEndpoint(await getStatus());
-      return current&&idle(current)?current:undefined;
+      const view=await getStatus(),current=inPlaceEndpoint(view);
+      if(current&&idle(current)&&current.nativeBackground!.observedAt>first.endpoint.nativeBackground!.observedAt&&
+        view.messages.some(item=>item.id===completed.message_id&&item.state==='contextObserved')&&
+        requests.some(item=>item.text.includes(afterReloadTurn)))return current;
     },'原进程未发布重载后的空闲快照',10000);
     const adapter=new ClaudeAdapter(loadConfig(home),home);
 

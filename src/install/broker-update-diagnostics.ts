@@ -5,24 +5,24 @@ import {processProbeStatus} from '../process/process.js';
 import {BridgeError} from '../shared/errors.js';
 
 const messages={
-  bootstrap_context_unavailable:'当前环境无法确认协调器能脱离本窗口独立运行，本次没有切换协调器。请在 Claude/Codex 等 AI 工具之外的普通 PowerShell 窗口里重新运行 nxbridge update。',
-  handoff_legacy_wait:'旧协调器仍有未完成的问题。处理完成后运行 nxbridge update 接班。',
-  handoff_legacy_unverified:'无法核验旧协调器的问题状态，已保留该进程。稍后运行 nxbridge update 重试。',
-  broker_generation_unknown:'无法核验当前协调器代次，更新等待确认。',
-  broker_owner_busy:'原协调器仍持有写入权，更新等待其响应。',
-  broker_owner_unverified:'连接提供的代次与写入权记录不一致，更新等待确认。',
-  broker_legacy_repair_required:'仍有已核验的旧协调器在运行。可运行 nxbridge repair 查看，或运行 nxbridge update 继续。',
-  broker_legacy_unverified:'部分旧协调器的归属尚未核验。可运行 nxbridge repair 查看相关代次。',
-  ECONNREFUSED:'旧入口拒绝连接。可运行 nxbridge repair 查看目前的协调器证据。',
-  broker_shutdown_unconfirmed:'无法确认原协调器已经接受排空请求，更新等待确认。',
-  handoff_candidate_unsupported:'候选版本不支持协调器交接，已保留正在服务的协调器。',
-  handoff_descriptor_invalid:'交接凭据与本次安装不匹配。',
-  handoff_not_ready:'原协调器尚未释放数据库和公开地址。',
-  handoff_unsupported:'无法确认当前协调器支持本次交接，更新等待确认。',
-  broker_changed:'接班结果尚未结算时协调器代次已改变。',
-  broker_update_unconfirmed:'当前服务代次与本次安装不匹配。'
+  bootstrap_context_unavailable:{reason:'当前环境无法确认协调器能脱离本窗口独立运行，本次没有切换协调器。',step:'请在 Claude/Codex 等 AI 工具之外的普通 PowerShell 窗口里重新运行 nxbridge update。'},
+  handoff_legacy_wait:{reason:'旧协调器仍有未完成的问题。',step:'处理完成后运行 nxbridge update 接班。'},
+  handoff_legacy_unverified:{reason:'无法核验旧协调器的问题状态，已保留该进程。',step:'稍后运行 nxbridge update 重试。'},
+  broker_generation_unknown:{reason:'无法核验当前协调器代次，更新等待确认。'},
+  broker_owner_busy:{reason:'原协调器仍持有写入权，更新等待其响应。'},
+  broker_owner_unverified:{reason:'连接提供的代次与写入权记录不一致，更新等待确认。'},
+  broker_legacy_repair_required:{reason:'仍有已核验的旧协调器在运行。',step:'运行 nxbridge update 继续。'},
+  broker_legacy_unverified:{reason:'部分旧协调器的归属尚未核验。'},
+  ECONNREFUSED:{reason:'旧入口拒绝连接。'},
+  broker_shutdown_unconfirmed:{reason:'无法确认原协调器已经接受排空请求，更新等待确认。'},
+  handoff_candidate_unsupported:{reason:'候选版本不支持协调器交接，已保留正在服务的协调器。'},
+  handoff_descriptor_invalid:{reason:'交接凭据与本次安装不匹配。'},
+  handoff_not_ready:{reason:'原协调器尚未释放数据库和公开地址。'},
+  handoff_unsupported:{reason:'无法确认当前协调器支持本次交接，更新等待确认。'},
+  broker_changed:{reason:'接班结果尚未结算时协调器代次已改变。'},
+  broker_update_unconfirmed:{reason:'当前服务代次与本次安装不匹配。'}
 };
-export const brokerUpdateError=(code:keyof typeof messages)=>new BridgeError(code,messages[code]);
+export const brokerUpdateError=(code:keyof typeof messages)=>{const view=messages[code];return new BridgeError(code,view.reason+('step' in view?view.step:''));};
 
 
 const codes=new Set(['ENOENT','ECONNREFUSED','ECONNRESET','EPIPE','EACCES','EPERM','ENOSPC','EIO','EBUSY','EISDIR','ETIMEDOUT',
@@ -36,11 +36,11 @@ function knownCode(error:unknown):string|undefined{
   const code=(error as {code?:unknown}|null)?.code;
   return typeof code==='string'&&codes.has(code)?code:undefined;
 }
-export type BrokerUpdateFailure={phase:string;code?:string;message:string};
+export type BrokerUpdateFailure={phase:string;code?:string;message:string;nextStep?:string};
 export function brokerUpdateFailure(phase:string,error:unknown):BrokerUpdateFailure{
   const code=knownCode(error),message=code==='handoff_rejected'?custodyRejectionMessage(error):undefined;
-  const local=code&&Object.hasOwn(messages,code)?messages[code as keyof typeof messages]:undefined;
-  return{phase,...(code?{code}:{}),message:message??local??'无法核验本次协调器交接。'};
+  const local:{reason:string;step?:string}|undefined=code&&Object.hasOwn(messages,code)?messages[code as keyof typeof messages]:undefined;
+  return{phase,...(code?{code}:{}),message:message??local?.reason??'无法核验本次协调器交接。',...(local?.step?{nextStep:local.step}:{})};
 }
 
 

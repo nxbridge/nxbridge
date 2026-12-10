@@ -272,7 +272,7 @@ export function localRpcServer(secret:string,handler:(method:string,params:unkno
           return;
         }
         const validation=error instanceof z.ZodError,detail=modelError(error),restartBlocker=(error as {restartBlocker?:{pid:number;procStart:string;image?:string}}|null)?.restartBlocker;
-        const display={model_message:detail.message,...(detail.user_text?{user_text:detail.user_text}:{}),...(detail.host?{host:detail.host}:{})};
+        const display={model_message:detail.message,...(detail.user_text?{user_text:detail.user_text}:{}),...(detail.host?{host:detail.host}:{}),...(detail.recoverable?{recoverable:true}:{})};
         const nativeWorkBlocker=(error as {nativeWorkBlocker?:unknown}|null)?.nativeWorkBlocker;
         const restartMaintenanceResumeSubmitted=(request.method==='codex.restart'||request.method==='codex.restart.result')&&(error as {restartMaintenanceResumeSubmitted?:boolean}|null)?.restartMaintenanceResumeSubmitted===true;
         const handoffReason=request.method==='broker.handoff.prepare'&&error instanceof BridgeError&&error.code==='handoff_rejected'?parseCustodyPrepareReason((error as {handoffReason?:unknown}).handoffReason):undefined;

@@ -13,7 +13,7 @@ function hookNotices(issues:any[]|undefined,name:(peerId:string)=>string|undefin
   const seen=new Set<string>(),lines:string[]=[];
   for(const issue of issues??[]){
     if(issue?.code==='claude_mod_restart'&&issue.human_message){
-      lines.push([issue.human_message,issue.state==='failed'?undefined:issue.reason].filter(Boolean).join(' '));continue;
+      lines.push(issue.human_message);continue;
     }
     if(issue?.scope==='config'&&issue.code==='hooks_trust_required'&&issue.config_home){
       if(seen.has('config:'+configHomeKey(issue.config_home)))continue;seen.add('config:'+configHomeKey(issue.config_home));

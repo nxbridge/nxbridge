@@ -30,6 +30,8 @@ export interface ManagedIncident {
   proof:RecoveryProof;attempts:Attempt[];nextAt:number;precondition?:string;error?:string;
   launchPark?:LaunchPark;
   noticeId:string;wakeAdmitted?:boolean;noticeAdmitted?:boolean;notice?:RecoveryNotice;
+
+  ownedModRefreshProjection?:true;
   userAuthorization?:{id:string;unused:boolean};
   recycle?:CodexRecycleOperation;
 

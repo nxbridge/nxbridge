@@ -101,7 +101,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   if(input.operation==='context-recovery-check'){
     if(input.contextStart!==true||input.agentId||input.via)return{};
     return rawRequest('mod.context-recovery.check',{session_id:identity.record.sessionId,credential:input.read_credential,binding,
-      boundary_started_at:input.boundary_started_at,completed_at:input.completed_at},{start:false,timeout:3500});
+      boundary_started_at:input.boundary_started_at,completed_at:input.completed_at,blocker:input.blocker},{start:false,timeout:3500});
   }
   if(input.operation==='monitor-enqueue')return queueRuntimeNotice(home,identity.record.sessionId,native,z.object({key:z.string(),epoch:z.string()}).parse(binding),z.string().min(1).parse(input.inbox),z.string().min(1).max(128).parse(input.notice_id),z.string().regex(/^[a-f0-9]{16}$/).parse(input.mod_revision),observation||decision?permission:undefined);
 

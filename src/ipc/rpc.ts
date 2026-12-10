@@ -43,9 +43,9 @@ export class RpcClient extends EventEmitter {
       }
       if(message.error){
         if(pending.key&&String(message.error.code)==='-32601')circuits.set(pending.key,{code:String(message.error.code),message:message.error.message,until:Date.now()+900000});
-        const data=message.error.data as {model_message?:string;user_text?:string;host?:unknown;uncertain?:boolean;issues?:unknown[];phase?:string;operation?:string;sqliteCode?:number;enable_command?:string;restartPhase?:string;restartMaintenanceResumeSubmitted?:boolean;restartBlocker?:{pid:number;procStart:string;image?:string};nativeWorkBlocker?:unknown;handoffReason?:unknown}|undefined;
+        const data=message.error.data as {model_message?:string;user_text?:string;host?:unknown;recoverable?:unknown;uncertain?:boolean;issues?:unknown[];phase?:string;operation?:string;sqliteCode?:number;enable_command?:string;restartPhase?:string;restartMaintenanceResumeSubmitted?:boolean;restartBlocker?:{pid:number;procStart:string;image?:string};nativeWorkBlocker?:unknown;handoffReason?:unknown}|undefined;
         const host=HOSTS.find(host=>host===data?.host);
-        const display={...(typeof data?.model_message==='string'?{model_message:data.model_message}:{}),...(typeof data?.user_text==='string'?{user_text:data.user_text}:{}),...(host?{host}:{})};
+        const display={...(typeof data?.model_message==='string'?{model_message:data.model_message}:{}),...(typeof data?.user_text==='string'?{user_text:data.user_text}:{}),...(host?{host}:{}),...(message.error.code==='stale_context'&&data?.recoverable===true?{recoverable:true}:{})};
         const nativeWorkBlocker=parseCodexNativeWorkBlocker(data?.nativeWorkBlocker);
         const restartMaintenanceResumeSubmitted=(pending.method==='codex.restart'||pending.method==='codex.restart.result')&&data?.restartMaintenanceResumeSubmitted===true;
         const blocker=data?.restartBlocker,restartBlocker=blocker&&Number.isSafeInteger(blocker.pid)&&blocker.pid>0&&typeof blocker.procStart==='string'&&blocker.procStart?{pid:blocker.pid,procStart:blocker.procStart,...(typeof blocker.image==='string'?{image:blocker.image}:{})}:undefined;

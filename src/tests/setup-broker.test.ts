@@ -270,7 +270,7 @@ test('仅固定交接拒绝原因进入公开失败消息，其他异常正文�
   }
   assert.deepEqual(brokerUpdateFailure('preflight',{code:'private-secret-token',message:'不应回显'}),{phase:'preflight',message:'无法核验本次协调器交接。'});
   const failure=brokerUpdateFailure('preflight',{code:'bootstrap_context_unavailable',message:'private-secret-token'});
-  assert.equal(failure.code,'bootstrap_context_unavailable');assert.match(failure.message,/普通 PowerShell.*nxbridge update/);
+  assert.equal(failure.code,'bootstrap_context_unavailable');assert.match(failure.nextStep!,/普通 PowerShell.*nxbridge update/);
   assert.doesNotMatch(failure.message,/private-secret-token/);
 });
 

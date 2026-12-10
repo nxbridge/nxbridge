@@ -1,7 +1,7 @@
 import { prepareRead, attachRead, closeRead, smallRead } from './mod-read.js';
 import { smallWrite } from './mod-write.js';
 import { stopDeadline } from './mod-deadline.js';
-import { processError } from './errors.js';
+import { bindContextError, hadModelRefusal, processError } from './errors.js';
 import { checkIdleMemberRules, observeMemberRulesModel } from './member-rule-adoption.js';
 
 export const modelTime = value => { const ms = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN, date = new Date(ms); return Number.isNaN(date.getTime()) ? value : date.toISOString().replace(/\.\d{3}Z$/, 'Z'); };
@@ -11,6 +11,17 @@ export function noteReceiptFailure(op,error,consecutive){diagnostics={consecutiv
 
 export function setModVersion(version,revision){setOff(false);imageReceiver=undefined;receiverSent=undefined;modVersion=typeof version==='string'&&version?version:undefined;modRevision=revision;generation++;active=activeReady=ending=undefined;}
 export const isCurrentContext=context=>active===context;
+export async function modAgentBlocker($){
+  let agents;
+  try{agents=await $.agent.list();}catch{return 'unknown';}
+  if(!Array.isArray(agents))return 'unknown';
+  for(const agent of agents){
+    const {kind,taskStatus}=agent??{};
+    if(kind!=='local_agent'&&kind!=='in_process_teammate')return 'unknown';
+    if(taskStatus==='running'||taskStatus==='pending')return kind==='local_agent'?'subagent':'teammate';
+    if(!['completed','failed','killed','cancelled'].includes(taskStatus))return 'unknown';
+  }
+}
 export async function captureContext($){
   const sessionId=await $.session.id();
   if(!active||active.sessionId!==sessionId){
@@ -35,13 +46,16 @@ function newContext(sessionId,cwd,inbox,boundaryAt,contextReason){
   return context;
 }
 
-export async function recoverContextRegistration($,original,completedAt,idle){
+export async function recoverContextRegistration($,original,completedAt,idle,stopBlocker){
 
   const began=Date.now(),loadGeneration=generation;
   const sameSession=async()=>active===original&&await $.session.id()===original.sessionId;
   const current=()=>active===original&&generation===loadGeneration&&idle();
   if(!await sameSession()||!current())return;
-  const proof=await call($,'context-recovery-check',{context:original,completed_at:completedAt});
+  const blocker=stopBlocker??await modAgentBlocker($);
+  if(!current())return;
+  const proof=await call($,'context-recovery-check',{context:original,completed_at:completedAt,...(blocker?{blocker}:{})});
+  if(blocker)return current()&&proof?.human_message?{human_message:proof.human_message}:undefined;
   if(!proof?.binding||!proof?.boundary||!await sameSession()||!current())return;
   const context=newContext(original.sessionId,original.cwd,original.inbox,began);
   context.binding=proof.binding;
@@ -49,9 +63,9 @@ export async function recoverContextRegistration($,original,completedAt,idle){
   await ready;
   const value=await callOnce($,'context-start',{context,recovery_boundary:proof.boundary},undefined,false,current);
   if(value?.registered!==true||context.contextStart!==false||context.binding?.key!==proof.binding.key||context.binding?.epoch!==proof.binding.epoch||
-    !await sameSession()||!current())return;
+    !await sameSession()||await modAgentBlocker($)||!current())return;
   active=context;activeReady=ready;ending=undefined;
-  return{context,value};
+  return{context,value,refusedCalls:hadModelRefusal(original)};
 }
 
 
@@ -228,6 +242,7 @@ export function unpackContext(value,context){
 
 
 const LONG_OPERATIONS=new Set(['send','selection-resolve','selection-commit','partner-profile','partner-recover','formation-prepare','formation-commit','formation-refresh']);
+const CONTEXT_RECEIPTS=new Set(['register','context-start','state','prompt','observe','turn-stop-check','turn-completed']);
 async function processCall($,operation,context,input,deadline){
   const boundary_started_at=operation==='context-start'||context.contextStart===true?contextOrigins.get(context):undefined;
   const data=JSON.stringify({operation,...context,...(modVersion?{mod_version:modVersion}:{}),...(modRevision?{mod_revision:modRevision}:{}),
@@ -238,7 +253,8 @@ async function processCall($,operation,context,input,deadline){
   const result=await $.process.run(['node','--no-warnings',$.plugin.root+'/bridge.cjs','mod','-'],{...(timeoutMs!==undefined?{timeoutMs}:{}),stdin:data});
   if(result.exitCode!==0){
 
-    throw processError(result.stderr,'nxbridge call failed');
+    const error=processError(result.stderr,'nxbridge call failed');
+    throw CONTEXT_RECEIPTS.has(operation)?error:bindContextError(error,context);
   }
   return JSON.parse(result.stdout);
 }
@@ -365,7 +381,7 @@ async function callOnce($,operation,payload,deadline,renewComposer=false,registr
   const extra={...cleanInput,...(registration?{...ROOM_REGISTRATION,...(imageReceiver?{image_receiver:imageReceiver}:{})}:{}),...(sent?{mod_diagnostics:sent}:{}),...(credential&&(operation==='monitor'||operation==='context-recovery-check'||operation==='image-capture'||operation==='observe'&&(cleanInput.room_receipt||cleanInput.item_id||cleanInput.receipt_token||roomObserveCredential)||NATIVE_USER_OPERATIONS.has(operation)||!state.transport&&['register','context-start','status'].includes(operation))?{read_credential:credential}:{}),...(context.contextStart===true&&state.composer&&credential?{context_recovery_credential:credential}:{}),...(composer&&state.composer&&credential?{composer_credential:credential}:{})};
   let sentRulesRevision=ruleReport(context);
   const fast=await smallWrite($,context,{operation,...context,...(modVersion?{mod_version:modVersion}:{}),...(modRevision?{mod_revision:modRevision}:{}),...extra},deadline);
-  if(registrationCurrent&&(await $.session.id()!==context.sessionId||!registrationCurrent()))return;
+  if(registrationCurrent&&(await $.session.id()!==context.sessionId||await modAgentBlocker($)||!registrationCurrent()))return;
   if(!fast.handled)sentRulesRevision=ruleReport(context);
   const value=fast.handled?fast.value:await processCall($,operation,context,extra,deadline);
   if(sent&&diagnostics===sent)diagnostics=undefined;

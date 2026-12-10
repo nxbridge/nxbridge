@@ -57,7 +57,7 @@ test('官方 Claude：同一会话真实结束并恢复后，在空闲点重新�
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:'1'};
   const restore=overrideEnvironment(env),config={...DEFAULT_CONFIG,implicit:'never' as const,compatibilityWake:'strict' as const,claudeHome,codexHome};
   let terminal:NativeTerminal|undefined,store:Store|undefined,broker:Broker|undefined,listener:Awaited<ReturnType<typeof listenBroker>>|undefined;
-  let phase='安装',passed=false,injectInitialOrder=true,sessionId:string|undefined;
+  let phase='安装',passed=false,injectInitialOrder=true,sessionId:string|undefined,successorStartOutput=0;
   const captures:{input:RegisterInput;operation:string;error?:string;accepted?:true}[]=[],lifecycle:{event:string;session?:string;at?:number;accepted?:boolean}[]=[];
   const recovery:{startedAt?:number;completedAt?:number;verified?:boolean}[]=[],reloadMethods:string[]=[];
   const stage=(name:string)=>{phase=name;t.diagnostic(name);};
@@ -103,6 +103,7 @@ test('官方 Claude：同一会话真实结束并恢复后，在空闲点重新�
       const binding=db.bindings.all().find(value=>value.active&&value.sessionId===input.input?.session_id);
 
       const accepted=!!binding&&!binding.transitioning&&(before?binding.lifecycleBoundaryAt===input.started_at:binding.activatedAt!>=input.started_at!);
+      if(accepted&&before?.transitioning)successorStartOutput=terminal?.output.length??0;
       lifecycle.push({event:'start',session:input.input.session_id,at:input.started_at,accepted});return result;
     }
     if(method==='mod.context-recovery.check'){
@@ -118,10 +119,18 @@ test('官方 Claude：同一会话真实结束并恢复后，在空闲点重新�
   const official=resolveCli('claude');
   terminal=await NativeTerminal.start(root,home,official.command,[...official.prefix,'--model','claude-sonnet-4-6'],root,{...process.env,TERM:'xterm-256color',COLORTERM:'truecolor'});
   const wait=(check:()=>boolean,reason:string)=>terminal!.wait(check,reason,25000);
+
+
+  const composerReady=(from:number,after=from)=>{
+    const marks=[...terminal!.output.slice(from).matchAll(/\x1b\][02];([◐◑✳>*]) [^\x07\x1b]*(?:\x07|\x1b\\)/gu)];
+    const last=marks.at(-1);
+    return last!==undefined&&from+last.index>=after&&(last[1]==='✳'||last[1]==='*')&&marks.some(mark=>['◐','◑','>'].includes(mark[1]!));
+  };
   stage('实际窗口首次登记与历史');
+  const warmupOutput=terminal.output.length;
   await terminal.prompt(warmup);
   await wait(()=>terminal!.output.includes('NATIVE_RECOVERY_STARTED')&&captures.some(item=>item.operation==='context-start'&&item.error==='fixture_order')&&
-    lifecycle.some(item=>item.event==='start'&&item.accepted===true),'初次真实经典登记或 Mod 捕获未到达');
+    lifecycle.some(item=>item.event==='start'&&item.accepted===true)&&composerReady(warmupOutput),'初次真实经典登记、Mod 捕获或原生输入就绪未到达');
   const original=captures.find(item=>item.operation==='context-start')!.input;
   sessionId=original.sessionId;
   const claude=db.peersForSession('claude',sessionId).find(peer=>peer.kind==='root')!,bound=db.bindings.current(claude.id)!;
@@ -129,7 +138,7 @@ test('官方 Claude：同一会话真实结束并恢复后，在空闲点重新�
   const pidRecord=()=>JSON.parse(readFileSync(path.join(claudeHome,'sessions',`${bound.pid}.json`),'utf8'));
   assert.equal(pidRecord().sessionId,sessionId);
   stage('实际窗口恢复当前会话');
-  const eventsBefore=lifecycle.length;
+  const eventsBefore=lifecycle.length,resumeOutput=terminal.output.length;
   await terminal.prompt('/resume '+sessionId);
   await wait(()=>{
     const events=lifecycle.slice(eventsBefore),end=events.findIndex(item=>item.event==='end'&&item.session===sessionId&&item.accepted===true);
@@ -139,12 +148,15 @@ test('官方 Claude：同一会话真实结束并恢复后，在空闲点重新�
   assert.equal(successor.epoch,bound.epoch);assert.equal(successor.pid,bound.pid);assert.equal(successor.procStart,bound.procStart);
   assert.equal(successor.sessionId,sessionId);assert.equal(pidRecord().sessionId,sessionId);
   assert.ok(original.boundaryStartedAt!<successor.contextEndAt!&&successor.contextEndAt!<successor.lifecycleBoundaryAt!);
+  assert.ok(successorStartOutput>resumeOutput);
+  await wait(()=>composerReady(resumeOutput,successorStartOutput),'同会话恢复完成后输入框未重新就绪');
   injectInitialOrder=false;
   const codexIdentity=await processIdentity(process.pid),codex=db.register({host:'codex',sessionId:'native-context-recovery-counterpart',cwd:root,name:'隔离 Codex 搭档',kind:'root',permission:'prompting',state:'ready',
     endpoint:{mode:'embedded',address:'',epoch:'local-fixture',pid:process.pid,procStart:codexIdentity.startedAt}}),pair=db.pair(claude.id,codex.id);
   const fromCodex:Actor={host:'codex',memberId:codex.id,sessionId:codex.sessionId!,callId:'native-recovery-incoming'};
   stage('真实完成后自动登记');
   await terminal.prompt(afterResume);
+  await wait(()=>requests.some(item=>item.text.includes(afterResume)),'恢复后的输入没有进入原生模型轮次');
   await wait(()=>captures.some(item=>item.accepted&&item.input.expectedContextRecovery!==undefined),'新登记未通过实际 IPC 守卫');
   const recovered=captures.find(item=>item.accepted&&item.input.expectedContextRecovery!==undefined)!;
   assert.ok(captures.some(item=>item.error==='stale_context'&&item.input.boundaryStartedAt===original.boundaryStartedAt));

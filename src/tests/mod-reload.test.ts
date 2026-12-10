@@ -1,22 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { reloadAction, reloadOutcome, recordReloadAttempt, modStaleNotice, MOD_RELOAD_STABLE_MS, MOD_RELOAD_ATTEMPT_MS, MOD_STALE_NOTICE_MS, MOD_RELOAD_SETTLE_MS, type ReloadUpdate } from '../integration/mod/mod-reload.js';
+import { reloadAction, reloadOutcome, reloadStatusView, recordReloadAttempt, modStaleNotice, MOD_RELOAD_STABLE_MS, MOD_RELOAD_ATTEMPT_MS, MOD_STALE_NOTICE_MS, MOD_RELOAD_SETTLE_MS, type ReloadUpdate } from '../integration/mod/mod-reload.js';
 import { MOD_REVISION } from '../mod-revision.js';
 import { VERSION } from '../version.js';
+import type {OwnedModRefresh} from '../integration/mod/owned-mod-refresh.js';
 import {fixture,lifecycle} from './support/broker-fixture.js';
 import {registration} from './support/registration.js';
-import {saveNativeOwnership} from '../process/owned-native.js';
+import {nativeOwnership,saveNativeOwnership} from '../process/owned-native.js';
 import {processIdentity} from '../process/process.js';
 import {randomUUID} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {BridgeError,DeliveryError} from '../shared/errors.js';
 import {Broker} from '../broker/coordinator.js';
+import {formatGlobalStatus,formatStatus} from '../integration/mcp/presentation.js';
 import type {ClaudeAdapter} from '../hosts/claude/adapter.js';
 import type {Endpoint,Peer} from '../types.js';
 
 const memory=()=>{const values=new Map<string,unknown>();return{setting:<T>(key:string)=>values.get(key) as T|undefined,setSetting:(key:string,value:unknown)=>{values.set(key,value);}};};
 const REV='a'.repeat(16),NEXT='b'.repeat(16);
+const fixtureNative=await processIdentity(process.pid);
+const fixtureHandle='476ab5e1';
 const evidence=(since:number)=>({scope:'窗口代次',since});
 
 function backgroundFixture(t:Parameters<typeof fixture>[0],mode:'room'|'pair'='pair'){
@@ -31,7 +35,7 @@ function backgroundFixture(t:Parameters<typeof fixture>[0],mode:'room'|'pair'='p
     nativeBackground:{tasks:0,crons:0,observedAt:Date.now()}});
   const saved=idle(store.endpoint(c.id)!);store.saveEndpoint(saved);
   const bind=(ep:Endpoint)=>saveNativeOwnership({version:1,id:randomUUID(),home:broker.home,peerId:peer.id,configHome:broker.home,
-    phase:'bound',createdAt:Date.now(),sessionId:peer.sessionId!,handle:'自有测试后台',native:{pid:ep.pid!,startedAt:ep.procStart!},
+    phase:'bound',createdAt:Date.now(),sessionId:peer.sessionId!,handle:fixtureHandle,native:{pid:ep.pid!,startedAt:ep.procStart!},
     executable:'原 Claude',profileId:'原启动配置'});
   bind(saved);
   const profile={model:'已核验模型',effort:'high'} as const;
@@ -42,7 +46,7 @@ function backgroundFixture(t:Parameters<typeof fixture>[0],mode:'room'|'pair'='p
   adapter.wake=async(target,_endpoint,_signal,claim,affinity)=>{await claim?.();starts.push({peer:target,affinity});};
   let publishedRevision=REV;
   adapter.discover=async sessionId=>registration('claude',sessionId,{state:'ready',endpoint:{
-    ...saved,configHome:broker.home,epoch:'替代连接',procStart:'替代原生代次',modVersion:VERSION,modRevision:publishedRevision,
+    ...saved,configHome:broker.home,epoch:'替代连接',procStart:fixtureNative.startedAt,modVersion:VERSION,modRevision:publishedRevision,
     bindingEpoch:undefined,questionSupport:true}});
   const actor=(target:Peer,callId:string)=>{
     const bound=store.bindings.current(target.id);
@@ -85,6 +89,11 @@ test('三成员房间通过正常消息泵等待忙碌、子代理、定时任�
   store.updatePeer(peer.id,{state:'ready'});
   store.saveEndpoint({...f.idle(endpoint),nativeBackground:{tasks:0,crons:1,observedAt:Date.now()}});
   await f.pump();assert.equal(f.state()?.hold_code,'claude_inbox_scheduled_work');assert.equal(f.stops.length,0);
+  assert.match(f.state()?.status_text?.zh??'',/等后台任务结束、定时任务取消后/);
+  store.saveEndpoint({...f.idle(endpoint),nativeBackground:{tasks:0,crons:1,observedAt:Date.now()-1}});
+  await f.pump();assert.equal(f.state()?.hold_code,'claude_inbox_idle_unverified');assert.equal(f.stops.length,0);
+  assert.equal(f.state()?.reason,'还没确认后台 Claude 已空闲');
+  assert.doesNotMatch(f.state()?.status_text?.zh??'',/定时任务在运行/);
   store.saveEndpoint(f.idle(endpoint));
   const child=store.register(registration('claude','后台子代理',{kind:'subagent',parentId:peer.sessionId!,state:'busy'}));
   await f.pump();assert.equal(f.state()?.hold_code,'runtime_workload_active');assert.equal(f.stops.length,0);
@@ -135,15 +144,16 @@ test('原生代次在最后停止边界改变时不提交停止',async t=>{
   assert.equal(f.store.endpoint(f.peer.id)?.procStart,'后继进程');
 });
 
-test('停止回执丢失后跨协调器核对物理代次，未确认退出时显示真实原因且不重复提交',async t=>{
+test('停止回执丢失后跨协调器保留围栏，只在同一原进程再次确认空闲时重试一次',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const f=backgroundFixture(t),endpoint=f.store.endpoint(f.peer.id)!,identity=await processIdentity(process.pid);
   f.store.saveEndpoint({...endpoint,procStart:identity.startedAt});
   const binding=f.store.bindings.current(f.peer.id)!;
   f.store.bindings.save({...binding,procStart:identity.startedAt});
   f.bind(f.store.endpoint(f.peer.id)!);
+  const owned=nativeOwnership(f.broker.home,f.peer.id)!;
   f.adapter.release=async(target,beforeStop)=>{
-    const commit=await beforeStop?.({status:'idle',pid:identity.pid});commit?.();f.stops.push(target);
+    const commit=await beforeStop?.({status:'idle',pid:identity.pid,id:fixtureHandle});commit?.();f.stops.push(target);
     throw new DeliveryError('timeout','原生停止回执丢失',true);
   };
   await f.giveOutcome('unavailable');await f.pump();
@@ -154,13 +164,92 @@ test('停止回执丢失后跨协调器核对物理代次，未确认退出时�
     await f.pump(restarted);
     assert.equal(f.state(restarted)?.state,'stopping');assert.equal(f.stops.length,1);
     assert.equal(f.starts.length,0,'同代原生进程仍存活，不能再次停止或启动副本');
+    f.store.updatePeer(f.peer.id,{state:'busy'});
     t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);
     await f.pump(restarted);
     const status=f.state(restarted);
-    assert.equal(status?.state,'failed');assert.match(status?.reason??'',/原生停止回执丢失/);
-    assert.match(status?.user_step??'',/nxbridge doctor/);
-    await f.pump(restarted);assert.equal(f.stops.length,1);assert.equal(f.starts.length,0);
+    assert.equal(status?.state,'failed');assert.match(status?.status_text?.zh??'',/正在为更新插件而停止/);
+    assert.equal(lifecycle(restarted).deliveryActivationHold(f.peer.id),'restart_in_progress');
+    const now=t.mock.method(performance,'now',(()=>{let at=0;return()=>{at+=11000;return at;};})());
+    try{
+      await assert.rejects(lifecycle(restarted).beginClaudeOpen(f.store.peer(f.peer.id),f.store.cooperationFor(f.peer.id)!),
+        error=>error instanceof BridgeError&&error.code==='claude_open_wait_timeout'&&/还没确认它是否已退出/.test(error.message));
+    }finally{now.mock.restore();}
+    await f.pump(restarted);assert.equal(f.stops.length,1);
+    f.store.updatePeer(f.peer.id,{state:'ready'});
+    for(const changed of [{...owned,id:randomUUID()},{...owned,handle:'另一个停止编号'}]){
+      saveNativeOwnership(changed);
+      await f.pump(restarted);assert.equal(f.stops.length,1,'不能为同一 PID 的另一原生执行器重试');
+    }
+    saveNativeOwnership(owned);
+    await f.pump(restarted);assert.equal(f.stops.length,2);
+    t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);
+    await f.pump(restarted);await f.pump(restarted);
+    assert.equal(f.stops.length,2);assert.equal(f.starts.length,0);
+    assert.match(f.state(restarted)?.user_step??'',new RegExp('claude stop '+fixtureHandle));
+    assert.equal(lifecycle(restarted).deliveryActivationHold(f.peer.id),'restart_in_progress');
   }finally{await restarted.stop(false,null);}
+});
+
+test('旧的 inbox 探测迟到时，不能绕过后台更新已提交的停止',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t),probeEntered=refreshBarrier(),probeReturn=refreshBarrier(),life=lifecycle(f.broker);
+  let releaseCalls=0;
+  f.adapter.probe=async()=>{
+    probeEntered.release();await probeReturn.wait;
+    return{state:'blocked',deliveryIssue:'claude_inbox_missing',reasons:[],checked_at:Date.now()};
+  };
+  f.adapter.release=async(target,beforeStop)=>{
+    releaseCalls++;
+    const commit=await beforeStop?.({status:'idle',pid:f.store.endpoint(f.peer.id)?.pid,id:fixtureHandle});
+    commit?.();f.stops.push(target);
+    throw new DeliveryError('timeout','停止结果还未知',true);
+  };
+  await f.giveOutcome('unavailable');
+  const oldRecovery=life.schedulePairedRecovery(f.peer.id,false);
+  try{
+    await probeEntered.wait;
+    await life.recoveryWork(f.peer.id);
+    assert.equal(f.state()?.state,'stopping');
+    t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);
+  }finally{probeReturn.release();await oldRecovery;}
+  assert.equal(releaseCalls,1);
+  assert.equal(f.stops.length,1);
+  assert.equal(f.starts.length,0);
+  assert.equal(life.isRestarting(f.peer.id),true);
+});
+
+test('离开房间再加入时，耐久停止围栏只等原代次退出，不沿用旧资格启动',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const child=spawn(process.execPath,['-e','process.stdin.resume()'],{windowsHide:true,stdio:['pipe','ignore','ignore']});
+  const exited=once(child,'exit');t.after(async()=>{child.stdin.end();await exited;});await once(child,'spawn');
+  const identity=await processIdentity(child.pid!);
+  const f=backgroundFixture(t,'room'),{store,peer,group,broker}=f;
+  const inbound={policy:'accept' as const,observedAt:Date.now()};
+  const original={...store.endpoint(peer.id)!,pid:identity.pid,procStart:identity.startedAt,nativeInbound:inbound};
+  store.saveEndpoint(original);
+  store.bindings.save({...store.bindings.current(peer.id)!,pid:identity.pid,procStart:identity.startedAt});
+  f.bind(original);
+  f.adapter.release=async(target,beforeStop)=>{
+    const commit=await beforeStop?.({status:'idle',pid:identity.pid,id:fixtureHandle});
+    commit?.();f.stops.push(target);
+    throw new DeliveryError('timeout','停止结果还未知',true);
+  };
+  await f.giveOutcome('unavailable');await f.pump();
+  const membership=store.cooperationFor(peer.id)!;
+  store.rooms.leave(group.id,peer.id);
+  store.rooms.join(group.id,peer.id);
+  assert.notEqual(store.cooperationFor(peer.id)?.membershipId,membership.membershipId);
+  assert.equal(lifecycle(broker).isRestarting(peer.id),true);
+  assert.equal(lifecycle(broker).deliveryActivationHold(peer.id),'restart_in_progress');
+  await f.pump();
+  assert.equal(f.stops.length,1);assert.equal(f.starts.length,0);
+  assert.equal(lifecycle(broker).isRestarting(peer.id),true);
+  child.stdin.end();await exited;
+  await f.pump();
+  assert.equal(f.starts.length,0,'新资格不能提交旧请求的重启');
+  assert.equal(lifecycle(broker).isRestarting(peer.id),false);
+  assert.equal(store.endpoint(peer.id),undefined);
 });
 
 test('启动提交后回执丢失只等待同会话的新 Mod，超时后状态显示失败，不重复启动',async t=>{
@@ -171,7 +260,8 @@ test('启动提交后回执丢失只等待同会话的新 Mod，超时后状态�
   assert.equal(f.state()?.state,'launching');assert.equal(f.stops.length,1);assert.equal(f.starts.length,1);
   t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);
   await f.pump();await f.pump();
-  assert.equal(f.state()?.state,'failed');assert.match(f.state()?.reason??'',/原生恢复仍无回执/);assert.equal(f.starts.length,1);
+  assert.equal(f.state()?.state,'failed');assert.match(f.state()?.reason??'',/还没确认重启后的 Claude 接续的是原会话/);assert.equal(f.starts.length,1);
+  assert.equal(f.broker.managedRecovery.get(f.peer.id),undefined,'未知启动不能移交为一轮新的恢复');
 });
 
 test('停止超时后原代次迟到退出时，继续一次原会话恢复，不再提交停止',async t=>{
@@ -190,12 +280,151 @@ test('停止超时后原代次迟到退出时，继续一次原会话恢复，�
     throw new DeliveryError('timeout','停止回执已丢失',true);
   };
   await f.giveOutcome('unavailable');await f.pump();
+  f.store.updatePeer(f.peer.id,{state:'busy'});
   t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
   assert.equal(f.state()?.hold_code,'claude_mod_stop_unconfirmed');assert.equal(f.starts.length,0);
   processFixture.stdin.end();await exited;
   await f.pump();assert.equal(f.state()?.state,'verifying');
   f.publishCurrent();await f.pump();
   assert.equal(f.state()?.state,'ready');assert.equal(f.stops.length,1);assert.equal(f.starts.length,1);
+});
+
+test('原生预检期间关闭成员会保留待办，重新开启能自动继续',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t,'room'),entered=refreshBarrier(),release=refreshBarrier();
+  let checks=0;
+  f.adapter.preflightRestart=async()=>{
+    checks++;
+    if(checks===1){entered.release();await release.wait;throw new BridgeError('member_disabled','成员在原生预检中关闭');}
+    return f.profile;
+  };
+  await f.giveOutcome('unavailable');
+  const pending=f.pump();
+  await entered.wait;
+  try{
+    assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),undefined,'只读预检不持有收信围栏');
+    f.store.updatePeer(f.peer.id,{enabled:false});
+  }finally{release.release();}
+  await pending;
+  assert.equal(f.state()?.state,'waiting');assert.equal(f.stops.length,0);
+  f.store.updatePeer(f.peer.id,{enabled:true});
+  await f.pump();
+  assert.equal(checks,2);assert.equal(f.stops.length,1);assert.equal(f.starts.length,1);
+});
+
+test('完成上一版本的接续后开放收信，并以新连接独立核验下一版',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t,'room'),key='modReloadRestart:'+f.peer.id;
+  await f.giveOutcome('unavailable');await f.pump();
+  assert.equal(f.state()?.state,'verifying');
+  const previous=f.store.setting<OwnedModRefresh>(key)!;
+  f.store.setSetting(key,{...previous,targetRevision:REV});
+  f.bind(f.store.endpoint(f.peer.id)!);
+  await f.pump();
+  assert.equal(f.store.setting<OwnedModRefresh>(key)?.targetRevision,REV);
+  assert.equal(f.store.setting<OwnedModRefresh>(key)?.phase,'ready');
+  assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),undefined);
+  assert.equal(f.stops.length,1);
+  await f.giveOutcome('unavailable');
+  assert.ok(f.broker.pairAnomalies.modStale(f.store.peer(f.peer.id)),'新连接能独立报告当前版本过期');
+});
+
+test('同一目标未加载时，已核验的旧插件照常收信，也不会再为该版本停止',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t),original=f.store.endpoint(f.peer.id)!;
+  const inbound={policy:'accept' as const,observedAt:Date.now()};
+  f.store.saveEndpoint({...original,nativeInbound:inbound});
+  await f.giveOutcome('unavailable');await f.pump();
+  const replacement={...f.store.endpoint(f.peer.id)!,nativeInbound:inbound};
+  f.store.saveEndpoint(replacement);f.bind(replacement);
+  t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
+  assert.equal(f.state()?.state,'failed');assert.equal(f.state()?.hold_code,'claude_mod_update_not_loaded');
+  assert.match(f.state()?.status_text?.zh??'',/继续用旧版插件正常工作/);
+  assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),undefined);
+  const message=f.store.accept(f.store.pairFor(f.peer.id)!,f.x,'已核验的旧插件继续收信','旧版连接');
+  await f.pump();assert.ok(f.claude.delivered.some(item=>item.id===message.id));
+  await f.giveOutcome('unavailable');await f.pump();
+  assert.equal(f.stops.length,1);assert.equal(f.starts.length,1);
+  f.store.saveEndpoint({...replacement,nativeInbound:{policy:'hold',observedAt:Date.now()}});
+  assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),'permission_restore_unverified');
+  f.store.saveEndpoint(replacement);f.publishCurrent();await f.pump();
+  assert.equal(f.state()?.state,'ready');
+});
+
+test('临时预检失败后按退避自动重试，原进程继续可用',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t),key='modReloadRestart:'+f.peer.id;
+  let preflights=0;
+  f.adapter.preflightRestart=async()=>{
+    if(++preflights===1)throw new BridgeError('launch_probe_unavailable','测试：原生对照读取暂缺');
+    return f.profile;
+  };
+  await f.giveOutcome('unavailable');await f.pump();await f.pump();
+  assert.equal(preflights,1);assert.equal(f.stops.length,0);
+  assert.equal(f.state()?.state,'waiting');
+  assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),undefined);
+  t.mock.timers.tick((f.store.setting<OwnedModRefresh>(key)?.retryAt??Date.now())-Date.now());
+  await f.pump();
+  assert.equal(preflights,2);assert.equal(f.stops.length,1);
+});
+
+test('升级预检还在等宿主时照常投递，未结算的来信阻止最后提交停止',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t),entered=refreshBarrier(),release=refreshBarrier(),endpoint=f.store.endpoint(f.peer.id)!;
+  f.store.saveEndpoint({...endpoint,nativeInbound:{policy:'accept',observedAt:Date.now()}});
+  f.adapter.preflightRestart=async()=>{entered.release();await release.wait;return f.profile;};
+  await f.giveOutcome('unavailable');
+  const pumping=f.broker.pump();
+  await entered.wait;
+  try{
+    const message=f.store.accept(f.store.pairFor(f.peer.id)!,f.x,'在只读预检期间仍可投递','预检来信');
+    await f.broker.pump();
+    assert.ok(f.claude.delivered.some(item=>item.id===message.id));
+    assert.equal(f.store.message(message.id).state,'runtimeQueued');
+    assert.ok(lifecycle(f.broker).pending,'预检由协调器生命周期跟踪');
+    assert.equal(f.stops.length,0);
+  }finally{release.release();await pumping;await lifecycle(f.broker).recoveryWork(f.peer.id);}
+  assert.equal(f.stops.length,0);assert.equal(f.starts.length,0);
+  assert.match(f.state()?.hold_code??'',/delivery_unsettled/);
+});
+
+test('启动编号损坏时保留已提交结果，不走通用发现或另起后台',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t),wake=f.adapter.wake.bind(f.adapter);
+  f.adapter.wake=async(...args)=>{
+    saveNativeOwnership({version:1,id:'损坏的启动编号',peerId:f.peer.id,sessionId:f.peer.sessionId!,home:f.broker.home,
+      configHome:f.broker.home,phase:'intent',createdAt:Date.now()});
+    await wake(...args);
+    throw new BridgeError('timeout','未确认启动');
+  };
+  f.adapter.discover=async()=>assert.fail('编号没有证据时不能查询通用后台');
+  await f.giveOutcome('unavailable');await f.pump();await f.pump();
+  assert.equal(f.state()?.state,'failed');assert.equal(f.state()?.hold_code,'claude_mod_launch_identity_unverified');
+  assert.match(f.state()?.status_text?.zh??'',/会话 c/);
+  assert.match(f.state()?.user_step??'',/nxbridge doctor/);
+  t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
+  assert.equal(f.starts.length,1);assert.equal(f.broker.managedRecovery.get(f.peer.id),undefined);
+});
+
+test('权限失配保持围栏，确认同一替代进程死亡后交还普通恢复',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const child=spawn(process.execPath,['-e','process.stdin.resume()'],{windowsHide:true,stdio:['pipe','ignore','ignore']});
+  const exited=once(child,'exit');t.after(async()=>{child.stdin.end();await exited;});await once(child,'spawn');
+  const identity=await processIdentity(child.pid!);
+  const f=backgroundFixture(t,'room'),discover=f.adapter.discover.bind(f.adapter);
+  f.adapter.discover=async sid=>{
+    const input=(await discover(sid))!;
+    return{...input,endpoint:{...input.endpoint,pid:identity.pid,procStart:identity.startedAt}};
+  };
+  await f.giveOutcome('unavailable');await f.pump();f.publishCurrent();
+  const ep=f.store.endpoint(f.peer.id)!;
+  f.store.saveEndpoint({...ep,nativeInbound:{policy:'hold',observedAt:Date.now()}});
+  await f.pump();
+  assert.equal(f.state()?.hold_code,'claude_mod_permission_changed');
+  assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),'permission_restore_unverified');
+  child.stdin.end();await exited;await f.pump();
+  assert.equal(f.broker.managedRecovery.get(f.peer.id)?.state,'pending');
+  assert.equal(f.starts.length,1);assert.equal(f.stops.length,1);
 });
 
 test('启动回执保留确切 handle 时只读认领，确切失败记录立即结算',async t=>{
@@ -231,10 +460,86 @@ test('启动回执保留确切 handle 时只读认领，确切失败记录立即
       f.store.saveEndpoint({...registered,modRevision:MOD_REVISION});
       await f.pump();assert.equal(f.state()?.state,'ready');
     }else{
-      assert.equal(lookups,0);assert.equal(f.state()?.state,'failed');assert.match(f.state()?.reason??'',/原生明确拒绝重新启动/);
+      assert.equal(lookups,0);assert.equal(f.state(),undefined);
+      assert.equal(f.broker.managedRecovery.get(f.peer.id)?.state,'pending');
     }
     assert.equal(f.stops.length,1);assert.equal(f.starts.length,1);
   }
+});
+
+test('明确启动失败后，三成员房间按原有恢复额度接回原会话，旧 Mod 也可继续使用',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t,'room'),wake=f.adapter.wake.bind(f.adapter),discover=f.adapter.discover.bind(f.adapter);
+  const privateFailure='普通恢复的内部 SDK 诊断';
+  f.adapter.wake=async(...args)=>{
+    if(f.starts.length){
+      const firstRecovery=f.starts.length===1;
+      await wake(...args);
+      if(firstRecovery)throw new BridgeError('cli_error',privateFailure);
+      return;
+    }
+    const proof={version:1 as const,id:randomUUID(),home:f.broker.home,peerId:f.peer.id,configHome:f.broker.home,
+      sessionId:f.peer.sessionId!,phase:'intent' as const,createdAt:Date.now()};
+    saveNativeOwnership(proof);
+    await wake(...args);
+    saveNativeOwnership({...proof,phase:'failed',failure:'明确的启动拒绝'});
+    throw new BridgeError('cli_error','明确的启动拒绝');
+  };
+  f.adapter.discover=async sessionId=>{
+    const input=(await discover(sessionId))!;
+    f.bind({...input.endpoint,peerId:f.peer.id,seenAt:Date.now(),active:true});
+    return input;
+  };
+  await f.giveOutcome('unavailable');await f.pump();
+  assert.equal(f.state()?.state,'launching');
+  await f.pump();
+  const incident=f.broker.managedRecovery.get(f.peer.id)!;
+  assert.equal(incident.state,'pending');assert.equal(incident.attempts.length,0);
+  assert.equal(f.starts.length,1);
+  await f.pump();
+  assert.equal(f.broker.managedRecovery.get(f.peer.id)?.attempts[0]?.error,privateFailure);
+  t.mock.timers.tick(30000);
+  await f.pump();await f.pump();
+  const recovered=f.broker.managedRecovery.get(f.peer.id)!;
+  assert.equal(recovered.id,incident.id);assert.equal(recovered.state,'ready');assert.equal(recovered.attempts.length,2);
+  assert.deepEqual(f.starts.map(start=>start.peer.sessionId),[f.peer.sessionId,f.peer.sessionId,f.peer.sessionId]);
+  assert.deepEqual(f.starts[1]?.affinity,f.starts[0]?.affinity);
+  assert.equal(f.store.endpoint(f.peer.id)?.modRevision,REV);
+  assert.equal(f.state()?.hold_code,'claude_mod_update_not_loaded');
+  assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),undefined);
+  await f.giveOutcome('unavailable');await f.pump();
+  assert.equal(f.stops.length,1);
+  assert.equal(f.starts.length,3);
+  const preview=await f.broker.dispatch('partner.recover',{actor:f.actor(f.x,'恢复历史'),target_member_id:f.peer.id,action:'preview'});
+  assert.ok(!JSON.stringify(preview).includes(privateFailure),'接回会话后历史事故仍不得公开原文');
+});
+
+test('未知启动的确切代次随后确认已退出时移交恢复，公开状态沿用已知原因和原有下一步',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t,'room'),wake=f.adapter.wake.bind(f.adapter),hostText='外部 SDK 原文不应出现在恢复界面';
+  const proof={version:1 as const,id:randomUUID(),home:f.broker.home,peerId:f.peer.id,configHome:f.broker.home,
+    sessionId:f.peer.sessionId!,phase:'intent' as const,createdAt:Date.now()};
+  f.adapter.wake=async(...args)=>{
+    if(f.starts.length)throw new BridgeError('session_not_found',hostText);
+    saveNativeOwnership(proof);
+    await wake(...args);
+    throw new BridgeError('timeout','上次启动仍未确认');
+  };
+  await f.giveOutcome('unavailable');await f.pump();
+  assert.equal(f.broker.managedRecovery.get(f.peer.id),undefined);
+  saveNativeOwnership({...proof,phase:'bound',handle:'已保存回执的启动',
+    native:{pid:process.pid,startedAt:'已经退出的替代原生代次'}});
+  await f.pump();
+  assert.equal(f.broker.managedRecovery.get(f.peer.id)?.state,'pending');
+  await f.pump();
+  const incident=f.broker.managedRecovery.get(f.peer.id)!;
+  assert.equal(incident.state,'blocked');assert.equal(incident.preconditionCode,'session_not_found');
+  assert.equal(incident.precondition,hostText,'原恢复引擎继续保存真实诊断');
+  assert.equal(incident.attempts.length,0,'前置失败未提交新的普通启动');
+  const preview=await f.broker.dispatch('partner.recover',{actor:f.actor(f.x,'恢复预览'),target_member_id:f.peer.id,action:'preview'}) as {recovery:{user_step:string}};
+  const publicOutput=JSON.stringify({status:f.broker.status(),preview});
+  assert.ok(!publicOutput.includes(hostText));assert.match(preview.recovery.user_step,/另选搭档/);
+  assert.equal(f.stops.length,1);assert.equal(f.starts.length,1);
 });
 
 test('新 Mod 已登记但实际权限改变时暂停投递，核验原权限后才结算更新',async t=>{
@@ -268,7 +573,7 @@ test('原后台权限不明时保留进程，新连接的入站证据缺失时�
   f.store.saveEndpoint({...current,nativeInbound:undefined});
   await f.pump();assert.equal(f.state()?.state,'verifying');
   t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
-  assert.equal(f.state()?.state,'failed');assert.match(f.state()?.reason??'',/正在核对原会话的权限和入站策略/);
+  assert.equal(f.state()?.state,'failed');assert.match(f.state()?.reason??'',/还没确认重启后的 Claude 的权限和消息接收设置/);
   assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),'permission_restore_unverified');
   f.store.saveEndpoint(current);await f.pump();
   assert.equal(f.state()?.state,'ready');assert.equal(f.stops.length,1);assert.equal(f.starts.length,1);
@@ -287,6 +592,58 @@ test('同一权限模式下 Bash 规则或入站审批期限不同也不放行',
     await f.pump();
     assert.equal(f.state()?.hold_code,'claude_mod_permission_changed',changed);
     assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),'permission_restore_unverified');
+  }
+});
+
+test('更新等待理由在 CLI 和 Mod 中使用同一文案，原生错误正文不离开内部账本',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t),hostText='不透明的原生 SDK 正文，可能包含工程内容或凭据';
+  f.adapter.release=async()=>{throw new BridgeError('session_busy',hostText);};
+  await f.giveOutcome('unavailable');await f.pump();
+  const cli=f.broker.status(f.actor(f.x,'用户状态')),global=f.broker.status(),current=f.store.endpoint(f.peer.id)!;
+  const mod=await (f.broker as any).modRead(f.actor(f.peer,'Mod 状态'),'status',{
+    sessionId:f.peer.sessionId,native:{pid:current.pid,procStart:current.procStart},revision:REV},current.epoch);
+  const issue=mod.integrationIssues.find((row:{code:string})=>row.code==='claude_mod_restart');
+  assert.equal(f.state()?.hold_code,'session_busy');
+  assert.match(issue.model_message,/The original background may still have work or approvals pending/);
+  for(const output of [formatStatus(cli),formatGlobalStatus(global),issue.human_message]){
+    assert.match(output,/后台 Claude 可能还在工作或等审批/);
+    assert.ok(!output.includes(hostText));
+  }
+  assert.ok(!JSON.stringify({cli,global,mod}).includes(hostText));
+  assert.equal(f.store.setting<{reason:string}>('modReloadRestart:'+f.peer.id)?.reason,hostText);
+});
+
+test('后台更新失败只公开已核验的状态、已知原因和一个下一步',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const hostText='来自 SDK 的不透明工程正文';
+  for(const failure of ['unrecognized SDK code','session_not_found'] as const){
+    const f=backgroundFixture(t);
+    if(failure==='session_not_found')f.adapter.preflightRestart=async()=>{throw new BridgeError(failure,hostText);};
+    else{
+      const wake=f.adapter.wake.bind(f.adapter);
+      f.adapter.wake=async(...args)=>{await wake(...args);throw new BridgeError(failure,hostText);};
+    }
+    await f.giveOutcome('unavailable');await f.pump();
+    if(failure!=='session_not_found'){
+      assert.equal(f.state()?.hold_code,'claude_mod_restart_pending');
+      t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
+    }
+    const status=f.state()!;
+    assert.equal(status.state,'failed');
+    if(failure==='session_not_found'){
+      assert.match(status.reason??'',/本次没有停止后台 Claude。在原配置目录里找不到这个 Claude 会话/);
+      assert.equal(status.user_step,undefined);
+      assert.match(status.status_text?.zh??'',/找不到它的会话记录.*不会为更新而重启它.*继续用现在的插件工作/);
+      assert.doesNotMatch(status.status_text?.zh??'',/下次启动|doctor/);
+      assert.match(status.status_text?.en??'',/session history is missing.*will not restart it.*keeps working with its current plugin/);
+    }else{
+      assert.match(status.reason??'',/后台 Claude 已退出，消息已保留。还没确认重启后的 Claude 已加载新版插件/);
+      assert.equal(status.user_step,undefined);assert.match(status.status_text?.zh??'',/继续确认它的状态/);
+    }
+    const exposed=JSON.stringify({cli:f.broker.status(),events:f.store.events(0)});
+    assert.ok(!exposed.includes(hostText));assert.ok(!exposed.includes('unrecognized SDK code'));
+    assert.equal(f.store.peer(f.peer.id).launchFailure,undefined);
   }
 });
 
@@ -357,10 +714,28 @@ test('插件重载领取结果丢失时保留更新，新边界可继续；旧�
   assert.equal(get()?.completedAfter,now+1);
   report({kind:'reserve',completed_at:now+2});report({kind:'unknown',completed_at:now+2});
   report({kind:'reserve',completed_at:now+3});report({kind:'unknown',completed_at:now+3});
-  assert.equal(get(),undefined,'只有未确认的预约和结果消耗上限，旧边界的拒绝不消耗');
+  assert.ok(get(),'明确未执行的结果打断了之前的连续未确认');
+  report({kind:'reserve',completed_at:now+4});report({kind:'unknown',completed_at:now+4});
+  assert.equal(get(),undefined,'只有连续未确认消耗上限');
   assert.equal(reloadOutcome(store,'c',REV)?.kind,'unconfirmed_limit');
   assert.notEqual(reloadAction(store,'c',{scope:'新窗口代次',since},REV,now)?.attemptId,attemptId);
   assert.equal(reloadOutcome(store,'c',REV),undefined,'新窗口能正常重载同一版');
+});
+
+test('插件重载等待已核验的阻塞项，每个结束边界只记录一次且不消耗自动机会',()=>{
+  const store=memory(),since=1_000_000,now=since+MOD_RELOAD_STABLE_MS,peer={id:'c',owner:'user' as const,sessionId:'session'};
+  const {attemptId}=reloadAction(store,peer.id,evidence(since),REV,now)!;
+  const report=(update:ReloadUpdate)=>recordReloadAttempt(store,peer.id,attemptId,REV,evidence(since),now,update);
+  const copy=()=>reloadStatusView(store,peer,evidence(since),REV,false).integrationReloadOutcome?.human_message;
+  report({kind:'blocked',completed_at:now,blocker:'subagent'});report({kind:'blocked',completed_at:now,blocker:'subagent'});
+  assert.match(copy()!,/要等后台子代理结束/);
+  report({kind:'blocked',completed_at:now+1,blocker:'unknown'});assert.doesNotMatch(copy()!,/\/reload-plugins/);
+  report({kind:'blocked',completed_at:now+2,blocker:'workflow'});
+  assert.match(copy()!,/要等后台工作流结束.*空闲时输入 \/reload-plugins/);
+  assert.doesNotMatch(reloadStatusView(store,{...peer,owner:'nxbridge'},evidence(since),REV,false).integrationReloadOutcome!.human_message!,/\/reload-plugins/);
+  assert.equal(reloadAction(store,peer.id,evidence(since),REV,now)?.attemptId,attemptId);
+  report({kind:'reserve',completed_at:now+3});report({kind:'executed',completed_at:now+3});
+  assert.match(copy()!,/插件已重载/);
 });
 
 test('插件过期提醒模型：旧插件下发后不报告尝试就叫醒一次（第 4 档）；新插件试过后在途不提醒，空闲后仍过期才第 3 档',()=>{

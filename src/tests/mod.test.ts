@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { mkdirSync } from 'node:fs';
 import {PACKAGE_ROOT} from '../shared/package-location.js';
 import { spawnSync } from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -11,14 +12,16 @@ import {writeHosting} from '../broker/recovery/session-hosting.js';
 import {RuntimeRecoveryHold} from '../shared/errors.js';
 import {hookRefreshRetryLimitMessage} from '../hosts/codex/codex-hook-text.js';
 import {mod as executeMod, type ModExecution} from '../integration/mod/mod-control.js';
+import {errorLine} from '../integration/mcp/model-error.js';
 import {composerAuthority} from './support/composer.js';
 import {registration} from './support/registration.js';
 import {processIdentity} from '../process/process.js';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
 import {hook} from '../integration/hooks/hook-control.js';
 import {formatGlobalStatus,formatStatus} from '../integration/mcp/presentation.js';
-import {reloadAction, reloadOutcome, MOD_RELOAD_STABLE_MS} from '../integration/mod/mod-reload.js';
+import {reloadAction, reloadStatusView, MOD_RELOAD_STABLE_MS} from '../integration/mod/mod-reload.js';
 import {MOD_REVISION} from '../mod-revision.js';
+import {temporaryAlias} from './support/temporary.js';
 
 async function harness(options:{deferPrompts?:boolean;noticeTurnId?:string;noticeBody?:string;startNoticeBeforeReceipt?:boolean;store?:Map<string,unknown>}={}){
   const store=options.store??new Map<string,unknown>();
@@ -35,7 +38,7 @@ async function harness(options:{deferPrompts?:boolean;noticeTurnId?:string;notic
   const $={
     settings:{read:async(args:any)=>{const all=(responses.settings??{}) as Record<string,any>;if(args?.source)return all[args.source]??{};if(args?.key)return all.merged?.[args.key];return all.merged??{};}},
     session:{id:async()=>sessionId,version:async()=>{const version=responses['session-version']??'2.1.337';if(version instanceof Error)throw version;return typeof version==='object'?version:{version};},info:async()=>({transcriptPath:'/current-transcript.jsonl'}),identity:async()=>{const identity=(responses as any)['session-identity'];if(identity instanceof Error)throw identity;return typeof identity==='function'?identity():identity??{kind:'none'};},model:async()=>{const model=(responses as any)['session-model'];if(model instanceof Error)throw model;return typeof model==='function'?model():model;},cwd:async()=>'/project',surfaces:async()=>(responses.surfaces as string[]|undefined)??[],usage:async()=>{const usage=(responses as any)['session-usage'];if(usage instanceof Error)throw usage;return usage??{context:{window:1000000}};},messages:async(args:any)=>{const rows=(responses as any).messages;if(rows instanceof Error)throw rows;return typeof rows==='function'?rows(args):rows??[];},append:async(input:unknown)=>{appends.push(input);return{};}},env:{get:async(name?:string)=>{const env=(responses as any).env;if(env&&name!==undefined&&Object.hasOwn(env,name)){if(env[name] instanceof Error)throw env[name];return env[name];}return name==='CLAUDE_CODE_EFFORT_LEVEL'?(responses as any)['effort-env']:'/tmp/inbox';}},plugin:{root:'/plugin'},
-    fs:{stat:async()=>({size:String((responses.files as Record<string,string>|undefined)?.['/current-transcript.jsonl']??'').length}),read:async(file:string)=>{const files=responses.files as Record<string,string>|undefined;if(files&&file in files)return files[file];throw Error('missing '+file);}},agent:{list:async()=>[{id:'child'}]},
+    fs:{stat:async()=>({size:String((responses.files as Record<string,string>|undefined)?.['/current-transcript.jsonl']??'').length}),read:async(file:string)=>{const files=responses.files as Record<string,string>|undefined;if(files&&file in files)return files[file];throw Error('missing '+file);}},agent:{list:async()=>[{id:'child',kind:'local_agent',taskStatus:'completed'}]},
 
     store:{get:async(key:string)=>store.get(key),set:async(key:string,value:unknown)=>{store.set(key,JSON.parse(JSON.stringify(value)));},delete:async(key:string)=>{store.delete(key);},keys:async()=>[...store.keys()]},
     prompt:{media:async(args:any)=>{const media=(responses as any).media;if(media instanceof Error)throw media;return typeof media==='function'?media(args):media??{deny:'no submission in flight'};},submit:async(input:any)=>{const pending={...input,skipHooks:true};if(options.deferPrompts){queuedPrompts.push(pending);return{};}return consumePrompt(pending);}},
@@ -364,6 +367,33 @@ test('新版重载领取后，最终核对遇到根轮、子轮或会话结束�
       assert.deepEqual(h.commandRuns,[],boundary);
       assert.deepEqual(h.calls.filter(c=>c.operation==='reload-attempt').map(c=>c.update.kind),['waiting','reserve','deferred']);
     }finally{release();await nativeEvent;}
+  }
+});
+
+test('Claude Mod 重载允许独立任务，仍等后台子代理或未核验的任务结束',async()=>{
+  for(const scenario of ['独立任务','后台子代理','未知任务','缺少数组','实际子代理'] as const){
+    const h=await harness();await h.run('session.start',{});
+    h.response('status',{paired:true,self:{id:'claude'},integrationIssues:[{code:'mod_stale',peerId:'claude'}],
+      integrationAction:{kind:'reload_plugins',outcomes:true,attemptId:'native-workload',targetRevision:'new'}});
+    h.response('reload-attempt',{recorded:true});
+    const task=(type:string)=>({id:type,type,status:'running',description:'测试'});
+    const background_tasks=scenario==='独立任务'?['shell','monitor','MCP task'].map(task):scenario==='后台子代理'?[task('subagent')]:
+      scenario==='未知任务'?[task('dream')]:scenario==='缺少数组'?undefined:[];
+    const session_crons=scenario==='独立任务'?[{id:'cron',schedule:'* * * * *',recurring:true,prompt:'测试'}]:[];
+    if(scenario==='实际子代理')h.$.agent.list=async()=>[{id:'child',kind:'local_agent',taskStatus:'running'}];
+    await h.tick();
+    await h.run('turn.start',{turnId:'supported-background'});
+    await h.run('classic.Stop',{...stopEvent('supported-background'),background_tasks,session_crons});
+    await h.run('turn.complete',{turnId:'supported-background'});
+    assert.equal(h.commandRuns.length,scenario==='独立任务'?1:0,scenario);
+    const updated=h.calls.filter(c=>c.operation==='reload-attempt').at(-1)?.update;
+    if(scenario==='独立任务'){
+      assert.equal(updated.kind,'executed');
+      assert.equal(h.calls.some(c=>c.operation==='turn-completed'),false,'有独立任务时只允许 Mod 重载，根轮事实不结算');
+    }else{
+      assert.equal(updated.kind,scenario==='实际子代理'?'deferred':'blocked');
+      assert.equal(updated.blocker,scenario==='后台子代理'||scenario==='实际子代理'?'subagent':'unknown');
+    }
   }
 });
 
@@ -1198,8 +1228,10 @@ test('Mod 状态栏显示后台归并的事故说明（用户动手的优先）�
 const cacheWarning='This reload changes MCP tools (test) — your next message will re-read the whole conversation instead of using the cache. Run /reload-plugins --force to apply.';
 const remoteRefusal="/reload-plugins isn't available over a remote connection in this session.";
 const turnHeld=new Error('called from a classic.Stop hook, it would wait on the turn this hook is holding; run it from a later event (turn.complete)');
+const policyRefused={text:'Skipped the scheduled /reload-plugins, because it may not run on its own.'};
+const leftAsText=new Error('nxbridge: $.command.run: the command left the queue as text for the model; it did not run');
 
-for(const scenario of ['宿主拒绝本轮重载','缓存提示','远程拒绝','结果未明'] as const)
+for(const scenario of ['宿主拒绝本轮重载','缓存提示','远程拒绝','结果未明','自动调用策略拒绝','命令被留作模型文本'] as const)
 test('Mod 与后台按宿主实际结果处理自动重载：'+scenario,async t=>{
   t.mock.timers.enable({apis:['Date'],now:1_000_000});
   const h=await harness(),f=fixture(t),peer=f.store.peer(f.c.id);
@@ -1211,8 +1243,7 @@ test('Mod 与后台按宿主实际结果处理自动重载：'+scenario,async t=
   const evidence=()=>f.broker.pairAnomalies.modStale(peer)?.evidence;
   h.response('status',()=>({paired:true,self:{id:peer.id},partner:{state:'ready'},
     integrationIssues:evidence()?[{code:'mod_stale',peerId:peer.id}]:[],
-    integrationAction:reloadAction(f.store,peer.id,evidence(),MOD_REVISION),
-    integrationReloadOutcome:evidence()&&reloadOutcome(f.store,peer.id,MOD_REVISION)}));
+    ...reloadStatusView(f.store,peer,evidence(),MOD_REVISION,true)}));
   const {key,epoch}=f.store.bindings.current(peer.id)!;
   let reports=0;
   h.response('reload-attempt',(input:any)=>f.broker.dispatch('mod.reload.attempt',{actor:{host:'claude',sessionId:peer.sessionId,callId:'reload-'+(++reports),binding:{key,epoch}},
@@ -1223,24 +1254,42 @@ test('Mod 与后台按宿主实际结果处理自动重载：'+scenario,async t=
     await h.run('turn.start',{turnId:id});await h.run('classic.Stop',{...stopEvent(id),session_id:'version-reload-'+scenario,background_tasks});
     await h.run('turn.complete',{turnId:id});
   };
-  h.response('reload-plugins',scenario==='宿主拒绝本轮重载'?turnHeld:scenario==='缓存提示'?{text:cacheWarning}:scenario==='远程拒绝'?{text:remoteRefusal}:{});
+  h.response('reload-plugins',scenario==='宿主拒绝本轮重载'?turnHeld:scenario==='缓存提示'?{text:cacheWarning}:scenario==='远程拒绝'?{text:remoteRefusal}:
+    scenario==='自动调用策略拒绝'?policyRefused:scenario==='命令被留作模型文本'?leftAsText:{});
   await h.tick();assert.deepEqual(reloads(),['waiting']);assert.equal(h.commandRuns.length,0,'上线空闲未知，不能先运行命令');
   await finish('后台任务仍在',[{id:'job'}]);assert.equal(h.commandRuns.length,0);
   await finish('第一次空闲');assert.equal(h.commandRuns.length,1);
   await h.tick();await h.tick();assert.equal(h.commandRuns.length,1,'同一份空闲证据不重复派发');
   if(scenario==='远程拒绝'){
-    assert.deepEqual(reloads(),['waiting','reserve','unavailable']);
-    assert.match(h.statuses.at(-1)!,/不允许在这个远程会话.*请重开这个会话/);
+    assert.deepEqual(reloads(),['waiting','blocked','reserve','unavailable']);
+    assert.match(h.statuses.at(-1)!,/这个 Claude 会话不支持插件自动重载.*请重开这个会话/);
+    assert.doesNotMatch(h.statuses.at(-1)!,/远程/);
     assert.equal(reloadAction(f.store,peer.id,evidence(),MOD_REVISION),undefined);
     await finish('远程会话下一轮');assert.equal(h.commandRuns.length,1);
     return;
   }
+  if(scenario==='自动调用策略拒绝'){
+    assert.equal(reloads().at(-1),'auto_refused');
+    await finish('只等另一个触发点');
+    assert.equal(h.commandRuns.length,1,'不会再从同一触发点派发被策略拒绝的命令');
+    h.response('reload-plugins',{text:"Skipped /reload-plugins because this message can't start it."});
+    await h.tick();assert.equal(h.commandRuns.length,2);
+    await h.tick();assert.match(h.statuses.at(-1)!,/不允许插件.*空闲时输入 \/reload-plugins/);
+    await finish('不再重复尝试');await h.tick();assert.equal(h.commandRuns.length,2);
+    return;
+  }
+  if(scenario==='命令被留作模型文本'){
+    assert.deepEqual(reloads(),['waiting','blocked','reserve','manual_required']);
+    assert.match(h.statuses.at(-1)!,/不允许插件.*空闲时输入 \/reload-plugins/);
+    await finish('不重放文本');await h.tick();assert.equal(h.commandRuns.length,1);
+    return;
+  }
   if(scenario==='结果未明'){
-    assert.match(h.statuses.at(-1)!,/结果未确认.*自动重试/);
+    assert.match(h.statuses.at(-1)!,/尚未确认加载.*自动重试/);
     await finish('第二次空闲');await finish('第三次空闲');await finish('第四次空闲');await h.tick();
     assert.equal(h.commandRuns.length,3,'未知结果只消耗不同的原生空闲边界');
     assert.equal(reloads().filter(kind=>kind==='unknown').length,3);
-    assert.match(h.statuses.at(-1)!,/连续 3 次无法确认插件重载结果.*claude --resume/);
+    assert.match(h.statuses.at(-1)!,/连续 3 次没能确认插件已重载.*claude --resume/);
     return;
   }
   assert.equal(reloads().at(-1),scenario==='缓存提示'?'force_required':'deferred');
@@ -1249,18 +1298,64 @@ test('Mod 与后台按宿主实际结果处理自动重载：'+scenario,async t=
   assert.deepEqual(h.commandRuns,[{command:'reload-plugins'},scenario==='缓存提示'?{command:'reload-plugins',args:'--force'}:{command:'reload-plugins'}]);
   assert.equal(reloads().at(-1),'executed');
   await finish('又一轮空闲');assert.equal(h.commandRuns.length,2);
-  await h.tick();assert.match(h.statuses.at(-1)!,/已重载插件.*仍未加载新版插件/);
+  await h.tick();assert.match(h.statuses.at(-1)!,/插件已重载.*仍在用旧版插件/);
   f.broker.pairAnomalies.integration(peer,{mod:true,modRevision:MOD_REVISION});
   await h.tick();assert.doesNotMatch(h.statuses.at(-1)??'',/插件重载/);
 });
 
-test('Mod 状态栏优先显示后台 Claude 插件更新的当前阶段',async()=>{
+test('Claude 原生命令不可用的裸错误和带 SDK 前缀错误均立即停止自动重载',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1_000_000});
+  for(const reason of ['no command named /reload-plugins in this session','/reload-plugins runs in the attached session']){
+    for(const prefix of ['', 'nxbridge: $.command.run: ']){
+      const h=await harness();await h.run('session.start',{});
+      h.response('status',{paired:true,self:{id:'claude'},integrationIssues:[{code:'mod_stale',peerId:'claude'}],
+        integrationAction:{kind:'reload_plugins',outcomes:true,attemptId:'native-command',targetRevision:'new'}});
+      h.response('reload-attempt',{recorded:true});
+      h.response('reload-plugins',new Error(prefix+reason));
+      await h.tick();
+      for(const turnId of ['first','next']){
+        t.mock.timers.tick(10);
+        await h.run('turn.start',{turnId});await h.run('classic.Stop',stopEvent(turnId));await h.run('turn.complete',{turnId});
+      }
+      assert.equal(h.commandRuns.length,1,prefix+reason);
+      assert.equal(h.calls.filter(c=>c.operation==='reload-attempt').at(-1)?.update.kind,'unavailable');
+    }
+  }
+});
+
+test('Mod 状态栏显示可用的后台 Claude 更新提示，缺失时继续显示其他集成问题',async()=>{
   const h=await harness();await h.run('session.start',{});
-  const message='正在核验后台 Claude 的新连接是否已加载当前插件。';
-  h.response('status',{paired:true,self:{state:'ready'},partner:{state:'ready'},integrationIssues:[
-    {code:'mod_stale'},{code:'claude_mod_restart',human_message:message},
-  ]});
-  await h.tick();assert.equal(h.statuses.at(-1),message);
+  const set=(issues:any[],outcome?:unknown)=>h.response('status',{paired:true,self:{id:'claude',state:'ready'},partner:{state:'ready'},
+    integrationIssues:[...issues,{code:'hooks_blocked'}],integrationReloadOutcome:outcome});
+  const first={code:'claude_mod_restart',peerId:'first',human_message:'正在核验第一个后台 Claude 的新连接。'};
+  const own={code:'claude_mod_restart',peerId:'claude',human_message:'正在核验本窗口的新连接。'};
+  const stale={code:'mod_stale',peerId:'claude'};
+  set([first,own,stale]);await h.tick();assert.equal(h.statuses.at(-1),own.human_message);
+  set([{...own,human_message:' '},first]);await h.tick();assert.equal(h.statuses.at(-1),first.human_message);
+  set([{...own,human_message:' '},{...first,human_message:undefined},stale]);
+  await h.tick();assert.match(h.statuses.at(-1)!,/hook 执行失败/,'没有新字段的旧状态不能挡住可用提示');
+  const pending={kind:'pending',human_message:'协调器给出的新版加载提示。'};
+  set([stale],pending);await h.tick();assert.equal(h.statuses.at(-1),pending.human_message);
+  h.response('status',{paired:true,self:{id:'claude'},partner:{state:'needsHuman'},integrationIssues:[stale],
+    integrationReloadOutcome:{kind:'unavailable',human_message:'协调器的重载结果。'}});
+  await h.tick();assert.match(h.statuses.at(-1)!,/等待人工处理/);
+  set([{...own,model_message:'Broker verified the active restart.'}],pending);
+  assert.equal((await h.run('tool.call',{tool:'mcp__nxbridge__reload_plugins'})).result,'not scheduled: Broker verified the active restart.');
+});
+
+test('Mod 在识别状态协议的后台等待版本动作，手动登记不会绕开后台结算',async()=>{
+  const h=await harness();await h.run('session.start',{});
+  const stale={paired:true,self:{id:'claude'},integrationIssues:[{code:'mod_stale',peerId:'claude'}],integrationReloadOutcome:{kind:'pending'}};
+  h.response('status',stale);
+  await h.run('turn.start',{turnId:'scheduled-mod-update'});
+  assert.match((await h.run('tool.call',{tool:'mcp__nxbridge__reload_plugins'})).result,/^scheduled/);
+  await h.run('classic.Stop',stopEvent('scheduled-mod-update'));await h.run('turn.complete',{turnId:'scheduled-mod-update'});
+  assert.deepEqual(h.commandRuns,[]);
+  h.response('status',{...stale,integrationAction:{kind:'reload_plugins',outcomes:true,attemptId:'broker-offer',targetRevision:'new'}});
+  h.response('reload-attempt',{recorded:true});
+  await h.tick();
+  assert.deepEqual(h.commandRuns,[{command:'reload-plugins'}]);
+  assert.deepEqual(h.calls.filter(c=>c.operation==='reload-attempt').map(c=>c.update.kind),['reserve','executed']);
 });
 
 test('Mod 新版动作到达后，上一版晚归的重载结果不阻止新版重载',async t=>{
@@ -1282,9 +1377,84 @@ test('Mod 新版动作到达后，上一版晚归的重载结果不阻止新版�
   assert.deepEqual(h.calls.filter(c=>c.operation==='reload-attempt'&&c.update.kind==='executed').map(c=>c.attempt_id),['旧动作','新动作']);
 });
 
-for(const mode of ['nxbridge','user','root','child','end','late-end','lost-reply','root-before-adoption','prompt-inflight','old-needs-human','new-needs-human'] as const)
+test('Claude 返回原会话后经原生 Stop 和空闲时钟接管，只在下一个有效根上下文提示重发',async t=>{
+  const h=await harness(),f=fixture(t),home=f.broker.home,configHome=path.join(temporaryAlias(t),'rotate-context');
+  mkdirSync(configHome);
+  const native=await processIdentity(process.pid),first='native-rotation-a',second='native-rotation-b',inbox='/tmp/inbox';
+  const base=Date.now();let now=base+100;t.mock.method(Date,'now',()=>now);
+  const peer=f.store.register(registration('claude',first,{endpoint:{mode:'claude-inbox',address:inbox,epoch:'rotate-context',pid:native.pid,procStart:native.startedAt,configHome}}));
+  f.broker.adapters.agy=new AgyAdapter(home,{},async()=>{throw new Error('夹具不得启动原生后台');});
+  f.broker.installRoomSupport();f.store.pair(peer.id,f.x.id);
+  const request:ModExecution['request']=async<T>(method:string,params:unknown)=>f.broker.dispatch(method,params) as Promise<T>;
+  const execution:ModExecution={home,configHome,identity:{record:{sessionId:first,cwd:peer.cwd,procStart:native.startedAt},pid:native.pid,native},request};
+  const classicStart=(sessionId:string)=>hook('claude',{hook_event_name:'SessionStart',session_id:sessionId,source:'resume'},()=>{},
+    {home,startedAt:now,claude:{identity:{...execution.identity,record:{...execution.identity.record,sessionId}},address:inbox,configHome},call:request});
+  const installProof=async(sessionId:string)=>{
+    execution.identity.record.sessionId=sessionId;
+    const authority=await composerAuthority(f.broker,{host:'claude',sessionId,callId:'rotate-'+sessionId});
+    h.response('control-open',{credential:authority.composer_credential,composer:true});
+    return authority.actor;
+  };
+  await installProof(first);
+  h.session(first);
+  h.response('monitor',{notices:[]});
+  h.response('session-model','claude-sonnet-4-6');
+  const runProcess=h.$.process.run;
+  h.$.process.run=async(...args)=>{
+    try{return await runProcess(...args);}catch(error){return{exitCode:1,stderr:errorLine(error)};}
+  };
+  for(const op of ['context-start','register','status','status-human','state','turn-stop-check','turn-completed','context-recovery-check','send'])
+    h.response(op,(input:unknown)=>executeMod(input,execution));
+  await h.run('session.start',{});
+  const initial=f.store.bindings.current(peer.id)!;
+  now=base+200;assert.equal(f.store.endBoundContext(initial,'switch',now),true);
+  now=base+210;await classicStart(second);await installProof(second);h.session(second);await h.snapshot();
+  const intermediate=f.store.bindings.current(peer.id)!;
+  assert.equal(intermediate.sessionId,second);
+  now=base+300;h.session(first);
+  const control=await import(pathToFileURL(path.join(PACKAGE_ROOT,'plugins/claude/hooks/mod-control.js')).href);
+  const returning=await control.captureContext(h.$);
+  now=base+310;assert.equal(f.store.endBoundContext(intermediate,'switch',now),true);
+  now+=120_010;await classicStart(first);const current=await installProof(first);
+  const attempt=()=>h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'只在模型明确重发时入队',tool_use_id:'native-refusal'});
+  now+=10;await h.run('turn.start',{turnId:'return-to-a'});
+  const refused=await attempt();
+  assert.equal(refused.result.message,'This call did not run. nxbridge reconnects automatically after this turn ends; resend it then if still needed.');
+  assert.equal(f.store.messageByCall(peer.id,first+':native-refusal'),undefined);
+  await h.tick();assert.equal(h.calls.some(call=>call.operation==='context-recovery-check'),false);
+  const userText='nxbridge 正在恢复本窗口的连接。Claude 正常结束一轮且窗口空闲后会自动恢复，消息保留原状态。';
+  assert.deepEqual(await h.run('command.run',{command:'nxbridge',args:''}),{text:userText});
+  await h.run('classic.Stop',{...stopEvent('return-to-a'),session_id:first});
+  now+=10;await h.run('turn.complete',{turnId:'return-to-a'});
+  h.error('status',{code:'stale_context',message:'隔离夹具模拟缺少恢复证据',user_text:'这次无法核验会话。'});
+  await h.tick();assert.equal(h.calls.some(call=>call.operation==='context-recovery-check'),false);
+  assert.equal(h.statuses.at(-1),'这次无法核验会话。');
+  h.error('status',undefined);
+  now+=10;await h.tick();
+  assert.equal((await h.snapshot()).self.id,peer.id);
+  const recovered=h.calls.findLast(call=>call.operation==='context-start'&&call.recovery_boundary);
+  assert.deepEqual(recovered.binding,current.binding);
+  assert.ok(recovered.boundary_started_at>base+300);
+  assert.equal(h.calls.find(call=>call.operation==='send')?.boundary_started_at,base+300);
+  await assert.rejects(control.call(h.$,'state',{context:returning,state:'busy'}),{code:'stale_context'});
+  assert.equal(f.store.messageByCall(peer.id,first+':native-refusal'),undefined);
+  const note='nxbridge: connection restored; calls refused in the previous turn did not run — resend them if still needed.';
+  assert.equal(h.prompts.length,0,'恢复不能创建模型轮次');
+  const submit=(drop=false)=>h.run('prompt.submit',{text:'自然发生的下一次输入',origin:{kind:'composer'}},
+    async(input:any)=>drop?{drop:'宿主丢弃',context:input.context}:{text:input.text,context:input.context});
+  assert.ok((await submit(true)).context.includes(note));
+  assert.ok((await submit()).context.includes(note));
+  assert.equal((await submit()).context?.includes(note)??false,false);
+  const sent=await attempt();
+  assert.equal(sent.result.success,true);
+  assert.ok(f.store.messageByCall(peer.id,first+':native-refusal'));
+});
+
+for(const mode of ['nxbridge','user','root','child','end','late-end','lost-reply','root-before-adoption','prompt-inflight','old-needs-human','new-needs-human','background-workflow'] as const)
 test('Claude 核验空闲后以新的本地上下文登记：'+mode,async t=>{
-  const h=await harness(),f=fixture(t),home=f.broker.home,configHome=path.join(home,'recover-context');
+  const h=await harness(),f=fixture(t),home=f.broker.home,configHome=path.join(temporaryAlias(t),'recover-context');
+
+  mkdirSync(configHome);
   const native=await processIdentity(process.pid),sessionId='recover-context-'+mode,inbox='/tmp/inbox';
   h.session(sessionId);
   f.broker.adapters.agy=new AgyAdapter(home,{},async()=>{throw new Error('夹具不得启动原生后台');});
@@ -1323,7 +1493,6 @@ test('Claude 核验空闲后以新的本地上下文登记：'+mode,async t=>{
       first=false;assert.equal(input.boundary_started_at,base+200);
       now=base+300;assert.deepEqual(await stageEnd(),{ended:true});
       now=base+330;await classicStart(base+320);
-      assert.equal(f.store.bindings.current(peer.id)?.transitioning,false);
     }else if(input.recovery_boundary&&!interrupted){
       interrupted=true;
       if(mode==='late-end'){
@@ -1350,6 +1519,12 @@ test('Claude 核验空闲后以新的本地上下文登记：'+mode,async t=>{
     return execute(input);
   });
   now=base+200;await h.run('session.start',{});
+  const firstBoundary=f.store.bindings.current(peer.id)!;
+  assert.equal(firstBoundary.key,original.key);
+  assert.equal(firstBoundary.epoch,original.epoch);
+  assert.equal(firstBoundary.contextEndAt,base+300);
+  assert.equal(firstBoundary.contextRecoveryStartedAt,base+320);
+  assert.equal(firstBoundary.transitioning,false);
   await assert.rejects(h.snapshot(),{code:'stale_context'});
   await h.tick();assert.equal(h.calls.some(c=>c.operation==='context-recovery-check'),false);
   const pair=f.store.pairFor(peer.id)!,wake=f.store.accept(pair,f.x,'经典入口重新登记后唤醒','recovery-wake');
@@ -1359,7 +1534,9 @@ test('Claude 核验空闲后以新的本地上下文登记：'+mode,async t=>{
   now=base+400;await h.run('turn.start',{turnId:'native-recovery-turn'});
   await h.tick();assert.equal(h.calls.some(c=>c.operation==='context-recovery-check'),false);
   assert.equal(h.statuses.at(-1),'nxbridge 正在恢复本窗口的连接。Claude 正常结束一轮且窗口空闲后会自动恢复，消息保留原状态。');
-  await h.run('classic.Stop',{...stopEvent('native-recovery-prompt'),session_id:sessionId});
+  const background_tasks=mode==='nxbridge'?[{id:'shell-job',type:'shell',status:'running',description:'独立任务'}]:
+    mode==='background-workflow'?[{id:'workflow',type:'workflow',status:'pending',description:'后台工作流'}]:[];
+  await h.run('classic.Stop',{...stopEvent('native-recovery-prompt'),session_id:sessionId,background_tasks});
   now=base+410;await h.run('turn.complete',{turnId:'native-recovery-turn'});
   now=base+420;
   if(mode==='new-needs-human')await f.broker.dispatch('peer.state',{actor:authority.actor,state:'needsHuman'});
@@ -1370,6 +1547,11 @@ test('Claude 核验空闲后以新的本地上下文登记：'+mode,async t=>{
     await ready;
   }
   try{await h.tick();}finally{resumeBoundary?.();await startingBoundary;resumePrompt?.();await promptSubmitting;}
+  if(mode==='background-workflow'){
+    assert.match(h.statuses.at(-1)!,/恢复本窗口的连接.*等后台工作流结束/);
+    assert.equal(h.calls.filter(c=>c.operation==='context-recovery-check').at(-1)?.blocker,'workflow');
+    assert.equal(h.calls.some(c=>c.operation==='context-start'&&c.recovery_boundary),false);
+  }
   if(!['nxbridge','user','old-needs-human'].includes(mode)){
     await assert.rejects(h.snapshot(),{code:'stale_context'});
     if(mode==='new-needs-human')await f.broker.dispatch('peer.state',{actor:authority.actor,state:'ready'});
@@ -1387,6 +1569,7 @@ test('Claude 核验空闲后以新的本地上下文登记：'+mode,async t=>{
     now=base+460;await h.tick();
   }
   assert.deepEqual(h.commandRuns,[],'同文件的原生插件重载不会产生新的登记对象');
+  if(mode==='nxbridge')assert.equal(h.calls.some(c=>c.operation==='turn-completed'),false,'独立任务不影响局部重新登记，仍阻止本轮结算');
   assert.equal((await h.snapshot()).self.id,peer.id);
   assert.equal(f.store.bindings.current(peer.id)?.transitioning,false);
   if(mode==='old-needs-human')assert.equal(f.store.peer(peer.id).state,'ready','已完成的原生轮次应清理更早的等待本人状态');
@@ -1536,7 +1719,7 @@ test('Mod 只接管搭档发信，使用宿主 tool_use_id，失败不再执行�
   const h=await harness();let native=0;const next=async()=>{native++;return{native:true};};
   assert.deepEqual(await h.run('tool.call',{tool:'SendMessage',to:'another',message:'A'},next),{native:true});
   const sent=await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'B',tool_use_id:'call-42',agentId:'child'},next);
-  assert.equal(sent.result.success,true);assert.equal(h.calls[0].callId,'call-42');assert.deepEqual(h.calls[0].agents,[{id:'child'}]);
+  assert.equal(sent.result.success,true);assert.equal(h.calls[0].callId,'call-42');assert.deepEqual(h.calls[0].agents.map((agent:any)=>agent.id),['child']);
   assert.match(sent.result.message,/message_id=saved-message$/);assert.doesNotMatch(sent.result.message,/status=|undefined/);
   h.fail();const failed=await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'C',tool_use_id:'call-43'},next);
   assert.equal(failed.result.success,false);assert.equal(native,1);
@@ -1725,7 +1908,7 @@ test('Mod 上报加载时的插件版本，状态栏按集成问题给出用户�
   h.response('status',status([{scope:'config',code:'hooks_refresh_unavailable',owner:'user',reason:'user_records_quarantined',file:'/q'}]));await h.tick();assert.match(h.statuses.at(-1)!,/读不了的旧窗口记录已另存.*确认不需要后删掉即可/);
   h.response('status',status([{scope:'config',code:'hooks_refresh_unavailable',owner:'user',reason:'user_records_busy',file:'/u'}]));await h.tick();assert.match(h.statuses.at(-1)!,/文件被占用较久，旧窗口清单暂时没法更新/);
   h.response('status',status([{code:'hooks_blocked'},{code:'mod_missing',peerId:'self',message:'后台说明'}]));await h.tick();assert.match(h.statuses.at(-1)!,/插件未登记或无响应/);
-  h.response('status',status([{code:'hooks_blocked'},{code:'mod_stale'}]));await h.tick();assert.match(h.statuses.at(-1)!,/新版插件.*自动加载/);
+  h.response('status',status([{code:'hooks_blocked'},{code:'mod_stale',human_message:'协调器给出的新版加载提示。'}]));await h.tick();assert.equal(h.statuses.at(-1),'协调器给出的新版加载提示。');
   h.response('status',{...status(['mod_stale']),partner:{state:'needsHuman'}});await h.tick();assert.match(h.statuses.at(-1)!,/等待人工处理/);
 
   h.response('status',{...status([{code:'launch_failed',peerId:'codex-peer'}]),partner:{state:'needsHuman'}});await h.tick();assert.match(h.statuses.at(-1)!,/后台搭档启动失败.*\/nxbridge/);
@@ -2020,10 +2203,11 @@ test('Mod 回执失败不再静默：连续三次提示用户，最近错误随�
   await receive('aaaa-0001');await receive('aaaa-0002');
   assert.ok(!h.statuses.some(text=>/回执连续失败/.test(text??'')));
   assert.equal(observes()[0].mod_diagnostics,undefined);assert.equal(observes()[1].mod_diagnostics.consecutive,1);
-  await receive('aaaa-0003');assert.match(h.statuses.at(-1)!,/消息回执连续失败.*自动核验连接.*保留原状态/);
+  await receive('aaaa-0003');assert.match(h.statuses.at(-1)!,/消息回执连续失败.*搭档可能以为你没看到.*保留原状态/);
+  assert.doesNotMatch(h.statuses.at(-1)!,/重试|进度见/);
 
   assert.equal((await h.run('tool.call',{tool:'Read',agentId:'child'},async()=>({result:'ok'}))).context,undefined);
-  const told=await h.run('tool.call',{tool:'Read'},async()=>({result:'ok'}));assert.match(told.context.join('\n'),/receipts failed 3\+ times.*Automatic checks continue.*do not resend/);
+  const told=await h.run('tool.call',{tool:'Read'},async()=>({result:'ok'}));assert.match(told.context.join('\n'),/receipts failed 3\+ times.*Do not resend/);
   assert.ok(!(await h.run('tool.call',{tool:'Read'},async()=>({result:'ok'}))).context?.some((t:string)=>/receipts failed/.test(t)));
 
   const before=h.calls.length;h.response('status',{paired:true,paused:false,self:{id:'claude',state:'ready'},partner:{state:'ready'},integrationIssues:[]});
@@ -2066,7 +2250,7 @@ test('reload_plugins 只在本窗口 Mod 过期时登记，本轮正常结束后
   await h.run('turn.start',{turnId:'clean'});await h.run('classic.Stop',stopEvent('clean'));await h.run('turn.complete',{turnId:'clean'});
   await h.run('turn.complete',{turnId:'clean'});
   assert.deepEqual(h.commandRuns,[{command:'reload-plugins'}]);
-  assert.match((await tool()).result,/^not scheduled: Claude ran the reload/);
+  assert.match((await tool()).result,/^not scheduled: Tell the user: reopen this Claude session/);
   h.response('status',{paired:true,self:{id:'me'},integrationIssues:[]});
   assert.match((await tool()).result,/^not needed/);
 });
@@ -2087,8 +2271,8 @@ test('手动登记的重新加载没有开始时保留请求，直到新边界�
   t.mock.timers.tick(10);
   await h.run('turn.start',{turnId:'next'});await h.run('classic.Stop',stopEvent('next'));await h.run('turn.complete',{turnId:'next'});
   await h.tick();assert.equal(h.commandRuns.length,2);
-  assert.match(h.statuses.at(-1)!,/不允许在这个远程会话.*请重开这个会话/);
-  assert.match((await tool()).result,/^not scheduled: Claude can't reload plugins in this remote session.*next starts/);
+  assert.doesNotMatch(h.statuses.at(-1)??'',/远程会话/,'旧协调器未提供结果文案，不在状态栏合成');
+  assert.match((await tool()).result,/^not scheduled: Tell the user: reopen this Claude session/);
 
   h.response('status',{...stale,integrationIssues:[]});await h.tick();assert.doesNotMatch(String(h.statuses.at(-1)),/重新加载/);
   assert.match((await tool()).result,/^not needed/);
@@ -2931,6 +3115,22 @@ test('Mod 宿主策略拒绝的通知说明一直保留，但不挡住更需要�
   assert.match(h.statuses.at(-1)!,/Codex 的 nxbridge 已关闭/);
   h.response('status',{paired:true,self:{state:'ready'},partner:{state:'ready'},integrationIssues:[]});await h.tick();
   assert.match(h.statuses.at(-1)!,/通知被宿主策略拒绝/,'没有更要紧的状态时仍显示');
+});
+
+test('Mod 状态栏优先保留本窗口的恢复说明，通知失败使用后台给人的中文',async()=>{
+  const h=await harness({deferPrompts:true}),local='请在空闲时重新打开本 Claude 会话。',remote='另一个 Claude 窗口暂不能恢复。';
+  h.error('context-start',{code:'stale_context',message:'内部登记错误',user_text:local});
+  await h.run('session.start',{});
+  assert.equal(h.statuses.at(-1),local);
+  h.response('status',{paired:false,self:{id:'local'},members:[{claude_context_hold:{zh:remote}}],
+    integrationIssues:[{code:'mod_stale',peerId:'local',human_message:local}]});
+  h.response('monitor',{notices:[{id:'context-note',wake:true,message:'测试通知'}]});
+  await h.tick();assert.equal(h.statuses.at(-1),local);
+  h.error('monitor-prepare',{code:'stale_context',message:'内部通知错误',user_text:'通知所属会话已切换。'});
+  assert.deepEqual(await h.consumePrompt(),{drop:'通知所属会话已切换。'});
+  assert.equal(h.statuses.at(-1),local);
+  h.response('status',{paired:false,self:{id:'local'}});
+  await h.tick();assert.equal(h.statuses.at(-1),'运行时通知未确认：通知所属会话已切换。');
 });
 
 test('Mod 中断轮次等待取消回执期间送达的搭档来信仍归属下一轮',async()=>{

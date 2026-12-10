@@ -261,7 +261,15 @@ test('Claude 跨进程登记迟到时不能把已离开的原生对话再次登�
 
   now=base+1370;
   const control=await import(pathToFileURL(path.join(PACKAGE_ROOT,'plugins/claude/hooks/mod-control.js')).href);
-  const captured=await control.captureContext({session:{id:async()=> 'current-start',cwd:async()=>configHome},env:{get:async()=>inbox}});
+  let currentIdentity:ReturnType<typeof publish>,observed:number[]=[];
+  const sdk={session:{id:async()=> 'current-start',cwd:async()=>configHome},env:{get:async()=>inbox},plugin:{root:configHome},
+    process:{run:async(_args:string[],{stdin}:{stdin:string})=>{
+      const input=JSON.parse(stdin);
+      if(input.operation==='control-open')return{exitCode:0,stdout:'{}'};
+      observed.push(input.boundary_started_at);
+      return{exitCode:0,stdout:JSON.stringify(await mod(input,{home:broker.home,configHome,identity:currentIdentity,request}))};
+    }}};
+  const captured=await control.captureContext(sdk);
   assert.equal(captured.sessionId,'current-start');assert.equal(captured.contextStart,true);
   now=base+1410;assert.equal(store.endBoundContext(departed,'switch',base+1400),true);
   now=base+1460;
@@ -270,9 +278,13 @@ test('Claude 跨进程登记迟到时不能把已离开的原生对话再次登�
   await assert.rejects(state(delayed,base+1350),{code:'stale_context'});
   assert.equal(store.bindings.current(peer.id)?.sessionId,'departed');assert.equal(store.bindings.current(peer.id)?.transitioning,true);
   assert.notEqual(store.peer(peer.id).state,'busy');
-  const latest=publish(captured.sessionId);
+  currentIdentity=publish(captured.sessionId);
   await assert.rejects(state(delayed,base+1350),{code:'stale_context'});
-  await state(latest,base+1405);
+  await assert.rejects(control.call(sdk,'state',{state:'busy'}),{code:'stale_context'});
+  await hook('claude',{hook_event_name:'SessionStart',session_id:captured.sessionId,source:'resume'},()=>{},
+    {home:broker.home,startedAt:base+1450,claude:{identity:currentIdentity,address:inbox,configHome},call:request});
+  await control.call(sdk,'state',{state:'busy'});
+  assert.deepEqual(observed,[base+1370,base+1370],'经典入口激活首次会话后，Mod 应保留原捕获时间');
   assert.equal(store.bindings.current(peer.id)?.sessionId,'current-start');assert.equal(store.peer(peer.id).state,'busy');
 });
 

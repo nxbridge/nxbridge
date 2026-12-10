@@ -16,6 +16,33 @@ import {overrideEnvironment} from './support/environment.js';
 import {temporary} from './support/temporary.js';
 
 const approval='plugin contents changed; hook approval required';
+for(const tty of [true,false])test('打开 Claude 的等待覆盖协调与启动，慢速请求只提交一次：'+(tty?'交互终端':'非交互终端'),async t=>{
+  const home=temporary(t);await ensureHome(home);const identity=await processIdentity(process.pid);
+  const descriptor=Object.getOwnPropertyDescriptor(process.stderr,'isTTY'),lines:string[]=[];
+  Object.defineProperty(process.stderr,'isTTY',{configurable:true,value:tty});
+  t.after(()=>{if(descriptor)Object.defineProperty(process.stderr,'isTTY',descriptor);else Reflect.deleteProperty(process.stderr,'isTTY');});
+  t.mock.method(process.stderr,'write',(chunk:any)=>{lines.push(String(chunk));return true;});
+  let entered!:()=>void,release!:()=>void,requests=0,settled=false;
+  const reached=new Promise<void>(resolve=>entered=resolve),ready=new Promise<void>(resolve=>release=resolve);
+  const server=await listenBroker(home,async(method)=>{
+    if(method==='open'){requests++;entered();await ready;return{peer:{id:'chosen',sessionId:'same'},handle:'original',leaseId:'lease'};}
+    if(method==='ping')return{pid:process.pid};
+    return{};
+  });t.after(()=>server.close());
+  t.mock.timers.enable({apis:['setTimeout']});
+  const work=preparePartnerOpen('claude',{peer_id:'chosen'},{pid:identity.pid,procStart:identity.startedAt},home);
+  void work.then(()=>{settled=true;},()=>{settled=true;});
+  try{
+    await reached;t.mock.timers.tick(3000);
+    assert.equal(lines.filter(line=>line.includes('正在等待后台 Claude')).length,tty?1:0);
+    t.mock.timers.tick(40001);await Promise.resolve();
+    assert.equal(settled,false,'协调等待之后的启动不能被旧的四十秒客户端预算截断');
+    release();const result=await work;assert.equal(result.leaseId,'lease');assert.equal(requests,1);
+    t.mock.timers.tick(90000);
+    assert.equal(lines.filter(line=>line.includes('正在等待后台 Claude')).length,tty?1:0);
+  }finally{release();t.mock.timers.reset();}
+});
+
 function managed(t:TestContext,trust:'trusted'|'required'|'unknown'='trusted',fault=true){
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);
   f.store.updatePeer(f.x.id,{owner:'nxbridge',state:'ready'});

@@ -281,9 +281,9 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
     }
     await assertRuntimeWorkloadIdle({native,owners,infrastructure:async candidate=>await nxbridgeRuntimeInfrastructure(this.home,candidate)||configuredMcpInfrastructure(native,commands,candidate)});
   }
-  async release(peer:Peer,beforeStop?:(agent:any)=>void|(()=>void)|Promise<void|(()=>void)>,creation?:{guard:()=>void;settled:()=>void}):Promise<void>{
+  async release(peer:Peer,beforeStop?:(agent:any)=>void|(()=>void)|Promise<void|(()=>void)>,control?:{guard:()=>void;settled?:()=>void}):Promise<void>{
     if(peer.owner!=='nxbridge')throw new BridgeError('process_owned_by_user','用户窗口不由 nxbridge 停止。');
-    creation?.guard();
+    control?.guard();
     const child=claudeChild(this.home,peer.id)??(peer.sessionId?findClaudeChild(this.home,peer.sessionId,[peer.id]):undefined);if(child){
       if(beforeStop){
 
@@ -293,22 +293,22 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
         if(!current.idleStop||current.sessionId!==peer.sessionId||current.phase!=='active'||current.human||!health||!['ready','failed'].includes(health.state)||health.tools.length||!current.native||current.native.pid!==child.native?.pid||current.native.startedAt!==child.native?.startedAt)throw new BridgeError('session_busy','托管 Claude 仍在工作或身份无法核验，未自动停止。');
         const commit=await beforeStop({status:'idle',pid:current.native.pid,worker:current});
         await stopClaudeChild(this.home,current,undefined,{native:current.native,lastEventAt:health.lastEventAt},undefined,commit||undefined);
-      }else await stopClaudeChild(this.home,child,undefined,undefined,creation?.guard);
-      creation?.settled();
+      }else await stopClaudeChild(this.home,child,undefined,undefined,control?.guard);
+      control?.settled?.();
       return;
     }
     let binding=nativeOwnership(this.home,peer.id,{includePreviousBoot:true});
     if(binding?.releasedToUser)throw new BridgeError('process_owned_by_user','该后台会话已经交给用户窗口，未停止。');
-    if(binding?.phase==='failed'){if(!beforeStop){creation?.settled();forgetNativeOwnership(binding);}return;}
+    if(binding?.phase==='failed'){if(!beforeStop){control?.settled?.();forgetNativeOwnership(binding);}return;}
     const previousBoot=predatesLinuxBoot(binding?.bootId);
     const readOwned=()=>ownedProcesses(this.home).records.filter(value=>value.role==='claude-native'&&value.peerId===peer.id&&(!previousBoot||ownedRecordPredatesBoot(value)));
     const releaseRecords=readOwned();
     const sessionId=peer.sessionId??binding?.sessionId,records=releaseRecords.filter(value=>!sessionId||value.sessionId===sessionId);
-    if(!binding&&!records.length){if(!peer.sessionId&&!creation)return;throw new BridgeError('claude_launch_unverified','缺少后台会话启动归属，保留进程。请运行 doctor 核对。');}
+    if(!binding&&!records.length){if(!peer.sessionId&&!control?.settled)return;throw new BridgeError('claude_launch_unverified','缺少后台会话启动归属，保留进程。请运行 doctor 核对。');}
     if(binding?.sessionId&&peer.sessionId&&binding.sessionId!==peer.sessionId)throw new BridgeError('session_changed','后台归属与要释放的会话不符，未停止。');
     const changed=()=>new BridgeError('process_record_changed','Claude 后台的停止归属已经变化，已保留当前归属记录。');
     const assertOriginalBinding=()=>{
-      creation?.guard();
+      control?.guard();
       const current=nativeOwnership(this.home,peer.id,{includePreviousBoot:true});
       if(!binding){if(current)throw changed();return;}
       if(!current||current.id!==binding.id||current.bootId!==binding.bootId||current.phase!==binding.phase||current.releasedToUser||
@@ -344,7 +344,10 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
       await runCli('claude',['stop',agent.id],{config:this.config,home:this.home,sessionId:sessionId??undefined,
         launch:selectHostLaunch('claude',this.config,{home:this.home,sessionId:sessionId??undefined,configHome:directory}),beforeSpawn:()=>{assertStopAuthority();commit?.();}});
     }else if(beforeStop){
-      if(previousBoot)return;
+      if(previousBoot){
+
+        assertOriginalBinding();if(binding)forgetNativeOwnership(binding);return;
+      }
 
       const native=binding?.native;
       if(!native||!(await Promise.all([native,...releaseRecords.map(record=>record.identity)].map(ownedProcessState))).every(state=>state==='dead'))
@@ -365,10 +368,10 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
       for(const record of pending)await releaseOwnedProcess(record,assertOriginalBinding);
     }
     if(!previousBoot&&binding?.phase==='intent')throw new BridgeError(binding.handle?'claude_release_pending':'claude_release_unresolved',binding.handle?'原生后台启动结果尚未确认，保留归属记录，稍后重试。':CLAUDE_UNRESOLVED_LAUNCH_NOTICE);
-    if(creation){
+    if(control?.settled){
       if(!previousBoot&&(!binding?.native||await ownedProcessState(binding.native)!=='dead'))
         throw new BridgeError('claude_release_pending','原生 Claude 代次尚未确认退出，仍保留启动预约。');
-      assertOriginalBinding();creation.settled();
+      assertOriginalBinding();control.settled();
     }
     if(binding)forgetNativeOwnership(binding);
   }

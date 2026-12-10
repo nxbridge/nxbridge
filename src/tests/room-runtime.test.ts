@@ -79,6 +79,23 @@ function brokerRuntime(f:ReturnType<typeof setup>):RoomRuntime{
   return (f.broker as unknown as {roomServices:RoomServices}).roomServices.runtime;
 }
 
+test('房间 Codex 沿用生命周期投递保护，冲突解除后原文只投递一次',async t=>{
+  const f=setup(t);
+  f.store.updatePeer(f.x.id,{owner:'nxbridge'});
+  f.store.saveEndpoint({...f.endpoint(f.x.id),address:loopbackAddress});recordLoopback(f,true);
+  Object.assign(f.codex,f.transport);
+  const runtime=brokerRuntime(f),message=f.send(f.c,'held-session');
+  f.store.setSetting('managedSessionConflict:'+f.x.id,{sessionId:f.x.sessionId});
+  assert.equal(lifecycle(f.broker).deliveryActivationHold(f.x.id),'session_conflict');
+  runtime.poll();await settle(runtime);
+  assert.equal(f.wires.length,0);assert.equal(f.delivery(message.id).attempts,0);
+  assert.equal(f.delivery(message.id).state,'accepted');
+  f.store.setSetting('managedSessionConflict:'+f.x.id,null);
+  runtime.nativeReady(f.store.peer(f.x.id),f.endpoint(f.x.id));runtime.poll();await settle(runtime);
+  assert.equal(f.wires.length,1);assert.equal(f.delivery(message.id).attempts,1);
+  assert.equal(f.delivery(message.id).state,'contextObserved');
+});
+
 test('Codex 工具边界先取用户转达的 FIFO 前缀，超限原文保留给取件，重复边界不领取新信',t=>{
   const f=setup(t),boundary={turnId:'busy-turn',toolUseId:'first-tool',carrier:'mcp' as const},current=()=>true;
   const send=(callId:string,body:string,intent:'operator'|'message'='message')=>f.store.rooms.accept({
