@@ -2,27 +2,36 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import {stripVTControlCharacters} from 'node:util';
 import { writeConfiguration } from '../config/configuration.js';
 import { DEFAULT_CONFIG } from '../config/defaults.js';
 import { loadConfig } from '../config/load.js';
 import { ClaudeAdapter } from '../hosts/claude/adapter.js';
+import { claudeChild } from '../hosts/claude/claude-child.js';
 import { installedCacheDirectories } from '../install/installation.js';
+import {verifyPublish} from '../install/runtime-install.js';
+import {MOD_RELOAD_UNKNOWN_LIMIT,type ReloadUpdate} from '../integration/mod/mod-reload.js';
 import type { OwnedModRefresh } from '../integration/mod/owned-mod-refresh.js';
 import { brokerCall } from '../ipc/ipc.js';
 import { MOD_REVISION } from '../mod-revision.js';
 import { nativeOwnership } from '../process/owned-native.js';
+import type {SessionRecord} from '../hosts/claude/claude-inbox.js';
 import { ownedProcessState } from '../process/process-stop.js';
-import { processIdentity } from '../process/process.js';
+import { processArguments, processIdentity } from '../process/process.js';
+import { resolveCli } from '../process/host-command.js';
 import { PACKAGE_ROOT } from '../shared/package-location.js';
+import {readJson} from '../shared/files.js';
 import { delay } from '../shared/time.js';
+import { atomicWriteFile } from '../storage/atomic-file.js';
 import { overrideEnvironment } from '../tests/support/environment.js';
 import { temporaryDirectory } from '../tests/support/temporary.js';
 import type { Endpoint, Message, Pair, Peer } from '../types.js';
 import { readModelBody } from './model-http-fixture.js';
 import { setupPublish } from './publish-fixture.js';
+import {NativeTerminal} from './terminal-fixture.js';
 
 interface RefreshStatus {
   peers: Peer[];
@@ -32,15 +41,19 @@ interface RefreshStatus {
 }
 
 interface ReloadProgress {
-  kind: 'waiting' | 'reserved' | 'deferred' | 'force_required' | 'unavailable' | 'executed' | 'unknown';
+  kind: Exclude<ReloadUpdate['kind'],'reserve'|'blocked'>|'reserved';
   completedAt?: number;
   unknowns?: number;
   text?: string;
 }
 
-test('Windows 官方 Claude 后台：新版 Mod、核验空闲后的原生同会话接续与实际收发',
+test('Windows 官方 Claude 后台：原生重载无法完成时协调器自动接续原会话并实际收发',
   {skip:process.platform!=='win32',timeout:168000},async t=>{
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge');
+  const priorDirectory=process.env.NXBRIDGE_TEST_PREVIOUS_PUBLISH;
+  const relativeMod='plugins/claude/hooks/register.js';
+  const priorContents=new Map<string,Buffer>(),prior=priorDirectory?verifyPublish(priorDirectory,priorContents):undefined;
+  const priorCode=priorContents.get(relativeMod);
   const claudeHome=path.join(root,'claude'),codexHome=path.join(root,'codex');
   for(const directory of [home,claudeHome,codexHome])mkdirSync(directory);
   const warmup='OWNED_MOD_REFRESH_WARMUP',incoming='OWNED_MOD_REFRESH_INCOMING',reply='OWNED_MOD_REFRESH_REPLY';
@@ -82,7 +95,9 @@ test('Windows 官方 Claude 后台：新版 Mod、核验空闲后的原生同会
     ANTHROPIC_BASE_URL:`http://127.0.0.1:${(model.address() as AddressInfo).port}`,DISABLE_AUTOUPDATER:'1',DISABLE_TELEMETRY:'1',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'};
   const restoreEnvironment=overrideEnvironment(env);
-  let phase='安装',complete=false,peerId:string|undefined,db:DatabaseSync|undefined,status:RefreshStatus|undefined;
+  let phase='安装',complete=false,peerId:string|undefined,db:DatabaseSync|undefined,status:RefreshStatus|undefined,attachment:NativeTerminal|undefined;
+  const pluginFiles:{source:string;file:string;oldRevision:string}[]=[];
+  let oldModRevision:string|undefined;
   const observedReloads:ReloadProgress[]=[];
   const readSetting=<T,>(key:string):T|undefined=>{
     const row=db?.prepare('SELECT value FROM settings WHERE key=?').get(key);
@@ -95,12 +110,25 @@ test('Windows 官方 Claude 后台：新版 Mod、核验空闲后的原生同会
 
       const peers=status?.peers.filter(peer=>peer.host==='claude')??[];
       const candidates=new Set(peers.map(peer=>peer.id));
-      t.diagnostic(JSON.stringify({phase,observedReloads,latestReload:reloadProgress(),refresh:refresh(),
-        ownership:peerId&&nativeOwnership(home,peerId),
+      const pluginRevisions=pluginFiles.map(({source,file})=>{
+        const content=existsSync(file)?readFileSync(file,'utf8'):undefined;
+        return {source,revision:[MOD_REVISION,oldModRevision,...pluginFiles.map(plugin=>plugin.oldRevision)].find(revision=>revision&&content?.includes(revision))};
+      });
+      const adapter=new ClaudeAdapter(loadConfig(home),home);
+      const owner=peerId&&nativeOwnership(home,peerId);
+      let nativeAgents;
+      try{
+        if(owner&&typeof owner==='object')nativeAgents=(await adapter.list(owner.sessionId,owner.configHome,3000))
+          .filter(agent=>agent.sessionId===owner.sessionId||agent.id===owner.handle)
+          .map(({id,sessionId,pid,status,kind})=>({id,sessionId,pid,status,kind}));
+      }catch(error){nativeAgents={error:String(error)};}finally{adapter.close();}
+      t.diagnostic(JSON.stringify({phase,pluginRevisions,observedReloads,latestReload:reloadProgress(),refresh:refresh(),
+        ownership:owner,child:peerId&&claudeChild(home,peerId),nativeAgents,
         peers:peers.map(({id,sessionId,owner,state,permission,model,effort,launchFailure})=>({id,sessionId,owner,state,permission,model,effort,launchFailure})),
         endpoints:status?.endpoints.filter(endpoint=>candidates.has(endpoint.peerId)).map(endpoint=>({
           peerId:endpoint.peerId,active:endpoint.active,pid:endpoint.pid,procStart:endpoint.procStart,epoch:endpoint.epoch,bindingEpoch:endpoint.bindingEpoch,
           modRevision:endpoint.modRevision,modVersion:endpoint.modVersion,pendingContext:endpoint.pendingContext,
+          configHome:endpoint.configHome,nativeSession:endpoint.nativeSession,managedSessionId:endpoint.managedSessionId,
           permission:endpoint.nativePermission,decision:endpoint.nativeDecision,inbound:endpoint.nativeInbound,profile:endpoint.nativeProfile,
           background:endpoint.nativeBackground,health:endpoint.nativeHealth&&{
             state:endpoint.nativeHealth.state,tools:endpoint.nativeHealth.tools.length,lastProgressAt:endpoint.nativeHealth.lastProgressAt,
@@ -109,7 +137,7 @@ test('Windows 官方 Claude 后台：新版 Mod、核验空闲后的原生同会
         })),messages:status?.messages.map(({id,state})=>({id,state})),
         requests:requests.length,warmupObserved:requests.some(item=>item.text.includes(warmup)),modelErrors}));
     }
-    try{db?.close();await temp.cleanup();}
+    try{db?.close();try{await attachment?.close();}finally{await temp.cleanup();}}
     finally{model.closeAllConnections();await new Promise<void>(resolve=>model.close(()=>resolve()));restoreEnvironment();}
   });
   const stage=(name:string)=>{phase=name;t.diagnostic(name);};
@@ -125,7 +153,9 @@ test('Windows 官方 Claude 后台：新版 Mod、核验空闲后的原生同会
       await delay(250);
     }
   };
-  writeFileSync(path.join(home,'config.json'),JSON.stringify({...DEFAULT_CONFIG,claudeHome,codexHome,compatibilityWake:'strict'}),'utf8');
+  const official=resolveCli('claude'),claudeCommand=[official.command,...official.prefix,'--disable-slash-commands'];
+
+  writeFileSync(path.join(home,'config.json'),JSON.stringify({...DEFAULT_CONFIG,claudeHome,codexHome,claudeCommand,compatibilityWake:'strict'}),'utf8');
   writeConfiguration(home,[{key:'partners.claude.model',value:'opus'},{key:'partners.claude.effort',value:'high'}],'setup');
   writeFileSync(path.join(codexHome,'config.toml'),'web_search="disabled"\n[features]\napps=false\nremote_plugin=false\n','utf8');
   const projects=Object.fromEntries([root,realpathSync.native(root)].map(directory=>[directory.replaceAll('\\','/'),{hasTrustDialogAccepted:true}]));
@@ -139,104 +169,122 @@ test('Windows 官方 Claude 后台：新版 Mod、核验空闲后的原生同会
   await setupPublish();
   const userSettings=readFileSync(settingsPath,'utf8'),cache=installedCacheDirectories(claudeHome,'claude');
   assert.equal(cache.length,1);
-  const registerPath=path.join(cache[0]!,'hooks/register.js'),published=readFileSync(path.join(PACKAGE_ROOT,'publish/plugins/claude/hooks/register.js'));
-  assert.deepEqual(readFileSync(registerPath),published);
-  const oldRevision='0000000000000000',currentPlugin=published.toString('utf8');
+  const published=readFileSync(path.join(PACKAGE_ROOT,'publish',relativeMod)),currentPlugin=published.toString('utf8');
+  if(prior){
+    assert.ok(priorCode&&!priorCode.equals(published),'必须提供真正不同的历史 Mod');
+    assert.deepEqual(priorContents.get('plugins/claude/hooks/hooks.json'),readFileSync(path.join(PACKAGE_ROOT,'publish/plugins/claude/hooks/hooks.json')),
+      '历史 Mod 的加载声明必须与夹具中的现行入口兼容');
+  }
+  pluginFiles.push(
+    {source:'本地市场源',file:path.join(home,'marketplace/plugins/claude/hooks/register.js'),oldRevision:'0000000000000001'},
+    {source:'官方安装缓存',file:path.join(cache[0]!,'hooks/register.js'),oldRevision:'0000000000000002'},
+  );
   assert.ok(currentPlugin.includes(MOD_REVISION));
+  for(const {file} of pluginFiles)assert.deepEqual(readFileSync(file),published);
 
-  writeFileSync(registerPath,currentPlugin.replaceAll(MOD_REVISION,oldRevision),'utf8');
+  for(const item of pluginFiles)atomicWriteFile(item.file,priorCode??Buffer.from(currentPlugin.replaceAll(MOD_REVISION,item.oldRevision),'utf8'));
   const sourceSession='native-owned-mod-refresh-source',local=await processIdentity(process.pid);
   const source=await brokerCall<{id:string}>('register',{host:'codex',sessionId:sourceSession,cwd:root,kind:'root',permission:'prompting',
     endpoint:{mode:'embedded',address:'',epoch:'native-owned-mod-refresh-source',pid:local.pid,procStart:local.startedAt}},{home});
   db=new DatabaseSync(path.join(home,'nxbridge.db'),{readOnly:true});
   const send=(body:string,callId:string)=>brokerCall<{message_id:string}>('send',
     {actor:{host:'codex',memberId:source.id,sessionId:sourceSession,callId},message:body},{home,start:false,timeout:35000});
-  stage('启动真正的旧版后台并完成原生轮次');
+  stage(prior?'启动历史发布 Mod 的后台并完成原生轮次':'启动合成过期修订的后台并完成原生轮次');
   const initial=await send(warmup,'warmup');
   const first=await waitFor(async()=>{
     const view=await getStatus(),pair=view.pairs.find(item=>item.codex===source.id&&!item.archived),peer=view.peers.find(item=>item.id===pair?.claude);
     if(peer)peerId=peer.id;
     const endpoint=view.endpoints.find(item=>item.peerId===peer?.id&&item.active);
-    if(peer&&pair&&endpoint?.modRevision===oldRevision&&endpoint.bindingEpoch&&endpoint.nativeDecision?.bash==='allow'&&
+    if(peer&&pair&&endpoint&&endpoint.bindingEpoch&&endpoint.nativeDecision?.bash==='allow'&&
       endpoint.nativeInbound?.policy==='accept'&&endpoint.nativeProfile&&idle(endpoint)&&peer.state==='ready'&&
-      view.messages.some(item=>item.id===initial.message_id&&item.state==='contextObserved')&&requests.some(item=>item.text.includes(warmup)))
-      return {pair,peer,endpoint};
+      view.messages.some(item=>item.id===initial.message_id&&item.state==='contextObserved')&&requests.some(item=>item.text.includes(warmup))){
+      const revision=endpoint.modRevision;
+      assert.ok(revision&&revision!==MOD_REVISION,'已完成真实轮次的后台没有加载过期模块');
+      if(priorCode)assert.ok(/^[a-f0-9]{16}$/.test(revision)&&priorCode.includes(revision),'原生 Mod 修订号必须来自历史发布字节');
+      else assert.ok(pluginFiles.some(plugin=>plugin.oldRevision===revision),'原生修订号必须来自任一隔离入口');
+      return {pair,peer,endpoint,revision};
+    }
   },'旧版后台未登记原生权限、空闲和真实上下文回执',45000);
   peerId=first.peer.id;
+  oldModRevision=first.revision;
   const before=nativeOwnership(home,peerId);
   assert.ok(before?.native&&before.executable);
+  const originalArguments=await processArguments(await processIdentity(before.native.pid));
+  const recordedCommand=()=>JSON.parse(readFileSync(path.join(home,'run','launch-claude-background.json'),'utf8')).command as string[];
+  assert.ok(recordedCommand().includes('--disable-slash-commands'));
+  assert.ok(originalArguments.includes('--disable-slash-commands'),'原宿主必须实际收到禁用命令参数');
   assert.equal(first.peer.owner,'nxbridge');assert.equal(before.sessionId,first.peer.sessionId);
   assert.equal(before.native.pid,first.endpoint.pid);assert.equal(before.native.startedAt,first.endpoint.procStart);
   assert.deepEqual(first.endpoint.nativeProfile?.flag,{model:'opus',effort:'high'});
   assert.equal(first.peer.permission,'bypass');
+  t.diagnostic(JSON.stringify({oldModRevision:first.revision,oldBytesOrigin:prior?'校验过的历史发布':'合成过期修订',
+    oldBuild:prior?.buildId,oldEntrySha256:prior?.files[relativeMod]}));
+  const nativeRecord=()=>{try{return readJson<SessionRecord>(path.join(before.configHome,'sessions',before.native!.pid+'.json'));}catch{return;}};
+  const exactNative=()=>{const value=nativeRecord();return value?.pid===before.native!.pid&&value.sessionId===before.sessionId&&
+    (value.procStartFt??value.procStart)===before.native!.startedAt&&value.kind==='bg'?value:undefined;};
+  await waitFor(()=>exactNative()?.unwatched===true?true:undefined,'未核验无人附加的原生后台',10000);
+  stage('让真实终端附加同一原生后台');
+  assert.ok(before.handle);
+  attachment=await NativeTerminal.start(root,home,official.command,[...official.prefix,'attach',before.handle],root,
+    {...process.env,TERM:'xterm-256color',COLORTERM:'truecolor'});
+  await attachment.wait(()=>stripVTControlCharacters(attachment!.output).includes(initial.message_id),'附加终端未显示原会话历史',12000);
+  await waitFor(()=>{const value=exactNative();return value&&value.unwatched!==true?true:undefined;},'原生后台没有登记真实附加',10000);
 
-  writeFileSync(registerPath,published);
+  for(const {file} of pluginFiles)atomicWriteFile(file,published);
   stage('等待官方 Claude 报告真实重载结果');
   const inPlaceEndpoint=(view:RefreshStatus)=>view.endpoints.find(item=>item.peerId===peerId&&item.active&&item.modRevision===MOD_REVISION&&
     item.pid===before.native!.pid&&item.procStart===before.native!.startedAt);
-  let completedAt=-1,inPlace=false;
-  for(let attempt=0;attempt<4;attempt++){
+  let completedAt=-1;
+  const nativeRefusal=/(?:no command named \/reload-plugins in this session|\/reload-plugins runs in the attached session)$/;
+  for(let attempt=0;attempt<MOD_RELOAD_UNKNOWN_LIMIT;attempt++){
     const observed=await waitFor(async()=>{
       const progress=reloadProgress();
       if(progress&&progress.kind!=='waiting'&&progress.kind!=='reserved'&&(progress.completedAt??-1)>completedAt)
         return {progress} as const;
       if(inPlaceEndpoint(await getStatus()))return {inPlace:true} as const;
-    },'未收到官方宿主的重载结果',attempt===0?38000:14000);
-    if('inPlace' in observed){
-      inPlace=true;break;
-    }
+    },'未收到官方宿主的重载结果',attempt===0?38000:20000);
+    if('inPlace' in observed)assert.fail('官方宿主已在原进程加载新版，未触发此用例要核验的协调器重启兜底');
     const progress=observed.progress;
     observedReloads.push(progress);t.diagnostic(JSON.stringify({nativeReload:progress}));
     completedAt=progress.completedAt!;
-    if(progress.kind==='unavailable'||progress.kind==='unknown'&&(progress.unknowns??0)>=3)break;
+    if(progress.kind==='unavailable'||progress.kind==='unknown'&&(progress.unknowns??0)>=MOD_RELOAD_UNKNOWN_LIMIT)break;
     if(progress.kind==='executed'){
       await waitFor(async()=>inPlaceEndpoint(await getStatus()),'官方 Claude 执行了重载，但未核验到原进程的新版 Mod',10000);
-      inPlace=true;break;
+      assert.fail('官方宿主已在原进程加载新版，未触发此用例要核验的协调器重启兜底');
     }
-    if(attempt<3)await send('OWNED_MOD_REFRESH_RELOAD_TURN_'+attempt,'reload-turn-'+attempt);
+    assert.equal(progress.kind,'unknown');
+    assert.match(progress.text??'',nativeRefusal);
+    if(attempt<MOD_RELOAD_UNKNOWN_LIMIT-1)await send('OWNED_MOD_REFRESH_RELOAD_TURN_'+attempt,'reload-turn-'+attempt);
   }
-  if(inPlace){
-    stage('宿主已在原进程重载，单独验证受保护的原生停止与恢复');
-    const afterReloadTurn='OWNED_MOD_REFRESH_IN_PLACE_STOP';
-    const completed=await send(afterReloadTurn,'in-place-idle');
-    const endpoint=await waitFor(async()=>{
-      const view=await getStatus(),current=inPlaceEndpoint(view);
-      if(current&&idle(current)&&current.nativeBackground!.observedAt>first.endpoint.nativeBackground!.observedAt&&
-        view.messages.some(item=>item.id===completed.message_id&&item.state==='contextObserved')&&
-        requests.some(item=>item.text.includes(afterReloadTurn)))return current;
-    },'原进程未发布重载后的空闲快照',10000);
-    const adapter=new ClaudeAdapter(loadConfig(home),home);
-
-    await brokerCall('pause',{pair_id:first.pair.id},{home,start:false});
-    try{
-      await adapter.preflightRestart(first.peer,endpoint);
-      let committed=false;
-      await adapter.release(first.peer,async agent=>{
-        assert.equal(agent.status,'idle');assert.equal(agent.pid,before.native!.pid);
-        await adapter.assertIdleWorkload(first.peer,endpoint);
-        return ()=>{assert.equal(nativeOwnership(home,first.peer.id)?.id,before.id);committed=true;};
-      });
-      assert.ok(committed,'原生适配器没有提交受保护的停止');
-      await waitFor(async()=>await ownedProcessState(before.native!)==='dead'?true:undefined,'旧代次未确认退出',10000);
-      await adapter.wake(first.peer,undefined,undefined,undefined,{configHome:before.configHome,executable:before.executable,profileId:before.profileId});
-      assert.equal(refresh(),undefined,'原进程重载成功时不应产生自动后台重启记录');
-    }finally{adapter.close();}
-    await brokerCall('resume',{pair_id:first.pair.id},{home,start:false});
-  }else{
-    const terminal=observedReloads.at(-1);
-    assert.ok(terminal?.kind==='unavailable'||terminal?.kind==='unknown'&&(terminal.unknowns??0)>=3,'真实重载未触发重启兜底');
-  }
+  const terminal=observedReloads.at(-1);
+  assert.ok(terminal?.kind==='unavailable'||prior&&terminal?.kind==='unknown'&&terminal.unknowns===MOD_RELOAD_UNKNOWN_LIMIT,
+    '只接受宿主明确拒绝，或历史 Mod 已经达到真实拒绝的重试上限');
+  assert.match(terminal.text??'',nativeRefusal);
+  stage('核验附加期间保留原进程和旧 Mod');
+  await waitFor(async()=>{
+    const view=await getStatus(),update=refresh(),value=exactNative();
+    if(update?.phase!=='waiting'||update.code!=='claude_attachment_unverified'||!value||value.unwatched===true)return;
+    assert.equal(update.committed,undefined);
+    assert.ok(view.endpoints.some(item=>item.peerId===peerId&&item.active&&item.epoch===first.endpoint.epoch&&item.modRevision===first.revision));
+    assert.equal(await ownedProcessState(before.native!),'alive');
+    return true;
+  },'已附加的真实后台没有报告等待，或旧代次已被停止',12000);
+  attachment.send('\x1a');await attachment.close();attachment=undefined;
+  await waitFor(()=>exactNative()?.unwatched===true?true:undefined,'真实终端脱离后没有登记无人附加',10000);
   stage('核验自动停止旧代次并以原会话恢复');
   const updated=await waitFor(async()=>{
     const view=await getStatus(),update=refresh();
     if(update?.phase==='failed')assert.fail(JSON.stringify(update));
-    if(!inPlace&&update?.phase!=='ready')return;
+    if(update?.phase!=='ready')return;
     const endpoint=view.endpoints.find(item=>item.peerId===peerId&&item.active);
     return endpoint?.modRevision===MOD_REVISION&&endpoint.bindingEpoch&&endpoint.nativeInbound?.policy==='accept'&&
       (endpoint.pid!==before.native!.pid||endpoint.procStart!==before.native!.startedAt)?{view,endpoint,update}:undefined;
   },'后台未自动恢复并登记当前 Mod',45000);
   const after=nativeOwnership(home,peerId);
   assert.ok(after?.native);
+  const resumedArguments=await processArguments(await processIdentity(after.native.pid));
+  assert.ok(recordedCommand().includes('--disable-slash-commands'));
+  assert.ok(resumedArguments.includes('--disable-slash-commands'),'接续宿主必须保留禁用命令参数');
   assert.notEqual(after.id,before.id);
   assert.equal(await ownedProcessState(before.native),'dead');
   assert.equal(await ownedProcessState(after.native),'alive');
@@ -245,12 +293,9 @@ test('Windows 官方 Claude 后台：新版 Mod、核验空闲后的原生同会
   assert.equal(updated.endpoint.pid,after.native.pid);assert.equal(updated.endpoint.procStart,after.native.startedAt);
   assert.notEqual(updated.endpoint.bindingEpoch,first.endpoint.bindingEpoch);
   assert.ok(!updated.view.endpoints.some(item=>item.peerId===peerId&&item.active&&item.epoch===first.endpoint.epoch));
-  if(!inPlace){
-    assert.ok(updated.update);
-    assert.deepEqual(updated.update.source,{epoch:first.endpoint.epoch,bindingEpoch:first.endpoint.bindingEpoch,pid:before.native.pid,procStart:before.native.startedAt});
-    assert.equal(updated.update.committed,true);assert.equal(updated.update.roomId,first.pair.id);
-    assert.equal(updated.update.targetRevision,MOD_REVISION);assert.equal(updated.update.nativeLaunchId,after.id);
-  }
+  assert.deepEqual(updated.update.source,{epoch:first.endpoint.epoch,bindingEpoch:first.endpoint.bindingEpoch,pid:before.native.pid,procStart:before.native.startedAt});
+  assert.equal(updated.update.committed,true);assert.equal(updated.update.roomId,first.pair.id);
+  assert.equal(updated.update.targetRevision,MOD_REVISION);assert.equal(updated.update.nativeLaunchId,after.id);
   const peer=updated.view.peers.find(item=>item.id===peerId);
   assert.equal(peer?.sessionId,first.peer.sessionId);assert.equal(peer?.owner,'nxbridge');assert.equal(peer?.permission,first.peer.permission);
   assert.equal(updated.view.pairs.find(item=>item.id===first.pair.id&&!item.archived)?.claude,peerId);
@@ -270,10 +315,11 @@ test('Windows 官方 Claude 后台：新版 Mod、核验空闲后的原生同会
   assert.equal(outgoing.from,peerId);assert.equal(outgoing.to,source.id);assert.equal(outgoing.inReplyTo,sent.message_id);
   assert.ok(requests.some(item=>item.text.includes(incoming)&&item.text.includes(warmup)),'同一会话的原生请求未保留历史');
   assert.ok(requests.every(item=>item.model===first.endpoint.nativeProfile!.model));
-  assert.deepEqual(readFileSync(registerPath),published);assert.equal(readFileSync(settingsPath,'utf8'),userSettings);
+  for(const {file} of pluginFiles)assert.deepEqual(readFileSync(file),published);
+  assert.equal(readFileSync(settingsPath,'utf8'),userSettings);
   assert.deepEqual(modelErrors,[]);
   complete=true;
-  t.diagnostic(JSON.stringify({nativeReloads:observedReloads,automaticFallback:!inPlace,guardedNativeStop:true,oldPid:before.native.pid,newPid:after.native.pid,sameSession:after.sessionId,
+  t.diagnostic(JSON.stringify({nativeReloads:observedReloads,automaticFallback:true,guardedNativeStop:true,preservedWhileAttached:true,oldPid:before.native.pid,newPid:after.native.pid,sameSession:after.sessionId,
     revision:MOD_REVISION,permission:peer?.permission,inbound:updated.endpoint.nativeInbound?.policy,incoming:sent.message_id,
-    linkedReply:outgoing.id,realModelCalls:0}));
+    linkedReply:outgoing.id,originalNativeFlag:originalArguments.includes('--disable-slash-commands'),resumedNativeFlag:resumedArguments.includes('--disable-slash-commands'),realModelCalls:0}));
 });

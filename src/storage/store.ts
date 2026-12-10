@@ -289,6 +289,12 @@ export class Store {
       WHERE key>='managedRecovery:' AND key<'managedRecovery;' AND CASE WHEN json_valid(value) THEN json_extract(value,'$.state')<>'closed'
       AND json_extract(value,'$.recycle.phase') IS NOT NULL END`).all().map(row=>String(row.id));
   }
+  ownedModRefreshMembers():string[]{
+    return statement(this.db,`SELECT substr(key,length('modReloadRestart:')+1) AS id FROM settings
+      WHERE key>='modReloadRestart:' AND key<'modReloadRestart;' AND CASE WHEN json_valid(value)
+      THEN json_extract(value,'$.committed')=1 AND json_extract(value,'$.phase') NOT IN ('ready','waiting','stopped','stopping') END`)
+      .all().map(row=>String(row.id));
+  }
   retireFinalForwarding():void { retireForwardingSettings(this.db); }
   warnHookContext(contextKey:string|undefined,sessionId:string,event:string,reason:string,peerId?:string):void{
     const key=contextKey??'session:'+sessionId,signature=JSON.stringify([sessionId,reason,peerId]),seen=this.hookContextWarnings.get(key)??new Set<string>();if(seen.has(signature))return;

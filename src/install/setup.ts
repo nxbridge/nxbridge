@@ -432,6 +432,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
   const notes:string[]=[...recoveryNotes,...runtimeNotes,...(source.repair?['原来的安装来源已经不在了，这次用私有目录里已安装的版本做修复；要升级，请用 --from 指定新的 publish 目录。']:[])],updates:unknown[]=[],reloadRequired={claude:false,codex:false};
 
   let codexPluginChanged=false;
+  let codexManifestGuidance:{index:number;confirmed:string}|undefined;
   const rememberReloadGuidance=()=>{
     const saved=state.pendingReloadGuidance?.buildId===candidate.buildId?state.pendingReloadGuidance:undefined;
     const needed={claude:reloadRequired.claude||saved?.reloadRequired.claude||false,codex:reloadRequired.codex||saved?.reloadRequired.codex||false};
@@ -495,7 +496,14 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
         mode=await installCodex()?'official-update':'file-sync-fallback';
       }else{
         mode='file-sync-fallback';
-        if(versionChanged)notes.push(records.every(value=>value.enabled===true)?(hostsUnknown?'无法核验本次安装已登记的 Codex 进程，只同步了插件文件；原生清单版本可能仍显示旧版，不影响使用，之后这些进程退出时再执行一次 nxbridge update 即可刷新。':'本次安装已登记的 Codex 进程仍在运行，为不打断它只同步了插件文件；原生清单版本可能仍显示旧版，不影响使用，之后这些进程退出时再执行一次 nxbridge update 即可刷新。'):'Codex 插件保持原有禁用或未确认的启用状态，只同步文件；原生清单版本可能仍显示旧版，启用后重新运行 update 可刷新。');
+        if(versionChanged){
+          const enabled=records.every(value=>value.enabled===true),fact=enabled?(hostsUnknown
+            ?'无法核验本次安装已登记的 Codex 进程，只同步了插件文件；原生清单版本可能仍显示旧版，不影响使用'
+            :'本次安装已登记的 Codex 进程仍在运行，为不打断它只同步了插件文件；原生清单版本可能仍显示旧版，不影响使用')
+            :'Codex 插件保持原有禁用或未确认的启用状态，只同步文件；原生清单版本可能仍显示旧版';
+          codexManifestGuidance={index:notes.length,confirmed:fact+(enabled?'，之后这些进程退出时再执行一次 nxbridge update 即可刷新。':'，启用后重新运行 update 可刷新。')};
+          notes.push(fact+'。');
+        }
       }
     }
     const installed=items(await services.run(host,pluginInventoryArgs(host))).filter(ownedPlugin);
@@ -600,6 +608,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
 
   const serviceNotSwitched:ServiceNotSwitched|undefined=serviceFailed?{reason:failure.message,...(failure.nextStep?{nextStep:failure.nextStep}:{}),serving:!servingBuild?'unknown':servingBuild===candidate.buildId?'new':'old',
     ...(brokerUpdate.traceLog&&!brokerUpdate.traceError?{log:brokerUpdate.traceLog}:{})}:undefined;
+  if(!serviceNotSwitched&&codexManifestGuidance)notes[codexManifestGuidance.index]=codexManifestGuidance.confirmed;
   const guidance=updateGuidance(reloadRequired,hookTrustRequired,codexTargets,codexPluginChanged,serviceNotSwitched);
   if(claudeAutonomy?.message){guidance.next.push(claudeAutonomy.message);guidance.notice+=' 新建后台 Claude 还有以下原生前置条件。';}
   return{installed:true,marketplace:root,command:shim.command,bin:binPlan,runtime:activeRuntime(home),retainedRuntimes:runtimes,launches,runtimeLaunches,versions:versionViews,preflight,compatibility:preflight.compatibility,updates,reloadRequired,hookTrustRequired:hookTrustRequired??null,brokerRestarted:brokerUpdate.restarted,...(serviceNotSwitched&&failure?{brokerUpdateFailure:{phase:failure.phase,...(failure.code?{code:failure.code}:{}),message:failure.message,...(brokerUpdate.traceLog?{log:brokerUpdate.traceLog}:{}),...(brokerUpdate.traceError?{logError:brokerUpdate.traceError}:{})}}:{}),servingGeneration:brokerUpdate.servingGeneration,handoff:brokerUpdate.handoff,...(brokerUpdate.legacyStopped?.length?{legacyStopped:brokerUpdate.legacyStopped}:{}),...(brokerUpdate.retryCommand&&!serviceNotSwitched?{retryCommand:brokerUpdate.retryCommand}:{}),toolMode:direct?'direct-namespace':'policy-controlled-mcp',notes,...guidance};

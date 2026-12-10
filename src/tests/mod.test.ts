@@ -2265,7 +2265,7 @@ test('Mod 回执失败不再静默：连续三次提示用户，最近错误随�
   const h=await harness();await h.run('session.start',{});
   const receive=(id:string)=>h.run('session.receive',{origin:{kind:'peer'},text:`[nxbridge message_id=${id}]正文`},async(e:any)=>e);
   const observes=()=>h.calls.filter(c=>c.operation==='observe');
-  h.error('observe',{code:'stale_context',message:'窗口绑定已变化'});
+  h.error('observe',{code:'receipt_unavailable',message:'回执暂时无法提交'});
   await receive('aaaa-0001');await receive('aaaa-0002');
   assert.ok(!h.statuses.some(text=>/回执连续失败/.test(text??'')));
   assert.equal(observes()[0].mod_diagnostics,undefined);assert.equal(observes()[1].mod_diagnostics.consecutive,1);
@@ -2282,9 +2282,17 @@ test('Mod 回执失败不再静默：连续三次提示用户，最近错误随�
   assert.deepEqual(h.commandRuns,[]);
   await h.tick();
   const carried=h.calls.slice(before).filter(c=>c.mod_diagnostics);assert.equal(carried.length,1);
-  assert.equal(carried[0].mod_diagnostics.consecutive,3);assert.equal(carried[0].mod_diagnostics.last_error.op,'observe');assert.equal(carried[0].mod_diagnostics.last_error.code,'stale_context');assert.equal(typeof carried[0].mod_diagnostics.last_error.at,'number');
+  assert.equal(carried[0].mod_diagnostics.consecutive,3);assert.equal(carried[0].mod_diagnostics.last_error.op,'observe');assert.equal(carried[0].mod_diagnostics.last_error.code,'receipt_unavailable');assert.equal(typeof carried[0].mod_diagnostics.last_error.at,'number');
   h.error('observe',undefined);await receive('aaaa-0004');assert.equal(observes()[3].mod_diagnostics,undefined);
   await h.tick();assert.equal(h.statuses.at(-1),undefined);
+});
+
+test('未带专用说明的会话过期回执使用通用连接提示并优先于回执警告',async()=>{
+  const h=await harness();await h.run('session.start',{});
+  h.error('observe',{code:'stale_context',message:'窗口绑定已变化'});
+  for(const id of ['aaaa-1001','aaaa-1002','aaaa-1003'])await h.run('session.receive',{origin:{kind:'peer'},text:`[nxbridge message_id=${id}]正文`},async(e:any)=>e);
+  assert.match(h.statuses.at(-1)!,/暂时无法确认本窗口当前的会话.*消息保留原状态/);
+  assert.doesNotMatch(h.statuses.at(-1)!,/窗口绑定已变化|消息回执连续失败/);
 });
 
 test('宿主程序运行中被更新（host_update_unverified）：首次失败即提示重开窗口，告诉模型一次，不登记 reload_plugins',async()=>{

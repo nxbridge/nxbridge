@@ -11,7 +11,7 @@ import type { DeliveryMessage } from '../host-contract.js';
 import { memberDisplayName } from '../../shared/host-metadata.js';
 import { storageError, StorageBusyError, preSubmitError } from '../../storage/storage-errors.js';
 
-export interface SessionRecord {sessionId:string;cwd:string;procStart?:string;procStartFt?:string;pidDomain?:string;pid?:number;name?:string;status?:string;messagingSocketPath?:string}
+export interface SessionRecord {sessionId:string;cwd:string;procStart?:string;procStartFt?:string;pidDomain?:string;pid?:number;name?:string;status?:string;messagingSocketPath?:string;kind?:string;unwatched?:boolean}
 
 
 export function verifyClaudeInbox(address:string):void{

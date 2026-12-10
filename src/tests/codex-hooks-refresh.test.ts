@@ -27,6 +27,7 @@ import {registration} from './support/registration.js';
 import {temporary} from './support/temporary.js';
 import {rememberOwnedChild,releaseOwnedProcess} from '../process/owned-processes.js';
 import {ownedProcessState} from '../process/process-stop.js';
+import {hookRefreshIssueMessage} from '../hosts/codex/codex-hook-text.js';
 
 function fixture(t:TestContext){const value=brokerFixture(t);return{...value,home:value.broker.home};}
 
@@ -743,6 +744,28 @@ test('原设置恢复不了或启动结果未知时只提供退出命令，过�
   saveManagedRuntime(f.home,{...runtime,coldResumeUnconfirmed:{sessionId:f.x.sessionId!,pid:runtime.pid!,procStart:runtime.procStart!,attempts:2,transportClosed:true}});
   f.hooks.endpoint=()=>undefined;
   assert.equal(f.controller.runtimeIssues([f.x.id])[0]!.exit_command,'nxbridge unpair --member '+f.x.id);
+});
+
+test('旧配对原位升级后按房间退出，保留两种提示且离房后不再指示退出',async t=>{
+  const f=harness(t),pair=f.store.pairFor(f.x.id)!;
+  f.mark();f.hooks.restart=async(_peer,_endpoint,onRequest)=>{
+    const id=randomUUID();onRequest(id);f.controller.requested(id);f.controller.committing(id);f.controller.stopping(id);
+    throw new BridgeError('restart_incomplete','原会话仍待核验');
+  };
+  await f.sweep();
+  f.store.setSetting('managedRecovery:'+f.x.id,{state:'unknown',sessionId:f.x.sessionId,pairId:pair.id});
+  assert.equal(f.controller.runtimeIssues([f.x.id])[0]!.exit_scope,'pair');
+  const two=f.store.rooms.adoptPair(pair.id,f.store.rooms.room(pair.id)!.revision);
+  const issue=f.reload().runtimeIssues([f.x.id])[0]!;
+  assert.equal(issue.exit_scope,'room');assert.equal(issue.retry_command,undefined);
+  assert.equal(issue.exit_command,`nxbridge room leave --room ${two.id} --member ${f.x.id}`);
+  assert.match(issue.message,/To stop waiting, user runs nxbridge room leave.*other members and session history stay.*in-flight sends marked unknown.*unverified processes stay/);
+  assert.doesNotMatch(issue.message,/\p{Script=Han}/u);
+  assert.match(hookRefreshIssueMessage(issue,true),/不想等的话，在独立终端运行 nxbridge room leave.*房间、其他成员和原会话历史都保留.*正在投递的标成待核对.*确认不了的会保留/);
+  f.store.rooms.leave(two.id,f.x.id,two.revision);
+  const detached=f.controller.runtimeIssues([f.x.id])[0]!;
+  assert.equal(detached.exit_command,undefined);assert.equal(detached.retry_command,undefined);
+  assert.equal(f.controller.deliveryHold(f.x.id),'restart_incomplete');
 });
 
 test('离线回退按最近登记时间选端点，旧代次的字典序不覆盖新路由，活动端点仍优先',t=>{

@@ -7,8 +7,12 @@ import type {OwnedModRefresh} from '../integration/mod/owned-mod-refresh.js';
 import {fixture,lifecycle} from './support/broker-fixture.js';
 import {registration} from './support/registration.js';
 import {nativeOwnership,saveNativeOwnership} from '../process/owned-native.js';
+import {claudeChildFile} from '../hosts/claude/claude-child.js';
+import {atomicJson} from '../shared/files.js';
 import {processIdentity} from '../process/process.js';
 import {randomUUID} from 'node:crypto';
+import {mkdirSync,unlinkSync} from 'node:fs';
+import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {BridgeError,DeliveryError} from '../shared/errors.js';
@@ -34,20 +38,38 @@ function backgroundFixture(t:Parameters<typeof fixture>[0],mode:'room'|'pair'='p
     nativeHealth:{turnId:'complete',state:'ready' as const,lastEventAt:Date.now(),lastProgressAt:Date.now(),tools:[]},
     nativeBackground:{tasks:0,crons:0,observedAt:Date.now()}});
   const saved=idle(store.endpoint(c.id)!);store.saveEndpoint(saved);
-  const bind=(ep:Endpoint)=>saveNativeOwnership({version:1,id:randomUUID(),home:broker.home,peerId:peer.id,configHome:broker.home,
-    phase:'bound',createdAt:Date.now(),sessionId:peer.sessionId!,handle:fixtureHandle,native:{pid:ep.pid!,startedAt:ep.procStart!},
-    executable:'原 Claude',profileId:'原启动配置'});
+  const nativeFile=(ep:Endpoint)=>path.join(broker.home,'sessions',ep.pid+'.json');
+  const publishNative=(ep:Endpoint,patch:Record<string,unknown>={})=>atomicJson(nativeFile(ep),{
+    sessionId:peer.sessionId,pid:ep.pid,procStart:ep.procStart,kind:'bg',unwatched:true,...patch});
+  const bind=(ep:Endpoint,id=nativeOwnership(broker.home,peer.id)?.id??randomUUID())=>{
+    publishNative(ep);
+    saveNativeOwnership({version:1,id,home:broker.home,peerId:peer.id,configHome:broker.home,
+      phase:'bound',createdAt:Date.now(),sessionId:peer.sessionId!,handle:fixtureHandle,native:{pid:ep.pid!,startedAt:ep.procStart!},
+      executable:'原 Claude',profileId:'原启动配置'});
+  };
   bind(saved);
   const profile={model:'已核验模型',effort:'high'} as const;
   const starts:{peer:Peer;affinity:Parameters<ClaudeAdapter['wake']>[4]}[]=[],stops:Peer[]=[];
   adapter.preflightRestart=async()=>profile;
   adapter.assertIdleWorkload=async()=>{};
   adapter.release=async(target,beforeStop)=>{const commit=await beforeStop?.({status:'idle',pid:saved.pid});commit?.();stops.push(target);};
-  adapter.wake=async(target,_endpoint,_signal,claim,affinity)=>{await claim?.();starts.push({peer:target,affinity});};
+  const seedLaunch=async(target:Peer,_endpoint?:Endpoint,_signal?:AbortSignal,claim?:Parameters<ClaudeAdapter['wake']>[3],affinity?:Parameters<ClaudeAdapter['wake']>[4])=>{
+    await claim?.();starts.push({peer:target,affinity});
+  };
+  let defaultLaunch:string|undefined;
+  adapter.wake=async(...args)=>{
+    const id=randomUUID(),intent={...nativeOwnership(broker.home,peer.id)!,id,phase:'intent' as const,native:undefined,createdAt:Date.now()};
+    saveNativeOwnership(intent);
+    await seedLaunch(...args);defaultLaunch=id;
+  };
   let publishedRevision=REV;
-  adapter.discover=async sessionId=>registration('claude',sessionId,{state:'ready',endpoint:{
-    ...saved,configHome:broker.home,epoch:'替代连接',procStart:fixtureNative.startedAt,modVersion:VERSION,modRevision:publishedRevision,
-    bindingEpoch:undefined,questionSupport:true}});
+  adapter.discover=async (sessionId,_id,launchId)=>{
+    const input=registration('claude',sessionId,{state:'ready',endpoint:{
+      ...saved,configHome:broker.home,epoch:'替代连接',procStart:fixtureNative.startedAt,modVersion:VERSION,modRevision:publishedRevision,
+      bindingEpoch:undefined,questionSupport:true}});
+    if(launchId&&nativeOwnership(broker.home,peer.id)?.id===launchId)bind({...input.endpoint,peerId:peer.id,seenAt:Date.now(),active:true},launchId);
+    return input;
+  };
   const actor=(target:Peer,callId:string)=>{
     const bound=store.bindings.current(target.id);
     return{host:target.host,sessionId:target.sessionId!,memberId:target.id,callId,...(bound?{binding:{key:bound.key,epoch:bound.epoch}}:{})};
@@ -73,14 +95,16 @@ function backgroundFixture(t:Parameters<typeof fixture>[0],mode:'room'|'pair'='p
     await current.pump();
     const life=lifecycle(current);
     await Promise.all([life.recoveryWork(peer.id),life.modRefreshWork(peer.id)]);
+    if(defaultLaunch&&store.setting<OwnedModRefresh>('modReloadRestart:'+peer.id)?.phase==='launching'&&nativeOwnership(broker.home,peer.id)?.id===defaultLaunch)
+      await life.schedulePairedRecovery(peer.id,false);
   };
   const state=(current=broker)=>lifecycle(current).modRefreshStatus(store.peer(peer.id));
   const publishCurrent=()=>{
     publishedRevision=MOD_REVISION;
     store.saveEndpoint({...store.endpoint(peer.id)!,modRevision:MOD_REVISION,modVersion:VERSION});
-    bind(store.endpoint(peer.id)!);
+    bind(store.endpoint(peer.id)!,nativeOwnership(broker.home,peer.id)?.id);
   };
-  return{...f,peer,group,adapter,bind,idle,starts,stops,actor,beat,giveOutcome,pump,state,publishCurrent,profile};
+  return{...f,peer,group,adapter,bind,idle,starts,stops,actor,beat,giveOutcome,pump,state,publishCurrent,profile,seedLaunch,nativeFile,publishNative};
 }
 
 test('三成员房间通过正常消息泵等待忙碌、子代理、定时任务、问题和未结算投递，然后按原配置恢复后台 Claude',async t=>{
@@ -148,6 +172,58 @@ test('原生代次在最后停止边界改变时不提交停止',async t=>{
   assert.equal(f.store.endpoint(f.peer.id)?.procStart,'后继进程');
 });
 
+test('自有 Claude 后台的 PTY 可以报告交互，但只有精确且无人附加的原生登记授权自动停止',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  for(const scenario of ['unwatched','attached','unknown','invalid','foreground','wrong-session','wrong-pid','wrong-generation','desktop','vscode'] as const){
+    const f=backgroundFixture(t),endpoint=f.store.endpoint(f.peer.id)!;
+    const userSurface=scenario==='desktop'||scenario==='vscode'?scenario:'composer';
+    f.store.saveEndpoint({...endpoint,nativeSession:{interactive:true,userSurface}});
+    if(scenario==='attached')f.publishNative(endpoint,{unwatched:undefined});
+    if(scenario==='unknown')unlinkSync(f.nativeFile(endpoint));
+    if(scenario==='invalid')f.publishNative(endpoint,{unwatched:'true'});
+    if(scenario==='foreground')f.publishNative(endpoint,{kind:'interactive'});
+    if(scenario==='wrong-session')f.publishNative(endpoint,{sessionId:'另一个原生会话'});
+    if(scenario==='wrong-pid')f.publishNative(endpoint,{pid:2147483647});
+    if(scenario==='wrong-generation')f.publishNative(endpoint,{procStart:'另一个原生代次'});
+    await f.giveOutcome('unavailable');await f.pump();
+    const authorized=scenario==='unwatched';
+    assert.equal(f.stops.length,authorized?1:0,scenario);
+    assert.equal(f.starts.length,authorized?1:0,scenario);
+    assert.equal(f.state()?.state,authorized?'verifying':'waiting',scenario);
+    if(!authorized)assert.equal(f.store.endpoint(f.peer.id)?.epoch,endpoint.epoch,scenario);
+    if(['attached','unknown','invalid'].includes(scenario)){
+      const status=f.state();
+      assert.equal(status?.hold_code,'claude_attachment_unverified',scenario);
+      assert.equal(status?.reason,'还没核实是否有人正接入这个后台 Claude，暂不自动重启，期间继续用旧版插件工作');
+      assert.match(status?.status_text?.en??'',/Whether someone is attached to this background Claude is unconfirmed; automatic restart is held and the old plugin keeps working meanwhile\./);
+      assert.equal(status?.user_step,undefined);
+    }
+  }
+});
+
+test('原生后台在停止提交前被附加时保留进程，脱离后才重试更新',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t),endpoint=f.store.endpoint(f.peer.id)!;
+  f.store.saveEndpoint({...endpoint,nativeSession:{interactive:true,userSurface:'composer'}});
+  let attach=true,stopChecks=0;
+  f.adapter.release=async(target,beforeStop)=>{
+    const commit=await beforeStop?.({status:'idle',pid:endpoint.pid,id:fixtureHandle});
+    stopChecks++;
+    if(attach)f.publishNative(endpoint,{unwatched:undefined});
+    commit?.();f.stops.push(target);
+  };
+  await f.giveOutcome('unavailable');await f.pump();
+  assert.equal(stopChecks,1);assert.equal(f.stops.length,0);assert.equal(f.starts.length,0);
+  assert.equal(f.state()?.state,'waiting');
+  assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),undefined);
+  assert.equal(f.store.endpoint(f.peer.id)?.epoch,endpoint.epoch);
+  const waiting=f.store.setting<OwnedModRefresh>('modReloadRestart:'+f.peer.id)!;
+  assert.equal(waiting.committed,undefined);
+  attach=false;f.publishNative(endpoint);
+  t.mock.timers.tick(Math.max(0,(waiting.retryAt??Date.now())-Date.now()+1));await f.pump();
+  assert.equal(stopChecks,2);assert.equal(f.stops.length,1);assert.equal(f.starts.length,1);
+});
+
 test('停止回执丢失后跨协调器保留围栏，只在同一原进程再次确认空闲时重试一次',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const f=backgroundFixture(t),endpoint=f.store.endpoint(f.peer.id)!,identity=await processIdentity(process.pid);
@@ -192,6 +268,13 @@ test('停止回执丢失后跨协调器保留围栏，只在同一原进程再�
     assert.equal(f.stops.length,2);assert.equal(f.starts.length,0);
     assert.match(f.state(restarted)?.user_step??'',new RegExp('claude stop '+fixtureHandle));
     assert.equal(lifecycle(restarted).deliveryActivationHold(f.peer.id),'restart_in_progress');
+    const clock=t.mock.method(performance,'now',(()=>{let at=0;return()=>{at+=11000;return at;};})());
+    try{
+      const open=()=>lifecycle(restarted).beginClaudeOpen(f.store.peer(f.peer.id),f.store.cooperationFor(f.peer.id)!);
+      await assert.rejects(open(),error=>error instanceof BridgeError&&error.message.includes('claude stop '+fixtureHandle));
+      saveNativeOwnership({...owned,id:randomUUID()});
+      await assert.rejects(open(),error=>error instanceof BridgeError&&/nxbridge doctor/.test(error.message)&&!/claude stop/.test(error.message));
+    }finally{clock.mock.restore();}
   }finally{await restarted.stop(false,null);}
 });
 
@@ -256,16 +339,20 @@ test('离开房间再加入时，耐久停止围栏只等原代次退出，不�
   assert.equal(store.endpoint(peer.id),undefined);
 });
 
-test('启动提交后回执丢失只等待同会话的新 Mod，超时后状态显示失败，不重复启动',async t=>{
+test('启动提交后回执丢失，超时移交未知事故并阻止再次启动',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
-  const f=backgroundFixture(t),wake=f.adapter.wake.bind(f.adapter);
-  f.adapter.wake=async(...args)=>{await wake(...args);throw new BridgeError('resume_identity_mismatch','原生恢复仍无回执');};
+  const f=backgroundFixture(t);
+  f.adapter.wake=async(...args)=>{await f.seedLaunch(...args);throw new BridgeError('resume_identity_mismatch','原生恢复仍无回执');};
   await f.giveOutcome('unavailable');await f.pump();
   assert.equal(f.state()?.state,'launching');assert.equal(f.stops.length,1);assert.equal(f.starts.length,1);
   t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);
   await f.pump();await f.pump();
-  assert.equal(f.state()?.state,'failed');assert.match(f.state()?.reason??'',/还没确认重启后的 Claude 接续的是原会话/);assert.equal(f.starts.length,1);
-  assert.equal(f.broker.managedRecovery.get(f.peer.id),undefined,'未知启动不能移交为一轮新的恢复');
+  const life=lifecycle(f.broker),incident=f.broker.managedRecovery.get(f.peer.id)!;
+  assert.equal(incident.state,'unknown');assert.equal(incident.attempts.length,0);
+  assert.match(life.recoveryStatus(f.store.peer(f.peer.id))?.user_step??'',/nxbridge status/);
+  assert.equal(await life.recover(f.store.peer(f.peer.id),'不得重放'),false);
+  await assert.rejects(life.prepare(f.store.peer(f.peer.id),{authorization:f.broker.managedRecovery.authorize(f.peer.id,'不得重放')}),{code:'claude_mod_restart_pending'});
+  assert.equal(f.starts.length,1);
 });
 
 test('停止超时后原代次迟到退出时，继续一次原会话恢复，不再提交停止',async t=>{
@@ -386,9 +473,11 @@ test('直接接回的旧插件退出后关闭收信并移交普通恢复',async 
   const exited=once(child,'exit');t.after(async()=>{child.stdin.end();await exited;});await once(child,'spawn');
   const identity=await processIdentity(child.pid!);
   const f=backgroundFixture(t,'room'),discover=f.adapter.discover.bind(f.adapter);
-  f.adapter.discover=async sid=>{
-    const input=(await discover(sid))!;
-    return{...input,endpoint:{...input.endpoint,pid:identity.pid,procStart:identity.startedAt}};
+  f.adapter.discover=async (sid,id,launchId)=>{
+    const input=(await discover(sid,id,launchId))!;
+    const endpoint={...input.endpoint,pid:identity.pid,procStart:identity.startedAt};
+    f.bind({...endpoint,peerId:f.peer.id,seenAt:Date.now(),active:true},launchId);
+    return{...input,endpoint};
   };
   await f.giveOutcome('unavailable');await f.pump();
   f.bind(f.store.endpoint(f.peer.id)!);
@@ -441,7 +530,7 @@ test('升级预检还在等宿主时照常投递，未结算的来信阻止最�
 
 test('启动编号损坏时保留已提交结果，不走通用发现或另起后台',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
-  const f=backgroundFixture(t),wake=f.adapter.wake.bind(f.adapter);
+  const f=backgroundFixture(t),wake=f.seedLaunch;
   f.adapter.wake=async(...args)=>{
     saveNativeOwnership({version:1,id:'损坏的启动编号',peerId:f.peer.id,sessionId:f.peer.sessionId!,home:f.broker.home,
       configHome:f.broker.home,phase:'intent',createdAt:Date.now()});
@@ -450,11 +539,10 @@ test('启动编号损坏时保留已提交结果，不走通用发现或另起�
   };
   f.adapter.discover=async()=>assert.fail('编号没有证据时不能查询通用后台');
   await f.giveOutcome('unavailable');await f.pump();await f.pump();
-  assert.equal(f.state()?.state,'failed');assert.equal(f.state()?.hold_code,'claude_mod_launch_identity_unverified');
-  assert.match(f.state()?.status_text?.zh??'',/会话 c/);
-  assert.match(f.state()?.user_step??'',/nxbridge doctor/);
+  assert.equal(f.broker.managedRecovery.get(f.peer.id)?.state,'unknown');
+  assert.match(lifecycle(f.broker).recoveryStatus(f.store.peer(f.peer.id))?.user_step??'',/nxbridge status/);
   t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
-  assert.equal(f.starts.length,1);assert.equal(f.broker.managedRecovery.get(f.peer.id),undefined);
+  assert.equal(f.starts.length,1);
 });
 
 test('权限失配保持围栏，确认同一替代进程死亡后交还普通恢复',async t=>{
@@ -463,9 +551,11 @@ test('权限失配保持围栏，确认同一替代进程死亡后交还普通�
   const exited=once(child,'exit');t.after(async()=>{child.stdin.end();await exited;});await once(child,'spawn');
   const identity=await processIdentity(child.pid!);
   const f=backgroundFixture(t,'room'),discover=f.adapter.discover.bind(f.adapter);
-  f.adapter.discover=async sid=>{
-    const input=(await discover(sid))!;
-    return{...input,endpoint:{...input.endpoint,pid:identity.pid,procStart:identity.startedAt}};
+  f.adapter.discover=async (sid,id,launchId)=>{
+    const input=(await discover(sid,id,launchId))!;
+    const endpoint={...input.endpoint,pid:identity.pid,procStart:identity.startedAt};
+    f.bind({...endpoint,peerId:f.peer.id,seenAt:Date.now(),active:true},launchId);
+    return{...input,endpoint};
   };
   await f.giveOutcome('unavailable');await f.pump();f.publishCurrent();
   const ep=f.store.endpoint(f.peer.id)!;
@@ -483,7 +573,7 @@ test('启动回执保留确切 handle 时只读认领，确切失败记录立即
   for(const result of ['handle','late_handle','failed'] as const){
     const f=backgroundFixture(t),launchId=randomUUID(),discover=f.adapter.discover.bind(f.adapter);
     const proof={version:1 as const,id:launchId,home:f.broker.home,peerId:f.peer.id,configHome:f.broker.home,sessionId:f.peer.sessionId!,
-      phase:'intent' as const,createdAt:Date.now()};
+      phase:'intent' as const,createdAt:Date.now(),executable:'原 Claude',profileId:'原启动配置'};
     f.adapter.wake=async(peer,_endpoint,_signal,claim,affinity)=>{
       saveNativeOwnership(proof);await claim?.();f.starts.push({peer,affinity});
       if(result==='handle')saveNativeOwnership({...proof,handle:'可认领的精确回执'});
@@ -501,14 +591,16 @@ test('启动回执保留确切 handle 时只读认领，确切失败记录立即
     await f.giveOutcome('unavailable');await f.pump();assert.equal(f.state()?.state,'launching');
     if(result==='late_handle'){
       t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
-      assert.equal(lookups,0);assert.equal(f.state()?.state,'failed');
+      assert.equal(lookups,0);assert.equal(f.broker.managedRecovery.get(f.peer.id)?.state,'unknown');
       saveNativeOwnership({...proof,handle:'可认领的精确回执'});
     }
     await f.pump();
     if(result!=='failed'){
-      assert.equal(lookups,1);assert.equal(f.state()?.state,result==='handle'?'verifying':'failed');
+      assert.equal(lookups,1);
+      if(result==='handle')assert.equal(f.state()?.state,'verifying');
       const registered=f.store.endpoint(f.peer.id)!;
-      f.store.saveEndpoint({...registered,modRevision:MOD_REVISION});
+      f.store.saveEndpoint({...registered,modRevision:MOD_REVISION,nativeSession:{interactive:true,userSurface:'composer'}});
+      f.publishNative(registered,{unwatched:undefined});
       await f.pump();assert.equal(f.state()?.state,'ready');
     }else{
       assert.equal(lookups,0);assert.equal(f.state(),undefined);
@@ -518,9 +610,110 @@ test('启动回执保留确切 handle 时只读认领，确切失败记录立即
   }
 });
 
+test('已保存 handle 持续不在原生清单时保留未知事故并只读复核',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t,'room'),launchId=randomUUID();
+  f.adapter.wake=async(peer,_endpoint,_signal,claim,affinity)=>{
+    saveNativeOwnership({version:1,id:launchId,home:f.broker.home,peerId:peer.id,configHome:f.broker.home,
+      sessionId:peer.sessionId!,phase:'intent',handle:fixtureHandle,createdAt:Date.now(),executable:'原 Claude',profileId:'原启动配置'});
+    await claim?.();f.starts.push({peer,affinity});
+    throw new BridgeError('timeout','等待启动结果超时');
+  };
+  let reads=0;f.adapter.discover=async(_sid,_id,exact)=>{assert.equal(exact,launchId);reads++;return undefined;};
+  await f.giveOutcome('unavailable');await f.pump();await f.pump();
+  t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
+  const incident=f.broker.managedRecovery.get(f.peer.id)!;
+  assert.equal(incident.state,'unknown');assert.equal(incident.attempts.length,0);
+  const before=reads; t.mock.timers.tick(60000);await f.pump();
+  assert.ok(reads>before);assert.equal(f.starts.length,1);
+  const life=lifecycle(f.broker),peer=f.store.peer(f.peer.id),membership=f.store.cooperationFor(peer.id)!;
+  await assert.rejects(life.beginClaudeOpen(peer,membership),/nxbridge status/);
+  f.store.rooms.leave(membership.id,peer.id);f.store.rooms.join(membership.id,peer.id);
+  await f.pump();
+  assert.equal(life.deliveryActivationHold(peer.id),'restart_in_progress');
+  assert.match(f.state()?.user_step??'',/nxbridge status/);assert.equal(f.starts.length,1);
+});
+
+test('等待权限时更换房间资格，仍只接纳刊出的同次启动、原配置和可达 inbox',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t,'room'),{store,peer,broker}=f,life=lifecycle(broker);
+  await f.giveOutcome('unavailable');await f.pump();
+  const ep=store.endpoint(peer.id)!,owned=nativeOwnership(broker.home,peer.id)!;
+  assert.equal(f.state()?.state,'verifying');
+  store.rooms.leave(f.group.id,peer.id);
+  await f.pump();assert.equal(life.deliveryActivationHold(peer.id),'restart_in_progress');
+  store.rooms.join(f.group.id,peer.id);
+  f.publishCurrent();
+  let reachable=false;
+  const probe=f.adapter.probe.bind(f.adapter);
+  f.adapter.probe=async(...args)=>reachable?probe(...args):{state:'unknown',reasons:[],checked_at:Date.now()};
+  for(const change of [{id:randomUUID()},{profileId:'其他配置档案'},{executable:'其他安装入口'}]){
+    saveNativeOwnership({...owned,...change});
+    await f.pump();assert.equal(life.deliveryActivationHold(peer.id),'restart_in_progress');
+  }
+  saveNativeOwnership(owned);
+  await f.pump();assert.equal(life.deliveryActivationHold(peer.id),'restart_in_progress');
+  reachable=true;await f.pump();
+  assert.equal(store.endpoint(peer.id)?.epoch,ep.epoch);
+  assert.equal(life.deliveryActivationHold(peer.id),undefined);
+  assert.equal(f.stops.length,1);assert.equal(f.starts.length,1);
+});
+
+test('无房间时只读确认同次启动已失败并释放保管',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t,'room'),{store,peer,broker}=f,life=lifecycle(broker);
+  f.adapter.wake=async(...args)=>{
+    const proof={...nativeOwnership(broker.home,peer.id)!,id:randomUUID(),phase:'intent' as const,handle:undefined,native:undefined};
+    saveNativeOwnership(proof);await f.seedLaunch(...args);
+    throw new BridgeError('timeout','隔离启动没有回执');
+  };
+  await f.giveOutcome('unavailable');await f.pump();
+  store.rooms.leave(f.group.id,peer.id);
+  const proof=nativeOwnership(broker.home,peer.id)!;
+  saveNativeOwnership({...proof,phase:'failed'});
+  await f.pump();
+  assert.equal(life.deliveryActivationHold(peer.id),undefined);
+  assert.equal(f.starts.length,1);assert.equal(f.stops.length,1);
+});
+
+test('原生监督器先接回原会话时独立核验，未提交第二次启动',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t,'room'),{store,peer,broker}=f;
+  const release=f.adapter.release.bind(f.adapter),original=store.endpoint(peer.id)!;
+  f.adapter.release=async(...args)=>{
+    await release(...args);
+    const input=(await f.adapter.discover(peer.sessionId!))!;
+    const adopted={...input,endpoint:{...input.endpoint,epoch:'监督器重新接续'}};
+    store.deactivate(peer.id,original.epoch);
+    store.adopt(peer.id,adopted);f.bind(store.endpoint(peer.id)!);
+  };
+  await f.giveOutcome('unavailable');await f.pump();
+  assert.equal(f.state()?.state,'verifying');
+  assert.equal(f.starts.length,0);
+  f.publishCurrent();await f.pump();
+  assert.equal(f.state()?.state,'ready');
+  assert.equal(lifecycle(broker).deliveryActivationHold(peer.id),undefined);
+  assert.equal(f.starts.length,0);assert.equal(f.stops.length,1);
+});
+
+test('已提交的同一 Linux worker 明确失败后沿用普通恢复额度',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t,'room'),launchId=randomUUID();
+  f.adapter.wake=async(peer,_endpoint,_signal,claim,affinity)=>{
+    await claim?.(undefined,launchId);f.starts.push({peer,affinity});
+    const filename=claudeChildFile(f.broker.home,peer.id);mkdirSync(path.dirname(filename),{recursive:true});
+    atomicJson(filename,{version:1,launchId,peerId:peer.id,sessionId:peer.sessionId,
+      configHome:f.broker.home,cwd:peer.cwd,address:'测试 worker',phase:'failed',hasSession:true,updatedAt:Date.now(),executable:'原 Claude',profileId:'原启动配置'});
+    throw new BridgeError('claude_child_failed','原生 worker 明确失败');
+  };
+  await f.giveOutcome('unavailable');await f.pump();await f.pump();
+  const incident=f.broker.managedRecovery.get(f.peer.id)!;
+  assert.equal(incident.state,'pending');assert.equal(incident.attempts.length,0);assert.equal(f.starts.length,1);
+});
+
 test('明确启动失败后，三成员房间按原有恢复额度接回原会话，旧 Mod 也可继续使用',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
-  const f=backgroundFixture(t,'room'),wake=f.adapter.wake.bind(f.adapter),discover=f.adapter.discover.bind(f.adapter);
+  const f=backgroundFixture(t,'room'),wake=f.seedLaunch,discover=f.adapter.discover.bind(f.adapter);
   const privateFailure='普通恢复的内部 SDK 诊断';
   let recoveredEpoch=0,monotonicOffset=0,reachable=true;
   const probe=f.adapter.probe.bind(f.adapter),monotonic=performance.now.bind(performance);
@@ -534,7 +727,7 @@ test('明确启动失败后，三成员房间按原有恢复额度接回原会�
       return;
     }
     const proof={version:1 as const,id:randomUUID(),home:f.broker.home,peerId:f.peer.id,configHome:f.broker.home,
-      sessionId:f.peer.sessionId!,phase:'intent' as const,createdAt:Date.now()};
+      sessionId:f.peer.sessionId!,phase:'intent' as const,createdAt:Date.now(),executable:'原 Claude',profileId:'原启动配置'};
     saveNativeOwnership(proof);
     await wake(...args);
     saveNativeOwnership({...proof,phase:'failed',failure:'明确的启动拒绝'});
@@ -568,6 +761,8 @@ test('明确启动失败后，三成员房间按原有恢复额度接回原会�
   assert.equal(f.starts.length,3);
   const preview=await f.broker.dispatch('partner.recover',{actor:f.actor(f.x,'恢复历史'),target_member_id:f.peer.id,action:'preview'});
   assert.ok(!JSON.stringify(preview).includes(privateFailure),'接回会话后历史事故仍不得公开原文');
+  const unrelated={...recovered,id:randomUUID(),error:'独立事故的普通诊断',ownedModRefreshProjection:true as const};
+  assert.equal(lifecycle(f.broker).publicRecoveryIncident(f.store.peer(f.peer.id),unrelated),unrelated);
 
   const replaceGeneration=()=>{
 
@@ -619,9 +814,9 @@ test('明确启动失败后，三成员房间按原有恢复额度接回原会�
 
 test('未知启动的确切代次随后确认已退出时移交恢复，公开状态沿用已知原因和原有下一步',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
-  const f=backgroundFixture(t,'room'),wake=f.adapter.wake.bind(f.adapter),hostText='外部 SDK 原文不应出现在恢复界面';
+  const f=backgroundFixture(t,'room'),wake=f.seedLaunch,hostText='外部 SDK 原文不应出现在恢复界面';
   const proof={version:1 as const,id:randomUUID(),home:f.broker.home,peerId:f.peer.id,configHome:f.broker.home,
-    sessionId:f.peer.sessionId!,phase:'intent' as const,createdAt:Date.now()};
+    sessionId:f.peer.sessionId!,phase:'intent' as const,createdAt:Date.now(),executable:'原 Claude',profileId:'原启动配置'};
   f.adapter.wake=async(...args)=>{
     if(f.starts.length)throw new BridgeError('session_not_found',hostText);
     saveNativeOwnership(proof);
@@ -645,16 +840,19 @@ test('未知启动的确切代次随后确认已退出时移交恢复，公开�
   assert.equal(f.stops.length,1);assert.equal(f.starts.length,1);
 });
 
-test('新 Mod 已登记但实际权限改变时暂停投递，核验原权限后才结算更新',async t=>{
+for(const revision of [MOD_REVISION,REV])test('后继 Mod 实际权限改变时明确提示检查配置：'+revision,async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const f=backgroundFixture(t),old=f.store.endpoint(f.peer.id)!;
   const expected={mode:'default',permission:'prompting' as const,observedAt:Date.now()};
   f.store.saveEndpoint({...old,nativePermission:expected});
   await f.giveOutcome('unavailable');await f.pump();f.publishCurrent();
   const replacement=f.store.endpoint(f.peer.id)!;
-  f.store.saveEndpoint({...replacement,nativePermission:{...expected,mode:'bypassPermissions',permission:'bypass'}});
+  f.store.saveEndpoint({...replacement,modRevision:revision,nativePermission:{...expected,mode:'bypassPermissions',permission:'bypass'}});
   await f.pump();
   assert.equal(f.state()?.hold_code,'claude_mod_permission_changed');
+  assert.match(f.state()?.user_step??'',/\/config/);
+  assert.match(f.state()?.status_text?.en??'',/Tell the user:/);
+  assert.doesNotMatch(f.state()?.status_text?.zh??'',/继续确认/);
   assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),'permission_restore_unverified');
   f.store.saveEndpoint({...replacement,nativePermission:expected});
   await f.pump();assert.equal(f.state()?.state,'ready');
@@ -724,7 +922,7 @@ test('后台更新失败只公开已核验的状态、已知原因和一个下�
     const f=backgroundFixture(t);
     if(failure==='session_not_found')f.adapter.preflightRestart=async()=>{throw new BridgeError(failure,hostText);};
     else{
-      const wake=f.adapter.wake.bind(f.adapter);
+      const wake=f.seedLaunch;
       f.adapter.wake=async(...args)=>{await wake(...args);throw new BridgeError(failure,hostText);};
     }
     await f.giveOutcome('unavailable');await f.pump();
@@ -732,17 +930,18 @@ test('后台更新失败只公开已核验的状态、已知原因和一个下�
       assert.equal(f.state()?.hold_code,'claude_mod_restart_pending');
       t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
     }
-    const status=f.state()!;
-    assert.equal(status.state,'failed');
+    const status=f.state();
     if(failure==='session_not_found'){
+      assert.equal(status?.state,'failed');
       assert.match(status.reason??'',/本次没有停止后台 Claude。在原配置目录里找不到这个 Claude 会话/);
       assert.equal(status.user_step,undefined);
       assert.match(status.status_text?.zh??'',/找不到它的会话记录.*不会为更新而重启它.*继续用现在的插件工作/);
       assert.doesNotMatch(status.status_text?.zh??'',/下次启动|doctor/);
       assert.match(status.status_text?.en??'',/session history is missing.*will not restart it.*keeps working with its current plugin/);
     }else{
-      assert.match(status.reason??'',/后台 Claude 已退出，消息已保留。还没确认重启后的 Claude 已加载新版插件/);
-      assert.equal(status.user_step,undefined);assert.match(status.status_text?.zh??'',/继续确认它的状态/);
+      const incident=lifecycle(f.broker).recoveryStatus(f.store.peer(f.peer.id));
+      assert.equal(status,undefined);assert.equal(incident?.state,'unknown');
+      assert.match(incident?.user_step??'',/nxbridge status/);
     }
     const exposed=JSON.stringify({cli:f.broker.status(),events:f.store.events(0)});
     assert.ok(!exposed.includes(hostText));assert.ok(!exposed.includes('unrecognized SDK code'));

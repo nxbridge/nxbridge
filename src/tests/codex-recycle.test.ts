@@ -21,6 +21,7 @@ function fixture() {
   const makeRecovery=()=>new ManagedRecovery(storage,()=>now,()=>now);
   let recovery=makeRecovery(),engine=new CodexRecycle(recovery,()=>now);
   const peer={id:'member',sessionId:'original',host:'codex',owner:'nxbridge'} as Peer,pair={id:'pair'} as Pair;
+  const exitStore={cooperationFor:()=>({id:pair.id,kind:'pair' as const,paused:false,membershipId:null}),pairFor:()=>pair};
   let incident=recovery.observe(peer,pair),alive=true,progressToken=false,launchExists=false,partner=true,authority=true;
   const old={runtimeId:'old',endpoint:'old-endpoint',pid:123,procStart:'start123'};
   const fresh={runtimeId:'new',endpoint:'new-endpoint',pid:234,procStart:'start234'};
@@ -52,7 +53,7 @@ function fixture() {
     finish(_incident,ready){assert.equal(codexRecycleFenced(current()),false);seen.published.push(ready.attempt.ledger);},
   };
   return {
-    ports,seen,old,fresh,profile,ledger,current,want,lastRecycle:()=>recovery.lastRecycle(peer.id),
+    ports,seen,old,fresh,profile,ledger,current,want,exitStore,lastRecycle:()=>recovery.lastRecycle(peer.id),
     sample,run:async(trigger:Parameters<typeof engine.advance>[1]='native_thread_wedged',accept?:Parameters<typeof engine.advance>[3])=>{
       const first=await sample(trigger,accept),stage=current().recycle;
       if(stage?.phase==='observing'&&stage.basis)await sample(trigger);
@@ -200,7 +201,7 @@ for(const phase of ['首次观察','停止前预检'] as const)test(`普通重�
   assert.ok(held.phase==='held');
   assert.equal(held.code,blocked.code);
   assert.equal(held.reason,blocked.reason);
-  assert.match(recoveryUserStep({host:'codex',cwd:process.cwd()},f.current())!,/原来的设置核对不了，nxbridge 不会换别的设置硬接。告诉 Claude.*运行 nxbridge unpair --member [^ ]+ 解除这个配对、不再等它：原会话和历史都保留；还没发出的消息会作废/);
+  assert.match(recoveryUserStep(f.exitStore,{host:'codex',cwd:process.cwd()},f.current())!,/原来的设置核对不了，nxbridge 不会换别的设置硬接。告诉 Claude.*运行 nxbridge unpair --member [^ ]+ 解除这个配对、不再等它：原会话和历史都保留；还没发出的消息会作废/);
   assert.deepEqual(f.seen.effects,[]);
   assert.equal(f.lastRecycle(),undefined);
   assert.equal(f.seen.notices.length,preflight?1:0);

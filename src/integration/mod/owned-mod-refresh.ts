@@ -24,6 +24,10 @@ export interface OwnedModRefresh {
   source:SourceGeneration;
   affinity?:{configHome:string;executable?:string;profileId?:string;modelProfile?:ModelProfile};
   nativeLaunchId?:string;
+  workerLaunchId?:string;
+  launchPendingSince?:number;
+  launchOutcomeUnknown?:true;
+  observedSuccessor?:true;
   replacement?:SourceGeneration;
   servingPriorMod?:SourceGeneration;
   permissions?:RefreshPermissions;
@@ -57,6 +61,15 @@ export function pendingOwnedModStop(store:SettingStore,id:string):OwnedModRefres
   const value=store.setting<OwnedModRefresh>(key(id));
   if(value?.committed&&modStopUnsettled(value))return value;
 }
+export function modLaunchUnsettled(value:OwnedModRefresh|undefined):boolean{
+  return !!value?.committed&&(value.launchPendingSince!==undefined||value.launchOutcomeUnknown===true||
+    value.phase==='launching'||!value.observedSuccessor&&!value.recoveryId&&
+    (value.phase==='verifying'||value.phase==='failed'&&!value.servingPriorMod&&value.failureSource==='exited'));
+}
+export function pendingOwnedModLaunch(store:SettingStore,id:string):OwnedModRefresh|undefined{
+  const value=store.setting<OwnedModRefresh>(key(id));
+  return modLaunchUnsettled(value)?value:undefined;
+}
 export function matchesModSource(source:SourceGeneration,endpoint:Endpoint|undefined):boolean{
   return !!endpoint&&endpoint.epoch===source.epoch&&endpoint.bindingEpoch===source.bindingEpoch&&endpoint.pid===source.pid&&endpoint.procStart===source.procStart;
 }
@@ -65,10 +78,13 @@ export function modStopUnsettled(value:OwnedModRefresh|undefined):boolean{
   return value?.phase==='stopping'||value?.phase==='failed'&&value.code==='claude_mod_stop_unconfirmed';
 }
 
-export const MOD_OPEN_STOP_UNCONFIRMED={
-  zh:'后台 Claude 正在为更新插件停止，还没确认它是否已退出，现在打开原会话不安全，这次没有打开。请稍后再运行同样的命令。',
-  en:'Background Claude is stopping for a plugin update and its exit is unconfirmed; opening the original session now is unsafe, so it was not opened. Run the same command again shortly.',
-};
+export function modOpenStopUnconfirmed(value:OwnedModRefresh):Copy{
+  const step=terminalStopStep(value)??{zh:'请稍后再运行同样的命令。',en:'Run the same command again shortly.'};
+  return{
+    zh:'后台 Claude 正在为更新插件停止，还没确认它是否已退出，现在打开原会话不安全，这次没有打开。'+step.zh,
+    en:'Background Claude is stopping for a plugin update and its exit is unconfirmed; opening the original session now is unsafe, so it was not opened. '+step.en,
+  };
+}
 
 export function modRefreshPermissions(endpoint:Endpoint):RefreshPermissions|undefined{
   const mode=endpoint.nativePermission?.mode,kind=claudePermissionClass(mode),decision=endpoint.nativeDecision,inbound=endpoint.nativeInbound;
@@ -104,6 +120,8 @@ const reasons=new Map<string,Copy>([
   ['runtime_workload_active',{zh:'后台 Claude 可能还在工作或等审批',en:'The original background may still have work or approvals pending'}],
   ['runtime_workload_unverified',{zh:'还没确认后台 Claude 的工作状态',en:'The native process workload is unverified'}],
   ['claude_inbox_owner_unverified',{zh:'还没确认 nxbridge 能安全管理这个后台 Claude 进程',en:'Native background ownership is unverified'}],
+  ['claude_attachment_unverified',{zh:'还没核实是否有人正接入这个后台 Claude，暂不自动重启，期间继续用旧版插件工作',
+    en:'Whether someone is attached to this background Claude is unconfirmed; automatic restart is held and the old plugin keeps working meanwhile'}],
   ['claude_launch_unverified',{zh:'还没确认 nxbridge 能安全管理这个后台 Claude 进程',en:'Native background ownership is unverified'}],
   ['claude_session_unverified',{zh:'还没确认后台 Claude 的会话',en:'Native session registration is unverified'}],
   ['claude_idle_stop_unverified',{zh:'还没确认能否安全停止后台 Claude',en:'The original background cannot yet be verified safe to stop'}],
@@ -135,7 +153,14 @@ const sourceFacts:Record<NonNullable<OwnedModRefresh['failureSource']>,Copy>={
 };
 const permissionPending=new Set(['claude_mod_permission_unverified','claude_policy_unverified']);
 const unknownReason={zh:'Claude 的操作结果未确认',en:"The native operation's outcome is unconfirmed"};
-const later={zh:'插件新版本会在之后自动加载。',en:'The plugin update will load automatically later.'};
+const later={zh:'后台 Claude 的插件新版本会在之后自动加载。',en:'The plugin update for background Claude will load automatically later.'};
+const doctorStep={zh:'运行 nxbridge doctor 查看详情。',en:'Tell the user: run nxbridge doctor for details.'};
+function terminalStopStep(value:OwnedModRefresh):Copy|undefined{
+  if(value.phase!=='failed'||(value.stopAttempts??1)<2)return;
+  const handle=value.failureSource==='running'&&value.stopHandle&&/^[a-f0-9-]{8,36}$/i.test(value.stopHandle)?value.stopHandle:undefined;
+  return handle?{zh:`如果它不需要继续运行，可在终端运行 claude stop ${handle}，nxbridge 会随后用新版插件按原会话重启。`,
+    en:`Tell the user: if it does not need to keep running, run claude stop ${handle} in a terminal; nxbridge will then restart the original session with the updated plugin.`}:doctorStep;
+}
 const waitingText=new Map<string,Copy>([
   ['claude_inbox_scheduled_work',{
     zh:'后台 Claude 的插件有新版本，但它还有后台任务或定时任务在运行，现在重启会中断这些任务。它先继续用旧版插件工作，等后台任务结束、定时任务取消后，nxbridge 会自动重启它并接续原会话。',
@@ -167,12 +192,8 @@ export function modRefreshStatusView(value:OwnedModRefresh,memberName?:string):{
       en:'Background Claude restarted in the same session but still loaded the old plugin; the Claude plugin cache may be out of date. It keeps working with the old plugin. Run nxbridge doctor to check the plugin cache version.',
     }};
   if(modStopUnsettled(value)){
-    if(phase==='failed'&&(value.stopAttempts??1)>=2){
-
-      const handle=value.failureSource==='running'&&value.stopHandle&&/^[a-f0-9-]{8,36}$/i.test(value.stopHandle)?value.stopHandle:undefined;
-      const step=handle?{zh:`如果它不需要继续运行，可在终端运行 claude stop ${handle}，nxbridge 会随后用新版插件按原会话重启。`,
-        en:`Tell the user: if it does not need to keep running, run claude stop ${handle} in a terminal; nxbridge will then restart the original session with the updated plugin.`}:
-        {zh:'运行 nxbridge doctor 查看详情。',en:'Run nxbridge doctor for details.'};
+    const step=terminalStopStep(value);
+    if(step){
       return{...progress,hold_code:code,reason:'还没确认后台 Claude 已停止',user_step:step.zh,status_text:{
         zh:`后台 Claude 两次停止都没能确认结果，为免消息处理到一半被停掉，暂不给它投递；消息保留原状态。${step.zh}`,
         en:`Neither stop attempt for background Claude could be confirmed. Delivery is paused so a late stop cannot interrupt message handling. Messages keep their recorded state. ${step.en}`,
@@ -204,13 +225,13 @@ export function modRefreshStatusView(value:OwnedModRefresh,memberName?:string):{
   const unconfirmed=code==='claude_mod_stop_unconfirmed'||code==='claude_mod_relaunch_unconfirmed';
   const identified=(unconfirmed||code==='claude_mod_launch_identity_unverified')&&memberName;
   const step=source==='not_stopped'||unconfirmed?undefined:
-    cause==='cli_missing'?{zh:'确认 Claude 已安装、claude 命令能在终端里运行。',en:'Check that Claude is installed and that the claude command runs in your terminal.'}:
+    cause==='cli_missing'?{zh:'确认 Claude 已安装、claude 命令能在终端里运行。',en:'Tell the user: check that Claude is installed and that the claude command runs in your terminal.'}:
     cause&&['claude_mod_permission_changed','claude_bypass_disabled','claude_inbound_restricted'].includes(cause)?
-      {zh:'在 Claude 的 /config 里检查权限模式和跨会话消息接收设置。',en:"Check Claude's native permissions and inbound settings."}:
-      {zh:'运行 nxbridge doctor 查看详情。',en:'Run nxbridge doctor for details.'};
+      {zh:'在 Claude 的 /config 里检查权限模式和跨会话消息接收设置。',en:"Tell the user: check Claude's native permissions and inbound settings in /config."}:
+      doctorStep;
   const remains=source==='not_stopped'?{zh:'它会继续用旧版插件工作，下次启动时自动加载新版。',en:'It will keep working with the old plugin and load the update automatically the next time it starts.'}:undefined;
-  const reconcile=unconfirmed?{zh:'nxbridge 会继续确认它的状态，确认后自动处理；消息保留原状态。',
-    en:'nxbridge will keep checking its state and act automatically once confirmed. Messages keep their recorded state.'}:undefined;
+  const reconcile=unconfirmed?{zh:'nxbridge 会继续确认它的状态，确认后自动处理。'+(source==='exited'?'':'消息保留原状态。'),
+    en:'nxbridge will keep checking its state and act automatically once confirmed.'+(source==='exited'?'':' Messages keep their recorded state.')}:undefined;
   return{...progress,...(hold_code?{hold_code}:{}),reason:reason.zh,...(step?{user_step:step.zh}:{}),
     status_text:{zh:`后台 Claude${identified?`「${memberName}」（会话 ${value.sessionId}）`:''}的插件自动更新没有完成：${reason.zh}。${remains?.zh??reconcile?.zh??step?.zh??''}`,
       en:`background Claude${identified?` "${memberName}" (session ${value.sessionId})`:''}: automatic plugin update did not finish: ${reason.en}. ${remains?.en??reconcile?.en??step?.en??''}`}};

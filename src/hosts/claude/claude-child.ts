@@ -150,7 +150,7 @@ export function recordClaudeForeground(home:string,id:string,pid:number,startedA
   const record=claudeChild(home,id);if(record?.phase!=='user'||record.foreground?.pid===pid&&record.foreground.startedAt===startedAt)return;
   atomicJson(claudeChildFile(home,id),{...record,bootId:predatesLinuxBoot(record.bootId)?currentLinuxBootId():record.bootId,foreground:{pid,startedAt},updatedAt:Date.now()});
 }
-export async function ensureClaudeChild(home:string,config:BridgeConfig,peer:Peer,beforeLaunch?:(cause?:ClaudeChildLaunchCause)=>void|Promise<void>,sourcePermission?:PermissionClass,beforeCreate?:()=>void|Promise<void>,profile?:ModelProfile):Promise<ClaudeChildRecord>{
+export async function ensureClaudeChild(home:string,config:BridgeConfig,peer:Peer,beforeLaunch?:(cause?:ClaudeChildLaunchCause,workerLaunchId?:string)=>void|Promise<void>,sourcePermission?:PermissionClass,beforeCreate?:()=>void|Promise<void>,profile?:ModelProfile):Promise<ClaudeChildRecord>{
   const requireEnabled=()=>{if(disabledMember(home,{host:'claude',memberId:peer.id}))throw new BridgeError('member_disabled','此成员的 nxbridge 已关闭，未启动或恢复后台。');};requireEnabled();
   if(process.platform!=='linux')throw new BridgeError('claude_child_unsupported','此平台尚不支持托管 Claude 子进程。');
   await ensureHome(home);let previous=claudeChild(home,peer.id);
@@ -182,13 +182,17 @@ export async function ensureClaudeChild(home:string,config:BridgeConfig,peer:Pee
     record.launchSourcePermission=previous?.launchSourcePermission??(!hasSession?sourcePermission:undefined);
     record.modelProfile=profile??previous?.modelProfile;
     if(record.launchSourcePermission!==undefined)requireClaudeBypassConsent(launch.configHome,peer.cwd);
-    requireEnabled();await beforeLaunch?.(claudeChildLaunchCause(previous));requireEnabled();
-    if(childGeneration(claudeChild(home,peer.id))!==previousGeneration)throw new BridgeError('claude_child_pending','启动核验期间原 worker 已发布新身份，未覆盖它的记录；稍后会重新核验。');
-    atomicJson(claudeChildFile(home,peer.id),record);const runtime=installedEntry(home),env=neutralEnvironment({NXBRIDGE_HOME:home}).env,log=path.join(home,'run','claude-child.log');const fd=openSync(log,'a',0o600);
+    const runtime=installedEntry(home),env=neutralEnvironment({NXBRIDGE_HOME:home}).env,log=path.join(home,'run','claude-child.log');
+    const fd=openSync(log,'a',0o600);
 
-    let child:ReturnType<typeof spawn>,marked=false;
-    try{await beforeCreate?.();marked=!!beforeCreate;child=spawn(runtime.node,['--no-warnings',runtime.entry,'claude-worker',peer.id],{cwd:home,env,detached:true,windowsHide:true,stdio:['ignore',fd,fd]});}
-    catch(error){failedChildSpawn(home,record,error);throw marked?markOwnedCreationAbsent(error):error;}
+    let child:ReturnType<typeof spawn>,marked=false,claimed=false;
+    try{
+      requireEnabled();await beforeLaunch?.(claudeChildLaunchCause(previous),launchId);claimed=!!beforeLaunch;requireEnabled();
+      if(childGeneration(claudeChild(home,peer.id))!==previousGeneration)throw new BridgeError('claude_child_pending','启动核验期间原 worker 已发布新身份，未覆盖它的记录；稍后会重新核验。');
+      atomicJson(claudeChildFile(home,peer.id),record);
+      await beforeCreate?.();marked=!!beforeCreate;
+      child=spawn(runtime.node,['--no-warnings',runtime.entry,'claude-worker',peer.id],{cwd:home,env,detached:true,windowsHide:true,stdio:['ignore',fd,fd]});
+    }catch(error){failedChildSpawn(home,record,error);throw marked||claimed?markOwnedCreationAbsent(error):error;}
     finally{closeSync(fd);}
     child.on('error',error=>{if(!child.pid)failedChildSpawn(home,record,error);});child.unref();previous=record;
     try{await rememberOwnedChild(home,child,'claude-worker',{peerId:peer.id,sessionId:record.sessionId,configHome:record.configHome,posixGroup:true});}

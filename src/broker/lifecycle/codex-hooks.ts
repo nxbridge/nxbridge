@@ -11,7 +11,7 @@ import {managedRuntimes} from '../../hosts/managed-runtimes.js';
 import {codexHookRefreshRecords,completeCodexHookRefresh,codexHookInstallPending,type CodexHookRefreshRecord} from '../../hosts/codex/codex-hook-refresh.js';
 import {codexRuntimeEndpoint,codexRuntimeRoute,type CodexRuntimeRoute} from '../../hosts/codex/codex-lineage.js';
 import {codexOpenRestartEligible} from '../../hosts/codex/codex-open.js';
-import {configHookTrustMessage,codexResumeCommand,hookRefreshMessage,hookRefreshRetryLimitMessage,hookRefreshUnavailableMessage,staleUserWindowsMessage,unpairCommand,userWindowReloadText,type HookRefreshState,type HookRefreshWorkBlocker} from '../../hosts/codex/codex-hook-text.js';
+import {configHookTrustMessage,codexResumeCommand,hookRefreshMessage,hookRefreshRetryLimitMessage,hookRefreshUnavailableMessage,staleUserWindowsMessage,userWindowReloadText,type HookRefreshState,type HookRefreshWorkBlocker} from '../../hosts/codex/codex-hook-text.js';
 import {parseCodexNativeWorkBlocker,type CodexNativeWorkBlocker} from '../../shared/codex-native-work.js';
 import {hookApprovalRequired,type CodexHookTrust} from '../../hosts/codex/codex-hook-trust.js';
 import {CodexUserHookGenerations,codexUserHookCandidates,isCodexUserHookStorageBusy,type CodexUserHookWindow} from '../../hosts/codex/codex-user-hook-generations.js';
@@ -21,7 +21,7 @@ import {codexHome} from '../../shared/local-paths.js';
 import {activeRuntime} from '../../install/runtime-install.js';
 import {intactCodexRestartSource} from '../../hosts/codex/codex-restart-profile.js';
 import {deterministicEntryFailure,retryableRestartConfigFailure} from '../../hosts/launch-failure.js';
-import {managedRecoveryKey,type ManagedIncident} from '../recovery/managed-recovery.js';
+import {managedRecoveryKey,recoveryExitFor,type ManagedIncident} from '../recovery/managed-recovery.js';
 import {hostingRecord} from '../recovery/session-hosting.js';
 
 interface Hooks {
@@ -314,21 +314,24 @@ export class CodexHooks {
     const outdated=this.serviceOutdated();
     return this.store.peers().filter(peer=>peer.host==='codex'&&peer.owner==='nxbridge'&&(!ids||ids.includes(peer.id))).flatMap(peer=>{
       const endpoint=this.hooks.endpoint(peer),attempt=[...this.attempts.values()].find(value=>value.peerId===peer.id&&value.sessionId===peer.sessionId&&value.held)??(endpoint?this.attempts.get(JSON.stringify(codexRuntimeRoute(endpoint))):undefined),configHome=attempt?.configHome??endpoint?.configHome??this.config.codexHome;
-      if(!attempt?.held&&!this.store.cooperationFor(peer.id))return[];
+      const scope=this.store.cooperationFor(peer.id);
+      if(!attempt?.held&&!scope)return[];
       if(!configHome||!attempt?.held&&(!endpoint||!this.stale(peer,endpoint,configHome)))return[];
       const restartIncomplete=peer.pauseReason==='restart_incomplete',exhausted=!restartIncomplete&&!attempt?.held&&this.maintenanceExhausted(attempt);
       const automatic=this.hooks.autoRefresh(),route=automaticRoute(endpoint),state:HookRefreshState=restartIncomplete||exhausted?'held':attempt?.held?(this.activeRuntime===attempt.source.runtimeId?(attempt.phase==='committing'?'waiting_idle':'restarting'):'held'):!automatic?'bootstrap_required':outdated?'service_outdated':route&&attempt?.blocked?'blocked':'waiting_idle';
       const workBlocker=this.workBlocker(attempt);
-      const saved=this.store.setting<ManagedIncident>(managedRecoveryKey(peer.id)),incident=saved?.sessionId===peer.sessionId&&saved.pairId===this.store.cooperationFor(peer.id)?.id&&!['ready','closed'].includes(saved.state)?saved:undefined;
+      const saved=this.store.setting<ManagedIncident>(managedRecoveryKey(peer.id)),incident=saved?.sessionId===peer.sessionId&&saved.pairId===scope?.id&&
+        (saved.membershipId===undefined||saved.membershipId===scope?.membershipId)&&!['ready','closed'].includes(saved.state)?saved:undefined;
       const failure=restartIncomplete?'restart_incomplete':incident?.preconditionCode??hostingRecord(this.store,peer)?.verificationError?.code??attempt?.code;
       const coldExhausted=state==='held'&&!route&&managedRuntimes(this.home).some(({value})=>value.peerId===peer.id&&value.sessionId===peer.sessionId&&value.state!=='failed'
         &&value.coldResumeUnconfirmed?.sessionId===peer.sessionId&&value.coldResumeUnconfirmed.pid===value.pid&&value.coldResumeUnconfirmed.procStart===value.procStart&&value.coldResumeUnconfirmed.attempts===2);
-      const exit=state==='held'&&!exhausted&&(coldExhausted||incident?.state==='unknown'||deterministicEntryFailure(failure)||retryableRestartConfigFailure(failure)||['owned_profile_unverified','restart_profile_unverified','restart_profile_changed','profile_verification_failed','original_home_changed','restart_config_probe_unsupported'].includes(failure??''));
-      const command=exit?unpairCommand(peer.id):state==='bootstrap_required'?'nxbridge bootstrap':state==='service_outdated'?'nxbridge update':state==='held'?(route?'nxbridge restart codex --member ':'nxbridge open codex --member ')+peer.id:state==='blocked'&&!workBlocker&&manualRetryCodes.has(attempt?.code??'')?'nxbridge restart codex --member '+peer.id:undefined;
+      const exitOnly=state==='held'&&!exhausted&&(coldExhausted||incident?.state==='unknown'||deterministicEntryFailure(failure)||retryableRestartConfigFailure(failure)||['owned_profile_unverified','restart_profile_unverified','restart_profile_changed','profile_verification_failed','original_home_changed','restart_config_probe_unsupported'].includes(failure??''));
+      const exit=exitOnly?recoveryExitFor(this.store,peer.id):undefined;
+      const command=exitOnly||!scope?undefined:state==='bootstrap_required'?'nxbridge bootstrap':state==='service_outdated'?'nxbridge update':state==='held'?(route?'nxbridge restart codex --member ':'nxbridge open codex --member ')+peer.id:state==='blocked'&&!workBlocker&&manualRetryCodes.has(attempt?.code??'')?'nxbridge restart codex --member '+peer.id:undefined;
       const reason=restartIncomplete?undefined:attempt?.error;
-      const message=exhausted?hookRefreshRetryLimitMessage(command??'',human):hookRefreshMessage(state,command??'',human,attempt?.blocker,reason,workBlocker);
+      const message=exhausted?hookRefreshRetryLimitMessage(command??'',human):hookRefreshMessage(state,exit??command??'',human,attempt?.blocker,reason,workBlocker);
       const errorCode=restartIncomplete?'restart_incomplete':exhausted?'hooks_refresh_retry_limit':attempt?.code;
-      return[{scope:'runtime' as const,code:'hooks_refresh_pending',peerId:peer.id,owner:'nxbridge' as const,config_home:configHome,state,...(command&&!exit?{retry_command:command}:{}),...(command&&exit?{exit_command:command}:{}),message,...(workBlocker?{work_blocker:workBlocker}:{}),...(attempt?.held&&attempt.requestId?{request_id:attempt.requestId}:{}),...(attempt?.quarantined?{quarantined:true as const}:{}),...(attempt?.blocker?{blocker:{pid:attempt.blocker.pid,...(attempt.blocker.image?{image:attempt.blocker.image}:{})}}:{}),...(reason?{error:reason}:{}),...(errorCode?{error_code:errorCode}:{}),...(exhausted?{human_message:hookRefreshRetryLimitMessage(command??'',true)}:{}),...(attempt?.maintenanceResumeFailures?{maintenance_attempts:attempt.maintenanceResumeFailures}:{})}];
+      return[{scope:'runtime' as const,code:'hooks_refresh_pending',peerId:peer.id,owner:'nxbridge' as const,config_home:configHome,state,...(command?{retry_command:command}:{}),...(exit?{exit_command:exit.command,exit_scope:exit.kind}:{}),message,...(workBlocker?{work_blocker:workBlocker}:{}),...(attempt?.held&&attempt.requestId?{request_id:attempt.requestId}:{}),...(attempt?.quarantined?{quarantined:true as const}:{}),...(attempt?.blocker?{blocker:{pid:attempt.blocker.pid,...(attempt.blocker.image?{image:attempt.blocker.image}:{})}}:{}),...(reason?{error:reason}:{}),...(errorCode?{error_code:errorCode}:{}),...(exhausted?{human_message:hookRefreshRetryLimitMessage(command??'',true)}:{}),...(attempt?.maintenanceResumeFailures?{maintenance_attempts:attempt.maintenanceResumeFailures}:{})}];
     });
   }
   deliveryHold(id:string):'restart_in_progress'|'restart_incomplete'|undefined{

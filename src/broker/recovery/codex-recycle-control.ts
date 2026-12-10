@@ -453,7 +453,7 @@ export class CodexRecycleControl {
           recycleLaunchUnknownNotice({...common,reason:stage.reason,userStep:RECYCLE_AMBIGUOUS_USER_STEP}):stage.paused?.phase==='stopped'?
           recycleCleanupBlockedNotice({...common,leftover:stage.leftover||undefined,userStep:RECYCLE_CLEANUP_USER_STEP}):stage.paused?.phase==='stop_requested'?
           recycleOldUnknownNotice({...common,reason:stage.reason,userStep:RECYCLE_OLD_UNKNOWN_USER_STEP}):
-          recycleHeldNotice({...common,stage:copyStage(stage),reason:stage.reason,userStep:recoveryUserStep(peer,result.incident)});
+          recycleHeldNotice({...common,stage:copyStage(stage),reason:stage.reason,userStep:recoveryUserStep(store,peer,result.incident,false)});
         this.publish(pair,owner,{id,source:'managed_recovery',kind:'codex_recycle_held:'+peer.id,incidentId:result.incident.id,
           state:'pending',wake,tier:wake?4:3,factKey:fact,...(!wake?{wakeWhenIdle:true as const}:{}),
           message});
@@ -491,7 +491,7 @@ export class CodexRecycleControl {
     const basis=basisOf(stage);
     const fields={peerName:peer.name,peerHost:'codex' as const,trigger:copyTrigger(stage.trigger),since:basis?.decision.since,
       work:basis&&codexRecycleWorkKind(basis.decision.work),
-      ...(stage.phase==='held'?{stage:copyStage(stage),reasonText:stage.reason,userStep:recoveryUserStep(peer,incident),suspend:stage.suspend,retryPending:stage.retryPending,
+      ...(stage.phase==='held'?{stage:copyStage(stage),reasonText:stage.reason,userStep:recoveryUserStep(this.services.store,peer,incident),suspend:stage.suspend,retryPending:stage.retryPending,
         leftover:stage.leftover||undefined}:{})};
     return {phase:stage.phase,trigger:stage.trigger,revision:stage.phase==='held'&&(stage.retryPending||stage.observationGap?.exhausted)?undefined:basis?.decision.revision,work:basis?.decision.work,
       since:basis?.decision.since,old_generation:basis?.old,reason:stage.phase==='held'?stage.reason:undefined,

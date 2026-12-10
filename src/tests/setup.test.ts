@@ -11,6 +11,7 @@ import {CLI_PATH} from '../shared/package-location.js';
 import { activeRuntime,fileHashes } from '../install/runtime-install.js';
 import { currentStartupToken, reserveBrokerStartup, startupHeldElsewhere, withBrokerStartup } from '../broker/broker-startup.js';
 import { CUSTODY_PROTOCOL } from '../broker/custody-protocol.js';
+import {brokerUpdateFailure} from '../install/broker-update-diagnostics.js';
 import { processIdentity } from '../process/process.js';
 import { ownedProcessState } from '../process/process-stop.js';
 import { BrokerSession, brokerCall, listenBroker } from '../ipc/ipc.js';
@@ -232,6 +233,8 @@ test('正常更新且插件有变化时，操作说明保持原字节',()=>{
 
 test('交接失败只提示继续 update，成功重试仍给出已写入插件的信任和加载步骤',{skip:process.platform!=='win32'},async t=>{
   const f=fixture(t);await setup({home:f.home},f.services);f.trust('modified');
+  const previous=f.cache('codex');f.registry.codex.version='0.1.0';renameSync(previous,f.cache('codex'));
+  const native=await processIdentity(process.pid);f.services.nativeProcesses=async()=>[native];
   writeFileSync(path.join(f.cache('claude'),'hooks','register.js'),'// 隔离旧插件\n','utf8');
   writeFileSync(path.join(f.cache('codex'),'bridge.cjs'),'// 隔离旧入口\n','utf8');
   const peers=[{id:'owned',host:'codex',name:'后台搭档',owner:'nxbridge',kind:'root',sessionId:'owned-session'},
@@ -260,6 +263,21 @@ test('交接失败只提示继续 update，成功重试仍给出已写入插件�
   assert.match(retry.next.join('\n'),/\/reload-plugins/);assert.match(retry.next.join('\n'),/\/hooks/);
   assert.match(retry.next.join('\n'),/自动按原会话重启/);
   assert.equal(readJson<any>(stateFile).pendingReloadGuidance,undefined);
+});
+
+test('确定的协调器更新阻塞给出对应操作，不重复相同更新包的失败',()=>{
+  const raw='不应公开的原生反馈';
+  for(const [code,step] of [
+    ['broker_legacy_unverified','请运行 nxbridge repair 处理旧协调器，再重新运行 nxbridge update。'],
+    ['handoff_candidate_unsupported','请改用最新的完整发布包，再运行它的 nxbridge update。'],
+    ['handoff_descriptor_invalid','请运行 nxbridge doctor 核对安装目录和正在服务的协调器。'],
+  ] as const){
+    const failure=brokerUpdateFailure('prepare',Object.assign(Error(raw),{code}));
+    const view=updateGuidance({claude:true,codex:true},true,undefined,true,{reason:failure.message,nextStep:failure.nextStep,serving:'old'});
+    assert.deepEqual(view.next,[step]);assert.ok(!view.notice.includes(raw));
+    assert.doesNotMatch(view.next[0]!,/协调器切换结果还没确认/);
+    assert.equal((JSON.stringify(view).match(/nxbridge update/g)??[]).length,code==='handoff_descriptor_invalid'?0:1);
+  }
 });
 
 test('协调器交接失败不会把安装留在“没装完”状态：恢复标记照常清除，下次更新照常进行',async t=>{

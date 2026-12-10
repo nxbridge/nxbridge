@@ -60,10 +60,12 @@ test('意外中断留下没写完的会话记录时，配对状态说明已跳�
 });
 
 test('原来的设置恢复不了时给出换搭档的退路，写明会作废还没发出的消息',()=>{
-  const human=hookRefreshMessage('held','nxbridge unpair --member bg',true);
-  assert.match(human,/暂时还不能按原来的设置恢复，已暂停给它投递，消息保留着；nxbridge 不会换别的设置硬接，会继续自动重试，原因修好（比如把配置改回来）后会自动恢复。不想等的话，运行 nxbridge unpair --member bg 解除这个配对、不再等它：原会话和历史都保留；还没发出的消息会作废（记录保留），发送结果不明的标成待核对；旧后台空闲时会被结束，确认不了的进程会保留。之后可以再选新的搭档。/);
+  const exit={kind:'pair',command:'nxbridge unpair --member bg'} as const;
+  const human=hookRefreshMessage('held',exit,true);
+  assert.match(human,/核实原启动结果或原因修好后会自动恢复。不想等的话，运行 nxbridge unpair --member bg 解除这个配对、不再等它：原会话和历史都保留；还没发出的消息会作废（记录保留），发送结果不明的标成待核对；可安全回收的自有后台可能被结束，无法核实的进程会保留。之后可以再选新的搭档。/);
   assert.doesNotMatch(human,/等它空闲后/);
-  const ai=hookRefreshMessage('held','nxbridge unpair --member bg');assert.match(ai,/never relaxed; keeps retrying, auto-resumes once cause fixed.*nxbridge unpair --member bg.*don't run it yourself/);assert.doesNotMatch(ai,/\p{Script=Han}/u);
+  const ai=hookRefreshMessage('held',exit);assert.match(ai,/auto-resumes once launch outcome is verified or cause fixed.*nxbridge unpair --member bg.*Don't run it yourself/);assert.doesNotMatch(ai,/\p{Script=Han}/u);
+  assert.doesNotMatch(hookRefreshIssueMessage({state:'held',exit_command:exit.command},true),/nxbridge unpair/);
   assert.match(hookRefreshMessage('held','nxbridge restart codex --member x',true),/核实结果或原因修好后会自动恢复。等它空闲后在 Codex 之外的终端运行 nxbridge restart codex --member x/);
 });
 
@@ -106,7 +108,7 @@ test('被进程挡住时写出进程号和程序名，一直不退出才需要�
   assert.doesNotMatch(hookRefreshMessage('blocked','',false,undefined,'x'),/tell user|run /);
 
   assert.doesNotMatch(hookRefreshMessage('blocked','',true,{pid:5}),/运行/);
-  assert.match(hookRefreshMessage('held','',true),/运行 nxbridge status 查看要执行的命令/);assert.match(hookRefreshMessage('held',''),/check nxbridge status for the command/);
+  assert.match(hookRefreshMessage('held','',true),/运行 nxbridge status 查看详情/);assert.match(hookRefreshMessage('held',''),/check nxbridge status for details/);
   assert.match(hookRefreshMessage('service_outdated','',true),/运行一次 nxbridge update/);assert.match(hookRefreshMessage('bootstrap_required','',true),/运行一次 nxbridge bootstrap/);
   const waiting=formatStatus({...base,integrationIssues:[{scope:'runtime',code:'hooks_refresh_pending',peerId:'bg',state:'waiting_idle',message:'ai'}]});
   assert.doesNotMatch(waiting,/--member/);

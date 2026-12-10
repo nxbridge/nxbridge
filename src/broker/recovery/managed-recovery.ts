@@ -8,8 +8,9 @@ import { deterministicLaunchFailure, type LaunchPark } from '../../hosts/launch-
 import { retryableRestartConfigFailure } from '../../hosts/launch-failure.js';
 import { codexRecycleCompleted, codexRecycleFenced, type CodexRecycleOperation, type CodexRecycleDecision } from './codex-recycle.js';
 import { RECOVER_PARTNER_DESCRIPTION, RECYCLE_CLEANUP_USER_STEP, RECYCLE_OLD_UNKNOWN_USER_STEP } from '../stuck-session-text.js';
-import { exitWaitingStep, unpairCommand } from '../../hosts/codex/codex-hook-text.js';
+import { exitWaitingStep, recoveryExit, type RecoveryExit } from '../../shared/recovery-exit.js';
 import type { LaunchProfileAffinity } from '../../hosts/launch-profiles.js';
+import type { Store } from '../../storage/store.js';
 
 
 export interface RecoveryNotice {
@@ -55,16 +56,31 @@ export function recoveryResultUncertain(error:unknown):boolean{
   const code=(error as {code?:string}|null)?.code;
   return sessionObservationPending(code)||['runtime_launch_unconfirmed','claude_start_pending','claude_child_pending','claude_release_pending','recovery_uncertain','process_identity_unknown','timeout'].includes(code??'');
 }
+type RecoveryExitStore=Pick<Store,'cooperationFor'|'pairFor'>;
 
-export function recoveryUserStep(peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIncident):string|undefined{
+export function recoveryExitFor(store:RecoveryExitStore,peerId:string,expected?:Pick<ManagedIncident,'pairId'|'membershipId'>):RecoveryExit|undefined{
+  const scope=store.cooperationFor(peerId);
+  if(!scope||expected&&(scope.id!==expected.pairId||expected.membershipId!==undefined&&scope.membershipId!==expected.membershipId))return;
+  if(scope.kind==='pair'&&store.pairFor(peerId)?.id!==scope.id)return;
+  return recoveryExit(scope,peerId);
+}
+
+export function unknownRecoveryUserStep(sessionId:string,exit?:RecoveryExit,human=true):string{
+
+  return human?
+    `运行 nxbridge status 核对上次启动结果；确认之前不要再次启动或恢复会话 ${sessionId}。`+(exit?'不想等的话，'+exitWaitingStep(exit):''):
+    `Tell the user: run nxbridge status to check the last launch outcome. Wait for confirmation before starting or resuming session ${sessionId}.`+(exit?' To stop waiting, '+exitWaitingStep(exit,false)+'.':'');
+}
+
+
+export function recoveryUserStep(store:RecoveryExitStore,peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIncident,human=true):string|undefined{
   if(incident.state==='exhausted')return `如需手动恢复，在独立终端运行 nxbridge open ${peer.host} --member ${incident.peerId}`;
   if(incident.state!=='blocked'&&incident.state!=='unknown')return;
   const sid=incident.sessionId,home=incident.configHome?'配置目录 '+incident.configHome:'原来的配置目录',
     entry=incident.proof.executable?`原来的 ${peer.host} 入口（${incident.proof.executable}）`:`原来的 ${peer.host} 启动方式`;
 
   if(incident.state==='unknown'){
-    if(incident.preconditionCode==='claude_release_unresolved')return `运行 nxbridge doctor 核对会话 ${sid} 的上次启动结果；确认之前不要再次启动。也可运行 nxbridge pair 选择其他搭档。`;
-    return `运行 nxbridge status 核对上次启动结果；确认之前不要再次启动或恢复会话 ${sid}。不想等的话，${exitWaitingStep(unpairCommand(incident.peerId))}`;
+    return unknownRecoveryUserStep(sid,recoveryExitFor(store,incident.peerId,incident),human);
   }
   if(sessionObservationPending(incident.preconditionCode))return;
   switch(incident.preconditionCode){
@@ -84,11 +100,17 @@ export function recoveryUserStep(peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIn
       const stage=incident.recycle,revision=stage?.phase==='held'?stage.basis?.decision.revision:undefined;
       return revision?`在独立终端运行 nxbridge recover codex --member ${incident.peerId} --recycle --incident ${incident.id} --revision ${revision} --reason "填写原因"`:'运行 nxbridge recover codex --dry-run 核对当前回收证据';
     }
-    case 'owned_profile_unverified':case 'restart_profile_unverified':case 'restart_profile_changed':
-      return `原来的设置核对不了，nxbridge 不会换别的设置硬接。告诉 Claude，由它帮你查原因；确定恢复不了的话，${exitWaitingStep(unpairCommand(incident.peerId))}`;
+    case 'owned_profile_unverified':case 'restart_profile_unverified':case 'restart_profile_changed':{
+      const exit=recoveryExitFor(store,incident.peerId,incident);
+      return human?'原来的设置核对不了，nxbridge 不会换别的设置硬接。告诉 Claude，由它帮你查原因。'+(exit?'确定恢复不了的话，'+exitWaitingStep(exit):''):
+        'Original settings cannot be verified. Preserve them and inspect the cause.'+(exit?' To stop waiting, '+exitWaitingStep(exit,false)+'.':'');
+    }
 
-    case 'restart_provider_unavailable':case 'restart_provider_conflict':case 'restart_config_unavailable':case 'restart_config_probe_unavailable':case 'restart_config_probe_unsupported':
-      return `按上面的原因改好配置或 Codex 入口后，nxbridge 会自动按原会话恢复，不用再运行命令；不打算改的话，${exitWaitingStep(unpairCommand(incident.peerId))}`;
+    case 'restart_provider_unavailable':case 'restart_provider_conflict':case 'restart_config_unavailable':case 'restart_config_probe_unavailable':case 'restart_config_probe_unsupported':{
+      const exit=recoveryExitFor(store,incident.peerId,incident);
+      return human?'按上面的原因改好配置或 Codex 入口后，nxbridge 会自动按原会话恢复，不用再运行命令。'+(exit?'不打算改的话，'+exitWaitingStep(exit):''):
+        'Same session auto-resumes once the original config or Codex entry is fixed.'+(exit?' To stop waiting, '+exitWaitingStep(exit,false)+'.':'');
+    }
 
     case 'bootstrap_required':
       return(peer.host==='codex'?'Claude 会先试着运行一次；不行的话，':'')+'在 Claude/Codex 之外的普通 PowerShell 里运行 nxbridge bootstrap';
@@ -123,7 +145,7 @@ export function recoveryUserStep(peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIn
     case 'claude_native_recovery_waiting':
       return `后台 Claude 的原会话卡在 Claude 的后台列表里，超过一分钟没有恢复。请用平时启动 Claude 的方式（${home}）在终端运行 claude agents，找到会话 ${sid} 那一行，再运行 claude stop <那一行的 ID>。这只是停掉卡住的后台进程，对话不会删除；nxbridge 随后会自动接着原会话运行，消息都还在`;
     case 'claude_release_unresolved':
-      return 'nxbridge doctor 查看；nxbridge pair 换一个搭档或新建一个';
+      return unknownRecoveryUserStep(sid,recoveryExitFor(store,incident.peerId,incident),human);
     case 'claude_inbox_idle_unverified':
       return '无法证明当前后台可以安全重启，已保留原会话；下一次正常恢复会改用持久目录中的消息连接。运行 nxbridge status 查看';
     case 'claude_inbox_scheduled_work':

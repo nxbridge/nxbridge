@@ -17,6 +17,7 @@ import {managedMarker} from '../install/installation.js';
 import type {CodexRestartOptions} from '../hosts/codex/adapter.js';
 import path from 'node:path';
 import {MOD_REVISION} from '../mod-revision.js';
+import {administrativeTarget} from '../broker/pairing/admin-target.js';
 
 for(const previous of [false,true])test('停止前的文件等待不花恢复额度，真正提交停止前同步保留预约：'+(previous?'已有完成预约':'首次预约'),async t=>{
   let now=Date.now();t.mock.method(Date,'now',()=>now);
@@ -189,7 +190,9 @@ for(const state of ['offline','ready'] as const)test(`无 handle 的原生启动
   assert.equal(blocked.attempts.length,state==='ready'?1:0);if(state==='ready')assert.equal(blocked.attempts[0]?.state,'unknown');
   assert.equal(f.broker.managedRecovery.due(blocked),false);assert.equal(f.store.peer(peer.id).state,'unknown');
   assert.equal(members.recoveryStatus(f.store.peer(peer.id))?.state,expected);
-  assert.match(members.recoveryStatus(f.store.peer(peer.id))?.user_step??'',/nxbridge doctor.*nxbridge pair/);
+  const step=members.recoveryStatus(f.store.peer(peer.id))?.user_step??'';
+  assert.match(step,/nxbridge status/);assert.ok(step.includes('nxbridge unpair --member '+peer.id));
+  assert.doesNotMatch(step,/\bnxbridge pair\b/);
   const before=JSON.stringify(blocked);now+=3600000;
   f.store.updatePeer(peer.id,{state:'ready'});
   await Promise.all(members.schedulePairedRecoveries().values());
@@ -346,7 +349,7 @@ test('恢复步骤直接对用户说当前这一步，只写用到的目录、�
       incident=recovery.observe(peer,pair,undefined,{configHome:`Q:/原配置/${host} home`,executable:`Q:/原入口/${host} wrapper.cmd`});
     incident.state='blocked';
     for(const [codes,expected] of families)for(const code of codes){
-      incident.preconditionCode=code;const step=recoveryUserStep(peer,incident)!;
+      incident.preconditionCode=code;const step=recoveryUserStep(f.store,peer,incident)!;
       assert.match(step,expected,host+':'+code);assert.doesNotMatch(step,/请用户|AI/,host+':'+code);
 
       if(['workspace_untrusted','trust_required'].includes(code))for(const part of [peer.cwd,incident.configHome,incident.proof.executable!,peer.host])assert.ok(step.includes(part),host+':'+code);
@@ -370,14 +373,33 @@ test('后一次失败清除已经过时的前置原因及文件等待，不沿�
 test('未知启动结果覆盖陈旧前置失败，非阻塞状态清除用户步骤且不虚构路径',t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),incident=new ManagedRecovery(f.store).observe(f.x,pair);
   incident.state='blocked';incident.preconditionCode='bootstrap_required';
-  assert.equal(recoveryUserStep(f.x,incident),'Claude 会先试着运行一次；不行的话，在 Claude/Codex 之外的普通 PowerShell 里运行 nxbridge bootstrap');
-  assert.equal(recoveryUserStep(f.c,incident),'在 Claude/Codex 之外的普通 PowerShell 里运行 nxbridge bootstrap');
+  assert.equal(recoveryUserStep(f.store,f.x,incident),'Claude 会先试着运行一次；不行的话，在 Claude/Codex 之外的普通 PowerShell 里运行 nxbridge bootstrap');
+  assert.equal(recoveryUserStep(f.store,f.c,incident),'在 Claude/Codex 之外的普通 PowerShell 里运行 nxbridge bootstrap');
   incident.state='unknown';
-  const unknown=recoveryUserStep(f.x,incident)!;assert.match(unknown,/nxbridge status 核对上次启动结果.*不要再次启动或恢复会话/);assert.doesNotMatch(unknown,/bootstrap/);
-  for(const state of ['pending','recovering','ready','closed'] as const){incident.state=state;assert.equal(recoveryUserStep(f.x,incident),undefined);}
-  incident.state='exhausted';assert.match(recoveryUserStep(f.x,incident)!,/独立终端运行 nxbridge open codex --member/);
+  const unknown=recoveryUserStep(f.store,f.x,incident)!;assert.match(unknown,/nxbridge status 核对上次启动结果.*不要再次启动或恢复会话/);assert.doesNotMatch(unknown,/bootstrap/);
+  for(const state of ['pending','recovering','ready','closed'] as const){incident.state=state;assert.equal(recoveryUserStep(f.store,f.x,incident),undefined);}
+  incident.state='exhausted';assert.match(recoveryUserStep(f.store,f.x,incident)!,/独立终端运行 nxbridge open codex --member/);
   incident.state='blocked';incident.preconditionCode='launch_profile_missing';incident.configHome='';delete incident.proof.executable;
-  const missing=recoveryUserStep(f.x,incident)!;assert.match(missing,/原来的 codex 启动方式/);assert.doesNotMatch(missing,/undefined|~\//);
+  const missing=recoveryUserStep(f.store,f.x,incident)!;assert.match(missing,/原来的 codex 启动方式/);assert.doesNotMatch(missing,/undefined|~\//);
+});
+
+test('旧配对未知恢复的退出命令走原解除入口，结算两种消息',async t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),engine=f.broker.managedRecovery;
+  t.mock.method(f.broker,'pump',async()=>{});
+  const incident=engine.observe(f.x,pair),unsent=f.store.accept(pair,f.c,'还未发送','exit-unsent'),
+    sending=f.store.accept(pair,f.c,'发送结果未知','exit-sending');
+  assert.equal(f.store.claim(sending.id),true);
+  engine.claim(incident);engine.settled(incident,new BridgeError('timeout','隔离恢复结果未知'),true);
+  const step=lifecycle(f.broker).recoveryStatus(f.x)?.user_step??'';
+  const command=step.match(/nxbridge unpair --member [0-9a-f-]+/)?.[0];
+  assert.ok(command);assert.doesNotMatch(step,/room leave/);
+  const [,verb,...args]=command.split(' ');
+  const result=await f.broker.dispatch(verb!,await administrativeTarget(args));
+  assert.deepEqual(result,{unpaired:true,cancelled_message_ids:[unsent.id],uncertain_message_ids:[sending.id]});
+  assert.equal(f.store.pairFor(f.x.id),undefined);
+  assert.equal(f.store.message(unsent.id).state,'expired');
+  assert.equal(f.store.message(sending.id).state,'unknown');
+  assert.equal(f.store.peer(f.x.id).sessionId,f.x.sessionId);
 });
 
 test('确定的启动前置失败跨重启和时钟变化保持暂停，只在输入变化后重新准入',t=>{

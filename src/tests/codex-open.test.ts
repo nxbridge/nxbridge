@@ -34,12 +34,12 @@ for(const tty of [true,false])test('打开 Claude 的等待覆盖协调与启动
   void work.then(()=>{settled=true;},()=>{settled=true;});
   try{
     await reached;t.mock.timers.tick(3000);
-    assert.equal(lines.filter(line=>line.includes('正在等待后台 Claude')).length,tty?1:0);
+    assert.equal(lines.filter(line=>line.includes('正在打开后台 Claude')).length,tty?1:0);
     t.mock.timers.tick(40001);await Promise.resolve();
     assert.equal(settled,false,'协调等待之后的启动不能被旧的四十秒客户端预算截断');
     release();const result=await work;assert.equal(result.leaseId,'lease');assert.equal(requests,1);
     t.mock.timers.tick(90000);
-    assert.equal(lines.filter(line=>line.includes('正在等待后台 Claude')).length,tty?1:0);
+    assert.equal(lines.filter(line=>line.includes('正在打开后台 Claude')).length,tty?1:0);
   }finally{release();t.mock.timers.reset();}
 });
 

@@ -38,7 +38,7 @@ import {sessionPresence} from '../deleted-sessions.js';
 import {claudeAutoStatus} from '../../hosts/claude/claude-auto-mode.js';
 import {CodexDaemons,daemonPermission} from '../../hosts/codex/codex-daemon.js';
 import {CodexDirectDelivery} from '../../hosts/codex/codex-direct.js';
-import {ManagedRecovery} from '../recovery/managed-recovery.js';
+import {ManagedRecovery,recoveryUserStep} from '../recovery/managed-recovery.js';
 import {hostingGate,hostingStatus,hostingRecord} from '../recovery/session-hosting.js';
 import {readSessionProfile,sessionFile} from '../../hosts/codex/codex-session-profile.js';
 import type {Adapters} from '../coordinator.js';
@@ -96,9 +96,9 @@ export class BrokerHealthCoordinator {
   resetTurnCheck():void{this.healthCheckedAt=0;}
   async waitForIdle():Promise<void>{while(this.healthRequests.size)await Promise.all(this.healthRequests);}
   incidentViews(ids:string[]){return this.services.incidents.list(ids.map(id=>({peer:this.environment.store.peer(id),endpoint:this.runtimeEndpoint(id)}))).map(value=>{
-    const recovery=this.services.managedRecovery.get(value.peerId);
+    const {store}=this.environment,peer=store.peer(value.peerId),recovery=this.services.managedRecovery.get(value.peerId);
     if(value.code==='codex_socket_target_missing'&&recovery&&['session_busy','runtime_workload_active'].includes(recovery.preconditionCode??''))return value;
-    if(['claude_inbox_missing','codex_socket_target_missing'].includes(value.code)&&this.environment.store.peer(value.peerId).owner==='nxbridge'&&recovery&&['blocked','exhausted','unknown'].includes(recovery.state))return{...value,userText:`后台 ${value.code==='claude_inbox_missing'?'Claude':'Codex'} 接收消息的连接文件不见了，自动恢复没有成功（运行 nxbridge status 查看）`,action:{owner:'user' as const,text:recovery.notice?.user_step??'运行 nxbridge status 查看原因。'}};
+    if(['claude_inbox_missing','codex_socket_target_missing'].includes(value.code)&&peer.owner==='nxbridge'&&recovery?.sessionId===peer.sessionId&&['blocked','exhausted','unknown'].includes(recovery.state))return{...value,userText:`后台 ${value.code==='claude_inbox_missing'?'Claude':'Codex'} 接收消息的连接文件不见了，自动恢复没有成功（运行 nxbridge status 查看）`,action:{owner:'user' as const,text:recoveryUserStep(store,peer,recovery)??'运行 nxbridge status 查看原因。'}};
     return value;
   });}
 

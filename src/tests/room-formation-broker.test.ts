@@ -6,7 +6,9 @@ import {mkdirSync} from 'node:fs';
 import path from 'node:path';
 import test,{type TestContext} from 'node:test';
 import {Broker,type Adapters} from '../broker/coordinator.js';
+import {roomAdminArgs,runRoomAdmin} from '../app/commands/room-command.js';
 import {RoomFormationHosts} from '../broker/rooms/formation-hosts.js';
+import type {RoomCoordinatorPorts} from '../broker/rooms/coordinator.js';
 import type {RoomFormationService} from '../broker/rooms/formation-service.js';
 import type {RoomFormationInventoryRequest} from '../broker/rooms/formation.js';
 import type {RoomServices} from '../broker/rooms/services.js';
@@ -22,11 +24,13 @@ import {AgyRuntimeRecords} from '../hosts/agy/runtime-record.js';
 import {runtimeFor,saveManagedRuntime} from '../hosts/managed-runtimes.js';
 import {startOwnedCodex} from '../hosts/owned-launch-policy.js';
 import {managedMarker} from '../install/installation.js';
+import {requireExternalTerminal,terminalOriginSchema} from '../hosts/user-origin.js';
 import type {RpcClient} from '../ipc/rpc.js';
 import {processIdentity} from '../process/process.js';
 import {atomicJson} from '../shared/files.js';
 import {DeliveryError} from '../shared/errors.js';
 import type {RoomFormationChoice,RoomFormationForm,RoomFormationPlan,RoomFormationReceipt} from '../shared/room-formation.js';
+import type {RoomDelivery} from '../shared/room-model.js';
 import {Store} from '../storage/store.js';
 import type {Actor,Host,Peer} from '../types.js';
 import * as rules from '../integration/member-rules.js';
@@ -198,6 +202,57 @@ test('新版成员在原生创建结果未明时离房，核实该代次回收�
   assert.equal(ready.slots.find(slot=>slot.host==='codex')?.mode,'choose');
   assert.equal(ready.slots.find(slot=>slot.host==='codex')?.reason_code,undefined);
   assert.equal(submitted,1);
+});
+
+for(const [size,code] of [[2,'timeout'],[3,'timeout'],[2,'claude_release_unresolved']] as const)test(`${size} 人房间重启后按未知恢复提示中的命令离房，只结算退出成员的投递：${code}`,async t=>{
+  const host=size===2?'claude':'codex',f=await setup(t,host==='claude'?'codex':'claude',false,true);
+  const target=f.store.updatePeer(f.add(host,'original-member').id,{owner:'nxbridge'}),other=size===3?f.add('agy','remaining-member'):undefined;
+  const remaining=[f.origin.id,...(other?[other.id]:[])],room=f.store.rooms.create([...remaining,target.id]);
+  const originalScope=f.store.cooperationFor(target.id)!,engine=f.broker.managedRecovery;
+  const incident=engine.observe(target,size===2?{id:room.id}:originalScope);
+  engine.claim(incident);engine.settled(incident,new DeliveryError(code,'隔离启动回执未确认',true),true);
+  const send=(callId:string)=>f.store.rooms.accept({roomId:room.id,expectedRevision:room.revision,senderId:f.origin.id,callId,body:callId,
+    addressees:[target.id,...(other?[other.id]:[])].map(peerId=>({peerId,replyRequired:false}))}).message;
+  const unsent=send('未提交的原消息'),inFlight=send('已开始提交的原消息');
+  const toTarget=(messageId:string)=>({messageId,membershipId:originalScope.membershipId!});
+  assert.equal(f.store.rooms.claim(toTarget(inFlight.id),'pre-restart',0),true);
+  const runtimeId=randomUUID();
+  if(host==='codex')saveManagedRuntime(f.home,{id:runtimeId,peerId:target.id,sessionId:target.sessionId!,owner:managedMarker(f.home),
+    kind:'owned',state:'starting',endpoint:'unix://unconfirmed-recovery-exit',createdAt:Date.now()});
+  await f.closeBroker();
+
+  const store=new Store(f.db),broker=new Broker(store,f.config,{codex:f.codex,claude:new FakeAdapter(),agy:f.agy} as unknown as Adapters,f.home);
+  try{
+    t.mock.method(broker,'pump',async()=>{});broker.installRoomSupport();
+    const call=<T>(method:string,params:unknown={})=>broker.dispatch(method,params) as Promise<T>;
+    const status=await call<{peers:{id:string;recovery?:{state:string;user_step:string}}[]}>('status');
+    const recovery=status.peers.find(peer=>peer.id===target.id)?.recovery;
+    assert.equal(recovery?.state,'unknown');
+    const step=recovery?.user_step??'',command=step.match(/nxbridge room leave --room [0-9a-f-]+ --member [0-9a-f-]+/)?.[0];
+    assert.ok(command);assert.match(step,/不想等的话，在独立终端运行/);assert.doesNotMatch(step,/unpair/);
+
+    const terminal={pid:process.pid,procStart:f.native.startedAt,tty:true as const};
+    const {ports}=broker.roomCoordinator as unknown as {ports:RoomCoordinatorPorts};
+    t.mock.method(ports,'authorizeRoster',async(_change:unknown,actor:unknown,raw:{terminal_origin:unknown})=>{
+      assert.equal(actor,undefined);
+      await requireExternalTerminal(terminalOriginSchema.parse(raw.terminal_origin),async()=>({complete:true,reason:'root',
+        ancestors:[{pid:terminal.pid,parentPid:0,startedAt:terminal.procStart,name:'node'}]}));
+    });
+    assert.match(await runRoomAdmin(roomAdminArgs(command.split(' ').slice(2)),terminal,call),/成员已退出房间/);
+    assert.equal(store.cooperationFor(target.id),undefined);
+    assert.equal(store.rooms.room(room.id)?.archived,false);
+    assert.deepEqual(store.rooms.members(room.id).map(member=>member.peerId).sort(),remaining.sort());
+    assert.equal(store.rooms.delivery(toTarget(unsent.id))?.eligibility,'cancelled');
+    assert.equal(store.rooms.delivery(toTarget(inFlight.id))?.state,'unknown');
+    assert.equal(store.rooms.message(unsent.id)?.body,unsent.body);
+    assert.equal(store.peer(target.id).sessionId,target.sessionId);
+    if(other)for(const message of [unsent,inFlight]){
+      const copy:RoomDelivery|undefined=store.rooms.deliveries(message.id).find(delivery=>delivery.peerId===other.id);
+      assert.equal(copy?.eligibility,'ready');assert.equal(copy?.state,'accepted');
+    }
+    assert.equal(lifecycle(broker).recoveryStatus(store.peer(target.id)),undefined);
+    if(host==='codex')assert.equal(runtimeFor(f.home,{id:runtimeId})?.value.state,'starting');
+  }finally{try{await broker.stop();}finally{store.close();}}
 });
 
 for(const legacy of [false,true])test(`协调器重启后按原生实时凭据恢复原成员及草稿（${legacy?'旧配对':'房间'}）`,async t=>{

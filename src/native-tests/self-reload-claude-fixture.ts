@@ -98,7 +98,7 @@ if(hook_event_name==='Stop'&&Array.isArray(background_tasks))appendFileSync(${JS
   terminal=await NativeTerminal.start(root,home,cli.command,[...cli.prefix,'--plugin-dir',plugin,'--model','claude-sonnet-4-6'],root,{...process.env,TERM:'xterm-256color',COLORTERM:'truecolor'});
   const status=()=>brokerCall<any>('status',{}, {home}),wait=(predicate:()=>boolean|Promise<boolean>,reason:string)=>terminal!.wait(predicate,reason,35000);
 
-  await wait(async()=>stripVTControlCharacters(terminal!.output).includes('for shortcuts')&&(await status()).endpoints.some((endpoint:any)=>endpoint.modRevision===initialRevision&&endpoint.nativeDecision),'原生 Claude 启动未就绪');
+  await wait(async()=>stripVTControlCharacters(terminal!.output).replace(/\s+/gu,'').includes('forshortcuts')&&(await status()).endpoints.some((endpoint:any)=>endpoint.modRevision===initialRevision&&endpoint.nativeDecision),'原生 Claude 启动未就绪');
   await terminal.prompt('初始化原生自行重载验收');await wait(()=>terminal!.output.includes('SELF_RELOAD_DONE_init'),'初始化轮次未结束');
 
   const select=requests.find(request=>request.phase==='init'&&request.body.tools?.some((tool:any)=>tool.name==='mcp__nxbridge__select_partner'))?.body.tools.find((tool:any)=>tool.name==='mcp__nxbridge__select_partner');

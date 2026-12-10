@@ -78,6 +78,8 @@ test('通道丢失保留用户窗口状态及 Mod 只读能力，发送者立即
 function ownedFixture(t:Parameters<typeof fixture>[0]){
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),peer=f.store.updatePeer(f.c.id,{owner:'nxbridge'}),endpoint=f.store.endpoint(peer.id)!;
   f.store.saveEndpoint({...endpoint,nativeHealth:health(),nativeBackground:{tasks:0,crons:0,observedAt:Date.now()}});
+  atomicJson(path.join(endpoint.configHome!,'sessions',endpoint.pid+'.json'),
+    {sessionId:peer.sessionId,pid:endpoint.pid,procStart:endpoint.procStart,kind:'bg',unwatched:true});
   saveNativeOwnership({version:1,id:randomUUID(),home:endpoint.configHome!,peerId:peer.id,configHome:endpoint.configHome!,phase:'bound',createdAt:Date.now(),sessionId:peer.sessionId!,handle:'owned-test',native:{pid:endpoint.pid!,startedAt:endpoint.procStart!}});
   let stopped=0;
   (f.claude as any).preflightRestart=async()=>{};
@@ -127,8 +129,8 @@ test('自有原生后台在安全空闲点只恢复同一会话一次，并补�
   await lifecycle(f.broker).schedulePairedRecovery(f.peer.id,false);assert.equal(f.stopped(),1);
 });
 
-test('未知发送、定时任务和缺少安全快照的旧子进程不能被自动停止或重放',async t=>{
-  for(const mode of ['unknown','cron','child'] as const){
+test('未结算发送、定时任务、未核验子进程或有人附加时保留原 Claude 后台',async t=>{
+  for(const mode of ['unknown','cron','child','attached'] as const){
     const f=ownedFixture(t),message=f.store.accept(f.pair,f.x,'保留原任务',mode);
     if(mode==='unknown'){f.store.claim(message.id);f.store.transition(message.id,'unknown');}
     if(mode==='cron')f.store.saveEndpoint({...f.store.endpoint(f.peer.id)!,nativeBackground:{tasks:0,crons:1,observedAt:Date.now()}});
@@ -137,10 +139,13 @@ test('未知发送、定时任务和缺少安全快照的旧子进程不能被�
       mkdirSync(path.join(f.endpoint.configHome!,'run'),{recursive:true});
       atomicJson(path.join(f.endpoint.configHome!,'run','claude-child-'+id+'.json'),{version:1,peerId:f.peer.id,sessionId:f.peer.sessionId,phase:'active',address:'test-only',cwd:f.peer.cwd,hasSession:true,updatedAt:Date.now()});
     }
+    if(mode==='attached')atomicJson(path.join(f.endpoint.configHome!,'sessions',f.endpoint.pid+'.json'),
+      {sessionId:f.peer.sessionId,pid:f.endpoint.pid,procStart:f.endpoint.procStart,kind:'bg'});
     await lifecycle(f.broker).schedulePairedRecovery(f.peer.id,true);
     assert.equal(f.stopped(),0,mode);assert.equal(f.claude.woken.length,0,mode);assert.equal(f.claude.delivered.length,0,mode);
     assert.equal(f.store.endpoint(f.peer.id)?.active,true,mode);
     assert.equal(f.broker.managedRecovery.get(f.peer.id)?.state,'blocked',mode);
+    if(mode==='attached')assert.equal(f.broker.managedRecovery.get(f.peer.id)?.preconditionCode,'claude_attachment_unverified');
     assert.match((f.broker as any).runtimeHealth.incidentViews([f.peer.id])[0].userText,/自动恢复没有成功/,mode);
     assert.equal(f.store.message(message.id).state,mode==='unknown'?'unknown':'accepted');
   }
@@ -182,6 +187,8 @@ test('只保护确定的丢失通道，其他拒绝沿用原行为；停止前�
   (g.claude as any).release=async(_peer:Peer,guard:(agent:unknown)=>void)=>{g.store.updatePeer(g.peer.id,{state:'busy'});await guard({status:'idle',pid:g.endpoint.pid});stopped=true;};
   await lifecycle(g.broker).schedulePairedRecovery(g.peer.id,true);
   assert.equal(stopped,false);assert.equal(g.claude.woken.length,0);assert.equal(g.store.endpoint(g.peer.id)?.active,true);assert.equal(g.store.peer(g.peer.id).state,'busy');
+  const waiting=g.broker.managedRecovery.get(g.peer.id);
+  assert.equal(waiting?.state,'pending');assert.equal(waiting?.nextAt,0);assert.equal(waiting?.noticeAdmitted,undefined);
 });
 
 test('仍健康的旧 Claude inbox 在安全空闲时自动迁到持久地址，迁移不占故障恢复额度',{skip:process.platform==='win32'},async t=>{
