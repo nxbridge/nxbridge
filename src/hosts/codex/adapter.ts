@@ -56,7 +56,7 @@ import { classifyCodexPermission, codexRuntimeEvidence } from './codex-permissio
 import { markOwnedCreationAbsent, ownedCreationWasAbsent, startOwnedCodex, unloadFailedOwnedCodex } from '../owned-launch-policy.js';
 import type { PermissionClass } from '../../types.js';
 import type {CooperationMembership} from '../../shared/room-model.js';
-import { assertSessionProfileAvailable, materializeCodexResumeSettings, resumeSession, readSessionProfile, settleSessionProfile, waitForSessionProfile, sessionFile, planTakenOverCodexResume, verifyCodexResumeAck, verifyResumedSession, verifyRestartProfileCurrent, readAppliedSessionSettings, persistedServiceTier, withPersistedCodexPermission, type SessionProfile, type SessionPolicy } from './codex-session-profile.js';
+import { assertSessionProfileAvailable, materializeCodexResumeSettings, resumeSession, readSessionProfile, settleSessionProfile, waitForSessionProfile, sessionFile, planCodexResume, planTakenOverCodexResume, verifyCodexResumeAck, verifyResumedSession, verifyRestartProfileCurrent, readAppliedSessionSettings, persistedServiceTier, withPersistedCodexPermission, type SessionProfile, type SessionPolicy } from './codex-session-profile.js';
 import {verifyCodexResumePrerequisites} from './codex-resume-prerequisites.js';
 import { CodexOwnedRoutes, exitedOwnedCodexRoute, ownedCodexLease, type OwnedCodexRoute } from './codex-owned-routes.js';
 import { CodexNativeRpc, codexStartedTurn, submitCodexMutation } from './codex-native-rpc.js';
@@ -200,7 +200,7 @@ const codexTransports=new WeakMap<RpcClient,{id:string;closed:Promise<void>;term
 const creationControls=new Set(['thread/read','thread/resume','thread/settings/update','thread/name/set','thread/delete']);
 type ColdResumePlan={attempt:1|2;broker:OwnedIdentity};
 type ReadInterruptedHistory=()=>Promise<SessionProfile|undefined>;
-interface CodexAttachOptions {verify?:boolean;prepare?:()=>void;subscribeLoaded?:()=>Promise<()=>void>;readInterruptedHistory?:ReadInterruptedHistory}
+interface CodexAttachOptions {verify?:boolean;prepare?:()=>void;deadline?:number;onResumeSubmitted?:()=>void;subscribeLoaded?:{purpose:'takeover'|'maintenance';authorize:()=>Promise<()=>void>};readInterruptedHistory?:ReadInterruptedHistory}
 type VerificationMembership=Pick<CooperationMembership,'id'|'membershipId'>;
 export interface CodexVerificationSubject {
   memberId:string;sessionId:string|null;membership?:VerificationMembership;runtimeId?:string;endpoint?:string;
@@ -822,7 +822,15 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
       ...(proof?.executable?{executable:proof.executable,profileId:proof.profileId,profileSource:proof.profileSource}:{})}));
   }
   async attach(peer:Peer,endpoint:Endpoint,options:CodexAttachOptions={}):Promise<RpcClient>{
-    return this.threadOperation(peer,endpoint,()=>this.attachThread(peer,endpoint,options));
+    const timeout=options.deadline===undefined?undefined:remainingTime(options.deadline,Infinity);
+    const work=this.threadOperation(peer,endpoint,()=>{remainingTime(options.deadline,Infinity);return this.attachThread(peer,endpoint,options);});
+    if(timeout===undefined)return work;
+    let timer:NodeJS.Timeout|undefined;
+
+    try{return await new Promise<RpcClient>((resolve,reject)=>{
+      timer=setTimeout(()=>reject(new BridgeError('timeout','等待后台 Codex 维护订阅超过时间预算，原任务继续保留。')),timeout);
+      work.then(resolve,reject);
+    });}finally{clearTimeout(timer);}
   }
   private async attachThread(peer:Peer,endpoint:Endpoint,options:CodexAttachOptions={}):Promise<RpcClient>{
     this.requireMember(peer.id);
@@ -845,6 +853,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
       this.requireMember(peer.id);
       this.ownedRoutes.adoptCreation({peer,endpoint},rpc);
       const currentRoute=()=>{
+        remainingTime(options.deadline,Infinity);
         options.prepare?.();
         verificationScope.guard();
         const selected=this.ownedRoutes.selected(peer.id);
@@ -856,6 +865,14 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
           throw new RuntimeRecoveryHold('owned_subscription_waiting','和后台 Codex 的连接刚刚变了，正在重新确认；消息已保留。');
       };
       if(peer.owner==='nxbridge')currentRoute();
+      const checkRuntime=()=>{
+        currentRoute();this.requireMember(peer.id);
+        const record=runtimeFor(this.home,{endpoint:endpoint.address}),current=record?.value;
+        if(!runtime||current?.id!==runtime.id||current.kind!=='owned'||current.state!=='ready'||current.peerId!==peer.id
+          ||current.sessionId&&current.sessionId!==peer.sessionId||current.pid!==runtime.pid||current.procStart!==runtime.procStart)
+          throw new RuntimeRecoveryHold('owned_subscription_waiting','恢复过程中后台 Codex 进程换了；消息已保留，重新确认后再送。');
+        return record!;
+      };
       if((peer.owner==='nxbridge'?this.ownedRoutes.permits({peer,endpoint},rpc):this.attached.has(key))&&!options.verify&&!runtime?.sessionVerification){
         if(!['offline','unknown'].includes(peer.state))return rpc;
 
@@ -866,67 +883,55 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
         if(current.thread?.status?.type!=='notLoaded'&&(peer.owner!=='nxbridge'||this.ownedRoutes.permits({peer,endpoint},rpc)))return rpc;
       }
       this.invalidated.delete(key);
-      let result:any,subscribed=true,revision=this.nativeStateRevision,verifying=false,loadedTakeover=false;
+      let result:any,subscribed=true,revision=this.nativeStateRevision,verifying=false,loadedSubscription=false;
       try{
         let cold=false;
         if(peer.owner==='nxbridge'&&runtime?.kind==='owned'&&runtime.peerId===peer.id){
           if(!this.ownedRoutes.permits({peer,endpoint},rpc)){
 
             try{
-              cold=!await codexThreadLoaded(rpc,peer.sessionId!);
+              cold=!await codexThreadLoaded(rpc,peer.sessionId!,options.deadline);
             }
             catch(error){throw new RuntimeRecoveryHold('owned_subscription_waiting','暂时无法确认后台 Codex 的会话状态；消息已保留，稍后自动重试。'+describeError(error));}
             if(!cold){
-              if(options.subscribeLoaded)loadedTakeover=true;
+              if(options.subscribeLoaded)loadedSubscription=true;
               else throw Object.assign(new RuntimeRecoveryHold('owned_subscription_waiting','后台 Codex 还没重新接上，要等它空闲下来再按原设置恢复；消息已保留，恢复后自动送达。'),{recycleEvidence:'loaded_unleased'});
             }
           }
         }
-        if(loadedTakeover){
-          result=await this.subscribeTakenOverThread(peer,endpoint,rpc,currentRoute,options.subscribeLoaded!,()=>{revision=++this.nativeStateRevision;},verificationScope.subject);
+        if(loadedSubscription&&runtime){
+          result=await this.subscribeLoadedThread(peer,endpoint,rpc,runtime,checkRuntime,options.subscribeLoaded!,()=>{revision=++this.nativeStateRevision;},verificationScope.subject,options);
         }else if(peer.owner==='nxbridge'&&runtime?.kind==='owned'&&runtime.peerId===peer.id&&(cold||runtime.sessionVerification||options.verify)){
           verifying=true;
           const id=peer.sessionId!;
           if(runtime.sessionVerification&&runtime.sessionVerification.sessionId!==id)throw new RuntimeRecoveryHold('owned_subscription_waiting','上次恢复的记录和这个 Codex 会话对不上；消息已保留，没有送出。');
           this.verifying.add(key);
           try{
-            const detectedHome=this.configHomes.get(endpoint.address);
-            const checkRuntime=()=>{
-              currentRoute();this.requireMember(peer.id);
-              const record=runtimeFor(this.home,{endpoint:endpoint.address}),current=record?.value;
-              if(current?.id!==runtime.id||current.kind!=='owned'||current.state!=='ready'||current.peerId!==peer.id
-                ||current.sessionId&&current.sessionId!==id||current.pid!==runtime.pid||current.procStart!==runtime.procStart)
-                throw new RuntimeRecoveryHold('owned_subscription_waiting','恢复过程中后台 Codex 进程换了；消息已保留，重新确认后再送。');
-              return record!;
-            };
+            const detectedHome=this.observedConfigHomes.get(rpc)??this.configHomes.get(endpoint.address);
+            const startVerification=()=>this.emit('sessionVerifying',{...verificationScope.subject,runtimeId:runtime.id,endpoint:endpoint.address});
             const initialRevision=this.nativeStateRevision;let plan:ColdResumePlan|undefined;
             if(cold)try{
               plan=await this.prepareColdResume(checkRuntime(),id);
               await this.verifyColdResumeRuntime(runtime);
 
-              if(await codexThreadLoaded(rpc,id))throw new BridgeError('session_busy','Codex 会话在核对期间被重新加载了。');
+              if(await codexThreadLoaded(rpc,id,options.deadline))throw new BridgeError('session_busy','Codex 会话在核对期间被重新加载了。');
             }
             catch(error){if(error instanceof RuntimeRecoveryHold)throw error;throw new RuntimeRecoveryHold('owned_cold_resume_waiting','没能确认原 Codex 会话已卸载，暂不恢复；消息已保留。'+describeError(error));}
             const recovered=cold?await options.readInterruptedHistory?.():undefined;
             const accepted=this.acceptedTakeoverPermission(peer.id),saved=runtime.sessionVerification;
-            const fromArchive=saved?.restartSourceId?undefined:await pendingRestartVerification(this.home,peer.id,id,runtime.configHome??endpoint.configHome??'',accepted,
-              {source:{runtimeId:runtime.id,pid:runtime.pid,procStart:runtime.procStart,configHome:runtime.configHome},readCurrent:recovered?async()=>recovered:undefined});
+            const fromArchive=await this.attachedRestartArchive(peer,endpoint,runtime,accepted,detectedHome,
+              {guard:checkRuntime,deadline:options.deadline,readCurrent:recovered?async()=>recovered:undefined,onHomeMismatch:startVerification});
             const verification=fromArchive??saved;
-            if(verification?.restartSourceId&&runtime.configHome&&detectedHome&&!sameDirectory(detectedHome,runtime.configHome)){
-              checkRuntime();
-              this.emit('sessionVerifying',{...verificationScope.subject,runtimeId:runtime.id,endpoint:endpoint.address});
-              throw new BridgeError('original_home_changed','替代 Codex 进程使用了不同的配置目录，未加载原会话。');
-            }
             const original=fromArchive?.profile??(saved?await acceptedTakeoverProfile(saved.profile,accepted):
-              withPersistedCodexPermission(recovered??await waitForSessionProfile(endpoint.nativeSession?.transcriptPath??sessionFile(runtime.configHome??endpoint.configHome??detectedHome??'',id),id,undefined,{guard:checkRuntime})));
-            if(cold&&saved?.restartSourceId)await verifyRestartProfileCurrent(original,{current:recovered,guard:checkRuntime});
+              withPersistedCodexPermission(recovered??await waitForSessionProfile(endpoint.nativeSession?.transcriptPath??sessionFile(runtime.configHome??endpoint.configHome??detectedHome??'',id),id,undefined,{guard:checkRuntime,deadline:options.deadline})));
+            if(cold&&saved?.restartSourceId)await verifyRestartProfileCurrent(original,{current:recovered,guard:checkRuntime,deadline:options.deadline});
             if(cold&&verification){
               const prepared=await this.prepareRuntimeLaunch(peer.cwd,peer.id,id,runtime.configHome??endpoint.configHome,undefined,runtime);
               await verifyCodexResumePrerequisites({home:this.home,configHome:prepared.launch.configHome,launch:prepared.launch,profile:original});
               checkRuntime();
             }
             revision=this.nativeStateRevision;
-            if(fromArchive){const current=checkRuntime();current.value.sessionVerification=fromArchive;saveManagedRuntime(this.home,current.value);runtime.sessionVerification=fromArchive;}
+            if(fromArchive){const {value:current}=checkRuntime();current.sessionVerification=fromArchive;saveManagedRuntime(this.home,current);}
             checkRuntime();
             let acknowledged=false;
             const guard=()=>{
@@ -934,19 +939,18 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
               if(!acknowledged||this.invalidated.has(key))throw new RuntimeRecoveryHold('owned_subscription_waiting','恢复后没能重新接上后台 Codex；消息已保留，会自动重试。');
               return current;
             };
-            const startVerification=()=>this.emit('sessionVerifying',{...verificationScope.subject,runtimeId:runtime.id,endpoint:endpoint.address});
             if(!cold)startVerification();
-            const restored=plan?await this.resumeOwnedCold(rpc,id,{profile:original,file:original.file,home:endpoint.configHome??detectedHome,cwd:peer.cwd,plan,
+            const restored=plan?await this.resumeOwnedCold(rpc,id,{profile:original,file:original.file,home:endpoint.configHome??detectedHome,cwd:peer.cwd,plan,deadline:options.deadline,
               beforeResume:()=>{
                 const current=checkRuntime(),nativeState=this.nativeStates.get(key);
                 if(this.ownedRoutes.permits({peer,endpoint},rpc)||nativeState&&nativeState.revision>initialRevision&&nativeState.state!=='offline')
                   throw new RuntimeRecoveryHold('owned_cold_resume_waiting','恢复时原 Codex 会话已重新加载，暂不恢复；消息已保留。');
                 current.value.sessionVerification??={sessionId:id,profile:original};return current;
               },
-              onReserved:()=>{startVerification();this.invalidated.delete(key);},
+              onReserved:()=>{startVerification();this.invalidated.delete(key);options.onResumeSubmitted?.();},
               onResponse:()=>{revision=this.nativeStateRevision;},
               onResumed:thread=>{acknowledged=thread.status?.type!=='notLoaded';guard();},guard,
-            }):await verifyResumedSession(rpc,id,original,()=>{checkRuntime();this.ownedRoutes.require({peer,endpoint},rpc);},peer.cwd);
+            }):await verifyResumedSession(rpc,id,original,()=>{checkRuntime();this.ownedRoutes.require({peer,endpoint},rpc);},peer.cwd,{deadline:options.deadline});
             const {value:current}=cold?guard():checkRuntime();
             this.emit('sessionPolicy',{...verificationScope.subject,runtimeId:runtime.id,endpoint:endpoint.address,policy:restored.policy,recoveredHistory:restored.profile.recoveredHistory});
             if(!current.sessionVerification?.restartSourceId){delete current.sessionVerification;saveManagedRuntime(this.home,current);}
@@ -991,7 +995,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
           }
         }
       }
-      if((verifying||loadedTakeover)&&peer.owner==='nxbridge'){
+      if((verifying||loadedSubscription)&&peer.owner==='nxbridge'){
         const runtime=runtimeFor(this.home,{endpoint:endpoint.address})?.value;
         if(runtime?.peerId===peer.id){
 
@@ -1004,33 +1008,54 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     })();
     this.attaching.set(key,work);try{return await work;}finally{if(this.attaching.get(key)===work)this.attaching.delete(key);}
   }
-  private async subscribeTakenOverThread(peer:Peer,endpoint:Endpoint,rpc:RpcClient,currentRoute:()=>void,authorize:()=>Promise<()=>void>,onResponse:()=>void,
-    subject:CodexVerificationSubject):Promise<any>{
-    const id=peer.sessionId!,runtime=runtimeFor(this.home,{endpoint:endpoint.address})!.value;
-    let guard:(()=>void)|undefined;
+  private async attachedRestartArchive(peer:Peer,endpoint:Endpoint,runtime:ManagedRuntime,accepted:AcceptedTakeoverPermission|undefined,detectedHome:string|undefined,
+    {onHomeMismatch,...options}:{guard:()=>void;deadline?:number;readCurrent?:()=>Promise<SessionProfile|undefined>;exact?:true;onHomeMismatch?:()=>void}){
+    const configHome=runtime.configHome??endpoint.configHome,saved=runtime.sessionVerification;
+    const fromArchive=saved?.restartSourceId?undefined:await pendingRestartVerification(this.home,peer.id,peer.sessionId!,configHome??'',accepted,{
+      ...options,source:{runtimeId:runtime.id,pid:runtime.pid,procStart:runtime.procStart,configHome:runtime.configHome}
+    });
+    if((fromArchive??saved)?.restartSourceId&&configHome&&detectedHome&&!sameDirectory(detectedHome,configHome)){
+      options.guard();onHomeMismatch?.();
+      throw new BridgeError('original_home_changed','替代 Codex 进程使用了不同的配置目录，未加载原会话。');
+    }
+    return fromArchive;
+  }
+  private async subscribeLoadedThread(peer:Peer,endpoint:Endpoint,rpc:RpcClient,runtime:ManagedRuntime,checkRuntime:()=>RuntimeRecord,subscription:NonNullable<CodexAttachOptions['subscribeLoaded']>,onResponse:()=>void,
+    subject:CodexVerificationSubject,options:CodexAttachOptions):Promise<any>{
+    const id=peer.sessionId!;
+    let guard:(()=>RuntimeRecord)|undefined;
     try{
-      const leaseGuard=await authorize();
-      guard=()=>{currentRoute();leaseGuard();};
-      const saved=runtime.sessionVerification?.profile;
-      const original=saved?await acceptedTakeoverProfile(saved,this.acceptedTakeoverPermission(peer.id)):
-        withPersistedCodexPermission(await waitForSessionProfile(endpoint.nativeSession?.transcriptPath??sessionFile(runtime.configHome??endpoint.configHome??'',id),id,undefined,{guard}));
-      const latest=saved?await readAppliedSessionSettings(original.file,id,undefined,{guard}):original;
-      const {args,profile}=planTakenOverCodexResume(id,original,latest,peer.cwd);
+      const leaseGuard=await subscription.authorize();
+      guard=()=>{const current=checkRuntime();leaseGuard();return current;};
+      if(runtime.sessionVerification&&runtime.sessionVerification.sessionId!==id)
+        throw new RuntimeRecoveryHold('owned_subscription_waiting','上次恢复的记录和这个 Codex 会话对不上；消息已保留，没有送出。');
+      const readOptions={guard,deadline:options.deadline},accepted=this.acceptedTakeoverPermission(peer.id),saved=runtime.sessionVerification;
+      const detectedHome=this.observedConfigHomes.get(rpc)??this.configHomes.get(endpoint.address);
+      const fromArchive=await this.attachedRestartArchive(peer,endpoint,runtime,accepted,detectedHome,{...readOptions,exact:true});
+      const archiveBacked=!!(fromArchive??saved)?.restartSourceId;
+      const original=fromArchive?.profile??(saved?await acceptedTakeoverProfile(saved.profile,accepted):
+        withPersistedCodexPermission(await waitForSessionProfile(endpoint.nativeSession?.transcriptPath??sessionFile(runtime.configHome??endpoint.configHome??'',id),id,undefined,readOptions)));
+      if(saved?.restartSourceId)await verifyRestartProfileCurrent(original,{...readOptions,exact:true});
+      const {args,profile}=archiveBacked?{...planCodexResume(id,original,peer.cwd,{exact:true}),profile:original}:
+        planTakenOverCodexResume(id,original,saved?await readAppliedSessionSettings(original.file,id,undefined,readOptions):original,peer.cwd);
+      if(fromArchive){
+        const {value:current}=guard();
+        current.sessionVerification=fromArchive;saveManagedRuntime(this.home,current);
+      }
 
       this.coldControls.set(guard,{rpc,id});
-      const ack=await rpc.request('thread/resume',args,{mutation:true,timeout:3000,beforeSend:guard,onResponse});
+      const ack=await rpc.request('thread/resume',args,{mutation:true,timeout:remainingTime(options.deadline,3000),beforeSend:guard,writeAhead:options.onResumeSubmitted,onResponse});
 
-      const {policy}=await verifyCodexResumeAck(profile,ack,{cwd:peer.cwd,guard:currentRoute,adoptLiveModelSettings:true});
-      const current=runtime.sessionVerification?runtimeFor(this.home,{endpoint:endpoint.address})?.value:undefined;
-      if(runtime.sessionVerification){
-        if(current?.id!==runtime.id||current.pid!==runtime.pid||current.procStart!==runtime.procStart||current.sessionVerification&&current.sessionVerification.sessionId!==id)
-          throw new RuntimeRecoveryHold('owned_subscription_waiting','恢复过程中后台 Codex 进程换了；消息已保留，重新确认后再送。');
-      }
+      const {policy}=await verifyCodexResumeAck(profile,ack,{cwd:peer.cwd,guard:checkRuntime,deadline:options.deadline,...(archiveBacked?{}:{adoptLiveModelSettings:true as const})});
+      const {value:current}=checkRuntime();
+      if(current.sessionVerification&&current.sessionVerification.sessionId!==id)
+        throw new RuntimeRecoveryHold('owned_subscription_waiting','恢复过程中后台 Codex 进程换了；消息已保留，重新确认后再送。');
       this.emit('sessionPolicy',{...subject,runtimeId:runtime.id,endpoint:endpoint.address,policy});
-      if(current?.sessionVerification){completeRestartProfile(this.home,current);delete current.sessionVerification;saveManagedRuntime(this.home,current);}
+
+      if(current.sessionVerification&&!current.sessionVerification.restartSourceId){delete current.sessionVerification;saveManagedRuntime(this.home,current);}
       return ack;
     }catch(error){
-      if(guard&&error instanceof BridgeError&&['policy_verification_failed','restart_profile_changed','restart_profile_unverified','takeover_profile_unverified'].includes(error.code)){
+      if(subscription.purpose==='takeover'&&guard&&error instanceof BridgeError&&['policy_verification_failed','restart_profile_changed','restart_profile_unverified','takeover_profile_unverified'].includes(error.code)){
 
         try{guard();}catch{throw error;}
         this.emit('sessionVerificationFailed',{...subject,runtimeId:runtime.id,endpoint:endpoint.address,takeover:true,error:{code:error.code,message:describeError(error),pauseDetail:(error as Partial<CodexServiceTierError>|null)?.pauseDetail}});
@@ -1353,8 +1378,24 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
   async hookRestartReadiness(peer:Peer,endpoint:Endpoint){
     const runtime=runtimeFor(this.home,{endpoint:endpoint.address})?.value;
     if(!runtime)throw new BridgeError('runtime_missing','找不到这个后台 Codex 可以核对的运行记录。');
-    return codexHookRestartReadiness(await this.connect(endpoint.address),peer.sessionId!,{
-      home:this.home,runtime,guard:()=>{this.requireMember(peer.id);if(this.handoffPaused)throw new BridgeError('handoff_retry','nxbridge 后台服务正在交接，这次没有重启后台 Codex。');},
+    const scope=this.verificationSubject(peer),native=endpoint.native??endpoint;
+    const guard=()=>{this.requireMember(peer.id);scope.guard();if(this.handoffPaused)throw new BridgeError('handoff_retry','nxbridge 后台服务正在交接，这次没有重启后台 Codex。');};
+    const exactOwnedRuntime=()=>{
+      const current=runtimeFor(this.home,{endpoint:endpoint.address})?.value;
+      return peer.owner==='nxbridge'&&endpoint.mode==='app-server'&&!endpoint.daemon&&endpoint.active&&
+        current?.kind==='owned'&&current.state==='ready'&&current.peerId===peer.id&&(!current.sessionId||current.sessionId===peer.sessionId)&&
+        current.id===runtime.id&&endpoint.runtimeId===runtime.id&&!!current.pid&&!!current.procStart&&
+        current.pid===runtime.pid&&current.procStart===runtime.procStart&&native.pid===current.pid&&native.procStart===current.procStart;
+    };
+    const rpc=await this.connect(endpoint.address);guard();
+    if(exactOwnedRuntime()&&!this.ownedRoutes.nativeHolds(endpoint.address,peer.sessionId!,rpc,runtime)){
+
+      const absent=!await codexThreadLoaded(rpc,peer.sessionId!,performance.now()+5000);guard();
+      if(this.clients.get(endpoint.address)!==rpc||!exactOwnedRuntime())throw this.coldResumeWait();
+      return{ready:true,progress:[absent?'notLoaded':'loadedUnleased',this.hookRestartProgress(peer,endpoint)]};
+    }
+    return codexHookRestartReadiness(rpc,peer.sessionId!,{
+      home:this.home,runtime,guard,
       childControl:(rpc,method,id,beforeSend,timeout)=>this.readChildWork(rpc,runtime,peer,endpoint,method,id,beforeSend,timeout),
     });
   }
@@ -1373,6 +1414,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
       throw new BridgeError('unowned_runtime','当前会话缺少可核验的独立运行时，未自动关闭。');
     const verificationScope=this.verificationSubject(peer);
     let revision=this.nativeStateRevision;
+    let maintenanceResumeSubmitted=false;
     const work=(async()=>{
       let prepared:PreparedRuntimeLaunch|undefined;
       if(automatic){
@@ -1386,7 +1428,11 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
         if(!prepared.authenticatedLoopback)await socketDirectory(this.home);
         guard('prepare');
       }
-      return restartCodexRuntime({peer,endpoint,home:this.home,connect:address=>this.connect(address),...(interrupted?.sessionVerification?{profile:interrupted.sessionVerification.profile}:{}),profileReadGuard:options.profileReadGuard,claimStop:options.claimStop,deliveryChildren:options.deliveryChildren,verifyDelivery:options.verifyDelivery,beforeCommit:options.beforeCommit,onStopSubmitted:options.onStopSubmitted,onStopped:()=>this.emit('runtimeStopped',endpoint),verifyResume:async profile=>{
+
+      const connectOld=peer.owner==='nxbridge'&&original?.kind==='owned'&&!options.identityMigration&&!options.verificationRecovery&&!options.lostSocketRecovery
+        ?()=>this.attach(peer,endpoint,{prepare:()=>guard('prepare'),deadline:performance.now()+30000,onResumeSubmitted:()=>{maintenanceResumeSubmitted=true;},
+          subscribeLoaded:{purpose:'maintenance',authorize:async()=>()=>guard('prepare')}}):undefined;
+      return restartCodexRuntime({peer,endpoint,home:this.home,connect:address=>this.connect(address),connectOld,...(interrupted?.sessionVerification?{profile:interrupted.sessionVerification.profile}:{}),profileReadGuard:options.profileReadGuard,claimStop:options.claimStop,deliveryChildren:options.deliveryChildren,verifyDelivery:options.verifyDelivery,beforeCommit:options.beforeCommit,onStopSubmitted:options.onStopSubmitted,onStopped:()=>this.emit('runtimeStopped',endpoint),verifyResume:async profile=>{
         prepared??=await this.prepareRuntimeLaunch(peer.cwd,peer.id,peer.sessionId!,original?.configHome??endpoint.configHome,options.requesterSession,original);
         await verifyCodexResumePrerequisites({home:this.home,configHome:prepared.launch.configHome,launch:prepared.launch,profile});
       },...(options.identityMigration?{
@@ -1431,6 +1477,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
       if(runtime)this.emit('sessionVerified',{...verificationScope.subject,runtimeId:runtime.id,endpoint:result.endpoint});
       return result;
     }catch(error){
+      if(maintenanceResumeSubmitted&&error instanceof Error)Object.assign(error,{restartMaintenanceResumeSubmitted:true});
 
       if(mcpCleanup&&error instanceof Error)Object.assign(error,{mcpCleanup});
       const runtime=runtimeFor(this.home,{peerId:peer.id})?.value;

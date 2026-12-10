@@ -560,18 +560,18 @@ for(const failure of ['policy','unrecorded'] as const)for(const pending of [fals
     return request(...args);
   });
   const code=failure==='policy'?'policy_verification_failed':'takeover_profile_unverified';
-  await assert.rejects(adapter.attach(store.peer(peer.id),endpoint,{subscribeLoaded:async()=>()=>{}}),{code});
+  await assert.rejects(adapter.attach(store.peer(peer.id),endpoint,{subscribeLoaded:{purpose:'takeover',authorize:async()=>()=>{}}}),{code});
   const status=hostingStatus(store,store.peer(peer.id));assert.equal(status?.phase,'blocked');assert.ok(status&&'reason' in status);assert.equal(status.reason,code);
   assert.match(status.user_step!,failure==='policy'?/approvalPolicy.*权限改回/:/设置改动记进会话记录/);assert.equal(adapter.hasSubscription(store.peer(peer.id),endpoint),false);
   assert.equal(!!runtimeFor(home,{id:runtimeId})!.value.sessionVerification,pending);assert.deepEqual(calls,['thread/loaded/list','thread/resume']);
   if(pending||failure==='unrecorded'){
-    await assert.rejects(adapter.attach(store.peer(peer.id),endpoint,{subscribeLoaded:async()=>()=>{}}),{code});
+    await assert.rejects(adapter.attach(store.peer(peer.id),endpoint,{subscribeLoaded:{purpose:'takeover',authorize:async()=>()=>{}}}),{code});
     assert.equal(hostingStatus(store,store.peer(peer.id))?.phase,'blocked');assert.equal(verifyingEvents,0,'相同失败重试不能清掉原原因、短暂显示为核验中');
     assert.deepEqual(calls,['thread/loaded/list','thread/resume','thread/loaded/list','thread/resume']);
   }
   if(failure==='unrecorded'){
     appendFileSync(file,row('event_msg',{type:'thread_settings_applied',thread_id:id,thread_settings:{...saved,reasoning_effort:'medium'}}),'utf8');
-    await adapter.attach(store.peer(peer.id),endpoint,{subscribeLoaded:async()=>()=>{}});
+    await adapter.attach(store.peer(peer.id),endpoint,{subscribeLoaded:{purpose:'takeover',authorize:async()=>()=>{}}});
     assert.equal(hostingStatus(store,store.peer(peer.id))?.phase,'background');assert.equal(runtimeFor(home,{id:runtimeId})!.value.sessionVerification,undefined);
     assert.equal(adapter.hasSubscription(store.peer(peer.id),store.endpoint(peer.id)!),true);
     assert.deepEqual(calls,['thread/loaded/list','thread/resume','thread/loaded/list','thread/resume','thread/loaded/list','thread/resume']);
@@ -600,7 +600,7 @@ for(const failure of ['timeout','busy','guard','plain','stale'] as const)test('�
     if(args[0]==='thread/resume'&&failure!=='stale'){args[2]?.beforeSend?.();throw fault;}return request(...args);
   });
   let failedEvents=0,verifyingEvents=0;adapter.on('sessionVerificationFailed',()=>{failedEvents++;});adapter.on('sessionVerifying',()=>{verifyingEvents++;});
-  await assert.rejects(adapter.attach(store.peer(peer.id),endpoint,{subscribeLoaded:async()=>()=>{if(failure==='guard')throw fault;}}),
+  await assert.rejects(adapter.attach(store.peer(peer.id),endpoint,{subscribeLoaded:{purpose:'takeover',authorize:async()=>()=>{if(failure==='guard')throw fault;}}}),
     failure==='stale'?{code:'owned_subscription_waiting'}:error=>error===fault);
   assert.equal(failedEvents,0);assert.equal(verifyingEvents,0);assert.equal(hostingGate(store,store.peer(peer.id)),false);
   assert.equal(hostingRecord(store,store.peer(peer.id))?.verificationError,undefined);
@@ -636,7 +636,7 @@ for(const outcome of ['ended','replaced','success','room-success','room-rejoined
       reasoningEffort:success||outcome==='room-rejoined'?'high':'medium',serviceTier:'priority',approvalPolicy:'never',approvalsReviewer:'user'}});
   })().catch(error=>rpc.receive({id:message.id,error:{code:-32000,message:String(error)}}));},()=>{});
   t.after(()=>rpc.close());adapter.connect=async()=>rpc;(adapter as any).clients.set(endpoint.address,rpc);
-  const attaching=adapter.attach(store.peer(peer.id),endpoint,{subscribeLoaded:()=>takeovers.codexSubscriptionGuard(store.peer(peer.id),endpoint)});
+  const attaching=adapter.attach(store.peer(peer.id),endpoint,{subscribeLoaded:{purpose:'takeover',authorize:()=>takeovers.codexSubscriptionGuard(store.peer(peer.id),endpoint)}});
   if(success)await attaching;else await assert.rejects(attaching,{code:outcome==='room-rejoined'?'session_changed':'takeover_profile_unverified'});
   assert.equal(failedEvents,0);assert.equal(hostingRecord(store,store.peer(peer.id))?.verificationError,undefined);
   assert.equal(adapter.hasSubscription(store.peer(peer.id),store.endpoint(peer.id)!),success);

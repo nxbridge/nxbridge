@@ -318,6 +318,10 @@ for(const alive of [true,false])test('再次停止未结清的替代后台，保
   const verification=await pendingRestartVerification(home,peerId,sessionId,home);assert.ok(verification);
   const replacement:ManagedRuntime={...source,id:randomUUID(),endpoint:'unix://replacement.sock',procStart:native.startedAt+(alive?'':'-replacement'),sessionVerification:verification};
   assert.throws(()=>prepareRestartProfile(home,{...replacement,sessionVerification:undefined},profile)(),{code:'restart_profile_unverified'});
+  saveManagedRuntime(home,{...replacement,procStart:replacement.procStart+'-different-generation'});
+  assert.throws(()=>prepareRestartProfile(home,{...replacement,sessionVerification:undefined},profile)(),{code:'restart_profile_unverified'});
+  saveManagedRuntime(home,replacement);
+  prepareRestartProfile(home,{...replacement,sessionVerification:undefined},profile)();
   assert.throws(()=>prepareRestartProfile(home,replacement,{...profile,settings:{...profile.settings,model:'changed'},live:{...profile.live,model:'changed'}})(),{code:'restart_profile_changed'});
   prepareRestartProfile(home,replacement,profile)();
   assert.equal(codexRestartSourceId(home,peerId,sessionId),source.id);

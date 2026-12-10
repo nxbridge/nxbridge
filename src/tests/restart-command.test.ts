@@ -90,9 +90,9 @@ test('原生工作进程的代次凭证随停止前拒绝返回，不靠解析�
   const server=await listenBroker(home,async method=>{
     if(method==='ping')return{pid:process.pid};
     if(method==='codex.restart.target')return{owner:'nxbridge',session_id:'same',broker:{pid:process.pid,generation:'same-broker',windowsIndependent:true}};
-    assert.equal(method,'codex.restart');throw Object.assign(new BridgeError('runtime_workload_active','需要等待实际工作进程'),{restartPhase:'before_stop',restartBlocker:blocker});
+    assert.equal(method,'codex.restart');throw Object.assign(new BridgeError('runtime_workload_active','需要等待实际工作进程'),{restartPhase:'before_stop',restartBlocker:blocker,restartMaintenanceResumeSubmitted:true});
   });t.after(()=>server.close());
-  await assert.rejects(restartCommand({},home),error=>{assert.equal((error as any).restartPhase,'before_stop');assert.deepEqual((error as any).restartBlocker,blocker);return true;});
+  await assert.rejects(restartCommand({},home),error=>{assert.equal((error as any).restartPhase,'before_stop');assert.deepEqual((error as any).restartBlocker,blocker);assert.equal((error as any).restartMaintenanceResumeSubmitted,true);return true;});
 });
 
 for(const membership of ['captured','replacement',undefined])test('自动刷新目标预检保留最初的房间成员归属：'+membership,async t=>{

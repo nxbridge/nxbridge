@@ -44,6 +44,8 @@ const INTEGRATION_TEXT = {
 
 
   hooks_refresh_pending: issue => {
+    if (issue?.error_code === 'hooks_refresh_retry_limit') return typeof issue.human_message === 'string' && issue.human_message
+      ? issue.human_message : '后台 Codex 自动刷新几次都没成功，已停止自动重试；原来的版本仍在运行（详情见 /nxbridge）';
     const command = typeof issue?.retry_command === 'string' && issue.retry_command ? issue.retry_command : undefined;
     if (issue?.state === 'restarting') return '正在按原会话重启后台 Codex，加载更新后的插件';
 

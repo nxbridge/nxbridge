@@ -9,7 +9,7 @@ import { atomicJson, readJson, sameDirectory } from '../../shared/files.js';
 import { stateDirectory } from '../../storage/state-directory.js';
 import {runtimeFor,type ManagedRuntime} from '../managed-runtimes.js';
 import type {CodexRuntimeRoute} from './codex-lineage.js';
-import { assertRestartProfileCurrent, planCodexResume, requireExactRestartProfile, verifyRestartProfileCurrent, type SessionProfile } from './codex-session-profile.js';
+import { assertRestartProfileCurrent, planCodexResume, requireExactRestartProfile, verifyRestartProfileCurrent, type SessionProfile, type SessionProfileReadOptions } from './codex-session-profile.js';
 import {acceptedTakeoverProfile,restartTakeoverEvidence} from './codex-takeover-permission.js';
 import type {AcceptedTakeoverPermission,TakeoverPermissionEvidence} from '../takeover-permission.js';
 
@@ -104,7 +104,12 @@ export function prepareRestartProfile(home:string,runtime:ManagedRuntime,profile
     const previous=readRestartProfile(home,value.peerId);
     let next=value;
     if(previous?.profile.sessionId===profile.sessionId&&!sameSource(previous,{runtimeId:runtime.id,pid:runtime.pid,procStart:runtime.procStart})){
-      const verification=runtime.sessionVerification,bound=verification?.sessionId===profile.sessionId&&verification.restartSourceId===previous.sourceId;
+
+      const latest=runtime.sessionVerification?undefined:runtimeFor(home,{id:runtime.id,endpoint:runtime.endpoint})?.value;
+      const verification=runtime.sessionVerification??(latest?.kind===runtime.kind&&latest.owner===runtime.owner&&latest.peerId===runtime.peerId&&
+        latest.sessionId===runtime.sessionId&&latest.pid===runtime.pid&&latest.procStart===runtime.procStart&&
+        latest.configHome&&sameDirectory(latest.configHome,runtime.configHome!)?latest.sessionVerification:undefined);
+      const bound=verification?.sessionId===profile.sessionId&&verification.restartSourceId===previous.sourceId;
       if(!sameDirectory(previous.configHome,value.configHome)||!bound&&!sameSource(latestStopSource(previous),{runtimeId:runtime.id,pid:runtime.pid,procStart:runtime.procStart}))
         throw new BridgeError('restart_profile_unverified','原会话上一次自动重启的配置尚未核验，未自动停止当前进程。');
       assertRestartProfileCurrent(bound?verification!.profile:previous.profile,profile,{exact:true});
@@ -115,7 +120,7 @@ export function prepareRestartProfile(home:string,runtime:ManagedRuntime,profile
   };
 }
 
-export async function pendingRestartVerification(home:string,peerId:string,sessionId:string,configHome:string,accepted?:AcceptedTakeoverPermission,options:{source?:RestartSource;readCurrent?:()=>Promise<SessionProfile|undefined>}={}):Promise<ManagedRuntime['sessionVerification']>{
+export async function pendingRestartVerification(home:string,peerId:string,sessionId:string,configHome:string,accepted?:AcceptedTakeoverPermission,options:SessionProfileReadOptions&{source?:RestartSource;readCurrent?:()=>Promise<SessionProfile|undefined>;exact?:true}={}):Promise<ManagedRuntime['sessionVerification']>{
   const previous=readRestartProfile(home,peerId);
   if(!previous||previous.profile.sessionId!==sessionId)return;
   if(!sameDirectory(previous.configHome,configHome))
@@ -125,7 +130,7 @@ export async function pendingRestartVerification(home:string,peerId:string,sessi
   if(!surviving&&(!stopped.bootId||!boot||stopped.bootId===boot)&&await ownedProcessState({pid:stopped.pid,startedAt:stopped.procStart})!=='dead')
     throw new BridgeError('runtime_launch_unconfirmed','自动重启的原 Codex 进程尚未核验退出，未启动替代进程。');
   const profile=await acceptedTakeoverProfile(previous.profile,accepted);
-  await verifyRestartProfileCurrent(profile,{exact:previous.recycle,current:await options.readCurrent?.()});
+  await verifyRestartProfileCurrent(profile,{...options,exact:options.exact??previous.recycle,current:await options.readCurrent?.()});
   return{sessionId,profile,restartSourceId:previous.sourceId};
 }
 

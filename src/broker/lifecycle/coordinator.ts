@@ -1111,7 +1111,7 @@ export class BrokerLifecycleCoordinator {
     try{
       guard();
 
-      await adapters.codex.attach(peer,endpoint,{prepare:guard,...(this.services.takeovers.get(peer.id)?{subscribeLoaded:()=>this.services.takeovers.codexSubscriptionGuard(peer,endpoint)}:{})});guard();
+      await adapters.codex.attach(peer,endpoint,{prepare:guard,...(this.services.takeovers.get(peer.id)?{subscribeLoaded:{purpose:'takeover' as const,authorize:()=>this.services.takeovers.codexSubscriptionGuard(peer,endpoint)}}:{})});guard();
       this.subscriptionHolds.delete(peer.id);
     }catch(error){
       const current=this.services.takeovers.get(peer.id);

@@ -94,6 +94,108 @@ test('子代理终端等待不占用投递，普通进度与元数据变化不�
   f.hooks.readiness=async()=>({ready:true});workEpoch++;await f.sweep();assert.equal(f.calls.length,1);
 });
 
+test('维护订阅失败按代次退避，达到上限后保留诊断并等待明确重启',async t=>{
+  const f=harness(t),normalRestart=f.hooks.restart;let attempts=0;
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{
+    attempts++;onRequest(randomUUID());f.progress();
+    throw Object.assign(new BridgeError('native_prepare_failed','恢复订阅后的隔离预检失败'),{restartPhase:'before_stop',restartMaintenanceResumeSubmitted:true});
+  };
+  f.mark();await f.sweep();assert.equal(attempts,1);
+  for(const cooldown of [5000,10000]){
+    const previous:number=attempts;
+    f.advance(cooldown-1);f.progress();await f.sweep();assert.equal(attempts,previous,'恢复订阅自身的进度不能绕过退避');
+    f.advance(1);f.progress();await f.sweep();assert.equal(attempts,previous+1);
+  }
+  const issue=f.controller.runtimeIssues([f.x.id])[0]!;
+  assert.equal(issue.state,'held');assert.equal(issue.error_code,'hooks_refresh_retry_limit');assert.equal(issue.maintenance_attempts,3);
+  assert.match(issue.retry_command!,/nxbridge restart codex --member/);assert.equal(f.controller.deliveryHold(f.x.id),undefined,'准备失败不冒充停止结果不明');
+  f.reload();f.advance(60*60_000);f.progress();await f.sweep();assert.equal(attempts,3,'协调器重建或普通进度不能补充同代次额度');
+  f.store.updatePeer(f.x.id,{state:'paused',pauseReason:'restart_incomplete'});
+  const manualFailure=f.controller.runtimeIssues([f.x.id])[0]!;
+  assert.equal(manualFailure.error_code,'restart_incomplete');assert.equal(manualFailure.human_message,undefined);
+  assert.doesNotMatch(manualFailure.message,/original Codex process keeps running/);
+  f.store.updatePeer(f.x.id,{state:'ready',pauseReason:undefined});
+
+  f.hooks.restart=normalRestart;f.controller.completed(f.store.peer(f.x.id));await f.sweep();assert.equal(f.calls.length,1);
+});
+
+test('维护曾冷恢复也不把后续忙碌或交接拒绝计成新的冷恢复失败',async t=>{
+  const f=harness(t);let attempts=0;
+  const codes=['cold_failed','session_busy','handoff_retry','delivery_unsettled'];
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{
+    onRequest('cold-fact-'+attempts);const first=attempts===0,code=codes[attempts++]!;
+    throw Object.assign(new BridgeError(code,'隔离的停止前拒绝'),{restartPhase:'before_stop',...(first?{restartMaintenanceResumeSubmitted:true}:{})});
+  };
+  f.mark();await f.sweep();
+  for(const cooldown of [5000,10000,20000]){f.advance(cooldown);f.progress();await f.sweep();}
+  const issue=f.controller.runtimeIssues([f.x.id])[0]!;
+  assert.equal(attempts,4);assert.equal(issue.maintenance_attempts,1);assert.notEqual(issue.error_code,'hooks_refresh_retry_limit');
+});
+
+for(const kind of ['busy','queue','process','handoff','delivery'] as const)test('维护订阅之后正常等工作不会耗尽故障额度，空闲后仍可自动更新：'+kind,async t=>{
+  const f=harness(t),normalRestart=f.hooks.restart;let attempts=0,workProgress=0;
+  Object.assign(f.hooks,{workProgress:()=>workProgress});
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{
+    onRequest('warm-work-'+(++attempts));
+    const error=kind==='queue'?new CodexNativeWorkError('delivery_unsettled','原生仍有排队工作',{kind:'queue',threadId:f.x.sessionId!}):
+      Object.assign(new BridgeError(kind==='handoff'?'handoff_retry':kind==='delivery'?'delivery_unsettled':kind==='process'?'runtime_workload_active':'session_busy','等现有工作完成'),
+        kind==='process'?{restartBlocker:{pid:91231,procStart:'working-generation'}}:{});
+    throw Object.assign(error,{restartPhase:'before_stop',restartMaintenanceResumeSubmitted:true});
+  };
+  f.mark();await f.sweep();
+  for(let index=0;index<2;index++){workProgress++;f.advance(10000);f.progress();await f.sweep();}
+  assert.equal(attempts,3);assert.equal(f.controller.runtimeIssues([f.x.id])[0]?.maintenance_attempts,undefined);
+  assert.notEqual(f.controller.runtimeIssues([f.x.id])[0]?.error_code,'hooks_refresh_retry_limit');
+  f.hooks.restart=normalRestart;workProgress++;f.advance(10000);f.progress();await f.sweep();
+  assert.equal(f.calls.length,1,'实际工作结束后仍须自动换到新版本');
+});
+
+for(const kind of ['probe','terminal','process'] as const)test('维护接续后的未核验故障仍受次数上限约束：'+kind,async t=>{
+  const f=harness(t);let attempts=0,workProgress=0;Object.assign(f.hooks,{workProgress:()=>workProgress});
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{
+    onRequest('unverified-'+kind+'-'+(++attempts));
+    const error=kind==='process'?Object.assign(new BridgeError('runtime_workload_unverified','无法核验进程'),{restartBlocker:{pid:91231,procStart:'unknown-generation'}}):
+      new CodexNativeWorkError(kind==='terminal'?'session_busy':'timeout','无法核验原生工作',kind==='terminal'?
+        {kind:'root_terminal',threadId:f.x.sessionId!,verdict:'unverified'}:{kind:'unverified',threadId:f.x.sessionId!});
+    throw Object.assign(error,{restartPhase:'before_stop',restartMaintenanceResumeSubmitted:true});
+  };
+  f.mark();await f.sweep();
+  for(const cooldown of [5000,10000]){workProgress++;f.advance(cooldown);f.progress();await f.sweep();}
+  assert.equal(attempts,3);assert.equal(f.controller.runtimeIssues([f.x.id])[0]?.error_code,'hooks_refresh_retry_limit');
+  f.reload();workProgress++;f.advance(600000);f.progress();await f.sweep();assert.equal(attempts,3);
+});
+
+test('未核验故障回复尚未返回时重建协调器，持久失败只记账一次',async t=>{
+  const f=harness(t);let attempts=0,entered!:()=>void,rejectPending!:(error:Error)=>void;
+  const started=new Promise<void>(resolve=>{entered=resolve;}),pending=new Promise<never>((_resolve,reject)=>{rejectPending=reject;});
+  const nativeWorkBlocker:CodexNativeWorkBlocker={kind:'unverified',threadId:f.x.sessionId!};
+  const failure=()=>Object.assign(new BridgeError('timeout','维护接续后原生探测超时'),{restartPhase:'before_stop',restartMaintenanceResumeSubmitted:true,nativeWorkBlocker});
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{
+    attempts++;onRequest('cold-retry-'+attempts);
+    if(attempts<3)throw failure();entered();return pending;
+  };
+  f.mark();await f.sweep();f.advance(5000);f.progress();await f.sweep();
+  f.advance(10000);f.progress();const running=f.sweep();await started;
+  try{
+    f.store.event('codex.restart.result',{requestId:'cold-retry-3',error:{code:'timeout',message:'维护接续后原生探测超时',restartPhase:'before_stop',restartMaintenanceResumeSubmitted:true,nativeWorkBlocker}});
+    f.reload();await f.controller.refresh();assert.equal(f.controller.runtimeIssues([f.x.id])[0]?.maintenance_attempts,3);
+    f.reload();await f.controller.refresh();assert.equal(f.controller.runtimeIssues([f.x.id])[0]?.maintenance_attempts,3);assert.equal(attempts,3);
+  }finally{rejectPending(failure());await running;}
+});
+
+test('第三次维护若停止结果不明，优先显示真实停止故障而不是额度用尽',async t=>{
+  const f=harness(t);let attempts=0;
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{
+    attempts++;onRequest('cold-stop-'+attempts);
+    throw Object.assign(new BridgeError(attempts<3?'native_prepare_failed':'restart_incomplete','隔离的维护失败'),
+      {restartMaintenanceResumeSubmitted:true,...(attempts<3?{restartPhase:'before_stop'}:{})});
+  };
+  f.mark();await f.sweep();for(const wait of [5000,10000]){f.advance(wait);f.progress();await f.sweep();}
+  const issue=f.controller.runtimeIssues([f.x.id])[0]!;
+  assert.equal(issue.state,'held');assert.equal(issue.error_code,'restart_incomplete');assert.equal(issue.maintenance_attempts,2);
+  assert.equal(f.controller.deliveryHold(f.x.id),'restart_incomplete');assert.doesNotMatch(issue.message,/original process retained/);
+});
+
 test('原生快照之后因新任务中止，不借自身历史变化重新触发停止预检',async t=>{
   const f=harness(t),blocker:CodexNativeWorkBlocker={kind:'child_terminal',threadId:'child',processId:'pending',verdict:'unverified'};
   Object.assign(f.hooks,{workProgress:()=>0});

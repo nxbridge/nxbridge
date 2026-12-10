@@ -14,10 +14,43 @@ import { Broker, type Adapters } from '../broker/coordinator.js';
 import { hostingGate, codexForegroundEndKey } from '../broker/recovery/session-hosting.js';
 import { processIdentity } from '../process/process.js';
 import {RpcClient,type RpcRequestOptions} from '../ipc/rpc.js';
+import {CodexNativeRpc} from '../hosts/codex/codex-native-rpc.js';
 
 
 const runtimeIdentity=await processIdentity(process.pid);
 function fixture(...args:Parameters<typeof baseFixture>){const value=baseFixture(...args);for(const endpoint of value.store.endpoints(value.x.id))value.store.saveEndpoint({...endpoint,procStart:runtimeIdentity.startedAt});return value;}
+
+for(const loaded of [false,true])test('维护只读调度不借用已暂停的投递权限：'+loaded,async t=>{
+  const home=temporary(t),store=new Store(':memory:'),adapter=new CodexAdapter(DEFAULT_CONFIG,home),calls:string[]=[];
+  const registered=store.register(registration('codex','maintenance-paused'));store.updatePeer(registered.id,{owner:'nxbridge'});
+  const peer=store.peer(registered.id),endpoint={...store.endpoint(peer.id)!,runtimeId:randomUUID(),pid:process.pid,procStart:runtimeIdentity.startedAt};store.saveEndpoint(endpoint);
+  const runtime={id:endpoint.runtimeId,peerId:peer.id,sessionId:peer.sessionId!,owner:managedMarker(home),kind:'owned' as const,state:'ready' as const,
+    endpoint:endpoint.address,pid:process.pid,procStart:runtimeIdentity.startedAt,createdAt:Date.now()};saveManagedRuntime(home,runtime);
+  const rpc=new CodexNativeRpc(message=>{calls.push(message.method!);rpc.receive({id:message.id,result:{data:loaded?[peer.sessionId]:[]}});},()=>{},endpoint.address);
+  t.after(()=>{adapter.close();rpc.close();store.close();});
+  adapter.connect=async()=>rpc;(adapter as any).installPool(endpoint.address,rpc,runtime);
+  adapter.bindOwnedRoutes(()=>undefined);
+  await assert.rejects(rpc.request('thread/read',{threadId:peer.sessionId}),{code:'owned_subscription_waiting'});
+  assert.equal((await adapter.hookRestartReadiness(peer,endpoint)).ready,true);
+  assert.equal(adapter.hasSubscription(peer,endpoint),false);assert.deepEqual(calls,['thread/loaded/list']);
+});
+
+for(const waiting of ['queue','shared'])test('维护接续的总期限覆盖已有'+waiting+'等待，超时不取消原操作',async t=>{
+  const adapter=new CodexAdapter(DEFAULT_CONFIG,temporary(t)),store=new Store(':memory:'),rpc=new RpcClient(()=>{},()=>{});
+  t.after(()=>{adapter.close();rpc.close();store.close();});
+  const peer=store.register(registration('codex','maintenance-budget')),endpoint=store.endpoint(peer.id)!,key=endpoint.address+'|'+peer.sessionId;
+  let now=performance.now(),release!:(value:RpcClient)=>void,settled=false;
+  const shared=new Promise<RpcClient>(resolve=>{release=resolve;});void shared.then(()=>{settled=true;});
+  (adapter as any)[waiting==='queue'?'threadOperations':'attaching'].set(key,shared);
+  const calls=t.mock.method(adapter as any,'attachThread');
+  t.mock.method(performance,'now',()=>now);t.mock.timers.enable({apis:['setTimeout']});
+  const pending=adapter.attach(peer,endpoint,{deadline:now+100}),expired=assert.rejects(pending,{code:'timeout'});
+  for(let turn=0;turn<4;turn++)await Promise.resolve();
+  now+=100;t.mock.timers.tick(100);await expired;
+  assert.equal(settled,false);assert.equal(rpc.closed,false);
+  release(rpc);await shared;for(let turn=0;turn<4;turn++)await Promise.resolve();
+  assert.equal(calls.mock.callCount(),waiting==='queue'?0:1,'过期的排队维护不能在原操作结束后重新开始接续');
+});
 
 for(const [status,expected] of [[{type:'idle'},'released'],[{type:'systemError'},'released'],[{type:'active'},'retained'],[{type:'active',activeFlags:['waitingForApproval']},'retained'],[{type:'idle',activeFlags:['waitingForUserInput']},'retained'],[{type:'notLoaded'},'unloaded'],[{},'retained']] as const)test('观察租约按原生状态退订：'+JSON.stringify(status),async t=>{
   const adapter=new CodexAdapter(DEFAULT_CONFIG,temporary(t)),store=new Store(':memory:');t.after(()=>{adapter.close();store.close();});

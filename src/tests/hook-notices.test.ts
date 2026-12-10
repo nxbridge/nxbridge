@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { formatGlobalStatus, formatStatus } from '../integration/mcp/presentation.js';
-import { codexResumeCommand, hookRefreshMessage, hookRefreshUnavailableMessage, hookRefreshUnavailableReason, configHomeKey, isStaleUserWindows, mcpCleanupMessage, staleUserWindowsMessage, userWindowReloadText } from '../hosts/codex/codex-hook-text.js';
+import { codexResumeCommand, hookRefreshIssueMessage, hookRefreshMessage, hookRefreshUnavailableMessage, hookRefreshUnavailableReason, configHomeKey, isStaleUserWindows, mcpCleanupMessage, staleUserWindowsMessage, userWindowReloadText } from '../hosts/codex/codex-hook-text.js';
 import { hookPairIssues } from '../broker/pairing/pair-anomalies.js';
 import { recordMcpCleanup } from '../broker/health/mcp-cleanup.js';
 import { fixture } from './support/broker-fixture.js';
@@ -26,6 +26,20 @@ test('配对状态显示本配对后台的刷新进度；没完成时给出确�
   assert.match(formatStatus({...base,integrationIssues:[refresh('restarting')]}),/后台 Codex「后台搭档」：正在按原会话重启这个后台 Codex/);
   assert.match(formatStatus({...base,integrationIssues:[refresh('held')]}),/自动重启没能确认完成，已暂停给它投递.*nxbridge restart codex --member bg/);
   assert.doesNotMatch(formatStatus(base),/hooks|自动重启/);
+});
+
+test('自动刷新用完重试次数时，状态显示保留原进程和手动命令',()=>{
+  const issue={...refresh('held'),state:'held' as const,error_code:'hooks_refresh_retry_limit'};
+  const peer={id:'bg',name:'后台搭档',host:'codex',state:'ready'};
+  const base={paired:true,self:{id:'me',name:'Claude',host:'claude',state:'ready'},partner:peer,pending:0,questions:[]};
+  const room=formatStatus({...base,integrationIssues:[issue]});
+  const global=formatGlobalStatus({pairs:[],peers:[peer],messages:[],questions:[],capabilities:{integrationIssues:[issue]}});
+  for(const projection of [room,global,hookRefreshIssueMessage(issue,true)]){
+    assert.match(projection,/自动刷新几次都没成功，已停止自动重试；它仍在运行原来的版本。.*在 Codex 之外的终端运行 nxbridge restart codex --member bg/);
+    assert.doesNotMatch(projection,/暂停给它投递|自动恢复/);
+  }
+  assert.match(hookRefreshIssueMessage(issue),/automatic retries stopped.*original Codex process keeps running.*nxbridge restart codex --member bg/);
+  assert.doesNotMatch(hookRefreshIssueMessage({...issue,retry_command:undefined},true),/在 Codex 之外的终端|nxbridge restart/);
 });
 
 test('全局状态说明自动回收已放弃的旧成员：还在运行的写进程号和重新核验命令，只有记录的不说进程已结束',()=>{

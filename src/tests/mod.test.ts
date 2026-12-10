@@ -9,6 +9,7 @@ import { RUNTIME_NOTICE_SUMMARY } from '../broker/health/runtime-notice-delivery
 import { fixture } from './support/broker-fixture.js';
 import {writeHosting} from '../broker/recovery/session-hosting.js';
 import {RuntimeRecoveryHold} from '../shared/errors.js';
+import {hookRefreshRetryLimitMessage} from '../hosts/codex/codex-hook-text.js';
 
 async function harness(options:{deferPrompts?:boolean;noticeTurnId?:string;noticeBody?:string;startNoticeBeforeReceipt?:boolean;store?:Map<string,unknown>}={}){
   const store=options.store??new Map<string,unknown>();
@@ -1405,6 +1406,12 @@ test('Mod 上报加载时的插件版本，状态栏按集成问题给出用户�
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'waiting_idle'}]));await h.tick();assert.match(h.statuses.at(-1)!,/后台 Codex 空闲后，nxbridge 会自动按原会话重启它/);assert.doesNotMatch(h.statuses.at(-1)!,/信任/);
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'held',exit_command:'nxbridge unpair --member codex-peer'}]));await h.tick();assert.match(h.statuses.at(-1)!,/暂时还不能按原来的设置恢复，已暂停投递；原因修好后会自动恢复，不想等可运行 nxbridge unpair --member codex-peer 解除配对（会作废还没发出的消息/);
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'held',retry_command:'nxbridge restart codex --member codex-peer'}]));await h.tick();assert.match(h.statuses.at(-1)!,/自动重启没能确认完成.*nxbridge restart codex --member codex-peer/);
+  const exhausted={code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'held',error_code:'hooks_refresh_retry_limit',
+    retry_command:'nxbridge restart codex --member codex-peer'};
+  const retryLimit=hookRefreshRetryLimitMessage(exhausted.retry_command,true);
+  h.response('status',status([{...exhausted,human_message:retryLimit}]));await h.tick();assert.equal(h.statuses.at(-1),retryLimit);
+  h.response('status',status([exhausted]));await h.tick();assert.match(h.statuses.at(-1)!,/自动刷新几次都没成功，已停止自动重试；原来的版本仍在运行.*\/nxbridge/);
+  assert.doesNotMatch(h.statuses.at(-1)!,/暂停给它投递/);
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'blocked',blocker:{pid:4242,image:'node.exe'},retry_command:'nxbridge restart codex --member codex-peer'}]));await h.tick();assert.match(h.statuses.at(-1)!,/要等进程 4242 退出才能自动重启，退出后会自己重试；一直不退出、可以停掉的话.*--member codex-peer（这个进程可能会被一并结束）/);
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'blocked',retry_command:'nxbridge restart codex --member codex-peer'}]));await h.tick();assert.match(h.statuses.at(-1)!,/没法确认后台 Codex 能安全重启.*--member codex-peer/);
   h.response('status',status([{code:'hooks_refresh_pending',peerId:'codex-peer',owner:'nxbridge',state:'blocked',work_blocker:{kind:'child_terminal',thread_id:'t1',child_peer:'c1',process_id:'opaque-proc-1',first_observed_at:1,verdict:'unverified'}}]));await h.tick();assert.match(h.statuses.at(-1)!,/要等子代理的后台终端任务结束才能自动重启（Codex 记录它还没结束），nxbridge 不会去结束它/);assert.doesNotMatch(h.statuses.at(-1)!,/opaque-proc-1|进程/);
