@@ -26,6 +26,7 @@ export async function nativeForm($, questions, { timeoutMs, plainSingle = false 
 }
 
 export function isNativeForm(e){return pending?.claimed===true&&!e.agentId&&e.tool_use_id===pending.toolUseId&&e.questions?.[0]?.question===pending.questions[0].question;}
+export function nativeFormOpen(){return pending!==undefined;}
 
 export async function nativeFormCall($,e,next){
   const state=pending;

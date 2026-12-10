@@ -369,9 +369,11 @@ test('AGY member_facts 仅在首投、变化或恢复时发送；预算省略或
 
 
   userWindow='here';
-  await sendToAgy('a4','x'.repeat(IMAGE_LIMITS.textBytes-180));
+  await sendToAgy('a4','x'.repeat(IMAGE_LIMITS.textBytes-240));
   assert.equal(prompts.length,4);
-  assert.equal(JSON.parse(prompts[3]!).member_facts,undefined,'超大正文应优先保留原文并裁掉 member_facts');
+  const trimmedPrompt=JSON.parse(prompts[3]!);
+  assert.equal(trimmedPrompt.member_facts,undefined,'超大正文应优先保留原文并裁掉 member_facts');
+  assert.match(trimmedPrompt.prompt_batch,/^[0-9a-f-]{36}$/i,'贴近上限时也必须保留 prompt_batch 收敛身份');
   await sendToAgy('a5','预算恢复后补发');
   assert.equal(prompts.length,5);
   assert.equal(JSON.parse(prompts[4]!).member_facts?.[0]?.user_window,'here','预算裁掉后下次必须补发变更后的 member_facts');

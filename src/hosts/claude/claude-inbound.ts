@@ -30,7 +30,7 @@ const approvalKey=(id:string)=>'claudeApproval:'+id;
 export interface NativeApproval {
   receivedAt:number;expiresAt?:number;durationVerified:boolean;scope:string;noticeIds:string[];expiredUnconfirmed?:boolean;
 }
-function approvalDuration(raw?:string,override?:number):{ms?:number;verified:boolean}{
+export function approvalDuration(raw?:string,override?:number):{ms?:number;verified:boolean}{
   if(override!==undefined)return{ms:override,verified:true};
   if(raw==='never')return{verified:true};
   if(raw===undefined)return{ms:300000,verified:true};

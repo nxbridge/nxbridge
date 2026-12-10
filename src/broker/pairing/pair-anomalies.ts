@@ -19,7 +19,7 @@ import { readMcpCleanup } from '../health/mcp-cleanup.js';
 import { diagnosisAdvice, partnerRestartAdvice } from '../../app/commands/agent-command.js';
 import { daemonDelivery } from '../delivery/delivery-guidance.js';
 import { mergeObservedFields, type FieldObservation } from '../../storage/observed-fields.js';
-import { modStaleNotice, type ModReloadEvidence } from '../../integration/mod/mod-reload.js';
+import { modStaleNotice, reloadOutcome, reloadOutcomeModelText, type ModReloadEvidence } from '../../integration/mod/mod-reload.js';
 import {memberEnabled} from '../member-control.js';
 import {currentMemberEndpoint} from '../rooms/member-facts.js';
 import type {CodexDeliveryHold} from '../delivery/codex-delivery-gate.js';
@@ -360,6 +360,8 @@ export class PairAnomalies {
       };
       const receiptFailed=receipt?.sessionId===peer.sessionId&&receipt.diagnostic.consecutive>0&&(receipt.reportedAt??receipt.diagnostic.last_error.at)>=(integration.modSeenAt??0);
       const staleIssue=value.issues.find(issue=>issue.kind==='mod_stale'),staleNotice=staleIssue?modStaleNotice(this.store,peer,staleIssue.firstSeenAt!,MOD_REVISION,now):undefined;
+      const staleEvidence=staleNotice?.tier===3?this.modStale(peer,now)?.evidence:undefined;
+      const reloadStatus=staleEvidence&&reloadOutcomeModelText(reloadOutcome(this.store,peer.id,MOD_REVISION,staleEvidence),peer.owner);
 
       const targets=(issue:PairIssue):string[]=>tier(issue)<3?[]:issue.kind==='mod_missing'?[peer.id,recipient]:issue.kind==='mod_stale'?(!staleNotice?[]:[peer.id,...(receiptFailed?[recipient]:[])]):[recipient];
 
@@ -378,6 +380,7 @@ export class PairAnomalies {
 
 
         if(issue.kind==='mod_stale'&&target===peer.id&&tierFor===4)message=`nxbridge: this window's Claude Mod is outdated (loaded ${integration.modRevision??integration.modVersion??'unknown'}, current ${MOD_REVISION}; current stable since ${displayTimestamp(issue.firstSeenAt??now)}). Call reload_plugins once now: it reloads when this turn ends and does not disturb the current task. Later updates reload automatically, so this will not repeat. If the tool is unavailable, tell the user to run /reload-plugins in this window.`;
+        if(issue.kind==='mod_stale'&&target===peer.id&&reloadStatus)message=`nxbridge runtime monitor: ${reloadStatus}`;
         if(issue.kind==='turn_failed')message=turnFailedText(peer,health,issue);
         else if(tierFor===4&&(issue.kind==='continuation_failed'||issue.kind==='pickup_exhausted'))message=automationStoppedText(peer,endpoint,issue.kind,integration.pickup,direct?.continuation);
         if(existing)this.notices.updatePending(pair.id,target,id,message,scope,issue.factKey,{tier:tierFor});

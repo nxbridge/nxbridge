@@ -5,19 +5,23 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, wr
 import path from 'node:path';
 import {parse} from 'smol-toml';
 import { preparePlugins, setup, uninstall, updateGuidance, type SetupServices } from '../install/setup.js';
-import { installedCacheDirectories } from '../install/installation.js';
+import { installedCacheDirectories, managedMarker } from '../install/installation.js';
 import {atomicJson,readJson} from '../shared/files.js';
 import {CLI_PATH} from '../shared/package-location.js';
 import { activeRuntime,fileHashes } from '../install/runtime-install.js';
-import { startupHeldElsewhere, withBrokerStartup } from '../broker/broker-startup.js';
+import { currentStartupToken, reserveBrokerStartup, startupHeldElsewhere, withBrokerStartup } from '../broker/broker-startup.js';
 import { CUSTODY_PROTOCOL } from '../broker/custody-protocol.js';
 import { processIdentity } from '../process/process.js';
-import { listenBroker } from '../ipc/ipc.js';
+import { BrokerSession, brokerCall, listenBroker } from '../ipc/ipc.js';
 import { readBrokerUpgradePending } from '../ipc/broker-upgrade.js';
 import { ownedSocketDirectory } from '../shared/local-paths.js';
 import { Store } from '../storage/store.js';
+import { delay } from '../shared/time.js';
+import { codexHookRefreshRecords } from '../hosts/codex/codex-hook-refresh.js';
+import { requireIndependentWindows } from './support/windows-job.js';
+import { untilUpgrade } from './support/broker-upgrade-fixture.js';
 
-import { fixture, autonomousNext } from './setup-fixture.js';
+import { fixture, autonomousNext, publishRevision } from './setup-fixture.js';
 
 test('升级保留有效的 IPC 令牌，旧令牌为空且没有监听时重新生成并启动协调器',async t=>{
   const f=fixture(t),file=path.join(f.home,'run','token');
@@ -195,6 +199,36 @@ test('后台服务切换未确认时按正在运行的版本说明结果、原�
   assert.equal(unknown,'更新没有全部完成：新版运行文件和插件已经装好，但没能确认 nxbridge 后台服务已换成新版（等待新服务就绪超时）；后台服务现在是哪个版本、能不能连上暂时确认不了，会话和消息记录都保留着'+suffix);
   assert.deepEqual(partial.next,['后台服务换成新版的这一步没完成：等手头没有进行中的任务时，再运行一次 nxbridge update；还是不行就运行 nxbridge doctor 查看详情（这次的过程记录在 /h/run/broker-update.log）。']);
   assert.match(updateGuidance({claude:false,codex:false},false,undefined,false).notice,/^更新完成/);
+  assert.equal(JSON.stringify(updateGuidance({claude:false,codex:false},false,undefined,false)),JSON.stringify({next:[],notice:'更新完成，运行文件已复制到 nxbridge 私有目录，原工程目录可以移走或删除。插件内容没有变化，这次更新不需要已打开的 Claude 和 Codex 窗口额外操作；以前就有的 Codex hook 报错（如“plugin contents changed”）仍按 nxbridge status 里的清单处理。'}));
+});
+
+test('交接失败只提示继续 update，成功重试仍给出已写入插件的信任和加载步骤',{skip:process.platform!=='win32'},async t=>{
+  const f=fixture(t);await setup({home:f.home},f.services);f.trust('modified');
+  writeFileSync(path.join(f.cache('claude'),'hooks','register.js'),'// 隔离旧插件\n','utf8');
+  writeFileSync(path.join(f.cache('codex'),'bridge.cjs'),'// 隔离旧入口\n','utf8');
+  const peers=[{id:'owned',host:'codex',name:'后台搭档',owner:'nxbridge',kind:'root',sessionId:'owned-session'},
+    {id:'user',host:'codex',name:'用户窗口',owner:'user',kind:'root',sessionId:'user-session'}];
+  const status={peers,endpoints:peers.map(peer=>({peerId:peer.id,active:true})),capabilities:{codexHookAutoRefresh:false}};
+  const normalBroker=f.services.broker!;
+  f.services.backgroundPreflight=async()=>{throw Object.assign(Error('不回显的进程限制'),{code:'bootstrap_context_unavailable'});};
+  f.services.broker=async(method,params,options)=>{
+    if(method==='status')return status as any;
+    if(method==='ping')return{pid:process.pid,runtime:{generation:'old',buildId:'old-build',windowsIndependent:false}} as any;
+    return normalBroker(method,params,options);
+  };
+  const first=await setup({home:f.home},f.services) as any;
+  assert.deepEqual(first.reloadRequired,{claude:true,codex:true});
+  assert.equal(first.next.length,1);assert.match(first.next[0],/nxbridge update/);
+  assert.doesNotMatch(JSON.stringify(first),/nxbridge bootstrap/);
+  assert.doesNotMatch(first.next.join('\n'),/\/reload-plugins|\/hooks|逐个退出/);
+  const stateFile=path.join(f.home,'setup-state.json');assert.ok(readJson<any>(stateFile).pendingReloadGuidance);
+  f.services.backgroundPreflight=async()=>{};status.capabilities.codexHookAutoRefresh=true;
+  f.services.broker=async(method,params,options)=>method==='status'?status as any:normalBroker(method,params,options);
+  const retry=await setup({home:f.home},f.services) as any;
+  assert.equal(retry.brokerRestarted,true);assert.deepEqual(retry.reloadRequired,{claude:true,codex:true});
+  assert.match(retry.next.join('\n'),/\/reload-plugins/);assert.match(retry.next.join('\n'),/\/hooks/);
+  assert.match(retry.next.join('\n'),/自动按原会话重启/);
+  assert.equal(readJson<any>(stateFile).pendingReloadGuidance,undefined);
 });
 
 test('协调器交接失败不会把安装留在“没装完”状态：恢复标记照常清除，下次更新照常进行',async t=>{
@@ -293,6 +327,133 @@ for(const enabled of [true,false,undefined])test(`跨版本更新：Codex 启用
   assert.equal(readFileSync(path.join(f.codex,'config.toml'),'utf8'),configuration);
 });
 
+test('安装等待协调器启动超时后保留目标，释放原预约后可继续安装',async t=>{
+  const f=fixture(t);
+  await setup({home:f.home},f.services);
+  const from=publishRevision(f.directory,'timeout-candidate');
+  const previous=activeRuntime(f.home),owner=await processIdentity(process.pid),starting=await reserveBrokerStartup(f.home,owner);
+  assert.ok(previous);
+  t.after(starting);
+  const now=performance.now.bind(performance),stateFile=path.join(f.home,'setup-state.json');
+  const activeFiles=[previous.entry,path.join(f.codex,'config.toml')],hookFile=path.join(f.cache('codex'),'hooks','hooks.json');
+  const activeBytes=activeFiles.map(file=>readFileSync(file));
+  const previousHooks=readFileSync(hookFile),candidateHooks=readFileSync(path.join(from,'plugins/codex/hooks/hooks.json'));
+  assert.notDeepEqual(candidateHooks,previousHooks);
+  const hookRefresh=codexHookRefreshRecords(f.home);
+  let advance=0;
+  t.mock.method(performance,'now',()=>now()+advance);
+  let staged!:()=>void;
+  const staging=new Promise<void>(resolve=>staged=resolve);
+  f.services.checkpoint=step=>{if(step==='namespace-state')staged();};
+  const install=setup({home:f.home,from},f.services);
+  let buildId:string;
+  try{
+    await Promise.race([staging,install]);
+    const observed=await Promise.race([install,delay(400).then(()=>null)]);
+    assert.equal(observed,null,'原启动未释放时安装仍在等待');
+    advance=31000;
+    await assert.rejects(install,{code:'broker_startup_busy',message:/等待协调器启动或交接结束已超时/});
+    advance=0;
+    assert.deepEqual(activeRuntime(f.home),previous);
+    assert.deepEqual(activeFiles.map(file=>readFileSync(file)),activeBytes);
+    assert.deepEqual(readFileSync(hookFile),candidateHooks,'未激活的插件文件可已暂存，但不能提前切换运行入口或刷新账本');
+    assert.deepEqual(codexHookRefreshRecords(f.home),hookRefresh);
+    buildId=readJson<any>(stateFile).pendingSetup.buildId;
+    assert.notEqual(buildId,previous.buildId);
+    await starting.assertCurrent();
+  }finally{advance=0;await starting();}
+  const result=await setup({home:f.home,from},f.services) as {installed:boolean;brokerRestarted:boolean};
+  assert.equal(result.installed,true);
+  assert.equal(result.brokerRestarted,true);
+  assert.equal(activeRuntime(f.home)?.buildId,buildId);
+  assert.equal(readJson<any>(stateFile).pendingSetup,undefined);
+  assert.equal(await startupHeldElsewhere(f.home),false);
+});
+
+test('安装等待期间另一安装改变待办时，不激活旧目标并允许按新待办重试',async t=>{
+  const f=fixture(t);await setup({home:f.home},f.services);
+  const previous=activeRuntime(f.home),from=publishRevision(f.directory,'changed-candidate'),anotherFrom=publishRevision(f.directory,'another-candidate');
+  const starting=await reserveBrokerStartup(f.home,await processIdentity(process.pid));t.after(starting);
+  const stateFile=path.join(f.home,'setup-state.json');let staged!:()=>void;
+  const staging=new Promise<void>(resolve=>staged=resolve);
+  f.services.checkpoint=step=>{if(step==='namespace-state')staged();};
+  const install=setup({home:f.home,from},f.services);
+  try{
+    await Promise.race([staging,install]);
+    const changed=readJson<any>(stateFile);changed.pendingSetup={...changed.pendingSetup,source:anotherFrom};atomicJson(stateFile,changed);
+    await starting();
+    await assert.rejects(install,{code:'setup_changed',message:/安装目标已改变/});
+    assert.deepEqual(activeRuntime(f.home),previous);
+    assert.deepEqual(readJson<any>(stateFile).pendingSetup,changed.pendingSetup);
+  }finally{await starting();}
+  f.services.checkpoint=undefined;
+  assert.equal((await setup({home:f.home},f.services) as {brokerRestarted:boolean}).brokerRestarted,true);
+  assert.equal(readJson<any>(stateFile).pendingSetup,undefined);
+});
+
+test('升级待办存在且协调器已退出时，同一次 update 能继续并清除启动限制',async t=>{
+  const f=fixture(t);await setup({home:f.home},f.services);
+  const stateFile=path.join(f.home,'setup-state.json'),state=readJson<any>(stateFile);
+  state.brokerUpgradePending={buildId:activeRuntime(f.home)!.buildId,createdAt:Date.now(),repairLegacy:true};atomicJson(stateFile,state);
+  const result=await setup({home:f.home,repairLegacy:true},f.services) as {brokerRestarted:boolean};
+  assert.equal(result.brokerRestarted,true);assert.equal(readBrokerUpgradePending(f.home),undefined);
+});
+
+test('已有安装的 MCP 连接正在启动协调器时，安装等待并核验实际服务代次',async t=>{
+  if(!await requireIndependentWindows(t))return;
+  const f=fixture(t),priorBuild='隔离旧运行时',bin=path.join(f.home,'bin'),directory=path.join(f.home,'runtime',priorBuild);
+  const entry=path.join(directory,'nxbridge.mjs'),gate=path.join(f.home,'broker-fixture-ready');
+  mkdirSync(directory,{recursive:true});mkdirSync(bin,{recursive:true});
+  Store.openLegacyFixture(path.join(f.home,'nxbridge.db')).close();
+  atomicJson(path.join(bin,'runtime.json'),{owner:managedMarker(f.home),home:f.home,version:'fixture',node:process.execPath,directory,entry,buildId:priorBuild});
+  writeFileSync(entry,`import {existsSync} from 'node:fs';
+import {listenBroker} from ${JSON.stringify(new URL('../ipc/ipc.js',import.meta.url).href)};
+import {withBrokerStartup} from ${JSON.stringify(new URL('../broker/broker-startup.js',import.meta.url).href)};
+import {processIdentity} from ${JSON.stringify(new URL('../process/process.js',import.meta.url).href)};
+import {setTimeout as delay} from 'node:timers/promises';
+const home=process.env.NXBRIDGE_HOME,identity=await processIdentity(process.pid),deadline=performance.now()+15000;
+while(!existsSync(${JSON.stringify(gate)})){if(performance.now()>=deadline)throw Error('等待隔离启动超时');await delay(20);}
+const server=await withBrokerStartup(home,JSON.parse(process.env.NXBRIDGE_SERVICE_ORIGIN),()=>listenBroker(home,async method=>{
+ if(method==='ping')return {pid:process.pid,runtime:{generation:identity.startedAt,buildId:${JSON.stringify(priorBuild)}}};
+ if(method==='shutdown'){setTimeout(()=>void server.close(),50);return {state:'stopping'};}
+ throw Error(method);
+}),process.env.NXBRIDGE_BROKER_STARTUP_TOKEN,true);
+if(!server)throw Error('原启动预约丢失');
+setTimeout(()=>void server.close(),15000).unref();`,'utf8');
+  const session=new BrokerSession(f.home),started=session.connect().then(async rpc=>{
+    try{return await rpc.request<{pid:number;runtime:{generation:string}}>('ping',{});}finally{session.close();}
+  });
+  t.after(()=>session.close());
+  const priorToken=await Promise.race([started.then(()=>{throw Error('隔离启动提前完成');}),untilUpgrade(async()=>
+    await startupHeldElsewhere(f.home)?await currentStartupToken(f.home):undefined,'MCP 连接没有预约协调器启动')]);
+  const broker=f.services.broker!;
+  f.services.broker=async(method,params,options)=>method==='ping'&&options?.start===false?brokerCall(method,params,options):broker(method,params,options);
+  let stops=0;
+  f.services.shutdown=async(home,request)=>{
+    const prior=await started;
+    assert.deepEqual(request?.expected,{pid:prior.pid,startedAt:prior.runtime.generation});
+    assert.ok(request?.startupToken);
+    assert.notEqual(request.startupToken,priorToken);
+    stops++;
+    return brokerCall('shutdown',request,{home,start:false,mutation:true});
+  };
+  let staged!:()=>void;
+  const staging=new Promise<void>(resolve=>staged=resolve);
+  f.services.checkpoint=step=>{if(step==='namespace-state')staged();};
+  const install=setup({home:f.home},f.services);
+  try{
+    await Promise.race([staging,install]);
+    assert.equal(await Promise.race([install,delay(350).then(()=>null)]),null);
+    assert.equal(activeRuntime(f.home)?.buildId,priorBuild);
+    assert.equal(await currentStartupToken(f.home),priorToken);
+  }finally{writeFileSync(gate,'ready');}
+  const result=await install as {installed:boolean;brokerRestarted:boolean};
+  assert.equal(result.installed,true);
+  assert.equal(result.brokerRestarted,true);
+  assert.equal(stops,1);
+  assert.notEqual(activeRuntime(f.home)?.buildId,priorBuild);
+});
+
 test('Windows 更新在旧协调器停止前预约，直到新协调器就绪才释放',{skip:process.platform!=='win32'},async t=>{
   const f=fixture(t),owner=await processIdentity(process.pid),steps:string[]=[];
   mkdirSync(f.home);Store.openLegacyFixture(path.join(f.home,'nxbridge.db')).close();
@@ -363,10 +524,17 @@ for(const existing of [true,false])test(existing?'Windows 更新预检拒绝时�
   const result:any=await setup({home:f.home,repairLegacy:true},f.services);
   assert.equal(result.installed,true);assert.equal(result.brokerRestarted,false);
   assert.equal(result.brokerUpdateFailure.phase,'preflight');
+  assert.equal(result.brokerUpdateFailure.code,'bootstrap_context_unavailable');
+  assert.match(result.brokerUpdateFailure.message,/普通 PowerShell.*nxbridge update/);
+  assert.doesNotMatch(result.brokerUpdateFailure.message,/交接。$/);
   assert.deepEqual(steps,existing?['probe','ping']:['probe','ping','status']);
   assert.equal(await startupHeldElsewhere(f.home),false);
   const pending=readBrokerUpgradePending(f.home);
-  if(existing)assert.equal(pending?.buildId,activeRuntime(f.home)?.buildId);
+  if(existing){
+    assert.equal(pending?.buildId,activeRuntime(f.home)?.buildId);
+    assert.doesNotMatch(result.notes.join('\n'),/nxbridge bootstrap/);
+    assert.match(result.notes.join('\n'),/普通 PowerShell.*nxbridge update/);
+  }
   else assert.equal(pending,undefined);
   assert.ok(result.notes.some((note:string)=>note.includes('普通 PowerShell')));
   if(!existing){
@@ -374,7 +542,7 @@ for(const existing of [true,false])test(existing?'Windows 更新预检拒绝时�
     steps.length=0;
     const retry=await setup({home:f.home,repairLegacy:true},f.services) as {brokerRestarted:boolean};
     assert.equal(retry.brokerRestarted,false);
-    assert.deepEqual(steps,['probe','ping']);
+    assert.deepEqual(steps,['probe','ping','status']);
     assert.equal(readBrokerUpgradePending(f.home),undefined);
     assert.equal(await startupHeldElsewhere(f.home),false);
   }

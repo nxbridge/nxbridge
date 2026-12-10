@@ -1,12 +1,13 @@
 import { VERSION } from '../version.js';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'smol-toml';
 import type { SetupServices } from '../install/setup.js';
-import {activeRuntime} from '../install/runtime-install.js';
+import {activeRuntime,fileHashes} from '../install/runtime-install.js';
 import { RpcClient } from '../ipc/rpc.js';
-import {CLI_PATH} from '../shared/package-location.js';
+import {CLI_PATH,PACKAGE_ROOT} from '../shared/package-location.js';
 import {readJson} from '../shared/files.js';
 import { temporary } from './support/temporary.js';
 
@@ -55,3 +56,14 @@ export function fixture(t:Parameters<typeof temporary>[0]){
 
 
 export const autonomousNext=process.platform==='linux'&&process.getuid?.()===0?['Claude 原生禁止 root/sudo 使用无人审批模式。请以普通 Linux 用户运行 nxbridge；原草稿已保留。']:[];
+
+export function publishRevision(directory:string,name:string):string{
+  const source=path.join(directory,name);cpSync(path.join(PACKAGE_ROOT,'publish'),source,{recursive:true});
+  for(const file of ['nxbridge.mjs','plugins/codex/hooks/hooks.json']){
+    const target=path.join(source,file);writeFileSync(target,readFileSync(target,'utf8')+'\n','utf8');
+  }
+  const filename=path.join(source,'publish.json'),manifest=readJson<any>(filename);
+  manifest.files=fileHashes(source,['publish.json']);
+  manifest.buildId=manifest.version+'-'+createHash('sha256').update(JSON.stringify({files:manifest.files,dependencies:manifest.dependencies})).digest('hex').slice(0,12);
+  writeFileSync(filename,JSON.stringify(manifest),'utf8');return source;
+}

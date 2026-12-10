@@ -12,6 +12,8 @@ import {DEFAULT_CONFIG} from '../config/defaults.js';
 import { Store } from '../storage/store.js';
 import { beginNativeLaunch, bindNativeLaunch, captureNativeProcess, failNativeLaunch, forgetNativeOwnership, nativeLaunchHandle, nativeOwnership, saveNativeOwnership } from '../process/owned-native.js';
 import { hostControlFailure } from '../hosts/host-control.js';
+import {processIdentity} from '../process/process.js';
+import {randomUUID} from 'node:crypto';
 
 test('后台意图登记后权限关闭或提交守卫拒绝均立即结算，不留下每分钟重试的无身份意图',async t=>{
   const home=temporary(t),store=new Store(':memory:'),peer=store.placeholder('claude',home),adapter=new ClaudeAdapter(DEFAULT_CONFIG,home);t.after(()=>{adapter.close();store.close();});
@@ -27,6 +29,51 @@ test('后台意图登记后权限关闭或提交守卫拒绝均立即结算，�
   await assert.rejects((adapter as any).submitLaunch(peer,intent,launch,[]),{code:'member_disabled'});assert.equal(nativeOwnership(home,peer.id)?.phase,'failed');
   adapter.setEnabled(peer,undefined,true);intent=await beginNativeLaunch(home,peer,home);
   await assert.rejects((adapter as any).submitLaunch(peer,intent,launch,[],()=>{throw new Error('提交前已解除配对');}),/提交前已解除配对/);assert.equal(nativeOwnership(home,peer.id)?.phase,'failed');
+});
+
+test('空闲停止无法核验 handle 时保留存活原生代次，确认已退出后才清理登记',async t=>{
+  const home=temporary(t),store=new Store(':memory:'),adapter=new ClaudeAdapter({...DEFAULT_CONFIG,claudeHome:home},home);
+  t.after(()=>{store.close();adapter.close();});
+  const peer=store.updatePeer(store.placeholder('claude',home).id,{sessionId:randomUUID()});
+  const native=await processIdentity(process.pid);
+  const proof={version:1 as const,id:randomUUID(),home,peerId:peer.id,sessionId:peer.sessionId!,configHome:home,
+    phase:'bound' as const,createdAt:Date.now(),handle:'已登记但未在后台清单出现',native};
+  const guard=()=>{assert.fail('没有原生空闲 handle 时不得提交停止');};
+  saveNativeOwnership(proof);
+  await assert.rejects(adapter.release(peer,guard),{code:'claude_idle_stop_unverified'});
+  assert.equal(nativeOwnership(home,peer.id)?.id,proof.id);
+  saveNativeOwnership({...proof,native:{...native,startedAt:'已退出的进程代次'}});
+  const checking=adapter.release(peer,guard);
+
+  saveNativeOwnership(proof);
+  await assert.rejects(checking,{code:'process_record_changed'});
+  assert.equal(nativeOwnership(home,peer.id)?.native?.startedAt,native.startedAt);
+  saveNativeOwnership({...proof,native:{...native,startedAt:'已退出的进程代次'}});
+  await adapter.release(peer,guard);
+  assert.equal(nativeOwnership(home,peer.id),undefined);
+});
+
+test('指定启动编号的发现只查看匹配归属，错误选择不会退回通用查询或唤醒',async t=>{
+  const home=temporary(t),store=new Store(':memory:'),adapter=new ClaudeAdapter({...DEFAULT_CONFIG,claudeHome:home},home);
+  t.after(()=>{store.close();adapter.close();});
+  const peer=store.updatePeer(store.placeholder('claude',home).id,{sessionId:randomUUID()});
+  const launchId=randomUUID(),foreign=randomUUID();
+  const intent={version:1 as const,id:launchId,home,peerId:peer.id,sessionId:peer.sessionId!,configHome:home,phase:'intent' as const,
+    createdAt:Date.now(),handle:'只用于精确选择的原生回执'};
+  saveNativeOwnership(intent);
+  let allowExactLookup=false;
+  t.mock.method(adapter,'list',async(sessionId:string)=>{
+    assert.ok(allowExactLookup,'选择不明确时不枚举原生后台');assert.equal(sessionId,peer.sessionId);
+    saveNativeOwnership({...intent,phase:'bound',native:{pid:process.pid,startedAt:'并行登记的后继代次'}});
+    return[{id:intent.handle,sessionId,kind:'background',pid:process.pid}];
+  });
+  t.mock.method(adapter,'wake',async()=>assert.fail('只读确认不提交任何原生启动'));
+  for(const [sessionId,peerId,selector] of [[peer.sessionId!,peer.id,''],[peer.sessionId!,peer.id,'坏编号'],
+    [peer.sessionId!,peer.id,foreign],[foreign,peer.id,launchId],[peer.sessionId!,undefined,launchId]] as const)
+    assert.equal(await adapter.discover(sessionId,peerId,selector),undefined);
+  allowExactLookup=true;
+  assert.equal(await adapter.discover(peer.sessionId!,peer.id,launchId),undefined);
+  assert.equal(nativeOwnership(home,peer.id)?.native?.startedAt,'并行登记的后继代次');
 });
 
 test('原生启动回执先于 PID 时持久绑定；前台、错误 handle 和陈旧回执不能认领',{timeout:30000},async t=>{

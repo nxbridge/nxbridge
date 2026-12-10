@@ -131,7 +131,13 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
     if(matches.length!==1||!matches[0].id)throw new BridgeError('ambiguous_background','无法确认唯一的 Claude 原生后台 handle。');
     return matches[0].id;
   }
-  async discover(sessionId:string,peerId?:string):Promise<RegisterInput|undefined>{
+  async discover(sessionId:string,peerId?:string,launchId?:string):Promise<RegisterInput|undefined>{
+    if(launchId!==undefined){
+      if(!peerId||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(launchId))return;
+      const proof=nativeOwnership(this.home,peerId);
+      if(!proof||proof.id!==launchId||proof.sessionId!==sessionId)return;
+      return this.registerNativeHandle(proof,true);
+    }
     const child=findClaudeChild(this.home,sessionId,peerId?[peerId]:[]);
     if(child){if(child.phase!=='active'||!child.native||!liveProcess(child.native.pid)||(await processIdentity(child.native.pid)).startedAt!==child.native.startedAt)return;return child.registration?{...child.registration,state:child.human?'needsHuman':undefined}:undefined;}
     const binding=nativeOwnershipForSession(this.home,sessionId),directory=selectHostLaunch('claude',this.config,{home:this.home,sessionId,configHome:binding?.configHome}).configHome;
@@ -226,9 +232,19 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
     return registration.sessionId;
   }
   async manualCopyRegistration(peer:Peer):Promise<RegisterInput|undefined>{
-    let proof=nativeOwnership(this.home,peer.id);if(!proof?.handle||proof.releasedToUser)return;
-    const matches=(await this.list(undefined,proof.configHome,5000)).filter(agent=>agent.id===proof!.handle&&agent.kind==='background');
+    const proof=nativeOwnership(this.home,peer.id);
+    if(proof)return this.registerNativeHandle(proof);
+  }
+  private async registerNativeHandle(proof:NativeOwnership,exact=false):Promise<RegisterInput|undefined>{
+    if(!proof.handle||proof.releasedToUser||proof.phase==='failed')return;
+    const matches=(await this.list(exact?proof.sessionId:undefined,proof.configHome,5000)).filter(agent=>agent.id===proof.handle&&agent.kind==='background');
     if(matches.length!==1||!matches[0].sessionId)return;
+    if(exact){
+      const current=nativeOwnership(this.home,proof.peerId);
+      if(current?.id!==proof.id||current.phase!==proof.phase||current.releasedToUser||current.sessionId!==proof.sessionId||
+        current.handle!==proof.handle||!sameDirectory(current.configHome,proof.configHome)||
+        current.native?.pid!==proof.native?.pid||current.native?.startedAt!==proof.native?.startedAt)return;
+    }
     const captured:{record?:SessionRecord}={};
     proof=await(proof.phase==='intent'?bindNativeLaunch:captureNativeProcess)(proof,matches[0],record=>{captured.record=record;});
     const agent=matches[0],record=captured.record;if(!agent.pid||!proof.native||!record?.messagingSocketPath)return;
@@ -265,22 +281,25 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
     }
     await assertRuntimeWorkloadIdle({native,owners,infrastructure:async candidate=>await nxbridgeRuntimeInfrastructure(this.home,candidate)||configuredMcpInfrastructure(native,commands,candidate)});
   }
-  async release(peer:Peer,beforeStop?:(agent:any)=>void|Promise<void>,creation?:{guard:()=>void;settled:()=>void}):Promise<void>{
+  async release(peer:Peer,beforeStop?:(agent:any)=>void|(()=>void)|Promise<void|(()=>void)>,creation?:{guard:()=>void;settled:()=>void}):Promise<void>{
     if(peer.owner!=='nxbridge')throw new BridgeError('process_owned_by_user','用户窗口不由 nxbridge 停止。');
     creation?.guard();
     const child=claudeChild(this.home,peer.id)??(peer.sessionId?findClaudeChild(this.home,peer.sessionId,[peer.id]):undefined);if(child){
-      if(beforeStop&&!predatesLinuxBoot(child.bootId)){
+      if(beforeStop){
+
+        if(predatesLinuxBoot(child.bootId)||child.native&&(await Promise.all([child.native,child.worker,child.wrapper].filter(Boolean).map(identity=>ownedProcessState(identity!)))).every(state=>state==='dead'))return;
+        if(!child.idleStop)throw new BridgeError('claude_idle_stop_unsupported','当前 Claude worker 不支持核验空闲边界后停止，已保留原会话。');
         const current=await childCall(this.home,child,'status'),health=current.health;
-        if(current.sessionId!==peer.sessionId||current.phase!=='active'||current.human||!health||!['ready','failed'].includes(health.state)||health.tools.length||current.native?.pid!==child.native?.pid||current.native?.startedAt!==child.native?.startedAt)throw new BridgeError('session_busy','托管 Claude 仍在工作或身份无法核验，未自动停止。');
-        await beforeStop({status:'idle',pid:current.native?.pid,worker:current});
-        await stopClaudeChild(this.home,current,undefined,{native:current.native!,lastEventAt:health.lastEventAt});
+        if(!current.idleStop||current.sessionId!==peer.sessionId||current.phase!=='active'||current.human||!health||!['ready','failed'].includes(health.state)||health.tools.length||!current.native||current.native.pid!==child.native?.pid||current.native.startedAt!==child.native?.startedAt)throw new BridgeError('session_busy','托管 Claude 仍在工作或身份无法核验，未自动停止。');
+        const commit=await beforeStop({status:'idle',pid:current.native.pid,worker:current});
+        await stopClaudeChild(this.home,current,undefined,{native:current.native,lastEventAt:health.lastEventAt},undefined,commit||undefined);
       }else await stopClaudeChild(this.home,child,undefined,undefined,creation?.guard);
       creation?.settled();
       return;
     }
     let binding=nativeOwnership(this.home,peer.id,{includePreviousBoot:true});
     if(binding?.releasedToUser)throw new BridgeError('process_owned_by_user','该后台会话已经交给用户窗口，未停止。');
-    if(binding?.phase==='failed'){creation?.settled();forgetNativeOwnership(binding);return;}
+    if(binding?.phase==='failed'){if(!beforeStop){creation?.settled();forgetNativeOwnership(binding);}return;}
     const previousBoot=predatesLinuxBoot(binding?.bootId);
     const readOwned=()=>ownedProcesses(this.home).records.filter(value=>value.role==='claude-native'&&value.peerId===peer.id&&(!previousBoot||ownedRecordPredatesBoot(value)));
     const releaseRecords=readOwned();
@@ -321,9 +340,19 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
         };
       }
       assertStopAuthority();
-      await beforeStop?.(agent);
+      const commit=await beforeStop?.(agent);
       await runCli('claude',['stop',agent.id],{config:this.config,home:this.home,sessionId:sessionId??undefined,
-        launch:selectHostLaunch('claude',this.config,{home:this.home,sessionId:sessionId??undefined,configHome:directory}),beforeSpawn:assertStopAuthority});
+        launch:selectHostLaunch('claude',this.config,{home:this.home,sessionId:sessionId??undefined,configHome:directory}),beforeSpawn:()=>{assertStopAuthority();commit?.();}});
+    }else if(beforeStop){
+      if(previousBoot)return;
+
+      const native=binding?.native;
+      if(!native||!(await Promise.all([native,...releaseRecords.map(record=>record.identity)].map(ownedProcessState))).every(state=>state==='dead'))
+        throw new BridgeError('claude_idle_stop_unverified','Claude 后台未发布可核验的空闲 handle，已保留原会话。');
+      assertOriginalBinding();
+
+      if(binding?.phase==='bound')forgetNativeOwnership(binding);
+      return;
     }
     const selected=new Set(releaseRecords.map(record=>record.id));
     for(let pending=releaseRecords;;pending=[]){

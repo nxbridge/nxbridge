@@ -1,16 +1,16 @@
 import { questionSubmit, questionCall, questionStart, questionAppend, questionTurn, questionComplete, questionReset, turnSource, receiptIds, messageReceipt, appendedText, isRoomWire } from './questions.js';
 import { modelMessage, referenceDeny, debugLog } from './errors.js';
 import { configurationStart, configurationCall, configurationCommand } from './configuration.js';
-import { call, read, OFF_TEXT, captureContext, observeImageReceiver, publishImageReceiver, markContextEnd, setModVersion, observePermission, noteReceiptFailure, observeInbound, observeProfile, beginEffortCommand, observeEffortAppend, scheduleProfileRead, ownedProfileContext, userOwnedContext, predictedHold, isOff, markContextStarted, publishFacts, observeDecision, observeInteractive, observeUserSurface, modelTime, refreshMemberRulesModel } from './mod-control.js';
+import { call, read, OFF_TEXT, captureContext, recoverContextRegistration, observeImageReceiver, publishImageReceiver, markContextEnd, setModVersion, observePermission, noteReceiptFailure, observeInbound, observeProfile, beginEffortCommand, observeEffortAppend, scheduleProfileRead, ownedProfileContext, userOwnedContext, predictedHold, isOff, markContextStarted, publishFacts, observeDecision, observeInteractive, observeUserSurface, modelTime, refreshMemberRulesModel } from './mod-control.js';
 import { observeAutoDecision, autoModeText } from './auto-mode.js';
 import { switchStart, switchCall, switchCommand, SWITCH_COMMAND } from './switch.js';
 import { pairingStart, pairingCall, partnerProfileCall, choosePartner, lostReasonText, lostPartnerName, setPairingInteractive, pickInChat, pairingModelResult, noPairOptionsText, selectionModelJson } from './pairing.js';
-import { nativeFormCall, nativeFormFailure, isNativeForm } from './native-form.js';
+import { nativeFormCall, nativeFormFailure, isNativeForm, nativeFormOpen } from './native-form.js';
 import { formationSend, formationCommand, formationOpenCall, observeFormation, formationSupport, formationClientOptions } from './formation.js';
 import { recoveryStart, recoveryCall, recoveryCompact, compactions } from './recovery.js';
 import { MOD_REVISION } from './integration-revision.js';
 import { deliverNotice, noticePrompt, noticeFailure, isMonitorRecipient, preSubmitBusy, retryable, hasHeld, takeHeld, settleHeld, noticePickup, upgradeHeld } from './notices.js';
-import { reloadStart, reloadCall, reloadComplete, autoReload, reloadUnapplied, reloadUnappliedText } from './reload.js';
+import { reloadStart, reloadCall, serviceReload, reloadUnapplied, reloadUnappliedText } from './reload.js';
 import { startProgress, progress, streamProgress } from './progress.js';
 import { hostingText, hostingModel, hostingHoldText, permissionChangeText, permissionRecheckText, LAUNCH_REASON } from './hosting.js';
 import { HumanTurns } from './human-turns.js';
@@ -25,8 +25,9 @@ import { prepareFirstMemberRules, prepareInputMemberRules, prepareToolMemberRule
 const ADDRESS = 'nxbridge:codex';
 
 const INTEGRATION_TEXT = {
+  claude_mod_restart: issue => issue?.human_message,
 
-  mod_stale: 'nxbridge 已更新，本窗口还在用旧插件（空闲时会自动重新加载；也可自己执行 /reload-plugins）',
+  mod_stale: 'nxbridge 已更新。新版插件会在本窗口这一轮或下一轮安全结束后自动加载。',
   mod_missing: 'nxbridge 插件未登记或无响应（执行 /reload-plugins，或运行 nxbridge doctor 检查）',
 
 
@@ -121,9 +122,6 @@ const integrationText = status => {
   const codeOf = issue => issue?.scope === 'config' && issue?.code === 'hooks_restart_required' && Array.isArray(issue?.user_windows) ? 'stale_user_windows'
     : issue?.code === 'hooks_refresh_unavailable' && /^user_records_(invalid|quarantined|busy)$/.test(issue?.reason ?? '') ? `stale_${issue.reason}` : issue?.code ?? issue;
   const code = Object.keys(INTEGRATION_TEXT).find(key => issues.some(issue => codeOf(issue) === key));
-
-  const unapplied = code === 'mod_stale' && reloadUnapplied();
-  if (unapplied) return reloadUnappliedText(unapplied);
   const text = code && INTEGRATION_TEXT[code];
   const matching = issues.filter(issue => codeOf(issue) === code);
 
@@ -277,7 +275,7 @@ async function receipt($,operation,payload,state){
   catch(error){
     state.lastError=error;state.failures++;state.code=typeof error?.code==='string'?error.code:undefined;
     const cause=receiptCause(state);
-    if(cause){state.text=cause==='host_update'?HOST_UPDATE_TEXT:'消息回执连续失败，对方可能以为你没看到（Claude 会择机自动重新加载插件；仍失败请执行 /reload-plugins，或运行 nxbridge doctor 检查）';$.ui.status(state.text);}
+    if(cause){state.text=error?.user_text??(cause==='host_update'?HOST_UPDATE_TEXT:'消息回执连续失败，nxbridge 正在自动核验连接；消息保留原状态，当前原因和进度见 /nxbridge。');$.ui.status(state.text);}
     noteReceiptFailure(operation,error,state.failures);
     return false;
   }
@@ -364,13 +362,14 @@ async function publishTurnCompletion($,context,tracker,turn,state){
       pending.ready=await receipt($,'state',{state:'ready',context},state);
       if(!pending.ready||await captureContext($)!==context||!current())return;
     }
-    const response=await call($,'turn-completed',{context,...pending.facts});
+    pending.rejected=false;
+    const response=await call($,'turn-completed',{context,...pending.facts}).catch(error=>{pending.rejected=error?.uncertain===false;});
     if(response?.recorded===true||response?.stale===true){
       turn.completionSettled=true;
       turn.pendingCompletion=undefined;
       turn.pendingConfirmation=undefined;
       turn.finishedReceipts=true;
-    }
+    }else if(response?.recorded===false)pending.rejected=true;
   }catch{}finally{pending.inFlight=false;}
 }
 
@@ -407,19 +406,12 @@ function cleanupTurn(context,turnId,agentId,turns,turnContexts,agentProgress){
   if(agentId&&!turns.has(agentId))agentProgress.delete(agentId);
   if(!agentId)for(const [id,value] of agentProgress)if(value.context===context&&value.turnId===turnId)agentProgress.delete(id);
 }
-async function reloadRoot($,context,tracker,turn,state){
-  if(turn.finishedReceipts&&!turn.pendingConfirmation&&turn.cleanupComplete&&!turn.reloaded&&await captureContext($)===context&&tracker.current(context)===turn&&!turn.reloaded){
-    turn.reloaded=true;
-    await reloadComplete($,{isAborted:turn.aborted},()=>receiptCause(state));
-  }
-}
 async function finishStoppedRoot($,context,tracker,turn,state,turns,turnContexts,agentProgress){
   await finishRoot($,context,tracker,turn,state);
   if(turn.published&&!turn.cleanupComplete){
     cleanupTurn(context,turn.id,undefined,turns,turnContexts,agentProgress);
     turn.cleanupComplete=true;
   }
-  await reloadRoot($,context,tracker,turn,state);
 }
 
 
@@ -432,6 +424,7 @@ const silentReminderLanguage = language => language ? `Use user lang as their pr
 
 export function register(on) {
   const turns=new Map();
+  let nativeBoundaries=0;
   const humanTurns=new HumanTurns();
   const completion=new TurnCompletion();
   const turnContexts=new Map();
@@ -443,6 +436,12 @@ export function register(on) {
 
   const nativeUser=createNativeUser();
   const agentProgress=new Map(),activeCalls=new Map();
+  const nativeIdleEvidence=context=>{
+    const turn=completion.current(context),completedAt=turn&&turnCompletionFacts(turn)?.completed_at;
+    const current=()=>!isOff()&&completion.current(context)===turn&&turn?.cleanupComplete&&!turn.stopPending&&
+      nativeBoundaries===0&&turns.size===0&&activeCalls.size===0&&!nativeFormOpen();
+    return completedAt!==undefined&&current()?{completedAt,current}:undefined;
+  };
 
   const permissionWaits=new WeakMap();
   let interactive=false;
@@ -450,9 +449,19 @@ export function register(on) {
   const withTip=(message,response)=>[message,extraFacts(response),response.tip].filter(Boolean).join('\n');
 
   const receiptState={failures:0,code:undefined,text:undefined,told:undefined};
+  const reloadCause=()=>receiptCause(receiptState);
+  function reloadIdleEvidence(context){
+    const turn=completion.current(context),idle=nativeIdleEvidence(context);
+    const current=()=>{
+      if(!idle?.current())return false;
+      const pending=turn.pendingCompletion,confirmation=turn.pendingConfirmation;
 
+      return !pending?.inFlight&&!confirmation?.inFlight&&((turn.finishedReceipts&&!confirmation)||pending?.rejected===true);
+    };
+    if(current())return{...idle,current};
+  }
 
-  const RECEIPT_NOTE="nxbridge: this window's msg receipts failed 3+ times in a row (partner may think you didn't see its msgs); call reload_plugins once (reloads at turn end); still failing after -> tell user to run nxbridge doctor";
+  const RECEIPT_NOTE="nxbridge: this window's message receipts failed 3+ times in a row; the partner may not know you saw its messages. Automatic checks continue. Check nxbridge status for the current cause and recovery state; do not resend the messages.";
 
   const HOST_UPDATE_NOTE="nxbridge: Claude app was updated while this window ran; window identity unverifiable -> partner msgs + receipts fail; reload can't fix, don't call reload_plugins; tell user to reopen this window (/resume keeps session)";
 
@@ -537,6 +546,8 @@ export function register(on) {
     return next(e);
   });
   on('prompt.submit', async ($, e, next) => {
+    nativeBoundaries++;
+    try{
 
 
     const context=e.agentId?undefined:await captureContext($);
@@ -605,6 +616,7 @@ export function register(on) {
     try{bindImages($,room,snapshots,humanTurns.takeBound());}catch{}
     if(accepted)await resumePrompt($,context,receiptState,accepted);
     return result;
+    }finally{nativeBoundaries--;}
   }).catch(noticeFailure);
   on('tool.call', {tool:'AskUserQuestion'}, async ($,e,next)=>{
     const health=await healthFor($,e,turns,agentProgress);
@@ -667,7 +679,7 @@ export function register(on) {
   on('tool.call', {tool:'mcp__nxbridge__read_messages'}, recoveryCall);
   on('tool.call', {tool:'mcp__nxbridge__recover_partner'}, recoveryCall);
   on('tool.call', {tool:'mcp__nxbridge__set_enabled'}, switchCall);
-  on('tool.call', {tool:'mcp__nxbridge__reload_plugins'}, async ($, e, next) => reloadCall($, e, next, () => receiptCause(receiptState)));
+  on('tool.call', {tool:'mcp__nxbridge__reload_plugins'}, async ($, e, next) => reloadCall($, e, next, reloadCause));
 
   on('session.compact', async ($, e, next) => {
     const context=e.agentId?undefined:await captureContext($),before=context&&compactions.get(context);
@@ -699,13 +711,13 @@ export function register(on) {
       await reloadStart($);
       await switchStart($);
       await observeImageReceiver($);
+      await $.command.register({ name: 'nxbridge', description: '查看成员状态或修改配置', argumentHint: '[pair|on|off [self|claude|codex|agy]|config list|get|set|unset|confirm]' });
       { const started=await call($, 'context-start');observeCapabilities(room,started,true);observeFormation(started,true); }
       const startedContext=await captureContext($);
       markContextStarted(startedContext);pruneMemberRules($,startedContext);
 
       $.clock.after(0,async()=>{try{if(!isOff())await tickRoster($,room);}catch{}});
       try { await observeInbound($);await observeProfile($); await observeDecision($); await publishFacts($,await captureContext($)); } catch {}
-      await $.command.register({ name: 'nxbridge', description: '查看成员状态或修改配置', argumentHint: '[pair|on|off [self|claude|codex|agy]|config list|get|set|unset|confirm]' });
     } catch (error) { $.ui.status(String(error)); }
 
       let strikes = 0;
@@ -749,11 +761,9 @@ export function register(on) {
           const turn=completion.current(noticeContext);
           if(turn?.pendingConfirmation){
             await publishStopConfirmation($,completion,noticeContext,turn);
-            await reloadRoot($,noticeContext,completion,turn,receiptState);
           }
           if(turn?.pendingCompletion){
             await publishTurnCompletion($,noticeContext,completion,turn,receiptState);
-            await reloadRoot($,noticeContext,completion,turn,receiptState);
           }
 
           const pendingIds=new Set((health.notices??[]).map(notice=>notice.id));
@@ -789,13 +799,34 @@ export function register(on) {
         try{
 
         if(++inboundTicks>=8){inboundTicks=0;try{await observeInbound($);await observeProfile($);await observeDecision($);await publishFacts($,await captureContext($));}catch(error){debugLog($,'settings refresh',error);}}
-        let status;
+        let status,context,contextFault;
         try {
-          const context=await captureContext($);
+          context=await captureContext($);
           status=await read($, 'status');
           if(await captureContext($)===context)completion.status(context,status);
           observeCapabilities(room,status);observeNativeRequests(nativeUser,status);
-        } catch {}
+        } catch(error){
+          if(error?.code==='stale_context'&&context?.contextStart===true&&!isOff()){
+            contextFault=error.user_text;
+            const idle=nativeIdleEvidence(context);
+            if(idle)try{
+              const restored=await recoverContextRegistration($,context,idle.completedAt,()=>context.contextStart===true&&idle.current());
+              if(restored){
+                markContextStarted(restored.context);pruneMemberRules($,restored.context);
+                observeCapabilities(room,restored.value,true);observeFormation(restored.value,true);room.nextRefreshAt=0;
+
+                Object.assign(receiptState,{failures:0,code:undefined,text:undefined,told:undefined,lastError:undefined,observeRetries:[]});
+                $.ui.status(undefined);
+                $.clock.after(0,async()=>{try{
+                  if(await captureContext($)!==restored.context)return;
+                  await observeInbound($);await observeProfile($);await observeDecision($);await publishFacts($,restored.context);
+                  if(await captureContext($)===restored.context)await tickRoster($,room);
+                }catch{}});
+                return;
+              }
+            }catch{}
+          }
+        }
         const state = status?.paired ? status.partner?.state : undefined;
         strikes = !status || state === 'offline' ? strikes + 1 : 0;
 
@@ -804,10 +835,11 @@ export function register(on) {
         if(stuck?.id&&stuck.id!==shownStuckSession&&typeof stuck.line==='string'&&stuck.line){
           $.ui.toast(stuck.line);shownStuckSession=stuck.id;
         }
-
-        const currentTurn=completion.current(await captureContext($));
-        if(status?.integrationAction&&!currentTurn?.pendingCompletion&&!currentTurn?.pendingConfirmation)await autoReload($,status.integrationAction,async action=>call($,'reload-attempt',{attempt_id:action.attemptId,target_revision:action.targetRevision,context:await captureContext($)}));
-        const actionable=receiptState.text??(!status ? (strikes >= 2 ? '获取不到 nxbridge 状态，后台服务可能停了：持续 2 分钟会自动请一个 AI 处理（也可自己运行 nxbridge bootstrap）' : undefined)
+        const stale=status?.integrationIssues?.some(issue=>issue?.code==='mod_stale'&&issue.peerId===status.self?.id);
+        const unapplied=stale?reloadUnapplied(context,status):undefined;
+        if(context&&await captureContext($)===context)await serviceReload($,context,reloadIdleEvidence(context),reloadCause,status);
+        const managedContextHold=status?.partner?.claude_context_hold?.zh??status?.members?.find(member=>member.claude_context_hold?.zh)?.claude_context_hold.zh;
+        const actionable=contextFault??managedContextHold??(unapplied?reloadUnappliedText(unapplied,context):undefined)??receiptState.text??(!status ? (strikes >= 2 ? '获取不到 nxbridge 状态，后台服务可能停了：持续 2 分钟会自动请一个 AI 处理（也可自己运行 nxbridge bootstrap）' : undefined)
           : !status.paired && status.pair_lost ? lostStatusText(status.pair_lost)
           : status.partner?.enabled === false ? 'Codex 的 nxbridge 已关闭，不会向它投递或拉起它（输入 /nxbridge on codex 打开）'
           : status.paused ? '配对已暂停（运行 nxbridge resume' + (status.self?.id ? ' --member ' + status.self.id : '') + ' 恢复）'
@@ -1161,7 +1193,10 @@ export function register(on) {
 
   on('turn.start', async ($, e, next) => {
     const startedAt=Date.now();
-    const context=await captureContext($);
+
+    nativeBoundaries++;
+    let context;
+    try{context=await captureContext($);}finally{nativeBoundaries--;}
     const previous=!e.agentId?completion.current(context):undefined;
     if(previous?.completed!==undefined&&!previous.cleanupComplete&&previous.id!==e.turnId)cleanupTurn(context,previous.id,undefined,turns,turnContexts,agentProgress);
     if(e.turnId){turns.set(e.agentId??'root',{turnId:e.turnId,context});turnContexts.set(e.turnId,context);}
@@ -1200,17 +1235,22 @@ export function register(on) {
 
     if(!turn||turn.published){
       cleanupTurn(context,e.turnId,e.agentId,turns,turnContexts,agentProgress);
-      if(turn){turn.cleanupComplete=true;await reloadRoot($,context,completion,turn,receiptState);}
-      else if(humanTurns.current(context,e.turnId)&&await captureContext($)===context)await reloadComplete($, e, () => receiptCause(receiptState));
+      if(turn){
+        turn.cleanupComplete=true;
+        if(await captureContext($)===context)await serviceReload($,context,reloadIdleEvidence(context),reloadCause);
+      }
     }
     return result;
   });
   on('session.end', async ($, e, next) => {
-    const context=await captureContext($);
-    const ending=(!e.sessionId||e.sessionId===context.sessionId)&&markContextEnd(context,e.reason);
-    if(ending){humanTurns.clear(context);completion.clear(context);questionReset();try { await call($, 'context-end',{context,reason:ending}); } catch {}}
-    const result=await next(e);
-    if(ending&&await $.session.id()!==context.sessionId)try{const started=await call($,'context-start');observeCapabilities(room,started,true);observeFormation(started,true);room.nextRefreshAt=0;const fresh=await captureContext($);markContextStarted(fresh);await observeInbound($);await observeProfile($);await observeDecision($);await publishFacts($,fresh);}catch{}
-    return result;
+    nativeBoundaries++;
+    try{
+      const context=await captureContext($);
+      const ending=(!e.sessionId||e.sessionId===context.sessionId)&&markContextEnd(context,e.reason);
+      if(ending){humanTurns.clear(context);completion.clear(context);questionReset();try { await call($, 'context-end',{context,reason:ending}); } catch {}}
+      const result=await next(e);
+      if(ending&&await $.session.id()!==context.sessionId)try{const started=await call($,'context-start');observeCapabilities(room,started,true);observeFormation(started,true);room.nextRefreshAt=0;const fresh=await captureContext($);markContextStarted(fresh);await observeInbound($);await observeProfile($);await observeDecision($);await publishFacts($,fresh);}catch{}
+      return result;
+    }finally{nativeBoundaries--;}
   });
 }

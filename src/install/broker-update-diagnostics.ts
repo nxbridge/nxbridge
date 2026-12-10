@@ -5,6 +5,7 @@ import {processProbeStatus} from '../process/process.js';
 import {BridgeError} from '../shared/errors.js';
 
 const messages={
+  bootstrap_context_unavailable:'当前环境无法确认协调器能脱离本窗口独立运行，本次没有切换协调器。请在 Claude/Codex 等 AI 工具之外的普通 PowerShell 窗口里重新运行 nxbridge update。',
   handoff_legacy_wait:'旧协调器仍有未完成的问题。处理完成后运行 nxbridge update 接班。',
   handoff_legacy_unverified:'无法核验旧协调器的问题状态，已保留该进程。稍后运行 nxbridge update 重试。',
   broker_generation_unknown:'无法核验当前协调器代次，更新等待确认。',
@@ -29,7 +30,7 @@ const codes=new Set(['ENOENT','ECONNREFUSED','ECONNRESET','EPIPE','EACCES','EPER
   'handoff_descriptor_invalid','handoff_not_ready','handoff_unsupported','handoff_rejected','handoff_busy','handoff_legacy_wait',
   'handoff_legacy_unverified','broker_changed','broker_update_unconfirmed','broker_startup_busy','broker_reservation_lost',
   'broker_owner_busy','broker_owner_unverified','broker_legacy_repair_required','broker_legacy_unverified','broker_shutdown_unconfirmed',
-  'broker_start_pending','broker_start_failed','broker_origin_unverified','uninstalled','native_identity_unavailable',
+  'broker_start_pending','broker_start_failed','broker_origin_unverified','uninstalled','native_identity_unavailable','bootstrap_context_unavailable',
   'process_census_incomplete','process_identity_unknown','process_identity_invalid','process_missing']);
 function knownCode(error:unknown):string|undefined{
   const code=(error as {code?:unknown}|null)?.code;

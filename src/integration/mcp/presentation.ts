@@ -12,6 +12,9 @@ import {configHomeKey,configHookTrustMessage,hookRefreshIssueMessage,hookRefresh
 function hookNotices(issues:any[]|undefined,name:(peerId:string)=>string|undefined):string[]{
   const seen=new Set<string>(),lines:string[]=[];
   for(const issue of issues??[]){
+    if(issue?.code==='claude_mod_restart'&&issue.human_message){
+      lines.push([issue.human_message,issue.state==='failed'?undefined:issue.reason].filter(Boolean).join(' '));continue;
+    }
     if(issue?.scope==='config'&&issue.code==='hooks_trust_required'&&issue.config_home){
       if(seen.has('config:'+configHomeKey(issue.config_home)))continue;seen.add('config:'+configHomeKey(issue.config_home));
 
@@ -108,7 +111,7 @@ function permissionChangeNotice(member:any):string[]{
   if(change.state==='restoring'&&member?.hosting?.held_unsent&&member.hosting.delivery_hold?.code==='permission_restore_unverified')return[];
   return[text];
 }
-export function formatStatus(status:any):string{
+export function formatStatus(status:any,options:{showTarget?:boolean}={}):string{
   const plan=status.formation_plan??status.self?.formation_plan,formation=plan?formationStateText(plan,'zh'):undefined;
 
   if(status?.room?.kind==='room'&&Array.isArray(status.members))return terminalText(formatRoomStatus(status)+(formation?'\n'+formation:''));
@@ -118,11 +121,20 @@ export function formatStatus(status:any):string{
 
   const historyRecovery=(p:any)=>{const r=p?.hosting?.history_recovery;return Number.isSafeInteger(r?.fragments)&&r.fragments>0
     ?[`后台 ${hostLabel(p.host)} 的会话记录里${r.fragments>1?`有 ${r.fragments} 段`:'有一段'}是以前意外中断（比如机器重启或进程被结束）时没写完的内容，恢复时和 Codex 自己一样跳过了；会话按最后一份完整的记录接着跑，当时还没保存好的进度可能已经丢了。`]:[];};
-  const line=(title:string,p:any)=>`${title}：${p.name} · ${labels[p.state]??p.state}${p.launchFailure&&!recoveryExhausted(p)?(UNRETRYABLE_LAUNCH.has(p.launchFailure.code)?' · 没法自动恢复：'+p.launchFailure.message+'；消息已保留':' · 启动失败：'+p.launchFailure.message+'；消息已保留。修复后重试：nxbridge open '+p.host+' --member '+p.id):''}${p.context?.transitioning?' · 正在切换对话，消息等新对话开始后送达':''}${p.model?' · '+p.model:''}${p.effort!==undefined?' / '+p.effort:''}${p.serviceTier!==undefined?' / 服务档位 '+(p.serviceTier??'未指定'):''}${profileSourceText(p)}${health(p)}${p.backgroundMode==='child'?' · 托管子进程'+(recoveryExhausted(p)?'':'；接管：'+p.takeoverCommand):''}`;
+  const retryableLaunch=(p:any)=>Boolean(p.launchFailure&&!recoveryExhausted(p)&&!UNRETRYABLE_LAUNCH.has(p.launchFailure.code));
+  const inForeground=(p:any)=>Boolean(p.in_foreground||p.user_window==='here'||p.worker?.phase==='user'||p.worker?.phase==='handoff');
+  const canShowOpen=(p:any)=>!status.paused&&p.enabled!==false&&p.host_enabled!==false&&!recoveryExhausted(p)&&!retryableLaunch(p)&&!inForeground(p);
+  const openCommand=(p:any)=>options.showTarget&&canShowOpen(p)&&p.owner==='nxbridge'
+    &&(p.host==='codex'||p.host==='claude'&&p.backgroundMode!=='child')&&p.id
+    ?` · 转前台：nxbridge open ${p.host} --member ${p.id}${p.host==='claude'&&p.state==='busy'?' --interrupt':''}`:'';
+  const childSuffix=(p:any)=>p.backgroundMode==='child'
+    ?' · 托管子进程'+(canShowOpen(p)&&p.takeoverCommand?'；转前台：'+p.takeoverCommand:''):openCommand(p);
+  const line=(title:string,p:any)=>`${title}：${p.name} · ${labels[p.state]??p.state}${options.showTarget&&p.id?' · ID '+p.id:''}${p.launchFailure&&!recoveryExhausted(p)?(UNRETRYABLE_LAUNCH.has(p.launchFailure.code)?' · 没法自动恢复：'+p.launchFailure.message+'；消息已保留':' · 启动失败：'+p.launchFailure.message+'；消息已保留。修复后重试：nxbridge open '+p.host+' --member '+p.id):''}${p.context?.transitioning?' · 正在切换对话，消息等新对话开始后送达':''}${p.model?' · '+p.model:''}${p.effort!==undefined?' / '+p.effort:''}${p.serviceTier!==undefined?' / 服务档位 '+(p.serviceTier??'未指定'):''}${profileSourceText(p)}${health(p)}${childSuffix(p)}`;
   const summary=!status.paired?(status.pair_lost?'原配对 '+status.pair_lost.pair_id+' 被意外解除；原搭档「'+status.pair_lost.partner_name+'」。原因：'+lossReason(status.pair_lost.reason)+(status.pair_lost.actor?'（'+status.pair_lost.actor+'）':'')+'。\n'+lossRestore(status.pair_lost)+'\n不再需要时清除提示：nxbridge unpair --member '+status.self.id:'待配对。首次发信按需配对。'):[
     `${status.paused?'配对已暂停（nxbridge resume'+(status.self?.id?' --member '+status.self.id:'')+' 恢复）':'已配对'}`,
     line('本窗口',status.self),line('搭档',status.partner),
     ...[status.self,status.partner].flatMap(p=>p.delivery_wait?[p.delivery_wait.message]:[]),
+    ...[status.self,status.partner].flatMap(p=>p?.claude_context_hold?.zh?[p.claude_context_hold.zh]:[]),
 
     ...[status.self,status.partner].flatMap(p=>p?.hosting?.held_unsent&&p.hosting.delivery_hold?.status?[`消息暂缓：${p.hosting.delivery_hold.status}`]:[]),
     ...[status.self,status.partner].flatMap(historyRecovery),
@@ -162,10 +174,11 @@ export function formatGlobalStatus(status:any):string{
   const pairs=status.pairs??(status.pair?[status.pair]:[]);
   const sections=pairs.map((pair:any,index:number)=>{
     const claude=status.peers.find((p:Peer)=>p.id===pair.claude),codex=status.peers.find((p:Peer)=>p.id===pair.codex);
-    return `配对 ${index+1} · ${terminalText(claude.cwd)}\n`+formatStatus({paired:true,paused:pair.paused,self:claude,partner:codex,agy_enrollment:pair.agy_enrollment,pending:pair.pending??status.messages.filter((m:Message)=>m.pairId===pair.id&&['accepted','sending','runtimeQueued','held','unknown'].includes(m.state)).length,questions:status.questions.filter((q:PartnerQuestion)=>q.pairId===pair.id&&['pending','awaiting_user','needs_user'].includes(q.status))});
+    return `配对 ${index+1} · ${terminalText(claude.cwd)}\n`+formatStatus({paired:true,paused:pair.paused,self:claude,partner:codex,agy_enrollment:pair.agy_enrollment,pending:pair.pending??status.messages.filter((m:Message)=>m.pairId===pair.id&&['accepted','sending','runtimeQueued','held','unknown'].includes(m.state)).length,questions:status.questions.filter((q:PartnerQuestion)=>q.pairId===pair.id&&['pending','awaiting_user','needs_user'].includes(q.status))},{showTarget:true});
   });
 
   sections.push(...formatGlobalRoomRows(status.rooms,status.peers).map(terminalText));
+  sections.push(...status.peers.filter((peer:any)=>!pairs.some((pair:any)=>pair.claude===peer.id)).flatMap((peer:any)=>peer.claude_context_hold?.zh?[terminalText(peer.claude_context_hold.zh)]:[]));
   const shownPlanOwners=new Set(pairs.map((pair:any)=>pair.claude));
   sections.push(...status.peers.filter((peer:Peer)=>!shownPlanOwners.has(peer.id)).flatMap((peer:any)=>{
     const text=peer.formation_plan&&formationStateText(peer.formation_plan,'zh');

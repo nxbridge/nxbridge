@@ -204,13 +204,15 @@ export async function ensureClaudeChild(home:string,config:BridgeConfig,peer:Pee
   throw new BridgeError('claude_child_pending','托管 Claude 尚未发布原生 inbox；消息仍保留，请运行 doctor 检查启动命令或打开前台 Claude。');
 }
 interface IdleStop {native:Pick<ProcessIdentity,'pid'|'startedAt'>;lastEventAt:number}
-export async function stopClaudeChild(home:string,record:ClaudeChildRecord,handoffId?:string,idle?:IdleStop,guard?:()=>void):Promise<ClaudeChildRecord>{
+export async function stopClaudeChild(home:string,record:ClaudeChildRecord,handoffId?:string,idle?:IdleStop,guard?:()=>void,commit?:()=>void):Promise<ClaudeChildRecord>{
   record=currentChildState(record);
+  if(idle&&!record.idleStop)throw new BridgeError('claude_idle_stop_unsupported','当前 Claude worker 不支持核验空闲边界后停止，已保留原会话。');
   if(await alive(record.worker)){
-    try{const result=await childCall<ClaudeChildRecord>(home,record,'stop',{...(handoffId?{handoffId}:{}),...(idle&&record.idleStop?{idle}:{})},12000,guard);
+    try{const result=await childCall<ClaudeChildRecord>(home,record,'stop',{...(handoffId?{handoffId}:{}),...(idle?{idle}:{})},12000,commit??guard);
       if(!await waitDead([result.worker,result.wrapper,result.native]))throw new BridgeError('claude_child_stopping','Claude 托管进程尚未完全退出，未启动前台副本。');await stopProcess(home,result,result.worker,guard);return result;
     }catch(error){if(record.phase!=='failed'||!await waitDead([record.worker,record.wrapper,record.native]))throw error;}
   }
+  if(idle)throw new BridgeError('claude_idle_stop_unverified','Claude worker 已离开核验过的空闲边界，未提交停止。');
   if(record.foreground&&await alive(record.foreground))throw new BridgeError('process_owned_by_user','原生前台窗口仍在运行，未停止用户窗口。');
   for(const identity of [record.native,record.wrapper,record.worker])if(identity){
     const ownership=childProcessOwnership(home,record,identity);

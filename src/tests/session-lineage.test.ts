@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { Store } from '../storage/store.js';
 import { Questions } from '../integration/mcp/questions.js';
-import { registrationWindow } from '../integration/hooks/session-bindings.js';
+import { claudeRecoveryBoundary, registrationWindow } from '../integration/hooks/session-bindings.js';
 import { hook } from '../integration/hooks/hook-control.js';
 import { mod, type ModExecution } from '../integration/mod/mod-control.js';
 import { claudeRegistration } from '../hosts/claude/identity.js';
+import { atomicJson } from '../shared/files.js';
+import { PACKAGE_ROOT } from '../shared/package-location.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {type Actor,type Host,type RegisterInput} from '../types.js';
 import { fixture } from './support/broker-fixture.js';
@@ -20,6 +24,12 @@ function window(host:Host,sessionId:string,pid:number,extra:Partial<RegisterInpu
 function actor(store:Store,peerId:string,callId='call'):Actor{
   const peer=store.peer(peerId),binding=store.bindings.current(peerId)!;
   return{host:peer.host,sessionId:peer.sessionId!,callId,binding:{key:binding.key,epoch:binding.epoch}};
+}
+
+function publishClaudeSession(configHome:string,pid:number,procStart:string,sessionId:string){
+  const directory=path.join(configHome,'sessions'),record={sessionId,cwd:configHome,pid,procStart};
+  mkdirSync(directory,{recursive:true});atomicJson(path.join(directory,pid+'.json'),record);
+  return record;
 }
 
 test('会话索引只缩小候选，不能用与成员记录不符的身份接续会话',t=>{
@@ -209,24 +219,61 @@ test('经典钩子新激活租约后仍接受同一次 Claude 恢复的较早 Mo
   assert.equal(store.bindings.current(peer.id)?.lifecycleBoundaryAt,1190);
 });
 
-for(const first of ['经典入口','Mod'])test('Claude 切回同名会话时接纳早于经典结束进程的实际启动：'+first,t=>{
-  const store=new Store(':memory:');t.after(()=>store.close());
-  let now=1000;t.mock.method(Date,'now',()=>now);
-  const peer=store.register(window('claude','before',10)),old=actor(store,peer.id);
-  now=1200;store.register(window('claude','between',10,{contextStart:true,boundaryStartedAt:1170}));
+for(const first of ['经典入口','Mod'])test('Claude 切回同名会话时双入口保留旧租约的结束边界：'+first,async t=>{
+  const {store,broker,x}=fixture(t),configHome=path.join(broker.home,'rotate'),pid=process.pid,procStart='native-rotation',inbox='rotation-inbox';
+  const processProof={pid,parentPid:process.ppid,name:'claude',startedAt:procStart};
+  const publish=(sessionId:string)=>({pid,native:processProof,record:publishClaudeSession(configHome,pid,procStart,sessionId)});
+  const request:ModExecution['request']=async<T>(method:string,params:unknown)=>broker.dispatch(method,params) as Promise<T>;
+  const classic=(identity:ReturnType<typeof publish>,startedAt:number)=>hook('claude',{hook_event_name:'SessionStart',session_id:identity.record.sessionId,source:'resume'},()=>{},
+    {home:broker.home,startedAt,claude:{identity,address:inbox,configHome},call:request});
+  const modStart=(identity:ReturnType<typeof publish>,startedAt:number)=>mod({operation:'state',sessionId:identity.record.sessionId,inbox,contextStart:true,boundary_started_at:startedAt,state:'ready'},
+    {home:broker.home,configHome,identity,request});
+  const base=Date.now();let now=base+1000;t.mock.method(Date,'now',()=>now);
+  const initial=publish('before'),peer=await request<{id:string}>('register',claudeRegistration(initial,inbox,false,{configHome})),old=actor(store,peer.id);
+  store.pair(peer.id,x.id);
+  now=base+1200;await classic(publish('between'),base+1170);
   const between=store.bindings.current(peer.id)!;
 
-  now=1410;assert.equal(store.endBoundContext(between,'switch',1400),true);
-  now=1460;
-  const start=(boundaryStartedAt:number)=>store.register(window('claude','before',10,{contextStart:true,boundaryStartedAt}));
-  assert.throws(()=>start(1199),{code:'stale_context'});
-  for(const at of first==='经典入口'?[1450,1350]:[1350,1450])assert.equal(start(at).id,peer.id);
+  now=base+1310;assert.equal(store.endBoundContext(between,'switch',base+1300),true);
+  now=base+1350;const resumedIdentity=publish('before');
+  now=base+1460;
+  await assert.rejects(modStart(initial,base+1299),{code:'stale_context'});
+  const order=first==='经典入口'?[()=>classic(resumedIdentity,base+1450),()=>modStart(resumedIdentity,base+1350)]:
+    [()=>modStart(resumedIdentity,base+1350),()=>classic(resumedIdentity,base+1450)];
+  for(const start of order)await start();
   const resumed=store.bindings.current(peer.id)!;
   assert.equal(resumed.sessionId,'before');assert.notEqual(resumed.epoch,old.binding!.epoch);
   assert.equal(store.bindings.lineage(peer.id).at(-1)?.reason,'switch');
-  assert.throws(()=>start(1199),{code:'stale_context'});
+  await assert.rejects(modStart(initial,base+1299),{code:'stale_context'});
   assert.throws(()=>store.resolve(old),{code:'stale_context'});
-  assert.equal(store.endBoundContext(between,'switch',1400),false);
+  assert.equal(store.endBoundContext(between,'switch',base+1300),false);
+});
+
+test('Claude 跨进程登记迟到时不能把已离开的原生对话再次登记为当前并改变忙闲',async t=>{
+  const {store,broker,x}=fixture(t),configHome=path.join(broker.home,'delayed'),pid=process.pid,procStart='native-delayed',inbox='delayed-inbox';
+  const native={pid,parentPid:process.ppid,name:'claude',startedAt:procStart};
+  const publish=(sessionId:string)=>({pid,native,record:publishClaudeSession(configHome,pid,procStart,sessionId)});
+  const request:ModExecution['request']=async<T>(method:string,params:unknown)=>broker.dispatch(method,params) as Promise<T>;
+  const base=Date.now();let now=base+1000;t.mock.method(Date,'now',()=>now);
+  const peer=await request<{id:string}>('register',claudeRegistration(publish('departed'),inbox,false,{configHome}));store.pair(peer.id,x.id);
+  const departed=store.bindings.current(peer.id)!;
+  now=base+1350;const delayed=publish('delayed-start');
+
+  now=base+1370;
+  const control=await import(pathToFileURL(path.join(PACKAGE_ROOT,'plugins/claude/hooks/mod-control.js')).href);
+  const captured=await control.captureContext({session:{id:async()=> 'current-start',cwd:async()=>configHome},env:{get:async()=>inbox}});
+  assert.equal(captured.sessionId,'current-start');assert.equal(captured.contextStart,true);
+  now=base+1410;assert.equal(store.endBoundContext(departed,'switch',base+1400),true);
+  now=base+1460;
+  const state=(identity:ReturnType<typeof publish>,startedAt:number)=>mod({operation:'state',sessionId:identity.record.sessionId,inbox,contextStart:true,boundary_started_at:startedAt,state:'busy'},
+    {home:broker.home,configHome,identity,request});
+  await assert.rejects(state(delayed,base+1350),{code:'stale_context'});
+  assert.equal(store.bindings.current(peer.id)?.sessionId,'departed');assert.equal(store.bindings.current(peer.id)?.transitioning,true);
+  assert.notEqual(store.peer(peer.id).state,'busy');
+  const latest=publish(captured.sessionId);
+  await assert.rejects(state(delayed,base+1350),{code:'stale_context'});
+  await state(latest,base+1405);
+  assert.equal(store.bindings.current(peer.id)?.sessionId,'current-start');assert.equal(store.peer(peer.id).state,'busy');
 });
 
 test('旧 Claude 租约可自动收敛首次启动的双入口，已切换的旧边界保持有效',t=>{
@@ -239,6 +286,11 @@ test('旧 Claude 租约可自动收敛首次启动的双入口，已切换的旧
   assert.equal(store.register(window('claude','before-migration',11,{contextStart:true,boundaryStartedAt:940})).id,initial.id);
   assert.equal(store.bindings.current(initial.id)?.lifecycleBoundaryAt,950);
   assert.equal(store.bindings.current(initial.id)?.contextStartFloorAt,0);
+  const firstSuccessor=store.register(window('claude','first-successor',11,{contextStart:true,boundaryStartedAt:now}));
+  const inherited=store.bindings.current(firstSuccessor.id)!;
+  store.bindings.save({...inherited,contextStartFloorAt:now});
+  assert.equal(store.register(window('claude','first-successor',11,{contextStart:true,boundaryStartedAt:now-1})).id,firstSuccessor.id);
+  assert.equal(store.bindings.current(firstSuccessor.id)?.contextStartFloorAt,0);
   const peer=store.register(window('claude','legacy-start',10)),current=store.bindings.current(peer.id)!;
   const {contextStartFloorAt:_missing,...legacy}=current;
   store.bindings.save({...legacy,lifecycleBoundaryAt:1050});
@@ -250,12 +302,30 @@ test('旧 Claude 租约可自动收敛首次启动的双入口，已切换的旧
   assert.equal(store.bindings.current(peer.id)?.lifecycleBoundaryAt,1080);
 });
 
+test('旧版显式下界加后继启动可恢复已知 Claude 会话，后续启动观察不改写恢复起点',t=>{
+  const store=new Store(':memory:');t.after(()=>store.close());
+  let now=1000;t.mock.method(Date,'now',()=>now);
+  const peer=store.register(window('claude','resumed',10));
+  now=1100;store.register(window('claude','other',10,{contextStart:true,boundaryStartedAt:1090}));
+  now=1200;store.register(window('claude','resumed',10,{contextStart:true,boundaryStartedAt:1180}));
+  const current=store.bindings.current(peer.id)!,{contextRecoveryStartedAt:_start,...legacy}=current;
+  store.bindings.save(legacy);
+  const proof=()=>claudeRecoveryBoundary(store.bindings.get(current.key)!);
+  assert.deepEqual(proof(),{floorAt:1100,startedAt:1180});
+  now=1250;store.register(window('claude','resumed',10,{contextStart:true,boundaryStartedAt:1240}));
+  assert.equal(store.bindings.current(peer.id)?.lifecycleBoundaryAt,1240);
+  assert.deepEqual(proof(),{floorAt:1100,startedAt:1180});
+  assert.throws(()=>store.register(window('claude','resumed',10,{contextStart:true,boundaryStartedAt:1099})),{code:'stale_context'});
+});
+
 test('没有窗口租约的旧 Claude 结束请求不能结束恢复同一会话的新原生窗口',t=>{
   const store=new Store(':memory:');t.after(()=>store.close());
   const peer=store.register(window('claude','shared',10)),old=actor(store,peer.id);
+  store.updatePeer(peer.id,{owner:'nxbridge'});store.endContext(old,'switch');
   store.adopt(peer.id,window('claude','shared',11,{contextStart:true}));
   const replacement=store.bindings.current(peer.id)!;
   assert.notEqual(replacement.epoch,old.binding!.epoch);
+  assert.equal(replacement.contextStartFloorAt,0);assert.equal(replacement.contextEndAt,undefined);assert.equal(replacement.transitioning,false);
   assert.equal(store.endContext({host:'claude',sessionId:'shared',callId:'bare-end'},'switch'),false);
   assert.throws(()=>store.endContext(old,'switch'),{code:'stale_context'});
   assert.deepEqual(store.bindings.current(peer.id),replacement);

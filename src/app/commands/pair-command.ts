@@ -31,22 +31,22 @@ export function startupPending(result:PairResult):string|undefined{
 }
 export async function pairCommand(args:string[]):Promise<void>{
   if(args[0]==='--restore'){
-    if(args.length!==2||!args[1]||args[1].startsWith('-'))throw new BridgeError('invalid_arguments','用法：nxbridge pair --restore <原配对ID>。');
+    if(args.length!==2||!args[1]||args[1].startsWith('-'))throw new BridgeError('invalid_arguments','用法：nxbridge pair --restore <原配对 ID>。');
     const restored=await brokerCall<PairResult&{pair_id:string}>('pair.restore',{pair_id:args[1]},{mutation:true,timeout:90000});stdout.write('已恢复原配对 '+restored.pair_id+(startupPending(restored)??'，继续使用原成员和会话。\n'));return;
   }
   const inventory=await brokerCall<Inventory>('pair.inventory'),pick=(flag:string)=>{const index=args.indexOf(flag);return index<0?undefined:args[index+1];};
   const resolve=(host:Host,selector:string)=>resolvePairMember(inventory,host,selector);
   const claude=pick('--claude'),codex=pick('--codex');
   if(claude||codex){
-    if(!claude||!codex)throw new BridgeError('invalid_arguments','用法：nxbridge pair --claude <窗口编号、成员ID或会话ID> --codex <窗口编号、成员ID或会话ID> [--replace]。');
+    if(!claude||!codex)throw new BridgeError('invalid_arguments','用法：nxbridge pair --claude <窗口编号、成员 ID 或会话 ID> --codex <窗口编号、成员 ID 或会话 ID> [--replace]。');
     const c=resolve('claude',claude),x=resolve('codex',codex),result=await brokerCall<PairResult&{restored_members?:{host:Host;name:string}[]}>('pair',{claude:c,codex:x,replace:args.includes('--replace')},{mutation:true,timeout:90000});
     const pending=startupPending(result);if(pending){stdout.write('配对已完成'+pending);return;}
     stdout.write(result.restored_members?.length?'配对已完成，'+result.restored_members.map(member=>`之前的后台 ${hostLabel(member.host)}「${member.name}」会在后台接着原来的会话运行`).join('；')+'。\n':'配对已完成。\n');return;
   }
   if(args.length)throw new BridgeError('invalid_arguments','在原生 Codex 窗口输入 nxbridge pair 和四位配对码；终端配对用 --claude 和 --codex。');
   stdout.write(formatPairInventory(inventory));
-  if(!stdin.isTTY){stdout.write('用法：nxbridge pair --claude <窗口编号、成员ID或会话ID> --codex <窗口编号、成员ID或会话ID> [--replace]。\n');return;}
-  if(inventory.members.length<2){stdout.write(inventory.previous_partners?.length?'可按编号配对的窗口不够。要接回之前的后台搭档，用 nxbridge pair --claude <编号或ID> --codex <ID>，ID 见上面的列表。\n':'没有可配对的窗口。在项目目录里打开 Claude 或 Codex 后再试。\n');return;}
+  if(!stdin.isTTY){stdout.write('用法：nxbridge pair --claude <窗口编号、成员 ID 或会话 ID> --codex <窗口编号、成员 ID 或会话 ID> [--replace]。\n');return;}
+  if(inventory.members.length<2){stdout.write(inventory.previous_partners?.length?'可按编号配对的窗口不够。要接回之前的后台搭档，用 nxbridge pair --claude <编号或 ID> --codex <ID>，ID 见上面的列表。\n':'没有可配对的窗口。在项目目录里打开 Claude 或 Codex 后再试。\n');return;}
   const input=createInterface({input:stdin,output:stdout});
   try{
     const line=(await input.question('输入要配对的两个编号（例如 1 2），直接回车取消：')).trim();if(!line)return;

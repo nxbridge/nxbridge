@@ -11,7 +11,7 @@ import { collectRuntimeNotices, acknowledgeRuntimeNotice } from '../../broker/he
 import { configurationArguments } from '../../config/config-in-host.js';
 import { formatStatus } from '../mcp/presentation.js';
 import { deliveryClockView, modelCheckpointResult, modelConfigResult, modelRecoveryResult, profileClockView } from '../mcp/model-output.js';
-import { claudeHumanPromptSchema, claudeTurnCompletedSchema, claudeTurnStopSchema, modContextSchema, modMonitorAdmission, modResponse } from './mod-protocol.js';
+import { claudeHumanPromptSchema, claudeTurnCompletedSchema, claudeTurnStopSchema, modContextRecoverySchema, modContextSchema, modMonitorAdmission, modResponse } from './mod-protocol.js';
 import { openModReadReceipt, readModReadReceipt } from './mod-read-receipt.js';
 import { queueRuntimeNotice } from '../../broker/health/runtime-notice-delivery.js';
 import { claudeObservedPermission } from '../../hosts/claude/claude-inbound.js';
@@ -98,6 +98,11 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   if(nativeSession)registration.endpoint.nativeSession=nativeSession;
   const native={pid:identity.pid,procStart:registration.endpoint.procStart!};
   const binding=modContextSchema.shape.binding.parse(input.binding);
+  if(input.operation==='context-recovery-check'){
+    if(input.contextStart!==true||input.agentId||input.via)return{};
+    return rawRequest('mod.context-recovery.check',{session_id:identity.record.sessionId,credential:input.read_credential,binding,
+      boundary_started_at:input.boundary_started_at,completed_at:input.completed_at},{start:false,timeout:3500});
+  }
   if(input.operation==='monitor-enqueue')return queueRuntimeNotice(home,identity.record.sessionId,native,z.object({key:z.string(),epoch:z.string()}).parse(binding),z.string().min(1).parse(input.inbox),z.string().min(1).max(128).parse(input.notice_id),z.string().regex(/^[a-f0-9]{16}$/).parse(input.mod_revision),observation||decision?permission:undefined);
 
   const passive=['register','prompt','state','observe','tip-agent','tip-sync','ref-capture','turn-stop-check','turn-completed','native-user-status'].includes(input.operation);
@@ -114,8 +119,11 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   registration.contextStart=input.operation==='context-start'||input.contextStart===true;
   if(registration.contextStart)registration.boundaryStartedAt=z.number().finite().optional().parse(input.boundary_started_at)??performance.timeOrigin;
   if(binding)registration.expectedBinding=binding;
+  if(input.operation==='context-start'&&input.recovery_boundary!==undefined)registration.expectedContextRecovery=modContextRecoverySchema.parse(input.recovery_boundary);
   if(['reset','switch','fork','unknown'].includes(input.contextReason))registration.contextReason=input.contextReason;
-  const registered=await request<{binding?:Actor['binding'];owner?:'user'|'nxbridge'}>('register',{...registration,mod_operation:input.operation,...(input.mod_diagnostics?{mod_diagnostics:input.mod_diagnostics}:{}),...(input.question_diagnostics?{question_diagnostics:input.question_diagnostics}:{})});
+  const registered=await request<{binding?:Actor['binding'];owner?:'user'|'nxbridge'}>('register',{...registration,mod_operation:input.operation,
+    ...(registration.contextStart&&!input.agentId&&!input.via&&input.context_recovery_credential?{contextRecoveryCredential:input.context_recovery_credential}:{}),
+    ...(input.mod_diagnostics?{mod_diagnostics:input.mod_diagnostics}:{}),...(input.question_diagnostics?{question_diagnostics:input.question_diagnostics}:{})});
 
   if(!execution&&(registration.contextStart||input.operation==='register'&&!Object.hasOwn(input,'contextStart')))try{await request('launch.capture',await currentLaunchCapture('claude',identity.record.sessionId,{pid:identity.pid,procStart:identity.native.startedAt}));}catch(error){process.stderr.write('nxbridge 启动环境登记：'+describeError(error)+'\n');}
   const actor:Actor={host:'claude',sessionId:identity.record.sessionId,callId:typeof input.callId==='string'?input.callId:randomUUID(),...(registered.binding?{binding:registered.binding}:{}),...(typeof input.turnId==='string'?{turnId:input.turnId}:{})};
@@ -201,7 +209,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     case'ref-expand':return request('ref.expand',{actor,text:input.text});
     case'tip-agent':return request('tip.agent',{actor,text:input.text});
     case'tip-sync':return request('tip.sync',{actor,usage:input.usage,compaction:input.compaction});
-    case'reload-attempt':return request('mod.reload.attempt',{actor,attempt_id:input.attempt_id,target_revision:input.target_revision},{mutation:true});
+    case'reload-attempt':return request('mod.reload.attempt',{actor,attempt_id:input.attempt_id,target_revision:input.target_revision,update:input.update},{mutation:true});
     case'ref-capture':{
       const agents=z.array(z.object({id:z.string(),parentId:z.string().optional()})).parse(input.agents);
       let id=z.string().parse(input.agent_id);const seen=new Set<string>();

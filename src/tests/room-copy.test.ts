@@ -210,7 +210,7 @@ test('推荐的模型或推理强度不可用时，成员行写明已沿用当�
   assert.equal(line(['model','effort'],'gemini-3-flash'),'成员：Gemini · 就绪 · 没有可用的推荐模型和推理强度，沿用当前设置（gemini-3-flash）');
   assert.equal(line([]),'成员：Gemini · 就绪');
   const rooms=[{id:'r1',kind:'room',paused:false,members:[{member_id:'g1',name:'Gemini',host:'agy',state:'ready',unavailable_recommendations:['model']}]}];
-  assert.match(formatGlobalRoomRows(rooms)[0]!,/成员：Gemini · 就绪 · 没有可用的推荐模型，沿用当前设置$/);
+  assert.match(formatGlobalRoomRows(rooms)[0]!,/成员：Gemini · 就绪 · 没有可用的推荐模型，沿用当前设置 · ID g1$/);
 });
 
 test('要用户定的问题：状态写明转到了哪个窗口，或因为确定不了用户窗口先保存着；过期的不列',()=>{
@@ -238,7 +238,7 @@ test('全局状态：房间段落接在配对后，成员不算未配对窗口�
   assert.equal(formatGlobalStatus(base),'暂无配对。\n未配对主窗口：3；选择窗口：nxbridge pair；完整记录：nxbridge status --json\n');
   const rooms=[{id:'r1',kind:'room',paused:false,members:roomStatus.members,agy:roomStatus.agy}];
   const text=formatGlobalStatus({...base,rooms});
-  assert.match(text,/^房间 1 · C:\\work\\p\n成员：Codex · 工作中\n成员：Claude · 就绪\n成员：Gemini · 离线 · Gemini 的额度暂时用完了/);
+  assert.match(text,/^房间 1（r1） · C:\\work\\p\n成员：Codex · 工作中 · ID x1\n成员：Claude · 就绪 · ID c1\n成员：Gemini · 离线 · Gemini 的额度暂时用完了/);
   assert.match(text,/未配对主窗口：0；/);
   assert.deepEqual(formatGlobalRoomRows(undefined),[]);
 });

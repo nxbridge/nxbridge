@@ -62,12 +62,13 @@ export async function openModReadReceipt(home:string,configHome:string,identity:
 }
 
 
-export function readModReadReceipt(home:string,raw:unknown):ModReadReceipt{
+export function readModReadReceipt(home:string,raw:unknown,localOnly=false):ModReadReceipt{
   const parsed=credentialSchema.safeParse(raw);if(!parsed.success)unavailable();
   const credential=parsed.data;
   try{
     const receipt=readReceipt(filename(home,credential.id));
     if(receipt.home!==normalizedHome(home)||!sameModReadSecret(receipt.secret,credential.secret))unavailable();
+    if(localOnly&&(!path.isAbsolute(receipt.configHome)||process.platform==='win32'&&/^(?:\\\\|\/\/)/.test(receipt.configHome)))unavailable();
 
     if(receipt.protocol===1&&readJson<{id:string}>(activationFile(home,receipt.windowId!)).id!==receipt.id)unavailable();
     assertClaudeSession(receipt.configHome,receipt.sessionId,receipt.native);

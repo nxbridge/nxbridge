@@ -26,6 +26,7 @@ import {SILENCE_MS} from '../broker/health/turn-health.js';
 import {AgyRoomRuntime,type AgyRoomPorts} from '../broker/rooms/agy-runtime.js';
 import {RoomRuntime,claimRoomBatch,saveRoomBatch} from '../broker/rooms/runtime.js';
 import {RoomServices} from '../broker/rooms/services.js';
+import {IMAGE_LIMITS} from '../media/contracts.js';
 import {AGY_PROMPT_BATCH_CUTOFF_KEY} from '../storage/settings.js';
 import {randomUUID} from 'node:crypto';
 import {agyTaskContext} from '../broker/rooms/agy-context.js';
@@ -3444,4 +3445,95 @@ test('review 3f396212 回归：部分 CAS 失败副本在同次 settle 转 unkno
   assert.equal(await roomRuntime.reconcile(agyPeer),true);
   assert.equal(f.store.rooms.deliveryFor(delayed.id,agy.peerId)?.state,'contextObserved','文件增长后巡检立即放行并收敛迟到副本');
   assert.equal(dbScanCalls,2);
+});
+
+test('W2b 必选信封回归：post-cutoff 贴近上限首条保留完整正文与 prompt_batch + roomBatch，传输 unknown 后按精确批次正向收敛',async t=>{
+  const f=brokerFixture(t);
+  const agy=f.store.updatePeer(f.store.register(registration('agy','g-near',{cwd:f.c.cwd,name:'Gemini'})).id,{owner:'nxbridge'});
+  const room=f.store.rooms.create([f.c.id,agy.id],{kind:'room'});
+  const agyMember=f.store.rooms.membership(room.id,agy.id)!;
+  const cutoff=Date.now()-60_000;
+  f.store.setSetting(AGY_PROMPT_BATCH_CUTOFF_KEY,cutoff);
+  const agyAppData=path.join(f.broker.home,'.gemini','antigravity-cli');
+  mkdirSync(agyAppData,{recursive:true});
+  const route:AgyRoute={roomId:room.id,memberId:agy.id,membershipId:agyMember.id,generation:'gen-near',sessionId:'g-near'};
+  const transcriptRoot=pinAgyTranscriptRoot(agyAppData);
+  const prompts:string[]=[];
+  let failUnknown=false;
+  const fakeAgy={
+    bindRoomEvents:()=>{},
+    ownedSession:()=>route.sessionId,
+    previousProcessState:async()=>'none' as const,
+    openOwned:async()=>({route,capabilities:{protocolVersion:1,loadSession:true,resumeSession:false,closeSession:true,images:false},state:'ready' as const,permission:'bypass' as const,transcriptRoot}),
+    activateOwned:()=>{},
+    ownedProcess:()=>({pid:process.pid,startedAt:'s'}),
+    modelProfile:()=>({model:'gemini-4-neon',effort:'medium'}),
+    roomProfile:()=>({model:'gemini-4-neon',effort:'medium'}),
+    contextRecoveryNeeded:()=>false,
+    heldRecovery:()=>undefined,
+    sendOwned:async(_r:AgyRoute,input:AgyPromptInput)=>{
+      if(!input.beforeSubmit())return{state:'cancelled' as const,stopReason:'cancelled'};
+      const packetText=input.content.at(-1)?.type==='text'?(input.content.at(-1) as {text:string}).text:'';
+      prompts.push(packetText);
+      if(failUnknown){
+        await input.receipt({state:'unknown',code:'http2_timeout'});
+        return{state:'unknown' as const,code:'http2_timeout'};
+      }
+      await input.receipt({state:'observed',stopReason:'end_turn'});
+      return{state:'observed' as const,stopReason:'end_turn'};
+    },
+    closeOwned:async()=>true,
+    disconnectOwned:async()=>{},
+    replyNative:async()=>{},
+    compactIdle:async()=>false,
+    promptInProgress:()=>false,
+    transcriptPath:()=>undefined,
+  };
+  let userWindow:'background'|'here'='background';
+  const services=new RoomServices(f.store,{...f.broker.config,agyBinary:process.execPath},{claude:f.claude,codex:f.codex,agy:fakeAgy} as unknown as Adapters,f.broker.home,{
+    allowed:()=>true,recover:async()=>{},body:m=>m.body,codexDirectCapable:()=>false,
+    codexTransport:()=>{throw new Error('unused');},wakeCodex:async()=>false,wake:()=>{},wakeWork:work=>work,
+    authorizeOrigin:()=>undefined,userRequest:()=>{},userRequestEnded:()=>{},deliveryHeld:()=>{},
+    memberViews:()=>[
+      {member_id:f.c.id,membership_id:f.store.rooms.membership(room.id,f.c.id)!.id,host:'claude',name:'Claude',address:'Claude',reply_syntax:'in_reply_to=<id>',state:'ready',enabled:true,model:'claude-opus-5-5',model_family:'claude',user_window:userWindow},
+      {member_id:agy.id,membership_id:agyMember.id,host:'agy',name:'Gemini',address:'Gemini',reply_syntax:'in_reply_to=<id>',state:'ready',enabled:true,model:'gemini-4-neon',model_family:'gemini',user_window:'background'},
+    ],
+  });
+  t.after(()=>services.stop(false));
+
+
+  const warm=f.store.rooms.accept({roomId:room.id,expectedRevision:room.revision,senderId:f.c.id,callId:'w1',body:'warmup',
+    contentType:'text',attachments:[],intent:'message',broadcast:false,addressees:[{peerId:agy.id,replyRequired:false}],replySource:'explicit'}).message;
+  services.agy.poll();
+  await until(()=>f.store.rooms.deliveryFor(warm.id,agy.id)?.state==='contextObserved');
+
+
+  userWindow='here';
+  failUnknown=true;
+  const nearBody='x'.repeat(IMAGE_LIMITS.textBytes-240);
+  const near=f.store.rooms.accept({roomId:room.id,expectedRevision:room.revision,senderId:f.c.id,callId:'w2',body:nearBody,
+    contentType:'text',attachments:[],intent:'message',broadcast:false,addressees:[{peerId:agy.id,replyRequired:false}],replySource:'explicit'}).message;
+  assert.ok(near.createdAt>=cutoff,'消息必须位于 post-cutoff 区间，排除旧版 cutoff 兜底');
+  services.agy.poll();
+  await until(()=>f.store.rooms.deliveryFor(near.id,agy.id)?.state==='unknown');
+  assert.equal(prompts.length,2);
+  const parsed=JSON.parse(prompts[1]!) as {prompt_batch?:string;member_facts?:unknown;messages:{message:string}[]};
+  assert.equal(parsed.member_facts,undefined,'贴近上限时应优先裁掉 member_facts');
+  assert.match(parsed.prompt_batch??'',/^[0-9a-f-]{36}$/i,'post-cutoff 贴近上限首条必须保留 prompt_batch');
+  assert.equal(parsed.messages[0]?.message,nearBody,'原信正文必须完整保留');
+  const persistedBatches=f.store.roomBatches<{id:string;claims:{id:string;claim:{attempts:number;epoch:string}}[]}>(agyMember.id,'agy');
+  assert.ok(persistedBatches.some(b=>b.batch.id===parsed.prompt_batch&&b.batch.claims.some(c=>c.id===near.id&&c.claim.attempts===1&&c.claim.epoch===route.generation)),'必须持久化精确 claim+epoch 的 roomBatch 索引');
+
+
+  const logsDir=path.join(transcriptRoot!.realRoot,'brain','g-near','.system_generated','logs');
+  mkdirSync(logsDir,{recursive:true});
+  appendFileSync(path.join(logsDir,'transcript_full.jsonl'),JSON.stringify({
+    step_index:2,source:'USER_EXPLICIT',type:'USER_INPUT',status:'DONE',
+    content:`<USER_REQUEST>\n${prompts[1]!}\n</USER_REQUEST>`,
+  })+'\n');
+  assert.equal(await services.runtime.reconcile(f.store.peer(agy.id)),true);
+  const settled=f.store.rooms.deliveryFor(near.id,agy.id);
+  assert.equal(settled?.state,'contextObserved','post-cutoff 贴近上限副本必须在 transcript 落盘后正向收敛');
+  assert.equal(settled?.evidence,'原生宿主确认房间原文进入同一会话。','必须通过精确批次 observed 回执收敛');
+  assert.ok(!settled?.evidence?.startsWith('AGY legacy USER_INPUT'),'post-cutoff 副本绝不走 legacy USER_INPUT 路径');
 });

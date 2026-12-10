@@ -269,6 +269,9 @@ test('仅固定交接拒绝原因进入公开失败消息，其他异常正文�
     assert.equal(failure.code,'handoff_rejected');assert.equal(failure.message,error.message);
   }
   assert.deepEqual(brokerUpdateFailure('preflight',{code:'private-secret-token',message:'不应回显'}),{phase:'preflight',message:'无法核验本次协调器交接。'});
+  const failure=brokerUpdateFailure('preflight',{code:'bootstrap_context_unavailable',message:'private-secret-token'});
+  assert.equal(failure.code,'bootstrap_context_unavailable');assert.match(failure.message,/普通 PowerShell.*nxbridge update/);
+  assert.doesNotMatch(failure.message,/private-secret-token/);
 });
 
 test('准备拒绝在公开 RPC 保留旧文案，并单独携带可验证的原因',async t=>{

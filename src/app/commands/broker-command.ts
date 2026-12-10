@@ -94,7 +94,7 @@ export async function repairCommand(args:string[],home=bridgeHome()):Promise<unk
     const arg=args[i];
     if(arg==='--apply'&&!apply){apply=true;continue;}
     if(arg==='--member'&&!member&&args[i+1]&&!args[i+1]!.startsWith('-')){member=args[++i];continue;}
-    throw new BridgeError('invalid_arguments','用法为 nxbridge repair [--member <托管成员ID>] [--apply]。');
+    throw new BridgeError('invalid_arguments','用法为 nxbridge repair [--member <托管成员 ID>] [--apply]。');
   }
   if(member)return brokerCall('runtime.repair',{peer_id:member,apply},{home,start:false,mutation:apply,timeout:30000});
   const initial=await observe(home);

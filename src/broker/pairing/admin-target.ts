@@ -13,7 +13,7 @@ export async function administrativeTarget(args:string[]):Promise<TargetSelector
   const result:TargetSelector={};
   for(let i=0;i<args.length;i++){
     const key=fields[args[i] as keyof typeof fields],value=args[++i];
-    if(!key||!value||value.startsWith('-')||Object.keys(result).length)throw new BridgeError('invalid_arguments','目标只能指定一项：--pair <配对ID>、--member <成员ID> 或 --session <会话ID>。');
+    if(!key||!value||value.startsWith('-')||Object.keys(result).length)throw new BridgeError('invalid_arguments','目标只能指定一项：--pair <配对 ID>、--member <成员 ID> 或 --session <会话 ID>。');
     result[key]=value;
   }
   if(Object.keys(result).length)return result;

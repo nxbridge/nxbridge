@@ -173,7 +173,7 @@ export function modelStatus(status:any):Record<string,unknown>{
   const agyEnrollment=status.agy_enrollment?{...status.agy_enrollment,
     ...(status.agy_enrollment.status_text?{status_text:{en:status.agy_enrollment.status_text.en}}:{})}:undefined;
   if(status.room?.kind==='room')return{room:status.room,room_id:status.room_id,roster_revision:status.roster_revision,
-    members:status.members,self_member_id:status.self_member_id,capabilities:status.capabilities,
+    members:status.members?.map(({claude_context_hold,...member}:any)=>({...member,...(claude_context_hold?{claude_context_hold:{en:claude_context_hold.en}}:{})})),self_member_id:status.self_member_id,capabilities:status.capabilities,
     ...(status.permission_edges?.length?{permission_edges:status.permission_edges}:{}),
     ...(status.lines?{lines:status.lines}:{}),...(status.native_requests?.length?{native_requests:status.native_requests}:{}),
     ...(status.outbound?{outbound:{recipients:status.outbound.recipients,recent:status.outbound.recent,
@@ -194,6 +194,7 @@ export function modelStatus(status:any):Record<string,unknown>{
     return{...facts,message,...(action?{action:{owner:action.owner,text:message}}:{})};
   })};
   const peer=(p:any,self=false)=>({member_id:p.id,session_id:p.sessionId,enabled:p.enabled!==false,
+    ...(p.claude_context_hold?{claude_context_hold:{en:p.claude_context_hold.en}}:{}),
     ...(p.rules_gap?{rules_gap:p.rules_gap}:{}),
     ...(p.partner_profile?{partner_profile:profileClockView(p.partner_profile)}:{}),
     ...(p.recovery?{recovery:recoveryClockView(p.recovery)}:{}),

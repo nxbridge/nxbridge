@@ -3,12 +3,15 @@ import {VERSION} from '../version.js';
 import type {Host} from '../types.js';
 import type {WrapperShell} from '../hosts/shell.js';
 import {HELP_TEXT} from './help.js';
+import {guardCommandArgs} from './command-args.js';
 const print=(value:unknown)=>process.stdout.write(JSON.stringify(value,null,2)+'\n');
 const pick=(args:string[],name:string):string|undefined=>{const i=args.indexOf(name);return i<0?undefined:args[i+1];};
 async function getHost(value:unknown):Promise<Host>{const {z}=await import('zod');return z.enum(['claude','codex']).parse(value);}
 
 
 export async function dispatchCommand(command:string|undefined,args:string[]):Promise<void>{
+  const guarded=guardCommandArgs(command,args);
+  if(guarded.help){process.stdout.write(guarded.help);return;}
   switch(command){
     case 'service':{
       const {runService}=await import('../broker/service.js');
@@ -109,9 +112,11 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
     case 'open':{
       const {openPartner}=await import('../hosts/launch.js');
       const {openTarget}=await import('./commands/open-command.js');
-      if(args.includes('--interrupt')&&args[0]!=='claude')throw new BridgeError('invalid_arguments','只有 open claude 支持 --interrupt。');
-      const target=await openTarget(await getHost(args[0]),args.slice(1).filter(arg=>arg!=='--interrupt'));
-      if(target)process.exitCode=await openPartner(await getHost(args[0]),{...target,interrupt:args.includes('--interrupt')});
+      const interrupt=args.includes('--interrupt');
+      if(interrupt&&args[0]!=='claude')throw new BridgeError('invalid_arguments','只有 open claude 支持 --interrupt。');
+      const openHost=await getHost(args[0]);
+      const target=await openTarget(openHost,args.slice(1).filter(arg=>arg!=='--interrupt'),interrupt);
+      if(target)process.exitCode=await openPartner(openHost,{...target,interrupt});
       break;
     }
     case 'adopt':
@@ -122,7 +127,7 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
     }
     case 'retire':{
       const {brokerCall}=await import('../ipc/ipc.js');
-      if(args.length!==2||args[0]!=='--member'||!args[1])throw new BridgeError('invalid_arguments','用法：nxbridge retire --member <已解除配对的托管成员ID>；重新核验并回收该成员的自有后台。');
+      if(args.length!==2||args[0]!=='--member'||!args[1])throw new BridgeError('invalid_arguments','用法：nxbridge retire --member <已解除配对的托管成员 ID>；重新核验并回收该成员的自有后台。');
       print(await brokerCall('runtime.retire',{peer_id:args[1]},{mutation:true,timeout:30000}));
       break;
     }
@@ -191,7 +196,7 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
       const {restartArguments}=await import('../hosts/codex/codex-restart.js');
       const {restartCodexClient:restartCommand,readCodexRestartResult:restartResultCommand}=await import('../hosts/codex/codex-restart-client.js');
       if(args[0]==='codex'&&args[1]==='--result'){
-        if(args.length!==3||!args[2]||args[2].startsWith('-'))throw new BridgeError('invalid_arguments','用法：nxbridge restart codex --result <请求ID>。');
+        if(args.length!==3||!args[2]||args[2].startsWith('-'))throw new BridgeError('invalid_arguments','用法：nxbridge restart codex --result <请求 ID>。');
         process.stdout.write((await restartResultCommand(args[2])).text+'\n');
         break;
       }

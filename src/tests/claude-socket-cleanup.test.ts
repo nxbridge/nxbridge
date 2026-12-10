@@ -82,7 +82,7 @@ function ownedFixture(t:Parameters<typeof fixture>[0]){
   let stopped=0;
   (f.claude as any).preflightRestart=async()=>{};
   (f.claude as any).assertIdleWorkload=async()=>{};
-  (f.claude as any).release=async(_peer:Peer,guard:(agent:unknown)=>Promise<void>)=>{await guard({status:'idle',pid:endpoint.pid});stopped++;};
+  (f.claude as any).release=async(_peer:Peer,guard:(agent:unknown)=>Promise<()=>void>)=>{(await guard({status:'idle',pid:endpoint.pid}))();stopped++;};
   f.claude.probe=async()=>missing();
   return{...f,pair,peer,endpoint,stopped:()=>stopped};
 }

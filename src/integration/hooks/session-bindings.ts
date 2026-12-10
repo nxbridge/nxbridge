@@ -45,6 +45,14 @@ export class SessionBindings {
       const firstStart=binding.active&&!binding.transitioning&&boundary!==undefined&&binding.activatedAt!==undefined&&
         boundary<binding.activatedAt&&!this.priorSession(binding);
       binding.contextStartFloorAt=firstStart?0:boundary??0;
+    }else if(binding.host==='claude'&&binding.active&&!binding.transitioning&&binding.contextEndAt===undefined&&binding.contextStartFloorAt!==undefined&&binding.contextStartFloorAt!==0){
+      if(!this.priorSession(binding)){
+
+        if(binding.contextStartFloorAt<=(binding.activatedAt??0))binding.contextStartFloorAt=0;
+      }else if(binding.contextRecoveryStartedAt===undefined&&binding.lifecycleBoundaryAt!==undefined&&binding.lifecycleBoundaryAt>=binding.contextStartFloorAt){
+
+        binding.contextRecoveryStartedAt=binding.lifecycleBoundaryAt;
+      }
     }
     return binding;
   }
@@ -59,9 +67,11 @@ export class SessionBindings {
   save(binding: SessionBinding): void {
     statement(this.db,'INSERT INTO window_bindings(key,peer_id,active,data) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET peer_id=excluded.peer_id,active=excluded.active,data=excluded.data').run(binding.key, binding.peerId, Number(binding.active), JSON.stringify(binding));
   }
-  activate(identity: WindowIdentity, peerId: string, sessionId: string, reason: string, contextStartFloorAt=0): SessionBinding {
+  activate(identity: WindowIdentity, peerId: string, sessionId: string, reason: string, contextStartFloorAt=0,
+    recovery?:{startedAt:number;endedAt?:number}): SessionBinding {
     const now=Date.now(),binding: SessionBinding = { ...identity, key: windowKey(identity), peerId, sessionId, epoch: randomUUID(), active: true, transitioning: false, observedAt:now,activatedAt:now,
-      ...(identity.host==='claude'?{contextStartFloorAt}:{}) };
+      ...(identity.host==='claude'?{contextStartFloorAt}:{}),
+      ...(recovery?{contextRecoveryStartedAt:recovery.startedAt,contextEndAt:recovery.endedAt,lifecycleBoundaryAt:recovery.startedAt}:{}) };
     const previous = this.current(peerId);
     if (previous && previous.key !== binding.key) this.save({ ...previous, active: false });
     this.save(binding);
@@ -75,8 +85,6 @@ export class SessionBindings {
   acceptsBoundary(binding:SessionBinding,sessionId:string,startedAt:number,contextStart=false):boolean{
 
     if(contextStart&&binding.host==='claude'&&binding.sessionId===sessionId)return startedAt>=(binding.contextStartFloorAt??binding.lifecycleBoundaryAt??0);
-
-    if(contextStart&&binding.host==='claude'&&binding.transitioning)return startedAt>=(binding.activatedAt??0);
     if(binding.lifecycleBoundaryAt!==undefined&&startedAt<binding.lifecycleBoundaryAt)return false;
     if(binding.activatedAt===undefined||startedAt>=binding.activatedAt)return true;
 
@@ -108,4 +116,16 @@ export class SessionBindings {
     if (!b?.active || b.host !== actor.host || b.epoch !== actor.binding.epoch || b.sessionId !== actor.sessionId || b.transitioning) throw new BridgeError('stale_context', '原生窗口上下文已改变，请在当前对话重新发起操作。');
     return b;
   }
+}
+
+export function claudeRecoveryBoundary(binding:SessionBinding){
+  const {contextStartFloorAt:floorAt,contextEndAt:endedAt}=binding;
+  const startedAt=binding.contextRecoveryStartedAt??(endedAt===undefined?undefined:binding.lifecycleBoundaryAt);
+  if(binding.host!=='claude'||!binding.active||binding.transitioning||floorAt===undefined||floorAt===0||startedAt===undefined||
+    startedAt<floorAt||endedAt!==undefined&&startedAt<endedAt)return;
+  return{floorAt,startedAt,...(endedAt===undefined?{}:{endedAt})};
+}
+
+export function claudeRecoveryWorkChanged(peer:{state:string;stateSince?:number},completedAt:number):boolean{
+  return (peer.state==='busy'||peer.state==='needsHuman')&&(peer.stateSince??Infinity)>=completedAt;
 }

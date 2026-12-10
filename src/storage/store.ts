@@ -26,7 +26,7 @@ import {ROOM_SCHEMA_VERSION} from '../shared/room-schema-version.js';
 import {canTransitionDelivery,RoomLedger,type OutstandingDeliveryFact} from './rooms.js';
 import {MediaLedger} from './media.js';
 import type {CooperationMembership,RoomAttachment,RoomDelivery} from '../shared/room-model.js';
-import { hookContextMatches, registrationWindow, SessionBindings, windowKey } from '../integration/hooks/session-bindings.js';
+import { claudeRecoveryBoundary, claudeRecoveryWorkChanged, hookContextMatches, registrationWindow, SessionBindings, windowKey } from '../integration/hooks/session-bindings.js';
 import { PairSelections } from '../broker/pairing/pair-selection.js';
 import { memberEnabled } from '../broker/member-control.js';
 import type { NativeApproval } from '../hosts/claude/claude-inbound.js';
@@ -362,6 +362,14 @@ export class Store {
       const parent=input.kind==='subagent'&&input.parentId!==undefined?this.peersForSession(input.host,input.parentId).find(p=>p.id===expected?.peerId||p.rootBinding?.key===expected?.key&&p.rootBinding?.epoch===expected?.epoch):undefined;
       if(!expected?.active||expected.host!==input.host||expected.epoch!==input.expectedBinding.epoch||!native||expected.key!==windowKey(native)||(input.kind==='subagent'?!parent:expected.sessionId!==input.sessionId))throw new BridgeError('stale_context','原操作所属上下文已经改变。');
     }
+    const recovery=input.expectedContextRecovery;
+    if(recovery){
+      const boundary=binding&&claudeRecoveryBoundary(binding),peer=binding&&this.getPeer(binding.peerId);
+      if(input.kind!=='root'||!input.contextStart||!input.expectedBinding||!boundary||!peer||boundary.floorAt!==recovery.floorAt||
+        boundary.endedAt!==recovery.endedAt||boundary.startedAt!==recovery.startedAt||recovery.completedAt<boundary.startedAt||
+        recovery.completedAt>Date.now()||(input.boundaryStartedAt??-1)<recovery.completedAt||claudeRecoveryWorkChanged(peer,recovery.completedAt))
+        throw new BridgeError('stale_context','原操作所属上下文已经改变。');
+    }
     if(binding?.active&&input.boundaryStartedAt!==undefined&&!this.bindings.acceptsBoundary(binding,input.sessionId,input.boundaryStartedAt,input.contextStart))throw new BridgeError('stale_context','原生回调开始后对话已经切换，未更新新上下文。');
     let previous=adoptId?this.peer(adoptId):binding?.active?this.peer(binding.peerId):undefined;
     let pendingMcpForm:boolean|undefined;
@@ -398,6 +406,7 @@ export class Store {
     if(binding?.active&&binding.sessionId!==input.sessionId&&this.bindings.known(binding.peerId,input.sessionId)&&!input.contextStart)throw new BridgeError('stale_context','旧对话调用已经失效，请从当前原生对话重试。');
     const firstEndpoint=previous?.owner==='nxbridge'&&!this.endpoints(previous.id).length;
     const peer:Peer={...previous,id:previous?.id ?? randomUUID(),host:input.host,sessionId:input.sessionId,cwd:input.cwd,name:input.name ?? previous?.name ?? input.host,kind:input.kind ?? previous?.kind ?? 'root',parentId:input.parentId ?? previous?.parentId ?? null,owner:previous?.owner ?? 'user',state:reopen?'ready':previous?.state==='paused'?'paused':input.state ?? (previous?.state==='offline'||firstEndpoint?'ready':previous?.state) ?? 'ready',permission:input.permission&&input.permission!=='unknown'?input.permission:previous?.permission??'unknown',...runtimeProfile(previous??{},input),updatedAt:Date.now()};
+    if(recovery&&(peer.state==='needsHuman'||peer.state==='busy'))peer.state='ready';
     if(peer.kind==='subagent'&&peer.parentId){
       const native=registrationWindow({...input,kind:'root'}),root=native?this.bindings.get(windowKey(native)):undefined;
       const parents=this.peersForSession(input.host,peer.parentId).filter(p=>root?p.id===root.peerId||p.rootBinding?.key===root.key:this.endpoints(p.id).some(e=>e.address===input.endpoint.address));
@@ -410,8 +419,12 @@ export class Store {
       if(!binding?.active||binding.sessionId!==input.sessionId){
 
         const reason=input.contextReason&&input.contextReason!=='unknown'?input.contextReason:binding?.active?binding.transitionReason??'unknown':'unknown';
-        const contextStartFloorAt=binding?.active?binding.activatedAt??0:0;
-        current=this.bindings.activate(window,peer.id,input.sessionId,reason,contextStartFloorAt);
+
+        const knownClaude=binding?.active&&input.host==='claude'&&this.bindings.known(binding.peerId,input.sessionId);
+        const contextStartFloorAt=knownClaude?Math.max(binding.activatedAt??0,binding.lifecycleBoundaryAt??0):0;
+        const startAt=knownClaude&&input.contextStart&&input.boundaryStartedAt!==undefined?Math.min(input.boundaryStartedAt,Date.now()):undefined;
+        const successor=startAt!==undefined?{startedAt:startAt,endedAt:binding?.transitioning?binding.contextEndAt:undefined}:undefined;
+        current=this.bindings.activate(window,peer.id,input.sessionId,reason,contextStartFloorAt,successor);
         if(binding?.active&&binding.sessionId!==input.sessionId){
           this.rotateContext(peer.id,binding,reason);
         }
@@ -422,9 +435,12 @@ export class Store {
         const startAt=input.host==='claude'&&input.contextStart?Math.min(input.boundaryStartedAt??now,now):undefined;
         this.bindings.save({...binding,observedAt:now,transitioning,transitionReason:input.contextStart?undefined:binding.transitionReason,
 
-          ...(startAt===undefined?{}:{lifecycleBoundaryAt:Math.max(binding.lifecycleBoundaryAt??0,startAt),contextStartFloorAt:binding.contextStartFloorAt??binding.lifecycleBoundaryAt??0})});
+          ...(startAt===undefined?{}:{lifecycleBoundaryAt:Math.max(binding.lifecycleBoundaryAt??0,startAt),contextStartFloorAt:binding.contextStartFloorAt??binding.lifecycleBoundaryAt??0,
+            ...(binding.contextRecoveryStartedAt===undefined&&(binding.contextEndAt!==undefined||
+              binding.lifecycleBoundaryAt===undefined&&(binding.contextStartFloorAt??0)>0)?{contextRecoveryStartedAt:startAt}:{})})});
       }
     }
+    if(input.host==='claude'&&input.contextStart&&this.setting('claudeContextHold:'+peer.id))this.setSetting('claudeContextHold:'+peer.id,null);
     for(const old of this.endpoints(peer.id))if(old.active&&old.pid&&(!liveProcess(old.pid)||(old.pid===input.endpoint.pid&&old.mode===input.endpoint.mode&&old.epoch!==input.endpoint.epoch)))this.deactivate(peer.id,old.epoch);
     const oldEndpoint=this.endpoints(peer.id).find(e=>e.epoch===input.endpoint.epoch);
     const questionSupport=oldEndpoint?.questionSupport===true?true:input.endpoint.questionSupport??oldEndpoint?.questionSupport;
@@ -650,7 +666,7 @@ export class Store {
     if(binding){
       const now=Date.now(),endedAt=Math.min(startedAt,now);
       this.bindings.save({...binding,transitioning:true,transitionReason:reason!=='unknown'?reason:binding.transitionReason??reason,observedAt:now,
-        ...(binding.host==='claude'?{lifecycleBoundaryAt:endedAt,contextStartFloorAt:endedAt}:{})});
+        ...(binding.host==='claude'?{lifecycleBoundaryAt:endedAt,contextStartFloorAt:endedAt,contextEndAt:endedAt,contextRecoveryStartedAt:undefined}:{})});
     }
     this.selections.invalidate(peer.id);this.applyContextEnd?.(peer.id);
     if(this.onContextEnd)this.afterCommit('context_ended',()=>this.onContextEnd?.(peer.id));

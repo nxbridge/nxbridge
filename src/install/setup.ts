@@ -50,11 +50,12 @@ import { windowsHookIdentityHelper, windowsTemporaryDirectory, withWindowsIdenti
 import { registerTestDirectory } from '../process/test-processes.js';
 
 export const MARKETPLACE='nxbridge-local';
+const setupStartupWaitMs=30000;
 
 const pluginInventoryArgs=(host:Host)=>['plugin','list','--json',...(host==='codex'?['--marketplace',MARKETPLACE]:[])];
 interface ConfigChange {keyPath:string;before:unknown;after:unknown}
 interface PendingSetup {runtimeDirectory:string;buildId:string;source:string;binDirectory:string|null;commands?:Partial<Record<Host,string[]|null>>;hostHomes:Record<Host,string>;requestedHomes?:Partial<Record<Host,string>>}
-interface SetupState {version:1;changes:ConfigChange[];claudeInstalled:boolean;codexInstalled:boolean;marketplace:string;claudeMarketplace?:boolean;codexMarketplace?:boolean;disabled?:boolean;managedFiles?:ManagedFile[];cacheDirectories?:{host:Host;directory:string}[];cacheInventory?:{host:Host;directory:string;nativeVersion:string|null;observedAt:string}[];hostHomes?:Record<Host,string>;pendingSetup?:PendingSetup;brokerUpgradePending?:BrokerUpgradePending}
+interface SetupState {version:1;changes:ConfigChange[];claudeInstalled:boolean;codexInstalled:boolean;marketplace:string;claudeMarketplace?:boolean;codexMarketplace?:boolean;disabled?:boolean;managedFiles?:ManagedFile[];cacheDirectories?:{host:Host;directory:string}[];cacheInventory?:{host:Host;directory:string;nativeVersion:string|null;observedAt:string}[];hostHomes?:Record<Host,string>;pendingSetup?:PendingSetup;brokerUpgradePending?:BrokerUpgradePending;pendingReloadGuidance?:{buildId:string;reloadRequired:Record<Host,boolean>;codexPluginChanged:boolean}}
 export interface SetupServices {
   run:(host:Host,args:string[])=>Promise<string>;
   control:typeof configClient;
@@ -260,11 +261,12 @@ export type ServiceNotSwitched={reason:string;log?:string;serving:'old'|'new'|'u
 export function updateGuidance(reloadRequired:Record<Host,boolean>,hookTrustRequired?:boolean,codexTargets?:CodexUpdateTargets,codexPluginChanged=true,serviceNotSwitched?:ServiceNotSwitched):{next:string[];notice:string}{
   const trust=hookTrustRequired===true?'先做这一步：Codex 里 nxbridge 的 hook 需要重新信任才会生效。在使用同一配置目录的任意一个 Codex 窗口里打开 /hooks 确认一次即可；用了别的配置目录的 Codex 要分别确认。'
     :hookTrustRequired===undefined&&reloadRequired.codex&&codexPluginChanged?'先做这一步：如果 Codex 的 /hooks 里 nxbridge 的 hook 显示内容已变更，需要重新信任才会生效。在使用同一配置目录的任意一个 Codex 窗口里确认一次即可；用了别的配置目录的 Codex 要分别确认。':undefined;
-  const next=[
+  const next=serviceNotSwitched
+    ?[`后台服务换成新版的这一步没完成：等手头没有进行中的任务时，再运行一次 nxbridge update；还是不行就运行 nxbridge doctor 查看详情${serviceNotSwitched.log?`（这次的过程记录在 ${serviceNotSwitched.log}）`:''}。`]
+    :[
     ...(reloadRequired.claude?['已打开的 Claude 窗口：空闲时会自动重新加载插件，也可以自己执行 /reload-plugins 立即生效；没能自动加载（如远程连接）时状态栏会提示。如在用 codex MCP 备用入口，再到 /mcp 重新连接。']:[]),
     ...(trust?[trust]:[]),
     ...(reloadRequired.codex?codexReloadSteps(codexTargets,hookTrustRequired!==false,codexPluginChanged):[]),
-    ...(serviceNotSwitched?[`后台服务换成新版的这一步没完成：等手头没有进行中的任务时，再运行一次 nxbridge update；还是不行就运行 nxbridge doctor 查看详情${serviceNotSwitched.log?`（这次的过程记录在 ${serviceNotSwitched.log}）`:''}。`]:[]),
   ];
 
   const serving=serviceNotSwitched?.serving==='old'?'，仍由旧版照常工作，会话和消息不受影响'
@@ -403,7 +405,6 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
   if(needsTokenRepair)actions.unshift('修复损坏的本地 IPC 令牌并重新连接协调器');
   if(options.dryRun){assertRuntimeLedgerCompatibility(home,verifyPublish(source.directory));return{dryRun:true,actions,bin:binPlan,launches,runtimeLaunches,notes:runtimeNotes,preflight,claudeBackground:background,versions:versionViews,notice:'仅预览，没有写入文件、配置或停止进程。'};}
   const previousRuntime=activeRuntime(home),previousManifest=previousRuntime?runtimeManifest(previousRuntime.directory):undefined;
-  const hasPriorLedger=!!lstatSync(path.join(home,'nxbridge.db'),{throwIfNoEntry:false});
   const candidate=await stageRuntime(home,source.directory),launcher=path.join(home,'bin','nxbridge.cjs');
   const replacesRuntime=previousRuntime!==undefined&&previousRuntime.buildId!==candidate.buildId;
   if(pending&&candidate.buildId!==pending.buildId)throw new BridgeError('setup_recovery_conflict',`${pending.runtimeDirectory} 的发布版本已改变，未切换中断前选定的运行时。请恢复原版本后再运行一次同样的命令。`);
@@ -509,6 +510,13 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
     updates.push({host,mode,paths:activeDirectories,contentChanged:reloadRequired[host],cacheVersions:cacheInventory.map(value=>({...value,cacheVersion:targetVersion,nativeInventoryLag:value.nativeVersion!==null&&value.nativeVersion!==targetVersion})),...(host==='codex'?{retainedCaches:directories.filter(directory=>!activeDirectories.includes(directory))}:{})});state[installedKey]=true;state.cacheInventory=[...(state.cacheInventory??[]).filter(value=>value.host!==host),...cacheInventory];state.cacheDirectories=[...(state.cacheDirectories??[]).filter(value=>value.host!==host),...directories.map(directory=>({host,directory}))];atomicJson(statePath,state);
     services.checkpoint?.('cache-state:'+host);
   }
+
+  const deferred=state.pendingReloadGuidance;
+  if(deferred){
+    reloadRequired.claude||=deferred.reloadRequired.claude;
+    reloadRequired.codex||=deferred.reloadRequired.codex;
+    codexPluginChanged||=deferred.codexPluginChanged;
+  }
   if(repairedCodexCaches.size)notes.push('已补齐并修复本次安装可核验的 Codex 插件缓存：'+[...repairedCodexCaches].join('、')+'。已打开的 Codex 会话请按下方步骤重新加载。');
 
   let hookTrustRequired:boolean|undefined;
@@ -530,17 +538,24 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
   const receipt:InstallReceipt={owner:managedMarker(home),buildId:candidate.buildId,roots:[{directory:root,files:fileHashes(root)},
     ...(state.cacheDirectories??[]).map(cache=>({directory:cache.directory,files:pluginFileHashes(cache.directory,cache.host)}))]};
   const entryRefreshHomes=entryChanged(['mcp-entry.mjs'])?[...new Set((state.cacheDirectories??[]).filter(value=>value.host==='codex').map(value=>path.resolve(value.directory,'../../../../..')))]:[];
-  assertRuntimeLedgerCompatibility(home,candidate.manifest);
-  const startup=await reserveBrokerStartup(home,await processIdentity(process.pid));
+  const startup=await reserveBrokerStartup(home,await processIdentity(process.pid),performance.now()+setupStartupWaitMs);
   let brokerUpdate:BrokerUpdate;
   try{
+
+    const current=readJson<SetupState>(statePath);
+    if(current.disabled!==state.disabled||JSON.stringify(current.pendingSetup)!==JSON.stringify(state.pendingSetup)||!isDeepStrictEqual(activeRuntime(home),previousRuntime))
+      throw new BridgeError('setup_changed','等待协调器期间安装目标已改变，本次未切换运行入口；请重新运行同样的命令。');
+    assertRuntimeLedgerCompatibility(home,candidate.manifest);
+    const hasPriorLedger=!!lstatSync(path.join(home,'nxbridge.db'),{throwIfNoEntry:false});
     const previous=readBrokerUpgradePending(home),repairLegacy=options.repairLegacy===true||previous?.repairLegacy===true;
+    if(reloadRequired.claude||reloadRequired.codex)
+      state.pendingReloadGuidance={buildId:candidate.buildId,reloadRequired,codexPluginChanged};
     if(previous||replacesRuntime||hasPriorLedger&&(repairLegacy||!previousRuntime)){
 
       state.brokerUpgradePending={buildId:candidate.buildId,
         createdAt:previous?.buildId===candidate.buildId?previous.createdAt:Date.now(),repairLegacy};
       atomicJson(statePath,state);
-    }
+    }else delete state.brokerUpgradePending;
     const upgrading=state.brokerUpgradePending;
     await commitActivation(home,state,newFiles,receipt,services.checkpoint,entryRefreshHomes);
     const cleaned=removeManagedFiles(obsolete,home);notes.push(...cleaned.notes);state.managedFiles=[...newFiles,...cleaned.remaining];delete state.pendingSetup;atomicJson(statePath,state);
@@ -553,12 +568,18 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
           if(activeRuntime(home)?.buildId!==upgrading.buildId)throw new BridgeError('broker_changed','已发布的协调器入口发生变化，保留启动限制。');
           clearBrokerUpgradePending(home,upgrading.buildId,upgrading.createdAt);
         }}:{})});
+    if(brokerUpdate.restarted){
+      const completed=readJson<SetupState>(statePath);
+      if(completed.pendingReloadGuidance?.buildId===candidate.buildId){delete completed.pendingReloadGuidance;atomicJson(statePath,completed);}
+    }
   }finally{await startup();}
   if(brokerUpdate.legacyStopped?.length)notes.push('已确认退出的旧协调器为 '+brokerUpdate.legacyStopped.map(value=>value.pid).join('、')+'。');
 
   const runtimes=brokerUpdate.restarted?await pruneRuntimes(home):{removed:[],protected:[],notes:[]};
   notes.push(...runtimes.notes);
-  if(process.platform==='win32'&&!brokerUpdate.windowsIndependent)notes.push('已安装。多组配对所需的独立后台还没启动：请在普通 PowerShell 运行 nxbridge bootstrap。');
+  if(process.platform==='win32'&&!brokerUpdate.windowsIndependent)notes.push(brokerUpdate.failure!==undefined||readBrokerUpgradePending(home)
+    ?'协调器升级尚未完成，本次没有启动或切换协调器。请在 Claude/Codex 等 AI 工具之外的普通 PowerShell 窗口里重新运行 nxbridge update。'
+    :'已安装。多组配对所需的独立后台还没启动：请在普通 PowerShell 运行 nxbridge bootstrap。');
   let codexTargets:CodexUpdateTargets|undefined;
   if(reloadRequired.codex)try{
     const status=await services.broker<{peers:{id:string;host:Host;name:string;owner:string;kind:string;enabled?:boolean;sessionId?:string}[];endpoints:{peerId:string;active:boolean;pendingContext?:boolean;configHome?:string}[];capabilities?:{codexHookAutoRefresh?:boolean}}>('status',{}, {home,start:false});

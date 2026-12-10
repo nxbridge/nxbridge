@@ -6,6 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {createHmac,randomBytes} from 'node:crypto';
 import {mkdirSync,writeFileSync,unlinkSync} from 'node:fs';
 import path from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {readOnlyNodeFixture,temporaryDirectory} from './support/temporary.js';
 import {FakeAdapter} from './support/fake-adapter.js';
 import {Store} from '../storage/store.js';
@@ -18,9 +19,13 @@ import {PACKAGE_ROOT} from '../shared/package-location.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {BridgeError} from '../shared/errors.js';
 import {openModReadReceipt} from '../integration/mod/mod-read-receipt.js';
+import {claudeRegistration} from '../hosts/claude/identity.js';
 import type {ModReadTransport} from '../integration/mod/mod-read-server.js';
 import {CLAUDE_MOD_END_METHOD,CLAUDE_SESSION_END_METHOD} from '../integration/hooks/hook-client.js';
 import {CLAUDE_END_FAILURE} from '../integration/hooks/hook-output.js';
+import {MOD_REVISION} from '../mod-revision.js';
+import type {RegisterInput} from '../types.js';
+import {AgyAdapter} from '../hosts/agy/adapter.js';
 
 test('POSIX 结束钩子识别未登记的内层 Node 版 Claude，不越到已有租约的外层',async()=>{
   const row=(pid:number,name:string):ProcessIdentity=>({pid,name,parentPid:pid-1,startedAt:String(pid)});
@@ -44,10 +49,14 @@ test('Claude 薄 hook 逐次核验官方父会话；旧版可回退，身份冲�
   process.env.NXBRIDGE_MANAGED_PEER='0b25357d-dfc4-4d4f-ac9f-7151d659d22e';process.env.NXBRIDGE_OWNED_LAUNCH='claude:e9157d0e-cf67-4e05-9813-df0986cd97a8';
   const temporary=temporaryDirectory(),root=temporary.directory,home=path.join(root,'bridge'),configHome=path.join(root,'claude'),binary=path.join(root,'bin',process.platform==='win32'?'claude.exe':'claude');
   await ensureHome(home);mkdirSync(path.join(configHome,'sessions'),{recursive:true});mkdirSync(path.dirname(binary));readOnlyNodeFixture(binary);
-  const store=new Store(':memory:'),broker=new Broker(store,{...DEFAULT_CONFIG,implicit:'never'},{codex:new FakeAdapter(),claude:new FakeAdapter()} as any,home);
+  const database=path.join(root,'ledger.db');
+  const boot=()=>{const store=new Store(database);return{store,broker:new Broker(store,{...DEFAULT_CONFIG,implicit:'never'},{codex:new FakeAdapter(),claude:new FakeAdapter()} as any,home)};};
+  let {store,broker}=boot();
   let unavailable:string|undefined,uncertain=false,forgeHook=false,legacyEnd=false,slowModQuit=false;const calls:string[]=[];
+  let observeRegistration:((input:RegisterInput)=>void)|undefined;
   const server=await listenBroker(home,async(method,params:any)=>{
     calls.push(method);
+    if(method==='register')observeRegistration?.(params);
     if(method==='hook.client.claude'){
       if(unavailable)throw new BridgeError(unavailable,'尚未执行 hook');
       if(uncertain)throw new BridgeError('timeout','已提交的结果未知');
@@ -72,8 +81,8 @@ test('Claude 薄 hook 逐次核验官方父会话；旧版可回退，身份冲�
   t.after(async()=>{await server.close();await broker.stop();if(parent.exitCode===null&&parent.signalCode===null)parent.kill();await ended;store.close();await temporary.cleanup();});await once(parent,'message');
   const native=await processIdentity(parent.pid!),official=path.join(configHome,'sessions',parent.pid+'.json'),record={sessionId:'claude-thin',cwd:root,procStart:native.procStart??native.startedAt,procStartFt:native.procStartFt};
   const save=(value:unknown)=>writeFileSync(official,JSON.stringify(value),'utf8');save(record);
-  const invoke=async(event='SessionStart',extra:Record<string,unknown>={},code=0)=>{
-    calls.length=0;const began=performance.now(),ready=once(parent,'message');parent.send({hook_event_name:event,session_id:'claude-thin',cwd:root,source:'startup',transcript_path:path.join(root,'claude-thin.jsonl'),...extra});const result=(await ready)[0];assert.equal(result.code,code,result.err);return{...result,elapsedMs:performance.now()-began,result:result.out?JSON.parse(result.out):undefined,calls:[...calls]};
+  const invoke=async(event='SessionStart',extra:Record<string,unknown>={},code:number|null=0)=>{
+    calls.length=0;const began=performance.now(),ready=once(parent,'message');parent.send({hook_event_name:event,session_id:'claude-thin',cwd:root,source:'startup',transcript_path:path.join(root,'claude-thin.jsonl'),...extra});const result=(await ready)[0];if(code!==null)assert.equal(result.code,code,result.err);return{...result,elapsedMs:performance.now()-began,result:result.out?JSON.parse(result.out):undefined,calls:[...calls]};
   };
   const first=await invoke();assert.equal(first.err,'');assert.deepEqual(first.calls,['hook.client.claude']);
   const peer=store.find('claude','claude-thin')!;assert.ok(peer);assert.equal(peer.owner,'user');assert.equal(store.bindings.current(peer.id)?.pid,parent.pid);assert.equal(store.endpoint(peer.id)?.configHome,configHome);
@@ -164,5 +173,146 @@ test('Claude 薄 hook 逐次核验官方父会话；旧版可回退，身份冲�
   const modQuit=await invoke('SessionEnd',{...modEnd,reason:'prompt_input_exit',sessionId:resumedPeer.sessionId,binding:actor.binding});
   assert.deepEqual(modQuit.calls,[CLAUDE_MOD_END_METHOD]);assert.deepEqual(modQuit.result.value,{ended:true});
   assert.equal(store.bindings.current(resumedPeer.id)?.transitioning,true);
+  save({...record,sessionId:resumedPeer.sessionId});
+  const startSame=()=>invoke('SessionStart',{session_id:resumedPeer.sessionId,source:'resume'});
+  await startSame();
+  const begun=Date.now(),classic=await invoke('SessionEnd',{session_id:resumedPeer.sessionId,reason:'resume'});
+  assert.deepEqual(classic.calls,[CLAUDE_SESSION_END_METHOD]);assert.deepEqual(classic.result,{ended:true});
+  const proof=await invoke('SessionStart',{testMod:true,operation:'control-open',sessionId:resumedPeer.sessionId,mod_revision:MOD_REVISION});
+  assert.equal(proof.result.composer,true);
+  const check=()=>({session_id:resumedPeer.sessionId,credential:proof.result.credential,binding:actor.binding,boundary_started_at:begun,completed_at:Date.now()});
+  assert.deepEqual(await broker.dispatch('mod.context-recovery.check',check()),{},'没有经典后继启动时不恢复已结束的上下文');
+  const restarted=await startSame();assert.deepEqual(restarted.calls,['hook.client.claude']);
+  assert.equal(store.bindings.current(resumedPeer.id)?.transitioning,false);
+  assert.equal(store.bindings.current(resumedPeer.id)?.epoch,binding.epoch);
+  await broker.dispatch('peer.state',{actor,state:'ready'});
+  const req=check();
+  assert.deepEqual(await broker.dispatch('mod.context-recovery.check',{...req,binding:{...actor.binding,epoch:'other'}}),{});
+  assert.deepEqual(await broker.dispatch('mod.context-recovery.check',{...req,session_id:'different'}),{});
+  await broker.dispatch('peer.state',{actor,state:'needsHuman'});
+  assert.deepEqual(await broker.dispatch('mod.context-recovery.check',req),{});
+  await broker.dispatch('peer.state',{actor,state:'ready'});
+  save({...record,sessionId:resumedPeer.sessionId,procStart:'0',procStartFt:'0'});
+  await assert.rejects(broker.dispatch('mod.context-recovery.check',req),{code:'mod_read_unavailable'});
+  save({...record,sessionId:resumedPeer.sessionId});
+  const ready=store.bindings.current(resumedPeer.id)!;
+  assert.deepEqual(await broker.dispatch('mod.context-recovery.check',{...req,completed_at:ready.contextEndAt}),{});
+  const verified={binding:actor.binding,boundary:{floorAt:ready.contextEndAt,endedAt:ready.contextEndAt,startedAt:ready.lifecycleBoundaryAt,completedAt:req.completed_at}};
+  assert.deepEqual(await broker.dispatch('mod.context-recovery.check',req),verified);
+  assert.deepEqual(store.bindings.current(resumedPeer.id),ready);
+  assert.equal(store.setting('modReload:'+resumedPeer.id),undefined,'核验不记作重载或登记尝试');
+  await broker.stop();store.close();({store,broker}=boot());
+  assert.deepEqual(await broker.dispatch('mod.context-recovery.check',req),verified);
+
+  const replacedSid='claude-replaced-without-end';save({...record,sessionId:replacedSid});
+  await invoke('SessionStart',{session_id:replacedSid,source:'resume'});
+  const replaced=store.bindings.current(resumedPeer.id)!;
+  assert.notEqual(replaced.epoch,binding.epoch);assert.equal(replaced.contextEndAt,undefined);
+  const other=await invoke('SessionStart',{testMod:true,operation:'control-open',sessionId:replacedSid,mod_revision:MOD_REVISION});
+  const replay={sessionId:replacedSid,contextStart:true,boundary_started_at:begun,inbox:input.inbox,state:'ready'};
+  const late=await invoke('SessionStart',{testMod:true,operation:'state',...replay});assert.equal(late.err,'');
+  assert.deepEqual(await broker.dispatch('mod.context-recovery.check',{...req,session_id:replacedSid,
+    credential:other.result.credential,binding:{key:replaced.key,epoch:replaced.epoch},completed_at:Date.now()}),{});
+
+  const control=await import(pathToFileURL(path.join(PACKAGE_ROOT,'plugins/claude/hooks/mod-control.js')).href);
+  broker.adapters.agy=new AgyAdapter(home,{},async()=>{throw new Error('隔离夹具不启动 AGY');});
+  broker.installRoomSupport();
+  control.setModVersion('0.1.2',MOD_REVISION);
+  let liveSid=replacedSid;
+  const $={session:{id:async()=>liveSid,cwd:async()=>root},env:{get:async()=>input.inbox},plugin:{root},process:{run:async(_args:unknown,{stdin}:{stdin:string})=>{
+    const result=await invoke('SessionStart',{testMod:true,...JSON.parse(stdin)},null);
+    return{exitCode:result.code,stdout:result.out,stderr:result.err};
+  }}};
+  const earlierCaptures=new Map<string,number>();
+  const rotations=[
+    {sid:'claude-new-classic-first',end:'before',returning:false},
+    {sid:'claude-new-mod-first',end:'between',returning:false},
+    {sid:'claude-new-after-start',end:'after',returning:false},
+    {sid:'claude-new-no-end',end:'never',returning:false},
+    {sid:'claude-new-classic-first',end:'before',returning:true},
+    {sid:'claude-new-mod-first',end:'between',returning:true},
+    {sid:'claude-new-after-start',end:'after',returning:true},
+    {sid:'claude-new-no-end',end:'never',returning:true},
+  ] as const;
+  for(const step of rotations){
+    const from=liveSid;
+    liveSid=step.sid;
+    await control.captureContext($);
+    const classicEnd=async(expected:boolean)=>{
+      const checked=await invoke('SessionEnd',{session_id:from,reason:'resume'});
+      assert.deepEqual(checked.calls,[CLAUDE_SESSION_END_METHOD]);assert.deepEqual(checked.result,{ended:expected});
+    };
+    if(step.end==='before')await classicEnd(true);
+    save({...record,sessionId:liveSid});
+    const attempts:number[]=[];observeRegistration=value=>{if(value.sessionId===liveSid&&value.boundaryStartedAt!==undefined)attempts.push(value.boundaryStartedAt);};
+
+    if(step.end==='between'){
+      await classicEnd(true);
+      await assert.rejects(control.call($,'status'),{code:'stale_context',user_text:'Claude 正在切换会话，nxbridge 稍后会自动接上新会话。'});
+      assert.equal(store.bindings.current(peer.id)?.sessionId,from,'跨会话拒绝不得换掉当前租约');
+    }
+    const previous=store.bindings.current(peer.id)!;
+    const classic=await invoke('SessionStart',{session_id:liveSid,source:'resume'});
+    assert.deepEqual(classic.calls,['hook.client.claude']);
+    const successor=store.bindings.current(peer.id)!;
+    assert.equal(successor.sessionId,liveSid);assert.notEqual(successor.epoch,previous.epoch);assert.equal(successor.transitioning,false);
+    if(step.end==='after'){
+      await classicEnd(false);
+      assert.deepEqual(store.bindings.current(peer.id),successor,'已离开的会话迟到结束不能改写当前租约');
+    }
+    const mustRecover=step.returning&&(step.end==='before'||step.end==='between');
+    if(mustRecover){
+      await assert.rejects(control.call($,'status'),{code:'stale_context',
+        user_text:'nxbridge 正在恢复本窗口的连接。Claude 正常结束一轮且窗口空闲后会自动恢复，消息保留原状态。',
+        model_message:'Claude current session verified; nxbridge will reconnect automatically after a clean turn ends and the window is idle. This call did not run; do not resend automatically.'});
+      const expected={key:successor.key,epoch:successor.epoch};
+      const endpoint=store.endpoint(peer.id)!;
+      assert.equal(endpoint.active,true);assert.equal(endpoint.bindingEpoch,expected.epoch);
+      const restored=await control.recoverContextRegistration($,await control.captureContext($),Date.now(),()=>true);
+      assert.deepEqual(restored?.context.binding,expected,`切回已知会话后应可自动登记（${step.end}）`);
+      assert.equal((await control.captureContext($)).contextStart,false);
+      assert.equal(store.endpoint(peer.id)?.bindingEpoch,expected.epoch);
+      assert.equal(successor.contextEndAt,previous.contextEndAt);
+    }else{
+      await control.call($,'status');
+      assert.equal((await control.captureContext($)).contextStart,false);
+      if(!step.returning)earlierCaptures.set(liveSid,attempts.at(-1)!);
+    }
+    if(step.end==='before'||step.end==='between')assert.ok(attempts[0]!<previous.contextEndAt!);
+    const distinct=[...new Set(attempts)];
+    assert.equal(distinct.length,mustRecover?2:1,'自动重试沿用真实 Mod 捕获时间，只让新的登记拥有新时间');
+    if(step.returning){
+      const old=await invoke('SessionStart',{testMod:true,operation:'state',sessionId:liveSid,contextStart:true,inbox:input.inbox,state:'busy',boundary_started_at:earlierCaptures.get(liveSid)},1);
+      assert.match(old.err,/stale_context/,'首个会话代次的旧请求仍拒绝');
+    }
+    observeRegistration=undefined;
+  }
+
+  const recorded=store.bindings.current(peer.id)!,{contextStartFloorAt:_floor,contextEndAt:_end,contextRecoveryStartedAt:_start,...legacy}=recorded;
+  const legacyBoundary=Date.now();store.bindings.save({...legacy,lifecycleBoundaryAt:legacyBoundary});
+  const staleRegistration={...claudeRegistration({pid:parent.pid!,record:{...record,sessionId:liveSid}},input.inbox,true,{configHome}),
+    endpoint:{...store.endpoint(peer.id)!,modRevision:MOD_REVISION},contextStart:true,boundaryStartedAt:legacyBoundary-1,mod_operation:'status'};
+  await assert.rejects(broker.dispatch('register',staleRegistration),{code:'stale_context',
+    user_text:`nxbridge 无法确认这次会话切换，不能自动恢复本窗口的连接。请在 Claude 空闲时关闭这个窗口，再运行 claude --resume ${liveSid} 接着当前会话。`});
+  observeRegistration=undefined;
+  await broker.dispatch('pair',{claude:peer.id,codex:(await broker.dispatch('register',{host:'codex',sessionId:'resume-recovery-codex',cwd:root,kind:'root',
+    endpoint:{mode:'embedded',address:'',epoch:'resume-recovery-codex',pid:null,procStart:null}}) as {id:string}).id});
+  parent.kill();await ended;
+  const replacementParent=spawn(binary,['-e',script],{env:{...process.env,NXBRIDGE_HOME:home,CLAUDE_CONFIG_DIR:configHome,CLAUDE_CODE_MESSAGING_SOCKET:input.inbox,
+    NXBRIDGE_HOOK_STARTED_AT:'',NXBRIDGE_MANAGED_PEER:'',NXBRIDGE_OWNED_LAUNCH:''},windowsHide:true,stdio:['ignore','ignore','ignore','ipc']});
+  const replacementEnded=once(replacementParent,'exit');
+  try{
+    await once(replacementParent,'message');
+    const replacementNative=await processIdentity(replacementParent.pid!);
+    writeFileSync(path.join(configHome,'sessions',replacementParent.pid+'.json'),JSON.stringify({...record,sessionId:liveSid,
+      procStart:replacementNative.procStart??replacementNative.startedAt,procStartFt:replacementNative.procStartFt}),'utf8');
+    const reply=once(replacementParent,'message');
+    replacementParent.send({testMod:true,operation:'status',sessionId:liveSid,inbox:input.inbox,contextStart:true,boundary_started_at:Date.now()});
+    const result=(await reply)[0];assert.equal(result.code,0,result.err);
+    assert.equal(JSON.parse(result.out).value.self.id,peer.id);
+    const resumedBinding=store.bindings.current(peer.id)!;
+    assert.equal(resumedBinding.pid,replacementParent.pid);assert.equal(resumedBinding.sessionId,liveSid);
+    assert.equal(resumedBinding.contextStartFloorAt,0);assert.notEqual(resumedBinding.epoch,recorded.epoch);
+  }finally{if(replacementParent.exitCode===null&&replacementParent.signalCode===null)replacementParent.kill();await replacementEnded;}
   t.diagnostic(JSON.stringify({sessionEndCommandTiming:{clearMs:end.elapsedMs,normalQuitMs:quitTimes,modQuitWith1150msDelay:modQuit.elapsedMs,nativeClassicDeadlineMs:1500}}));
 });

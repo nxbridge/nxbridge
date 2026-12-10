@@ -36,6 +36,8 @@ export interface SessionBinding extends WindowIdentity {
   activatedAt?: number;
   lifecycleBoundaryAt?: number;
   contextStartFloorAt?: number;
+  contextEndAt?: number;
+  contextRecoveryStartedAt?: number;
 }
 
 export interface ContextRotation {
@@ -185,6 +187,7 @@ export interface RegisterInput {
   memberRulesProducer?:true;
   contextReason?: ContextChangeReason;
   expectedBinding?: {key:string;epoch:string};
+  expectedContextRecovery?: {floorAt:number;startedAt:number;endedAt?:number;completedAt:number};
 }
 
 export interface Actor {

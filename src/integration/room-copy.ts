@@ -372,7 +372,13 @@ export function agyEnrollmentStatusText(members:readonly {name:string;host:strin
 const STATE_ZH:Record<string,string>={ready:'就绪',busy:'工作中',needsHuman:'等待用户',offline:'离线',unknown:'未知',paused:'已暂停',starting:'启动中'};
 const HOST_LABEL:Record<string,string>={claude:'Claude',codex:'Codex',agy:'Gemini'};
 const hostName=(host:unknown)=>typeof host==='string'?HOST_LABEL[host]??host:'成员';
-interface MemberView {member_id?:string;name?:string;label?:string;host?:string;state?:string;enabled?:boolean;launch_failure?:{code?:string};model?:string;unavailable_recommendations?:readonly string[]}
+interface MemberView {member_id?:string;name?:string;label?:string;host?:string;state?:string;enabled?:boolean;user_window?:string;launch_failure?:{code?:string};mod_reload_restart?:{status_text?:{zh:string}};model?:string;unavailable_recommendations?:readonly string[];claude_context_hold?:{zh:string;en:string}}
+export function managedClaudeContextHold(name:string,sessionId:string){
+  return{
+    zh:`nxbridge 无法确认后台 Claude「${name}」的会话切换，消息保留原状态（原会话 ID：${sessionId}）。目前无法自动恢复。`,
+    en:`nxbridge could not verify the background Claude session transition for ${name}. Messages keep their recorded state. Original session: ${sessionId}. No automatic recovery available.`,
+  };
+}
 
 const fallbackText=(member:MemberView)=>{
   const fields=member.unavailable_recommendations??[],model=fields.includes('model'),effort=fields.includes('effort');
@@ -407,7 +413,7 @@ export function launchFailureText(code:string|undefined):{en:string;zh:string}|u
 interface NativeRequestView {kind?:string;expires_at?:number;label?:string;tool_only?:boolean}
 
 const memberName=(member:MemberView)=>{const name=member.label??member.name??hostName(member.host),host=hostName(member.host);return name.toLowerCase()===host.toLowerCase()?name:`${name}（${host}）`;};
-const memberLine=(member:MemberView,agy:string|undefined,self:boolean)=>{const failure=launchFailureText(member.launch_failure?.code)?.zh;return`${self?'本窗口':'成员'}：${memberName(member)} · ${STATE_ZH[member.state??'']??member.state??'未知'}${member.enabled===false?' · nxbridge 已关闭':''}${agy?' · '+agy:''}${failure?' · '+failure:''}${fallbackText(member)?' · '+fallbackText(member):''}`;};
+const memberLine=(member:MemberView,agy:string|undefined,self:boolean)=>{const failure=launchFailureText(member.launch_failure?.code)?.zh,refresh=member.mod_reload_restart?.status_text?.zh;return`${self?'本窗口':'成员'}：${memberName(member)} · ${STATE_ZH[member.state??'']??member.state??'未知'}${member.enabled===false?' · nxbridge 已关闭':''}${agy?' · '+agy:''}${refresh?' · '+refresh:failure?' · '+failure:''}${fallbackText(member)?' · '+fallbackText(member):''}`;};
 const agyText=(agy:any,member:MemberView,now:number)=>agy&&member.host==='agy'&&(!agy.memberId||agy.memberId===member.member_id)?agyStatusText({
   state:agy.state,code:agy.code,nextAt:agy.nextAt,now,member:member.label??member.name??'Gemini',host:member.host,
   recoveryPossible:agy.recoveryPossible,progress:agy.progress,
@@ -463,18 +469,35 @@ export function formatRoomStatus(status:any,now=Date.now()):string{
   return[
     `房间（${members.length} 人）${status?.room?.paused?'· 已暂停（nxbridge resume 恢复）':''}`,
     ...ordered.map(member=>memberLine(member,agyText(status?.agy,member,now),member.member_id===selfId)),
+    ...ordered.flatMap(member=>member.claude_context_hold?[member.claude_context_hold.zh]:[]),
     ...nativeRequestLines(status?.native_requests,now),
     ...questionRoutingLines(status?.questions,members,now,selfId),
     ...(status?.agy_enrollment?.status_text?.zh?[status.agy_enrollment.status_text.zh]:[]),
     ...(status?.outbound?.status_text?.zh?[status.outbound.status_text.zh]:[]),
   ].join('\n');
 }
+interface GlobalRoomPeer {
+  id:string;cwd?:string;owner?:string;state?:string;enabled?:boolean;host_enabled?:boolean;
+  in_foreground?:boolean;user_window?:string;worker?:{phase?:string};launchFailure?:{code?:string};
+  takeoverCommand?:string;recovery?:{state?:string};
+}
 
-export function formatGlobalRoomRows(rooms:readonly any[]|undefined,peers:readonly {id:string;cwd?:string}[]=[],now=Date.now()):string[]{
+export function formatGlobalRoomRows(rooms:readonly any[]|undefined,peers:readonly GlobalRoomPeer[]=[],now=Date.now()):string[]{
   return(rooms??[]).map((room,index)=>{
     const members:MemberView[]=Array.isArray(room?.members)?room.members:[];
     const cwd=members.map(member=>peers.find(peer=>peer.id===member.member_id)?.cwd).find(Boolean);
-    return[`房间 ${index+1}${cwd?' · '+cwd:''}${room?.paused?' · 已暂停':''}`,...members.map(member=>memberLine(member,agyText(room?.agy,member,now),false)),...questionRoutingLines(room?.questions,members,now),...(room?.agy_enrollment?.status_text?.zh?[room.agy_enrollment.status_text.zh]:[])].join('\n');
+    const roomMemberLine=(member:MemberView)=>{
+      const peer=peers.find(item=>item.id===member.member_id);
+      const id=member.member_id?` · ID ${member.member_id}`:'';
+      const disabled=member.enabled===false||peer?.enabled===false||peer?.host_enabled===false;
+      const foreground=member.user_window==='here'||peer?.in_foreground===true||peer?.user_window==='here'||peer?.worker?.phase==='user'||peer?.worker?.phase==='handoff';
+      const launchFailed=Boolean(member.launch_failure?.code||peer?.launchFailure);
+      const open=!room?.paused&&!disabled&&!foreground&&!launchFailed&&member.member_id&&peer?.owner==='nxbridge'
+        &&(member.host==='codex'||member.host==='claude')&&peer.recovery?.state!=='exhausted'
+        ?` · 转前台：${peer.takeoverCommand??`nxbridge open ${member.host} --member ${member.member_id}${member.host==='claude'&&(peer.state??member.state)==='busy'?' --interrupt':''}`}`:'';
+      return memberLine(member,agyText(room?.agy,member,now),false)+id+open;
+    };
+    return[`房间 ${index+1}${room?.id?`（${room.id}）`:''}${cwd?' · '+cwd:''}${room?.paused?' · 已暂停':''}`,...members.map(roomMemberLine),...questionRoutingLines(room?.questions,members,now),...(room?.agy_enrollment?.status_text?.zh?[room.agy_enrollment.status_text.zh]:[])].join('\n');
   });
 }
 

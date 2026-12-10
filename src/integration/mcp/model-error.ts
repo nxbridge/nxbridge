@@ -4,6 +4,7 @@ import {HOSTS,type Host} from '../../shared/host-metadata.js';
 
 
 export const errors:Record<string,string>={
+  claude_open_wait_timeout:'Background Claude is still restarting or switching foreground/background after 10s; not opened. Run the same command again shortly.',
   reply_resolution_unavailable:'request has no open reply duty for this membership; use a currently visible request ID',
   reply_body_required:'this request needs a reply with text. Send message with resolves or in_reply_to',
   reply_recipient_required:'include each request sender named by resolves in to',
@@ -144,4 +145,13 @@ export function modelError(error:unknown):{code:string;message:string;user_text?
 export function errorLine(error:unknown,withModelMessage=true):string{
   const {code,message,...detail}=modelError(error);
   return JSON.stringify({code,message:describeError(error),...(withModelMessage?{model_message:message}:{}),...detail})+'\n';
+}
+const stripCliControl=(value:string)=>value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+
+export function cliErrorOutput(error:unknown,{withModelMessage=true,tty=false}:{withModelMessage?:boolean;tty?:boolean}={}):string{
+  if(!tty)return errorLine(error,withModelMessage);
+  const {code}=modelError(error);
+  const raw=describeError(error).trim();
+  const body=raw?stripCliControl(raw):code;
+  return `${body.startsWith('nxbridge：')?body:`nxbridge：${body}`}\n`;
 }

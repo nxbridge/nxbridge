@@ -34,7 +34,7 @@ import {detachedFormationLaunch,finishFormationActivation,formationActivation,re
 export type {AgyNativeUserPort,AgyUserOrigin} from './agy-user-requests.js';
 
 export interface AgyRoomOriginal {message:RoomMessage;delivery:RoomDelivery}
-export interface AgyRoomRender {content:readonly AgyPromptContent[];count:number;selected?:readonly AgyRoomOriginal[];imageScope?:string;rules?:MemberRuleAdoption;contextRecovery?:true;promptBatchOmitted?:true}
+export interface AgyRoomRender {content:readonly AgyPromptContent[];count:number;selected?:readonly AgyRoomOriginal[];imageScope?:string;rules?:MemberRuleAdoption;contextRecovery?:true}
 export interface AgyMidturnRender {text:string;count:number;selected?:readonly AgyRoomOriginal[];shortIds:string[]}
 export interface AgyHookEventInput {
   token:string;
@@ -891,7 +891,7 @@ export class AgyRoomRuntime {
     let observed=false;
     let drainFenced=false;
     const firstOrigin=this.userRequests.origin(first.message);
-    const promptToken:RoomReceiptToken|undefined=rendered.promptBatchOmitted?undefined:{id:promptBatchId,anchor:first.message.id};
+    const promptToken:RoomReceiptToken={id:promptBatchId,anchor:first.message.id};
     const promptCursor=createTranscriptCursor();
     const activeState:NonNullable<Live['active']>={
       originMessageId:first.message.id,
@@ -931,7 +931,7 @@ export class AgyRoomRuntime {
 
               if(noticeBudget>0)notice=this.ports.prepareWorkNotice?.(current.peer,noticeBudget);
               if(notice)prompt.unshift({type:'text',text:runtimeNoticeText(notice)});
-              if(promptToken)saveRoomBatch(this.store,this.batchTarget(route,'prompt'),promptToken,
+              saveRoomBatch(this.store,this.batchTarget(route,'prompt'),promptToken,
                 claimed.map(delivery=>({id:delivery.messageId,claim:{attempts:delivery.attempts,epoch:delivery.epoch!}})),
                 notice?[notice.id]:[]);
               return claimed;
