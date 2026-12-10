@@ -158,7 +158,24 @@ test('指定轮次在大历史的尾部时，首批即可取得完成证据',asy
   assert.deepEqual(evidence.completedTargets,[target]);
 });
 
-for(const change of ['rollback','truncate'] as const)test('指定轮次缓存不能跨过回滚或截断继承完成证据：'+change,async t=>{
+for(const later of ['overlapping-start','mismatched-completion'] as const)test('后续轮次缺少终态不撤销更早已结束的唤醒：'+later,async t=>{
+  const file=path.join(temporary(t),'rollout.jsonl'),sessionId='completed-before-crash',target='settled-wake';
+  const row=(payload:object)=>JSON.stringify({type:'event_msg',timestamp:'2026-12-01T08:34:12.000Z',payload})+'\n';
+  const finish=later==='overlapping-start'?{type:'task_started',turn_id:'after-crash'}:{type:'task_complete',turn_id:'unmatched-end'};
+  writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:sessionId}})+'\n'
+    +row({type:'task_started',turn_id:target})+row({type:'task_complete',turn_id:target})
+    +row({type:'task_started',turn_id:'crashed-open'})+row(finish),'utf8');
+  const read=()=>catchUpCodexTurnEvidence(file,sessionId,undefined,[target,'crashed-open',finish.turn_id]);
+  const evidence=await read();
+  assert.equal(evidence.caughtUp,true);
+  assert.deepEqual(evidence.completedTargets,[target],'上下文边界不确定只否定涉及的轮次，不能抹掉独立完成事实');
+  assert.equal((await read()).bytesRead,0);
+  assert.deepEqual((await read()).completedTargets,[target]);
+  appendFileSync(file,row({type:'task_started',turn_id:target}),'utf8');
+  assert.deepEqual((await read()).completedTargets,[],'目标轮次自身重新开始时，不能继承上下文重置前的完成证明');
+});
+
+for(const change of ['rollback','rollback-missing-count','rollback-invalid-time','truncate','corrupt'] as const)test('物理唤醒完成不被上下文回滚撤销，历史截断或损坏仍使证据失效：'+change,async t=>{
   const file=path.join(temporary(t),'rollout.jsonl'),sessionId='old-session',target='old-wake';
   const header=JSON.stringify({type:'session_meta',payload:{id:sessionId}})+'\n';
   const row=(payload:object)=>JSON.stringify({type:'event_msg',timestamp:'2026-12-01T08:34:12.000Z',payload})+'\n';
@@ -172,11 +189,15 @@ for(const change of ['rollback','truncate'] as const)test('指定轮次缓存不
   assert.equal(partial.caughtUp,false);
   assert.equal(partial.bytesRead,8*1024*1024);
   assert.deepEqual(partial.completedTargets,[target]);
-  if(change==='rollback')appendFileSync(file,row({type:'thread_rolled_back'}),'utf8');
+  if(change==='rollback')appendFileSync(file,row({type:'thread_rolled_back',num_turns:1}),'utf8');
+  else if(change==='rollback-missing-count')appendFileSync(file,row({type:'thread_rolled_back'}),'utf8');
+  else if(change==='rollback-invalid-time')appendFileSync(file,JSON.stringify({type:'event_msg',timestamp:'invalid',payload:{type:'thread_rolled_back',num_turns:1}})+'\n','utf8');
+  else if(change==='corrupt')appendFileSync(file,'{"broken":\n','utf8');
   else writeFileSync(file,header+row({type:'token_count'}),'utf8');
   const complete=await read();
   assert.equal(complete.caughtUp,true);
-  assert.deepEqual(complete.completedTargets,[]);
+  assert.deepEqual(complete.completedTargets,change==='rollback'?[target]:[]);
+  assert.deepEqual(complete.turns,[],'上下文来源仍然重置，不能把完成证明当作任务来源');
   assert.equal((await read()).bytesRead,0);
 });
 

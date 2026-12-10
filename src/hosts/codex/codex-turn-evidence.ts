@@ -79,7 +79,7 @@ function changeHookCount(counts:Map<string,number>,token:string,delta:number):vo
   if(count)counts.set(token,count);else counts.delete(token);
 }
 
-function resetEvidence(cursor:Cursor,abortedTurnId?:string):void{
+function resetEvidence(cursor:Cursor,invalidatedTurns?:readonly string[]):void{
   if(cursor.fullHooks){
     cursor.fullHooks.gap??='原生钩子历史包含损坏记录或无法核验的轮次边界';
     cursor.fullHooks.retained.clear();
@@ -90,7 +90,7 @@ function resetEvidence(cursor:Cursor,abortedTurnId?:string):void{
   cursor.latestTurnId=cursor.lastCompletedAt=undefined;
   cursor.latestTurnEnd=undefined;
   cursor.turns=[];
-  if(abortedTurnId)cursor.targets?.completed.delete(abortedTurnId);
+  if(invalidatedTurns)for(const turnId of invalidatedTurns)cursor.targets?.completed.delete(turnId);
   else cursor.targets?.completed.clear();
   clearHookCandidates(cursor);
   cursor.sampledHooks.clear();
@@ -116,9 +116,9 @@ function abortHookTurn(cursor:Cursor,turnId:unknown,at:number,full:NonNullable<C
 function start(cursor:Cursor,p:any,at:number):void{
   if(!id(p.turn_id))return resetEvidence(cursor);
   const earlier=cursor.active;
-  if(earlier||cursor.turns.some(turn=>turn.turnId===p.turn_id)){
+  if(earlier||cursor.targets?.completed.has(p.turn_id)||cursor.turns.some(turn=>turn.turnId===p.turn_id)){
 
-    resetEvidence(cursor);cursor.latestTurnId=p.turn_id;return;
+    resetEvidence(cursor,[p.turn_id,...(earlier?[earlier.turnId]:[])]);cursor.latestTurnId=p.turn_id;return;
   }
   const attribution=p.turn_attribution?.turn_id===p.turn_id?p.turn_attribution:undefined;
   clearHookCandidates(cursor);
@@ -135,7 +135,7 @@ function start(cursor:Cursor,p:any,at:number):void{
 function complete(cursor:Cursor,p:any,at:number):void{
   const turn=cursor.active;
   if(!id(p.turn_id))return resetEvidence(cursor);
-  if(turn&&turn.turnId!==p.turn_id)return resetEvidence(cursor);
+  if(turn&&turn.turnId!==p.turn_id)return resetEvidence(cursor,[turn.turnId,p.turn_id]);
   if(cursor.fullHooks&&(!turn||at<turn.startedAt))return resetEvidence(cursor);
   cursor.latestTurnId=p.turn_id;
   const failed=p.error!=null||p.status!=null&&p.status!=='completed';
@@ -345,8 +345,11 @@ function accept(cursor:Cursor,frame:Extract<RolloutFrame,{kind:'line'}>,sessionI
     if(cursor.targets&&p.thread_id!==undefined&&p.thread_id!==sessionId)return;
     if(p.type==='turn_aborted'&&cursor.fullHooks&&Number.isFinite(at))return abortHookTurn(cursor,p.turn_id,at,cursor.fullHooks);
 
-    if(p.type==='turn_aborted'&&id(p.turn_id))return resetEvidence(cursor,p.turn_id);
-    if(p.type==='thread_rolled_back'||p.type==='turn_aborted')return resetEvidence(cursor);
+    if(p.type==='turn_aborted'&&id(p.turn_id)&&Number.isFinite(at))return resetEvidence(cursor,[p.turn_id]);
+
+    if(p.type==='thread_rolled_back')return resetEvidence(cursor,
+      Number.isFinite(at)&&Number.isSafeInteger(p.num_turns)&&p.num_turns>=0?[]:undefined);
+    if(p.type==='turn_aborted')return resetEvidence(cursor);
     if(startEvents.has(p.type))return Number.isFinite(at)?start(cursor,p,at):resetEvidence(cursor);
     if(completeEvents.has(p.type))return Number.isFinite(at)?complete(cursor,p,at):resetEvidence(cursor);
     if(cursor.fullHooks)return;

@@ -504,7 +504,7 @@ test('停止前拒绝只在实际历史或信任进展后重试，失效信任�
   f.setTrust('required');assert.doesNotThrow(()=>f.controller.guard(next,f.store.endpoint(next.id)!));
 });
 
-test('房间主线程的旧子结果唤醒在历史完成后结算，信息摘要不再卡住自动刷新',async t=>{
+for(const rollback of [false,true])test('房间主线程的旧子结果唤醒在历史完成后结算，信息摘要不再卡住自动刷新：'+rollback,async t=>{
   const f=harness(t),pair=f.store.cooperationFor(f.x.id)!;
   f.store.rooms.join(pair.id,f.store.placeholder('agy',f.home).id);
   assert.equal(f.store.cooperationFor(f.x.id)?.kind,'room');
@@ -535,6 +535,7 @@ test('房间主线程的旧子结果唤醒在历史完成后结算，信息摘�
   assert.equal(attempts,1);assert.equal(stops,0,'只有空闲状态、没有精确结束证据时不能清除预约');
   assert.equal(f.store.setting<any>(key)?.completed,undefined);
   appendFileSync(file,row({type:'task_complete',turn_id:turnId},1000),'utf8');
+  if(rollback)appendFileSync(file,row({type:'thread_rolled_back',num_turns:1},1500),'utf8');
   await f.broker.pump();await f.sweep();
   assert.equal(stops,1,'历史补证推进实际状态后自动刷新，不需要手动重试或改账本');
   assert.equal(f.store.peer(f.x.id).sessionId,f.x.sessionId);

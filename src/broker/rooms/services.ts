@@ -162,21 +162,26 @@ export class RoomServices {
         const factsSnapshot=rawFacts?.length?JSON.stringify(rawFacts):undefined;
         const needFacts=!!factsSnapshot&&(contextRecovery===true||this.agyDeliveredFacts.get(factsRouteKey)!==factsSnapshot);
 
-        const packet=(messages:unknown[],facts=needFacts?rawFacts:undefined,context?:ReturnType<typeof agyTaskContext>)=>JSON.stringify({room_id:open.route.roomId,
-          ...(batchId?{prompt_batch:batchId}:{}),
+        const packet=(messages:unknown[],facts=needFacts?rawFacts:undefined,context?:ReturnType<typeof agyTaskContext>,includeBatch=true)=>JSON.stringify({room_id:open.route.roomId,
+          ...(includeBatch&&batchId?{prompt_batch:batchId}:{}),
           ...(context?.operator&&!context.observed.some(message=>message.intent==='operator')?{latest_observed_op:context.operator}:{}),
           ...(context?.observed.length?{current_context:{newer_than:context.newerThan,purpose:'already observed; apply newer state, do not repeat completed work',messages:context.observed}}:{}),
           ...(context?.line?{newer_pending:context.line}:{}),messages,
           ...(facts?.length?{member_facts:facts}:{})});
         const pack=(items:readonly import('./agy-runtime.js').AgyRoomOriginal[])=>{
-          let facts=needFacts?rawFacts:undefined;
+          let facts=needFacts?rawFacts:undefined,includeBatch=!!batchId;
           const packedRows:ReturnType<typeof receivedRoomMessage>[]=[],selected:import('./agy-runtime.js').AgyRoomOriginal[]=[];
           for(const original of items){
             const row=receivedRoomMessage(store,original.message,original.delivery,ports.body(original.message),{shortMessageId:true,shortRefs:true});
-            let bytes=Buffer.byteLength(packet([...packedRows,row],facts));
+            let bytes=Buffer.byteLength(packet([...packedRows,row],facts,undefined,includeBatch));
             if(!selected.length&&facts?.length&&bytes>textLimit){
               facts=[];
-              bytes=Buffer.byteLength(packet([row],facts));
+              bytes=Buffer.byteLength(packet([row],facts,undefined,includeBatch));
+            }
+
+            if(!selected.length&&includeBatch&&bytes>textLimit){
+              includeBatch=false;
+              bytes=Buffer.byteLength(packet([row],facts,undefined,false));
             }
             if(bytes>textLimit){
               if(!selected.length)throw new BridgeError('agy_prompt_limit','这条原文加上房间规则后超过原生提示的文本上限。');
@@ -184,7 +189,7 @@ export class RoomServices {
             }
             selected.push(original);packedRows.push(row);
           }
-          return{facts,rows:packedRows,selected};
+          return{facts,includeBatch,rows:packedRows,selected};
         };
         let packed=pack(originals);
 
@@ -193,21 +198,21 @@ export class RoomServices {
           if(operators.length)packed=pack(operators);
         }
         let {facts}=packed;
-        const {rows:packedRows,selected}=packed;
+        const {includeBatch,rows:packedRows,selected}=packed;
         const context=agyTaskContext(store,open.route,selected);
 
-        while(context.observed.length&&Buffer.byteLength(packet(packedRows,facts,context))>textLimit)context.observed.shift();
-        if(Buffer.byteLength(packet(packedRows,facts,context))>textLimit&&facts?.length)facts=[];
-        if(Buffer.byteLength(packet(packedRows,facts,context))>textLimit)context.line=undefined;
-        if(Buffer.byteLength(packet(packedRows,facts,context))>textLimit)context.operator=undefined;
+        while(context.observed.length&&Buffer.byteLength(packet(packedRows,facts,context,includeBatch))>textLimit)context.observed.shift();
+        if(Buffer.byteLength(packet(packedRows,facts,context,includeBatch))>textLimit&&facts?.length)facts=[];
+        if(Buffer.byteLength(packet(packedRows,facts,context,includeBatch))>textLimit)context.line=undefined;
+        if(Buffer.byteLength(packet(packedRows,facts,context,includeBatch))>textLimit)context.operator=undefined;
         const messages=selected.map(original=>original.message);
-        const text=packet(packedRows,facts,context);
+        const text=packet(packedRows,facts,context,includeBatch);
         const prepend=(wire:unknown)=>prefix?[{type:'text' as const,text:prefix},...wire as import('../../hosts/agy/contracts.js').AgyPromptContent[]]:wire;
         const rendered=await this.images.render(peer,endpoint,'agy-acp',text,this.assets(peer,messages),prepend);
         if(facts?.length&&factsSnapshot)this.agyPendingFacts.set(factsRouteKey,factsSnapshot);
         else this.agyPendingFacts.delete(factsRouteKey);
         return{content:prepend(rendered.wire) as import('../../hosts/agy/contracts.js').AgyPromptContent[],count:selected.length,selected,imageScope:rendered.scopeRevision,
-          ...(prepared?.adoption?{rules:prepared.adoption}:{}),contextRecovery};
+          ...(prepared?.adoption?{rules:prepared.adoption}:{}),contextRecovery,...(batchId&&!includeBatch?{promptBatchOmitted:true as const}:{})};
       },
     });
     adapters.agy.bindRoomEvents(this.agy.events);
