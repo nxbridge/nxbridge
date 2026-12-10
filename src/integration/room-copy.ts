@@ -472,6 +472,7 @@ export function formatRoomStatus(status:any,now=Date.now()):string{
     ...ordered.flatMap(member=>member.claude_context_hold?[member.claude_context_hold.zh]:[]),
     ...nativeRequestLines(status?.native_requests,now),
     ...questionRoutingLines(status?.questions,members,now,selfId),
+    ...(status?.room_notice_pending?['有房间提醒待取，继续当前会话时会提示取件。']:[]),
     ...(status?.agy_enrollment?.status_text?.zh?[status.agy_enrollment.status_text.zh]:[]),
     ...(status?.outbound?.status_text?.zh?[status.outbound.status_text.zh]:[]),
   ].join('\n');

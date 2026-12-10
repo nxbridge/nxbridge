@@ -14,14 +14,14 @@ import { sameHostImage } from '../hosts/host-launch.js';
 import { hostControlResult } from '../shared/host-control-error.js';
 
 export interface NativeOwnership {
-  version:1;id:string;home:string;peerId:string;configHome:string;phase:'intent'|'bound'|'failed';createdAt:number;failure?:string;
+  version:1;id:string;home:string;peerId:string;configHome:string;phase:'intent'|'bound'|'failed'|'unproven';createdAt:number;failure?:string;
   sessionId?:string;handle?:string;scope?:string;native?:{pid:number;startedAt:string};nativeImage?:string;supervisor?:{pid:number;startedAt:string};releasedToUser?:boolean;
   executable?:string;profileId?:string;hostVersion?:string;bootId?:string;
 }
 export async function nativeSupervisorAvailable(configHome:string):Promise<boolean>{
   return !!await nativeSupervisorIdentity(configHome);
 }
-async function nativeSupervisorIdentity(configHome:string,deadline=performance.now()+250):Promise<ProcessIdentity|undefined>{
+export async function nativeSupervisorIdentity(configHome:string,deadline=performance.now()+250):Promise<ProcessIdentity|undefined>{
   const filename=path.join(configHome,'daemon.status.json');
   let value:{supervisorPid?:number;supervisorProcStart?:string;pid?:number;procStart?:string};
   try{value=await readJsonAfterWrite(filename,deadline);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw new BridgeError('claude_session_unverified','Claude 原生管理器登记暂时无法核验，保留当前后台。');}

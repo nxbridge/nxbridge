@@ -572,6 +572,7 @@ test('R1 回归：Claude 纯通知整批携带两条通知时，只传首通知 
     prepareNotice:(_peer,id)=>{const n=id===n1.id?n1:id===n2.id?n2:undefined;if(n)outcomes.set(n.id,'unknown');return n;},
     noticeOutcome:(_peer,id,state)=>{outcomes.set(id,state);},
   });
+  f.store.saveEndpoint({...f.endpoint(f.c.id),modVersion:'fixture',nativeInbound:{policy:'accept',observedAt:Date.now()}});
   f.runtime.poll();await settle(f.runtime);
   const wire=f.claude.delivered[0] as DeliveryMessage;
   assert.ok(wire?.roomHeader);
@@ -628,6 +629,7 @@ for(const host of ['claude','codex'] as const)test('排空保留当前用户请�
     noticeOutcome:(_peer,id,state)=>outcomes.set(id,state),noticeCanContinue:()=>true,
   });
   const recipient=host==='claude'?f.c:f.x,sender=host==='claude'?f.x:f.c,work=f.send(sender,'queued-work',recipient);
+  if(host==='claude')f.store.saveEndpoint({...f.endpoint(recipient.id),modVersion:'fixture',nativeInbound:{policy:'accept',observedAt:Date.now()}});
   facts.set('ordinary',{id:'ordinary',kind:'room:member_joined',state:'pending',message:'普通提醒',wake:true});
   f.runtime.drain(true);f.runtime.poll();await settle(f.runtime);
   assert.equal(f.wires.length+f.claude.delivered.length,0);

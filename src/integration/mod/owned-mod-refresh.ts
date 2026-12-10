@@ -2,6 +2,7 @@ import type {CooperationMembership} from '../../shared/room-model.js';
 import type {Endpoint,ModelProfile,Peer} from '../../types.js';
 import {MOD_REVISION} from '../../mod-revision.js';
 import {approvalDuration,claudePermissionClass} from '../../hosts/claude/claude-inbound.js';
+import {CLAUDE_RESUME_FLAG_HOLD,claudeResumeFlagCopy} from '../../hosts/claude/claude-resume.js';
 
 type SourceGeneration=Pick<Endpoint,'epoch'|'bindingEpoch'>&{pid:number;procStart:string};
 export type ModStopActuator=
@@ -27,7 +28,6 @@ export interface OwnedModRefresh {
   workerLaunchId?:string;
   launchPendingSince?:number;
   launchOutcomeUnknown?:true;
-  observedSuccessor?:true;
   replacement?:SourceGeneration;
   servingPriorMod?:SourceGeneration;
   permissions?:RefreshPermissions;
@@ -63,8 +63,7 @@ export function pendingOwnedModStop(store:SettingStore,id:string):OwnedModRefres
 }
 export function modLaunchUnsettled(value:OwnedModRefresh|undefined):boolean{
   return !!value?.committed&&(value.launchPendingSince!==undefined||value.launchOutcomeUnknown===true||
-    value.phase==='launching'||!value.observedSuccessor&&!value.recoveryId&&
-    (value.phase==='verifying'||value.phase==='failed'&&!value.servingPriorMod&&value.failureSource==='exited'));
+    value.nativeLaunchId!==undefined||value.workerLaunchId!==undefined||value.phase==='launching');
 }
 export function pendingOwnedModLaunch(store:SettingStore,id:string):OwnedModRefresh|undefined{
   const value=store.setting<OwnedModRefresh>(key(id));
@@ -79,7 +78,7 @@ export function modStopUnsettled(value:OwnedModRefresh|undefined):boolean{
 }
 
 export function modOpenStopUnconfirmed(value:OwnedModRefresh):Copy{
-  const step=terminalStopStep(value)??{zh:'请稍后再运行同样的命令。',en:'Run the same command again shortly.'};
+  const step=failedStopStep(value)??{zh:'请稍后再运行同样的命令。',en:'Tell the user: run the same command again shortly.'};
   return{
     zh:'后台 Claude 正在为更新插件停止，还没确认它是否已退出，现在打开原会话不安全，这次没有打开。'+step.zh,
     en:'Background Claude is stopping for a plugin update and its exit is unconfirmed; opening the original session now is unsafe, so it was not opened. '+step.en,
@@ -122,6 +121,8 @@ const reasons=new Map<string,Copy>([
   ['claude_inbox_owner_unverified',{zh:'还没确认 nxbridge 能安全管理这个后台 Claude 进程',en:'Native background ownership is unverified'}],
   ['claude_attachment_unverified',{zh:'还没核实是否有人正接入这个后台 Claude，暂不自动重启，期间继续用旧版插件工作',
     en:'Whether someone is attached to this background Claude is unconfirmed; automatic restart is held and the old plugin keeps working meanwhile'}],
+  ['claude_pty_session_unverified',{zh:'还没核对后台 Claude 的控制进程和原会话历史，暂不自动重启',
+    en:'The background Claude controller has not been matched to the original session history; automatic restart is held'}],
   ['claude_launch_unverified',{zh:'还没确认 nxbridge 能安全管理这个后台 Claude 进程',en:'Native background ownership is unverified'}],
   ['claude_session_unverified',{zh:'还没确认后台 Claude 的会话',en:'Native session registration is unverified'}],
   ['claude_idle_stop_unverified',{zh:'还没确认能否安全停止后台 Claude',en:'The original background cannot yet be verified safe to stop'}],
@@ -155,13 +156,32 @@ const permissionPending=new Set(['claude_mod_permission_unverified','claude_poli
 const unknownReason={zh:'Claude 的操作结果未确认',en:"The native operation's outcome is unconfirmed"};
 const later={zh:'后台 Claude 的插件新版本会在之后自动加载。',en:'The plugin update for background Claude will load automatically later.'};
 const doctorStep={zh:'运行 nxbridge doctor 查看详情。',en:'Tell the user: run nxbridge doctor for details.'};
-function terminalStopStep(value:OwnedModRefresh):Copy|undefined{
+function terminalStopCommand(handle:string|undefined):string|undefined{
+  if(handle&&/^[a-f0-9-]{8,36}$/i.test(handle))return 'claude stop '+handle;
+}
+function terminalStopStep(handle:string|undefined):Copy|undefined{
+  const command=terminalStopCommand(handle);if(!command)return;
+  return {zh:`如果它不需要继续运行，可在终端运行 ${command}，nxbridge 会随后用新版插件按原会话重启。`,
+    en:`Tell the user: if it does not need to keep running, run ${command} in a terminal; nxbridge will then restart the original session with the updated plugin.`};
+}
+function failedStopStep(value:OwnedModRefresh):Copy|undefined{
   if(value.phase!=='failed'||(value.stopAttempts??1)<2)return;
-  const handle=value.failureSource==='running'&&value.stopHandle&&/^[a-f0-9-]{8,36}$/i.test(value.stopHandle)?value.stopHandle:undefined;
-  return handle?{zh:`如果它不需要继续运行，可在终端运行 claude stop ${handle}，nxbridge 会随后用新版插件按原会话重启。`,
-    en:`Tell the user: if it does not need to keep running, run claude stop ${handle} in a terminal; nxbridge will then restart the original session with the updated plugin.`}:doctorStep;
+  return terminalStopStep(value.failureSource==='running'?value.stopHandle:undefined)??doctorStep;
+}
+
+
+export function legacyOwnedModReloadStatus(handle?:string):{target_revision:string;status_text:Copy;user_step?:string;state?:never;hold_code?:never;reason?:never}{
+  const step=terminalStopStep(handle);
+  return {target_revision:MOD_REVISION,status_text:{
+    zh:'后台 Claude 的旧版插件不报告重载结果，nxbridge 无法安全地自动重启它；它会继续用旧版插件工作，下次启动时自动加载新版。'+(step?.zh??''),
+    en:"Background Claude's old plugin does not report reload results, so nxbridge cannot safely restart it automatically; it keeps working with the old plugin and loads the new version on its next start."+(step?' '+step.en:''),
+  },...(step?{user_step:step.zh}:{})};
 }
 const waitingText=new Map<string,Copy>([
+  ['claude_pty_session_unverified',{
+    zh:'还没核实这个后台 Claude 的终端控制进程属于这个会话，暂不自动重启；期间继续用旧版插件工作，下次启动时自动加载新版。',
+    en:'Its terminal controller is not yet verified as belonging to this session, so automatic restart is held; the old plugin keeps working meanwhile and the new one loads on its next start.',
+  }],
   ['claude_inbox_scheduled_work',{
     zh:'后台 Claude 的插件有新版本，但它还有后台任务或定时任务在运行，现在重启会中断这些任务。它先继续用旧版插件工作，等后台任务结束、定时任务取消后，nxbridge 会自动重启它并接续原会话。',
     en:'A plugin update is available for background Claude. It is still running background or scheduled tasks, and a restart would interrupt them. It will keep working with the old plugin. After its background tasks finish and its scheduled tasks are canceled, nxbridge will restart it and resume the original session.',
@@ -182,17 +202,33 @@ export function modRefreshRecoveryReason(code?:string){
   return{code:detail?code:'claude_mod_restart_failed',reason:sourceFacts.exited.zh+'。'+(detail??unknownReason).zh};
 }
 
-export function modRefreshStatusView(value:OwnedModRefresh,memberName?:string):{state:OwnedModRefresh['phase'];target_revision:string;hold_code?:string;reason?:string;user_step?:string;status_text?:Copy}{
+export const MOD_RESUME_IDENTITY_HOLD='claude_mod_resume_identity_unverified';
+export function modResumeIdentityText(configuredCommand:boolean,executableStamped:boolean):Copy{
+  return{
+    zh:'重启后台 Claude 时，启动命令返回了另一个会话，nxbridge 无法确认它是不是这次启动产生的，所以没有使用也没有结束它；原会话和消息都保留着，自动恢复暂停'+
+      (!configuredCommand&&executableStamped?'，Claude 程序更新后会自动再试。':'。')+
+      (configuredCommand?'请检查 nxbridge 配置的 Claude 启动命令（nxbridge config get hosts.claude.command 可查看），让它恢复时沿用原会话，改好后会自动继续。':''),
+    en:'While restarting background Claude, the launch command returned a different session; nxbridge cannot confirm this launch created it, so it was neither used nor stopped. The original session and its messages are kept; automatic recovery is paused.'+
+      (configuredCommand?" Tell the user: check nxbridge's configured Claude command (nxbridge config get hosts.claude.command) so it resumes the original session; nxbridge continues automatically once it changes.":
+        executableStamped?' It retries automatically after the Claude program is updated.':''),
+  };
+}
+
+export function modRefreshStatusView(value:OwnedModRefresh,memberName?:string,launchHandle?:string):{state:OwnedModRefresh['phase'];target_revision:string;hold_code?:string;reason?:string;user_step?:string;status_text?:Copy}{
   const {phase,code,targetRevision,failureCause}=value;
   const progress={state:phase,target_revision:targetRevision};
   if(phase==='ready')return progress;
+  if(code===CLAUDE_RESUME_FLAG_HOLD){
+    const status_text=claudeResumeFlagCopy(value.reason??'',phase==='waiting'&&!value.committed);
+    return{...progress,hold_code:code,reason:status_text.zh,status_text};
+  }
   if(code==='claude_mod_update_not_loaded'&&value.servingPriorMod)return{...progress,hold_code:code,
     reason:'后台 Claude 重启后仍加载了旧版插件',user_step:'请运行 nxbridge doctor 查看插件缓存版本。',status_text:{
       zh:'后台 Claude 已按原会话重启，但仍加载了旧版插件，可能是 Claude 的插件缓存没有更新；它会继续用旧版插件正常工作。请运行 nxbridge doctor 查看插件缓存版本。',
       en:'Background Claude restarted in the same session but still loaded the old plugin; the Claude plugin cache may be out of date. It keeps working with the old plugin. Run nxbridge doctor to check the plugin cache version.',
     }};
   if(modStopUnsettled(value)){
-    const step=terminalStopStep(value);
+    const step=failedStopStep(value);
     if(step){
       return{...progress,hold_code:code,reason:'还没确认后台 Claude 已停止',user_step:step.zh,status_text:{
         zh:`后台 Claude 两次停止都没能确认结果，为免消息处理到一半被停掉，暂不给它投递；消息保留原状态。${step.zh}`,
@@ -212,7 +248,9 @@ export function modRefreshStatusView(value:OwnedModRefresh,memberName?:string):{
     if(!detail)return{...progress,status_text:base};
     const status_text=phase==='waiting'&&code&&silentWaiting.has(code)?base:
       (phase==='waiting'&&code?waitingText.get(code):undefined)??{zh:`${base.zh}${detail.zh}。`,en:`${base.en} ${detail.en}.`};
-    return{...progress,...(hold_code?{hold_code}:{}),reason:detail.zh,status_text};
+    const step=phase==='verifying'?terminalStopStep(launchHandle):undefined;
+    return{...progress,...(hold_code?{hold_code}:{}),reason:detail.zh,
+      ...(step?{user_step:step.zh,status_text:{zh:status_text.zh+step.zh,en:status_text.en+' '+step.en}}:{status_text})};
   }
 
   const source=value.failureSource??(!value.committed?'not_stopped':code==='claude_mod_stop_unconfirmed'?'exit_unverified':

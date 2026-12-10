@@ -62,10 +62,12 @@ test('指定启动编号的发现只查看匹配归属，错误选择不会退�
     createdAt:Date.now(),handle:'只用于精确选择的原生回执'};
   saveNativeOwnership(intent);
   let allowExactLookup=false;
-  t.mock.method(adapter,'list',async(sessionId:string)=>{
-    assert.ok(allowExactLookup,'选择不明确时不枚举原生后台');assert.equal(sessionId,peer.sessionId);
+  t.mock.method(adapter,'list',async()=>assert.fail('确切启动的发现不能退回通用启动器查询'));
+  t.mock.method(adapter as any,'officialResumeInventory',async(proof:typeof intent)=>{
+    assert.ok(allowExactLookup,'选择不明确时不枚举原生后台');assert.equal(proof.sessionId,peer.sessionId);
+    assert.equal(proof.id,launchId);assert.equal(proof.configHome,home);
     saveNativeOwnership({...intent,phase:'bound',native:{pid:process.pid,startedAt:'并行登记的后继代次'}});
-    return[{id:intent.handle,sessionId,kind:'background',pid:process.pid}];
+    return[{id:intent.handle,sessionId:proof.sessionId,kind:'background',pid:process.pid}];
   });
   t.mock.method(adapter,'wake',async()=>assert.fail('只读确认不提交任何原生启动'));
   for(const [sessionId,peerId,selector] of [[peer.sessionId!,peer.id,''],[peer.sessionId!,peer.id,'坏编号'],

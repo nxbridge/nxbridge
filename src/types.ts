@@ -106,7 +106,7 @@ export interface Endpoint {
   daemon?: {address:string;rootSessionId?:string;forkedFromId?:string;sandbox?:string;approval?:PermissionClass;autoReview?:boolean};
   modVersion?: string;
   modRevision?: string;
-  nativePermission?: {permission:PermissionClass;mode?:string;observedAt:number};
+  nativePermission?: {permission:PermissionClass;mode?:string;modeObservedAt?:number;observedAt:number};
   nativeDecision?: import('./integration/mod/mod-protocol.js').NativeDecision;
   nativeAutoMode?: import('./hosts/claude/claude-auto-mode.js').NativeAutoMode;
   nativeBackground?:{tasks?:number;crons?:number;observedAt:number};

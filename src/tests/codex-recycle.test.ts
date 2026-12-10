@@ -21,7 +21,7 @@ function fixture() {
   const makeRecovery=()=>new ManagedRecovery(storage,()=>now,()=>now);
   let recovery=makeRecovery(),engine=new CodexRecycle(recovery,()=>now);
   const peer={id:'member',sessionId:'original',host:'codex',owner:'nxbridge'} as Peer,pair={id:'pair'} as Pair;
-  const exitStore={cooperationFor:()=>({id:pair.id,kind:'pair' as const,paused:false,membershipId:null}),pairFor:()=>pair};
+  const exitStore={cooperationFor:()=>({id:pair.id,kind:'pair' as const,paused:false,membershipId:null}),pairFor:()=>pair,setting:()=>undefined};
   let incident=recovery.observe(peer,pair),alive=true,progressToken=false,launchExists=false,partner=true,authority=true;
   const old={runtimeId:'old',endpoint:'old-endpoint',pid:123,procStart:'start123'};
   const fresh={runtimeId:'new',endpoint:'new-endpoint',pid:234,procStart:'start234'};

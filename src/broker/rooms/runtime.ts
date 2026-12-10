@@ -4,7 +4,7 @@ import {setImmediate as yieldToIo} from 'node:timers/promises';
 import {roomImagesLine} from '../../integration/room-copy.js';
 import type {Store} from '../../storage/store.js';
 import {ROOM_WAKE_NOTICE} from '../../types.js';
-import type {Actor,Endpoint,Message,Peer} from '../../types.js';
+import type {Actor,Endpoint,Message,Peer,PermissionClass} from '../../types.js';
 import type {RoomDelivery,RoomMessage} from '../../shared/room-model.js';
 import {BridgeError,DeliveryError,RuntimeRecoveryHold,describeError} from '../../shared/errors.js';
 import {CodexDirectDelivery,type CodexClaim,type CodexDeliveryLedger,type RoomInjectionOutput} from '../../hosts/codex/codex-direct.js';
@@ -25,6 +25,12 @@ import {codexRoomHookPointer} from './pending-projection.js';
 import type {AgyTranscriptRoot} from '../../hosts/agy/contracts.js';
 import {createTranscriptCursor,isAgyTranscriptCursorUnchanged,scanAgyTranscriptBatchesAsync,type AgyTranscriptBatchKind,type AgyTranscriptCursor} from '../../hosts/agy/hook-bundle.js';
 import {AGY_PROMPT_BATCH_CUTOFF_KEY} from '../../storage/settings.js';
+import {currentMemberEndpoint} from './member-facts.js';
+import {currentRoomReplyNotices,isRoomReplyOwed} from './reply-duties.js';
+import {assertClaudeSession} from '../../hosts/claude/claude-session.js';
+import {canonicalPipe} from '../../hosts/claude/claude-inbox.js';
+import {sameDirectory} from '../../shared/files.js';
+import {claudePermissionClass} from '../../hosts/claude/claude-inbound.js';
 
 type CodexTransport=Pick<CodexAdapter,'injectionState'|'inject'|'continueInjected'>&Partial<Pick<CodexAdapter,'reconcile'>>;
 type BatchCopy={message:RoomMessage;delivery:RoomDelivery;body:string};
@@ -81,7 +87,7 @@ export interface RoomRuntimePorts {
   exposeImages?(peer:Peer,endpoint:Endpoint,turnId:string,scopes:readonly string[]):void;
 
   notices?(peer:Peer,endpoint:Endpoint,draining?:true):readonly RuntimeNotice[];
-  prepareNotice?(peer:Peer,id:string,readyBoundary:boolean):RuntimeNotice|undefined;
+  prepareNotice?(peer:Peer,id:string,readyBoundary:boolean,visible?:(notice:RuntimeNotice)=>boolean):RuntimeNotice|undefined;
   noticeOutcome?(peer:Peer,id:string,state:'pending'|'unknown'|'submitted',error?:string):void;
   noticeCanContinue?(peer:Peer,id:string):boolean;
   wake():void;
@@ -210,8 +216,22 @@ const receiptEvidence={
   refused:'原生宿主拒收房间原文。',
   contextObserved:'原生宿主确认房间原文进入同一会话。',
 };
-const noticeHeader=(notice:RuntimeNotice,token?:RoomReceiptToken)=>'[nxbridge system_notice source='+(notice.source??'runtime_monitor')+' notice_id='+notice.id+
+const noticeHeader=(notice:Pick<RuntimeNotice,'id'|'source'>,token?:RoomReceiptToken)=>'[nxbridge system_notice source='+(notice.source??'runtime_monitor')+' notice_id='+notice.id+
   (token?' room_receipt='+token.id+' room_anchor='+token.anchor:'')+']';
+
+
+function claudeNoticeAdmission(store:Store,peer:Peer):{unattested?:true;permission?:Exclude<PermissionClass,'unknown'>}{
+  const endpoint=currentMemberEndpoint(store,peer);
+  if(endpoint?.mode!=='claude-inbox'||!endpoint.modVersion&&!endpoint.modRevision)return{};
+  const binding=store.bindings.current(peer.id),inbound=endpoint.nativeInbound,observation=endpoint.nativePermission;
+  if(!binding?.active||binding.activatedAt===undefined||!endpoint.configHome||!sameDirectory(endpoint.configHome,binding.configHome))return{};
+  const start=Math.max(binding.activatedAt,binding.contextEndAt??0),now=Date.now();
+  const current=(observedAt:number|undefined)=>observedAt!==undefined&&observedAt>=start&&observedAt<=now;
+  if(!inbound||!current(inbound.observedAt)||!['accept','default'].includes(inbound.policy))return{};
+  const policy=inbound.policy,kind=claudePermissionClass(observation?.mode);
+  const permission=kind!=='unknown'&&observation?.permission===kind&&current(observation.modeObservedAt)?kind:undefined;
+  return{...(policy==='accept'||permission==='prompting'?{unattested:true}:{}),permission};
+}
 
 
 export class RoomRuntime {
@@ -241,7 +261,9 @@ export class RoomRuntime {
       const member=this.store.cooperationFor(peerId);
       if(!member||member.paused||!member.membershipId)continue;
       const pending=this.work(peerId),endpoint=this.store.endpoint(peerId);
-      const wakes=this.wakeWork(pending).length>0||!!endpoint&&this.notices(peer,endpoint).some(notice=>notice.wake);
+      const wakes=this.wakeWork(pending).length>0||!!endpoint&&(peer.host==='claude'?
+        !!this.claudeNoticeWake(peer,member.id,member.membershipId,this.notices(peer,endpoint)):
+        this.notices(peer,endpoint).some(notice=>notice.wake));
       const route=this.route(peer),direct=!this.draining&&peer.host==='codex'&&CodexDirectDelivery.pending(this.store,peerId);
       const children=!this.draining&&peer.host==='codex'&&!!route&&this.ports.ownChildrenPending?.(peer);
       if(!wakes&&!direct&&!children||peer.host==='codex'&&this.ports.codexWakeBlocked?.(peer))continue;
@@ -280,6 +302,17 @@ export class RoomRuntime {
     return this.wakeWork(this.work(peerId)).length>0;
   }
 
+  private claudeNoticeWake(peer:Peer,roomId:string,membershipId:string,signals:readonly RuntimeNotice[]){
+    if(!signals.some(notice=>notice.wake))return;
+    const admission=claudeNoticeAdmission(this.store,peer);
+    if(admission.permission){
+      const duties=currentRoomReplyNotices(this.store,peer,roomId,membershipId);
+      const dutyId=signals.flatMap(notice=>notice.wakeComponentIds??(notice.wake?[notice.id]:[])).find(id=>duties.has(id));
+      if(dutyId)return{id:dutyId,duty:true} as const;
+    }
+    if(admission.unattested)return signals.find(notice=>notice.wake);
+  }
+
   acceptsWake(peer:Peer):boolean{
     const route=this.route(peer);
     return !!route&&this.wakeAnchors(peer,route.endpoint).length>0;
@@ -300,6 +333,14 @@ export class RoomRuntime {
     const route=this.route(peer,true);
     return !!route&&(this.store.rooms.pendingGroup(peer.id).length>0||
       !!this.ports.notices?.(peer,route.endpoint).some(notice=>!notice.readyOnly));
+  }
+
+  passiveClaudeNoticeWaiting(peer:Peer):boolean{
+    if(peer.host!=='claude')return false;
+    const route=this.route(peer,true);
+    if(!route)return false;
+    const notices=this.notices(route.peer,route.endpoint).filter(notice=>!notice.readyOnly);
+    return notices.some(notice=>notice.wake)&&!this.claudeNoticeWake(route.peer,route.roomId,route.membershipId,notices);
   }
 
   private async deliver(initial:Peer,wakes:boolean):Promise<void>{
@@ -386,14 +427,18 @@ export class RoomRuntime {
     }
     if(peer.host!=='claude'||!guard())return;
     const pending=this.work(peer.id);
-    if(!this.wakeWork(pending).length&&!signals.some(notice=>notice.wake))return;
+    const wakesForOriginal=this.wakeWork(pending).length>0;
+    const noticeWake=wakesForOriginal?undefined:this.claudeNoticeWake(peer,roomId,membershipId,signals);
+    if(!wakesForOriginal&&!noticeWake)return;
 
-    const copies=this.batch(pending.map(activity=>activity.delivery),true);
+    const dutyId=noticeWake&&'duty'in noticeWake?noticeWake.id:undefined;
+    const copies=dutyId?[]:this.batch(pending.map(activity=>activity.delivery),true);
     includesWork=copies.length>0;
-    const anchor=copies[0],signal=signals.find(notice=>notice.wake)??signals[0];
+    const anchor=copies[0];
+    const signal=noticeWake??signals.find(notice=>notice.wake)??signals[0];
     if(!anchor&&!signal)return;
     const token={id:randomUUID(),anchor:anchor?.message.id??signal!.id};
-    const source=anchor?this.store.peer(anchor.message.senderId):peer;
+    const source=anchor?this.store.peer(anchor.message.senderId):{...peer,permission:'unknown' as const};
     const renderClaudeBatch=(headerOptions:{shortIds:boolean;omitReplyHint:boolean;inlineReceipt:boolean})=>{
       const ids=headerOptions.shortIds?copies.map(copy=>shortRoomMessageId(this.store,copy.message.roomId,copy.message.id)):copies.map(copy=>copy.message.id);
       const header=roomInboxBatchHeader(roomHeader(this.store,anchor!.message,anchor!.delivery,headerOptions.inlineReceipt?token:undefined,headerOptions),ids);
@@ -403,15 +448,30 @@ export class RoomRuntime {
     };
     const initialClaude=anchor?renderClaudeBatch({shortIds:false,omitReplyHint:false,inlineReceipt:true}):undefined;
     let claims:Attempt[]=[],prepared:RuntimeNotice[]=[];
+    let selfPermission:PermissionClass='unknown';
     const wire:DeliveryMessage=anchor?{...this.message(anchor.message.id,membershipId),body:initialClaude!.body,
       roomHeader:initialClaude!.header}:
       {...this.noticeMessage(route,signal!),roomSystem:true};
     wire.beforeSubmit=async()=>{
       if(this.ports.automaticAllowed&&!await this.ports.automaticAllowed(peer,endpoint)||!guard())return false;
+      let selfBody:string|undefined;
+      if(!anchor){
+        const fresh=claudeNoticeAdmission(this.store,peer);
+        if(dutyId){
+          if(!fresh.permission)return false;
+          selfBody=currentRoomReplyNotices(this.store,peer,roomId,membershipId).get(dutyId);
+          if(!selfBody)return false;
+          selfPermission=fresh.permission;
+        }else if(!fresh.unattested)return false;
+      }else if(!this.hasPendingWork(peer.id)&&!claudeNoticeAdmission(this.store,peer).unattested){
+
+        return false;
+      }
 
       const accepted=this.store.transaction(()=>{
-        const offered=anchor?signals.slice(0,2):[signal!,...signals.filter(value=>value.id!==signal!.id)].slice(0,2);
-        const prepared=this.prepareNotices(route,offered.map(value=>value.id),this.store.peer(peer.id).state==='ready');
+        const offered=anchor?signals.slice(0,2):dutyId?[signal!]:[signal!,...signals.filter(value=>value.id!==signal!.id)].slice(0,2);
+        const prepared=this.prepareNotices(route,offered.map(value=>value.id),this.store.peer(peer.id).state==='ready',
+          dutyId?notice=>notice.id===dutyId&&isRoomReplyOwed(notice):undefined);
         if(!anchor&&prepared[0]?.id!==token.anchor||!this.hasPendingWork(peer.id)&&!prepared.some(notice=>notice.wake)){
           this.settleNotices(route,prepared,'pending');return;
         }
@@ -429,14 +489,27 @@ export class RoomRuntime {
         wire.body=[rendered.body,...prepared.map(value=>noticeHeader(value)+'\n'+value.message)].join('\n\n');
       }else{
         const [first,...rest]=prepared;
-        wire.roomHeader=noticeHeader(first!,currentMod?undefined:token);
-        wire.body=[first!.message,...rest.map(value=>noticeHeader(value)+'\n'+value.message)].join('\n\n');
+        wire.roomHeader=noticeHeader(dutyId?{id:dutyId}:first!,currentMod?undefined:token);
+        wire.body=selfBody??[first!.message,...rest.map(value=>noticeHeader(value)+'\n'+value.message)].join('\n\n');
       }
       return true;
     };
     if(anchor)wire.senderSnapshot=()=>{
       const fresh=this.store.peer(source.id);
       return this.store.cooperationFor(source.id)?.membershipId===anchor.message.senderMembershipId?fresh:{...fresh,permission:'unknown'};
+    };
+    else wire.senderSnapshot=()=>{
+      const fresh=claudeNoticeAdmission(this.store,peer);
+      if(!guard()||(dutyId?fresh.permission!==selfPermission:!fresh.unattested))throw closeClaim();
+      if(dutyId){
+        if(currentRoomReplyNotices(this.store,peer,roomId,membershipId).get(dutyId)!==wire.body)throw closeClaim();
+
+        const record=assertClaudeSession(endpoint.configHome,peer.sessionId!,{pid:endpoint.pid!,procStart:endpoint.procStart!});
+        const address=record.messagingSocketPath;
+        if(!address||(process.platform==='win32'?canonicalPipe(address)!==canonicalPipe(endpoint.address):address!==endpoint.address))
+          throw new DeliveryError('stale_endpoint','Claude 官方收件地址已改变或无法核验，未提交房间提醒。');
+      }
+      return{...source,permission:selfPermission};
     };
     try{
       const result=await this.claude.deliver(peer,endpoint,wire,source);
@@ -473,15 +546,15 @@ export class RoomRuntime {
       createdAt:message.createdAt,updatedAt:copy.updatedAt,evidence:copy.evidence,error:copy.error,attempts:copy.attempts};
   }
 
-  private noticeMessage(route:Route,notice:RuntimeNotice):DeliveryMessage{
+  private noticeMessage(route:Route,notice:Pick<RuntimeNotice,'id'|'source'>):DeliveryMessage{
     const now=Date.now(),id=route.peer.id;
     return{id:notice.id,pairId:route.roomId,from:id,to:id,body:'',inReplyTo:null,via:null,callId:notice.id,
       state:'accepted',createdAt:now,updatedAt:now,evidence:null,error:null,attempts:0,notice:true,noticeSource:notice.source};
   }
 
-  private prepareNotices(route:Route,ids:readonly string[],readyBoundary:boolean):RuntimeNotice[]{
+  private prepareNotices(route:Route,ids:readonly string[],readyBoundary:boolean,visible?:(notice:RuntimeNotice)=>boolean):RuntimeNotice[]{
     return this.store.transaction(()=>ids.flatMap(id=>{
-      const notice=this.ports.prepareNotice?.(route.peer,id,readyBoundary);
+      const notice=this.ports.prepareNotice?.(route.peer,id,readyBoundary,visible);
       return notice?[notice]:[];
     }));
   }

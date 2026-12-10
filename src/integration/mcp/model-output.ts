@@ -175,6 +175,7 @@ export function modelStatus(status:any):Record<string,unknown>{
   if(status.room?.kind==='room')return{room:status.room,room_id:status.room_id,roster_revision:status.roster_revision,
     members:status.members?.map(({claude_context_hold,...member}:any)=>({...member,...(claude_context_hold?{claude_context_hold:{en:claude_context_hold.en}}:{})})),self_member_id:status.self_member_id,capabilities:status.capabilities,
     ...(status.permission_edges?.length?{permission_edges:status.permission_edges}:{}),
+    ...(status.room_notice_pending?{room_notice_pending:'Room notices are waiting for pickup via receive_messages.'}:{}),
     ...(status.lines?{lines:status.lines}:{}),...(status.native_requests?.length?{native_requests:status.native_requests}:{}),
     ...(status.outbound?{outbound:{recipients:status.outbound.recipients,recent:status.outbound.recent,
       status_text:{en:status.outbound.status_text.en}}}:{}),

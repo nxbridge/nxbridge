@@ -89,6 +89,26 @@ function ownedFixture(t:Parameters<typeof fixture>[0]){
   return{...f,pair,peer,endpoint,stopped:()=>stopped};
 }
 
+for(const migrating of [false,true])test('会话恢复参数的输入停放共用于收件修复与可选迁移：'+migrating,async t=>{
+  const f=ownedFixture(t),life=lifecycle(f.broker),config=f.broker.config;
+  config.claudeCommand=['claude','--disable-slash-commands'];
+  let preflights=0;
+  (f.claude as any).preflightRestart=async()=>{
+    preflights++;
+    if(config.claudeCommand?.includes('--disable-slash-commands'))throw new BridgeError('claude_resume_flags_unsupported','--disable-slash-commands');
+  };
+  const endpoint=f.store.endpoint(f.peer.id)!;
+  const migration=migrating?life.transportMigrations.observe(f.peer,f.pair.id,endpoint,['legacy']):undefined;
+  const repair=()=> (life as any).repairClaudeInbox(f.peer,endpoint,undefined,migration);
+  await repair();
+  assert.equal(preflights,1);assert.equal(f.stopped(),0);
+  assert.equal(f.broker.managedRecovery.get(f.peer.id)?.launchPark?.code,'claude_resume_flags_unsupported');
+  await repair();assert.equal(preflights,1);
+  config.claudeCommand=['claude'];life.launchInputsChanged();
+  await repair();assert.equal(preflights,2);assert.equal(f.stopped(),1,JSON.stringify(f.broker.managedRecovery.get(f.peer.id)));
+  assert.equal(f.broker.managedRecovery.get(f.peer.id)?.launchPark,undefined);
+});
+
 test('已有成功预约后读取登记暂缺不伪造未知启动，登记恢复后仍可修复收信连接',async t=>{
   let now=Date.now();t.mock.method(Date,'now',()=>now);
   const f=ownedFixture(t),engine=f.broker.managedRecovery,ready=engine.observe(f.peer,f.pair,f.endpoint);

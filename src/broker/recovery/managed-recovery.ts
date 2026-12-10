@@ -6,6 +6,7 @@ import {BridgeError,DeliveryError,describeError,sessionObservationPending} from 
 import { normalizedHome } from '../../integration/hooks/session-bindings.js';
 import { deterministicLaunchFailure, type LaunchPark } from '../../hosts/launch-park.js';
 import { retryableRestartConfigFailure } from '../../hosts/launch-failure.js';
+import {CLAUDE_RESUME_FLAG_HOLD,claudeResumeFlagStep} from '../../hosts/claude/claude-resume.js';
 import { codexRecycleCompleted, codexRecycleFenced, type CodexRecycleOperation, type CodexRecycleDecision } from './codex-recycle.js';
 import { RECOVER_PARTNER_DESCRIPTION, RECYCLE_CLEANUP_USER_STEP, RECYCLE_OLD_UNKNOWN_USER_STEP } from '../stuck-session-text.js';
 import { exitWaitingStep, recoveryExit, type RecoveryExit } from '../../shared/recovery-exit.js';
@@ -73,7 +74,7 @@ export function unknownRecoveryUserStep(sessionId:string,exit?:RecoveryExit,huma
 }
 
 
-export function recoveryUserStep(store:RecoveryExitStore,peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIncident,human=true):string|undefined{
+export function recoveryUserStep(store:RecoveryExitStore&Pick<Store,'setting'>,peer:Pick<Peer,'host'|'cwd'>,incident:ManagedIncident,human=true):string|undefined{
   if(incident.state==='exhausted')return `如需手动恢复，在独立终端运行 nxbridge open ${peer.host} --member ${incident.peerId}`;
   if(incident.state!=='blocked'&&incident.state!=='unknown')return;
   const sid=incident.sessionId,home=incident.configHome?'配置目录 '+incident.configHome:'原来的配置目录',
@@ -84,6 +85,10 @@ export function recoveryUserStep(store:RecoveryExitStore,peer:Pick<Peer,'host'|'
   }
   if(sessionObservationPending(incident.preconditionCode))return;
   switch(incident.preconditionCode){
+    case CLAUDE_RESUME_FLAG_HOLD:{
+      const raw=store.setting<ManagedIncident>(managedRecoveryKey(incident.peerId));
+      return claudeResumeFlagStep(raw?.id===incident.id?raw.precondition??'':incident.precondition??'',human);
+    }
     case 'codex_recycle_old_holder':
       return RECYCLE_CLEANUP_USER_STEP;
     case 'codex_recycle_old_unknown':
@@ -376,7 +381,7 @@ export class ManagedRecovery {
   }
   ready(peerId:string,healthy:boolean):void{
     const value=this.get(peerId);if(!value||value.state==='closed'||codexRecycleFenced(value)||value.recycle&&value.recycle.phase!=='ready')return;
-    if(!healthy){this.stable.delete(peerId);return;}
+    if(!healthy||value.launchPark?.code===CLAUDE_RESUME_FLAG_HOLD){this.stable.delete(peerId);return;}
     if(value.state!=='ready')this.settled(value);
     const at=this.monotonic(),wall=this.now(),prior=this.stable.get(peerId);
     if(!prior||at-prior.last>10000||wall-prior.wall>at-prior.at+10000||wall<prior.wall){this.stable.set(peerId,{at,wall,last:at});return;}prior.last=at;

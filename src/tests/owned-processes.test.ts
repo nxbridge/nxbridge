@@ -5,19 +5,20 @@ import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import net from 'node:net';
 import { readOnlyNodeFixture, temporaryDirectory } from './support/temporary.js';
 import { processIdentity } from '../process/process.js';
 import { ownedProcessState, stopOwnedProcess } from '../process/process-stop.js';
-import { ownedProcesses, processRegistryDirectory, processRegistryRoot, recordOwnedProcess, releaseOwnedProcess, rememberOwnedChild, transferOwnedPeerToUser, recordSpawnedProcess, ownedRecordState, forgetOwnedProcess, declareOwnedNative, ownedRecordPredatesBoot, ownedContainerComplete, ownedContainerRetirementReady, completeOwnedContainer, retireDeadOwnedProcess } from '../process/owned-processes.js';
+import { ownedProcesses, processRegistryDirectory, processRegistryRoot, recordOwnedProcess, releaseOwnedProcess, rememberOwnedChild, transferOwnedPeerToUser, recordSpawnedProcess, ownedRecordState, forgetOwnedProcess, declareOwnedNative, ownedRecordPredatesBoot, ownedContainerComplete, ownedContainerRetirementReady, completeOwnedContainer, retireDeadOwnedProcess, type OwnedProcessRecord } from '../process/owned-processes.js';
 import { spawnPosixSupervisor } from '../process/posix/posix-supervisor.js';
 import { uptime } from 'node:os';
 import { Store } from '../storage/store.js';
 import { pruneProcessOwnership, releaseOwnedOfflineStatus } from '../process/process-cleanup.js';
 import { migrateLegacyOwnership } from '../process/legacy-owned.js';
+import {saveNativeOwnership} from '../process/owned-native.js';
 import {atomicJson} from '../shared/files.js';
 import { managedMarker } from '../install/installation.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
@@ -239,6 +240,56 @@ for(const selector of ['--session-id','--resume'])test('Windows 旧 Claude 端�
   const migrated=ownedProcesses(home).records.filter(value=>value.peerId===peer.id);assert.equal(migrated.length,2);
   await adapter.release(store.peer(peer.id));
   assert.equal(await ownedProcessState(native),'dead');assert.equal(await ownedProcessState(parent),'dead');
+});
+
+for(const scenario of ['exact','other-sid','other-image','resume-id','history','other-history','duplicate-resume'] as const)
+test('空闲核验只识别同次 Claude 启动的专属 PTY：'+scenario,{skip:process.platform!=='win32',timeout:30000},async t=>{
+  const temp=temporaryDirectory(),home=temp.directory,exe=path.join(home,'claude.exe'),sessionId=randomUUID(),launchId=randomUUID(),handle='test-pty';
+  readOnlyNodeFixture(exe);
+  const nativeExe=scenario==='other-image'?process.execPath:exe,ptySid=scenario==='other-sid'?randomUUID():sessionId;
+  const project=path.join(home,'projects','fixture'),history=path.join(project,sessionId+'.jsonl'),otherHistory=path.join(home,sessionId+'.jsonl');
+  mkdirSync(project,{recursive:true});writeFileSync(history,'{}\n');writeFileSync(otherHistory,'{}\n');
+  const selectors=scenario==='resume-id'?['--resume',sessionId]:scenario==='history'?['--resume',history]:
+    scenario==='other-history'?['--resume',otherHistory]:
+    scenario==='duplicate-resume'?['--resume',history,'--resume',history]:['--session-id',ptySid];
+  const pty=spawn(exe,['-e',`const{spawn}=require('node:child_process');const args=['-e','setInterval(()=>{},1000)'],options={stdio:'ignore',windowsHide:true};
+    const native=spawn(${JSON.stringify(nativeExe)},args,options),other=spawn(${JSON.stringify(exe)},[...args,'--','--bg-pty-host','--session-id',${JSON.stringify(sessionId)}],options);
+    console.log(JSON.stringify([native.pid,other.pid]));setInterval(()=>{},1000);`,'--','--bg-pty-host',...selectors],
+    {stdio:['ignore','pipe','pipe'],windowsHide:true}),closed=once(pty,'close');
+  const pids=new Promise<number[]>((resolve,reject)=>{pty.stdout.once('data',data=>resolve(JSON.parse(data.toString())));pty.once('error',reject);});
+  const store=new Store(':memory:'),adapter=new ClaudeAdapter({...DEFAULT_CONFIG,claudeHome:home},home);
+  let native:Awaited<ReturnType<typeof processIdentity>>|undefined,other:typeof native,parent:typeof native;
+  t.after(async()=>{try{
+    for(const identity of [native,other,parent])if(identity)await stopOwnedProcess(identity);
+    if(!parent&&pty.exitCode===null&&pty.signalCode===null)pty.kill();
+    await closed;
+  }finally{adapter.close();store.close();await temp.cleanup();}});
+  await rememberOwnedChild(home,pty,'host-control');
+  const [nativePid,otherPid]=await pids;
+  [native,other,parent]=await Promise.all([nativePid!,otherPid!,pty.pid!].map(pid=>processIdentity(pid)));
+  const peer=store.register({host:'claude',sessionId,cwd:home,kind:'root',endpoint:{mode:'claude-inbox',address:'fixture',epoch:'fixture',
+    pid:native!.pid,procStart:native!.startedAt,configHome:home}});
+  const owned=store.updatePeer(peer.id,{owner:'nxbridge'}),endpoint={...store.endpoint(peer.id)!,nativeSession:{transcriptPath:history}};
+  const proof={version:1 as const,id:launchId,home,peerId:owned.id,configHome:home,phase:'bound' as const,createdAt:Date.now(),
+    sessionId,handle,native:{pid:native!.pid,startedAt:native!.startedAt},nativeImage:native!.image};
+  saveNativeOwnership(proof);
+  const remember=(identity:NonNullable<typeof native>,overrides:Partial<Pick<OwnedProcessRecord,'handle'>>={})=>
+    recordOwnedProcess(home,{role:'claude-native',identity,peerId:owned.id,sessionId,configHome:home,handle,
+      proof:{kind:'native-session',launchId},...overrides});
+  await remember(native!);
+  const unverified=await remember(parent!,{handle:'另一原生 handle'});
+  await assert.rejects(adapter.assertIdleWorkload(owned,endpoint),{code:'runtime_workload_active',message:new RegExp('PID '+parent!.pid+'）')});
+  forgetOwnedProcess(unverified);
+  const controller=await remember(parent!);
+  if(scenario!=='exact'&&scenario!=='resume-id'&&scenario!=='history'){
+    await assert.rejects(adapter.assertIdleWorkload(owned,endpoint),{code:scenario==='other-image'?'runtime_workload_active':'claude_pty_session_unverified'});
+    return;
+  }
+  await adapter.assertIdleWorkload(owned,endpoint);
+  await remember(other!);
+  await assert.rejects(adapter.assertIdleWorkload(owned,endpoint),{code:'runtime_workload_active',message:new RegExp('PID '+other!.pid+'）')});
+  await assert.rejects(adapter.assertIdleWorkload(owned,{...endpoint,procStart:'旧代次'}),{code:'process_record_changed'});
+  assert.equal(await ownedProcessState(controller.identity),'alive');
 });
 
 test('短命控制进程在采集归属期间正常退出，不误报身份核验失败',async t=>{

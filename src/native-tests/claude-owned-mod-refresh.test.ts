@@ -18,12 +18,14 @@ import type { OwnedModRefresh } from '../integration/mod/owned-mod-refresh.js';
 import { brokerCall } from '../ipc/ipc.js';
 import { MOD_REVISION } from '../mod-revision.js';
 import { nativeOwnership } from '../process/owned-native.js';
+import {ownedProcesses} from '../process/owned-processes.js';
 import type {SessionRecord} from '../hosts/claude/claude-inbox.js';
 import { ownedProcessState } from '../process/process-stop.js';
-import { processArguments, processIdentity } from '../process/process.js';
+import {claudeBackgroundHost, processArguments, processIdentity } from '../process/process.js';
+import {sessionEvidenceFile} from '../hosts/session-launch.js';
 import { resolveCli } from '../process/host-command.js';
 import { PACKAGE_ROOT } from '../shared/package-location.js';
-import {readJson} from '../shared/files.js';
+import {readJson,sameDirectory} from '../shared/files.js';
 import { delay } from '../shared/time.js';
 import { atomicWriteFile } from '../storage/atomic-file.js';
 import { overrideEnvironment } from '../tests/support/environment.js';
@@ -77,7 +79,10 @@ test('Windows 官方 Claude 后台：原生重载无法完成时协调器自动�
         res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(message));return;
       }
       const block=useTool?{type:'tool_use',id:replyTool,name:'SendMessage',input:{}}:{type:'text',text:''};
-      const delta=useTool?{type:'input_json_delta',partial_json:JSON.stringify({to:'nxbridge:codex',message:reply})}:{type:'text_delta',text:answer};
+
+      const replyTo=useTool?[...text.slice(0,text.lastIndexOf(incoming)).matchAll(/\[nxbridge message_id=([a-f0-9-]{36})\b/gi)].at(-1)?.[1]:undefined;
+      if(useTool)assert.ok(replyTo,'真实来信上下文缺少可关联的消息编号');
+      const delta=useTool?{type:'input_json_delta',partial_json:JSON.stringify({to:'nxbridge:codex#'+replyTo,message:reply})}:{type:'text_delta',text:answer};
       res.writeHead(200,{'content-type':'text/event-stream'});
       for(const event of [
         {type:'message_start',message:{...message,content:[],stop_reason:null}},
@@ -116,14 +121,21 @@ test('Windows 官方 Claude 后台：原生重载无法完成时协调器自动�
       });
       const adapter=new ClaudeAdapter(loadConfig(home),home);
       const owner=peerId&&nativeOwnership(home,peerId);
-      let nativeAgents;
+      let nativeAgents,ownedGenerations;
       try{
         if(owner&&typeof owner==='object')nativeAgents=(await adapter.list(owner.sessionId,owner.configHome,3000))
           .filter(agent=>agent.sessionId===owner.sessionId||agent.id===owner.handle)
           .map(({id,sessionId,pid,status,kind})=>({id,sessionId,pid,status,kind}));
+        if(owner&&typeof owner==='object')ownedGenerations=await Promise.all(ownedProcesses(home).records
+          .filter(record=>record.peerId===owner.peerId&&record.proof.launchId===owner.id)
+          .map(async ({identity,role,windowsJob,posixGroup})=>{
+            let hostFlags:string[]|undefined;
+            try{hostFlags=(await processArguments(identity,2000)).filter(arg=>/^--(?:bg-pty-host|bg-spare|resume|session-id|bg)(?:=|$)/.test(arg)).map(arg=>arg.split('=',1)[0]!);}catch{}
+            return {pid:identity.pid,parentPid:identity.parentPid,procStart:identity.startedAt,role,windowsJob:!!windowsJob,posixGroup:!!posixGroup,hostFlags};
+          }));
       }catch(error){nativeAgents={error:String(error)};}finally{adapter.close();}
       t.diagnostic(JSON.stringify({phase,pluginRevisions,observedReloads,latestReload:reloadProgress(),refresh:refresh(),
-        ownership:owner,child:peerId&&claudeChild(home,peerId),nativeAgents,
+        ownership:owner,child:peerId&&claudeChild(home,peerId),nativeAgents,ownedGenerations,
         peers:peers.map(({id,sessionId,owner,state,permission,model,effort,launchFailure})=>({id,sessionId,owner,state,permission,model,effort,launchFailure})),
         endpoints:status?.endpoints.filter(endpoint=>candidates.has(endpoint.peerId)).map(endpoint=>({
           peerId:endpoint.peerId,active:endpoint.active,pid:endpoint.pid,procStart:endpoint.procStart,epoch:endpoint.epoch,bindingEpoch:endpoint.bindingEpoch,
@@ -153,8 +165,14 @@ test('Windows 官方 Claude 后台：原生重载无法完成时协调器自动�
       await delay(250);
     }
   };
-  const official=resolveCli('claude'),claudeCommand=[official.command,...official.prefix,'--disable-slash-commands'];
+  const official=resolveCli('claude'),launcher=path.join(root,'claude-launcher.mjs'),claudeCommand=[process.execPath,launcher];
 
+
+  writeFileSync(launcher,`import{spawn}from'node:child_process';
+    const args=process.argv.slice(2);
+    if(args.includes('--bg')&&!args.includes('--resume'))args.unshift('--disable-slash-commands');
+    const child=spawn(${JSON.stringify(official.command)},[...${JSON.stringify(official.prefix)},...args],{stdio:'inherit',windowsHide:true});
+    child.on('exit',code=>process.exit(code??1));child.on('error',()=>process.exit(1));`,'utf8');
   writeFileSync(path.join(home,'config.json'),JSON.stringify({...DEFAULT_CONFIG,claudeHome,codexHome,claudeCommand,compatibilityWake:'strict'}),'utf8');
   writeConfiguration(home,[{key:'partners.claude.model',value:'opus'},{key:'partners.claude.effort',value:'high'}],'setup');
   writeFileSync(path.join(codexHome,'config.toml'),'web_search="disabled"\n[features]\napps=false\nremote_plugin=false\n','utf8');
@@ -209,9 +227,7 @@ test('Windows 官方 Claude 后台：原生重载无法完成时协调器自动�
   oldModRevision=first.revision;
   const before=nativeOwnership(home,peerId);
   assert.ok(before?.native&&before.executable);
-  const originalArguments=await processArguments(await processIdentity(before.native.pid));
-  const recordedCommand=()=>JSON.parse(readFileSync(path.join(home,'run','launch-claude-background.json'),'utf8')).command as string[];
-  assert.ok(recordedCommand().includes('--disable-slash-commands'));
+  const originalNative=await processIdentity(before.native.pid),originalArguments=await processArguments(originalNative);
   assert.ok(originalArguments.includes('--disable-slash-commands'),'原宿主必须实际收到禁用命令参数');
   assert.equal(first.peer.owner,'nxbridge');assert.equal(before.sessionId,first.peer.sessionId);
   assert.equal(before.native.pid,first.endpoint.pid);assert.equal(before.native.startedAt,first.endpoint.procStart);
@@ -225,6 +241,8 @@ test('Windows 官方 Claude 后台：原生重载无法完成时协调器自动�
   await waitFor(()=>exactNative()?.unwatched===true?true:undefined,'未核验无人附加的原生后台',10000);
   stage('让真实终端附加同一原生后台');
   assert.ok(before.handle);
+  const originalController=await claudeBackgroundHost(originalNative,before.sessionId);
+  assert.ok(originalController&&originalController.pid===originalNative.parentPid,'原后台缺少同一 SID 的专属 PTY');
   attachment=await NativeTerminal.start(root,home,official.command,[...official.prefix,'attach',before.handle],root,
     {...process.env,TERM:'xterm-256color',COLORTERM:'truecolor'});
   await attachment.wait(()=>stripVTControlCharacters(attachment!.output).includes(initial.message_id),'附加终端未显示原会话历史',12000);
@@ -282,24 +300,37 @@ test('Windows 官方 Claude 后台：原生重载无法完成时协调器自动�
   },'后台未自动恢复并登记当前 Mod',45000);
   const after=nativeOwnership(home,peerId);
   assert.ok(after?.native);
-  const resumedArguments=await processArguments(await processIdentity(after.native.pid));
-  assert.ok(recordedCommand().includes('--disable-slash-commands'));
+  const resumedNative=await processIdentity(after.native.pid),resumedArguments=await processArguments(resumedNative);
   assert.ok(resumedArguments.includes('--disable-slash-commands'),'接续宿主必须保留禁用命令参数');
   assert.notEqual(after.id,before.id);
   assert.equal(await ownedProcessState(before.native),'dead');
+  assert.equal(await ownedProcessState(originalController),'dead','旧代次的专属 PTY 必须一并退出');
   assert.equal(await ownedProcessState(after.native),'alive');
   assert.equal(after.sessionId,before.sessionId);
+  assert.equal(after.handle,before.handle);
   assert.equal(after.configHome,before.configHome);assert.equal(after.executable,before.executable);assert.equal(after.profileId,before.profileId);
   assert.equal(updated.endpoint.pid,after.native.pid);assert.equal(updated.endpoint.procStart,after.native.startedAt);
   assert.notEqual(updated.endpoint.bindingEpoch,first.endpoint.bindingEpoch);
   assert.ok(!updated.view.endpoints.some(item=>item.peerId===peerId&&item.active&&item.epoch===first.endpoint.epoch));
   assert.deepEqual(updated.update.source,{epoch:first.endpoint.epoch,bindingEpoch:first.endpoint.bindingEpoch,pid:before.native.pid,procStart:before.native.startedAt});
   assert.equal(updated.update.committed,true);assert.equal(updated.update.roomId,first.pair.id);
-  assert.equal(updated.update.targetRevision,MOD_REVISION);assert.equal(updated.update.nativeLaunchId,after.id);
+  assert.equal(updated.update.targetRevision,MOD_REVISION);
+  assert.equal(updated.update.nativeLaunchId,undefined);assert.equal(updated.update.workerLaunchId,undefined);
+  assert.equal(updated.update.launchPendingSince,undefined);assert.equal(updated.update.launchOutcomeUnknown,undefined);
   const peer=updated.view.peers.find(item=>item.id===peerId);
+  const resumedController=await claudeBackgroundHost(resumedNative);
+  assert.ok(peer&&resumedController&&resumedController.pid===resumedNative.parentPid,'恢复后缺少同一会话的新专属 PTY');
+  const controllerArgs=await processArguments(resumedController);
+  const resumeArg=controllerArgs.flatMap((arg,i)=>arg==='--resume'?[controllerArgs[i+1]]:
+    arg.startsWith('--resume=')?[arg.slice(9)]:[])[0];
+  const history=after.sessionId&&sessionEvidenceFile('claude',after.configHome,after.sessionId);
+  t.diagnostic(JSON.stringify({resumedControllerSelector:{isSessionId:resumeArg===after.sessionId,
+    isAbsolute:!!resumeArg&&path.isAbsolute(resumeArg),isHistory:!!resumeArg&&!!history&&sameDirectory(resumeArg,history),
+    isEndpointTranscript:!!resumeArg&&!!updated.endpoint.nativeSession?.transcriptPath&&sameDirectory(resumeArg,updated.endpoint.nativeSession.transcriptPath)}}));
+  const workloadAdapter=new ClaudeAdapter(loadConfig(home),home);
+  try{await workloadAdapter.assertIdleWorkload(peer,updated.endpoint);}finally{workloadAdapter.close();}
   assert.equal(peer?.sessionId,first.peer.sessionId);assert.equal(peer?.owner,'nxbridge');assert.equal(peer?.permission,first.peer.permission);
   assert.equal(updated.view.pairs.find(item=>item.id===first.pair.id&&!item.archived)?.claude,peerId);
-  assert.equal(updated.endpoint.nativePermission?.mode,first.endpoint.nativePermission?.mode);
   assert.equal(updated.endpoint.nativeDecision?.bash,first.endpoint.nativeDecision?.bash);
   assert.equal(updated.endpoint.nativeInbound?.policy,first.endpoint.nativeInbound?.policy);
   assert.deepEqual(updated.endpoint.nativeProfile?.flag,first.endpoint.nativeProfile?.flag);
@@ -313,6 +344,7 @@ test('Windows 官方 Claude 后台：原生重载无法完成时协调器自动�
     }
   },'官方 Claude 未收到新消息或实际 SendMessage 工具未返回',20000);
   assert.equal(outgoing.from,peerId);assert.equal(outgoing.to,source.id);assert.equal(outgoing.inReplyTo,sent.message_id);
+  assert.equal((await getStatus()).endpoints.find(item=>item.peerId===peerId&&item.active)?.nativePermission?.mode,first.endpoint.nativePermission?.mode);
   assert.ok(requests.some(item=>item.text.includes(incoming)&&item.text.includes(warmup)),'同一会话的原生请求未保留历史');
   assert.ok(requests.every(item=>item.model===first.endpoint.nativeProfile!.model));
   for(const {file} of pluginFiles)assert.deepEqual(readFileSync(file),published);
@@ -320,6 +352,6 @@ test('Windows 官方 Claude 后台：原生重载无法完成时协调器自动�
   assert.deepEqual(modelErrors,[]);
   complete=true;
   t.diagnostic(JSON.stringify({nativeReloads:observedReloads,automaticFallback:true,guardedNativeStop:true,preservedWhileAttached:true,oldPid:before.native.pid,newPid:after.native.pid,sameSession:after.sessionId,
-    revision:MOD_REVISION,permission:peer?.permission,inbound:updated.endpoint.nativeInbound?.policy,incoming:sent.message_id,
+    oldController:originalController.pid,newController:resumedController.pid,revision:MOD_REVISION,permission:peer?.permission,inbound:updated.endpoint.nativeInbound?.policy,incoming:sent.message_id,
     linkedReply:outgoing.id,originalNativeFlag:originalArguments.includes('--disable-slash-commands'),resumedNativeFlag:resumedArguments.includes('--disable-slash-commands'),realModelCalls:0}));
 });

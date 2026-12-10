@@ -9,6 +9,7 @@ import {sameDirectory} from '../shared/files.js';
 import {HOST_METADATA} from '../shared/host-metadata.js';
 import type { BridgeConfig, Peer } from '../types.js';
 import { deterministicLaunchFailure, launchReadFailureNeedsRecheck } from './launch-failure.js';
+import {CLAUDE_RESUME_FLAG_HOLD} from './claude/claude-resume.js';
 export { deterministicLaunchFailure, launchReadFailureNeedsRecheck } from './launch-failure.js';
 
 export interface LaunchPark {code:string;fingerprint:string;configHome?:string;proof?:LaunchProfileAffinity}
@@ -27,7 +28,12 @@ const claudePrerequisites=(home:string,cwd:string)=>{
   catch(error){return[(error as NodeJS.ErrnoException).code??'invalid'];}
 };
 
-export function launchInputFingerprint(home:string,config:BridgeConfig,peer:Pick<Peer,'host'|'sessionId'|'cwd'>,configHome:string,proof:LaunchProfileAffinity={}):string{
+export function launchInputFingerprint(home:string,config:BridgeConfig,peer:Pick<Peer,'host'|'sessionId'|'cwd'>,configHome:string,proof:LaunchProfileAffinity={},code?:string):string{
+  if(code===CLAUDE_RESUME_FLAG_HOLD){
+    const command=config.claudeCommand??[],entry=command[0],script=command[1];
+    return createHash('sha256').update(JSON.stringify([peer.host,peer.sessionId,peer.cwd,configHome,config.claudeHome,config.claudeBinary,command,
+      ...[entry,script,proof.executable].filter((value):value is string=>!!value).map(executableStamp)])).digest('hex');
+  }
   const state=profileState(home),all=[...latestLaunchObservations(state),...state.profiles].filter(value=>value.host===peer.host&&sameDirectory(value.configHome,configHome));
   const exact=all.filter(value=>value.sourceSession===peer.sessionId),records=exact.length?exact:proof.executable?all.filter(value=>value.id===proof.profileId||sameHostImage(value.exe,proof.executable!,peer.host)):all;
   const source=currentLaunchProfileSource(state,peer.host,proof.profileSource,configHome);
@@ -44,5 +50,6 @@ export function launchInputFingerprint(home:string,config:BridgeConfig,peer:Pick
 export function parkLaunchFailure(error:unknown,home:string,config:BridgeConfig,peer:Pick<Peer,'host'|'sessionId'|'cwd'>,configHome:string,proof:LaunchProfileAffinity={}):LaunchPark|undefined{
   if(!deterministicLaunchFailure(error)||launchReadFailureNeedsRecheck((error as {code?:string})?.code))return;
   const inputs={configHome,proof:{...(proof.executable?{executable:proof.executable}:{}),...(proof.profileId?{profileId:proof.profileId}:{}),...(proof.profileSource?{profileSource:proof.profileSource}:{})}};
-  return{code:(error as {code:string}).code,...inputs,fingerprint:launchInputFingerprint(home,config,peer,inputs.configHome,inputs.proof)};
+  const code=(error as {code:string}).code;
+  return{code,...inputs,fingerprint:launchInputFingerprint(home,config,peer,inputs.configHome,inputs.proof,code)};
 }

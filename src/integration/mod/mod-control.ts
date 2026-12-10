@@ -71,7 +71,12 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   if(typeof input.mod_version==='string'&&input.mod_version.length<100)registration.endpoint.modVersion=input.mod_version;
   if(typeof input.mod_revision==='string'&&/^[a-f0-9]{16}$/.test(input.mod_revision))registration.endpoint.modRevision=input.mod_revision;
   const observation=modContextSchema.shape.nativePermission.parse(input.nativePermission),decision=modContextSchema.shape.nativeDecision.parse(input.nativeDecision),permission=claudeObservedPermission(observation?.mode,decision);
-  if(observation||decision){registration.permission=permission;registration.endpoint.nativePermission={permission,mode:observation?.mode??'unknown',observedAt:Math.max(observation?.observedAt??0,decision?.observedAt??0)};}
+  if(observation||decision){
+    registration.permission=permission;
+
+    registration.endpoint.nativePermission={permission,mode:observation?.mode??'unknown',
+      ...(observation?{modeObservedAt:observation.observedAt}:{}),observedAt:Math.max(observation?.observedAt??0,decision?.observedAt??0)};
+  }
   if(decision)registration.endpoint.nativeDecision=decision;
   const autoMode=modContextSchema.shape.nativeAutoMode.parse(input.nativeAutoMode);
   if(autoMode)registration.endpoint.nativeAutoMode=autoMode;

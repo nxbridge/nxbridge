@@ -211,7 +211,8 @@ test('Claude 实时 modRevision 与规则门禁：beforeSubmit 重构消息头�
 
 test('Step-4 私有回执索引：重试代次隔离、非 UUID 通知投递与随 roomBatch 同步清理',async t=>{
   const f=createRoomSetup(t);
-  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,modRevision:MOD_REVISION,...neutralRuleCapability(MEMBER_RULES_REVISION)});
+  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,modRevision:MOD_REVISION,...neutralRuleCapability(MEMBER_RULES_REVISION),
+    nativeInbound:{policy:'accept',observedAt:Date.now()}});
   const ep=f.store.endpoint(f.c.id)!;
   const credential=await openModReadReceipt(f.broker.home,f.broker.home,{pid:ep.pid!,record:{sessionId:f.c.sessionId!,cwd:f.c.cwd,procStart:ep.procStart!},
     native:{pid:ep.pid!,parentPid:1,name:'claude',startedAt:ep.procStart!}},ep.modRevision);
@@ -445,7 +446,7 @@ test('步骤 4 f93510ed/52f11153 回归：真实 Mod 解析 -> 协调器结算�
     messageReceipt:(text:string)=>{id:string;anchor:string}|undefined;
   };
   const ep=f.store.endpoint(f.c.id)!;
-  f.store.saveEndpoint({...ep,modRevision:MOD_REVISION});
+  f.store.saveEndpoint({...ep,modRevision:MOD_REVISION,nativeInbound:{policy:'accept',observedAt:Date.now()}});
   const credential=await openModReadReceipt(f.broker.home,f.broker.home,{pid:ep.pid!,record:{sessionId:f.c.sessionId!,cwd:f.c.cwd,procStart:ep.procStart!},
     native:{pid:ep.pid!,parentPid:1,name:'claude',startedAt:ep.procStart!}},MOD_REVISION);
 
@@ -536,7 +537,7 @@ test('步骤 4 f93510ed/52f11153 回归：真实 Mod 解析 -> 协调器结算�
 
 
   const oldRev='1'.repeat(16);
-  f.store.saveEndpoint({...ep,modRevision:oldRev});
+  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,modRevision:oldRev});
   const legacyCredential=await openModReadReceipt(f.broker.home,f.broker.home,{pid:ep.pid!,record:{sessionId:f.c.sessionId!,cwd:f.c.cwd,procStart:ep.procStart!},
     native:{pid:ep.pid!,parentPid:1,name:'claude',startedAt:ep.procStart!}},oldRev);
   const m3=f.store.rooms.accept({roomId:f.room.id,expectedRevision:f.room.revision,senderId:f.x.id,callId:'legacy-mix-1',body:'旧批一',contentType:'text',attachments:[],

@@ -48,9 +48,11 @@ export function inboxSenderName(sender:Pick<Peer,'host'|'name'|'owner'>):string{
 
 export function encodePeerMessage(message:DeliveryMessage,sender:Peer,targetSession:string,replyAddress?:string):Record<string,unknown>{
 
+  const permission=message.roomSystem&&(!message.notice||sender.host!=='claude'||sender.id!==message.from||
+    sender.id!==message.to||sender.sessionId!==targetSession)?'unknown':sender.permission;
   const attributes=[...(replyAddress?[`from="${peerAddress(replyAddress)}"`]:[]),
     `from-name="${message.roomSystem?'nxbridge runtime':cleanName(inboxSenderName(sender))}"`,
-    ...(!message.roomSystem&&sender.permission==='prompting'?['from-mode="prompting"']:!message.roomSystem&&sender.permission==='bypass'?['from-mode="bypass"']:[])];
+    ...(permission==='prompting'||permission==='bypass'?[`from-mode="${permission}"`]:[])];
   const replyHint=!message.notice&&message.replyExpected&&message.replyHint?'; '+message.replyHint:'';
   const header=message.roomHeader??`[nxbridge ${message.notice?'system_notice source='+(message.noticeSource??'runtime_monitor')+' notice_id':'message_id'}=${message.id}${!message.notice&&message.replyExpected?' reply_expected':''}${message.inReplyTo?` in_reply_to=${message.inReplyTo}`:''}${replyHint}]`;
   const body=`${header}\n${escapeInboxBody(message.body)}${message.hint?'\n\n'+message.hint:''}`;

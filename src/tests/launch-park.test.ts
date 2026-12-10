@@ -10,6 +10,8 @@ import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {fixture, lifecycle} from './support/broker-fixture.js';
 import { temporary } from './support/temporary.js';
 import {writeHosting,hostingRecord} from '../broker/recovery/session-hosting.js';
+import {assertClaudeResumeOptions,CLAUDE_RESUME_FLAG_HOLD} from '../hosts/claude/claude-resume.js';
+import {selectHostLaunch} from '../hosts/host-launch.js';
 
 for(const code of ['invalid_config','session_not_found','resume_not_found','rollout_not_found'])test('文件读取失败按原退避复核，不沿用无限暂停、不启动原生会话：'+code,async t=>{
   t.mock.timers.enable({apis:['Date'],now:100000});
@@ -59,6 +61,29 @@ test('broker 保持确定失败暂停，相关配置改变后重查而不丢失�
   assert.equal(await lifecycle(broker).recover(peer),false);assert.equal(await lifecycle(broker).recover(peer),false);assert.equal(adopted,0);
   const exe=path.join(home,'codex');writeFileSync(exe,'更新后的入口','utf8');f.broker.config.codexBinary=exe;lifecycle(broker).launchInputsChanged();
   assert.equal(await lifecycle(broker).recover(peer),true);assert.equal(adopted,1);assert.equal(hostingRecord(f.store,peer)?.launchPark,undefined);
+  assert.equal(f.store.pairFor(peer.id)?.id,pair.id);assert.equal(f.store.message(message.id).state,'accepted');
+});
+
+test('Claude 冷恢复遇到会分叉的入口时暂停，只有启动配置改变才重新恢复',async t=>{
+  const f=fixture(t),home=f.broker.home,life=lifecycle(f.broker),pair=f.store.pair(f.c.id,f.x.id),endpoint=f.store.endpoint(f.c.id)!;
+  const peer=f.store.updatePeer(f.c.id,{owner:'nxbridge',state:'offline'}),message=f.store.accept(pair,f.x,'未发送的原消息','pending');
+  f.store.deactivate(peer.id);
+  const exe=path.join(home,process.platform==='win32'?'claude.exe':'claude');
+  f.broker.config.claudeCommand=[exe,'--permission-mode','default'];
+  let attempts=0;
+  t.mock.method(life,'prepare',async()=>{
+    attempts++;
+    assertClaudeResumeOptions(selectHostLaunch('claude',f.broker.config,{home}));
+    f.store.saveEndpoint({...endpoint,active:true});f.store.updatePeer(peer.id,{state:'ready'});
+  });
+  assert.equal(await life.recover(peer),false);
+  const parked=f.broker.managedRecovery.get(peer.id)!;
+  assert.equal(parked.launchPark?.code,CLAUDE_RESUME_FLAG_HOLD);
+  assert.deepEqual(parked.attempts,[]);
+  writeFileSync(path.join(home,'settings.json'),'{}','utf8');life.launchInputsChanged();
+  assert.equal(await life.recover(peer),false);assert.equal(attempts,1);
+  f.broker.config.claudeCommand=[exe];life.launchInputsChanged();
+  assert.equal(await life.recover(peer),true);assert.equal(attempts,2);
   assert.equal(f.store.pairFor(peer.id)?.id,pair.id);assert.equal(f.store.message(message.id).state,'accepted');
 });
 

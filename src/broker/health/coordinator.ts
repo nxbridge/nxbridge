@@ -38,7 +38,7 @@ import {sessionPresence} from '../deleted-sessions.js';
 import {claudeAutoStatus} from '../../hosts/claude/claude-auto-mode.js';
 import {CodexDaemons,daemonPermission} from '../../hosts/codex/codex-daemon.js';
 import {CodexDirectDelivery} from '../../hosts/codex/codex-direct.js';
-import {ManagedRecovery,recoveryUserStep} from '../recovery/managed-recovery.js';
+import {ManagedRecovery,recoveryUserStep,type ManagedIncident} from '../recovery/managed-recovery.js';
 import {hostingGate,hostingStatus,hostingRecord} from '../recovery/session-hosting.js';
 import {readSessionProfile,sessionFile} from '../../hosts/codex/codex-session-profile.js';
 import type {Adapters} from '../coordinator.js';
@@ -49,6 +49,7 @@ interface HealthEnvironment {readonly store:Store;readonly config:BridgeConfig;r
 interface HealthServices {readonly incidents:RuntimeIncidents;readonly deliveryHealth:DeliveryHealth;readonly communicationTips:CommunicationTips;readonly pairAnomalies:PairAnomalies;readonly idleNotices:IdleNotices;readonly profiles:PartnerProfiles;readonly foregroundHealth:ForegroundHealth;readonly managedRecovery:ManagedRecovery;readonly health:TurnHealthTracker;readonly codexDirect:CodexDirectDelivery;readonly daemons:CodexDaemons;readonly questions:Questions;readonly turnEnds:TurnEndCoordinator;}
 interface HealthHooks {
  hostingStatus(peer:Peer):ReturnType<typeof hostingStatus>;
+ publicRecoveryIncident(peer:Peer,incident:ManagedIncident):ManagedIncident;
  stopped():boolean;
  startupPending?(id:string):boolean;
  actor(input:Actor):Peer;
@@ -98,7 +99,13 @@ export class BrokerHealthCoordinator {
   incidentViews(ids:string[]){return this.services.incidents.list(ids.map(id=>({peer:this.environment.store.peer(id),endpoint:this.runtimeEndpoint(id)}))).map(value=>{
     const {store}=this.environment,peer=store.peer(value.peerId),recovery=this.services.managedRecovery.get(value.peerId);
     if(value.code==='codex_socket_target_missing'&&recovery&&['session_busy','runtime_workload_active'].includes(recovery.preconditionCode??''))return value;
-    if(['claude_inbox_missing','codex_socket_target_missing'].includes(value.code)&&peer.owner==='nxbridge'&&recovery?.sessionId===peer.sessionId&&['blocked','exhausted','unknown'].includes(recovery.state))return{...value,userText:`后台 ${value.code==='claude_inbox_missing'?'Claude':'Codex'} 接收消息的连接文件不见了，自动恢复没有成功（运行 nxbridge status 查看）`,action:{owner:'user' as const,text:recoveryUserStep(store,peer,recovery)??'运行 nxbridge status 查看原因。'}};
+    if(['claude_inbox_missing','codex_socket_target_missing'].includes(value.code)&&peer.owner==='nxbridge'&&recovery?.sessionId===peer.sessionId&&['blocked','exhausted','unknown'].includes(recovery.state)){
+      const projected=this.hooks.publicRecoveryIncident(peer,recovery);
+
+      const step=projected===recovery?recoveryUserStep(store,peer,recovery):projected.notice?.user_step;
+      return{...value,userText:`后台 ${value.code==='claude_inbox_missing'?'Claude':'Codex'} 接收消息的连接文件不见了，自动恢复没有成功（运行 nxbridge status 查看）`,
+        action:{owner:'user' as const,text:step??'运行 nxbridge status 查看原因。'}};
+    }
     return value;
   });}
 
