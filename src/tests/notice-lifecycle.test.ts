@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture } from './support/broker-fixture.js';
+import { fixture,lifecycle } from './support/broker-fixture.js';
 import { registration } from './support/registration.js';
 import {DeliveryHealth} from '../broker/health/delivery.js';
 import {emptyDeliveryCounts} from '../broker/health/contracts.js';
@@ -23,6 +23,26 @@ for(const blocker of ['startup','hosting'] as const)test('主动健康提醒按�
 });
 
 const availability=(blocked:boolean)=>({state:blocked?'blocked' as const:'reachable' as const,reasons:blocked?['隔离故障']:[],checked_at:Date.now()});
+
+for(const change of ['hold','route','transition'] as const)test('主动通知在最终异步准备后沿用正文围栏，未发送的提醒保留：'+change,async t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),runtime=(f.broker as any).runtimeHealth,health=f.broker.deliveryHealth;
+  const id='late-notice-'+change,endpoint=f.store.endpoint(f.c.id)!;
+  health.enqueue(pair.id,f.c.id,{id,kind:'explicit_recovery',factKey:'one',tier:4,wake:true,state:'pending',message:'处理故障主体'});
+  const prepare=runtime.prepareNotices.bind(runtime);
+  t.mock.method(runtime,'prepareNotices',async(...args:any[])=>{
+    const fresh=await prepare(...args);
+    if(change==='transition'){
+      const binding=f.store.bindings.current(f.c.id)!;
+      assert.equal(f.store.endBoundContext(binding,'switch',Math.max(Date.now(),binding.activatedAt??0,binding.lifecycleBoundaryAt??0)+1),true);
+    }else if(change==='hold')f.store.setSetting('managedSessionConflict:'+f.c.id,{sessionId:f.c.sessionId});
+    else f.store.saveEndpoint({...endpoint,address:'改变后的通知收件地址'});
+    return fresh;
+  });
+  assert.equal(await runtime.healthNotice(pair.id,f.x,id,'处理故障主体'),'pending');
+  assert.equal(f.claude.delivered.length,0);
+  assert.equal(health.get(pair.id,f.c.id,id)?.state,'pending');
+  if(change==='hold')assert.equal(lifecycle(f.broker).deliveryActivationHold(f.c.id),'session_conflict');
+});
 
 for(const tier of [3,4] as const)test('重启清点摘要保留在状态提示中，只有可投递通知算作待处理：'+tier,t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),health=f.broker.deliveryHealth;

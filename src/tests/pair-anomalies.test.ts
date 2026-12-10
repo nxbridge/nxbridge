@@ -153,6 +153,15 @@ test('服务拒绝请求本身（4xx，如模型要求更新版本的 Codex）�
   }
 });
 
+test('Claude Mod 无响应时本窗口的提醒包含可用的手动重载步骤',t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),peer=f.store.peer(f.c.id);
+  f.broker.pairAnomalies.integration(peer,{mcp:true});
+  f.broker.pairAnomalies.observe(pair,peer);
+  const notice=f.broker.deliveryHealth.peek(pair.id,peer.id).find(item=>/Mod registration/.test(item.message));
+  assert.match(notice?.message??'',/Tell the user: type \/reload-plugins in this Claude window/);
+});
+
 test('忙碌且持续有进展仍可能做错任务：明确要求回复的任务在同步提示后再过一个周期才向委托方报告',async t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),tips=f.broker.communicationTips;f.store.updatePeer(f.x.id,{effort:'xhigh'});

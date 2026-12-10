@@ -27,6 +27,7 @@ import {ClaudeMcpAuthority,CLAUDE_ROOT_TOOLS} from '../hosts/claude/mcp-authorit
 import type {CommonHostOps} from '../hosts/host-contract.js';
 import {liveProcess} from '../process/process.js';
 import {claudeTranscriptReceiptToken,escapeInboxBody,peerAddress} from '../hosts/claude/claude-inbox.js';
+import {assertClaudeSession} from '../hosts/claude/claude-session.js';
 import {BridgeError,DeliveryError,RuntimeRecoveryHold,describeError} from '../shared/errors.js';
 import { redactDiagnosticView } from '../shared/diagnostic-redaction.js';
 import {DEFAULT_RETENTION} from '../config/defaults.js';
@@ -184,6 +185,11 @@ import {startupReservationNoticeObserver} from './broker-startup.js';
 const RECEIVE_BATCH_BYTES=1024*1024;
 const DELIVERY_NOTICE_PICKUP='nxbridge pickup notice: outgoing delivery status pending -> claude.receive_messages()';
 const CLAUDE_START_DISPLAY_MS=120_000;
+
+const CLAUDE_CONTEXT_UNVERIFIED={
+  user_text:'nxbridge 暂时无法确认本窗口当前的会话，本窗口的 nxbridge 收发先暂停，消息保留原状态。如果一直这样，请在 Claude 空闲时关闭这个窗口，再用 claude --resume 选回当前会话。',
+  model_message:"nxbridge cannot verify this window's current session; nxbridge calls from this window are paused and messages keep their recorded state. If it persists, tell the user: close this window when idle and reopen the session with claude --resume.",
+};
 function awaitingClaudeStart(binding:SessionBinding):boolean{
   return binding.transitioning&&binding.contextEndAt!==undefined&&Date.now()<binding.contextEndAt+CLAUDE_START_DISPLAY_MS;
 }
@@ -443,6 +449,7 @@ export class Broker {
     store.onRotation=rotation=>contextEnded(rotation.peerId);
     store.onContextEnd=contextEnded;
     this.runtimeHealth=new BrokerHealthCoordinator({store,config,adapters,home,resources},{incidents:this.incidents,deliveryHealth:this.deliveryHealth,communicationTips:this.communicationTips,pairAnomalies:this.pairAnomalies,idleNotices:this.idleNotices,profiles:this.profiles,foregroundHealth:this.foregroundHealth,managedRecovery:this.managedRecovery,health:this.health,codexDirect:this.codexDirect,daemons:this.daemons,questions:this.questions,turnEnds:this.turnEnds},{hostingStatus:peer=>this.hostingStatus(peer),stopped:()=>this.producersPaused,startupPending:id=>this.startupBlocked(id),actor:(...args)=>this.actor(...args),enabled:(...args)=>this.enabled(...args),requireEnabled:(...args)=>this.requireEnabled(...args),ownedClaudeLaunchReady:(...args)=>this.memberLifecycle.ownedClaudeLaunchReady(...args),ownedClaudeLaunchFailure:(...args)=>this.memberLifecycle.ownedClaudeLaunchFailure(...args),signalCodexWake:(...args)=>this.signalCodexWake(...args),signalEmbeddedWake:(...args)=>this.signalEmbeddedWake(...args),imageWakePaused:(peer,endpoint)=>this.roomServices?.imageWakePaused(peer,endpoint)??Promise.resolve(false),refreshHookTrust:(...args)=>this.refreshHookTrust(...args),runtimeProbeFailed:id=>this.wakeMemberRecovery(id),
+      claudeDeliveryAllowed:(peer,endpoint)=>this.claudeDeliveryAllowed(peer,endpoint),
       agyDeliveryTurn:(peer,endpoint)=>this.roomServices?.agy.deliveryTurn(peer,endpoint),pumpStage:(...args)=>this.pumpStage(...args)});
     this.memberLifecycle=new BrokerLifecycleCoordinator({store,config,adapters,home},{profileCoordination:this.profileCoordination,deletedSessions:this.deletedSessions,takeovers:this.takeovers,takeoverPermissions:this.takeoverPermissions,managedRecovery:this.managedRecovery,transfers:this.transfers,runtimeHealth:this.runtimeHealth,deliveryHealth:this.deliveryHealth,daemons:this.daemons},{
       stopped:()=>this.stopped,
@@ -949,6 +956,14 @@ export class Broker {
   }
   private subagentWakeAnchor(peer:Peer,endpoint:Endpoint,pair:Pair):string|undefined{
     return this.codexDirect.continuationUncertain(peer,endpoint,pair.id)?undefined:this.subagentCompletions.batch(peer);
+  }
+
+  private claudeDeliveryAllowed(peer:Peer,endpoint:Endpoint):boolean{
+    const current=this.store.getPeer(peer.id),active=current&&this.store.endpoint(peer.id);
+    return !!current&&!this.producersPaused&&this.enabled(current.id)&&current.owner===peer.owner&&current.sessionId===peer.sessionId
+      &&!this.profiles.blocks(current)&&this.memberLifecycle.ownedClaudeLaunchReady(current)&&!this.memberLifecycle.blocksDeliveryActivation(current.id)&&!this.store.bindings.current(current.id)?.transitioning
+      &&!!active&&active.epoch===endpoint.epoch&&active.address===endpoint.address&&active.mode===endpoint.mode
+      &&active.pid===endpoint.pid&&active.procStart===endpoint.procStart&&active.bindingEpoch===endpoint.bindingEpoch;
   }
   private deliveryTarget(id:string,queuedAnchor?:string|null):{peer:Peer;endpoint:Endpoint}|undefined{
     const peer=this.store.getPeer(id);
@@ -2514,6 +2529,7 @@ export class Broker {
 
     const after=current();
     if(!after||after.binding.epoch!==before.binding.epoch||after.boundary.floorAt!==before.boundary.floorAt||after.boundary.endedAt!==before.boundary.endedAt||after.boundary.startedAt!==before.boundary.startedAt)return{};
+
     if(p.blocker)return{human_message:'nxbridge 正在恢复本窗口的连接，等'+reloadBlockerLabel(p.blocker)+'结束后会自动完成；消息保留原状态。',
       model_message:'nxbridge is restoring this window\'s connection; it completes automatically after the background '+
         reloadBlockerLabel(p.blocker,'en')+' finishes. Messages keep their recorded state.'};
@@ -2521,10 +2537,11 @@ export class Broker {
   }
   private claudeContextFault(input:RegisterInput,error:BridgeError,credential:unknown):BridgeError{
     const window=registrationWindow(input),at=input.boundaryStartedAt;
-    if(!window||at===undefined||input.endpoint.modRevision!==MOD_REVISION)return error;
+    if(!window||at===undefined||input.endpoint.modRevision!==MOD_REVISION)return Object.assign(error,CLAUDE_CONTEXT_UNVERIFIED);
     const binding=this.store.bindings.get(windowKey(window)),peer=binding?.active?this.store.getPeer(binding.peerId):undefined;
     if(!binding||!peer||!this.enabled(peer.id)||input.expectedBinding&&
-      (input.expectedBinding.key!==binding.key||input.expectedBinding.epoch!==binding.epoch)||input.expectedContextRecovery)return error;
+      (input.expectedBinding.key!==binding.key||input.expectedBinding.epoch!==binding.epoch)||input.expectedContextRecovery)
+      return Object.assign(error,CLAUDE_CONTEXT_UNVERIFIED);
     const boundary=claudeRecoveryBoundary(binding),same=binding.sessionId===input.sessionId,endpoint=this.store.endpoint(peer.id);
     let direct=false;
     try{
@@ -2536,26 +2553,44 @@ export class Broker {
     const canRecover=direct&&endpoint?.active&&endpoint.mode==='claude-inbox'&&endpoint.bindingEpoch===binding.epoch&&endpoint.pid===binding.pid&&endpoint.procStart===binding.procStart;
 
     const awaiting=awaitingClaudeStart(binding),expired=binding.transitioning&&binding.contextEndAt!==undefined&&!awaiting;
-    const copy=awaiting?{
+
+    if(awaiting)return Object.assign(error,{
       user_text:'Claude 正在切换会话，nxbridge 稍后会自动接上新会话。',
-      model_message:'Claude is switching sessions; nxbridge is waiting for the native start. This call did not run.',
-    }:same&&canRecover&&boundary&&at<boundary.floorAt?{
+      model_message:'Claude is switching sessions; nxbridge is waiting for the native start. This call did not run. Resend it after the switch completes if still needed.',
+    });
+
+    if(same&&canRecover&&boundary&&at<boundary.floorAt)return Object.assign(error,{
       user_text:'nxbridge 正在恢复本窗口的连接。Claude 正常结束一轮且窗口空闲后会自动恢复，消息保留原状态。',
       model_message:'This call did not run. nxbridge reconnects automatically after this turn ends; resend it then if still needed.',
-      recoverable:true,
-      uncertain:false,
-    }:(same||expired&&direct)&&peer.owner==='user'&&/^[a-zA-Z0-9_-]+$/.test(input.sessionId)?{
-      user_text:`nxbridge 无法确认这次会话切换，不能自动恢复本窗口的连接。请在 Claude 空闲时关闭这个窗口，再运行 claude --resume ${input.sessionId} 接着当前会话。`,
-      model_message:`nxbridge could not verify this Claude session transition. This call did not run. Ask the user to close this window when idle and run claude --resume ${input.sessionId}.`,
-    }:undefined;
-    if(!copy&&(same||expired)&&peer.owner==='nxbridge'&&direct&&(!binding.transitioning||expired)){
-      const key='claudeContextHold:'+peer.id,scope=this.claudeContextHoldScope(peer,binding);
-      if(this.store.setting<string>(key)!==scope)
-        this.store.faults.sync('claude_context_hold:'+peer.id,()=>this.store.setSetting(key,scope));
-      const hold=managedClaudeContextHold(peer.name,binding.sessionId);
-      return Object.assign(error,{user_text:hold.zh,model_message:'This call did not run. '+hold.en});
+      recoverable:true,uncertain:false,
+    });
+    if(peer.owner==='nxbridge'){
+      if(direct&&(same||expired)&&(!binding.transitioning||expired)){
+        const key='claudeContextHold:'+peer.id,scope=this.claudeContextHoldScope(peer,binding);
+        if(this.store.setting<string>(key)!==scope)
+          this.store.faults.sync('claude_context_hold:'+peer.id,()=>this.store.setSetting(key,scope));
+
+        const hold=managedClaudeContextHold(peer.name,binding.sessionId);
+        return Object.assign(error,{user_text:hold.zh,model_message:'This call did not run. '+hold.en});
+      }
+
+      return Object.assign(error,{
+        user_text:`nxbridge 无法确认后台 Claude「${peer.name}」的当前会话，消息保留原状态。目前无法自动恢复。`,
+        model_message:`This call did not run. nxbridge cannot verify the current session of background Claude "${peer.name}". Messages keep their recorded state. Automatic recovery is not currently available.`,
+      });
     }
-    return copy?Object.assign(error,copy):error;
+    if(peer.owner==='user'&&(same||expired&&direct)&&/^[a-zA-Z0-9_-]+$/.test(input.sessionId)){
+      if(!direct)try{
+
+        assertClaudeSession(window.configHome,input.sessionId,window);
+      }catch{return Object.assign(error,CLAUDE_CONTEXT_UNVERIFIED);}
+
+      return Object.assign(error,{
+        user_text:`nxbridge 无法确认这次会话切换，不能自动恢复本窗口的连接。请在 Claude 空闲时关闭这个窗口，再运行 claude --resume ${input.sessionId} 接着当前会话。`,
+        model_message:`nxbridge could not verify this Claude session transition. This call did not run. Ask the user to close this window when idle and run claude --resume ${input.sessionId}.`,
+      });
+    }
+    return Object.assign(error,CLAUDE_CONTEXT_UNVERIFIED);
   }
   private claudeContextHoldScope(peer:Peer,binding:SessionBinding):string{
     const group=this.store.cooperationFor(peer.id),endpoint=this.store.endpoint(peer.id);
@@ -3009,7 +3044,7 @@ export class Broker {
       const deliveries=[...byTarget].map(([id,messages])=>this.pumpStage('delivery:'+id,async()=>{
         if(this.startupBlocked(id))return SKIPPED;
 
-        const recovering=this.memberLifecycle.recoveryWork(id);if(recovering&&this.memberLifecycle.isRestoring(id))return this.memberLifecycle.deferRecoveryDelivery(id,recovering);
+        const recovering=this.memberLifecycle.restoringWork(id);if(recovering)return this.memberLifecycle.deferRecoveryDelivery(id,recovering);
         if(!await recoveries.get(id))return SKIPPED;
 
         const route=this.deliveryTarget(id,messages[0]?.id??null);if(!route)return SKIPPED;
@@ -3052,9 +3087,9 @@ export class Broker {
                 ...(!control&&replyFacts&&replyExpected?{replyHint:roomReplyHint('claude',roomAlias(this.store,message.pairId,sender.id),
                   shortRoomMessageId(this.store,message.pairId,message.id))}:{}),
                 ...fileHintFields(body,target.cwd),senderSnapshot:()=>this.store.peer(sender.id),beforeSubmit:async()=>{
+                if(await this.roomServices?.imageWakePaused(this.store.peer(id),endpoint))return false;
                 const currentTarget=this.store.peer(id),currentSender=this.store.peer(sender.id),pair=this.store.pairFor(id);
-                const allowed=memberEnabled(this.store,currentTarget)&&memberEnabled(this.store,currentSender)&&!this.profiles.blocks(currentTarget)&&this.memberLifecycle.ownedClaudeLaunchReady(currentTarget)&&!this.memberLifecycle.isRestarting(id)&&!this.memberLifecycle.isRetiring(id)&&pair?.id===message.pairId&&!pair.paused&&currentTarget.sessionId===target.sessionId&&currentSender.sessionId===sender.sessionId&&this.store.bindings.current(sender.id)?.epoch===senderBinding&&this.store.bindings.current(id)?.epoch===targetBinding
-                  &&!await this.roomServices?.imageWakePaused(currentTarget,endpoint);
+                const allowed=this.claudeDeliveryAllowed(target,endpoint)&&memberEnabled(this.store,currentSender)&&pair?.id===message.pairId&&!pair.paused&&!['paused','needsHuman'].includes(currentTarget.state)&&currentSender.sessionId===sender.sessionId&&this.store.bindings.current(sender.id)?.epoch===senderBinding&&this.store.bindings.current(id)?.epoch===targetBinding;
                 if(allowed&&control)delivery.roomHeader=roomHeader(this.store,control.original,control.delivery,undefined,{shortIds:false,omitReplyHint:this.roomServices?.instructions.adopted(this.store.peer(id))===true});
                 return allowed;
               }};

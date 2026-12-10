@@ -98,7 +98,7 @@ export async function launchCodex(args:string[]):Promise<number>{
 export async function preparePartnerOpen(host:Host,options:TargetSelector&{interrupt?:boolean},controller:{pid:number;procStart:string},home=bridgeHome()):Promise<any>{
   const origin=await externalTerminalOrigin(),request_id=randomUUID();
   const request=async(selector:TargetSelector,refused?:CodexRuntimeRoute)=>{
-    const waiting=host==='claude'&&process.stderr.isTTY?setTimeout(()=>process.stderr.write('正在等待后台 Claude 完成当前操作（最多约 1 分半）…\n'),3000):undefined;
+    const waiting=host==='claude'&&process.stderr.isTTY?setTimeout(()=>process.stderr.write('正在打开后台 Claude（最多约 1 分半）…\n'),3000):undefined;
     try{
 
       return await brokerCall<any>('open',{...selector,host,interrupt:options.interrupt??false,request_id,terminal_origin:origin,controller,

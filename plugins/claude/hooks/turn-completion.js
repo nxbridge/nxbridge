@@ -1,14 +1,17 @@
-import { call, captureContext } from './mod-control.js';
+import { call, captureContext, isModAgentBlocker } from './mod-control.js';
 
 const idOf = value => typeof value === 'string' && value.length > 0 ? value : undefined;
 const count = value => Array.isArray(value) ? value.length : undefined;
 function reloadBlocker(event) {
   if(!Array.isArray(event.background_tasks)||!Array.isArray(event.session_crons))return 'unknown';
+  let agent;
   for(const task of event.background_tasks){
     const type=task?.type;
-    if(type==='subagent'||type==='teammate'||type==='workflow')return type;
-    if(type!=='shell'&&type!=='monitor'&&type!=='MCP task')return 'unknown';
+    if(isModAgentBlocker(type))agent??=type;
+    else if(type==='workflow')return type;
+    else if(type!=='shell'&&type!=='monitor'&&type!=='MCP task')return 'unknown';
   }
+  return agent;
 }
 const workTool = (tool,bridgeSend) => typeof tool === 'string' && tool !== 'ListAgents' && !/^mcp__(?:nxbridge|plugin_nxbridge_codex)__/.test(tool) && !bridgeSend;
 const STOP_BUDGET_MS=1500;

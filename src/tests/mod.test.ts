@@ -371,14 +371,14 @@ test('新版重载领取后，最终核对遇到根轮、子轮或会话结束�
 });
 
 test('Claude Mod 重载允许独立任务，仍等后台子代理或未核验的任务结束',async()=>{
-  for(const scenario of ['独立任务','后台子代理','未知任务','缺少数组','实际子代理'] as const){
+  for(const scenario of ['独立任务','后台子代理','子代理加工作流','未知任务','缺少数组','实际子代理'] as const){
     const h=await harness();await h.run('session.start',{});
     h.response('status',{paired:true,self:{id:'claude'},integrationIssues:[{code:'mod_stale',peerId:'claude'}],
       integrationAction:{kind:'reload_plugins',outcomes:true,attemptId:'native-workload',targetRevision:'new'}});
     h.response('reload-attempt',{recorded:true});
     const task=(type:string)=>({id:type,type,status:'running',description:'测试'});
     const background_tasks=scenario==='独立任务'?['shell','monitor','MCP task'].map(task):scenario==='后台子代理'?[task('subagent')]:
-      scenario==='未知任务'?[task('dream')]:scenario==='缺少数组'?undefined:[];
+      scenario==='子代理加工作流'?[task('subagent'),task('workflow')]:scenario==='未知任务'?[task('dream')]:scenario==='缺少数组'?undefined:[];
     const session_crons=scenario==='独立任务'?[{id:'cron',schedule:'* * * * *',recurring:true,prompt:'测试'}]:[];
     if(scenario==='实际子代理')h.$.agent.list=async()=>[{id:'child',kind:'local_agent',taskStatus:'running'}];
     await h.tick();
@@ -392,9 +392,30 @@ test('Claude Mod 重载允许独立任务，仍等后台子代理或未核验的
       assert.equal(h.calls.some(c=>c.operation==='turn-completed'),false,'有独立任务时只允许 Mod 重载，根轮事实不结算');
     }else{
       assert.equal(updated.kind,scenario==='实际子代理'?'deferred':'blocked');
-      assert.equal(updated.blocker,scenario==='后台子代理'||scenario==='实际子代理'?'subagent':'unknown');
+      assert.equal(updated.blocker,scenario==='后台子代理'||scenario==='实际子代理'?'subagent':scenario==='子代理加工作流'?'workflow':'unknown');
+      if(scenario==='子代理加工作流'||scenario==='未知任务'){await h.tick();assert.deepEqual(h.commandRuns,[]);}
     }
   }
+});
+
+test('Claude 原生子代理结束或暂停后按原 Stop 继续重载，未识别状态仍等待',async()=>{
+  const h=await harness();await h.run('session.start',{});
+  h.response('status',{paired:true,self:{id:'claude'},integrationIssues:[{code:'mod_stale',peerId:'claude'}],
+    integrationAction:{kind:'reload_plugins',outcomes:true,attemptId:'live-agent',targetRevision:'new'}});
+  h.response('reload-attempt',{recorded:true});
+  let taskStatus='pending';
+  h.$.agent.list=async()=>[{id:'child',kind:'local_agent',taskStatus}];
+  await h.tick();
+  await h.run('turn.start',{turnId:'agent-background'});
+  await h.run('classic.Stop',{...stopEvent('agent-background'),background_tasks:[{id:'child',type:'subagent',status:'running',description:'后台子代理'}]});
+  await h.run('turn.complete',{turnId:'agent-background'});
+  taskStatus='running';await h.tick();await h.tick();
+  assert.deepEqual(h.commandRuns,[]);
+  assert.equal(h.calls.filter(c=>c.operation==='reload-attempt'&&c.update.kind==='blocked').length,1);
+  taskStatus='cancelled';await h.tick();assert.deepEqual(h.commandRuns,[],'未知状态不能让出空闲许可');
+  taskStatus='paused';await h.tick();
+  assert.deepEqual(h.commandRuns,[{command:'reload-plugins'}]);
+  assert.equal(h.calls.some(c=>c.operation==='turn-completed'),false,'子代理活动过的根轮不提升为已经结算');
 });
 
 test('Mod 真人提示在提交回执前已完成，仍使用根轮次实际开始时间',async t=>{
@@ -1326,21 +1347,54 @@ test('Claude 原生命令不可用的裸错误和带 SDK 前缀错误均立即�
 test('Mod 状态栏显示可用的后台 Claude 更新提示，缺失时继续显示其他集成问题',async()=>{
   const h=await harness();await h.run('session.start',{});
   const set=(issues:any[],outcome?:unknown)=>h.response('status',{paired:true,self:{id:'claude',state:'ready'},partner:{state:'ready'},
-    integrationIssues:[...issues,{code:'hooks_blocked'}],integrationReloadOutcome:outcome});
+    integrationIssues:issues,integrationReloadOutcome:outcome});
   const first={code:'claude_mod_restart',peerId:'first',human_message:'正在核验第一个后台 Claude 的新连接。'};
   const own={code:'claude_mod_restart',peerId:'claude',human_message:'正在核验本窗口的新连接。'};
   const stale={code:'mod_stale',peerId:'claude'};
   set([first,own,stale]);await h.tick();assert.equal(h.statuses.at(-1),own.human_message);
   set([{...own,human_message:' '},first]);await h.tick();assert.equal(h.statuses.at(-1),first.human_message);
-  set([{...own,human_message:' '},{...first,human_message:undefined},stale]);
+  set([{...own,human_message:' '},{...first,human_message:undefined},stale,{code:'hooks_blocked'}]);
   await h.tick();assert.match(h.statuses.at(-1)!,/hook 执行失败/,'没有新字段的旧状态不能挡住可用提示');
   const pending={kind:'pending',human_message:'协调器给出的新版加载提示。'};
   set([stale],pending);await h.tick();assert.equal(h.statuses.at(-1),pending.human_message);
+  const issue={state:'class_mismatch',receiver_class:'bypass'};
+  const terminal={kind:'unavailable',human_message:'协调器的重载终态。'};
+  for(const [outcome,expected] of [[pending,/模型服务暂时不可用/],[terminal,/重载终态/]] as const){
+    h.response('status',{paired:true,self:{id:'claude'},partner:{state:'busy',health:{state:'networkRetrying',
+      modelRequest:{state:'retrying',kind:'http',statusCode:503,at:Date.now(),source:'native-log',blocking:true}}},
+      permission_guidance:issue,integrationIssues:[stale],integrationReloadOutcome:outcome});
+    await h.tick();assert.match(h.statuses.at(-1)!,expected);
+  }
   h.response('status',{paired:true,self:{id:'claude'},partner:{state:'needsHuman'},integrationIssues:[stale],
     integrationReloadOutcome:{kind:'unavailable',human_message:'协调器的重载结果。'}});
   await h.tick();assert.match(h.statuses.at(-1)!,/等待人工处理/);
   set([{...own,model_message:'Broker verified the active restart.'}],pending);
   assert.equal((await h.run('tool.call',{tool:'mcp__nxbridge__reload_plugins'})).result,'not scheduled: Broker verified the active restart.');
+});
+
+test('Mod 托管后台收到终态时没有已确认的重启阶段，也不会要求用户重开会话',async()=>{
+  for(const owner of ['nxbridge','user']){
+    const h=await harness();
+    for(const operation of ['context-start','register'])h.response(operation,{registered:true,owner});
+    await h.run('session.start',{});
+    h.response('status',{paired:true,self:{id:'claude'},integrationIssues:[{code:'mod_stale',peerId:'claude'}],
+      integrationReloadOutcome:{kind:'unconfirmed_limit',legacy:true,model_message:'Tell the user: reopen this Claude session.'}});
+    const {result}=await h.run('tool.call',{tool:'mcp__nxbridge__reload_plugins'});
+    if(owner==='nxbridge'){
+      assert.match(result,/managed by nxbridge/);assert.doesNotMatch(result,/reopen|resume/i);
+    }else assert.match(result,/Tell the user: reopen/);
+  }
+});
+
+test('Mod 原样呈现旧上下文拒绝，不夹带引用修复或替代发信建议',async()=>{
+  const h=await harness();await h.run('session.start',{});
+  const model_message='Claude is reconnecting. This call did not run.';
+  for(const operation of ['ref-expand','user','answer','create'])
+    h.error(operation,{code:'stale_context',message:'原生切换中',model_message,recoverable:true,uncertain:false});
+  assert.deepEqual(await h.run('agent.spawn',{prompt:'请展开 nxref:test'}),{deny:model_message});
+  for(const tool of ['mcp__nxbridge__ask_user','mcp__nxbridge__answer_question','AskUserQuestion'])
+    assert.deepEqual(await h.run('tool.call',{tool,questions:[],request_id:'q',tool_use_id:'old-'+tool}),{deny:model_message});
+  assert.equal(h.prompts.length,0);
 });
 
 test('Mod 在识别状态协议的后台等待版本动作，手动登记不会绕开后台结算',async()=>{
@@ -1450,9 +1504,11 @@ test('Claude 返回原会话后经原生 Stop 和空闲时钟接管，只在下�
   assert.ok(f.store.messageByCall(peer.id,first+':native-refusal'));
 });
 
-for(const mode of ['nxbridge','user','root','child','end','late-end','lost-reply','root-before-adoption','prompt-inflight','old-needs-human','new-needs-human','background-workflow'] as const)
+for(const mode of ['nxbridge','user','root','child','end','late-end','lost-reply','root-before-adoption','prompt-inflight','old-needs-human','new-needs-human','background-workflow','background-subagent'] as const)
 test('Claude 核验空闲后以新的本地上下文登记：'+mode,async t=>{
   const h=await harness(),f=fixture(t),home=f.broker.home,configHome=path.join(temporaryAlias(t),'recover-context');
+  let taskStatus='running';
+  if(mode==='background-subagent')h.$.agent.list=async()=>[{id:'child',kind:'local_agent',taskStatus}];
 
   mkdirSync(configHome);
   const native=await processIdentity(process.pid),sessionId='recover-context-'+mode,inbox='/tmp/inbox';
@@ -1535,7 +1591,8 @@ test('Claude 核验空闲后以新的本地上下文登记：'+mode,async t=>{
   await h.tick();assert.equal(h.calls.some(c=>c.operation==='context-recovery-check'),false);
   assert.equal(h.statuses.at(-1),'nxbridge 正在恢复本窗口的连接。Claude 正常结束一轮且窗口空闲后会自动恢复，消息保留原状态。');
   const background_tasks=mode==='nxbridge'?[{id:'shell-job',type:'shell',status:'running',description:'独立任务'}]:
-    mode==='background-workflow'?[{id:'workflow',type:'workflow',status:'pending',description:'后台工作流'}]:[];
+    mode==='background-workflow'?[{id:'workflow',type:'workflow',status:'pending',description:'后台工作流'}]:
+    mode==='background-subagent'?[{id:'child',type:'subagent',status:'running',description:'后台子代理'}]:[];
   await h.run('classic.Stop',{...stopEvent('native-recovery-prompt'),session_id:sessionId,background_tasks});
   now=base+410;await h.run('turn.complete',{turnId:'native-recovery-turn'});
   now=base+420;
@@ -1552,7 +1609,16 @@ test('Claude 核验空闲后以新的本地上下文登记：'+mode,async t=>{
     assert.equal(h.calls.filter(c=>c.operation==='context-recovery-check').at(-1)?.blocker,'workflow');
     assert.equal(h.calls.some(c=>c.operation==='context-start'&&c.recovery_boundary),false);
   }
-  if(!['nxbridge','user','old-needs-human'].includes(mode)){
+  if(mode==='background-subagent'){
+    assert.match(h.statuses.at(-1)!,/恢复本窗口的连接.*后台子代理/);
+    const count=h.calls.filter(c=>c.operation==='context-recovery-check').length;
+    assert.equal(count,1);
+    await h.tick();assert.equal(h.calls.filter(c=>c.operation==='context-recovery-check').length,count,'继续等同一个子代理时不启动新的检查进程');
+    assert.equal(h.calls.some(c=>c.operation==='context-start'&&c.recovery_boundary),false);
+    await assert.rejects(h.snapshot(),{code:'stale_context'});
+    taskStatus='completed';await h.tick();
+  }
+  if(!['nxbridge','user','old-needs-human','background-subagent'].includes(mode)){
     await assert.rejects(h.snapshot(),{code:'stale_context'});
     if(mode==='new-needs-human')await f.broker.dispatch('peer.state',{actor:authority.actor,state:'ready'});
     if(mode==='end'||mode==='late-end'){
@@ -1908,7 +1974,7 @@ test('Mod 上报加载时的插件版本，状态栏按集成问题给出用户�
   h.response('status',status([{scope:'config',code:'hooks_refresh_unavailable',owner:'user',reason:'user_records_quarantined',file:'/q'}]));await h.tick();assert.match(h.statuses.at(-1)!,/读不了的旧窗口记录已另存.*确认不需要后删掉即可/);
   h.response('status',status([{scope:'config',code:'hooks_refresh_unavailable',owner:'user',reason:'user_records_busy',file:'/u'}]));await h.tick();assert.match(h.statuses.at(-1)!,/文件被占用较久，旧窗口清单暂时没法更新/);
   h.response('status',status([{code:'hooks_blocked'},{code:'mod_missing',peerId:'self',message:'后台说明'}]));await h.tick();assert.match(h.statuses.at(-1)!,/插件未登记或无响应/);
-  h.response('status',status([{code:'hooks_blocked'},{code:'mod_stale',human_message:'协调器给出的新版加载提示。'}]));await h.tick();assert.equal(h.statuses.at(-1),'协调器给出的新版加载提示。');
+  h.response('status',status([{code:'hooks_blocked'},{code:'mod_stale',human_message:'协调器给出的新版加载提示。'}]));await h.tick();assert.match(h.statuses.at(-1)!,/hook 执行失败/);
   h.response('status',{...status(['mod_stale']),partner:{state:'needsHuman'}});await h.tick();assert.match(h.statuses.at(-1)!,/等待人工处理/);
 
   h.response('status',{...status([{code:'launch_failed',peerId:'codex-peer'}]),partner:{state:'needsHuman'}});await h.tick();assert.match(h.statuses.at(-1)!,/后台搭档启动失败.*\/nxbridge/);
@@ -3123,7 +3189,7 @@ test('Mod 状态栏优先保留本窗口的恢复说明，通知失败使用后�
   await h.run('session.start',{});
   assert.equal(h.statuses.at(-1),local);
   h.response('status',{paired:false,self:{id:'local'},members:[{claude_context_hold:{zh:remote}}],
-    integrationIssues:[{code:'mod_stale',peerId:'local',human_message:local}]});
+    integrationIssues:[{code:'mod_stale',peerId:'local'}],integrationReloadOutcome:{kind:'unavailable',human_message:local}});
   h.response('monitor',{notices:[{id:'context-note',wake:true,message:'测试通知'}]});
   await h.tick();assert.equal(h.statuses.at(-1),local);
   h.error('monitor-prepare',{code:'stale_context',message:'内部通知错误',user_text:'通知所属会话已切换。'});
@@ -3131,6 +3197,17 @@ test('Mod 状态栏优先保留本窗口的恢复说明，通知失败使用后�
   assert.equal(h.statuses.at(-1),local);
   h.response('status',{paired:false,self:{id:'local'}});
   await h.tick();assert.equal(h.statuses.at(-1),'运行时通知未确认：通知所属会话已切换。');
+});
+
+test('Mod 收到旧协调器未投影的 stale_context 时，状态和命令使用通用连接说明',async()=>{
+  const h=await harness(),copy='nxbridge 暂时无法确认本窗口当前的会话，本窗口的 nxbridge 收发先暂停，消息保留原状态。如果一直这样，请在 Claude 空闲时关闭这个窗口，再用 claude --resume 选回当前会话。';
+  const stale={code:'stale_context',message:'原生回调开始后对话已经切换，未更新新上下文。'};
+  h.error('context-start',stale);await h.run('session.start',{});
+  assert.equal(h.statuses.at(-1),copy);
+  h.error('status',stale);await h.tick();
+  assert.equal(h.statuses.at(-1),copy);
+  h.error('status-human',stale);
+  assert.deepEqual(await h.run('command.run',{command:'nxbridge',args:''}),{text:copy});
 });
 
 test('Mod 中断轮次等待取消回执期间送达的搭档来信仍归属下一轮',async()=>{

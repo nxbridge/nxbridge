@@ -11,6 +11,7 @@ export function noteReceiptFailure(op,error,consecutive){diagnostics={consecutiv
 
 export function setModVersion(version,revision){setOff(false);imageReceiver=undefined;receiverSent=undefined;modVersion=typeof version==='string'&&version?version:undefined;modRevision=revision;generation++;active=activeReady=ending=undefined;}
 export const isCurrentContext=context=>active===context;
+export const isModAgentBlocker=blocker=>blocker==='subagent'||blocker==='teammate';
 export async function modAgentBlocker($){
   let agents;
   try{agents=await $.agent.list();}catch{return 'unknown';}
@@ -19,7 +20,7 @@ export async function modAgentBlocker($){
     const {kind,taskStatus}=agent??{};
     if(kind!=='local_agent'&&kind!=='in_process_teammate')return 'unknown';
     if(taskStatus==='running'||taskStatus==='pending')return kind==='local_agent'?'subagent':'teammate';
-    if(!['completed','failed','killed','cancelled'].includes(taskStatus))return 'unknown';
+    if(!['paused','completed','failed','killed'].includes(taskStatus))return 'unknown';
   }
 }
 export async function captureContext($){
@@ -46,16 +47,25 @@ function newContext(sessionId,cwd,inbox,boundaryAt,contextReason){
   return context;
 }
 
+const recoveryHolds=new WeakMap();
 export async function recoverContextRegistration($,original,completedAt,idle,stopBlocker){
 
   const began=Date.now(),loadGeneration=generation;
   const sameSession=async()=>active===original&&await $.session.id()===original.sessionId;
   const current=()=>active===original&&generation===loadGeneration&&idle();
   if(!await sameSession()||!current())return;
-  const blocker=stopBlocker??await modAgentBlocker($);
+  const blocker=!stopBlocker||isModAgentBlocker(stopBlocker)?await modAgentBlocker($):stopBlocker;
   if(!current())return;
+
+  const previous=recoveryHolds.get(original);
+  if(blocker&&previous?.completedAt===completedAt&&previous.blocker===blocker)return previous.copy;
+  const hold=blocker?{completedAt,blocker}:undefined;
+  if(hold)recoveryHolds.set(original,hold);else recoveryHolds.delete(original);
   const proof=await call($,'context-recovery-check',{context:original,completed_at:completedAt,...(blocker?{blocker}:{})});
-  if(blocker)return current()&&proof?.human_message?{human_message:proof.human_message}:undefined;
+  if(hold){
+    if(current()&&proof?.human_message)hold.copy={human_message:proof.human_message};
+    return hold.copy;
+  }
   if(!proof?.binding||!proof?.boundary||!await sameSession()||!current())return;
   const context=newContext(original.sessionId,original.cwd,original.inbox,began);
   context.binding=proof.binding;

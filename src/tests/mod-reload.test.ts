@@ -69,7 +69,11 @@ function backgroundFixture(t:Parameters<typeof fixture>[0],mode:'room'|'pair'='p
     }
     assert.equal(store.bindings.current(peer.id)?.epoch,binding.epoch);
   };
-  const pump=async(current=broker)=>{await current.pump();await lifecycle(current).recoveryWork(peer.id);};
+  const pump=async(current=broker)=>{
+    await current.pump();
+    const life=lifecycle(current);
+    await Promise.all([life.recoveryWork(peer.id),life.modRefreshWork(peer.id)]);
+  };
   const state=(current=broker)=>lifecycle(current).modRefreshStatus(store.peer(peer.id));
   const publishCurrent=()=>{
     publishedRevision=MOD_REVISION;
@@ -209,7 +213,7 @@ test('旧的 inbox 探测迟到时，不能绕过后台更新已提交的停止'
   const oldRecovery=life.schedulePairedRecovery(f.peer.id,false);
   try{
     await probeEntered.wait;
-    await life.recoveryWork(f.peer.id);
+    await life.modRefreshWork(f.peer.id);
     assert.equal(f.state()?.state,'stopping');
     t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);
   }finally{probeReturn.release();await oldRecovery;}
@@ -351,6 +355,53 @@ test('同一目标未加载时，已核验的旧插件照常收信，也不会�
   assert.equal(f.state()?.state,'ready');
 });
 
+for(const change of ['policy','route','transition'] as const)test('旧插件正文提交前重查异步等待期间变化的权限与路线：'+change,async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t),original=f.store.endpoint(f.peer.id)!;
+  const inbound={policy:'accept' as const,observedAt:Date.now()};
+  f.store.saveEndpoint({...original,nativeInbound:inbound});
+  await f.giveOutcome('unavailable');await f.pump();
+  const replacement={...f.store.endpoint(f.peer.id)!,nativeInbound:inbound};
+  f.store.saveEndpoint(replacement);f.bind(replacement);
+  t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
+  assert.equal(f.state()?.hold_code,'claude_mod_update_not_loaded');
+  const entered=refreshBarrier(),release=refreshBarrier(),deliver=f.claude.deliver.bind(f.claude);
+  f.claude.deliver=async(...args)=>{entered.release();await release.wait;return deliver(...args);};
+  const message=f.store.accept(f.store.pairFor(f.peer.id)!,f.x,'这条正文必须等权限和路线都仍匹配才提交','final-guard-'+change);
+  const pumping=f.pump();
+  try{
+    await entered.wait;
+    if(change==='transition')assert.equal(f.store.endContext(f.actor(f.peer,'late-end'),'switch'),true);
+    else f.store.saveEndpoint(change==='policy'?{...replacement,nativeInbound:{policy:'hold',observedAt:Date.now()}}:
+      {...replacement,address:'改变后的收件地址'});
+  }finally{release.release();}
+  await pumping;
+  assert.ok(!f.claude.delivered.some(item=>item.id===message.id));
+  assert.equal(f.store.message(message.id).state,'accepted');
+});
+
+test('直接接回的旧插件退出后关闭收信并移交普通恢复',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const child=spawn(process.execPath,['-e','process.stdin.resume()'],{windowsHide:true,stdio:['pipe','ignore','ignore']});
+  const exited=once(child,'exit');t.after(async()=>{child.stdin.end();await exited;});await once(child,'spawn');
+  const identity=await processIdentity(child.pid!);
+  const f=backgroundFixture(t,'room'),discover=f.adapter.discover.bind(f.adapter);
+  f.adapter.discover=async sid=>{
+    const input=(await discover(sid))!;
+    return{...input,endpoint:{...input.endpoint,pid:identity.pid,procStart:identity.startedAt}};
+  };
+  await f.giveOutcome('unavailable');await f.pump();
+  f.bind(f.store.endpoint(f.peer.id)!);
+  t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
+  assert.equal(f.state()?.hold_code,'claude_mod_update_not_loaded');
+  assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),undefined);
+  child.stdin.end();await exited;await f.pump();
+  assert.equal(f.store.endpoint(f.peer.id),undefined);
+  assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),'permission_restore_unverified');
+  assert.equal(f.broker.managedRecovery.get(f.peer.id)?.state,'pending');
+  assert.equal(f.starts.length,1);assert.equal(f.stops.length,1);
+});
+
 test('临时预检失败后按退避自动重试，原进程继续可用',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const f=backgroundFixture(t),key='modReloadRestart:'+f.peer.id;
@@ -383,7 +434,7 @@ test('升级预检还在等宿主时照常投递，未结算的来信阻止最�
     assert.equal(f.store.message(message.id).state,'runtimeQueued');
     assert.ok(lifecycle(f.broker).pending,'预检由协调器生命周期跟踪');
     assert.equal(f.stops.length,0);
-  }finally{release.release();await pumping;await lifecycle(f.broker).recoveryWork(f.peer.id);}
+  }finally{release.release();await pumping;await lifecycle(f.broker).modRefreshWork(f.peer.id);}
   assert.equal(f.stops.length,0);assert.equal(f.starts.length,0);
   assert.match(f.state()?.hold_code??'',/delivery_unsettled/);
 });
@@ -471,6 +522,10 @@ test('明确启动失败后，三成员房间按原有恢复额度接回原会�
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const f=backgroundFixture(t,'room'),wake=f.adapter.wake.bind(f.adapter),discover=f.adapter.discover.bind(f.adapter);
   const privateFailure='普通恢复的内部 SDK 诊断';
+  let recoveredEpoch=0,monotonicOffset=0,reachable=true;
+  const probe=f.adapter.probe.bind(f.adapter),monotonic=performance.now.bind(performance);
+  t.mock.method(performance,'now',()=>monotonic()+monotonicOffset);
+  f.adapter.probe=async(...args)=>reachable?probe(...args):{state:'unknown',reasons:[],checked_at:Date.now()};
   f.adapter.wake=async(...args)=>{
     if(f.starts.length){
       const firstRecovery=f.starts.length===1;
@@ -487,8 +542,9 @@ test('明确启动失败后，三成员房间按原有恢复额度接回原会�
   };
   f.adapter.discover=async sessionId=>{
     const input=(await discover(sessionId))!;
-    f.bind({...input.endpoint,peerId:f.peer.id,seenAt:Date.now(),active:true});
-    return input;
+    const endpoint={...input.endpoint,epoch:'普通恢复 '+ ++recoveredEpoch};
+    f.bind({...endpoint,peerId:f.peer.id,seenAt:Date.now(),active:true});
+    return{...input,endpoint};
   };
   await f.giveOutcome('unavailable');await f.pump();
   assert.equal(f.state()?.state,'launching');
@@ -512,6 +568,53 @@ test('明确启动失败后，三成员房间按原有恢复额度接回原会�
   assert.equal(f.starts.length,3);
   const preview=await f.broker.dispatch('partner.recover',{actor:f.actor(f.x,'恢复历史'),target_member_id:f.peer.id,action:'preview'});
   assert.ok(!JSON.stringify(preview).includes(privateFailure),'接回会话后历史事故仍不得公开原文');
+
+  const replaceGeneration=()=>{
+
+    const key='modReloadRestart:'+f.peer.id,refresh=f.store.setting<OwnedModRefresh>(key)!;
+    const reused={...f.store.endpoint(f.peer.id)!,procStart:'已退出的旧 Claude 代次'};
+    f.store.saveEndpoint(reused);
+    f.store.bindings.save({...f.store.bindings.current(f.peer.id)!,procStart:reused.procStart});
+    f.bind(reused);
+    const stale={...refresh.replacement!,procStart:reused.procStart!};
+    f.store.setSetting(key,{...refresh,replacement:stale,servingPriorMod:stale});
+  };
+  replaceGeneration();
+  assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),undefined);
+  await f.pump();
+  const interrupted=f.broker.managedRecovery.get(f.peer.id)!;
+  assert.equal(f.store.endpoint(f.peer.id),undefined);
+  assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),'permission_restore_unverified');
+  assert.equal(interrupted.id,recovered.id);assert.equal(interrupted.state,'pending');
+  assert.deepEqual(interrupted.attempts,recovered.attempts);
+  assert.equal(f.starts.length,3);
+  t.mock.timers.tick(interrupted.nextAt-Date.now());await f.pump();
+  assert.equal(f.broker.managedRecovery.get(f.peer.id)?.state,'ready',JSON.stringify(f.broker.managedRecovery.get(f.peer.id)));
+  assert.equal(f.store.endpoint(f.peer.id)?.procStart,fixtureNative.startedAt,JSON.stringify(f.store.endpoints(f.peer.id)));
+  await f.pump();
+  const restored=f.broker.managedRecovery.get(f.peer.id)!;
+  assert.equal(restored.id,recovered.id);assert.equal(restored.state,'ready',restored.error);assert.equal(restored.attempts.length,3);
+  assert.equal(lifecycle(f.broker).deliveryActivationHold(f.peer.id),undefined);
+  assert.deepEqual(f.starts.map(start=>start.peer.sessionId),Array(4).fill(f.peer.sessionId));
+  assert.equal(f.stops.length,1);
+
+  const observeFor=async(samples:number)=>{
+    for(let i=0;i<samples;i++){
+      t.mock.timers.tick(8000);monotonicOffset+=8000;
+      await f.pump();
+    }
+  };
+  await observeFor(4);
+  reachable=false;await observeFor(1);reachable=true;
+  await observeFor(4);
+  assert.equal(f.broker.managedRecovery.get(f.peer.id)?.state,'ready','可达性中断会重新计算稳定期');
+  await observeFor(5);
+  assert.equal(f.broker.managedRecovery.get(f.peer.id)?.state,'closed');
+  replaceGeneration();await f.pump();
+  const later=f.broker.managedRecovery.get(f.peer.id)!;
+  assert.notEqual(later.id,restored.id);assert.equal(later.state,'pending');assert.deepEqual(later.attempts,[]);
+  assert.equal(f.store.setting<OwnedModRefresh>('modReloadRestart:'+f.peer.id)?.targetRevision,MOD_REVISION);
+  assert.equal(f.starts.length,4);assert.equal(f.stops.length,1);
 });
 
 test('未知启动的确切代次随后确认已退出时移交恢复，公开状态沿用已知原因和原有下一步',async t=>{

@@ -60,13 +60,16 @@ export function reloadOutcome(store:SettingStore,peerId:string,targetRevision:st
 
 export function reloadOutcomeModelText(outcome:VersionReloadOutcome|undefined,owner:Peer['owner'],sessionId?:string|null):string|undefined{
   if(!outcome||outcome.kind==='unknown')return;
-  if(owner==='nxbridge'&&!outcome.legacy)return;
+  if(owner==='nxbridge')return;
   const resume=sessionId&&/^[a-zA-Z0-9_-]+$/.test(sessionId)?' (claude --resume '+sessionId+')':'';
+
   if(outcome.kind==='executed')
     return 'The reload ran and this window still uses the old plugin. The Claude plugin cache may be out of date. Run nxbridge doctor to check the cache version.';
+
   if(outcome.kind==='unavailable')return outcome.policy
     ?'Claude does not allow automatic plugin reload in this session. Tell the user: type /reload-plugins when this window is idle.'
     :'This Claude session does not support automatic plugin reload; the new plugin loads when the session next starts. To use it now, tell the user: reopen the session'+resume+'.';
+
   return (outcome.legacy?'The plugin reload result is unconfirmed.':'The plugin reload result is unconfirmed after three attempts. Automatic retries have stopped.')+
     ' Tell the user: reopen this Claude session'+resume+' to load the new plugin.';
 }
@@ -81,7 +84,7 @@ function reloadOutcomeHumanText(outcome:VersionReloadOutcome|undefined,peer:Pick
   const {kind}=outcome;
   if(kind==='unknown')return '新版插件尚未确认加载，Claude 正常结束一轮且窗口空闲后会自动重试。';
 
-  if(peer.owner==='nxbridge'&&!outcome.legacy)return;
+  if(peer.owner==='nxbridge')return;
   if(kind==='executed')return '插件已重载，但本窗口仍在用旧版插件，可能是 Claude 的插件缓存没有更新；请运行 nxbridge doctor 查看插件缓存版本。';
   const resume=peer.sessionId&&/^[a-zA-Z0-9_-]+$/.test(peer.sessionId)?'（终端里可运行 claude --resume '+peer.sessionId+'）':'';
   if(kind==='unavailable')return outcome.policy

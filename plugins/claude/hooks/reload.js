@@ -1,4 +1,4 @@
-import { call, captureContext, isCurrentContext, isOff, modAgentBlocker, read } from './mod-control.js';
+import { call, captureContext, isCurrentContext, isModAgentBlocker, isOff, modAgentBlocker, ownedProfileContext, read } from './mod-control.js';
 
 
 
@@ -62,12 +62,17 @@ export async function reloadCall($,e,next,cause){
   const outcome=reloadUnapplied(context,status);
   if(terminal(outcome)){
     state.manual=false;
+
+    if(ownedProfileContext(context)||status?.self?.owner==='nxbridge')
+      return{result:'not scheduled: this background Claude is managed by nxbridge. Check nxbridge status for the update.'};
+
     const resume=/^[a-zA-Z0-9_-]+$/.test(context.sessionId)?' (claude --resume '+context.sessionId+')':'';
     return{result:'not scheduled: '+(outcome.model_message??'Tell the user: reopen this Claude session'+resume+' to load the new plugin.')};
   }
   if(state.manual||status?.integrationAction?.outcomes===true&&state.action)return{result:waiting};
   state.manual=true;
-  return{result:'scheduled: will reload at a clean turn end with no background work. Check the next status.'};
+
+  return{result:'scheduled: reload waits for a clean turn end and any background agents to finish. Independent shells, monitors, and crons do not block it. Check the next status.'};
 }
 function report($,context,action,update){
   return call($,'reload-attempt',{context,attempt_id:action.attemptId,target_revision:action.targetRevision,update});
@@ -98,9 +103,15 @@ export async function serviceReload($,context,idle,cause,status,trigger='turn'){
       state.result=undefined;
     }
     if(terminal(state.outcome))return;
-    if(idle?.blocker){
+    const current=()=>isCurrentContext(context)&&state.attemptId===attemptId&&idle?.current()&&cause()!=='host_update';
+    let stopBlocker=idle?.blocker;
+    if(isModAgentBlocker(stopBlocker)&&trigger==='status'&&current()){
+      stopBlocker=await modAgentBlocker($);
+      if(!current())return;
+    }
+    if(stopBlocker){
       if(action&&state.blockedAt!==completedAt&&idle.current()&&
-        (await report($,context,action,{kind:'blocked',completed_at:completedAt,blocker:idle.blocker}))?.recorded===true){
+        (await report($,context,action,{kind:'blocked',completed_at:completedAt,blocker:stopBlocker}))?.recorded===true){
         state.blockedAt=completedAt;state.accepted=true;
       }
       return;
@@ -111,7 +122,6 @@ export async function serviceReload($,context,idle,cause,status,trigger='turn'){
       if(action&&!state.accepted)state.accepted=(await report($,context,action,{kind:'waiting'}))?.recorded===true;
       return;
     }
-    const current=()=>isCurrentContext(context)&&state.attemptId===attemptId&&idle.current()&&cause()!=='host_update';
     const latest=action?undefined:status??await reloadStatus($);
 
     if(!action&&latest?.integrationReloadOutcome)return;

@@ -120,10 +120,14 @@ function ownReloadText(status){
   if(!self)return;
   const issues=status.integrationIssues??[];
   const own=code=>issues.find(issue=>issue?.code===code&&issue.peerId===self);
+  const restart=own('claude_mod_restart');
+  if(restart)return restart.state==='failed'?brokerIntegrationText(restart):undefined;
   const stale=own('mod_stale');
-  return brokerIntegrationText(own('claude_mod_restart'))??brokerIntegrationText(stale)??(stale?brokerIntegrationText(status.integrationReloadOutcome):undefined);
+  const outcome=status.integrationReloadOutcome;
+  return stale&&['executed','unavailable','unconfirmed_limit'].includes(outcome?.kind)
+    ?brokerIntegrationText(outcome)??brokerIntegrationText(stale):undefined;
 }
-const integrationText = status => {
+const integrationText = (status,reload=false) => {
 
   const self = status?.self?.id;
   const issues = (status?.integrationIssues ?? []).filter(issue => !(issue?.code === 'contract_inactive' && self && issue.peerId === self));
@@ -131,6 +135,7 @@ const integrationText = status => {
   const codeOf = issue => issue?.scope === 'config' && issue?.code === 'hooks_restart_required' && Array.isArray(issue?.user_windows) ? 'stale_user_windows'
     : issue?.code === 'hooks_refresh_unavailable' && /^user_records_(invalid|quarantined|busy)$/.test(issue?.reason ?? '') ? `stale_${issue.reason}` : issue?.code ?? issue;
   for(const [code,text] of Object.entries(INTEGRATION_TEXT)){
+    if((code==='claude_mod_restart'||code==='mod_stale')!==reload)continue;
     const matching=issues.filter(issue=>codeOf(issue)===code);
     if(!matching.length)continue;
     if(text===null){
@@ -487,6 +492,7 @@ export function register(on) {
   const HOST_UPDATE_NOTE="nxbridge: Claude app was updated while this window ran; window identity unverifiable -> partner msgs + receipts fail; reload can't fix, don't call reload_plugins; tell user to reopen this window (/resume keeps session)";
 
   const receiptNote=e=>{const cause=receiptCause(receiptState);if(e.agentId||!cause||receiptState.told===cause)return;receiptState.told=cause;return cause==='host_update'?HOST_UPDATE_NOTE:RECEIPT_NOTE;};
+
 
   const RESTORED_NOTE='nxbridge: connection restored; calls refused in the previous turn did not run — resend them if still needed.';
   const restoredNotes=new WeakMap();
@@ -881,9 +887,11 @@ export function register(on) {
           $.ui.toast(stuck.line);shownStuckSession=stuck.id;
         }
         const integration=integrationText(status);
+        const reload=integrationText(status,true);
         if(context&&await captureContext($)===context)await serviceReload($,context,reloadIdleEvidence(context),reloadCause,status,'status');
         const managedContextHold=status?.partner?.claude_context_hold?.zh??status?.members?.find(member=>member.claude_context_hold?.zh)?.claude_context_hold.zh;
         const permission=status?.permission_guidance??status?.partner?.permission_guidance;
+        const permissionAdvisory=permission?.state==='class_mismatch'?permissionText(permission):undefined;
         const launchIssue=status?.integrationIssues?.find(issue=>(issue?.code??issue)==='launch_failed');
         const recovery=recoveryText(status?.partner?.recovery,'Codex')??selfRecoveryText(status?.self?.recovery);
         const userAction=(!status ? undefined
@@ -896,7 +904,7 @@ export function register(on) {
           : state === 'needsHuman' && status.partner?.delivery_wait?.state === 'needs_human' ? humanWaitText(status.partner.delivery_wait)
           : launchIssue&&!recovery ? launchFailedText(launchIssue)
           : state === 'needsHuman' ? 'Codex 等待人工处理（到 Codex 窗口查看）'
-          : admissionText(status.delivery_admission,permission)??permissionText(permission))??nativeRequestsText(nativeUser);
+          : admissionText(status.delivery_admission,permission)??(permissionAdvisory?undefined:permissionText(permission)))??nativeRequestsText(nativeUser);
         const ownFault=contextFault??status?.self?.claude_context_hold?.zh??receiptState.text??ownReloadText(status);
         const actionable=managedContextHold??(!status ? (strikes >= 2 ? '获取不到 nxbridge 状态，后台服务可能停了：持续 2 分钟会自动请一个 AI 处理（也可自己运行 nxbridge bootstrap）' : undefined)
 
@@ -930,7 +938,7 @@ export function register(on) {
         const informational=status?permissionChangeText(status.partner)||status.partner?.partner_profile?.tier_notice?.message:undefined;
 
         priorityStatus=userAction??ownFault;
-        $.ui.status(priorityStatus??(noticeFailureText&&!(noticeDenied&&actionable)?noticeFailureText:actionable??informational));
+        $.ui.status(priorityStatus??(noticeFailureText&&!(noticeDenied&&actionable)?noticeFailureText:actionable??permissionAdvisory??informational??reload));
 
         if(status&&status.disabled!==true&&interactive&&!turns.has('root')&&nextNativeRequest(nativeUser))$.clock.after(0,async()=>{try{await popNativeRequest($,nativeUser,await captureContext($),()=>!turns.has('root')&&!isOff());}catch{}});
 
@@ -1204,7 +1212,7 @@ export function register(on) {
       if(value?.delegation&&currentProgress(value,turns))agentProgress.set(result.agentId,value);else agentProgress.delete(result.agentId);
     }
     return result;
-  }).catch(($, e, next) => next.called ? next(e) : { deny: referenceDeny(modelMessage(next.error)) });
+  }).catch(($, e, next) => next.called ? next(e) : { deny: next.error?.code==='stale_context'?modelMessage(next.error):referenceDeny(modelMessage(next.error)) });
 
   on('tool.call', {tool:'Agent'}, async ($,e,next)=>{
     let tip;

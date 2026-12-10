@@ -251,16 +251,28 @@ test('Claude 薄 hook 逐次核验官方父会话；旧版可回退，身份冲�
       await classicEnd(true);
       const rejected=(copy:string)=>(error:any)=>error.code==='stale_context'&&error.user_text===copy&&error.recoverable===undefined;
       await assert.rejects(control.call($,'status'),rejected('Claude 正在切换会话，nxbridge 稍后会自动接上新会话。'));
+      if(!step.returning)await assert.rejects(control.call($,'status'),{
+        model_message:'Claude is switching sessions; nxbridge is waiting for the native start. This call did not run. Resend it after the switch completes if still needed.',
+      });
       assert.equal(store.bindings.current(peer.id)?.sessionId,from,'跨会话拒绝不得换掉当前租约');
       if(step.returning){
 
         const ended=store.bindings.current(peer.id)!.contextEndAt!;
         const clock=t.mock.method(Date,'now',()=>ended+120_000);
         try{
+
+          const withoutCredential=await invoke('SessionStart',{testMod:true,operation:'status',mod_revision:MOD_REVISION,sessionId:liveSid,inbox:input.inbox,contextStart:true,boundary_started_at:attempts[0]},1);
+          assert.equal(JSON.parse(withoutCredential.err.trim().split(/\r?\n/).at(-1)!).user_text,
+            'nxbridge 暂时无法确认本窗口当前的会话，本窗口的 nxbridge 收发先暂停，消息保留原状态。如果一直这样，请在 Claude 空闲时关闭这个窗口，再用 claude --resume 选回当前会话。');
           await assert.rejects(control.call($,'status'),rejected(`nxbridge 无法确认这次会话切换，不能自动恢复本窗口的连接。请在 Claude 空闲时关闭这个窗口，再运行 claude --resume ${liveSid} 接着当前会话。`));
           assert.equal(store.bindings.current(peer.id)?.contextEndAt,ended);
           store.updatePeer(peer.id,{owner:'nxbridge'});
           try{
+            const managedUnverified=await invoke('SessionStart',{testMod:true,operation:'status',mod_revision:MOD_REVISION,sessionId:liveSid,inbox:input.inbox,contextStart:true,boundary_started_at:attempts[0]},1);
+            const detail=JSON.parse(managedUnverified.err.trim().split(/\r?\n/).at(-1)!);
+            assert.match(detail.user_text,/^nxbridge 无法确认后台 Claude「.+」的当前会话，消息保留原状态。目前无法自动恢复。$/);
+            assert.equal(detail.recoverable,undefined);
+            assert.equal(store.setting('claudeContextHold:'+peer.id),undefined);
             await assert.rejects(control.call($,'status'),(error:any)=>error.code==='stale_context'&&error.recoverable===undefined&&
               error.user_text?.includes('无法确认后台 Claude')&&error.user_text?.includes(from));
             const status=broker.status() as {peers:{id:string;claude_context_hold?:{zh:string}}[]};
@@ -327,6 +339,16 @@ test('Claude 薄 hook 逐次核验官方父会话；旧版可回退，身份冲�
     endpoint:{...store.endpoint(peer.id)!,modRevision:MOD_REVISION},contextStart:true,boundaryStartedAt:legacyBoundary-1,mod_operation:'status'};
   await assert.rejects(broker.dispatch('register',staleRegistration),{code:'stale_context',
     user_text:`nxbridge 无法确认这次会话切换，不能自动恢复本窗口的连接。请在 Claude 空闲时关闭这个窗口，再运行 claude --resume ${liveSid} 接着当前会话。`});
+  const generic=(error:any)=>error.code==='stale_context'&&error.recoverable===undefined&&
+    error.user_text==='nxbridge 暂时无法确认本窗口当前的会话，本窗口的 nxbridge 收发先暂停，消息保留原状态。如果一直这样，请在 Claude 空闲时关闭这个窗口，再用 claude --resume 选回当前会话。'&&
+    error.model_message?.endsWith('reopen the session with claude --resume.');
+  await assert.rejects(broker.dispatch('register',{...staleRegistration,sessionId:'unverified-other'}),generic);
+  await assert.rejects(broker.dispatch('register',{...staleRegistration,expectedBinding:{key:recorded.key,epoch:'obsolete'}}),generic);
+
+  save({...record,sessionId:'unverified-other'});
+  try{await assert.rejects(broker.dispatch('register',staleRegistration),generic);}
+  finally{save({...record,sessionId:liveSid});}
+  assert.equal(store.setting('claudeContextHold:'+peer.id),null);
   observeRegistration=undefined;
   await broker.dispatch('pair',{claude:peer.id,codex:(await broker.dispatch('register',{host:'codex',sessionId:'resume-recovery-codex',cwd:root,kind:'root',
     endpoint:{mode:'embedded',address:'',epoch:'resume-recovery-codex',pid:null,procStart:null}}) as {id:string}).id});

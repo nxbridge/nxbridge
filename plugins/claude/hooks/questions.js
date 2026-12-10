@@ -186,6 +186,7 @@ async function askUser($, next, e, context, tasks, verifiedUserTurn) {
     return e.tool==='AskUserQuestion'&&result.status==='answered'?answeredResult(e,result,receipt.request_id,true):unansweredResult(e,result);
   }catch(error){
     if(next.signal.aborted)throw error;
+    if(error.code==='stale_context')return{deny:modelMessage(error)};
     if(e.tool==='AskUserQuestion'&&error.code==='not_paired'&&await captureContext($)===context&&
       sources.current?.turnId===turnId&&verifiedUserTurn?.(context,turnId))return human($,next,()=>next(e),context);
     return{deny:'nxbridge: user question could not be completed: '+modelMessage(error)};
@@ -256,6 +257,7 @@ export async function questionCall($, e, next, { off, verifiedUserTurn } = {}) {
         const result = await control($, 'answer_user', { callId: e.tool_use_id + ':user',context,form_lease:formLease, input: { request_id: args.request_id, answers: native.result.answers, rationale: 'answered by user via claude native form', ...(native.result.annotations ? { annotations: native.result.annotations } : {}) } });
         return { result: modelJson({ ...result, user_answers: nativeAnswers, ...(nativeAnnotations ? { user_annotations: nativeAnnotations } : {}) }) };
       } catch (error) {
+        if(error.code==='stale_context'&&!next.signal.aborted)return{deny:modelMessage(error)};
         if (escalating || ['ask_user', 'needs_user'].includes(args.action) && error?.uncertain === true) try {
           const ended = await control($, 'cancel', { request_id: args.request_id,context,...(formLease?{form_lease:formLease}:{}) });
           if (ended.status === 'answered') return { result: modelJson({ ...ended, ...(nativeAnswers ? { user_answers: nativeAnswers } : {}), ...(nativeAnnotations ? { user_annotations: nativeAnnotations } : {}) }) };
@@ -300,6 +302,7 @@ export async function questionCall($, e, next, { off, verifiedUserTurn } = {}) {
       if (['unknown_turn_source','room_respondent_required'].includes(error.code)) return { deny: unknownQuestionSource };
       if (next.signal.aborted) throw error;
       if (requestId) return { deny: 'Member question ' + requestId + ' was saved. The result could not be read. Check its status before re-asking. Keep working.' };
+      if (error.code === 'stale_context') return { deny: modelMessage(error) };
       if (error.uncertain === true) return { deny: 'Member question delivery is unconfirmed. Check status before re-asking. Keep working.' };
       return { deny: 'Member question could not be completed. Use SendMessage with [reply] to ask the responsible member. ' + modelMessage(error) };
     }

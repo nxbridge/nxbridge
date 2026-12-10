@@ -16,19 +16,20 @@ import {MOD_REVISION} from '../mod-revision.js';
 import {NativeTerminal} from './terminal-fixture.js';
 import {stripVTControlCharacters} from 'node:util';
 
-type Scenario='reload'|'recovery-tool'|'background-shell';
+type Scenario='reload'|'recovery-tool'|'background-shell'|'completed-agent';
 type ShellTask={id:string;type:'shell';status:'running'};
 const shellLaunchId='native-reload-shell-launch',shellStopId='native-reload-shell-stop',findStopId='native-reload-find-task-stop';
+const agentLaunchId='native-reload-agent-launch',agentPrompt='NXBRIDGE_NATIVE_AGENT_FIXTURE_INPUT',agentAnswer='NXBRIDGE_NATIVE_AGENT_FIXTURE_COMPLETED';
 
 export async function verifyClaudeSelfReload(t:TestContext,scenario:Scenario):Promise<void>{
-  const recoveryOnly=scenario==='recovery-tool',backgroundShell=scenario==='background-shell';
+  const recoveryOnly=scenario==='recovery-tool',backgroundShell=scenario==='background-shell',completedAgent=scenario==='completed-agent';
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),claudehome=path.join(root,'claude'),codexhome=path.join(root,'codex');
   for(const directory of [home,claudehome,codexhome])mkdirSync(directory,{recursive:true});
   const shellScript='nxbridge-native-reload-shell.mjs',shellCommand='node '+shellScript;
   const shellPidFile=path.join(root,'shell.pid'),shellStopFile=path.join(root,'shell.stop'),nativeStops=path.join(root,'native-stops.jsonl');
   const observer=path.join(root,'observe-native-stop.mjs');
-  let job:ProcessIdentity|undefined,shellTask:ShellTask|undefined;
-  const stopSnapshots=():{sessionId:string;tasks:{id:string;type:string;status:string}[]}[]=>existsSync(nativeStops)
+  let job:ProcessIdentity|undefined,shellTask:ShellTask|undefined,agentRequests=0;
+  const stopSnapshots=():{sessionId:string;promptId?:string;tasks:{id:string;type:string;status:string}[]}[]=>existsSync(nativeStops)
     ?readFileSync(nativeStops,'utf8').split('\n').slice(0,-1).map(line=>JSON.parse(line)):[];
   if(backgroundShell){
 
@@ -37,12 +38,14 @@ writeFileSync(${JSON.stringify(shellPidFile)},String(process.pid)+'\\n');
 const watch=setInterval(()=>{if(existsSync(${JSON.stringify(shellStopFile)}))process.exit(0);},100);
 setTimeout(()=>{clearInterval(watch);},140000);
 `,'utf8');
+  }
+  if(backgroundShell||completedAgent){
 
     writeFileSync(observer,`import {appendFileSync} from 'node:fs';
 let raw='';for await(const chunk of process.stdin)raw+=chunk;
-const {hook_event_name,session_id,background_tasks}=JSON.parse(raw);
+const {hook_event_name,session_id,prompt_id,background_tasks}=JSON.parse(raw);
 if(hook_event_name==='Stop'&&Array.isArray(background_tasks))appendFileSync(${JSON.stringify(nativeStops)},
-  JSON.stringify({sessionId:session_id,tasks:background_tasks.map(({id,type,status})=>({id,type,status}))})+'\\n');
+  JSON.stringify({sessionId:session_id,promptId:prompt_id,tasks:background_tasks.map(({id,type,status})=>({id,type,status}))})+'\\n');
 `,'utf8');
   }
   const requests:any[]=[],errors:string[]=[],discovery:Record<string,string>={};let phase='init',terminal:NativeTerminal|undefined,passed=false;
@@ -52,13 +55,17 @@ if(hook_event_name==='Stop'&&Array.isArray(background_tasks))appendFileSync(${JS
     const body=JSON.parse(raw);requests.push({phase,body});
     const tools=body.tools??[];
     for(const name of ['reload_plugins','config','checkpoint','read_messages','recover_partner','choose_partner','set_enabled','answer_question','select_partner']){const tool=tools.find((item:any)=>item.name==='mcp__nxbridge__'+name);discovery[name]=tool?(tool.defer_loading===true?'deferred':'loaded'):(discovery[name]??'absent');}
-    const text='SELF_RELOAD_DONE_'+phase,id='reload-'+requests.length;
+    const agentChild=completedAgent&&phase==='init'&&/haiku/i.test(body.model)&&JSON.stringify(body.messages).includes(agentPrompt);
+    if(agentChild)agentRequests++;
+    const text=agentChild?agentAnswer:'SELF_RELOAD_DONE_'+phase,id='reload-'+requests.length;
     const content=(body.messages??[]).flatMap((message:any)=>Array.isArray(message.content)?message.content:[]);
     const searchId='recover-search',previewId='recover-preview',hasResult=(tool_use_id:string)=>content.some((entry:any)=>entry.type==='tool_result'&&entry.tool_use_id===tool_use_id);
     const searchReady=content.some((entry:any)=>entry.type==='tool_result'&&entry.tool_use_id===searchId&&!entry.is_error
       &&entry.content?.some((reference:any)=>reference.type==='tool_reference'&&reference.tool_name==='mcp__nxbridge__recover_partner'));
     const main=tools.some((tool:any)=>tool.name==='ListAgents');
-    const control=backgroundShell&&main&&phase==='init'&&!hasResult(shellLaunchId)?{id:shellLaunchId,name:'Bash',
+    const control=completedAgent&&!agentChild&&main&&phase==='init'&&!hasResult(agentLaunchId)?{id:agentLaunchId,name:'Agent',
+      input:{description:'验收已完成子代理后自动重载',subagent_type:'general-purpose',model:'haiku',prompt:agentPrompt,run_in_background:false}}:
+      backgroundShell&&main&&phase==='init'&&!hasResult(shellLaunchId)?{id:shellLaunchId,name:'Bash',
       input:{command:shellCommand,description:'运行用于验证重载的隔离后台任务',run_in_background:true}}:
       backgroundShell&&main&&phase==='stop'&&!hasResult(shellStopId)&&tools.some((tool:any)=>tool.name==='TaskStop')?{id:shellStopId,name:'TaskStop',input:{task_id:shellTask!.id}}:
       backgroundShell&&main&&phase==='stop'&&!hasResult(shellStopId)&&!hasResult(findStopId)?{id:findStopId,name:'ToolSearch',input:{query:'select:TaskStop'}}:
@@ -70,17 +77,17 @@ if(hook_event_name==='Stop'&&Array.isArray(background_tasks))appendFileSync(${JS
   }catch(error){errors.push(String(error));res.writeHead(500);res.end(String(error));}});
   await new Promise<void>(resolve=>model.listen(0,'127.0.0.1',resolve));
   const env={ENABLE_TOOL_SEARCH:'true',NXBRIDGE_HOME:home,CLAUDE_CONFIG_DIR:claudehome,CODEX_HOME:codexhome,ANTHROPIC_API_KEY:'native-self-reload-local-only',ANTHROPIC_BASE_URL:`http://127.0.0.1:${(model.address() as any).port}`,DISABLE_AUTOUPDATER:'1',DISABLE_TELEMETRY:'1',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',
-    ...(backgroundShell?{CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:''}:{})},restoreEnvironment=overrideEnvironment(env);
+    ...(backgroundShell||completedAgent?{CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:completedAgent?'1':''}:{})},restoreEnvironment=overrideEnvironment(env);
   t.after(async()=>{model.closeAllConnections();try{
     if(backgroundShell)writeFileSync(shellStopFile,'stop','utf8');
-    if(!passed)t.diagnostic(JSON.stringify({phase,errors,requests:requests.length,discovery,tools:requests.map(request=>[request.phase,(request.body.tools??[]).filter((tool:any)=>/nxbridge|ToolSearch|Bash|TaskStop/.test(tool.name)).map((tool:any)=>tool.name.replace('mcp__nxbridge__','')+(tool.defer_loading?'*':''))]),job,shellTask,stopSnapshots:stopSnapshots(),output:terminal?.output.slice(-2500),status:await brokerCall('status',{}, {home,start:false,timeout:2000}).catch(()=>undefined)}));
+    if(!passed)t.diagnostic(JSON.stringify({phase,errors,requests:requests.length,agentRequests,discovery,tools:requests.map(request=>[request.phase,(request.body.tools??[]).filter((tool:any)=>/nxbridge|ToolSearch|Bash|TaskStop|Agent/.test(tool.name)).map((tool:any)=>tool.name.replace('mcp__nxbridge__','')+(tool.defer_loading?'*':''))]),job,shellTask,stopSnapshots:stopSnapshots(),output:terminal?.output.slice(-2500),status:await brokerCall('status',{}, {home,start:false,timeout:2000}).catch(()=>undefined)}));
     await terminal?.close();try{await brokerCall('shutdown',{releaseOwned:false},{home,start:false});}catch{}await temp.cleanup();
   }finally{await new Promise<void>(resolve=>model.close(()=>resolve()));restoreEnvironment();}});
   writeFileSync(path.join(home,'config.json'),JSON.stringify({...DEFAULT_CONFIG,implicit:'never',compatibilityWake:'strict',codexHome:codexhome,claudeHome:claudehome}),'utf8');
   writeFileSync(path.join(claudehome,'.claude.json'),JSON.stringify({hasCompletedOnboarding:true,customApiKeyResponses:{approved:[env.ANTHROPIC_API_KEY.slice(-20)],rejected:[]},projects:{[root.replaceAll('\\','/')]:{hasTrustDialogAccepted:true}}}),'utf8');
   writeFileSync(path.join(claudehome,'settings.json'),JSON.stringify({crossSessionInbound:'accept',env:{ANTHROPIC_API_KEY:env.ANTHROPIC_API_KEY,ANTHROPIC_BASE_URL:env.ANTHROPIC_BASE_URL,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'},
-    ...(backgroundShell?{permissions:{allow:['Bash('+shellCommand+')']},
-      hooks:{Stop:[{hooks:[{type:'command',command:`node "${observer.replaceAll('\\','/')}"`,timeout:5}]}]}}:{})}),'utf8');
+    ...(backgroundShell?{permissions:{allow:['Bash('+shellCommand+')']}}:{}),
+    ...(backgroundShell||completedAgent?{hooks:{Stop:[{hooks:[{type:'command',command:`node "${observer.replaceAll('\\','/')}"`,timeout:5}]}]}}:{})}),'utf8');
   const marketplace=await preparePlugins(home,{packageRoot:path.join(PACKAGE_ROOT,'publish')}),plugin=path.join(marketplace,'plugins/claude'),registerFile=path.join(plugin,'hooks/register.js'),original=readFileSync(registerFile,'utf8');
   const initialRevision=recoveryOnly?MOD_REVISION:'0000000000000000';
   const published=readFileSync(path.join(PACKAGE_ROOT,'publish/plugins/claude/hooks/register.js'));
@@ -123,6 +130,23 @@ if(hook_event_name==='Stop'&&Array.isArray(background_tasks))appendFileSync(${JS
     },'没有观察到实际运行的 Bash 子进程和 Stop shell 任务回执');
     assert.equal(await ownedProcessState(job!),'alive');
   }
+  if(completedAgent){
+    assert.ok(agentRequests>0,'官方 Agent 未发出独立模型请求');
+    const parentResult=requests.some(({phase,body})=>phase==='init'&&
+      body.tools?.some((tool:any)=>tool.name==='ListAgents')&&(body.messages??[])
+        .flatMap((message:any)=>Array.isArray(message.content)?message.content:[])
+        .some((entry:any)=>entry.type==='tool_result'&&entry.tool_use_id===agentLaunchId&&!entry.is_error&&
+          JSON.stringify(entry.content).includes(agentAnswer)));
+    assert.ok(parentResult,'根轮次没有收到真实 Agent 完成结果');
+    await wait(async()=>{
+      const current=await status();
+      return stopSnapshots().some(stop=>stop.sessionId===c.sessionId&&typeof stop.promptId==='string')&&
+        current.endpoints.some((endpoint:any)=>endpoint.peerId===c.id&&endpoint.active&&endpoint.modRevision===initialRevision&&
+          endpoint.nativeHealth?.state==='ready'&&endpoint.nativeHealth.completion==='completed'&&
+          endpoint.nativeBackground?.tasks===0&&endpoint.nativeBackground.crons===0);
+    },'Agent 完成后原生会话未发布 Stop 和根轮次的完成状态');
+    t.diagnostic(JSON.stringify({actualAgentRequests:agentRequests,rootToolResult:true,nativeStop:true}));
+  }
 
   await wait(async()=>(await status()).endpoints.some((endpoint:any)=>endpoint.peerId===c.id&&endpoint.nativeDecision?.bash==='ask'&&!endpoint.nativeDecision.rule),'普通模式的引擎判定没有登记为 ask');
   const native=await processIdentity(process.pid),x=await brokerCall<any>('register',{host:'codex',sessionId:'self-reload-counterpart',cwd:root,kind:'root',permission:'prompting',endpoint:{mode:'embedded',address:'',epoch:'counterpart',pid:native.pid,procStart:native.startedAt}},{home});await brokerCall('pair',{claude:c.id,codex:x.id},{home});
@@ -138,6 +162,8 @@ if(hook_event_name==='Stop'&&Array.isArray(background_tasks))appendFileSync(${JS
   for(const name of ['answer_question','select_partner'])assert.equal(discovery[name],'loaded',name+' 应常驻');
   assert.equal(discovery.recover_partner,'absent','回收工具不能在首次请求时预加载');
   phase='after';const offset=terminal.output.length;await terminal.prompt('重载后继续原任务');await wait(()=>terminal!.output.slice(offset).includes('SELF_RELOAD_DONE_after'),'重载后原生模型无法继续');
+  if(completedAgent)assert.ok(requests.some(({phase,body})=>phase==='after'&&body.tools?.some((tool:any)=>tool.name==='ListAgents')&&
+    JSON.stringify(body.messages).includes(agentAnswer)),'重载后的真实根轮次没有保留 Agent 完成结果');
   if(recoveryOnly){
     const learned=requests.filter(request=>request.phase==='after').flatMap(request=>request.body.messages??[])
       .flatMap((message:any)=>Array.isArray(message.content)?message.content:[]);
@@ -159,5 +185,6 @@ if(hook_event_name==='Stop'&&Array.isArray(background_tasks))appendFileSync(${JS
   }
   assert.deepEqual(readFileSync(registerFile),published);
   const after=await status();assert.equal(after.peers.find((peer:any)=>peer.id===c.id)?.sessionId,c.sessionId);assert.ok(after.endpoints.some((endpoint:any)=>endpoint.peerId===c.id&&endpoint.active&&endpoint.pid===terminal!.identity.pid));assert.equal(after.messages.length,0);assert.equal(errors.length,0);passed=true;
-  t.diagnostic(JSON.stringify({nativePid:terminal.identity.pid,automaticReload:!recoveryOnly,deferredRecovery:recoveryOnly,newRevision:MOD_REVISION,sameSession:true,nextTurn:true,ordinaryMessages:0,realModelCalls:0}));
+  t.diagnostic(JSON.stringify({nativePid:terminal.identity.pid,automaticReload:!recoveryOnly,deferredRecovery:recoveryOnly,
+    ...(completedAgent?{completedAgent:true}:{}),newRevision:MOD_REVISION,sameSession:true,nextTurn:true,ordinaryMessages:0,realModelCalls:0}));
 }
