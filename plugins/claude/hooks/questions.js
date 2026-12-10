@@ -49,12 +49,22 @@ function blockHeaders(text) {
 
 export const messageIds = text => blockHeaders(text).flatMap(block => block.ids.filter(id => !block.notices.has(id)));
 
-export const receiptIds = text => blockHeaders(text).flatMap(block => block.receipt ? block.ids : block.ids.filter(id => !block.notices.has(id)));
+export const receiptIds = (text, includeNotices = false) => blockHeaders(text).flatMap(block => (includeNotices || block.receipt) ? block.ids : block.ids.filter(id => !block.notices.has(id)));
 
 export const messageReceipt = text => blockHeaders(text).find(block => block.receipt)?.receipt;
 
-export const appendedText = (e, result) => !e.agentId && peerOrigin(e.origin) && result?.message?.role === 'user' && Array.isArray(result.message.content)
-  ? result.message.content.filter(c => c.type === 'text').map(c => c.text).join('\n') : undefined;
+export const isRoomWire = text => typeof text === 'string' && (
+  /<cross-session-message\b[^>\n]*\bfrom-name="nxbridge runtime"/.test(text) ||
+  /(?:^|\n)\[nxbridge (?:batch count=\d+ message_ids=|message_id=[0-9a-f-]+ from ")/.test(text)
+);
+const contentText = content => typeof content === 'string'
+  ? content
+  : Array.isArray(content)
+    ? content.filter(c => c?.type === 'text' && typeof c.text === 'string').map(c => c.text).join('\n')
+    : undefined;
+
+export const appendedText = (e, result) => !e.agentId && peerOrigin(e.origin) && result?.message?.role === 'user'
+  ? contentText(result.message.content) : undefined;
 const messageId = text => messageIds(text).at(-1);
 
 
@@ -275,8 +285,9 @@ export async function questionAppend($, e, result,context) {
       const current=await questionContext($);
       if(context&&current!==context)return;
       if (e.agentId || result?.message?.role !== 'user') return;
-      if (!peerOrigin(e.origin)) { if (result.message.content?.some?.(c => c.type === 'text' && messageId(c.text))) note({ p:'append', kind:e.origin?.kind??'none', r:'not_peer' }); return; }
-      const text = result.message.content.filter(c => c.type === 'text').map(c => c.text).join('\n');
+      const text = contentText(result.message.content);
+      if (!peerOrigin(e.origin)) { if (text && messageId(text)) note({ p:'append', kind:e.origin?.kind??'none', r:'not_peer' }); return; }
+      if (!text) return;
       const ids = messageIds(text); if (!ids.length) return;
 
       return sources.append(ids.at(-1), result.uuid || e.uuid, text, ids);

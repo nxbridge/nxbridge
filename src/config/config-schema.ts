@@ -15,6 +15,8 @@ export const CONFIG_FIELDS:ConfigField[]=[
   field('collaboration.compatibility_wake','compatibilityWake',z.enum(['notify','strict']),'notify 或 strict'),
   field('collaboration.subagent_send','subagentSend',z.enum(['allow-verified','deny']),'allow-verified 或 deny'),
   field('collaboration.sync_tip_minutes','syncTipMinutes',z.number().int().nonnegative().max(2147483647),'0～2147483647 的整数分钟，0 关闭',true),
+  field('collaboration.passive_wake_minutes','passiveWakeMinutes',duration,'1～2147483647 的整数分钟（默认 30）'),
+  field('collaboration.passive_wake_messages','passiveWakeMessages',duration,'1～2147483647 的整数条数（默认 7）'),
   field('collaboration.context_tip_tokens','contextTipTokens',z.array(positive).max(16).refine(values=>values.every((value,index)=>index===0||value>values[index-1]!)),'最多 16 个严格递增的正整数 token 阈值，空数组关闭上下文提醒',true),
   field('collaboration.idle_notice_minutes','idleNoticeMinutes',z.number().int().nonnegative().max(2147483647),'0～2147483647 的整数分钟，0 关闭，小于 5 按 5 计',true),
   field('collaboration.completion_wake_limit','completionWakeLimit',z.number().int().nonnegative().max(2147483647),'0～2147483647 的整数，0 关闭自动完成干预'),

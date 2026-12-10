@@ -9,7 +9,9 @@ import {displayTimestamp} from '../../shared/time.js';
 import type {CooperationMembership,RoomMemberView} from '../../shared/room-model.js';
 import type {Peer} from '../../types.js';
 import {References} from '../delivery/references.js';
-import {resolveRoomMessageId} from '../rooms/message-ids.js';
+import {resolveRoomMessageId,shortRoomMessageId} from '../rooms/message-ids.js';
+import {minimalDisambiguatingPrefixes} from '../../shared/message-ids.js';
+import {roomAlias} from '../rooms/presentation.js';
 
 export { CODEX_DEVELOPER_ANCHOR, codexSessionAnchor } from '../../integration/hooks/hook-output.js';
 export const checkpointSchema=z.object({action:z.enum(['set','get','clear']),path:z.string().min(1).max(1024).optional()}).strict();
@@ -94,18 +96,34 @@ export class Recovery {
       return{text,revision,sessionId:actor.sessionId,...(binding?{binding:{key:binding.key,epoch:binding.epoch}}:{})};
     });
   }
+
   private rosterFacts(members:RoomMemberView[]):string{
-    return 'Current room members: '+JSON.stringify(members)+(members.some(member=>member.user_window==='here')?'':'\nNo verified human surface.');
+    const uniqueMemberIds=[...new Set(members.map(member=>member.member_id))];
+    const prefixes=minimalDisambiguatingPrefixes(uniqueMemberIds);
+    const shortMemberIds=new Map(uniqueMemberIds.map((id,index)=>[id,prefixes[index]!]));
+    const lines=members.map(member=>{
+      const details:string[]=[];
+      if(member.address!==member.member_id)details.push(`id=${shortMemberIds.get(member.member_id)??member.member_id}`);
+      if(member.name!==member.address)details.push(`name=${JSON.stringify([...member.name].slice(0,64).join(''))}`);
+      details.push(member.host);
+      details.push(member.model?`${member.model_family}/${member.model}`:member.model_family);
+      details.push(`user_window=${member.user_window}`);
+      details.push(member.state);
+      if(member.host_enabled===false)details.push('host_disabled');
+      else if(!member.enabled)details.push('disabled');
+      if(member.launch_failure)details.push(`launch_failure=${member.launch_failure.code}`);
+      if(member.unavailable_recommendations?.length)details.push(`unavailable=${member.unavailable_recommendations.join(',')}`);
+      if(member.rules_gap)details.push(`rules_gap=${member.rules_gap.code}`);
+      return`- ${member.address} (${details.join(', ')})`;
+    });
+    return'members:\n'+lines.join('\n')+(members.some(member=>member.user_window==='here')?'':'\nNo verified human surface.');
   }
+
   private roomFacts(cooperation:CooperationMembership,viewerHost:Host,revision:number,checkpoint:Pick<Checkpoint,'path'|'revision'>,
     options:{includeMessages?:boolean;messageIds?:readonly string[]}):string{
     const roomId=cooperation.id,memberId=cooperation.membershipId!,rooms=this.store.rooms;
-    const {recent,outstanding}=rooms.recoveryIds(roomId,memberId);
-    const header=`nxbridge recovery facts rev ${revision} @${displayTimestamp(Date.now())}: room ${roomId}; membership ${memberId}; paused ${cooperation.paused}; checkpoint ${checkpoint.path?JSON.stringify(checkpoint.path):'none'}; checkpoint rev ${checkpoint.revision}`;
-    const facts=[header,`Recent room message IDs (newest first): ${JSON.stringify(recent)}`,`Your outstanding reply IDs: ${JSON.stringify(outstanding)}`];
-    const members=this.memberViews?.(roomId,viewerHost);
-    if(members)facts.push(this.rosterFacts(members));
-    const agy=this.agyStatus?.(roomId);if(agy)facts.push(agy);
+    const {recent,outstanding,outstandingMore}=rooms.recoveryIds(roomId,memberId);
+    const inlined:string[]=[],inlinedIds=new Set<string>();
     if(options.includeMessages){
       const rawIds=options.messageIds??[...outstanding,...recent];
       const ids=[...new Set(rawIds.flatMap(raw=>{
@@ -118,12 +136,37 @@ export class Recovery {
         const message=rooms.recoveryMessage(roomId,memberId,id);if(!message)continue;
         let body:string;
         try{body=references.roomMessage(message);}catch(error){if(error instanceof BridgeError&&error.code==='ref_missing')continue;throw error;}
-        const entry=JSON.stringify({id:message.id,sender:message.senderId,body}),bytes=Buffer.byteLength(entry);
+        const shortId=shortRoomMessageId(this.store,roomId,message.id);
+        const from=roomAlias(this.store,roomId,message.senderId);
+        const reply=message.inReplyTo?shortRoomMessageId(this.store,roomId,message.inReplyTo):undefined;
+        const entry=JSON.stringify({id:shortId,from,...(reply?{re:reply}:{}),body}),bytes=Buffer.byteLength(entry);
         if(bytes>remaining)continue;
-        facts.push(entry);
+        inlined.push(entry);
+        inlinedIds.add(message.id);
         remaining-=bytes+1;
       }
     }
+    const checkpointPart=checkpoint.path
+      ?`checkpoint ${JSON.stringify(checkpoint.path)}${checkpoint.revision?` (rev ${checkpoint.revision})`:''}`
+      :'checkpoint none';
+    const header=`nxbridge recovery facts rev ${revision} @${displayTimestamp(Date.now())}: room ${roomId}${cooperation.paused?'; paused':''}; ${checkpointPart}`;
+    const facts=[header];
+    const recipient=rooms.members(roomId).find(member=>member.id===memberId),sessionId=recipient?this.store.getPeer(recipient.peerId)?.sessionId??null:null;
+    const retained=rooms.retainedUnknownFacts(memberId,sessionId);
+    if(retained.total)facts.push(`retained unknown after verified runtime refresh (not replayed; read_messages): ${retained.ids.map(id=>shortRoomMessageId(this.store,roomId,id)).join(', ')}${retained.total>retained.ids.length?` (+${retained.total-retained.ids.length} more)`:''}`);
+    const remainingRecent=recent.filter(id=>!inlinedIds.has(id));
+    if(remainingRecent.length){
+      const label=inlinedIds.size?'recent (<=5, not inlined)':'recent (<=5)';
+      facts.push(`${label}: ${remainingRecent.map(id=>shortRoomMessageId(this.store,roomId,id)).join(', ')}`);
+    }
+    if(outstanding.length){
+      const suffix=outstandingMore>0?` (+${outstandingMore} more)`:'';
+      facts.push(`owed: ${outstanding.map(id=>shortRoomMessageId(this.store,roomId,id)).join(', ')}${suffix}`);
+    }
+    const members=this.memberViews?.(roomId,viewerHost);
+    if(members)facts.push(this.rosterFacts(members));
+    const agy=this.agyStatus?.(roomId);if(agy)facts.push(agy);
+    if(inlined.length)facts.push(...inlined);
     return facts.join('\n');
   }
 }

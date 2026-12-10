@@ -1,9 +1,11 @@
 import {randomUUID} from 'node:crypto';
+import {setImmediate as yieldToIo} from 'node:timers/promises';
 import {roomImagesLine} from '../../integration/room-copy.js';
 import type {Store} from '../../storage/store.js';
+import {ROOM_WAKE_NOTICE} from '../../types.js';
 import type {Actor,Endpoint,Message,Peer} from '../../types.js';
 import type {RoomDelivery,RoomMessage} from '../../shared/room-model.js';
-import {BridgeError,DeliveryError,describeError} from '../../shared/errors.js';
+import {BridgeError,DeliveryError,RuntimeRecoveryHold,describeError} from '../../shared/errors.js';
 import {CodexDirectDelivery,type CodexClaim,type CodexDeliveryLedger,type RoomInjectionOutput} from '../../hosts/codex/codex-direct.js';
 import type {CodexAdapter,CodexContextReceipt} from '../../hosts/codex/adapter.js';
 import type {ClaudeAdapter} from '../../hosts/claude/adapter.js';
@@ -12,10 +14,13 @@ import {receivedRoomMessage,roomHeader,roomInboxBatchHeader,roomMemberName} from
 import {shortRoomMessageId} from './message-ids.js';
 import {SHORT_MESSAGE_ID_MIN} from '../../shared/message-ids.js';
 import {MOD_REVISION} from '../../mod-revision.js';
-import {roomNeedsTurn,roomShouldWake} from './wake-policy.js';
+import {roomNeedsTurn,roomWakeWork,type PassiveWakePolicy} from './wake-policy.js';
 import {redactDiagnosticText} from '../../shared/diagnostic-redaction.js';
 import {memberEnabled} from '../member-control.js';
 import type {RuntimeNotice} from '../health/contracts.js';
+import {catchUpCodexTurnEvidence,readCodexRoomHookEvidence,type SampledRoomHookFrame} from '../../hosts/codex/codex-turn-evidence.js';
+import {codexRoomHookFingerprint,codexRoomHookFrame} from '../../shared/codex-room-hook-frame.js';
+import {codexRoomHookPointer} from './pending-projection.js';
 
 type CodexTransport=Pick<CodexAdapter,'injectionState'|'inject'|'continueInjected'>&Partial<Pick<CodexAdapter,'reconcile'>>;
 type BatchCopy={message:RoomMessage;delivery:RoomDelivery;body:string};
@@ -23,14 +28,19 @@ type Attempt={id:string;claim:CodexClaim};
 interface Route {roomId:string;membershipId:string;peer:Peer;endpoint:Endpoint;pickup?:true}
 export interface BatchReceipt {
   id:string;epoch:string;sessionId:string;transport:'codex'|'claude'|'agy';claims:Attempt[];notices?:string[];observedNotices?:string[];
+  hook?:CodexHookBatch;
 }
+type CodexHookBoundary={turnId:string;toolUseId:string;carrier:'mcp'|'command'};
+interface CodexHookBatch extends CodexHookBoundary {fingerprint:string;observed?:true}
+interface CodexHookBoundaries {sessionId:string;turnId:string;tools:string[]}
 export interface RoomBatchTarget {
   membershipId:string;sessionId:string;epoch:string;transport:BatchReceipt['transport'];
 }
 type NativeRoomReceipt=Pick<CodexContextReceipt,'messageId'|'roomReceipt'>&Partial<Pick<CodexContextReceipt,'turnId'|'itemId'>>;
 export interface NativeRoomContext {
-  sessionId:string;epoch?:string;durable?:boolean;wholeBatch?:boolean;messageIds?:readonly string[];
+  sessionId:string;epoch?:string;durable?:boolean;wholeBatch?:boolean;strictBatch?:true;messageIds?:readonly string[];
   nativeAppend?:true;
+  hookFrame?:Pick<SampledRoomHookFrame,'fingerprint'|'carrier'|'roomId'>;
   stage?:'runtimeQueued'|'held'|'refused';
 }
 export interface RoomReceiveResult {
@@ -41,12 +51,14 @@ export interface RoomReceiveResult {
   notices?:{notice_id:string;message:string;source?:RuntimeNotice['source']}[];
 }
 export interface RoomRuntimePorts {
+  passiveWakePolicy?():PassiveWakePolicy;
   allowed(peer:Peer,endpoint:Endpoint,pickup?:true):boolean;
   automaticAllowed?(peer:Peer,endpoint:Endpoint):Promise<boolean>;
   recover(peer:Peer):Promise<void>;
   body(message:RoomMessage):string;
   codexDirectCapable(address:string):boolean;
   codexTransport(endpoint:Endpoint):CodexTransport;
+  codexTranscript?(peer:Peer):string|undefined;
 
   wakeCodex(peer:Peer,endpoint:Endpoint,guard:(anchor:string)=>boolean,anchors:readonly string[]):Promise<boolean>;
   ownChildrenPending?(peer:Peer):boolean;
@@ -69,16 +81,29 @@ const sameEndpoint=(a:Endpoint,b:Endpoint)=>a.epoch===b.epoch&&a.address===b.add
   a.bindingEpoch===b.bindingEpoch&&(a.native?.pid??a.pid)===(b.native?.pid??b.pid)&&(a.native?.procStart??a.procStart)===(b.native?.procStart??b.procStart);
 const closeClaim=()=>new DeliveryError('room_claim_changed','房间收件记录已改变，未提交原文。');
 const batchKey=(anchor:string)=>'roomBatch:'+anchor;
+const receiptIndexKey=(tokenId:string)=>'roomReceipt:'+tokenId;
+interface RoomReceiptIndex {anchor:string;membershipId:string}
 const matchesOrderedIds=(claims:readonly Attempt[],ids:readonly string[])=>
   ids.length===claims.length&&ids.every((id,index)=>{
     const expected=claims[index]!.id;
     return id===expected||id.length>=SHORT_MESSAGE_ID_MIN&&expected.startsWith(id);
   });
 
-export function saveRoomBatch(store:Store,target:RoomBatchTarget,token:RoomReceiptToken,claims:readonly Attempt[],notices:readonly string[]=[]):void{
+
+export function resolveRoomReceiptByToken(store:Store,tokenId:string,membershipId:string):RoomReceiptToken|undefined{
+  const entry=store.setting<RoomReceiptIndex>(receiptIndexKey(tokenId));
+  if(!entry||typeof entry.anchor!=='string'||!entry.anchor||entry.membershipId!==membershipId)return;
+  return{id:tokenId,anchor:entry.anchor};
+}
+
+export function saveRoomBatch(store:Store,target:RoomBatchTarget,token:RoomReceiptToken,claims:readonly Attempt[],notices:readonly string[]=[],hook?:CodexHookBatch):void{
   const key=batchKey(token.anchor),saved=store.setting<Record<string,BatchReceipt>>(key)??{};
-  saved[target.membershipId]={id:token.id,epoch:target.epoch,sessionId:target.sessionId,transport:target.transport,claims:[...claims],...(notices.length?{notices:[...notices]}:{})};
+  const previousId=saved[target.membershipId]?.id;
+  if(previousId&&previousId!==token.id)store.deleteSetting(receiptIndexKey(previousId));
+  saved[target.membershipId]={id:token.id,epoch:target.epoch,sessionId:target.sessionId,transport:target.transport,claims:[...claims],
+    ...(notices.length?{notices:[...notices]}:{}),...(hook?{hook}:{})};
   store.setSetting(key,saved);
+  if(target.transport==='claude')store.setSetting(receiptIndexKey(token.id),{anchor:token.anchor,membershipId:target.membershipId} satisfies RoomReceiptIndex);
 }
 
 export function claimRoomBatch(
@@ -88,6 +113,7 @@ export function claimRoomBatch(
   token:RoomReceiptToken,
   notices:readonly string[]=[],
   guard?:()=>boolean,
+  hook?:CodexHookBatch,
 ):Attempt[]{
   return store.transaction(()=>{
     if(guard&&!guard())throw closeClaim();
@@ -95,7 +121,7 @@ export function claimRoomBatch(
       if(delivery.membershipId!==target.membershipId||!store.rooms.claim(delivery,target.epoch,delivery.attempts))throw closeClaim();
       return{id:delivery.messageId,claim:{attempts:delivery.attempts+1,epoch:target.epoch}};
     });
-    saveRoomBatch(store,target,token,claims,notices);
+    saveRoomBatch(store,target,token,claims,notices,hook);
     return claims;
   });
 }
@@ -175,14 +201,15 @@ const noticeHeader=(notice:RuntimeNotice,token?:RoomReceiptToken)=>'[nxbridge sy
 export class RoomRuntime {
   private readonly jobs=new Map<string,Promise<void>>();
   private readonly direct=new Map<string,{route:Route;delivery:CodexDirectDelivery}>();
-  private readonly reconciled=new Map<string,Route>();
   private stopped=false;
   private draining=false;
+  private readonly receiptReads=new Map<string,Promise<boolean>>();
 
   constructor(private store:Store,private claude:Pick<ClaudeAdapter,'deliver'>,private ports:RoomRuntimePorts){}
 
   drain(paused:boolean):void{this.draining=paused;}
   private work(peerId:string){return this.draining?[]:this.store.rooms.pendingGroupActivity(peerId);}
+  private wakeWork(work:ReturnType<RoomRuntime['work']>){return roomWakeWork(this.store,work,this.ports.passiveWakePolicy?.());}
   private notices(peer:Peer,endpoint:Endpoint){
 
     return this.ports.notices?.(peer,endpoint,this.draining?true:undefined)??[];
@@ -192,30 +219,33 @@ export class RoomRuntime {
     if(this.stopped)return;
     for(const peerId of this.store.activeGroupMembers()){
       const peer=this.store.peer(peerId);
+      if(peer.host==='codex')this.reconcileCodexHooks(peer);
       if(peer.host==='agy'||this.jobs.has(peerId)||!memberEnabled(this.store,peer)||['paused','needsHuman'].includes(peer.state))continue;
       const member=this.store.cooperationFor(peerId);
       if(!member||member.paused||!member.membershipId)continue;
       const pending=this.work(peerId),endpoint=this.store.endpoint(peerId);
-      const wakes=pending.some(activity=>roomShouldWake(this.store,activity))||!!endpoint&&this.notices(peer,endpoint).some(notice=>notice.wake);
+      const wakes=this.wakeWork(pending).length>0||!!endpoint&&this.notices(peer,endpoint).some(notice=>notice.wake);
       const route=this.route(peer),direct=!this.draining&&peer.host==='codex'&&CodexDirectDelivery.pending(this.store,peerId);
-      const history=!this.draining&&peer.host==='codex'&&!!route&&!this.reconciledCurrent(route)&&this.store.rooms.unsettledSince(member.membershipId)!==undefined;
       const children=!this.draining&&peer.host==='codex'&&!!route&&this.ports.ownChildrenPending?.(peer);
-      if(!wakes&&!direct&&!history&&!children||peer.host==='codex'&&this.ports.codexWakeBlocked?.(peer))continue;
+      if(!wakes&&!direct&&!children||peer.host==='codex'&&this.ports.codexWakeBlocked?.(peer))continue;
       const retry=this.store.setting<{nextAt:number}>('roomDeliveryStatus:'+peerId);
       if(retry&&retry.nextAt>Date.now())continue;
       const job=Promise.resolve().then(()=>this.deliver(peer,wakes)).catch(error=>this.failed(peer,error)).finally(()=>this.jobs.delete(peerId));
       this.jobs.set(peerId,job);
     }
     for(const [peerId,entry] of this.direct)if(!this.jobs.has(peerId)&&!this.current(entry.route,false))this.direct.delete(peerId);
-    for(const [peerId,route] of this.reconciled)if(!this.current(route,false))this.reconciled.delete(peerId);
   }
 
-  private route(peer:Peer,pickup?:true):Route|undefined{
-    const current=this.store.getPeer(peer.id),member=this.store.cooperationFor(peer.id),endpoint=this.store.endpoint(peer.id);
+  private receiptEndpoint(peerId:string):Endpoint|undefined{
+    return this.store.endpoint(peerId)??this.store.endpoints(peerId).filter(endpoint=>endpoint.mode==='app-server'||endpoint.mode==='embedded'||endpoint.daemon).sort((a,b)=>b.seenAt-a.seenAt)[0];
+  }
+
+  private route(peer:Peer,pickup?:true,admit=true):Route|undefined{
+    const current=this.store.getPeer(peer.id),member=this.store.cooperationFor(peer.id),endpoint=admit?this.store.endpoint(peer.id):this.receiptEndpoint(peer.id);
     if(!current||!endpoint||member?.kind!=='room'||!member.membershipId||!current.sessionId||current.sessionId!==peer.sessionId||
       current.owner!==peer.owner||current.host==='agy')return;
     const route={roomId:member.id,membershipId:member.membershipId,peer:current,endpoint,pickup};
-    if(this.current(route))return route;
+    if(this.current(route,admit))return route;
   }
 
   private current(route:Route,admit=true):boolean{
@@ -223,19 +253,14 @@ export class RoomRuntime {
     const {peer,endpoint,roomId,membershipId}=route,current=this.store.getPeer(peer.id),member=this.store.cooperationFor(peer.id);
     if(!current||member?.kind!=='room'||member.id!==roomId||member.membershipId!==membershipId||
       current.sessionId!==peer.sessionId||current.owner!==peer.owner||!memberEnabled(this.store,current))return false;
-    const active=this.store.endpoint(peer.id);
+    const active=admit?this.store.endpoint(peer.id):this.receiptEndpoint(peer.id);
     if(!active||!sameEndpoint(active,endpoint))return false;
     return !admit||!member.paused&&!['paused','needsHuman','offline'].includes(current.state)&&!active.pendingContext&&
       !this.store.bindings.current(peer.id)?.transitioning&&this.ports.allowed(current,active,route.pickup);
   }
 
-  private reconciledCurrent(route:Route):boolean{
-    const checked=this.reconciled.get(route.peer.id);
-    return !!checked&&checked.membershipId===route.membershipId&&checked.peer.sessionId===route.peer.sessionId&&sameEndpoint(checked.endpoint,route.endpoint);
-  }
-
   private hasPendingWork(peerId:string):boolean{
-    return this.work(peerId).some(activity=>roomShouldWake(this.store,activity));
+    return this.wakeWork(this.work(peerId)).length>0;
   }
 
   acceptsWake(peer:Peer):boolean{
@@ -246,7 +271,7 @@ export class RoomRuntime {
   private wakeAnchors(peer:Peer,endpoint:Endpoint):string[]{
     if(this.ports.syntheticWakeAllowed?.(peer,endpoint)===false)return[];
     return [
-      ...this.work(peer.id).filter(activity=>roomShouldWake(this.store,activity)).map(({message})=>message.id),
+      ...this.wakeWork(this.work(peer.id)).map(({message})=>message.id),
       ...this.notices(peer,endpoint).filter(notice=>notice.wake&&!notice.readyOnly).flatMap(notice=>notice.wakeComponentIds??[notice.id]),
     ];
   }
@@ -270,14 +295,9 @@ export class RoomRuntime {
     const signals=this.notices(peer,endpoint);
     if(peer.host==='codex'){
       const transport=this.ports.codexTransport(endpoint);
-      const since=this.store.rooms.unsettledSince(membershipId);
-      if(since!==undefined&&transport.reconcile&&!this.reconciledCurrent(route)){
-        const receipts=await transport.reconcile(peer,endpoint,{since});
-        if(!guard())return;
-        for(const receipt of receipts)this.observed(peer,receipt,{sessionId:peer.sessionId!,epoch:endpoint.epoch,durable:true});
-        this.reconciled.set(peer.id,route);
-      }
-      const active=this.work(peer.id),mayWake=signals.some(notice=>notice.wake)||active.some(activity=>roomShouldWake(this.store,activity));
+      await this.reconcileCodex(peer);
+      if(!guard())return;
+      const active=this.work(peer.id),mayWake=signals.some(notice=>notice.wake)||this.wakeWork(active).length>0;
       const wakeChildren=()=>!this.draining&&this.ports.wakeOwnChildren?.(peer,endpoint,()=>guard()&&!this.draining&&!this.acceptsWake(peer));
       if(endpoint.mode!=='app-server'||!this.ports.codexDirectCapable(endpoint.address)){
         const anchors=mayWake?this.wakeAnchors(peer,endpoint):[];
@@ -300,9 +320,19 @@ export class RoomRuntime {
           },
           transition:(id,state,evidence,error,expected)=>expected&&this.store.rooms.transition({messageId:id,membershipId},state,{expected,evidence,error}),
           cancelClaim:(id,expected)=>expected.previous&&this.store.rooms.cancelClaim({messageId:id,membershipId},expected,expected.previous),
-          canContinue:id=>{
+          canContinue:({id,expected,roomReceipt},phase)=>{
+            const pending=this.work(peer.id);
+            if(this.wakeWork(pending).length)return true;
             const message=this.store.rooms.message(id),delivery=this.store.rooms.delivery({messageId:id,membershipId});
-            return this.hasPendingWork(peer.id)||!!message&&!!delivery&&roomNeedsTurn(this.store,{message,delivery});
+            if(!message||!delivery)return false;
+            const saved=roomReceipt&&expected?.epoch===endpoint.epoch&&
+              this.store.setting<Record<string,BatchReceipt>>(batchKey(roomReceipt.anchor))?.[membershipId];
+            const batch=saved&&roomReceipt&&expected&&saved.id===roomReceipt.id&&saved.transport==='codex'&&saved.epoch===endpoint.epoch&&
+              saved.sessionId===peer.sessionId&&delivery.attempts===expected.attempts&&delivery.epoch===expected.epoch&&
+              saved.claims.some(entry=>entry.id===id&&entry.claim.attempts===expected.attempts&&entry.claim.epoch===expected.epoch)
+              ?{epoch:saved.epoch,claims:saved.claims.filter(({claim})=>claim.epoch===saved.epoch)
+                .map(({id,claim})=>({id,attempts:claim.attempts})),injecting:phase==='inject'}:undefined;
+            return roomNeedsTurn(this.store,{message,delivery},pending,this.ports.passiveWakePolicy?.(),batch);
           },
           batch:(receipt,claims,notices)=>this.saveBatch(route,receipt,'codex',claims,notices),
         };
@@ -335,7 +365,7 @@ export class RoomRuntime {
     }
     if(peer.host!=='claude'||!guard())return;
     const pending=this.work(peer.id);
-    if(!pending.some(activity=>roomShouldWake(this.store,activity))&&!signals.some(notice=>notice.wake))return;
+    if(!this.wakeWork(pending).length&&!signals.some(notice=>notice.wake))return;
 
     const copies=this.batch(pending.map(activity=>activity.delivery),true);
     includesWork=copies.length>0;
@@ -343,14 +373,14 @@ export class RoomRuntime {
     if(!anchor&&!signal)return;
     const token={id:randomUUID(),anchor:anchor?.message.id??signal!.id};
     const source=anchor?this.store.peer(anchor.message.senderId):peer;
-    const renderClaudeBatch=(headerOptions:{shortIds:boolean;omitReplyHint:boolean})=>{
+    const renderClaudeBatch=(headerOptions:{shortIds:boolean;omitReplyHint:boolean;inlineReceipt:boolean})=>{
       const ids=headerOptions.shortIds?copies.map(copy=>shortRoomMessageId(this.store,copy.message.roomId,copy.message.id)):copies.map(copy=>copy.message.id);
-      const header=roomInboxBatchHeader(roomHeader(this.store,anchor!.message,anchor!.delivery,token,headerOptions),ids);
+      const header=roomInboxBatchHeader(roomHeader(this.store,anchor!.message,anchor!.delivery,headerOptions.inlineReceipt?token:undefined,headerOptions),ids);
       const body=copies.map((copy,index)=>(index?roomHeader(this.store,copy.message,copy.delivery,undefined,headerOptions)+'\n':'')+copy.body+
         (copy.message.attachments.length?'\n'+roomImagesLine(copy.message.attachments.map(image=>image.ref)):'')).join('\n\n');
       return{header,body};
     };
-    const initialClaude=anchor?renderClaudeBatch({shortIds:false,omitReplyHint:false}):undefined;
+    const initialClaude=anchor?renderClaudeBatch({shortIds:false,omitReplyHint:false,inlineReceipt:true}):undefined;
     let claims:Attempt[]=[],prepared:RuntimeNotice[]=[];
     const wire:DeliveryMessage=anchor?{...this.message(anchor.message.id,membershipId),body:initialClaude!.body,
       roomHeader:initialClaude!.header}:
@@ -368,14 +398,17 @@ export class RoomRuntime {
       });
       if(!accepted)return false;
       prepared=accepted.prepared;claims=accepted.claims;
+      const livePeer=this.store.peer(peer.id),liveEndpoint=this.store.endpoint(peer.id);
+      const currentMod=liveEndpoint?.modRevision===MOD_REVISION;
+
+      wire.nativeUuid=currentMod?token.id:undefined;
       if(anchor){
-        const livePeer=this.store.peer(peer.id),liveEndpoint=this.store.endpoint(peer.id);
-        const rendered=renderClaudeBatch({shortIds:liveEndpoint?.modRevision===MOD_REVISION,omitReplyHint:this.ports.rulesAdopted?.(livePeer)===true});
+        const rendered=renderClaudeBatch({shortIds:currentMod,omitReplyHint:this.ports.rulesAdopted?.(livePeer)===true,inlineReceipt:!currentMod});
         wire.roomHeader=rendered.header;
         wire.body=[rendered.body,...prepared.map(value=>noticeHeader(value)+'\n'+value.message)].join('\n\n');
       }else{
         const [first,...rest]=prepared;
-        wire.roomHeader=noticeHeader(first!,token);
+        wire.roomHeader=noticeHeader(first!,currentMod?undefined:token);
         wire.body=[first!.message,...rest.map(value=>noticeHeader(value)+'\n'+value.message)].join('\n\n');
       }
       return true;
@@ -442,9 +475,9 @@ export class RoomRuntime {
       messages:copies.map(copy=>receivedRoomMessage(this.store,copy.message,copy.delivery,copy.body,{shortMessageId:false,shortRefs:true}))};
   }
 
-  private claimBatch(route:Route,copies:readonly BatchCopy[],token:RoomReceiptToken,transport:BatchReceipt['transport'],notices:readonly string[]=[]):Attempt[]{
+  private claimBatch(route:Route,copies:readonly BatchCopy[],token:RoomReceiptToken,transport:BatchReceipt['transport'],notices:readonly string[]=[],hook?:CodexHookBatch):Attempt[]{
     return claimRoomBatch(this.store,{membershipId:route.membershipId,sessionId:route.peer.sessionId!,epoch:route.endpoint.epoch,transport},
-      copies.map(copy=>copy.delivery),token,notices,()=>this.current(route));
+      copies.map(copy=>copy.delivery),token,notices,()=>this.current(route),hook);
   }
 
   private saveBatch(route:Route,token:RoomReceiptToken,transport:BatchReceipt['transport'],claims:readonly Attempt[],notices:readonly string[]=[]):void{
@@ -454,6 +487,135 @@ export class RoomRuntime {
   private settle(route:Route,claims:readonly Attempt[],state:Message['state'],evidence?:string,error?:string):void{
     this.store.transaction(()=>{for(const {id,claim} of claims)
       this.store.rooms.transition({messageId:id,membershipId:route.membershipId},state,{expected:claim,evidence,error});});
+  }
+
+
+  codexHookOriginals(peer:Peer,boundary:CodexHookBoundary,budget:number,current:()=>boolean):string|undefined{
+    const route=this.route(peer,true);
+    if(peer.host!=='codex'||!route||this.draining||!current())return;
+    const {roomId,membershipId}=route,sessionId=route.peer.sessionId!,key='roomBatchHookBoundary:'+peer.id;
+    const previous=this.store.setting<CodexHookBoundaries>(key);
+    const tools=previous?.sessionId===sessionId&&previous.turnId===boundary.turnId?previous.tools:[];
+
+    const minimum=JSON.stringify({message_id:'',from:'',to:[],message:''}).length;
+    const page=this.store.rooms.pendingGroupProjection(peer.id,membershipId,Math.floor(Math.max(0,budget)/minimum)+5,'operator-first');
+    const pointer=(taken:number,available:number)=>codexRoomHookPointer(this.store,roomId,page,taken,available);
+    const notice=()=>this.ports.notices?.(route.peer,route.endpoint).some(value=>!value.readyOnly)&&Buffer.byteLength(ROOM_WAKE_NOTICE)<=budget?
+      ROOM_WAKE_NOTICE:undefined;
+    if(tools.includes(boundary.toolUseId))return pointer(0,budget)??(!page.total?notice():undefined);
+    const selected:BatchCopy[]=[];
+    const anchor=page.items[0]?.message.id,token=anchor?{id:randomUUID(),anchor}:undefined;
+    let frame:string|undefined,output=pointer(0,budget)??(!page.total?notice():undefined);
+    for(const item of page.items){
+      const message=this.store.rooms.message(item.message.id);
+
+      if(!message||message.attachments.length||!token)break;
+      const next={message,delivery:item.delivery,body:this.ports.body(message)};
+      const candidate=codexRoomHookFrame(this.packet(roomId,[...selected,next],token));
+      const bytes=Buffer.byteLength(candidate);
+      if(bytes>budget)break;
+      const tail=pointer(selected.length+1,budget-bytes-2);
+      if(page.total>selected.length+1&&!tail)break;
+      selected.push(next);
+      frame=candidate;
+      output=tail?candidate+'\n\n'+tail:candidate;
+    }
+    return this.store.transaction(()=>{
+      if(!this.current(route)||!current())return;
+      this.store.setSetting(key,{sessionId,turnId:boundary.turnId,tools:[...tools,boundary.toolUseId]} satisfies CodexHookBoundaries);
+      if(frame&&token){
+        const claims=this.claimBatch(route,selected,token,'codex',[],{...boundary,fingerprint:codexRoomHookFingerprint(frame)});
+        this.settle(route,claims,'unknown','PostToolUse 已可能返回原文，等待同轮原生采样。');
+      }
+      return output;
+    });
+  }
+
+
+  reconcileCodex(peer:Peer):Promise<boolean>{
+    if(this.stopped||peer.host!=='codex'||!peer.sessionId)return Promise.resolve(false);
+    const pending=this.receiptReads.get(peer.id);if(pending)return pending;
+    const read=async()=>{
+      const route=this.route(peer,undefined,false);
+      if(!route)return false;
+      const since=this.store.rooms.unsettledSince(route.membershipId);
+      if(since===undefined)return true;
+      const current=()=>this.current(route,false),transport=this.ports.codexTransport(route.endpoint);
+
+      const results=await Promise.allSettled([
+        (async()=>{
+          if(!transport.reconcile||route.endpoint.mode!=='app-server'&&!route.endpoint.daemon)return;
+          const receipts=await transport.reconcile(route.peer,route.endpoint,{since});
+          if(!current())return;
+          for(const receipt of receipts)this.observed(route.peer,receipt,{sessionId:peer.sessionId!,epoch:route.endpoint.epoch,durable:true});
+        })(),
+        this.readCodexHooks(route.peer,current),
+      ]);
+      for(const result of results)if(result.status==='rejected')throw result.reason;
+      this.store.faults.recovered('room_receipts:'+peer.id);
+      return current();
+    };
+    const work=Promise.resolve().then(read).catch(error=>{this.store.faults.failed('room_receipts:'+peer.id,error);return false;})
+      .finally(()=>this.receiptReads.delete(peer.id));
+    this.receiptReads.set(peer.id,work);
+    return work;
+  }
+
+
+  reconcileCodexHooks(peer:Peer):void{
+    void this.reconcileCodex(peer);
+  }
+
+  private async readCodexHooks(peer:Peer,current:()=>boolean):Promise<void>{
+    const sessionId=peer.sessionId;
+
+    const source=this.ports.codexTranscript?.(peer);
+    if(!source||!sessionId||!current())return;
+    const evidence=await catchUpCodexTurnEvidence(source,sessionId,current);
+    if(!evidence.caughtUp||!current())return;
+    for(const frame of evidence.roomHooks??[])
+      this.observed(peer,{messageId:frame.token.anchor,roomReceipt:frame.token,turnId:frame.turnId,itemId:frame.itemId},
+        {sessionId,durable:true,wholeBatch:true,messageIds:frame.messageIds,hookFrame:frame});
+  }
+
+
+  async verifyCodexHooks(peer:Peer,file:string|undefined,guard:()=>void):Promise<void>{
+    const member=this.store.cooperationFor(peer.id),sessionId=peer.sessionId;
+    if(member?.kind!=='room'||!member.membershipId||!sessionId)return;
+    const batches=this.store.codexRoomBatches<BatchReceipt>(member.membershipId).filter(batch=>
+      batch.sessionId===sessionId&&batch.transport==='codex'&&batch.hook&&!batch.hook.observed&&batch.claims.some(({id,claim})=>{
+        const copy=this.store.rooms.delivery({messageId:id,membershipId:member.membershipId!});
+        return copy?.state==='unknown'&&copy.attempts===claim.attempts&&copy.epoch===claim.epoch&&!this.store.rooms.isRetiredUnknown(copy,sessionId);
+      }));
+    if(!batches.length)return;
+    const tokens=new Set(batches.map(batch=>batch.id));
+    const current=()=>{guard();return !this.stopped&&this.store.getPeer(peer.id)?.sessionId===sessionId&&this.store.membershipMatches(peer.id,member);};
+    while(current()){
+      const evidence=await readCodexRoomHookEvidence(file,sessionId,tokens,current);
+      if(!current())break;
+      if(evidence.status!=='supported'||!evidence.caughtUp&&!evidence.bytesRead)
+        throw new RuntimeRecoveryHold('history_read_unverified','旧 hook 原文的完整持久证据尚未核验，原进程和未知消息已保留，不会重发。');
+      if(evidence.caughtUp){
+        for(const frame of evidence.roomHooks)this.observed(peer,{messageId:frame.token.anchor,roomReceipt:frame.token,turnId:frame.turnId,itemId:frame.itemId},
+          {sessionId,durable:true,wholeBatch:true,messageIds:frame.messageIds,hookFrame:frame});
+        return;
+      }
+      await yieldToIo();
+    }
+    throw new BridgeError('session_changed','核验旧 hook 期间原会话或成员资格已改变，未执行重启。');
+  }
+
+  otherCodexContextClaims(peer:Peer):Set<string>{
+    const member=this.store.cooperationFor(peer.id),ids=new Set<string>();
+    if(member?.kind!=='room'||!member.membershipId)return ids;
+    for(const batch of this.store.codexRoomBatches<BatchReceipt>(member.membershipId)){
+      if(batch.sessionId===peer.sessionId)continue;
+      for(const {id,claim} of batch.claims){
+        const copy=this.store.rooms.delivery({messageId:id,membershipId:member.membershipId});
+        if(copy?.state==='unknown'&&copy.attempts===claim.attempts&&copy.epoch===claim.epoch)ids.add(id);
+      }
+    }
+    return ids;
   }
 
   received(actor:Actor,peer:Peer){
@@ -496,8 +658,21 @@ export class RoomRuntime {
     if(!batch||batch.id!==token.id||batch.sessionId!==context.sessionId||batch.transport!==peer.host||
       !context.durable&&(batch.epoch!==context.epoch||this.store.endpoint(peer.id)?.epoch!==context.epoch))return false;
     const state=stage??'contextObserved';
-    const ids=context.messageIds,whole=context.wholeBatch&&peer.host==='claude'&&receipt.messageId===token.anchor&&
-      (batch.claims.length<=1||!!ids&&matchesOrderedIds(batch.claims,ids));
+    const ids=context.messageIds,hook=batch.hook,frame=context.hookFrame;
+
+    const sampledHook=!!(hook&&!hook.observed&&frame&&context.durable&&!stage&&receipt.messageId===token.anchor&&
+      batch.transport==='codex'&&frame.roomId===membership.id&&frame.carrier===hook.carrier&&
+      frame.fingerprint===hook.fingerprint&&receipt.turnId===hook.turnId&&ids?.length===batch.claims.length&&
+      batch.claims.every((claim,index)=>claim.id===ids[index]));
+    if((hook||frame)&&!sampledHook)return false;
+    if(context.strictBatch){
+      const exactBatch=batch.claims.length>0
+        ?(!!ids&&matchesOrderedIds(batch.claims,ids))
+        :(!!ids&&ids.length===1&&ids[0]===token.anchor&&batch.notices?.[0]===token.anchor);
+      if(!exactBatch||receipt.messageId!==token.anchor)return false;
+    }
+    const whole=sampledHook||(context.wholeBatch&&peer.host==='claude'&&receipt.messageId===token.anchor&&
+      (context.strictBatch||batch.claims.length<=1||!!ids&&matchesOrderedIds(batch.claims,ids)));
     const claims=whole?batch.claims:batch.claims.filter(claim=>claim.id===receipt.messageId),
       notices=whole?batch.notices??[]:(batch.notices??[]).filter(id=>id===receipt.messageId);
     if(!claims.length&&!notices.length)return false;
@@ -506,8 +681,9 @@ export class RoomRuntime {
 
       const fresh=state==='contextObserved'?notices.filter(id=>!batch.observedNotices?.includes(id)):[];
       for(const id of fresh)this.ports.noticeOutcome?.(current,id,'submitted');
-      if(fresh.length){
-        batch.observedNotices=[...batch.observedNotices??[],...fresh];
+      if(fresh.length||sampledHook&&proved){
+        if(fresh.length)batch.observedNotices=[...batch.observedNotices??[],...fresh];
+        if(sampledHook&&proved)hook!.observed=true;
         this.store.setSetting(key,saved);
       }
       if(proved&&state==='contextObserved')this.ports.contextObserved?.(current,receipt.turnId);
@@ -539,6 +715,6 @@ export class RoomRuntime {
     if(previous?.code!==code)this.store.event('room.delivery.failed',{peerId:peer.id,code,message});
   }
 
-  async stop():Promise<void>{this.stopped=true;await Promise.allSettled(this.jobs.values());}
-  handoffReady():boolean{return this.jobs.size===0;}
+  async stop():Promise<void>{this.stopped=true;await Promise.allSettled([...this.jobs.values(),...this.receiptReads.values()]);}
+  handoffReady():boolean{return this.jobs.size===0&&this.receiptReads.size===0;}
 }

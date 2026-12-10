@@ -121,7 +121,10 @@ export interface RoomTopic {
   nextReleaseAt:number|null;
 }
 
-export interface RoomAcceptance {message:RoomMessage;deliveries:RoomDelivery[];reused:boolean}
+export type RoomReplyPolicy='any'|'named';
+export type RoomReplyResolution='answered'|'resolved_without_message'|'withdrawn'|'satisfied_by_peer';
+export interface RoomResolution {message_id:string;status:Exclude<RoomReplyResolution,'satisfied_by_peer'>|'already_resolved'|'requester_not_addressed'}
+export interface RoomAcceptance {message:RoomMessage;deliveries:RoomDelivery[];reused:boolean;resolutions?:RoomResolution[]}
 
 export interface RoomAddressee {peerId:string;replyRequired:boolean}
 
@@ -140,6 +143,8 @@ export interface RoomSend {
   inReplyTo?:string;
   replySource?:'explicit'|'auto';
   addressees:readonly RoomAddressee[];
+  replyPolicy?:RoomReplyPolicy;
+  resolves?:readonly string[];
   expectedRevision:number;
   topic?:RoomTopicPlan;
   deferredMembershipIds?:readonly string[];

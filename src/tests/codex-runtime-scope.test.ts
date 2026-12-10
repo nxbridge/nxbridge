@@ -50,7 +50,8 @@ function native(t:TestContext,values:CodexThread[],loaded=values.map(thread=>thr
   },()=>{});t.after(()=>rpc.close());
   const home=temporary(t),runtime:ManagedRuntime={id:randomUUID(),peerId:'member',owner:managedMarker(home),kind:'owned',state:'ready',endpoint:'private',pid:1,procStart:'native-1',createdAt:1};
   saveManagedRuntime(home,runtime);
-  const scope=(generation=runtime)=>assertCodexRuntimeScope(rpc,'root',{
+  const scope=(generation=runtime,deliveryChildren?:readonly string[])=>assertCodexRuntimeScope(rpc,'root',{
+    deliveryChildren,
     observed:ids=>forgetAbsentChildControls(home,generation,id=>ids.has(id)),
     probe:(id,thread)=>probeCodexChildWork(home,generation,id,async()=>loaded.includes(id),(method,beforeSend)=>rpc.request(method,{threadId:id,limit:1},{timeout:20,beforeSend}),()=>{},thread),
   });
@@ -66,6 +67,36 @@ function native(t:TestContext,values:CodexThread[],loaded=values.map(thread=>thr
 }
 const child=(id:string,parent='root',status='idle'):CodexThread=>({id,cwd:'/project',parentThreadId:parent,status:{type:status}});
 const root:CodexThread={id:'root',cwd:'/project',status:{type:'idle'}};
+
+for(const loadedChild of [true,false])test('投递核验返回同宿主子线程的完整持久快照：'+(loadedChild?'已加载':'已卸载'),async t=>{
+  const nested={...child('delivery-child','root',loadedChild?'idle':'notLoaded'),turns:[{id:'child-final',status:'completed'}]};
+  const f=native(t,[root,nested],loadedChild?['root',nested.id]:['root']);
+  nested.path=path.join(f.home,'delivery-child.jsonl');
+  writeFileSync(nested.path,historyHeader(nested.id)+JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'child-final'}})+'\n','utf8');
+  const snapshots=await f.scope(undefined,[nested.id]);
+  assert.deepEqual(snapshots,[nested]);
+  assert.equal(f.calls.includes('thread/queue/list'),loadedChild);
+  assert.equal(f.calls.includes('thread/backgroundTerminals/list'),loadedChild);
+  assert.ok(f.calls.every(method=>['thread/list','thread/loaded/list','thread/turns/list','thread/queue/list','thread/backgroundTerminals/list'].includes(method)));
+});
+
+test('已卸载的投递子线程仍核验父链、末轮落盘和读取期间的重新加载',async t=>{
+  const loaded=['root'],nested={...child('delivery-child','root','notLoaded'),turns:[{id:'child-final',status:'completed'}]},f=native(t,[root,nested],loaded);
+  await assert.rejects(f.scope(undefined,[nested.id]),{code:'history_not_persisted'});
+  nested.path=path.join(f.home,'delivery-child.jsonl');
+  writeFileSync(nested.path,historyHeader(nested.id)+JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'child-final'}})+'\n','utf8');
+  nested.parentThreadId='foreign-root';
+  f.threads.set('foreign-root',{id:'foreign-root',cwd:'/project',status:{type:'notLoaded'}});
+  await assert.rejects(f.scope(undefined,[nested.id]),{code:'restart_verification_failed'});
+  nested.parentThreadId='root';
+  const request=f.rpc.request.bind(f.rpc);
+  t.mock.method(f.rpc,'request',async(method:string,params:any,options?:Parameters<typeof request>[2])=>{
+    const result=await request(method,params,options);
+    if(method==='thread/turns/list'&&params.threadId===nested.id)loaded.push(nested.id);
+    return result;
+  });
+  await assert.rejects(f.scope(undefined,[nested.id]),{code:'subagent_active'});
+});
 
 test('自动刷新核验整个宿主，失败轮次的后代终端仍阻止刷新，并且只显示可安全传输的信息',async t=>{
   const parent=child('parent'),grandchild={...child('grandchild','parent','systemError'),name:'子任务',turns:[{id:'last-child-turn',status:'failed'}]};

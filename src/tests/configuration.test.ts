@@ -35,6 +35,19 @@ test('用户 TOML 优先，BOM、CRLF、多行字符串和注释原字节保留�
   const mixed=Buffer.from('note="""\n合法多行\n"""\r\n[questions]\ntimeout_ms=12\r\n');writeFileSync(user,mixed);writeConfiguration(home,[{key:'retention.log_backups',value:3}],'terminal');assert.deepEqual(readFileSync(user),mixed);
 });
 
+test('旁观唤醒的时间和条数使用现有配置读写，缺省为三十分钟或七条',t=>{
+  const home=temporary(t),minutes='collaboration.passive_wake_minutes',messages='collaboration.passive_wake_messages';
+  const defaults=loadConfig(home);
+  assert.equal(defaults.passiveWakeMinutes,30);
+  assert.equal(defaults.passiveWakeMessages,7);
+  writeConfiguration(home,[{key:minutes,value:45},{key:messages,value:9}],'terminal');
+  const configured=loadConfig(home);
+  assert.equal(configured.passiveWakeMinutes,45);
+  assert.equal(configured.passiveWakeMessages,9);
+  for(const key of [minutes,messages])for(const value of [0,-1,1.5])
+    assert.throws(()=>writeConfiguration(home,[{key,value}],'terminal'),{code:'invalid_config'});
+});
+
 test('任一 TOML 无效时不回退、不写入，语法和类型错误定位但不暴露值',t=>{
   for(const filename of ['config.toml','config.managed.toml']){
     const home=temporary(t),file=path.join(home,filename),legacy=path.join(home,'config.json');

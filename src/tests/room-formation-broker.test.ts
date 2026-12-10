@@ -397,12 +397,30 @@ test('无法核验的空清单阻止组队；刷新成功后自动完成原草�
 test('尚未组队的管理、结案和历史回复在产生方案前拒绝，之后普通首信仍可正常组队',async t=>{
   const f=await setup(t);
   for(const [index,input] of [{to:'op',message:'用户转达'},{close_topic:true,message:'结案'},
-    {message:'[close] 结案'},{in_reply_to:'old-topic',message:'旧回复'}].entries()){
+    {message:'[close] 结案'},{in_reply_to:'old-topic',message:'旧回复'},{resolves:['old-request'],message:'答复旧任务'}].entries()){
     await assert.rejects(f.broker.dispatch('send',{actor:f.actor(f.origin,'control-'+index),...input}),{code:'room_required'});
     assert.equal(f.store.peers().length,1);assert.equal(f.store.rooms.list().length,0);
   }
   const next=await f.broker.dispatch('send',{actor:f.actor(f.origin,'normal'),message:'有效首信'}) as {plan:RoomFormationPlan};
   assert.equal(next.plan.status,'committed');
+});
+
+test('组房间前校验指定答复人属于实际收件人，初次发送后冻结对应成员资格',async t=>{
+  const f=await setup(t),actor=f.actor(f.origin,'named-first');
+  const message='请 Claude 确认，Gemini 知悉';
+  await assert.rejects(f.broker.dispatch('send',{actor,message,to:'agy',required_responders:['claude']}),{code:'required_responders_not_addressed'});
+  assert.deepEqual(f.store.rooms.list(),[]);
+  assert.equal(f.store.peers().length,1);
+  const {plan}=await f.broker.dispatch('send',{actor,message,to:'all',required_responders:['claude']}) as {plan:RoomFormationPlan};
+  assert.equal(plan.status,'committed');
+  const id=plan.receipt!.draft_message_id!;
+  const copies=f.store.rooms.deliveries(id);
+  assert.equal(f.store.rooms.replyPolicy(id),'named');
+  assert.equal(copies.length,2);
+  assert.ok(copies.every(copy=>copy.addressed&&copy.replyRequired===(f.store.peer(copy.peerId).host==='claude')));
+  const retry=await f.broker.dispatch('send',{actor,message,to:'all',reply_expected:true,required_responders:['NXBRIDGE:CLAUDE']}) as {message_id:string};
+  assert.equal(retry.message_id,id);
+  await assert.rejects(f.broker.dispatch('send',{actor,message,to:'all',reply_expected:false,required_responders:['claude']}),{code:'invalid_room_route'});
 });
 
 for(const [originHost,to,targetHost] of [

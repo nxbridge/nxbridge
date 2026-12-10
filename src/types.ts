@@ -224,6 +224,8 @@ export interface BridgeConfig {
   subagentSend: 'allow-verified' | 'deny';
   questionTimeoutMs?: number;
   syncTipMinutes: number;
+  passiveWakeMinutes: number;
+  passiveWakeMessages: number;
   contextTipTokens: number[];
   idleNoticeMinutes: number;
   completionWakeLimit: number;

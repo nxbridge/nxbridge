@@ -22,7 +22,12 @@ export function readMessages(store:Store,peer:Peer,input:unknown){
       if(resolved.status==='missing'){unavailable.push(id);continue;}
       const message=resolved.message,pair=store.pairById(message.pairId);
       if(!pair||!pairMemberIds(pair).includes(peer.id)||message.from!==peer.id&&message.to!==peer.id){unavailable.push(id);continue;}
-      messages.push({message_id:message.id,pair_id:pair.id,from:modelPeerName(store.peer(message.from)),to:modelPeerName(store.peer(message.to)),direction:message.from===peer.id?'outgoing':'incoming',message:references.message(message),state:message.state,created_at:displayTimestamp(message.createdAt),...(message.inReplyTo?{in_reply_to:message.inReplyTo}:{})});
+      const reply=store.pairReplyFacts(message);
+      messages.push({message_id:message.id,pair_id:pair.id,from:modelPeerName(store.peer(message.from)),to:modelPeerName(store.peer(message.to)),
+        direction:message.from===peer.id?'outgoing':'incoming',message:references.message(message),state:message.state,
+        created_at:displayTimestamp(message.createdAt),...(message.inReplyTo?{in_reply_to:message.inReplyTo}:{}),
+        ...(reply?.resolution?{reply_resolution:reply.resolution}:{}),
+        ...(reply?.replyMessageId?{reply_message_id:reply.replyMessageId,replied_at:displayTimestamp(reply.repliedAt??undefined)}:{})});
     }catch(error){
       if(!(error instanceof BridgeError)||!['message_missing','ref_missing'].includes(error.code))throw error;
       unavailable.push(id);

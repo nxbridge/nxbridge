@@ -19,6 +19,8 @@ export interface RoomSendRequest {
   to?:string|string[];
   in_reply_to?:string;
   reply_expected?:boolean;
+  required_responders?:string[];
+  resolves?:string[];
   close_topic?:boolean;
   image_refs?:string[];
   intent?:'progress';
@@ -45,6 +47,7 @@ export interface RoomTopicPolicy {
   };
   follow(input:{room:Room;member:RoomMember;topicId:string}):RoomDeliveryKey[];
   committed(accepted:RoomAcceptance):void;
+  settled(messageIds:readonly string[]):void;
   tick(now?:number):RoomDeliveryKey[];
 }
 
@@ -80,7 +83,9 @@ const membershipChanged=()=>new BridgeError('room_membership_changed','房间成
 const invalidReply=(reference:string,kind:Room['kind'],ambiguous=false)=>Object.assign(new BridgeError(ambiguous?'ambiguous_reply':kind==='room'?'unknown_reply':'invalid_reply',
   `回复编号 ${JSON.stringify(reference)} ${ambiguous?'在当前房间中有多个匹配':'不属于当前房间'}。`),{room_params:{ref:reference}});
 const routingConflict=()=>new BridgeError('invalid_room_route','收件人、回复编号或结案标记不能同时指定互相冲突的路由。');
+const respondersNotAddressed=()=>new BridgeError('required_responders_not_addressed','指定负责答复的成员必须是本条消息的收件人。');
 const pairCallId=(actor:Actor)=>`${actor.sessionId}:${actor.callId}`;
+const actorScope=(actor:Actor)=>JSON.stringify([actor.sessionId,actor.binding?.epoch??null,actor.via??null]);
 
 function memberAddressError(raw:string,ambiguous:boolean,members:readonly string[]):BridgeError{
   return Object.assign(new BridgeError(ambiguous?'ambiguous_room_member':'unknown_room_member',
@@ -97,7 +102,7 @@ export function resolveRoomMember(store:Store,members:RoomMember[],selector:stri
   throw memberAddressError(raw,hits.length>0,members.map(member=>roomAlias(store,member.roomId,member.peerId)));
 }
 
-function validateFormationAddress(selector:string,sender:Peer,groups:readonly (readonly RoomRouteMember[])[]):void{
+function formationAddressSlot(selector:string,sender:Peer,groups:readonly (readonly RoomRouteMember[])[]):number{
   const slots=groups.map(group=>{
     const ranks=group.map(member=>roomAddressRank(member,selector));
     return{ranks:new Set(ranks),min:Math.min(...ranks),self:group.some(member=>member.id===sender.id)};
@@ -122,6 +127,7 @@ function validateFormationAddress(selector:string,sender:Peer,groups:readonly (r
   if(!target)throw memberAddressError(selector,false,aliases);
   if(slots.every(slot=>slot.min===0))throw needsChoice();
   if(target.self)throw routingConflict();
+  return slots.indexOf(target);
 }
 
 function parseRoute(input:RoomSendRequest){
@@ -142,13 +148,22 @@ function parseRoute(input:RoomSendRequest){
     return name.trim().toLowerCase();
   });
 
-  return{body,close,references:[...new Set(references)].sort(),selectors:[...new Set(selectors)].sort()};
+  return{body,close,references:[...new Set(references)].sort(),selectors:[...new Set(selectors)].sort(),
+    ...roomReplyRoute(input)};
+}
+
+export function roomReplyRoute(input:Pick<RoomSendRequest,'reply_expected'|'required_responders'|'resolves'>){
+  const required=input.required_responders&&[...new Set(input.required_responders.map(name=>name.trim().replace(/^nxbridge:/i,'').toLowerCase()))].sort();
+  if(required&&input.reply_expected===false)throw routingConflict();
+  return{required,resolves:input.resolves&&[...new Set(input.resolves.map(id=>id.trim().toLowerCase()))].sort(),
+    replyExpected:!!required||!!input.reply_expected};
 }
 
 
 export function roomRequestFingerprint(input:RoomSendRequest,route=parseRoute(input)):string{
   return createHash('sha256').update(JSON.stringify([
-    route.body,route.selectors,route.references,route.close,!!input.reply_expected,input.intent??null,input.image_refs??[]
+    route.body,route.selectors,route.references,route.close,route.replyExpected,input.intent??null,input.image_refs??[],
+    ...(route.resolves||route.required?[route.resolves??null,route.required??null]:[])
   ])).digest('hex');
 }
 
@@ -232,22 +247,56 @@ export class RoomCoordinator {
     throw invalidReply(reference,kind,false);
   }
 
+  resolveOnly(input:RoomSendRequest){
+    const {room,member,peer}=this.context(input.actor);
+    if(peer.sessionId!==input.actor.sessionId)throw new BridgeError('stale_context','成员当前对话已改变，原操作失效。');
+    const route=parseRoute(input);
+    if(!route.resolves||route.body.trim()||route.close||input.reply_expected||route.required||input.intent||input.image_refs?.length||route.selectors.includes('op'))
+      throw routingConflict();
+    if(route.references.length)throw new BridgeError('resolution_address_reference','仅记录请求处理结果时，请只在处理标记中填写请求编号。');
+    const resolutions=this.store.rooms.resolveOnly(room.id,member,room.kind==='pair'?pairCallId(input.actor):input.actor.callId,
+      room.kind==='pair'?'':actorScope(input.actor),pairCallId(input.actor),roomRequestFingerprint(input,route),
+      ()=>this.resolveRequests(room,member,route.resolves!,true));
+    return{status:'resolved' as const,resolved_request_ids:resolutions.map(item=>item.message_id),resolutions,
+      model_text:'Request resolution recorded.',user_text:'已记录请求处理结果。'};
+  }
+
+  private resolveRequests(room:Room,member:RoomMember,references:readonly string[],bodyless=false):string[]{
+    return references.map(reference=>this.resolveReply(room.id,reference,
+      message=>this.store.rooms.resolutionVisible(room.id,member.id,message,bodyless)).id);
+  }
+
+  pairResolutions(input:RoomSendRequest,sender:Peer):string[]|undefined{
+    if(!input.resolves)return;
+    const {room,member}=this.context(input.actor,sender);
+    if(sender.sessionId!==input.actor.sessionId)throw membershipChanged();
+    return this.resolveRequests(room,member,parseRoute(input).resolves!);
+  }
+
 
   validateFormationDraft(input:RoomSendRequest,sender?:Peer,groups?:readonly (readonly RoomRouteMember[])[]):void{
     const route=parseRoute(input);
-    if(route.close||route.selectors.includes('op')||route.references.length)
+    if(route.close||route.selectors.includes('op')||route.references.length||route.resolves)
       throw new BridgeError('room_required','管理广播、回复和话题结案需要已有配对或房间。');
     if(route.selectors.includes('all')&&route.selectors.length!==1)throw routingConflict();
+    if(route.required&&!route.selectors.length)throw respondersNotAddressed();
     if(input.reply_expected&&!route.selectors.length)
       throw new BridgeError('room_addressee_required','需要回复时，请指定负责回答的成员。');
-    if(sender&&groups)for(const selector of route.selectors)if(selector!=='all')validateFormationAddress(selector,sender,groups);
+    if(sender&&groups){
+      const all=route.selectors.includes('all');
+      const addressed=new Set(route.selectors.filter(selector=>selector!=='all').map(selector=>formationAddressSlot(selector,sender,groups)));
+      for(const selector of route.required??[]){
+        const responder=formationAddressSlot(selector,sender,groups);
+        if(!all&&!addressed.has(responder))throw respondersNotAddressed();
+      }
+    }
   }
 
 
   pairRoute(input:RoomSendRequest,peer:Peer,originalKey?:string):{control:true}|{control:false;input:RoomSendRequest;requestKey:string;replay?:RoomAcceptance}{
     const route=parseRoute(input),control=route.close||route.selectors.includes('op');
     const requestKey=originalKey??roomRequestFingerprint(input,route);
-    if(!control&&input.to===undefined)return{control:false,input,requestKey};
+    if(!control&&input.to===undefined&&!route.required&&!route.resolves)return{control:false,input,requestKey};
     const pair=this.store.pairFor(peer.id);
     if(control){
       if(!pair)throw new BridgeError('room_required','管理广播和话题结案需要已有配对或房间。');
@@ -260,14 +309,16 @@ export class RoomCoordinator {
       if(replay)return{control:false,input,requestKey,replay};
       const partner=members.find(member=>member.peerId!==peer.id)!;
       for(const selector of route.selectors)if(selector!=='all'&&this.resolveMember(members,selector).peerId!==partner.peerId)throw routingConflict();
+      if(route.required?.some(selector=>this.resolveMember(members,selector).id!==partner.id))throw respondersNotAddressed();
     }else{
       const target=peer.host==='claude'?'codex':'claude';
+      if(route.resolves||route.required)throw new BridgeError('room_required','指定回复义务需要已有房间或配对。');
       if(route.selectors.some(selector=>selector!==target))throw new BridgeError('room_required','当前尚未配对，不能将明确的房间地址交给自动选择的搭档。');
     }
     const replies=route.references.map(reference=>pair?this.resolveReply(pair.id,reference):undefined);
     if(replies.some(reply=>!reply||reply.id!==replies[0]?.id))throw routingConflict();
     return{control:false,requestKey,input:{...input,to:route.selectors.includes('all')?'all':input.to,close_topic:undefined,
-      message:route.body,...(replies[0]?{in_reply_to:replies[0].id}:{})}};
+      message:route.body,...(route.required?{reply_expected:true}:{}),...(replies[0]?{in_reply_to:replies[0].id}:{})}};
   }
 
   send(input:RoomSendRequest,verifiedSender?:Peer,prepared?:PreparedRoomImages):RoomAcceptance{
@@ -276,14 +327,15 @@ export class RoomCoordinator {
     const route=parseRoute(input),operator=route.selectors.includes('op'),pair=room.kind==='pair';
     if(pair&&!operator&&!route.close)throw new BridgeError('legacy_pair','当前配对使用原有发信入口。');
     const callId=pair?pairCallId(input.actor):input.actor.callId;
-    const actorScope=pair?'':JSON.stringify([input.actor.sessionId,input.actor.binding?.epoch??null,input.actor.via??null]);
-    if((operator||route.close)&&(input.actor.via||peer.sessionId!==input.actor.sessionId)||operator&&(peer.host==='agy'||peer.owner!=='user'))
+    const scope=pair?'':actorScope(input.actor);
+    if((operator||route.close||route.resolves)&&(input.actor.via||peer.sessionId!==input.actor.sessionId)||operator&&(peer.host==='agy'||peer.owner!=='user'))
       throw new BridgeError('subagent_denied','此操作需要当前主会话，管理消息只能由面向用户的主会话转达。');
     const requestKey=roomRequestFingerprint(input,route);
-    const ledger=this.store.rooms,previous=ledger.retry(room.id,member.id,peer.id,callId,actorScope,requestKey);
+    const ledger=this.store.rooms,previous=ledger.retry(room.id,member.id,peer.id,callId,scope,requestKey);
     if(previous)return previous;
     const legacyCallId=pairCallId(input.actor);
     if(!pair){
+      ledger.assertNoResolutionCall(peer.id,legacyCallId,'');
       const replay=ledger.retry(room.id,member.id,peer.id,legacyCallId,'',requestKey,true);
       if(replay)return replay;
     }
@@ -291,7 +343,7 @@ export class RoomCoordinator {
     if(legacy){
 
       const deliveries=ledger.deliveries(legacy.id),addressed=deliveries.filter(copy=>copy.addressed);
-      if(legacy.roomId!==room.id||legacy.senderMembershipId!==member.id||route.close||operator)
+      if(legacy.roomId!==room.id||legacy.senderMembershipId!==member.id||route.close||operator||route.required||route.resolves)
         throw new BridgeError('idempotency_conflict','同一次原生调用不能改变房间或消息意图。');
       if(route.selectors.includes('all')&&route.selectors.length!==1)throw routingConflict();
       const members=ledger.members(room.id),requested=route.selectors.includes('all')?
@@ -313,35 +365,46 @@ export class RoomCoordinator {
     const accepted=this.store.transaction(()=>{
       if(room.paused)throw new BridgeError('paused','房间已暂停。');
       const members=ledger.members(room.id),explicitAll=route.selectors.includes('all');
-      const all=explicitAll||!route.selectors.length&&!route.references.length&&!route.close;
-      if((operator||explicitAll)&&route.selectors.length!==1||operator&&(route.close||route.references.length||input.reply_expected)||
-        route.close&&input.reply_expected)throw routingConflict();
+      const all=explicitAll||!route.selectors.length&&!route.references.length&&!route.close&&!route.resolves;
+      if((operator||explicitAll)&&route.selectors.length!==1||operator&&(route.close||route.references.length||input.reply_expected||route.required||route.resolves)||
+        route.close&&route.replyExpected)throw routingConflict();
       const named=route.selectors.filter(value=>value!=='op'&&value!=='all');
-      const explicit=route.references.map(reference=>this.resolveReply(room.id,reference));
+
+      const explicit=route.references.map(reference=>this.resolveReply(room.id,reference,message=>{
+        const copy=ledger.delivery({messageId:message.id,membershipId:member.id});
+        return message.senderMembershipId===member.id||!!copy&&copy.eligibility!=='cancelled';
+      }));
       if(explicit.some(item=>item.id!==explicit[0]!.id))throw routingConflict();
       const counterpart=pair?members.find(candidate=>candidate.id!==member.id):undefined;
       let addressees=explicitAll?members.filter(candidate=>candidate.id!==member.id):named.map(value=>this.resolveMember(members,value));
-      const reply=explicit[0];
-      if(!addressees.length&&!operator&&!all&&!route.close&&reply&&reply.senderId!==peer.id)
-        addressees=[this.resolveMember(members,reply.senderId)];
+      const reply=explicit[0],resolves=route.resolves&&this.resolveRequests(room,member,route.resolves);
+      if(!addressees.length&&!operator&&!all&&!route.close){
+        const requesters=resolves?.map(id=>ledger.message(id)!.senderId)??[];
+        if(reply&&reply.senderId!==peer.id)requesters.push(reply.senderId);
+        addressees=[...new Set(requesters)].map(id=>this.resolveMember(members,id));
+      }
       const addresseeIds=[...new Set(addressees.map(m=>m.peerId))];
       if(addresseeIds.includes(peer.id))throw routingConflict();
-      if(input.reply_expected&&!addresseeIds.length)throw new BridgeError('room_addressee_required','需要回复时，请指定负责回答的成员。');
       const intent:RoomIntent=operator?'operator':route.close?'close':addresseeIds.length&&input.intent!=='progress'?'message':'progress';
-      const address:RoomAddressee[]=addresseeIds.map(peerId=>({peerId,replyRequired:!!input.reply_expected}));
+      const required=route.required&&new Set(route.required.map(selector=>this.resolveMember(members,selector).peerId));
+      if(required&&[...required].some(id=>!addresseeIds.includes(id)))throw respondersNotAddressed();
+      if(input.reply_expected&&!addresseeIds.length)throw new BridgeError('room_addressee_required','需要回复时，请指定负责回答的成员。');
+      const address:RoomAddressee[]=addresseeIds.map(peerId=>({peerId,replyRequired:required?required.has(peerId):!!input.reply_expected}));
       const now=Date.now(),decision=this.ports.topics.plan({
         room,members,sender:{id:peer.id},addressees:address,reply,intent,all,close:route.close,now
       });
       const content=roomImageSelection(route.body,input.image_refs??[],prepared?.sourceRefs);
       if(content.refs.length&&!this.ports.imageAttachments)throw new BridgeError('room_images_unavailable','当前房间入口无法接收图片引用。');
       const attachments=content.refs.length?this.ports.imageAttachments!(peer,input.actor,content.refs,prepared):[];
-      const saved=ledger.accept({roomId:room.id,senderId:peer.id,expectedRevision:room.revision,callId,actorScope,requestKey,
+      const saved=ledger.accept({roomId:room.id,senderId:peer.id,expectedRevision:room.revision,callId,actorScope:scope,requestKey,
         body:content.body,contentType:attachments.length?'text_images':'text',attachments,intent,broadcast:all||route.close,
         via:input.actor.via,inReplyTo:reply?.id,replySource:'explicit',addressees:address,
-        topic:decision.topic,deferredMembershipIds:decision.deferredMembershipIds},now);
+        topic:decision.topic,deferredMembershipIds:decision.deferredMembershipIds,resolves,
+        replyPolicy:required?'named':input.reply_expected&&address.length>1?'any':input.reply_expected?'named':undefined},now);
       this.ports.snapshot?.(context,saved,input.actor);
       if(counterpart)this.store.event('message.accepted',{messageId:saved.message.id,pairId:room.id,from:peer.id,to:counterpart.peerId},[peer.id,counterpart.peerId]);
       decision.release?.(saved);
+      if(saved.resolutions)this.ports.topics.settled(saved.resolutions.filter(result=>result.status==='answered').map(result=>result.message_id));
       this.store.afterCommit('room_send',()=>this.ports.topics.committed(saved));
       return saved;
     });
@@ -365,8 +428,12 @@ export class RoomCoordinator {
         throw new BridgeError('message_unavailable','消息不属于当前成员已发布的房间历史。');
       })
       :this.store.rooms.history(room.id,input).filter(visibleToMember);
+    const ledger=this.store.rooms;
     return{room_id:room.id,messages:visible.map(message=>({...message,body:this.ports.readBody?.(message)??message.body,
-      deliveries:this.store.rooms.deliveries(message.id)}))};
+      deliveries:ledger.deliveries(message.id).map(delivery=>{
+        const replyResolution=ledger.replyResolution(delivery);
+        return{...delivery,...(replyResolution?{replyResolution}:{})};
+      })}))};
   }
 
   async roster(change:RoomRosterChange,actor:Actor|undefined,proof:unknown):Promise<Room>{

@@ -78,13 +78,16 @@ test('Codex 会话故障保留具体原因，卡住与等待接回分配不同�
   }
 });
 
-test('仅显式回复约定进入依赖账本，FYI 不遮蔽待办，排队期间的发信不能结清未读约定',t=>{
+test('仅显式回复约定进入依赖账本，FYI 和无关联发信均不结清回复约定',t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);
   const task=f.store.accept(pair,f.c,'处理任务','task',undefined,undefined,'explicit',true);f.store.transition(task.id,'contextObserved');
   for(let i=0;i<5;i++){const info=f.store.accept(pair,f.c,'仅供参考','info'+i);f.store.transition(info.id,'contextObserved');}
   assert.deepEqual(f.store.expectedReplyFacts(pair.id,f.x.id).map(v=>v.id),[task.id]);
   const queued=f.store.accept(pair,f.c,'下一任务','queued',undefined,undefined,'explicit',true);t.mock.timers.tick(1);f.store.accept(pair,f.x,'处理完成','done',task.id);t.mock.timers.tick(1);f.store.transition(queued.id,'contextObserved');
   assert.deepEqual(f.store.expectedReplyFacts(pair.id,f.x.id).map(v=>v.id),[queued.id]);
-  t.mock.timers.tick(1);f.store.accept(pair,f.x,'后续回复','reply');assert.deepEqual(f.store.expectedReplyFacts(pair.id,f.x.id),[]);
+  t.mock.timers.tick(1);f.store.accept(pair,f.x,'无关联的后续消息','follow-up');
+  assert.deepEqual(f.store.expectedReplyFacts(pair.id,f.x.id).map(v=>v.id),[queued.id]);
+  f.store.accept(pair,f.x,'明确回复排队后已读的任务','reply',queued.id);
+  assert.deepEqual(f.store.expectedReplyFacts(pair.id,f.x.id),[]);
   assert.throws(()=>f.store.accept(pair,f.c,'处理任务','task',undefined,undefined,'explicit',false),{code:'idempotency_conflict'});
 });

@@ -58,6 +58,7 @@ for(const host of ['claude'] as Host[])test(host+' 崩溃后跨配置目录恢�
   assert.equal(restored.id,original.id);assert.equal(restored.state,'ready');assert.equal(store.pairFor(restored.id)?.id,pair.id);
   assert.equal(store.message(pending.id).state,'accepted');assert.equal(store.message(sending.id).state,'unknown');
   const reply=store.accept(pair,restored,'继续原任务','reply',seen.id);assert.equal(reply.inReplyTo,seen.id);assert.equal(store.message(seen.id).state,'responded');
+  assert.equal(store.rooms.deliveryFor(seen.id,restored.id)?.replyMessageId,reply.id);
   assert.equal(store.endpoints(original.id).filter(e=>e.active).length,1,'PID 复用不能留下旧前台端点');
   assert.equal(store.bindings.current(original.id)?.configHome,path.resolve('/isolated/replacement',host).toLowerCase());
   assert.equal(store.peers().length,2);assert.equal(store.pairs().length,1);
@@ -76,7 +77,8 @@ test('原生代次暂时未知时草稿持久保留，重建恢复器后只向�
   const send=(intent:typeof draft)=>{const peer=store.resolve(intent.actor)!;return{message_id:store.accept(store.pairFor(peer.id)!,peer,intent.message,intent.actor.sessionId+':'+intent.actor.callId,intent.in_reply_to).id};};
   await recovery.retry(send as any);await recovery.retry(send as any);
   assert.equal(store.peers().length,2);assert.equal(store.messages().length,2);assert.equal(store.messages()[1]!.from,c.id);assert.equal(store.messages()[1]!.pairId,pair.id);
-  assert.equal(store.message(prior.id).state,'responded');assert.equal(store.resolve({...draft.actor,memberId:c.id})?.id,c.id);
+  assert.equal(store.message(prior.id).state,'accepted');assert.equal(store.rooms.deliveryFor(prior.id,c.id)?.replyMessageId,store.messages()[1]!.id);
+  assert.equal(store.resolve({...draft.actor,memberId:c.id})?.id,c.id);
 });
 
 for(const state of ['alive','unknown'] as const)test('旧窗口 '+state+' 时不隐式创建陌生搭档，持续不明才要求选择',async t=>{

@@ -21,6 +21,7 @@ export function observeCapabilities(room, value, authoritative = false) {
   else if (authoritative) room.caps = { room: false, images: false };
 }
 export const roomEnabled = room => room.caps?.room === true;
+export const roomPending = room => room.caps === undefined;
 export const imagesEnabled = room => room.caps?.images === true;
 
 
@@ -45,11 +46,22 @@ export function parseMarkers(message, { room = false, images = false } = {}) {
   if (typeof message !== 'string') return found;
   let rest = message, matched = false;
   for (;;) {
-    const mark = /^\s*\[(reply|close|img:([^\]\s]+))\]/i.exec(rest);
+    const mark = /^\s*\[(reply(?::([^\]\r\n]*))?|resolves:([^\]\r\n]*)|close|img:([^\]\s]+))\]/i.exec(rest);
     if (!mark) break;
     const kind = mark[1].toLowerCase();
-    if (kind === 'close' ? !room : kind !== 'reply' && !images) break;
-    if (kind === 'reply') found.reply = true; else if (kind === 'close') found.close = true; else found.images.push(mark[2]);
+    const list = mark[2] ?? mark[3];
+    if (kind === 'close' || list !== undefined ? !room : kind !== 'reply' && !images) break;
+    if (list !== undefined) {
+      const values = list.split(',').map(value => value.trim()).filter(Boolean);
+      if (!values.length) return { ...found, emptyMarker: mark[2] !== undefined ? 'reply' : 'resolves' };
+      if (mark[2] !== undefined) {
+        found.reply = true;
+        (found.required ??= []).push(...values);
+      } else (found.resolves ??= []).push(...values);
+    }
+    else if(kind==='reply')found.reply=true;
+    else if(kind==='close')found.close=true;
+    else found.images.push(mark[4]);
     rest = rest.slice(mark[0].length); matched = true;
   }
   if (matched) found.message = rest.replace(/^\s+/, '');
@@ -71,6 +83,8 @@ export function roomSendFields(address, markers) {
     ...(address?.to !== undefined ? { to: address.to } : {}),
     ...(address?.inReplyTo !== undefined ? { in_reply_to: address.inReplyTo } : {}),
     ...(markers?.close ? { close_topic: true } : {}),
+    ...(markers?.resolves ? { resolves: markers.resolves } : {}),
+    ...(markers?.required ? { required_responders: markers.required } : {}),
     ...(markers?.images?.length ? { image_refs: markers.images } : {}),
   };
 }

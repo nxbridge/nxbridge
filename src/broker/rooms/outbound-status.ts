@@ -50,6 +50,7 @@ export function roomOutboundStatus(facts:RoomOutboundFacts,members:readonly Room
       ...(copy.activeDelivery?{active_delivery:copy.activeDelivery}:{}),
       ...(copy.completed?{completed:true as const}:{}),
       ...(copy.replyRequired?{reply_required:true as const,reply_open:!!copy.replyOpen}:{}),
+      ...(copy.resolution&&copy.resolution!=='answered'?{reply_resolution:copy.resolution}:{}),
       ...(copy.replyMessageId?{linked_reply_id:copy.replyMessageId}:{}),
       ...(copy.repliedAt!==null?{reply_recorded:true as const}:{})};
   }

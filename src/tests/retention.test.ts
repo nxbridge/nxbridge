@@ -49,6 +49,26 @@ test('活跃问答及来源通知不受历史配额影响',async t=>{
   assert.equal(store.question(question.id).status,'pending');assert.equal(store.message(message.id).id,message.id);
 });
 
+test('活动房间欠答超过数量配额仍可读取，但受历史保留年龄限制',t=>{
+  const {store,broker,c,x}=fixture(t),rooms=broker.enableRooms();
+  const ledger=store.rooms,room=ledger.create([c.id,x.id]),binding=store.bindings.current(c.id)!;
+  const send=(callId:string,reply_expected:boolean)=>rooms.send({
+    actor:{host:'claude',memberId:c.id,sessionId:c.sessionId!,callId,binding:{key:binding.key,epoch:binding.epoch}},
+    to:x.id,message:callId,reply_expected,
+  }).message;
+  const request=send('需要答复',true),old=send('早期普通消息',false),recent=send('近期普通消息',false);
+  const at=Date.now();
+  for(const [index,message] of [request,old,recent].entries())
+    ledger.transition(ledger.deliveryFor(message.id,x.id)!,'contextObserved',{now:at+index});
+  store.maintain({maxMessages:1,historyMaxAgeMs:100},at+50);
+  assert.deepEqual(ledger.owedReplies(room.id,x.id,[c.id]),[request.id]);
+  assert.equal(ledger.message(old.id),undefined);
+  assert.ok(ledger.message(recent.id));
+  store.maintain({maxMessages:1,historyMaxAgeMs:100},at+101);
+  assert.equal(ledger.message(request.id),undefined);
+  assert.ok(ledger.message(recent.id));
+});
+
 test('一个不可解析的问答记录不阻止裁剪无关终态正文，待处理消息仍受保护',async t=>{
   const {store,broker,c,x}=fixture(t),pair=store.pair(c.id,x.id);
   const old=store.accept(pair,c,'应当过期的正文','old-unrelated');store.transition(old.id,'responded');

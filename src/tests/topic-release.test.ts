@@ -18,7 +18,9 @@ function fixture(t:{after(fn:()=>void):unknown}){
     const accepted=store.rooms.accept({roomId:room.id,senderId:sender,callId:String(++sequence),body:'原文 '+sequence,
       expectedRevision:current.revision,addressees,inReplyTo:reply?.id,topic:decision.topic,
       deferredMembershipIds:decision.deferredMembershipIds},now);
-    decision.release?.(accepted);policy.committed(accepted);return accepted.message;
+    decision.release?.(accepted);
+    if(accepted.resolutions)policy.settled(accepted.resolutions.map(result=>result.message_id));
+    policy.committed(accepted);return accepted.message;
   });
   const delivery=(message:RoomMessage,peerId:string)=>store.rooms.delivery({messageId:message.id,membershipId:member(peerId).id})!;
   return{store,room,a,b,c,policy,member,send,delivery,notifications:()=>notifications};

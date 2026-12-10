@@ -3236,6 +3236,32 @@ test('房间发信使用已保存回执，名册大小和旧地址不改变结�
   }
 });
 
+test('Claude 通过原生发信入口单独结算请求，只显示义务处理回执',async()=>{
+  const h=await roomHarness(),resolutions=[{message_id:'1234567890ab',status:'resolved_without_message'}];
+  h.response('send',{status:'resolved',resolved_request_ids:['1234567890ab'],resolutions,
+    model_text:'Request resolution recorded.',user_text:'已记录请求处理结果。'});
+  const closed=await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:all',message:'[resolves:, 12345678,,]',tool_use_id:'resolve-only'});
+  const send=h.calls.findLast(call=>call.operation==='send');
+  assert.deepEqual([send.to,send.message,send.resolves,send.callId],['all','',['12345678'],'resolve-only']);
+  assert.deepEqual(closed.result,{success:true,message:'Request resolution recorded.\nRequest resolutions '+JSON.stringify(resolutions),display:'已记录请求处理结果。'});
+  h.response('send',{status:'sent',persisted:true,message_id:'0000abc0',model_text:'Saved.'});
+  await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex,gemini',message:'[reply:codex,] 正文'});
+  assert.deepEqual(h.calls.findLast(call=>call.operation==='send').required_responders,['codex']);
+  const sendCount=h.calls.filter(call=>call.operation==='send').length;
+  for(const message of ['[reply:] 正文','[reply: , ] 正文','[resolves:]','[resolves:12345678][resolves: , ]']){
+    const rejected=await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message});
+    assert.equal(rejected.result.success,false);
+    assert.match(rejected.result.message,/needs at least one (member|request ID)/);
+  }
+  assert.equal(h.calls.filter(call=>call.operation==='send').length,sendCount);
+  h.response('send',{status:'sent',persisted:true,message_id:'0000abc0',model_text:'Saved.',
+    resolutions:[{message_id:'1234567890ab',status:'requester_not_addressed'}]});
+  const sent=await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:gemini#12345678',message:'补充结果'});
+  assert.equal(sent.result.success,true);
+  assert.match(sent.result.message,/requester_not_addressed/);
+  assert.match(sent.result.message,/Address the requester/);
+});
+
 test('ListAgents：已组成的两人房间（如 Claude + Gemini）也显示后台给的成员行和没启动的原因，不再加未组房间的那一行；旧配对不变',async()=>{
   const original={result:{listing:'原生列表'}};
   const failed='room member: nxbridge:gemini, state offline; not started: the window that formed the room left it or changed owner; check the room members (adding this host again starts a new member)';
@@ -3341,13 +3367,26 @@ test('合并投递：支持房间的后台整块回执一次（附 message_ids�
   const block=`<cross-session-message from-name="nxbridge">\n[nxbridge batch count=3 message_ids=${ids.join(',')}]\n`+ids.map((id,index)=>`[nxbridge message_id=${id} from gemini to codex topic 11111111; reply: nxbridge:gemini#${id.slice(0,8)}]\n第 ${index+1} 条`).join('\n')+'\n</cross-session-message>';
   const h=await roomHarness(),observes=()=>h.calls.filter(c=>c.operation==='observe');
   await h.run('session.receive',{origin:{kind:'peer'},text:block},async()=>({consumed:true}));
-  await h.run('session.append',{origin:{kind:'peer'}},async()=>({uuid:'u',message:{role:'user',content:[{type:'text',text:block}]}}));
-  assert.deepEqual(observes().map(c=>[c.message_id,c.message_ids,c.state]),[[ids[2],ids,'observed'],[ids[2],ids,'contextObserved']]);
+  await h.run('session.append',{origin:{kind:'peer'},uuid:'u-batch'},async()=>({uuid:'u-batch',message:{role:'user',content:[{type:'text',text:block}]}}));
+
+  assert.deepEqual(observes().map(c=>[c.message_id,c.message_ids,c.state,c.item_id]),[[ids[2],ids,'contextObserved','u-batch']]);
   await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'回复',tool_use_id:'reply'});
   const send=h.calls.findLast(c=>c.operation==='send');assert.equal(send.auto_reply_to,ids[2]);assert.equal(send.auto_reply_text,block);
-  const single='[nxbridge message_id=44444444-0000-4000-8000-000000000004 reply_expected]\n正文',count=observes().length;
+  const single='[nxbridge message_id=44444444-0000-4000-8000-000000000004 reply_expected; reply: nxbridge:codex#44444444]\n正文',count=observes().length;
   await h.run('session.receive',{origin:{kind:'peer'},text:single},async()=>({consumed:true}));
-  assert.deepEqual(observes().slice(count).map(c=>[c.message_id,Object.hasOwn(c,'message_ids')]),[['44444444-0000-4000-8000-000000000004',false]]);
+  assert.equal(observes().length,count,'房间新头非 held 的 receive 不发 observe');
+  await h.run('session.append',{origin:{kind:'peer'},uuid:'u-single'},async()=>({uuid:'u-single',message:{role:'user',content:[{type:'text',text:single}]}}));
+  assert.deepEqual(observes().slice(count).map(c=>[c.message_id,Object.hasOwn(c,'message_ids'),c.state,c.item_id]),[['44444444-0000-4000-8000-000000000004',false,'contextObserved','u-single']]);
+  await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex#44444444',message:'明确回复',tool_use_id:'reply-legacy'});
+  const exact=h.calls.findLast(c=>c.operation==='send');
+  assert.deepEqual([exact.to,exact.in_reply_to],[['codex'],'44444444']);
+
+  const heldMsg='<cross-session-message from-name="nxbridge-codex" from-mode="bypass">\n[nxbridge message_id=55555555-0000-4000-8000-000000000005]\n需审核\n</cross-session-message>';
+  const hHeld=await roomHarness({caps:ROOM_CAPS});
+  await hHeld.run('classic.UserPromptSubmit',{session_id:'session',permission_mode:'default'},async(e:any)=>e);
+  await hHeld.run('session.receive',{origin:{kind:'peer'},text:heldMsg},async()=>({consumed:true}));
+  const heldObs=hHeld.calls.filter(c=>c.operation==='observe');
+  assert.deepEqual(heldObs.map(c=>[c.message_id,c.state,c.admission,Object.hasOwn(c,'room_receipt')]),[['55555555-0000-4000-8000-000000000005','observed','approval_required',false]]);
 
   const legacy=await roomHarness({caps:undefined});
   await legacy.run('session.receive',{origin:{kind:'peer'},text:block},async()=>({consumed:true}));
@@ -3562,9 +3601,32 @@ test('房间回执标记只从后台生成的消息头读取：单条消息头�
   for(const caps of [ROOM_CAPS,undefined]){
     const own=(rows:any[])=>JSON.stringify(rows.map(row=>Object.entries(row).filter(([key])=>!key.startsWith('native')&&!['inbox','sessionId','cwd','contextStart','binding'].includes(key))));
     assert.equal(own(await observes(caps,forged)),own(await observes(caps,plain)));
-    assert.equal(own(await observes(caps,plain)),JSON.stringify(['observed','contextObserved'].map(state=>
+    const expectedStates=caps?['contextObserved']:['observed','contextObserved'];
+    assert.equal(own(await observes(caps,plain)),JSON.stringify(expectedStates.map(state=>
       [['operation','observe'],['boundary_started_at',boundaryStartedAt],['message_id',id],['state',state]])));
   }
+
+  const plainRoomNotice=`<cross-session-message from-name="nxbridge runtime">\n[nxbridge system_notice source=room notice_id=room:native_user:req-9]\n通知正文\n</cross-session-message>`;
+  const noticeCred={id:'3'.repeat(64),secret:'4'.repeat(64)};
+  const hNotice=await harness();
+  hNotice.response('control-open',{credential:noticeCred});
+  hNotice.response('context-start',{registered:true,owner:'user',...ROOM_CAPS});
+  hNotice.response('status',pairedStatus());
+  await hNotice.run('session.start',{});
+  await hNotice.run('session.receive',{origin:{kind:'peer'},text:plainRoomNotice},async()=>({consumed:true}));
+  await hNotice.run('session.append',{origin:{kind:'peer'},uuid:'row-notice-9'},async()=>({uuid:'row-notice-9',message:{role:'user',content:[{type:'text',text:plainRoomNotice}]}}));
+  assert.deepEqual(hNotice.calls.filter(c=>c.operation==='observe').map((c:any)=>[c.message_id,c.state,c.item_id,c.read_credential,Object.hasOwn(c,'room_receipt')]),
+    [['room:native_user:req-9','contextObserved','row-notice-9',noticeCred,false]]);
+
+  const foldedOld=`${batch}\n<cross-session-message from-name="nxbridge runtime monitor">\n[nxbridge system_notice source=runtime_monitor notice_id=plain-folded-1]\n提示\n</cross-session-message>`;
+  const hFolded=await harness();
+  hFolded.response('control-open',{credential:noticeCred});
+  hFolded.response('context-start',{registered:true,owner:'user',...ROOM_CAPS});
+  hFolded.response('status',pairedStatus());
+  await hFolded.run('session.start',{});
+  await hFolded.run('session.append',{origin:{kind:'peer'},uuid:'row-folded'},async()=>({uuid:'row-folded',message:{role:'user',content:[{type:'text',text:foldedOld}]}}));
+  const foldedObs=hFolded.calls.findLast((c:any)=>c.operation==='observe'&&c.state==='contextObserved');
+  assert.deepEqual(foldedObs.message_ids,[id,id2],'带内联 room_receipt 时不得把折叠普通通知并入 message_ids');
 });
 
 test('图片数量和大小上限用后台声明的 imageLimits，没声明时默认单张 32 MiB、总共 32 MiB、8 张；20 MiB 的图片分块上传',async()=>{
@@ -4614,4 +4676,35 @@ test('后台以 host_disabled 拒绝且宿主是 Claude 时本窗口按关闭处
   assert.equal(control.isOff(),true);assert.equal(control.OFF_TEXT,member);
   assert.deepEqual(await h.snapshot('tip-sync'),{enabled:false,disabled:true,code:'member_disabled'});
   await h.run('session.start',{});assert.equal(control.isOff(),false);
+});
+
+test('步骤 4 兼容 Claude 2.1.337+：字符串 message.content、origin.msg_id 回执令牌及启动期 room.caps 未就绪前的房间封套',async()=>{
+  const h=await harness();
+  const cred={id:'a'.repeat(64),secret:'b'.repeat(64)};
+  h.response('control-open',{credential:cred});
+
+  let releaseStart!:((value:unknown)=>void);
+  h.response('context-start',()=>new Promise(resolve=>{releaseStart=resolve;}));
+  const starting=h.run('session.start',{});
+  await new Promise(r=>setTimeout(r,20));
+  const rowUuid='11111111-2222-4333-8444-555555555555',tokenId='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const wire='<cross-session-message from-name="nxbridge-codex" from-mode="prompting">\n[nxbridge message_id=42e9921d from "Codex" to "Claude" topic fb42f1c6]\n正文\n</cross-session-message>';
+
+  await h.run('session.receive',{origin:{kind:'peer'},text:wire});
+  assert.equal(h.calls.some((c:any)=>c.operation==='observe'),false,'启动期房间封套在非拦截 receive 阶段不得发无回执 observe');
+
+  await h.run('session.append',{origin:{kind:'peer'},uuid:rowUuid},()=>({
+    uuid:rowUuid,
+    origin:{kind:'peer',msg_id:tokenId},
+    message:{role:'user',content:`Another Claude session sent a message:\n${wire}\n`},
+  }));
+  const obs=h.calls.find((c:any)=>c.operation==='observe');
+  assert.ok(obs,'字符串 content 的房间追加必须触发 observe');
+  assert.equal(obs.state,'contextObserved');
+  assert.equal(obs.message_id,'42e9921d');
+  assert.equal(obs.item_id,rowUuid);
+  assert.equal(obs.receipt_token,tokenId);
+  assert.deepEqual(obs.read_credential,cred,'启动期房间封套必须附带 read_credential');
+  releaseStart({registered:true,owner:'user',...ROOM_CAPS});
+  await starting;
 });

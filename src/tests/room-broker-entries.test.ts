@@ -85,7 +85,8 @@ test('房间发件状态按成员统计积压，限制最近原文数，且保�
     deferredMembershipIds:[membership(f.y)]});
   changed(mixed.id,f.c,'unknown');
   changed(mixed.id,gemini,'contextObserved');
-  const reply=accept(f.c,'linked-reply',{inReplyTo:mixed.id,topic:{id:topicId,expectedRevision:ledger.topic(topicId)!.revision}});
+  const reply=accept(f.c,'linked-reply',{inReplyTo:mixed.id,addressees:[{peerId:f.x.id,replyRequired:false}],
+    topic:{id:topicId,expectedRevision:ledger.topic(topicId)!.revision}});
   const latest=accept(f.x,'latest');
   changed(latest.id,f.c,'runtimeQueued');
   changed(latest.id,gemini,'held');
@@ -161,7 +162,8 @@ test('发件状态只将当前 AGY 轮次的精确副本显示为已提交或已
   const room=ledger.create([f.x.id,f.c.id,f.y.id,agy.id]),membershipId=ledger.membership(room.id,agy.id)!.id;
   const accept=(callId:string,replyRequired=false,sender=f.x,inReplyTo?:string,topicId?:string)=>ledger.accept({
     roomId:room.id,expectedRevision:ledger.room(room.id)!.revision,senderId:sender.id,callId,body:'私有原文 '+callId,
-    addressees:replyRequired?[{peerId:agy.id,replyRequired}]:[],inReplyTo,...(topicId?{topic:{id:topicId}}:{}),
+
+    addressees:replyRequired?[{peerId:agy.id,replyRequired}]:inReplyTo?[{peerId:ledger.message(inReplyTo)!.senderId,replyRequired:false}]:[],inReplyTo,...(topicId?{topic:{id:topicId}}:{}),
   }).message;
   const claim=(id:string,peer=agy,epoch=generation)=>{
     const key={messageId:id,membershipId:ledger.membership(room.id,peer.id)!.id};
@@ -846,4 +848,48 @@ test('房间待读投影跨宿主无锁存、点名与 op 优先且有界不领�
   assert.ok(resilient.message_id&&f.store.rooms.message(resilient.message_id)?.body==='still committed');
   assert.match(resilient.model_text,/sent; topic new; to /);
   assert.equal(resilient.tip,undefined);
+});
+
+test('旁观副本未确认不向发件人推送重发或改派提醒，点名、显式与隐式广播及 op 转达仍保留提醒',t=>{
+  const f=setup(t),agy=f.store.placeholder('agy',f.c.cwd),room=f.store.rooms.create([f.c.id,f.x.id,agy.id]);
+  const broker=f.broker as unknown as {
+    roomServices:{agy:{ports:{deliveryHeld:(message:ReturnType<typeof f.store.rooms.message>,delivery:NonNullable<ReturnType<typeof f.store.rooms.deliveryFor>>,code:string)=>void}}};
+    memberLifecycle:{hooks:{creationDeliveryHeld:(delivery:NonNullable<ReturnType<typeof f.store.rooms.deliveryFor>>)=>void}};
+  };
+  const accept=(callId:string,addressees:{peerId:string;replyRequired:boolean}[],intent:'message'|'operator'|'close'='message',broadcast=false)=>{
+    const current=f.store.rooms.room(room.id)!;
+    const saved=f.store.rooms.accept({roomId:room.id,senderId:f.c.id,callId,expectedRevision:current.revision,body:'body-'+callId,addressees,intent,broadcast});
+    const copy=f.store.rooms.deliveryFor(saved.message.id,agy.id)!;
+    assert.equal(f.store.rooms.claim(copy,'gen-1',copy.attempts),true);
+    const unknown=f.store.rooms.transition(copy,'unknown',{error:'agy_midturn_unconfirmed'})!;
+    return{message:saved.message,delivery:unknown};
+  };
+  const passive=accept('passive',[{peerId:f.x.id,replyRequired:false}]);
+  const passiveClose=accept('passive-close',[],'close',true);
+  const direct=accept('direct',[{peerId:agy.id,replyRequired:true}]);
+  const explicitAll=accept('all',[{peerId:f.x.id,replyRequired:false},{peerId:agy.id,replyRequired:false}],'message',true);
+  const implicitBroadcast=accept('implicit-broadcast',[],'message',true);
+  const op=accept('op',[],'operator');
+
+  for(const item of [passive,passiveClose,direct,explicitAll,implicitBroadcast,op]){
+    broker.roomServices.agy.ports.deliveryHeld(item.message,item.delivery,'agy_midturn_unconfirmed');
+    broker.memberLifecycle.hooks.creationDeliveryHeld(item.delivery);
+  }
+  const noticeState=(prefix:string,item:typeof passive)=>
+    f.broker.deliveryHealth.noticeState(room.id,f.c.id,`${prefix}:${item.message.id}:${item.delivery.membershipId}:${item.delivery.attempts}`);
+
+
+  for(const item of [passive,passiveClose]){
+    assert.equal(f.store.rooms.deliveryFor(item.message.id,agy.id)?.state,'unknown');
+    assert.equal(noticeState('agy',item),undefined);
+    assert.equal(noticeState('creation-delivery',item),undefined);
+  }
+
+
+  assert.equal(implicitBroadcast.delivery.addressed,false);
+  assert.equal(implicitBroadcast.message.broadcast,true);
+  for(const item of [direct,explicitAll,implicitBroadcast,op]){
+    assert.equal(noticeState('agy',item),'pending');
+    assert.equal(noticeState('creation-delivery',item),'pending');
+  }
 });

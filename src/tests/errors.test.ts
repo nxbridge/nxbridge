@@ -10,6 +10,27 @@ import { RpcClient } from '../ipc/rpc.js';
 import { temporary } from './support/temporary.js';
 import {roomErrorText} from '../integration/room-copy.js';
 import {modelRoomError} from '../integration/mcp/room-error.js';
+import {claudeSendError} from '../integration/mcp/model-error.js';
+
+test('回复错误区分 MCP 参数和 Claude 原生发信标记，保留传输反馈',()=>{
+  for(const [code,mcp,claude] of [
+    ['reply_body_required',/message with resolves or in_reply_to/,/nxbridge:<sender>#<id>.*\[resolves:<id>\]/],
+    ['reply_recipient_required',/resolves in to/,/\[resolves:<id>\].*SendMessage address/],
+    ['legacy_reply_use_resolves',/resolves without message/,/only \[resolves:<id>\] to nxbridge:/],
+    ['resolution_address_reference',/Omit in_reply_to/,/without #id in the address/],
+    ['required_responders_not_addressed',/required_responders.* in to/,/\[reply:<members>\].*SendMessage address/],
+  ] as const){
+    const error=new DeliveryError(code,'发送参数需要修改。',false);
+    const api=modelError(error);
+    assert.match(api.message,mcp);
+    Object.assign(error,{model_message:api.message});
+    const native=modelError(claudeSendError(error));
+    assert.match(native.message,claude);
+    assert.equal(native.code,code);
+    assert.equal(native.uncertain,false);
+    assert.equal(native.user_text,error.message);
+  }
+});
 
 test('协调器持锁但持续未响应时给 AI 明确的本地修复路径，保持本次未提交',()=>{
   const result=modelError(new DeliveryError('broker_busy','原协调器未响应'));

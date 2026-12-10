@@ -337,7 +337,8 @@ async function callOnce($,operation,payload,deadline,renewComposer=false){
   const credential=state.credential;
   const sent=diagnostics;
   const registration=operation==='register'||operation==='context-start';
-  const extra={...input,...(registration?{...ROOM_REGISTRATION,...(imageReceiver?{image_receiver:imageReceiver}:{})}:{}),...(sent?{mod_diagnostics:sent}:{}),...(credential&&(operation==='monitor'||operation==='image-capture'||operation==='observe'&&input.room_receipt||NATIVE_USER_OPERATIONS.has(operation)||!state.transport&&['register','context-start','status'].includes(operation))?{read_credential:credential}:{}),...(composer&&state.composer&&credential?{composer_credential:credential}:{})};
+  const {room_credential:roomObserveCredential,...cleanInput}=input;
+  const extra={...cleanInput,...(registration?{...ROOM_REGISTRATION,...(imageReceiver?{image_receiver:imageReceiver}:{})}:{}),...(sent?{mod_diagnostics:sent}:{}),...(credential&&(operation==='monitor'||operation==='image-capture'||operation==='observe'&&(cleanInput.room_receipt||cleanInput.item_id||cleanInput.receipt_token||roomObserveCredential)||NATIVE_USER_OPERATIONS.has(operation)||!state.transport&&['register','context-start','status'].includes(operation))?{read_credential:credential}:{}),...(composer&&state.composer&&credential?{composer_credential:credential}:{})};
   let sentRulesRevision=ruleReport(context);
   const fast=await smallWrite($,context,{operation,...context,...(modVersion?{mod_version:modVersion}:{}),...(modRevision?{mod_revision:modRevision}:{}),...extra},deadline);
   if(!fast.handled)sentRulesRevision=ruleReport(context);

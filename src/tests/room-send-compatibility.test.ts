@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test,{type TestContext} from 'node:test';
 import type {RoomSendRequest} from '../broker/rooms/coordinator.js';
+import type {BrokerHealthCoordinator} from '../broker/health/coordinator.js';
 import {RoomInstructions,type MemberRulesComposer} from '../broker/rooms/instructions.js';
 import {roomHeader} from '../broker/rooms/presentation.js';
 import type {TurnEndEvidence} from '../broker/turn-end-evidence.js';
@@ -79,6 +80,7 @@ for(const host of ['claude','codex'] as const)test(`已采用新规则的 ${host
   const explicit=await send({...unlinked,actor:f.actor(sender,'explicit-reply'),in_reply_to:overdue.id});
   assert.equal(f.store.message(explicit.message_id).inReplyTo,overdue.id);
   assert.equal(f.store.message(overdue.id).state,'responded');
+  assert.equal(f.store.rooms.deliveryFor(overdue.id,sender.id)?.replyMessageId,explicit.message_id);
   f.store.rooms.adoptPair(pair.id,f.store.rooms.room(pair.id)!.revision);
   f.store.rooms.join(pair.id,f.g.id);
   assert.equal(f.store.rooms.deliveryFor(named.message_id,f.g.id),undefined);
@@ -103,26 +105,41 @@ for(const from of ['claude','codex'] as const)test(`旧配对 ${from} 双向转�
   const ownClose={actor:f.actor(sender,'own-close'),to:'all',message:'[close] 撤回自己的任务',in_reply_to:own.slice(0,8)};
   const otherClose={actor:f.actor(sender,'other-close'),to:'nxbridge:all#'+incoming.slice(0,8),message:'对方的任务已经结束',close_topic:true};
   const dispatch=async(input:RoomSendRequest,method='send')=>await f.broker.dispatch(method,input) as
-    {message_id:string;intent:string;topic_id:string|null;in_reply_to:string|null;reused:boolean;read_confirmed?:boolean};
-  const forwarded=await dispatch(op),withdrawn=await dispatch(ownClose),completed=await dispatch(otherClose,'room.send');
-  assert.equal(turn.mock.callCount(),6);assert.equal(evidence.mock.callCount(),6);
+    {message_id:string;intent:string;topic_id:string|null;in_reply_to:string|null;reused:boolean;read_confirmed?:boolean;resolutions?:unknown[]};
+  const ownResolution={actor:ownClose.actor,message:'',resolves:[own.slice(0,8)]};
+  const otherResolution={actor:otherClose.actor,message:'',to:['all'],resolves:[incoming.slice(0,8)]};
+  const forwarded=await dispatch(op);
+  await assert.rejects(dispatch(ownClose),{code:'legacy_reply_use_resolves'});
+  await assert.rejects(dispatch(otherClose,'room.send'),{code:'legacy_reply_use_resolves'});
+  await assert.rejects(dispatch({...otherResolution,to:'nxbridge:all#'+incoming.slice(0,8)}),{code:'resolution_address_reference'});
+  f.store.updatePeer(sender.id,{enabled:false});
+  const off=await f.broker.dispatch('send',ownResolution) as {code:string;disabled:boolean};
+  assert.equal(off.code,'member_disabled');assert.equal(off.disabled,true);
+  assert.equal(f.store.rooms.replyResolution(f.store.rooms.deliveryFor(own,recipient.id)!),undefined);
+  f.store.updatePeer(sender.id,{enabled:true});
+  const withdrawn=await dispatch(ownResolution),completed=await dispatch(otherResolution,'room.send');
+  assert.equal(turn.mock.callCount(),4);assert.equal(evidence.mock.callCount(),4);
   assert.equal(forwarded.intent,'operator');assert.equal(forwarded.topic_id,null);assert.equal(forwarded.read_confirmed,false);
-  for(const result of [withdrawn,completed]){
-    assert.equal(result.intent,'close');
-    const topic=f.store.rooms.topic(result.topic_id!)!;
-    assert.equal(typeof topic.closedAt,'number');assert.equal(topic.nextReleaseAt,null);
-  }
-  assert.equal(withdrawn.in_reply_to,own);assert.equal(completed.in_reply_to,incoming);
+  assert.deepEqual(withdrawn.resolutions,[{message_id:own,status:'withdrawn'}]);
+  assert.deepEqual(completed.resolutions,[{message_id:incoming,status:'resolved_without_message'}]);
+  assert.equal(withdrawn.message_id,undefined);assert.equal(completed.message_id,undefined);
+  assert.equal(f.store.rooms.topics.replyTopics(pair.id,own).length,0);
   assert.equal(f.store.message(own).state,'contextObserved');assert.equal(f.store.rooms.deliveryFor(own,recipient.id)?.replyMessageId,null);
-  assert.equal(f.store.message(incoming).state,'responded');
+  assert.equal(f.store.message(incoming).state,'contextObserved');
+  assert.equal(f.store.rooms.deliveryFor(incoming,sender.id)?.repliedAt,null);
+  const history=await f.broker.dispatch('messages.read',{actor:f.actor(sender,'read-resolved'),message_ids:[own,incoming]}) as
+    {messages:{reply_resolution?:string;state:string;reply_message_id?:string}[]};
+  assert.deepEqual(history.messages.map(({reply_resolution,state,reply_message_id})=>[reply_resolution,state,reply_message_id]),[
+    ['withdrawn','contextObserved',undefined],['resolved_without_message','contextObserved',undefined],
+  ]);
   assert.deepEqual(f.store.expectedReplyFacts(pair.id,recipient.id).map(row=>row.id),[]);
   assert.deepEqual(f.store.expectedReplyFacts(pair.id,sender.id).map(row=>row.id),[unrelated]);
   assert.equal(f.store.rooms.deliveryFor(forwarded.message_id,recipient.id)?.replyRequired,false);
-  const oldReply=f.broker.send({actor:f.actor(recipient,'legacy-ack'),message:'知道了',in_reply_to:withdrawn.message_id},false);
-  assert.equal(f.store.message(oldReply.message_id).inReplyTo,withdrawn.message_id);
+  const oldReply=f.broker.send({actor:f.actor(recipient,'legacy-ack'),message:'知道了',in_reply_to:forwarded.message_id},false);
+  assert.equal(f.store.message(oldReply.message_id).inReplyTo,forwarded.message_id);
   const ordinary={actor:f.actor(sender,'old-send'),message:'普通旧信'};
   f.broker.send(ordinary,false);
-  const retries=[[op,forwarded],[ownClose,withdrawn],[otherClose,completed]] as const;
+  const retries=[[op,forwarded]] as const;
   const assertRetries=async()=>{
     for(const [input,original] of retries){
       const repeated=await dispatch(input);assert.equal(repeated.message_id,original.message_id);assert.equal(repeated.reused,true);
@@ -132,20 +149,27 @@ for(const from of ['claude','codex'] as const)test(`旧配对 ${from} 双向转�
     await assert.rejects(dispatch({...ordinary,to:'op'}),{code:'idempotency_conflict'});
   };
   await assertRetries();
-  assert.equal(turn.mock.callCount(),8);assert.equal(evidence.mock.callCount(),8);
+  assert.deepEqual(await dispatch(ownResolution),withdrawn);
+  assert.deepEqual(await dispatch(otherResolution),completed);
+  await assert.rejects(dispatch({...otherResolution,message:'复用同一个调用发信'}),{code:'idempotency_conflict'});
+  assert.equal(turn.mock.callCount(),6);assert.equal(evidence.mock.callCount(),6);
   f.store.rooms.adoptPair(pair.id,f.store.rooms.room(pair.id)!.revision);
   await assertRetries();
   f.store.rooms.join(pair.id,f.g.id);
   await assertRetries();
   assert.equal(f.store.rooms.deliveryFor(forwarded.message_id,f.g.id),undefined);
-  assert.equal(f.store.rooms.deliveryFor(withdrawn.message_id,f.g.id),undefined);
-  assert.equal(f.store.rooms.deliveryFor(completed.message_id,f.g.id),undefined);
+  assert.equal(f.store.rooms.deliveryFor(own,f.g.id),undefined);
+  assert.equal(f.store.rooms.deliveryFor(incoming,f.g.id),undefined);
   assert.deepEqual(f.store.rooms.pendingGroup(f.g.id),[]);
   assert.deepEqual(f.store.rooms.replyDuties({owingMemberId:f.g.id}),[]);
-  assert.equal(turn.mock.callCount(),8);assert.equal(evidence.mock.callCount(),8);
+  assert.equal(turn.mock.callCount(),6);assert.equal(evidence.mock.callCount(),6);
   assert.deepEqual(f.store.rooms.replyDuties({owingMemberId:recipient.id}),[]);
   assert.deepEqual(f.store.rooms.replyDuties({owingMemberId:sender.id}).map(duty=>duty.messageId),[unrelated]);
-  assert.equal(f.store.rooms.topic(withdrawn.topic_id!)?.closedAt!==null,true);
+  assert.deepEqual(await dispatch(ownResolution),withdrawn);
+  assert.deepEqual(await dispatch(otherResolution),completed);
+  f.store.rooms.leave(pair.id,sender.id);
+  f.store.rooms.join(pair.id,sender.id);
+  await assert.rejects(dispatch(ownResolution),{code:'idempotency_conflict'});
 });
 
 test('房间结案只接受当前主会话，拒绝代发和已换代的会话',async t=>{
@@ -159,6 +183,80 @@ test('房间结案只接受当前主会话，拒绝代发和已换代的会话',
   assert.equal(f.store.rooms.topic('topic')?.closedAt,null);
   await f.broker.dispatch('send',close);
   assert.ok(f.store.rooms.topic('topic')?.closedAt);
+});
+
+test('只记录处理结果时拒绝成员当前会话已经改变的旧窗口租约',async t=>{
+  const f=setup(t),pair=f.store.pair(f.c.id,f.x.id);
+  const request=f.broker.send({actor:f.actor(f.c,'old-bound-request'),message:'旧会话的请求',reply_expected:true},false);
+  const actor=f.actor(f.c,'old-bound-resolution');
+  assert.ok(actor.binding);
+  f.store.updatePeer(f.c.id,{sessionId:'replacement-before-binding'});
+  assert.equal(f.store.resolve(actor)?.sessionId,'replacement-before-binding','旧租约仍有效时会查到已切换的成员');
+  for(const method of ['send','room.send']){
+    await assert.rejects(f.broker.dispatch(method,{actor,message:'',resolves:[request.message_id]}),{code:'stale_context'});
+  }
+  assert.equal(f.store.rooms.replyResolution(f.store.rooms.deliveryFor(request.message_id,f.x.id)!),undefined);
+  assert.deepEqual(f.store.rooms.history(pair.id).map(message=>message.id),[request.message_id]);
+});
+
+test('旧配对 Claude 直接用原生消息头上的地址答复，明确关联和投递证据各自保留',async t=>{
+  const f=setup(t),pair=f.store.pair(f.c.id,f.x.id);
+  const pump=f.broker.pump.bind(f.broker),scheduled=t.mock.method(f.broker,'pump',async()=>{});
+
+  f.store.updatePeer(f.c.id,{name:f.x.name});
+  const task=f.broker.send({actor:f.actor(f.x,'task'),message:'请核验',reply_expected:true},false);
+  await pump();
+  const wire=f.claude.delivered.find(message=>message.id===task.message_id);
+  assert.ok(wire);
+  const content=(encodePeerMessage(wire,f.x,f.c.sessionId!) as {message:{content:string}}).message.content;
+  const address=`nxbridge:${f.x.id}#${task.message_id.slice(0,8)}`;
+  assert.ok(content.includes(`[nxbridge message_id=${task.message_id} reply_expected; reply: ${address}]\n请核验`));
+  assert.doesNotMatch(content,/room_receipt=/);
+  const original=f.store.rooms.deliveryFor(task.message_id,f.c.id)!;
+  const linked={actor:f.actor(f.c,'answer-from-header'),to:address,message:'已核验'};
+  const reply=await f.broker.dispatch('send',linked) as {message_id:string};
+  assert.deepEqual(f.store.rooms.savedResolutions(reply.message_id),[{message_id:task.message_id,status:'answered'}]);
+  const after=f.store.rooms.delivery(original)!;
+  assert.equal(original.state,'runtimeQueued');assert.equal(after.state,'responded');
+  assert.equal(after.evidence,original.evidence);
+  assert.equal(after.replyMessageId,reply.message_id);
+  const next=f.broker.send({actor:f.actor(f.x,'next-task'),message:'请再次核验',reply_expected:true},false);
+  const health=(f.broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth;
+  let scheduledBeforeDetails=false;
+  const details=t.mock.method(health,'deliveryAvailability',async()=>{
+    await Promise.resolve();
+    scheduledBeforeDetails=scheduled.mock.callCount()>0;
+    return{state:'reachable',reasons:[],checked_at:Date.now()} as const;
+  });
+  scheduled.mock.resetCalls();
+  const explicit={actor:f.actor(f.c,'answer-with-resolves'),to:f.x.id,message:'再次核验完毕',resolves:[next.message_id]};
+  const done=await f.broker.dispatch('send',explicit) as {resolutions:unknown[]};
+  assert.deepEqual(done.resolutions,[{message_id:next.message_id,status:'answered'}]);
+  assert.equal(f.store.message(next.message_id).state,'accepted','保留未提交的原副本状态');
+  assert.equal(details.mock.callCount(),1);
+  assert.equal(scheduledBeforeDetails,true,'正文和结算一并入账后应立即安排投递');
+  assert.deepEqual(f.store.expectedReplyFacts(pair.id,f.c.id),[]);
+});
+
+test('旧配对可在有正文且已明确送达请求人的结案中答复请求',async t=>{
+  const f=setup(t),pair=f.store.pair(f.c.id,f.x.id);
+  t.mock.method(f.broker,'pump',async()=>{});
+  const request=f.store.rooms.accept({roomId:pair.id,senderId:f.x.id,body:'请核验',callId:'close-reply-task',
+    expectedRevision:f.store.rooms.room(pair.id)!.revision,topic:{id:'close-reply-topic'},
+    addressees:[{peerId:f.c.id,replyRequired:true}]}).message;
+  f.store.transition(request.id,'runtimeQueued','宿主排队回执');
+  const answer={actor:f.actor(f.c,'close-reply-answer'),message:'核验完毕，结束话题',
+    close_topic:true,in_reply_to:request.id,resolves:[request.id]};
+  await assert.rejects(f.broker.dispatch('room.send',answer),{code:'reply_recipient_required'});
+  assert.equal(f.store.message(request.id).state,'runtimeQueued');
+  assert.equal(f.store.setting('functionalDelivery:'+f.c.id),undefined);
+  const result=await f.broker.dispatch('room.send',{...answer,to:'all'}) as {message_id:string;resolutions:unknown[]};
+  assert.deepEqual(result.resolutions,[{message_id:request.id,status:'answered'}]);
+  assert.equal(f.store.rooms.deliveryFor(request.id,f.c.id)?.replyMessageId,result.message_id);
+  assert.equal(f.store.message(request.id).state,'responded');
+  assert.equal(f.store.message(request.id).evidence,'宿主排队回执');
+  assert.ok(f.store.setting('functionalDelivery:'+f.c.id));
+  assert.ok(f.store.rooms.topic(request.topicId!)?.closedAt);
 });
 
 test('旧配对的新无关联回复不会反复提醒已经提示的欠答',async t=>{
@@ -212,8 +310,10 @@ test('旧配对 Claude 原生信封、Codex 取件与注入共用转达标记并
   t.mock.method(f.broker,'pump',async()=>{});
   const endpoint=f.store.endpoint(f.x.id)!;
   f.store.saveEndpoint({...endpoint,mode:'embedded'});
-  const taskToCodex=f.store.accept(pair,f.c,'待撤回任务','c-task');
-  const taskToClaude=f.store.accept(pair,f.x,'待撤回任务','x-task');
+  const task=(sender:Peer,recipient:Peer,id:string)=>f.store.rooms.accept({roomId:pair.id,
+    expectedRevision:f.store.rooms.room(pair.id)!.revision,senderId:sender.id,body:'待关闭话题',callId:id,
+    topic:{id:'topic-'+id},addressees:[{peerId:recipient.id,replyRequired:false}]}).message;
+  const taskToCodex=task(f.c,f.x,'c-task'),taskToClaude=task(f.x,f.c,'x-task');
   for(const task of [taskToCodex,taskToClaude])f.store.transition(task.id,'contextObserved');
   const toCodex=await f.broker.dispatch('send',{actor:f.actor(f.c,'to-codex-op'),to:'op',message:'用户的 Codex 更新'}) as {message_id:string};
   const toClaude=await f.broker.dispatch('send',{actor:f.actor(f.x,'to-claude-op'),to:'op',message:'用户的 Claude 更新'}) as {message_id:string};
@@ -239,6 +339,7 @@ test('旧配对 Claude 原生信封、Codex 取件与注入共用转达标记并
   assert.match((encodePeerMessage(closeEnvelope,f.x,f.c.sessionId!) as {message:{content:string}}).message.content,
     new RegExp('to "all".*intent=close in_reply_to='+taskToClaude.id));
   assert.equal(f.store.message(toClaude.message_id).state,'runtimeQueued');
+  assert.equal(f.store.message(taskToClaude.id).state,'contextObserved','原发件人的结案不是答复');
   assert.deepEqual(f.store.rooms.owedReplies(pair.id,f.c.id,[f.x.id]),[]);
   f.store.saveEndpoint(endpoint);
   const toInjection=await f.broker.dispatch('send',{actor:f.actor(f.c,'to-codex-injected'),to:'op',message:'需要 Codex 原生续跑的转达'}) as {message_id:string};

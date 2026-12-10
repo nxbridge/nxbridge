@@ -1,4 +1,6 @@
 import {randomUUID} from 'node:crypto';
+import {readFileSync,readdirSync,statSync,unlinkSync} from 'node:fs';
+import path from 'node:path';
 import type {Store} from '../../storage/store.js';
 import type {Endpoint,Host,Peer} from '../../types.js';
 import type {AgyRoute} from '../../hosts/agy/contracts.js';
@@ -6,12 +8,14 @@ import {AGY_ROOM_INSTRUCTIONS,CODEX_ROOM_INSTRUCTIONS} from '../../integration/r
 import type {ModelFamily} from '../../shared/model-family.js';
 import {neutralRuleCapability,type MemberRulesComposer} from '../../shared/member-rule-capability.js';
 import {memberFamilyReplacementNotice,memberRulesHeader} from '../../shared/member-rule-text.js';
+import {memberRulesPullFingerprint,type MemberRulesFile,type MemberRulesPull,type MemberRulesPullProof} from '../../shared/member-rule-pull.js';
+import {atomicWriteText} from '../../storage/atomic-file.js';
+import {stateDirectory} from '../../storage/state-directory.js';
 import {currentMemberEndpoint,observedMemberFacts} from './member-facts.js';
 import {MOD_REVISION} from '../../mod-revision.js';
 import {hookContextMatches} from '../../integration/hooks/session-bindings.js';
 
 export type {MemberRulesComposer} from '../../shared/member-rule-capability.js';
-interface CodexLatch {session:string;membership:string;binding?:string;members:string[]}
 export interface MemberRuleAdoption {memberId:string;sessionId:string;context:string;revision:string;family:ModelFamily;producerEpoch?:string}
 export interface MemberRuleDelivery extends MemberRuleAdoption {id:string;until?:number;full?:true;suspended?:true}
 export interface PreparedMemberRules {text:string;adoption?:MemberRuleAdoption}
@@ -24,14 +28,20 @@ interface RuleState {
   confirmed?:MemberRuleAdoption;
   suspendedFamily?:ModelFamily;
   pending?:MemberRuleDelivery;
+  pull?:{receipt:MemberRuleAdoption & MemberRulesPullProof;offeredAt:number};
+  pullHint?:Pick<MemberRuleAdoption,'revision'|'family'>&{at:number};
   uncertain?:true;
 }
 const stateKey=(id:string)=>'memberRuleDelivery:'+id;
 
+const CODEX_RULES_STATUS_BYTES=36000;
+const CODEX_RULES_HINT_MS=10000;
+
 
 export class RoomInstructions {
   constructor(private store:Store,private rules?:MemberRulesComposer,
-    private family:(peer:Peer)=>ModelFamily=peer=>observedMemberFacts(store,peer).model_family){}
+    private family:(peer:Peer)=>ModelFamily=peer=>observedMemberFacts(store,peer).model_family,
+    private home?:string){}
 
   get revision():string|undefined{return this.rules?.MEMBER_RULES_REVISION;}
 
@@ -56,8 +66,7 @@ export class RoomInstructions {
     if(endpoint?.neutralRulesCapability!==1||endpoint.neutralRulesRevision!==this.revision)return false;
     if(peer.host==='claude')return true;
     const next=this.snapshot(peer);if(!next)return false;
-    const state=this.state(next);
-    return !state.pending&&!state.uncertain&&!state.suspendedFamily&&state.confirmed?.revision===next.revision&&state.confirmed.family===next.family;
+    return this.confirmed(next,this.state(next));
   }
 
   ruleReceiptPending(peer:Peer):boolean{
@@ -94,6 +103,95 @@ export class RoomInstructions {
   private full(host:Host,next:MemberRuleAdoption):string{
     return memberRulesHeader(next.revision)+
       this.rules!.composeMemberRules(host,next.family);
+  }
+
+  private confirmed(next:MemberRuleAdoption,state:RuleState):boolean{
+    return !state.pending&&!state.uncertain&&!state.suspendedFamily&&state.confirmed?.revision===next.revision&&state.confirmed.family===next.family;
+  }
+
+  private codexPullContext(peer:Peer){
+    if(!this.home||peer.host!=='codex'||!['root','fork'].includes(peer.kind))return;
+    const endpoint=currentMemberEndpoint(this.store,peer),next=endpoint&&this.snapshot(peer,endpoint);
+    if(endpoint&&next){
+      const state=this.state(next),adopted=endpoint.neutralRulesCapability===1&&
+        endpoint.neutralRulesRevision===next.revision&&this.confirmed(next,state);
+      return{next,state,endpoint,adopted};
+    }
+  }
+
+  private ruleDirectory():string{return path.join(this.home!,'member-rules');}
+  private rulePrefix(revision:string):string{return 'codex-'+revision.replace(/[^a-z0-9_-]/gi,'-')+'-';}
+  private ruleFile(next:MemberRuleAdoption,text:string):string{
+    const directory=this.ruleDirectory(),file=path.join(directory,this.rulePrefix(next.revision)+next.family+'.md');
+    try{if(readFileSync(file,'utf8')===text)return file;}
+    catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+    stateDirectory(directory,0o700);
+    atomicWriteText(file,text);
+    return file;
+  }
+
+  pruneCodexPullFiles(cutoff:number):void{
+    if(!this.home||!this.revision)return;
+    const directory=this.ruleDirectory(),prefix=this.rulePrefix(this.revision);
+    let files:string[];
+    try{files=readdirSync(directory);}
+    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
+    for(const name of files){
+      if(!/^codex-mr-[\w-]+-(claude|gpt|gemini|unknown)\.md$/.test(name)||name.startsWith(prefix))continue;
+      const file=path.join(directory,name),info=statSync(file,{throwIfNoEntry:false});
+      if(info?.isFile()&&info.mtimeMs<cutoff)unlinkSync(file);
+    }
+  }
+
+
+  codexPull(peer:Peer,status:Record<string,unknown>):MemberRulesPull|(MemberRulesFile & {reason:'tool_output_budget'})|undefined{
+    const context=this.codexPullContext(peer);
+    if(!context||context.adopted)return;
+    const {next,state}=context,saved=state.pull?.receipt;
+    const text=this.full('codex',next),file=this.ruleFile(next,text);
+    const source={revision:next.revision,model_family:next.family,path:file};
+    const packet={...source,receipt_id:saved?.revision===next.revision&&saved.family===next.family?saved.id:randomUUID(),text};
+    const output=JSON.stringify({type:'input_text',text:JSON.stringify({member_rules:packet,...status})});
+    if(Buffer.byteLength(output)>CODEX_RULES_STATUS_BYTES)return{...source,reason:'tool_output_budget'};
+    const receipt={...next,id:packet.receipt_id,fingerprint:memberRulesPullFingerprint(packet)};
+    this.store.setSetting(stateKey(peer.id),{...state,pull:{receipt,offeredAt:Date.now()}} satisfies RuleState);
+    return packet;
+  }
+
+  codexPullHint(peer:Peer,event:string,byteBudget:number):string|undefined{
+    if(byteBudget<=0||!['PostToolUse','UserPromptSubmit'].includes(event))return;
+    const context=this.codexPullContext(peer);
+    if(!context||context.adopted)return;
+    const {next,state}=context,now=Date.now(),cutoff=now-CODEX_RULES_HINT_MS;
+    const {revision,family}=next;
+    const matches=(value:Pick<MemberRuleAdoption,'revision'|'family'>|undefined)=>value?.revision===revision&&value.family===family;
+    if(matches(state.pending)&&(state.pending?.until??0)>now||
+      matches(state.pull?.receipt)&&(state.pull?.offeredAt??0)>cutoff||
+      matches(state.pullHint)&&(state.pullHint?.at??0)>cutoff)return;
+    const file=this.ruleFile(next,this.full('codex',next));
+    const hint='nxbridge: current member rules not loaded in this session -> now, before more room work: call claude.status + read member_rules in full; output truncated -> read '+JSON.stringify(file)+' in parts (a preview is not the rules)';
+    if(Buffer.byteLength(hint)>byteBudget)return;
+    this.store.setSetting(stateKey(peer.id),{...state,pullHint:{revision,family,at:now}} satisfies RuleState);
+    return hint;
+  }
+
+  hasCodexPull(peer:Peer):boolean{
+    const state=this.store.setting<RuleState>(stateKey(peer.id));
+    return !!state?.pull&&state.sessionId===peer.sessionId&&state.carrierRevision===this.revision;
+  }
+
+  confirmCodexPull(peer:Peer,proofs:readonly MemberRulesPullProof[]):void{
+    const context=this.codexPullContext(peer);
+    const receipt=context?.state.pull?.receipt;
+
+    if(!context||!receipt||context.state.carrierRevision!==receipt.revision||
+      receipt.revision!==context.next.revision||receipt.family!==context.next.family||
+      !proofs.some(proof=>proof.id===receipt.id&&proof.fingerprint===receipt.fingerprint))return;
+    const {pending,uncertain,suspendedFamily,pull,...stable}=context.state;
+    this.store.transaction(()=>{
+      this.store.setSetting(stateKey(peer.id),{...stable,confirmed:receipt} satisfies RuleState);
+      this.setCodexCapability(context.endpoint,receipt.revision);
+    });
   }
 
   private familyUpdate(next:MemberRuleAdoption):string{
@@ -141,37 +239,33 @@ export class RoomInstructions {
     if(!peer||peer.enabled===false)return;
     const next=this.snapshot(peer);if(!next||next.revision!==delivery.revision)return;
     this.store.transaction(()=>{
-      if(this.settle(next,delivery,true)&&delivery.full){
-        const endpoint=currentMemberEndpoint(this.store,peer)!;
-        if(endpoint.neutralRulesRevision!==delivery.revision||endpoint.neutralRulesCapability!==1)
-          this.store.saveEndpoint({...endpoint,...neutralRuleCapability(delivery.revision),neutralRulesSource:'hook'});
-      }
+      if(this.settle(next,delivery,true)&&delivery.full)this.setCodexCapability(currentMemberEndpoint(this.store,peer)!,delivery.revision);
     });
+  }
+
+  private setCodexCapability(endpoint:Endpoint,revision:string):void{
+    if(endpoint.neutralRulesRevision!==revision||endpoint.neutralRulesCapability!==1)
+      this.store.saveEndpoint({...endpoint,...neutralRuleCapability(revision),neutralRulesSource:'hook'});
   }
 
   private settle(next:MemberRuleAdoption,delivery:MemberRuleDelivery,observed:boolean):boolean{
     const state=this.state(next);
     if(state.pending?.id!==delivery.id)return false;
-    const {pending,uncertain,suspendedFamily,...stable}=state;
+    const {pending,uncertain,suspendedFamily,pull,...stable}=state;
     this.store.setSetting(stateKey(delivery.memberId),observed?
-      pending.suspended?{...stable,suspendedFamily:pending.family}:{...stable,confirmed:pending}
-      :{...stable,suspendedFamily,uncertain});
+      pending.suspended?{...stable,pull,suspendedFamily:pending.family}:{...stable,confirmed:pending}
+      :{...stable,pull,suspendedFamily,uncertain});
     return true;
   }
 
   codex(peer:Peer,event:string):string|undefined{
-    if(peer.host!=='codex'||!peer.sessionId||!['SessionStart','PostToolUse','UserPromptSubmit'].includes(event))return;
+    if(peer.host!=='codex'||!peer.sessionId||event!=='SessionStart')return;
     const canonical=this.snapshot(peer),state=canonical&&this.state(canonical);
     if(state&&(state.confirmed||state.pending))return;
-    const cooperation=this.store.cooperationFor(peer.id),key='codexRoomInstructions:'+peer.id;
+    const cooperation=this.store.cooperationFor(peer.id);
     if(cooperation?.kind!=='room'||!cooperation.membershipId)return;
     const members=this.store.rooms.members(cooperation.id).map(member=>member.id);
     if(members.length<3)return;
-    const next:CodexLatch={session:peer.sessionId,membership:cooperation.membershipId,binding:this.store.bindings.current(peer.id)?.epoch,members};
-    const previous=this.store.setting<CodexLatch>(key);
-    if(event!=='SessionStart'&&previous?.session===next.session&&previous.membership===next.membership&&previous.binding===next.binding
-      &&members.every(id=>previous.members.includes(id)))return;
-    this.store.setSetting(key,next);
     return CODEX_ROOM_INSTRUCTIONS;
   }
 

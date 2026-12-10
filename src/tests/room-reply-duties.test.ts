@@ -35,8 +35,9 @@ for(const host of ['claude','codex','agy'] as const)test(`${host} 原生轮次�
   const address=host==='agy'?'Gemini':owing.name;
   assert.ok(notice.message.startsWith(`nxbridge: ${address} went idle; reply still owed for ${original.id}`));
   assert.match(notice.message,/an unlinked msg.*may be the answer -> check/);
-  assert.ok(notice.message.includes(waiting.host==='claude'?`nxbridge:all#${original.id.slice(0,8)}`:
-    `${waiting.host==='codex'?'claude.send_message':'send_message'} to="all", in_reply_to=${original.id.slice(0,8)}, close_topic=true`));
+  assert.ok(notice.message.includes(waiting.host==='claude'?`SendMessage to nxbridge:${address} with only [resolves:${original.id}]`:
+    `${waiting.host==='codex'?'claude.send_message':'send_message'} with resolves=["${original.id}"] and no message`));
+  assert.doesNotMatch(notice.message,/\[close\]|close_topic/);
   assert.equal(f.notices(owing).length,0);
   f.broker.deliveryHealth.outcome(f.room.id,waiting.id,notice!.id,'submitted');
   f.services.replyDuties.ended(owing);

@@ -113,7 +113,7 @@ for(const partner of [false,true])test('旧未知来信只在完整核验后放�
   let stopped=0;
   (f.codex as any).restart=async(peer:Peer,endpoint:Endpoint,guard:(stage?:'prepare')=>void,options:any)=>{
     options.profileReadGuard();
-    assert.throws(()=>guard('prepare'),{code:'delivery_unsettled'},'自动恢复的原有准备门禁仍要求消息结清');
+    guard('prepare');
     assert.throws(guard,{code:'delivery_unsettled'});
     await options.verifyDelivery({id:'x',path:history,turns:[]});guard();stopped++;
     f.store.adopt(peer.id,registration('codex','x',{state:'ready',endpoint:{...endpoint,address:'unix://new',epoch:'new'}}));

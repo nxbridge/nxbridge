@@ -252,6 +252,24 @@ test('发送竞态保留不确定证据，未提交入站留给新上下文且�
   const notice=store.contextNotices(c.id)[0]!;assert.deepEqual(notice.unanswered,[seen.id]);assert.deepEqual(notice.uncertain,[sending.id]);
 });
 
+test('配对换代不把已答复、撤回或记账的请求列为欠答，仍报告未知投递',async t=>{
+  const {store,broker,c}=fixture(t);broker.enableRooms();
+  const x=store.register(window('codex','foreground',11)),pair=store.pair(c.id,x.id);
+  const task=(callId:string)=>store.accept(pair,c,callId,`c:${callId}`,undefined,undefined,'explicit',true);
+  const [answered,withdrawn,bookkept,open,unknown]=['已答复','已撤回','已记账','仍待回复','投递未知'].map(task);
+  for(const message of [answered,withdrawn,bookkept,open])store.transition(message!.id,'contextObserved');
+  store.claim(unknown!.id);store.transition(unknown!.id,'unknown','原始提交证据');
+  store.accept(pair,x,'实际答复','reply',answered!.id);
+  const requester=actor(store,c.id,'withdraw');
+  await broker.dispatch('send',{actor:requester,resolves:[withdrawn!.id]});
+  await broker.dispatch('send',{actor:actor(store,x.id,'bookkeeping'),resolves:[bookkept!.id]});
+  store.accept(pair,x,'已答复但投递仍未知','reply-to-unknown',unknown!.id);
+  store.register(window('codex','new',11));
+  const notice=store.contextNotices(c.id)[0]!;
+  assert.deepEqual(notice.unanswered,[open!.id]);
+  assert.deepEqual(notice.uncertain,[unknown!.id]);
+});
+
 test('两组配对可分别挂起问题，回答方切换保留请求和截止时间，提问方切换取消',t=>{
   const store=new Store(':memory:');t.after(()=>store.close());const questions=new Questions(store,DEFAULT_CONFIG);store.applyRotation=r=>questions.rotate(r);
   const c=store.register(window('claude','c',10)),x=store.register(window('codex','x',11)),c2=store.register(window('claude','c2',20)),x2=store.register(window('codex','x2',21));

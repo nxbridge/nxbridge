@@ -6,6 +6,7 @@ import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
+import type {AgyMemberScope} from '../hosts/agy/contracts.js';
 import type {CodexAdapter} from '../hosts/codex/adapter.js';
 import {CODEX_WAKE_MAX_ATTEMPTS,CODEX_WAKE_RETRY_MS} from '../hosts/codex/codex-wake.js';
 import {daemonRegistration} from '../hosts/codex/codex-daemon.js';
@@ -16,6 +17,7 @@ import {normalizedHome} from '../integration/hooks/session-bindings.js';
 import {processIdentity} from '../process/process.js';
 import {ROOM_WAKE_NOTICE,HEALTH_WAKE_NOTICE,ownChildrenWakeId,type Actor} from '../types.js';
 import type {RoomReceiveResult} from '../broker/rooms/runtime.js';
+import type {RoomServices} from '../broker/rooms/services.js';
 import type {BrokerHealthCoordinator} from '../broker/health/coordinator.js';
 import {fixture} from './support/broker-fixture.js';
 import {registration} from './support/registration.js';
@@ -383,6 +385,50 @@ async function pollRoom(f:ReturnType<typeof setup>){
   while(!runtime.handoffReady()&&performance.now()<deadline)await delay(5);
   assert.ok(runtime.handoffReady());
 }
+
+test('空闲旁观 Codex 只收到一条原文时，达到年龄阈值也会进入原生队列并可取件',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=setup(t,'claude',true,false,true),{sent,consume}=nativeQueue(f);
+  const target=f.store.rooms.members(f.room.id).find(member=>f.store.peer(member.peerId).host==='agy')!;
+  const original=f.store.rooms.accept({roomId:f.room.id,expectedRevision:f.room.revision,senderId:f.c.id,
+    callId:'one-passive-copy',body:'一条旁观原文',addressees:[{peerId:target.peerId,replyRequired:false}]}).message;
+  await pollRoom(f);
+  assert.equal(sent.length,0);
+  t.mock.timers.tick(30*60_000);
+  await pollRoom(f);
+  await pollRoom(f);
+  assert.equal(sent.length,1);
+  assert.equal(f.store.rooms.deliveryFor(original.id,f.x.id)?.attempts,0);
+  consume();
+  const output=await f.prompt(sent[0]!.input[0].text);
+  assert.match(output.hookSpecificOutput!.additionalContext,/room msgs\/notices pending/);
+  const picked=f.broker.receive({...f.actor,callId:'passive-pickup'}) as RoomReceiveResult;
+  assert.deepEqual(picked.messages.map(message=>message.message_id),[original.id]);
+});
+
+test('空闲旁观 AGY 的既有巡检使用当前阈值，忙碌时继续留在队列',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=setup(t,'claude',true),services=(f.broker as unknown as {roomServices:RoomServices}).roomServices;
+  const bystander=f.store.rooms.members(f.room.id).find(member=>f.store.peer(member.peerId).host==='agy')!;
+  const runtime=services.agy as unknown as {poll():void;run(scope:AgyMemberScope):Promise<void>};
+  const scheduled:AgyMemberScope[]=[];
+  const exactBatch=t.mock.method(f.store.rooms,'passiveWakeBatch');
+  t.mock.method(runtime,'run',async(scope:AgyMemberScope)=>{scheduled.push(scope);});
+  f.store.updatePeer(bystander.peerId,{state:'ready'});
+  const originals=Array.from({length:6},(_,index)=>f.send('passive-for-agy-'+index));
+  t.mock.timers.tick(60_000);
+  runtime.poll();await Promise.resolve();
+  assert.deepEqual(scheduled,[]);
+  f.broker.config.passiveWakeMinutes=1;
+  f.store.updatePeer(bystander.peerId,{state:'busy'});
+  runtime.poll();await Promise.resolve();
+  assert.deepEqual(scheduled,[]);
+  f.store.updatePeer(bystander.peerId,{state:'ready'});
+  runtime.poll();await Promise.resolve();
+  assert.deepEqual(scheduled,[{roomId:f.room.id,memberId:bystander.peerId,membershipId:bystander.id}]);
+  assert.equal(exactBatch.mock.callCount(),0,'普通巡检使用已读取的待投递列表');
+  assert.ok(originals.every(original=>f.store.rooms.deliveryFor(original.id,bystander.peerId)?.attempts===0));
+});
 
 for(const work of ['inbox','children'] as const)test('房间投递经原生队列协议只提交一次：'+work,async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});

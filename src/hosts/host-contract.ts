@@ -22,7 +22,10 @@ export interface RoomReceiptToken {id:string;anchor:string}
 
 export type DeliveryMessage=Message&{
   roomHeader?:string;
+  replyHint?:string;
   roomSystem?:boolean;
+
+  nativeUuid?:string;
   hint?:string;
   notice?:boolean;
   noticeSource?:string;

@@ -23,6 +23,7 @@ import { verifyCodexNativeGeneration, verifyDedicatedCodex } from './codex-isola
 import { codexThreadIdle } from './codex-thread-state.js';
 import {assertCodexFamilyWork,assertCodexRuntimeScope,assertCodexWorkIdle as idle,assertNoPendingCodexWork,codexThreadLoaded,durable,forgetAbsentChildControls,probeCodexChildWork,type CodexChildWorkControl} from './codex-runtime-work.js';
 import { prepareRestartProfile } from './codex-restart-profile.js';
+import type {CodexThread} from './adapter.js';
 import type { CodexServiceTierError } from './codex-service-tier.js';
 import { timeCodexRestart, traceCodexRestartMcpCleanup,traceCodexRestartReplacement } from './codex-restart-timing.js';
 import type {CodexRuntimeRoute} from './codex-lineage.js';
@@ -33,7 +34,8 @@ interface Runtime {endpoint:string;pid:number;procStart?:string}
 interface CodexStopOptions extends SessionProfileReadOptions {
   peer:Peer;endpoint:Endpoint;home:string;connect:(address:string)=>Promise<RpcClient>;guard:(stage?:'prepare')=>void;
   profileReadGuard?:()=>void;claimStop?:()=>void;
-  profile?:SessionProfile;inspect?:(address:string)=>Promise<RpcClient>;verifyDelivery?:(thread:any)=>Promise<void>;observeThread?:(thread:any)=>void;onStopped?:()=>void;onStopSubmitted?:()=>void;
+  profile?:SessionProfile;inspect?:(address:string)=>Promise<RpcClient>;verifyDelivery?:(thread:CodexThread,children?:readonly CodexThread[])=>Promise<void>;observeThread?:(thread:any)=>void;onStopped?:()=>void;onStopSubmitted?:()=>void;
+  deliveryChildren?:readonly string[];
   acquire?: (rpc:RpcClient,runtime:ManagedRuntime)=>Promise<SessionProfile>;
   borrowLostSocket?:(saved:ManagedRuntime,native:ProcessIdentity)=>Promise<RpcClient>;
   beforeStop?:()=>void|Promise<void>;
@@ -124,12 +126,15 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
 
   const acquired=await timeCodexRestart('acquire_subscription',()=>options.acquire?.(rpc,saved));
   const readThread=()=>timeCodexRestart('native_thread_check',()=>readCodexThread(rpc,id));
+  const readIdleThread=async()=>{const thread=await readThread();inspectThread(thread,true);return thread;};
   const live={thread:await readThread()};inspectThread(live.thread,true);await timeCodexRestart('terminal_proof_first',()=>durable(live.thread));
-  const inspectRuntimeScope=async()=>{
-    await timeCodexRestart('runtime_scope',()=>assertCodexRuntimeScope(rpc,id,{observed:loaded=>forgetAbsentChildControls(home,saved,threadId=>loaded.has(threadId)),
+  const prepareGuard=()=>guard('prepare');
+  const inspectRuntimeScope=async(phaseGuard:()=>void=guard,deliveryChildren?:readonly string[])=>{
+    const children=await timeCodexRestart('runtime_scope',()=>assertCodexRuntimeScope(rpc,id,{deliveryChildren,observed:loaded=>forgetAbsentChildControls(home,saved,threadId=>loaded.has(threadId)),
       ...(options.childControl?{probe:(threadId,metadata)=>probeCodexChildWork(home,saved,threadId,()=>codexThreadLoaded(rpc,threadId),
-        (method,beforeSend)=>options.childControl!(rpc,method,threadId,beforeSend),guard,metadata)}:{})}));
-    inspectThread(await readThread(),true);
+        (method,beforeSend)=>options.childControl!(rpc,method,threadId,beforeSend),phaseGuard,metadata)}:{})}));
+    const thread=await readIdleThread();
+    return{thread,children};
   };
   let owners:OwnedProcessRecord[]|undefined,mcpWorkload:ReturnType<typeof createMcpWorkload>|undefined,inspectWorkload:(()=>Promise<void>)|undefined;
   const prepareWorkload=async()=>{
@@ -146,11 +151,11 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
   };
   if(options.beforeCommit){
     if(!options.childControl)throw new BridgeError('native_work_unverified','没法检查这个后台 Codex 的子代理任务，这次没有重启。');
-    const family=()=>timeCodexRestart('family_precheck',()=>assertCodexFamilyWork(rpc,id,{home,runtime:saved,guard,childControl:options.childControl!}));
+    const family=()=>timeCodexRestart('family_precheck',()=>assertCodexFamilyWork(rpc,id,{home,runtime:saved,guard:prepareGuard,childControl:options.childControl!}));
     await family();await prepareWorkload();await inspectWorkload!();await options.beforeStop?.();
     await timeCodexRestart('acquire_restart_hold',()=>options.beforeCommit!());
 
-    live.thread=await family();await verify();await inspectWorkload!();await mcpWorkload!.recheck();guard();
+    live.thread=await family();await verify();await inspectWorkload!();await mcpWorkload!.recheck();prepareGuard();
   }
 
   const profileRead={deadline:options.deadline,signal:options.signal,guard:options.profileReadGuard??(()=>guard('prepare'))};
@@ -168,11 +173,13 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
   await timeCodexRestart('resume_prerequisites',()=>options.verifyResume?.(profile));
   const unloaded=live.thread.status?.type==='notLoaded';
   await verify();await assertNoPendingCodexWork(rpc,id,{allowUnloaded:unloaded});
-  const verified=await readThread();inspectThread(verified,true);
+  const checked=options.verifyDelivery&&options.deliveryChildren?.length
+    ?await inspectRuntimeScope(prepareGuard,options.deliveryChildren):{thread:await readIdleThread(),children:[]};
+  const verified=checked.thread;
   if(unloaded&&verified.status?.type!=='notLoaded')throw new BridgeError('session_busy','已卸载线程在停止核验期间重新加载，未停止运行时。');
   if(options.verifyDelivery){
     await timeCodexRestart('terminal_proof_final',()=>durable(verified));
-    await timeCodexRestart('delivery_proof',()=>options.verifyDelivery!(verified));
+    await timeCodexRestart('delivery_proof',()=>options.verifyDelivery!(verified,checked.children));
   }guard();
   let stopSubmitted=false,mcpCleanup:McpCleanupReceipt[]=[];
   try{

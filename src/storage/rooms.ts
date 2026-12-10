@@ -1,14 +1,15 @@
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {BridgeError} from '../shared/errors.js';
 import {validateMessageText} from '../shared/message-content.js';
 import type {Pair} from '../types.js';
 import type {CooperationMembership,Room,RoomAcceptance,RoomDelivery,RoomDeliveryKey,RoomDeliveryState,RoomKind,RoomMember,RoomMessage,
-  RoomSend,RoomTopic,RoomTopicRelease} from '../shared/room-model.js';
+  RoomSend,RoomTopic,RoomTopicRelease,RoomResolution,RoomReplyResolution} from '../shared/room-model.js';
 import {RoomTopics} from './room-topics.js';
 import {MediaLedger,messageAttachmentsProjection} from './media.js';
 import {statement} from './sql-statements.js';
 import {writeSetting} from './settings.js';
+import {openRoomReply,roomReplyKey,type RoomReplyFact} from './room-reply-facts.js';
 
 type Row=Record<string,unknown>;
 type Transaction=<T>(fn:()=>T)=>T;
@@ -24,9 +25,9 @@ export interface RoomOutboundActiveDelivery {
   membershipId:string;copies:readonly RoomOutboundActiveCopy[];
 }
 export interface RoomOutboundCopy {
-  messageId:string;topicId:string|null;peerId:string;addressed:0|1;
+  messageId:string;topicId:string|null;peerId:string;membershipId:string;addressed:0|1;
   replyRequired:0|1;replyOpen:0|1;repliedAt:number|null;replyMessageId:string|null;completed:0|1;
-  state:RoomDeliveryState;eligibility:'ready'|'deferred';activeDelivery:RoomOutboundActiveKind|null;
+  state:RoomDeliveryState;eligibility:'ready'|'deferred';attempts:number;epoch:string|null;activeDelivery:RoomOutboundActiveKind|null;resolution?:RoomReplyResolution;
 }
 export interface RoomOutboundFacts {
   recent:RoomOutboundCopy[];
@@ -36,22 +37,16 @@ export interface RoomOutboundFacts {
 export interface RoomReplyDuty {
   messageId:string;roomId:string;owingMemberId:string;owingMembershipId:string;waitingMemberId:string;waitingMembershipId:string;
 }
-
-export const noDirectClosure=`(m.topic_id IS NOT NULL OR NOT EXISTS (
-    SELECT 1 FROM room_messages closure JOIN work_topics closed ON closed.id=closure.topic_id
-    WHERE closure.room_id=m.room_id AND closure.in_reply_to=m.id AND closure.intent='close'
-      AND closure.sender_membership_id=m.sender_membership_id AND closed.closed_at IS NOT NULL
-  ))`;
 const replyDutySource=`FROM message_recipients d JOIN room_messages m ON m.id=d.message_id
   JOIN room_members owing ON owing.id=d.membership_id AND owing.left_at IS NULL
   JOIN room_members waiting ON waiting.id=m.sender_membership_id AND waiting.left_at IS NULL
-  JOIN rooms r ON r.id=d.room_id AND r.archived=0 LEFT JOIN work_topics t ON t.id=m.topic_id
-  WHERE d.reply_required=1 AND d.replied_at IS NULL AND d.eligibility='ready'
-  AND d.state NOT IN ('refused','expired') AND t.closed_at IS NULL
-  AND ${noDirectClosure}`;
+  JOIN rooms r ON r.id=d.room_id AND r.archived=0 WHERE ${openRoomReply}`;
+const replyCallKey=(senderId:string,actorScope:string,callId:string)=>'roomReplyCall:'+createHash('sha256').update(JSON.stringify([senderId,actorScope,callId])).digest('hex');
+interface ReplyCall {roomId:string;membershipId:string;requestKey:string;resolutions:RoomResolution[]}
+interface ResolutionTarget {messageId:string;memberId:string;fact:RoomReplyFact;result:RoomResolution}
 export interface LegacyDeliveryOrigin {sessionId:string;configHome?:string}
 interface LegacyDeliveryRetirement extends LegacyDeliveryOrigin {
-  membershipId:string;attempts:number;epoch:string|null;updatedAt:number;promoted?:true;
+  membershipId:string;attempts:number;epoch:string|null;updatedAt:number;promoted?:true;retired?:true;
 }
 export interface RoomPromotionHold {
   message_id:string;member_id:string;state:RoomDeliveryState;reason:'native_pending'|'retirement_unverified';
@@ -88,8 +83,114 @@ export function canTransitionDelivery(before:RoomDeliveryState,state:RoomDeliver
 export class RoomLedger {
   readonly topics:RoomTopics;
   constructor(private db:DatabaseSync,private transaction:Transaction,private media:MediaLedger,
-    private legacyContext:(copy:RoomDelivery,requireRetired:boolean)=>LegacyDeliveryOrigin|undefined){
+    private legacyContext:(copy:RoomDelivery,requireRetired:boolean)=>LegacyDeliveryOrigin|undefined,
+    private onPairResponded:(messageId:string)=>void){
     this.topics=new RoomTopics(db,transaction);
+  }
+
+  private replyFact(messageId:string):RoomReplyFact{
+    const row=statement(this.db,'SELECT value FROM settings WHERE key=?').get(roomReplyKey(messageId));
+    return row?JSON.parse(String(row.value)) as RoomReplyFact:{};
+  }
+
+  savedResolutions(messageId:string):RoomResolution[]|undefined{return this.replyFact(messageId).resolutions;}
+  replyPolicy(messageId:string){return this.replyFact(messageId).policy;}
+
+  replyResolution(delivery:Pick<RoomDelivery,'messageId'|'membershipId'|'replyRequired'|'repliedAt'>,fact?:RoomReplyFact):RoomReplyResolution|undefined{
+    if(delivery.repliedAt!==null)return 'answered';
+    if(!delivery.replyRequired)return;
+    fact??=this.replyFact(delivery.messageId);
+    if(fact.bookkeeping?.includes(delivery.membershipId))return 'resolved_without_message';
+    if(fact.winner&&fact.winner!==delivery.membershipId)return 'satisfied_by_peer';
+    if(fact.withdrawn)return 'withdrawn';
+  }
+
+  resolutionVisible(roomId:string,memberId:string,message:RoomMessage,bodyless:boolean):boolean{
+    if(message.roomId!==roomId||this.membership(roomId,message.senderId)?.id!==message.senderMembershipId)return false;
+    if(bodyless&&message.senderMembershipId===memberId)return true;
+    const copy=this.delivery({messageId:message.id,membershipId:memberId});
+    return !!copy?.addressed&&copy.replyRequired&&copy.eligibility==='ready';
+  }
+
+  private resolutionTargets(room:Room,sender:RoomMember,ids:readonly string[],addressed:ReadonlyMap<string,boolean>|undefined,
+    explicit:boolean):ResolutionTarget[]{
+    const targets:ResolutionTarget[]=[];
+    for(const messageId of new Set(ids)){
+      const original=this.message(messageId),bodyless=!addressed;
+      const fail=()=>new BridgeError('reply_resolution_unavailable','此编号的回复义务不属于当前成员，或已经结束。');
+      if(!original||!this.resolutionVisible(room.id,sender.id,original,bodyless)){if(explicit)throw fail();continue;}
+      const own=original.senderMembershipId===sender.id;
+      const wrongRecipient=addressed&&!addressed.has(original.senderId);
+      if(wrongRecipient&&explicit)throw new BridgeError('reply_recipient_required','请将答复同时发给所解决请求的原发件人。');
+      const status:RoomResolution['status']=own?'withdrawn':bodyless?'resolved_without_message':'answered';
+      const open=statement(this.db,`SELECT 1 FROM room_messages m JOIN message_recipients d ON d.message_id=m.id
+        JOIN room_members recipient ON recipient.id=d.membership_id AND recipient.left_at IS NULL
+        WHERE m.id=? AND (? IS NULL OR d.membership_id=?) AND ${openRoomReply} LIMIT 1`).get(messageId,own?null:sender.id,own?null:sender.id);
+      const fact=this.replyFact(messageId);
+      if(!open){
+        const copy=this.delivery({messageId,membershipId:sender.id});
+        const closed=original.topicId!==null&&this.topic(original.topicId)?.closedAt!=null;
+        if(bodyless||!copy||!(this.replyResolution(copy,fact)||copy.state==='responded'||closed)){
+          if(explicit)throw fail();
+          continue;
+        }
+        targets.push({messageId,memberId:sender.id,fact,result:{message_id:messageId,status:'already_resolved'}});
+      }else{
+        if(bodyless&&!own&&!(original.topicId===null&&(room.kind==='pair'||this.promotedPairOriginal(room.id,messageId,sender.id))))
+          throw new BridgeError('reply_body_required','此请求需要带正文的答复。');
+        targets.push({messageId,memberId:sender.id,fact,
+          result:{message_id:messageId,status:wrongRecipient?'requester_not_addressed':status}});
+      }
+    }
+    return targets;
+  }
+
+  private recordAnswer(messageId:string,membershipId:string,answerId:string,now:number,pairResponse:boolean):void{
+    const copy=statement(this.db,`UPDATE message_recipients SET replied_at=?,reply_message_id=?
+      WHERE message_id=? AND membership_id=? AND replied_at IS NULL RETURNING state,evidence,error`)
+      .get(now,answerId,messageId,membershipId) as Pick<RoomDelivery,'state'|'evidence'|'error'>|undefined;
+
+    if(pairResponse&&(copy?.state==='runtimeQueued'||copy?.state==='contextObserved')){
+      const responded=this.transition({messageId,membershipId},'responded',{
+        evidence:copy.evidence??undefined,error:copy.error??undefined,now});
+      if(responded)this.onPairResponded(messageId);
+    }
+  }
+
+  private applyResolutions(targets:readonly ResolutionTarget[],now:number,answerId?:string,pairResponse=false):RoomResolution[]{
+    for(const target of targets){
+      const {messageId,memberId,fact,result}=target;
+      if(result.status==='already_resolved'||result.status==='requester_not_addressed')continue;
+      if(result.status==='answered')this.recordAnswer(messageId,memberId,answerId!,now,pairResponse);
+      else if(result.status==='withdrawn')fact.withdrawn=true;
+      else (fact.bookkeeping??=[]).push(memberId);
+      if(fact.policy==='any'&&result.status!=='withdrawn')fact.winner=memberId;
+      if(result.status!=='answered'||fact.winner)writeSetting(this.db,roomReplyKey(messageId),fact);
+    }
+    return targets.map(target=>target.result);
+  }
+
+  resolveOnly(roomId:string,sender:RoomMember,callId:string,actorScope:string,legacyCallId:string,requestKey:string,ids:()=>readonly string[]):RoomResolution[]{
+    return this.transaction(()=>{
+      const room=this.activeRoom(roomId);
+      if(this.membership(roomId,sender.peerId)?.id!==sender.id)throw membershipChanged();
+      const key=replyCallKey(sender.peerId,actorScope,callId),legacyKey=replyCallKey(sender.peerId,'',legacyCallId);
+      const row=statement(this.db,'SELECT value FROM settings WHERE key=?').get(key)??
+        (room.kind==='room'?statement(this.db,'SELECT value FROM settings WHERE key=?').get(legacyKey):undefined);
+      if(row){
+        const saved=JSON.parse(String(row.value)) as ReplyCall;
+        if(saved.roomId!==roomId||saved.membershipId!==sender.id||saved.requestKey!==requestKey)throw keyConflict();
+        return saved.resolutions;
+      }
+      if(this.messageByCall(sender.peerId,callId,actorScope)||room.kind==='room'&&this.messageByCall(sender.peerId,legacyCallId))throw keyConflict();
+      const result=this.applyResolutions(this.resolutionTargets(room,sender,ids(),undefined,true),Date.now());
+      writeSetting(this.db,key,{roomId,membershipId:sender.id,requestKey,resolutions:result} satisfies ReplyCall);
+      return result;
+    });
+  }
+
+  assertNoResolutionCall(senderId:string,callId:string,actorScope:string):void{
+    if(statement(this.db,'SELECT 1 FROM settings WHERE key=?').get(replyCallKey(senderId,actorScope,callId)))throw keyConflict();
   }
 
   room(id:string):Room|undefined{
@@ -151,10 +252,7 @@ export class RoomLedger {
   openTopicOwedReplies(roomId:string,membershipId:string,topicId:string,senderIds:readonly string[],excludeMessageId?:string|null):{id:string;senderId:string}[]{
     if(!senderIds.length)return[];
     return statement(this.db,`SELECT d.message_id,m.sender_id FROM message_recipients d JOIN room_messages m ON m.id=d.message_id
-      LEFT JOIN work_topics t ON t.id=m.topic_id
-      WHERE d.room_id=? AND d.membership_id=? AND m.topic_id=? AND d.eligibility='ready'
-      AND d.reply_required=1 AND d.replied_at IS NULL AND d.state NOT IN ('refused','expired')
-      AND t.closed_at IS NULL AND ${noDirectClosure}
+      WHERE d.room_id=? AND d.membership_id=? AND m.topic_id=? AND ${openRoomReply}
       AND m.sender_id IN (SELECT value FROM json_each(?))
       ${excludeMessageId?'AND d.message_id<>?':''}
       ORDER BY m.accepted_order DESC LIMIT 5`)
@@ -236,16 +334,36 @@ export class RoomLedger {
       return this.room(pairId)!;
     });
   }
+  private retirements(messageId:string):Record<string,LegacyDeliveryRetirement>{
+    const row=statement(this.db,'SELECT value FROM settings WHERE key=?').get(legacyDeliveryKey(messageId));
+    const saved=row?JSON.parse(String(row.value)) as LegacyDeliveryRetirement|Record<string,LegacyDeliveryRetirement>|null:undefined;
+    return saved&&typeof saved.membershipId==='string'?{[saved.membershipId]:saved as LegacyDeliveryRetirement}:saved as Record<string,LegacyDeliveryRetirement>??{};
+  }
   private savedRetirement(copy:RoomDelivery):LegacyDeliveryRetirement|undefined{
-    const row=statement(this.db,'SELECT value FROM settings WHERE key=?').get(legacyDeliveryKey(copy.messageId));
-    const saved=row?JSON.parse(String(row.value)) as LegacyDeliveryRetirement|null:undefined;
+    const saved=this.retirements(copy.messageId)[copy.membershipId];
     if(saved?.membershipId===copy.membershipId&&saved.attempts===copy.attempts&&saved.epoch===copy.epoch&&saved.updatedAt===copy.updatedAt)return saved;
   }
   recordVerifiedRetirement(copy:RoomDelivery,origin:LegacyDeliveryOrigin):void{
-    this.saveRetirement(copy,origin);
+    const previous=this.savedRetirement(copy);
+    if(previous?.promoted&&previous.sessionId!==origin.sessionId)return;
+    this.saveRetirement(copy,origin,{retired:true});
   }
-  private saveRetirement(copy:RoomDelivery,origin:LegacyDeliveryOrigin,promoted?:true):void{
-    writeSetting(this.db,legacyDeliveryKey(copy.messageId),{...origin,membershipId:copy.membershipId,attempts:copy.attempts,epoch:copy.epoch,updatedAt:copy.updatedAt,promoted});
+  isRetiredUnknown(copy:RoomDelivery,sessionId:string|null):boolean{
+    const saved=this.savedRetirement(copy);
+    return copy.state==='unknown'&&!!sessionId&&saved?.retired===true&&saved.sessionId===sessionId;
+  }
+  retainedUnknownFacts(membershipId:string,sessionId:string|null,limit=5):{ids:string[];total:number}{
+    const copies=statement(this.db,"SELECT * FROM message_recipients WHERE membership_id=? AND state='unknown' ORDER BY rowid").all(membershipId)
+      .map(deliveryFrom).filter(copy=>this.isRetiredUnknown(copy,sessionId));
+    return{ids:copies.slice(0,limit).map(copy=>copy.messageId),total:copies.length};
+  }
+  private saveRetirement(copy:RoomDelivery,origin:LegacyDeliveryOrigin,flags:{promoted?:true;retired?:true}={}):void{
+    const saved=this.retirements(copy.messageId),previous=this.savedRetirement(copy);
+
+    const source=previous?.promoted?{sessionId:previous.sessionId,configHome:previous.configHome}:
+      {sessionId:origin.sessionId,configHome:origin.configHome??previous?.configHome};
+    saved[copy.membershipId]={...previous,...source,membershipId:copy.membershipId,attempts:copy.attempts,epoch:copy.epoch,updatedAt:copy.updatedAt,...flags};
+    writeSetting(this.db,legacyDeliveryKey(copy.messageId),saved);
   }
   private promotionPlan(roomId:string,mode:'join'|'adopt'='adopt'):{hold?:RoomPromotionHold;preserved:{copy:RoomDelivery;origin:LegacyDeliveryOrigin}[]}{
     const preserved:{copy:RoomDelivery;origin:LegacyDeliveryOrigin}[]=[];
@@ -270,7 +388,7 @@ export class RoomLedger {
     if(hold)throw new BridgeError('room_promotion_pending',`旧原生投递 ${hold.message_id} 仍为 ${hold.state}，`+
       (hold.reason==='native_pending'?'仍在提交或入队，待原生确认。':'尚无证据确认原投递上下文已退役，暂不升级。'));
 
-    for(const {copy,origin} of preserved)this.saveRetirement(copy,origin,true);
+    for(const {copy,origin} of preserved)this.saveRetirement(copy,origin,{promoted:true});
 
     statement(this.db,`UPDATE room_members SET legacy_role=(SELECT p.host FROM peers p WHERE p.id=room_members.peer_id)
       WHERE room_id=? AND left_at IS NULL`).run(room.id);
@@ -379,7 +497,8 @@ export class RoomLedger {
     if(!row||keyedOnly&&row.request_key===null)return;
     if(row.room_id!==roomId||row.sender_membership_id!==membershipId||row.request_key!==requestKey)throw keyConflict();
     const message=messageFrom(row);
-    return{message,deliveries:this.deliveries(message.id),reused:true};
+    const resolutions=this.savedResolutions(message.id);
+    return{message,deliveries:this.deliveries(message.id),reused:true,...(resolutions?{resolutions}:{})};
   }
   history(roomId:string,{before,limit=100}:{before?:number;limit?:number}={}):RoomMessage[]{
     return statement(this.db,'SELECT '+messageFields+' FROM room_messages m WHERE m.room_id=?'+
@@ -401,16 +520,21 @@ export class RoomLedger {
       ') ORDER BY m.accepted_order DESC LIMIT 3').all(membershipId,after,...topics).map(messageFrom):[];
     return [...related,...operator].sort((left,right)=>left.order-right.order);
   }
-  recoveryIds(roomId:string,membershipId:string):{recent:string[];outstanding:string[]}{
+  recoveryIds(roomId:string,membershipId:string):{recent:string[];outstanding:string[];outstandingMore:number}{
     const recent=statement(this.db,`SELECT m.id FROM room_messages m
       LEFT JOIN message_recipients d ON d.message_id=m.id AND d.membership_id=?
       WHERE m.room_id=? AND (m.sender_membership_id=? OR d.eligibility='ready')
       ORDER BY m.accepted_order DESC LIMIT 5`).all(membershipId,roomId,membershipId);
+    const outstandingWhere=`WHERE d.membership_id=? AND ${openRoomReply}`;
     const outstanding=statement(this.db,`SELECT d.message_id FROM message_recipients d JOIN room_messages m ON m.id=d.message_id
-      LEFT JOIN work_topics t ON t.id=m.topic_id
-      WHERE d.membership_id=? AND d.eligibility='ready' AND d.reply_required=1 AND d.replied_at IS NULL
-      AND d.state NOT IN ('refused','expired') AND t.closed_at IS NULL AND ${noDirectClosure} ORDER BY m.accepted_order DESC LIMIT 8`).all(membershipId);
-    return{recent:recent.map(row=>row.id as string),outstanding:outstanding.map(row=>row.message_id as string)};
+      ${outstandingWhere} ORDER BY m.accepted_order DESC LIMIT 8`).all(membershipId);
+    const total=statement(this.db,`SELECT COUNT(*) AS count FROM message_recipients d JOIN room_messages m ON m.id=d.message_id
+      ${outstandingWhere}`).get(membershipId) as {count:number}|undefined;
+    return{
+      recent:recent.map(row=>row.id as string),
+      outstanding:outstanding.map(row=>row.message_id as string),
+      outstandingMore:Math.max(0,(total?.count??0)-outstanding.length),
+    };
   }
   recoveryMessage(roomId:string,membershipId:string,messageId:string):RoomMessage|undefined{
     const row=statement(this.db,'SELECT '+messageFields+` FROM room_messages m
@@ -428,11 +552,13 @@ export class RoomLedger {
   deliveries(messageId:string):RoomDelivery[]{
     return statement(this.db,'SELECT * FROM message_recipients WHERE message_id=? ORDER BY rowid').all(messageId).map(deliveryFrom);
   }
-  contextDeliveries(membershipId:string):RoomDelivery[]{
+  contextDeliveries(membershipId:string,includePairUpdates=false):RoomDelivery[]{
     return statement(this.db,`SELECT d.* FROM message_recipients d JOIN room_messages m ON m.id=d.message_id
       WHERE d.membership_id=? AND (d.state IN ('sending','unknown') OR
-        d.reply_required=1 AND d.replied_at IS NULL AND d.state IN ('runtimeQueued','contextObserved','held'))
-      ORDER BY m.accepted_order`).all(membershipId).map(deliveryFrom);
+        (d.state IN ('runtimeQueued','contextObserved','held') AND (
+          (${openRoomReply}) OR (? AND d.reply_required=0 AND d.replied_at IS NULL AND d.eligibility='ready')
+        )))
+      ORDER BY m.accepted_order`).all(membershipId,Number(includePairUpdates)).map(deliveryFrom);
   }
   delivery(key:RoomDeliveryKey):RoomDelivery|undefined{
     const row=statement(this.db,'SELECT * FROM message_recipients WHERE message_id=? AND membership_id=?').get(key.messageId,key.membershipId);
@@ -443,6 +569,13 @@ export class RoomLedger {
       JOIN rooms r ON r.id=d.room_id WHERE d.message_id=? AND d.peer_id=? AND m.left_at IS NULL AND r.archived=0`).get(messageId,peerId);
     return row?deliveryFrom(row):undefined;
   }
+  pairReplyFacts(messageId:string,peerId:string){
+    const row=statement(this.db,`SELECT d.* FROM message_recipients d JOIN rooms r ON r.id=d.room_id AND r.kind='pair'
+      WHERE d.message_id=? AND d.peer_id=?`).get(messageId,peerId);
+    if(!row)return;
+    const copy=deliveryFrom(row);
+    return{resolution:this.replyResolution(copy),replyMessageId:copy.replyMessageId,repliedAt:copy.repliedAt};
+  }
   pending(peerId?:string):RoomDelivery[]{return this.pendingDeliveries(peerId,false);}
   pendingGroup(peerId?:string):RoomDelivery[]{return this.pendingDeliveries(peerId,true);}
   outboundFacts(roomId:string,senderMembershipId:string,active?:RoomOutboundActiveDelivery):RoomOutboundFacts{
@@ -450,14 +583,12 @@ export class RoomLedger {
 
     const row=statement(this.db,`WITH copies AS (
       SELECT m.id AS message_id,m.accepted_order,m.topic_id,d.peer_id,d.membership_id,d.addressed,
-        d.reply_required,d.replied_at,d.state,d.eligibility,d.attempts,d.delivery_epoch,
-        (d.reply_required=1 AND d.replied_at IS NULL AND d.state NOT IN ('refused','expired')
-          AND t.closed_at IS NULL AND ${noDirectClosure}) AS reply_open
+        d.reply_required,d.replied_at,d.reply_message_id,d.state,d.eligibility,d.attempts,d.delivery_epoch,
+        (${openRoomReply}) AS reply_open
       FROM room_messages m JOIN rooms r ON r.id=m.room_id AND r.kind='room' AND r.archived=0
       JOIN room_members sender ON sender.id=m.sender_membership_id AND sender.left_at IS NULL
       JOIN message_recipients d ON d.message_id=m.id AND d.eligibility IN ('ready','deferred')
       JOIN room_members recipient ON recipient.id=d.membership_id AND recipient.left_at IS NULL
-      LEFT JOIN work_topics t ON t.id=m.topic_id
       WHERE m.room_id=? AND m.sender_membership_id=?
     ), classified AS MATERIALIZED (
       SELECT copies.*,CASE
@@ -479,16 +610,16 @@ export class RoomLedger {
     )
     SELECT (
       SELECT json_group_array(json_object('messageId',c.message_id,'topicId',c.topic_id,'peerId',c.peer_id,
-        'addressed',c.addressed,'state',c.state,'eligibility',c.eligibility,
-        'activeDelivery',a.kind,'completed',c.completed,'replyRequired',c.reply_required,
-        'replyOpen',c.reply_open,'repliedAt',c.replied_at,'replyMessageId',(
+        'membershipId',c.membership_id,'addressed',c.addressed,'state',c.state,'eligibility',c.eligibility,
+        'attempts',c.attempts,'epoch',c.delivery_epoch,'activeDelivery',a.kind,'completed',c.completed,'replyRequired',c.reply_required,
+        'replyOpen',c.reply_open,'repliedAt',c.replied_at,'replyMessageId',CASE WHEN c.reply_required=1 THEN c.reply_message_id ELSE (
           SELECT reply.id FROM room_messages reply
           JOIN message_recipients visible ON visible.message_id=reply.id AND visible.membership_id=? AND visible.eligibility='ready'
           WHERE reply.room_id=? AND reply.accepted_order>c.accepted_order
             AND reply.sender_membership_id=c.membership_id AND reply.intent<>'operator'
             AND reply.reply_source='explicit' AND (reply.in_reply_to=c.message_id OR reply.original_reply_to=c.message_id)
           ORDER BY reply.accepted_order DESC LIMIT 1
-        )) ORDER BY c.accepted_order DESC,c.membership_id)
+        ) END) ORDER BY c.accepted_order DESC,c.membership_id)
       FROM latest JOIN classified c ON c.message_id=latest.message_id
       LEFT JOIN active_copies a ON a.message_id=c.message_id AND a.membership_id=c.membership_id
     ) AS recent, (
@@ -501,8 +632,29 @@ export class RoomLedger {
       )
     ) AS active_totals`).get(roomId,senderMembershipId,JSON.stringify(active?.copies??[]),active?.membershipId??null,
       senderMembershipId,roomId)!;
+    const recent=JSON.parse(row.recent as string) as RoomOutboundCopy[],facts=new Map<string,RoomReplyFact>();
+    for(const copy of recent)if(copy.replyRequired){
+      const fact=facts.get(copy.messageId)??this.replyFact(copy.messageId);
+      facts.set(copy.messageId,fact);
+      copy.resolution=this.replyResolution({...copy,replyRequired:true},fact);
+    }
     const activeTotals=JSON.parse(row.active_totals as string);
-    return{recent:JSON.parse(row.recent as string),totals:JSON.parse(row.totals as string),...(activeTotals.length?{activeTotals}:{})};
+    return{recent,totals:JSON.parse(row.totals as string),...(activeTotals.length?{activeTotals}:{})};
+  }
+  passiveWakeBatch(membershipId:string,batch:{epoch:string;claims:readonly {id:string;attempts:number}[];injecting:boolean}):{count:number;oldestAt:number|null}{
+
+    const row=statement(this.db,`SELECT count(DISTINCT d.message_id) AS count,min(m.created_at) AS oldestAt
+      FROM json_each(?) AS claim
+      CROSS JOIN message_recipients d ON d.message_id=json_extract(claim.value,'$.id') AND d.membership_id=?
+      CROSS JOIN room_messages m ON m.id=d.message_id
+      JOIN room_members member ON member.id=d.membership_id AND member.room_id=d.room_id
+      JOIN rooms r ON r.id=member.room_id
+      WHERE member.left_at IS NULL AND r.kind='room' AND r.archived=0 AND r.paused=0
+      AND d.eligibility='ready' AND d.addressed=0 AND m.intent<>'operator' AND (m.broadcast=0 OR m.intent='close')
+      AND d.delivery_epoch=? AND d.attempts=json_extract(claim.value,'$.attempts')
+      AND (d.state='contextObserved' OR ?=1 AND d.state='sending')`)
+      .get(JSON.stringify(batch.claims),membershipId,batch.epoch,Number(batch.injecting))!;
+    return{count:row.count as number,oldestAt:row.oldestAt as number|null};
   }
   oldestOutgoing(roomId:string,senderMembershipId:string,cutoff:number,recipients:Record<string,boolean>):OutstandingDeliveryFact|undefined{
 
@@ -530,7 +682,7 @@ export class RoomLedger {
       ORDER BY m.accepted_order`).all(peerId).map(row=>({delivery:deliveryFrom(row),message:pendingMessageFrom(row)}));
   }
 
-  pendingGroupProjection(peerId:string,membershipId:string,limit=5):{total:number;addressed:number;operator:number;items:RoomPendingActivity[]}{
+  pendingGroupProjection(peerId:string,membershipId:string,limit=5,order:'summary'|'operator-first'='summary'):{total:number;addressed:number;operator:number;items:RoomPendingActivity[]}{
     const counts=statement(this.db,`SELECT count(*) AS total,
       coalesce(sum(CASE WHEN d.addressed=1 THEN 1 ELSE 0 END),0) AS addressed,
       coalesce(sum(CASE WHEN d.addressed=0 AND m.intent='operator' THEN 1 ELSE 0 END),0) AS operator
@@ -547,7 +699,7 @@ export class RoomLedger {
       JOIN rooms r ON r.id=d.room_id AND r.kind='room' AND r.archived=0 AND r.paused=0
       JOIN room_messages m ON m.id=d.message_id
       WHERE d.peer_id=? AND d.membership_id=? AND d.eligibility='ready' AND d.state='accepted'
-      ORDER BY CASE WHEN d.addressed=1 OR m.intent='operator' THEN 0 ELSE 1 END,m.accepted_order LIMIT ?`)
+      ORDER BY CASE WHEN ${order==='operator-first'?"m.intent='operator'":"d.addressed=1 OR m.intent='operator'"} THEN 0 ELSE 1 END,m.accepted_order LIMIT ?`)
       .all(peerId,membershipId,limit).map(row=>({delivery:deliveryFrom(row),message:pendingMessageFrom(row)}));
     return{total,addressed,operator,items};
   }
@@ -561,6 +713,7 @@ export class RoomLedger {
   accept(input:RoomSend,now=Date.now()):RoomAcceptance{
     return this.transaction(()=>{
       const intent=input.intent??'message',contentType=input.contentType??'text',attachments=input.attachments??[];
+      this.assertNoResolutionCall(input.senderId,input.callId,input.actorScope??'');
       if(input.requestKey!==undefined){
         const sender=this.membership(input.roomId,input.senderId);
         if(!sender)throw membershipChanged();
@@ -576,7 +729,8 @@ export class RoomLedger {
           previous.attachments.length!==attachments.length||previous.attachments.some((a,i)=>a.ref!==attachments[i]?.ref)||previous.inReplyTo!==(input.inReplyTo??null)||
           previous.via!==(input.via??null)||previous.intent!==intent||!!previous.broadcast!==!!input.broadcast||addressed.length!==address.size||
           addressed.some(d=>address.get(d.peerId)!==d.replyRequired))throw keyConflict();
-        return{message:previous,deliveries,reused:true};
+        const resolutions=this.savedResolutions(previous.id);
+        return{message:previous,deliveries,reused:true,...(resolutions?{resolutions}:{})};
       }
       if((contentType==='text_images')!==(attachments.length>0))throw new BridgeError('invalid_attachments','消息内容与附件引用不匹配。');
       validateMessageText(input.body,contentType==='text_images');
@@ -593,7 +747,14 @@ export class RoomLedger {
       if(input.inReplyTo&&(!original||original.roomId!==room.id||
         room.kind==='pair'&&(!duty&&!ownClosure||intent==='close'&&!!original.topicId&&original.topicId!==topicId)||
         room.kind==='room'&&intent!=='operator'&&original.topicId!==null&&original.topicId!==topicId))throw replyInvalid(room.kind,input.inReplyTo);
-      if(input.topic)this.topics.apply(room.id,input.topic,now);
+      const exactParent=original&&input.replySource!=='auto'&&intent!=='operator'&&input.body.trim()&&!input.via;
+
+      if(input.topic?.reopen&&!input.topic.close)this.topics.apply(room.id,input.topic,now);
+      const targets=this.resolutionTargets(room,sender,input.resolves??(exactParent?[original.id]:[]),
+        address,input.resolves!==undefined);
+      const pairReply=room.kind==='pair'&&exactParent&&!input.resolves&&duty?.addressed&&!duty.replyRequired&&duty.eligibility==='ready'&&
+        members.some(member=>member.id===original.senderMembershipId&&address.has(member.peerId));
+      if(input.topic&&(!input.topic.reopen||input.topic.close))this.topics.apply(room.id,input.topic,now);
       const id=randomUUID();
       const result=statement(this.db,`INSERT INTO room_messages(id,room_id,sender_id,sender_membership_id,body,content_type,intent,broadcast,topic_id,
         in_reply_to,reply_source,via,actor_scope,call_id,created_at,request_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -605,12 +766,15 @@ export class RoomLedger {
         addressed,reply_required,state,eligibility,updated_at) VALUES(?,?,?,?,?,?,'accepted',?,?)`);
       for(const member of recipients)put.run(id,room.id,member.id,member.peerId,Number(address.has(member.peerId)),
         Number(address.get(member.peerId)===true),deferred.has(member.id)?'deferred':'ready',now);
-      if(duty&&intent!=='operator'&&(room.kind==='pair'||duty.replyRequired&&duty.addressed)){
-        statement(this.db,`UPDATE message_recipients SET replied_at=?,reply_message_id=?
-          WHERE message_id=? AND membership_id=? AND replied_at IS NULL`).run(now,id,duty.messageId,duty.membershipId);
-        if(room.kind==='pair'&&intent==='close')this.transition(duty,'responded',{evidence:'搭档明确关联结案',now});
-      }
-      return{message:this.message(id)!,deliveries:this.deliveries(id),reused:false};
+
+      const pairResponse=room.kind==='pair'&&!input.via&&!!input.body.trim()&&
+        intent!=='operator'&&(intent==='message'||input.resolves!==undefined);
+      const resolutions=this.applyResolutions(targets,now,id,pairResponse);
+      if(pairReply)this.recordAnswer(duty.messageId,duty.membershipId,id,now,pairResponse);
+      if(input.replyPolicy||resolutions.length)writeSetting(this.db,roomReplyKey(id),{
+        ...(input.replyPolicy?{policy:input.replyPolicy}:{}),...(resolutions.length?{resolutions}:{})
+      } satisfies RoomReplyFact);
+      return{message:this.message(id)!,deliveries:this.deliveries(id),reused:false,...(resolutions.length?{resolutions}:{})};
     });
   }
 

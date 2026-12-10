@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import test from 'node:test';
 import type {Actor,Peer} from '../types.js';
 import type {Store} from '../storage/store.js';
-import {roomHeader} from '../broker/rooms/presentation.js';
+import {receivedRoomMessage,roomHeader} from '../broker/rooms/presentation.js';
 import {fixture,lifecycle} from './support/broker-fixture.js';
 import {registration} from './support/registration.js';
 
@@ -15,7 +15,91 @@ function memberActor(store:Store,peer:Peer,callId:string):Actor{
   return{host:peer.host,sessionId:peer.sessionId!,memberId:peer.id,callId,...(binding?{binding:{key:binding.key,epoch:binding.epoch}}:{})};
 }
 
-for(const continueFirst of [false,true])test('升级前的私人配对任务可以结案，原文不会放出：'+continueFirst,t=>{
+test('多人任选一人作答，明确的批量请求原子提交且未知投递独立保留',async t=>{
+  const {broker,store,c,x}=fixture(t),rooms=broker.enableRooms();
+  const g=store.register(registration('agy','group-gemini')),y=store.register(registration('codex','group-observer'));
+  const ledger=store.rooms,room=ledger.create([c.id,x.id,g.id,y.id]);
+  const send=(peer:Peer,callId:string,message:string,rest:Partial<Parameters<typeof rooms.send>[0]>={})=>
+    rooms.send({actor:memberActor(store,peer,callId),message,...rest});
+  const one=send(c,'first','第一个独立请求',{to:[x.id,g.id],reply_expected:true}).message;
+  const two=send(c,'second','同话题的另一请求',{to:[x.id,g.id],reply_expected:true,in_reply_to:one.id}).message;
+  const named=send(c,'named','必须由指定成员作答',{to:[x.id,g.id,y.id],required_responders:[x.id,g.id],in_reply_to:one.id}).message;
+  const unknown=ledger.deliveryFor(one.id,x.id)!;
+  assert.ok(ledger.claim(unknown,'unknown-era'));
+  const before=ledger.transition(unknown,'unknown',{evidence:'原始提交证据'})!;
+  assert.equal(ledger.replyPolicy(one.id),'any');assert.equal(ledger.replyPolicy(named.id),'named');
+  assert.equal(receivedRoomMessage(store,one,before).reply_policy,'any');
+  assert.match(roomHeader(store,one,before),/ reply_expected=any(?:[ ;]|\])/);
+  assert.equal(ledger.deliveryFor(named.id,y.id)?.replyRequired,false);
+  const wrong={to:y.id,in_reply_to:one.id};
+  const misaddressed=send(x,'wrong-shorthand','讨论中的答复',wrong);
+  assert.deepEqual(misaddressed.resolutions,[{message_id:one.id,status:'requester_not_addressed'}]);
+  assert.deepEqual(send(x,'wrong-shorthand','讨论中的答复',wrong).resolutions,misaddressed.resolutions);
+  const answer={to:c.id,in_reply_to:two.id,resolves:[one.id,named.id]};
+  const count=ledger.history(room.id).length;
+  const only={actor:memberActor(store,x,'text-required'),message:'',resolves:[one.id]};
+  assert.throws(()=>rooms.resolveOnly({...only,in_reply_to:one.id}),{code:'resolution_address_reference'});
+  assert.throws(()=>rooms.resolveOnly(only),{code:'reply_body_required'});
+  assert.throws(()=>send(c,'required-mismatch','指定成员未收信',{to:x.id,required_responders:[g.id]}),{code:'required_responders_not_addressed'});
+  assert.throws(()=>send(x,'wrong-target','答复送错对象',{...answer,to:y.id}),{code:'reply_recipient_required'});
+  assert.throws(()=>send(y,'not-authorized','旁听不能结清',{...answer}),{code:'unknown_reply'});
+  assert.throws(()=>send(x,'invalid-batch','其中一条不存在',{...answer,resolves:[one.id,'q-00000000']}),{code:'unknown_reply'});
+  assert.equal(ledger.history(room.id).length,count);
+  assert.deepEqual(ledger.delivery(before),before);
+  const [first,late,repeated]=await Promise.all([
+    Promise.resolve().then(()=>send(x,'atomic','同时回答两条',answer)),
+    Promise.resolve().then(()=>send(g,'late','提交稍晚的补充答复',{to:c.id,in_reply_to:one.id,resolves:[one.id]})),
+    Promise.resolve().then(()=>send(x,'atomic','同时回答两条',{...answer,resolves:[named.id,one.id]})),
+  ]);
+  assert.deepEqual(late.resolutions,[{message_id:one.id,status:'already_resolved'}]);
+  assert.equal(ledger.message(late.message.id)?.body,'提交稍晚的补充答复');
+  assert.equal(first.message.id,repeated.message.id);assert.equal(repeated.reused,true);
+  assert.deepEqual(first.resolutions,repeated.resolutions);
+  assert.deepEqual(new Set(first.resolutions?.map(row=>row.message_id)),new Set([one.id,named.id]));
+  const after=ledger.delivery(before)!;
+  assert.deepEqual({...after,repliedAt:null,replyMessageId:null},before);
+  assert.ok(after.repliedAt);assert.equal(after.replyMessageId,first.message.id);
+  assert.equal(after.repliedAt,first.message.createdAt);
+  assert.equal(ledger.pendingGroup(x.id).some(copy=>copy.messageId===one.id),false);
+  assert.equal(ledger.replyResolution(ledger.deliveryFor(one.id,g.id)!),'satisfied_by_peer');
+  assert.equal(ledger.deliveryFor(one.id,g.id)?.repliedAt,null);
+  assert.deepEqual(send(g,'late-shorthand','过后补充',{in_reply_to:one.id}).resolutions,
+    [{message_id:one.id,status:'already_resolved'}]);
+  assert.equal(ledger.deliveryFor(two.id,x.id)?.repliedAt,null);
+  assert.equal(ledger.deliveryFor(named.id,g.id)?.repliedAt,null);
+  const view=ledger.outboundFacts(room.id,one.senderMembershipId);
+  assert.equal(view.recent.find(copy=>copy.messageId===one.id&&copy.peerId===x.id)?.resolution,'answered');
+  assert.equal(view.recent.find(copy=>copy.messageId===one.id&&copy.peerId===x.id)?.replyMessageId,first.message.id);
+  assert.equal(view.recent.find(copy=>copy.messageId===one.id&&copy.peerId===g.id)?.replyMessageId,null);
+  assert.equal(receivedRoomMessage(store,one,ledger.deliveryFor(one.id,g.id)!).reply_resolution,'satisfied_by_peer');
+  assert.throws(()=>rooms.resolveOnly(only),{code:'reply_resolution_unavailable'});
+  assert.throws(()=>rooms.resolveOnly({actor:memberActor(store,x,'atomic'),message:'',resolves:[one.id]}),{code:'idempotency_conflict'});
+  assert.throws(()=>send(x,'atomic','同时回答两条',{...answer,resolves:[two.id]}),{code:'idempotency_conflict'});
+  const noTo=send(g,'shorthand','准确回复父请求',{in_reply_to:named.id});
+  assert.equal(ledger.deliveryFor(named.id,g.id)?.replyMessageId,noTo.message.id);
+  ledger.leave(room.id,x.id);ledger.join(room.id,x.id);
+  assert.throws(()=>send(x,'after-rejoin','旧资格不能继承',{to:c.id,resolves:[two.id]}),{code:'unknown_reply'});
+});
+
+for(const explicit of [true,false])test('重开真实话题时答复记录和话题状态同一事务提交：'+explicit,t=>{
+  const {broker,store,c,x}=fixture(t),rooms=broker.enableRooms(),g=store.register(registration('agy','reopen-observer'));
+  const ledger=store.rooms,room=ledger.create([c.id,x.id,g.id]);
+  const task=rooms.send({actor:memberActor(store,c,'request'),to:x.id,message:'请核验',reply_expected:true}).message;
+  rooms.send({actor:memberActor(store,c,'close'),to:'all',in_reply_to:task.id,message:'暂停处理',close_topic:true});
+  const closed=ledger.topic(task.topicId!)!;
+  assert.equal(closed.roomId,room.id);
+  assert.ok(closed.closedAt);
+  const input={actor:memberActor(store,x,'reopen'),in_reply_to:task.id,message:'已核验',...(explicit?{resolves:[task.id]}:{})};
+  assert.throws(()=>rooms.send({...input,resolves:[task.id,g.id]}),{code:'unknown_reply'});
+  assert.deepEqual(ledger.topic(task.topicId!),closed);
+  const answer=rooms.send(input);
+  assert.equal(answer.message.topicId,task.topicId);
+  assert.deepEqual(answer.resolutions,[{message_id:task.id,status:'answered'}]);
+  assert.equal(ledger.topic(task.topicId!)?.closedAt,null);
+  assert.equal(ledger.deliveryFor(task.id,x.id)?.replyMessageId,answer.message.id);
+});
+
+for(const continueFirst of [false,true])test('升级前的私人任务只关闭实际话题，原文不向新成员放出：'+continueFirst,t=>{
   const {broker,store,c,x}=fixture(t),rooms=broker.enableRooms(),pair=store.pair(c.id,x.id);
   const original=broker.send({actor:memberActor(store,c,'old-task'),message:'旧配对的私人任务',reply_expected:true},false);
   const privateRecord=store.rooms.message(original.message_id)!;
@@ -25,7 +109,15 @@ for(const continueFirst of [false,true])test('升级前的私人配对任务可�
   store.rooms.join(pair.id,watcher.id);
   const close={actor:memberActor(store,x,'close-original'),to:'all',in_reply_to:privateRecord.id,close_topic:true,message:'任务已完成'};
   assert.throws(()=>rooms.send({...close,actor:memberActor(store,watcher,'cannot-close')}),
-    {code:'room_topic_required'});
+    {code:'unknown_reply'});
+  if(!continueFirst){
+    assert.throws(()=>rooms.send(close),{code:'legacy_reply_use_resolves'});
+    assert.deepEqual(rooms.resolveOnly({actor:close.actor,message:'',resolves:[privateRecord.id]}).resolutions,
+      [{message_id:privateRecord.id,status:'resolved_without_message'}]);
+    assert.deepEqual(store.rooms.history(pair.id),[privateRecord]);
+    assert.deepEqual(store.rooms.topics.replyTopics(pair.id,privateRecord.id),[]);
+    return;
+  }
   let topicId:string|null|undefined,heldId:string|undefined;
   if(continueFirst){
     const first=rooms.send({actor:memberActor(store,x,'continue-original'),to:c.id,in_reply_to:privateRecord.id,message:'继续处理旧任务'});
@@ -52,7 +144,7 @@ for(const continueFirst of [false,true])test('升级前的私人配对任务可�
     {code:'room_topic_required'});
 });
 
-test('原请求人结案会撤下旧配对欠答，不伪造对方已经回复',t=>{
+test('原请求人撤回旧配对欠答时保留原文与投递结果',t=>{
   const {broker,store,c,x}=fixture(t),rooms=broker.enableRooms(),pair=store.pair(c.id,x.id);
   const {message_id}=broker.send({actor:memberActor(store,c,'reply-needed'),message:'请完成旧任务',reply_expected:true},false);
   store.transition(message_id,'contextObserved','原生结果确认');
@@ -61,8 +153,10 @@ test('原请求人结案会撤下旧配对欠答，不伪造对方已经回复',
   store.rooms.join(pair.id,participant.id);
   assert.deepEqual(store.rooms.owedReplies(pair.id,x.id,[c.id]),[message_id]);
   assert.deepEqual(store.rooms.replyDuties({owingMemberId:x.id}).map(duty=>duty.messageId),[message_id]);
-  const done=rooms.send({actor:memberActor(store,c,'drop-old-task'),to:'all',in_reply_to:message_id,close_topic:true,message:'这项工作撤销'});
-  assert.equal(done.message.intent,'close');
+  const done=rooms.resolveOnly({actor:memberActor(store,c,'drop-old-task'),message:'',resolves:[message_id]});
+  assert.deepEqual(done.resolutions,[{message_id,status:'withdrawn'}]);
+  assert.throws(()=>rooms.send({actor:memberActor(store,c,'drop-old-task'),message:'另发消息',to:x.id}),{code:'idempotency_conflict'});
+  assert.equal(store.rooms.history(pair.id).length,1);
   assert.deepEqual(store.rooms.owedReplies(pair.id,x.id,[c.id]),[]);
   assert.deepEqual(store.rooms.replyDuties({owingMemberId:x.id}),[]);
   const original=store.rooms.deliveryFor(message_id,x.id);

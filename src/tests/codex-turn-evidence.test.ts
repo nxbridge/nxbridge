@@ -1,9 +1,11 @@
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {appendFileSync,renameSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
-import {readCodexTurnEvidence} from '../hosts/codex/codex-turn-evidence.js';
+import {readCodexRoomHookEvidence,readCodexTurnEvidence} from '../hosts/codex/codex-turn-evidence.js';
 import {temporary} from './support/temporary.js';
+import {codexRoomHookFingerprint,codexRoomHookFrame} from '../shared/codex-room-hook-frame.js';
 
 const session='native-session',base=Date.parse('2026-11-23T12:00:00.000Z');
 const row=(n:number,payload:unknown,type='response_item',metadata?:unknown)=>({timestamp:new Date(base+n).toISOString(),type,payload,metadata});
@@ -23,6 +25,140 @@ function fixture(t:TestContext,sessionId=session){
   const read=()=>readCodexTurnEvidence(file,sessionId);
   return{file,meta,append,read};
 }
+
+test('PostToolUse 原文只由后续同轮采样证明，普通工具正文、压缩及回滚不能冒充',async t=>{
+  const f=fixture(t),turn='hook-native-turn',anchor=randomUUID(),token={id:randomUUID(),anchor};
+  const frame=codexRoomHookFrame({room_id:randomUUID(),room_receipt:token,
+    messages:[{message_id:anchor}]});
+  const carrier=(n:number,turn_id=turn,provenance:object={type:'tool'},kind='hooks.additional_context',metadata:object={})=>row(n,{
+    type:'message',role:'developer',id:'hook-item',content:[{type:'input_text',text:'本地通知\n\n'+frame}],
+    internal_chat_message_metadata_passthrough:{turn_id,content_item_kinds:[kind],content_item_metadata:[{provenance}]},
+  },'response_item',{history_sequence:n,sampled_through_sequence:1,...metadata});
+  const sample=(n:number,sampled:number,turn_id=turn,type='function_call')=>row(n,{
+    type,name:'lookup',call_id:'call-'+n,internal_chat_message_metadata_passthrough:{turn_id},
+  },'response_item',{history_sequence:n,sampled_through_sequence:sampled});
+
+  f.append(start(1,turn),sample(3,1),carrier(4,turn,{type:'tool'},'tool.result'),carrier(5,turn,{type:'user'}),
+    carrier(6,turn,{type:'tool'},'hooks.additional_context',{client_authored:true}),sample(8,7));
+  assert.equal((await f.read()).roomHooks,undefined);
+  f.append(carrier(9),sample(10,8),sample(11,10,'other'),row(12,{type:'function_call_output',output:frame},'response_item',
+    {history_sequence:12,sampled_through_sequence:11}));
+  assert.equal((await f.read()).roomHooks,undefined);
+  f.append(row(13,{},'compacted'),sample(15,14));
+  assert.equal((await f.read()).roomHooks,undefined);
+  f.append(carrier(16),sample(18,17,turn,'tool_search_call'));
+  const proved=(await f.read()).roomHooks;
+  assert.equal(proved?.length,1);
+  assert.deepEqual(proved?.map(proof=>[proof.token,proof.fingerprint,proof.turnId,proof.carrier,proof.historySequence,proof.sampledThroughSequence]),
+    [[token,codexRoomHookFingerprint(frame),turn,'mcp',16,17]]);
+  f.append(row(19,{},'compacted'),end(20,turn));
+  assert.deepEqual((await f.read()).roomHooks,proved);
+  f.append(event(21,'thread_rolled_back',turn));
+  assert.equal((await f.read()).roomHooks,undefined);
+});
+
+function hookRows(n:number,turnId:string,tokenId=randomUUID(),source:object={type:'tool'}){
+  const anchor=randomUUID(),token={id:tokenId,anchor},roomId=randomUUID(),messageIds=[anchor,randomUUID()];
+  const frame=codexRoomHookFrame({room_id:roomId,room_receipt:token,messages:messageIds.map(message_id=>({message_id}))});
+  const hook=row(n,{type:'message',role:'developer',id:'hook-'+n,content:[{type:'input_text',text:frame}],
+    internal_chat_message_metadata_passthrough:{turn_id:turnId,content_item_kinds:['hooks.additional_context'],content_item_metadata:[{provenance:source}]}},
+  'response_item',{history_sequence:n});
+  const sample=(seq:number,sampled=n,scope=turnId)=>row(seq,{type:'reasoning',internal_chat_message_metadata_passthrough:{turn_id:scope}},
+    'response_item',{history_sequence:seq,sampled_through_sequence:sampled});
+  return{hook,sample,token,roomId,messageIds,fingerprint:codexRoomHookFingerprint(frame)};
+}
+
+test('全量钩子核对越过尾部窗口并保留已采样的领件，轮次和压缩不影响已核验回执',async t=>{
+  const f=fixture(t),early=hookRows(2,'early'),other=hookRows(4,'early'),late=hookRows(92,'late',undefined,{type:'harness',hook:true});
+  const tokens=new Set([late.token.id,early.token.id,randomUUID()]);
+  f.append(start(1,'early'),early.hook,early.sample(3),other.hook,other.sample(5),end(6,'early'));
+  const pad=JSON.stringify(row(8,{type:'function_call_output',output:'x'.repeat(128*1024)}))+'\n';
+  appendFileSync(f.file,pad.repeat(72),'utf8');
+  for(let i=0;i<10;i++)f.append(start(10+2*i,'next-'+i),end(11+2*i,'next-'+i));
+  f.append(row(90,{},'compacted'),start(91,'late'),late.hook,late.sample(93),end(94,'late'));
+  t.mock.method(performance,'now',()=>0);
+
+  const tail=await f.read();
+  assert.equal(tail.caughtUp,true);
+  assert.deepEqual(tail.roomHooks?.map(frame=>frame.token),[late.token]);
+  const first=await readCodexRoomHookEvidence(f.file,session,tokens);
+  assert.equal(first.caughtUp,false);
+  assert.equal(first.bytesRead,8*1024*1024);
+  assert.deepEqual(first.roomHooks.map(frame=>frame.token),[early.token]);
+  const reversed=new Set([...tokens].reverse()),done=await readCodexRoomHookEvidence(f.file,session,reversed);
+  assert.equal(done.caughtUp,true);
+  assert.deepEqual(done.roomHooks.map(frame=>[frame.token,frame.roomId,frame.turnId,frame.fingerprint,frame.messageIds,frame.carrier,frame.sampledThroughSequence]),[
+    [early.token,early.roomId,'early',early.fingerprint,early.messageIds,'mcp',2],
+    [late.token,late.roomId,'late',late.fingerprint,late.messageIds,'command',92],
+  ]);
+  assert.equal((await readCodexRoomHookEvidence(f.file,session,tokens)).bytesRead,0);
+  assert.deepEqual((await readCodexRoomHookEvidence(f.file,session,new Set([other.token.id]))).roomHooks.map(frame=>frame.token),[other.token]);
+});
+
+test('全量钩子核对跨批持有候选，但完整行与同轮采样前不确认回执',async t=>{
+  const f=fixture(t),early=hookRows(2,'active'),tokens=new Set([early.token.id]);
+  f.append(start(1,'active'),early.hook,early.sample(3,2,'foreign'),early.sample(4,1));
+  const pad=JSON.stringify(row(5,{type:'function_call_output',output:'x'.repeat(128*1024)}))+'\n';
+  appendFileSync(f.file,pad.repeat(72),'utf8');
+  const sampling=JSON.stringify(early.sample(6));
+  const offset=sampling.length-10;
+  appendFileSync(f.file,sampling.slice(0,offset),'utf8');
+  t.mock.method(performance,'now',()=>0);
+  const read=()=>readCodexRoomHookEvidence(f.file,session,tokens);
+  const first=await read(),partial=await read();
+  assert.equal(first.caughtUp,false);
+  assert.equal(partial.caughtUp,false);
+  assert.deepEqual(partial.roomHooks,[]);
+  appendFileSync(f.file,sampling.slice(offset)+'\n','utf8');
+  f.append(end(7,'active'));
+  const complete=await read();
+  assert.equal(complete.caughtUp,true);
+  assert.deepEqual(complete.roomHooks.map(frame=>frame.token),[early.token]);
+  assert.equal((await readCodexRoomHookEvidence(f.file,session,tokens,()=>false)).status,'unavailable');
+  renameSync(f.file,f.file+'.old');f.append(f.meta,start(8,'replacement'),end(9,'replacement'));
+  const fresh=await read();
+  assert.equal(fresh.caughtUp,true);
+  assert.deepEqual(fresh.roomHooks,[]);
+});
+
+test('全量钩子核对在损坏和未知超大记录后保持缺席未知',async t=>{
+  for(const gap of ['{"broken":\n',JSON.stringify(row(2,{type:'message',role:'developer',text:'x'.repeat(4*1024*1024)}))+'\n']){
+    const f=fixture(t),proof=hookRows(4,'new'),tokens=new Set([proof.token.id]);
+    appendFileSync(f.file,gap,'utf8');
+    f.append(start(3,'new'),proof.hook,proof.sample(5),end(6,'new'));
+    const read=()=>readCodexRoomHookEvidence(f.file,session,tokens);
+    let evidence=await read();
+    for(let i=0;i<20&&evidence.bytesRead;i++)evidence=await read();
+    assert.equal(evidence.status,'supported');
+    assert.equal(evidence.bytesRead,0);
+    assert.equal(evidence.caughtUp,false);
+    assert.match(evidence.reason??'',/损坏|边界/);
+    assert.deepEqual(evidence.roomHooks.map(frame=>frame.token),[proof.token]);
+  }
+});
+
+test('全量钩子核对撤销被中止轮次的回执，并限制同一令牌占用的空间',async t=>{
+  const f=fixture(t),abort=hookRows(2,'aborted'),retained=hookRows(6,'kept'),other=hookRows(40,'other');
+  f.append(start(1,'aborted'),abort.hook,abort.sample(3),event(4,'turn_aborted','aborted'),
+    start(5,'kept'),retained.hook,retained.sample(7),end(8,'kept'));
+  const tokens=new Set([abort.token.id,retained.token.id,other.token.id]);
+  const read=()=>readCodexRoomHookEvidence(f.file,session,tokens);
+  const before=await read();
+  assert.equal(before.caughtUp,true);
+  assert.deepEqual(before.roomHooks.map(frame=>frame.token),[retained.token]);
+
+  f.append(start(9,'variants'));
+  for(let i=10;i<36;i+=2){
+    const variant=hookRows(i,'variants',retained.token.id);
+    f.append(variant.hook,variant.sample(i+1));
+  }
+  f.append(end(36,'variants'),start(39,'other'),other.hook,other.sample(41),end(42,'other'));
+  const limited=await read();
+  assert.equal(limited.caughtUp,false);
+  assert.match(limited.reason??'',/变体/);
+  assert.equal(limited.roomHooks.filter(frame=>frame.token.id===retained.token.id).length,8);
+  assert.ok(limited.roomHooks.some(frame=>frame.token.id===other.token.id));
+});
 
 test('原生提交编号保留同轮的后续用户输入，原生子通知不成为用户输入',async t=>{
   const f=fixture(t);

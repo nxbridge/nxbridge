@@ -73,6 +73,18 @@ export function formatPendingHintLine(projection:PendingInboxProjection):string{
   return`unread (${counts}): ${summary}`;
 }
 
+
+export function codexRoomHookPointer(store:Store,roomId:string,page:ReturnType<Store['rooms']['pendingGroupProjection']>,taken:number,budget:number):string|undefined{
+  const count=page.total-taken;
+  if(!count)return;
+  const ids=page.items.slice(taken,taken+DEFAULT_LIMIT).map(item=>shortRoomMessageId(store,roomId,item.message.id));
+  while(ids.length){
+    const tip=`nxbridge: ${count} more room messages not shown (${ids.join(', ')}); call receive_messages.`;
+    if(Buffer.byteLength(tip)<=budget)return tip;
+    ids.pop();
+  }
+}
+
 function isPendingProjection(value:unknown):value is PendingInboxProjection{
   return !!value&&typeof value==='object'&&typeof (value as PendingInboxProjection).total==='number'&&Array.isArray((value as PendingInboxProjection).items);
 }

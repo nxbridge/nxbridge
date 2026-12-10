@@ -191,22 +191,67 @@ test('按时间补证跨越旧回执后的长输出，轮换或同文件重写�
 test('回收补证无法及时定位早先轮次时，尾部正向回执仍可用但不能证明缺席',async t=>{
   const file=path.join(temporary(t),'suffix-receipt.jsonl'),id='suffix-receipt';
   const append=(rows:unknown[])=>appendFileSync(file,rows.map(value=>JSON.stringify(value)+'\n').join(''),'utf8');
+  const since=Date.parse('2026-11-26T10:05:00Z'),token={id:'one',anchor:'received'},later={id:'two',anchor:'received'};
   append([{type:'session_meta',payload:{id}},{type:'event_msg',payload:{type:'task_started',turn_id:'old'},timestamp:'2026-11-26T10:00:00Z'},
     {type:'response_item',payload:{type:'function_call',name:'receive_messages',namespace:'claude',call_id:'outside'}},
-    {type:'response_item',payload:{type:'function_call_output',call_id:'outside',output:{messages:[{message_id:'outside-budget'}]}}}]);
+    {type:'response_item',payload:{type:'function_call_output',call_id:'outside',output:{messages:[{message_id:'outside-budget'}]}}},
+    {type:'response_item',payload:{type:'function_call',name:'send_message',namespace:'claude',call_id:'conflict'}}]);
   const text='a'.repeat(1024*1024);
   for(let chunk=0;chunk<34;chunk++)append([{type:'event_msg',payload:{type:'agent_reasoning',text}}]);
   append([
-    {type:'response_item',payload:{type:'function_call',name:'receive_messages',namespace:'claude',call_id:'latest'}},
-    {type:'response_item',payload:{type:'function_call_output',call_id:'latest',output:{messages:[{message_id:'received'}]}}},
+    {type:'response_item',payload:{type:'function_call',name:'receive_messages',namespace:'mcp__claude',call_id:'latest'}},
+    {type:'response_item',payload:{type:'function_call_output',call_id:'latest',name:'receive_messages',namespace:'claude',output:[
+      {type:'input_text',text:JSON.stringify({room_receipt:token,messages:[{message_id:'received'}],notices:[{notice_id:'notice'}]})},
+      {type:'input_text',text:JSON.stringify({room_receipt:later,messages:[{message_id:'received'}]})},
+      {type:'input_text',text:JSON.stringify({messages:[{message_id:'received'}]})},
+    ]}},
+    {type:'response_item',payload:{type:'function_call',name:'receive_messages',namespace:'claude',call_id:'conflict'}},
+    {type:'response_item',payload:{type:'function_call_output',call_id:'conflict',output:{messages:[{message_id:'duplicate-call'}]}}},
   ]);
+  const pairs=(result:Awaited<ReturnType<typeof catchUpCodexHistory>>)=>result.receipts.map(value=>[value.messageId,value.roomReceipt]);
+  const recent=[['received',token],['notice',token],['received',later],['received',undefined]];
 
   t.mock.method(performance,'now',()=>0);
   try{
-    const result=await catchUpCodexHistory(file,id,Date.parse('2026-11-26T10:05:00Z'));
-    assert.deepEqual(result.receipts.map(value=>value.messageId),['received']);
+    const result=await catchUpCodexHistory(file,id,since);
+    assert.deepEqual(pairs(result),[...recent,['duplicate-call',undefined]]);
     assert.equal(result.complete,false);assert.equal(result.cursor,undefined);
+    const middle=await catchUpCodexHistory(file,id,since);
+    assert.equal(middle.complete,false);assert.ok(middle.cursor);
+    assert.deepEqual(pairs(middle),[['outside-budget',undefined],...recent]);
+    appendFileSync(file,'{"type":','utf8');
+    const overlapping=await catchUpCodexHistory(file,id,since);
+    assert.equal(overlapping.complete,false);
+    assert.deepEqual(pairs(overlapping),[['outside-budget',undefined],...recent]);
+    appendFileSync(file,'"event_msg","payload":{"type":"task_completed"}}\n','utf8');
+    const complete=await catchUpCodexHistory(file,id,since);
+    assert.equal(complete.complete,true);
+    assert.deepEqual(pairs(complete),[['outside-budget',undefined],...recent]);
   }finally{t.mock.restoreAll();}
+});
+
+test('持久回执接受 Claude 工具的原生命名空间并拒绝不符的显式结果',async t=>{
+  const dir=temporary(t),id='tool-namespaces',meta={type:'session_meta',payload:{id}},callId='call';
+  const cases=[
+    ['receive_messages','mcp__claude','mcp__claude__receive_messages',undefined,true],
+    ['mcp__claude__read_messages',undefined,'read_messages','mcp__claude',true],
+    ['receive_messages','claude',undefined,'mcp__claude',true],
+    ['receive_messages','other',undefined,undefined,false],
+    ['mcp__claude__receive_messages','other',undefined,undefined,false],
+    ['receive_messages','claude','receive_messages','other',false],
+    ['receive_messages','claude',undefined,'other',false],
+    ['receive_messages','mcp__claude','read_messages','claude',false],
+    ['read_messages','claude','mcp__other__read_messages',undefined,false],
+  ] as const;
+  for(const [index,[name,namespace,outputName,outputNamespace,valid]] of cases.entries()){
+    const file=path.join(dir,String(index)+'.jsonl');
+    const rows=[meta,{type:'response_item',payload:{type:'function_call',call_id:callId,name,namespace}},
+      {type:'response_item',payload:{type:'function_call_output',call_id:callId,name:outputName,namespace:outputNamespace,output:{messages:[{message_id:'native'}]}}}];
+    writeFileSync(file,rows.map(row=>JSON.stringify(row)).join('\n')+'\n','utf8');
+    const evidence=await readCodexHistory(file,id);
+    assert.equal(evidence.complete,true,String(index));
+    assert.deepEqual(evidence.receipts.map(receipt=>receipt.messageId),valid?['native']:[],String(index));
+  }
 });
 
 test('旧版修复扫描检查点保留跨批调用配对，缓存被释放后仍可继续验证',async t=>{
@@ -270,10 +315,10 @@ test('普通输出按旧版解码结果保留检查点，跨块与缓存释放�
   };
   const dir=temporary(t),file=path.join(dir,'ordinary-checkpoint.jsonl'),sessionId='ordinary-checkpoint',turnId='ordinary-turn';
   const rows:any[]=[{type:'session_meta',payload:{id:sessionId}},{type:'event_msg',payload:{type:'task_started',turn_id:turnId}}];
-  const calls=new Map<string,{count:number;receive:boolean;turnId:string}>(),outputs=new Map<string,{count:number;ids:string[];itemId:string;afterCall:boolean}>(),receipts:any[]=[];
+  const calls=new Map<string,{count:number;receive:boolean;turnId:string;tool?:'receive_messages'}>(),outputs=new Map<string,{count:number;ids:string[];itemId:string;afterCall:boolean}>(),receipts:any[]=[];
   const call=(id:string,receive:boolean,name?:string)=>{
     rows.push({type:'response_item',payload:{type:'function_call',call_id:id,name:name??(receive?'receive_messages':'exec_command'),namespace:receive?'claude':'functions'}});
-    calls.set(id,{count:(calls.get(id)?.count??0)+1,receive,turnId});
+    calls.set(id,{count:(calls.get(id)?.count??0)+1,receive,turnId,...(receive?{tool:'receive_messages' as const}:{})});
   };
   const output=(id:string,value:unknown,extra:Record<string,unknown>={},valid=true)=>{
     rows.push({type:'response_item',payload:{type:'function_call_output',call_id:id,output:value,...extra}});

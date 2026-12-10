@@ -20,7 +20,7 @@ import {pairLoss,type PairLoss} from './pair-loss.js';
 import {requireMemberEnabled} from '../member-control.js';
 import {formationLaunchPending} from '../rooms/formation-activation.js';
 
-export interface SendIntent {actor:Actor;message:string;to?:string|string[];in_reply_to?:string;auto_reply_to?:string;auto_reply_text?:string;reply_expected?:boolean;close_topic?:boolean;image_refs?:string[];intent?:'progress';roomRequestKey?:string}
+export interface SendIntent {actor:Actor;message:string;to?:string|string[];in_reply_to?:string;auto_reply_to?:string;auto_reply_text?:string;reply_expected?:boolean;close_topic?:boolean;image_refs?:string[];intent?:'progress';roomRequestKey?:string;resolves?:string[];required_responders?:string[]}
 
 export function selectionMessageId(value:unknown):string|undefined{
   const receipt=value as {message_id?:unknown;persisted?:boolean;status?:string}|undefined;

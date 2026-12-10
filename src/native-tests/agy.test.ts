@@ -543,7 +543,7 @@ test('AGY 真实二进制：隔离 HOME 下 --add-dir PreInvocation 轮中钩子
 
   const held: { messageId: string; code: string }[] = [];
   const runtime = new AgyRoomRuntime(store, { ...DEFAULT_CONFIG, agyBinary: executable }, adapter, {
-    shouldWake: () => true,
+    wakeWork: work => work,
     wake: () => {},
     hookConfig: () => ({ entry: cliEntry, home: nxhome, node: process.execPath }),
     render: async (_open, originals) => ({

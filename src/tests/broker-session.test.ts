@@ -75,3 +75,32 @@ test('MCP 身份注册覆盖慢恢复，保留有界等待且不重放注册或�
   }
   const ordinary=session.request('status'),expired=assert.rejects(ordinary,{code:'timeout'});await Promise.resolve();await Promise.resolve();t.mock.timers.tick(15001);await expired;
 });
+
+test('带 deadline 且未设 timeout 的 brokerCall 按完整剩余预算等待，且客户端断连可由服务端 socket 感知',async t=>{
+  const home=temporary(t);await ensureHome(home);
+  let releaseAbort!:()=>void;
+  const abortHold=new Promise<void>(resolve=>{releaseAbort=resolve;});
+  let observedDisconnected=false;
+  const server=await listenBroker(home,async(method,_params,socket)=>{
+    if(method==='slow.hook'){
+      await delay(2200);
+      return{ok:true,connected:!socket.destroyed&&socket.writable};
+    }
+    if(method==='abort.hook'){
+      const deadline=Date.now()+2000;
+      while(!socket.destroyed&&socket.writable&&Date.now()<deadline)await delay(10);
+      observedDisconnected=socket.destroyed||!socket.writable;
+      releaseAbort();
+      return{ok:false};
+    }
+    return{};
+  });
+  t.after(server.close);
+
+  const slow=await brokerCall<{ok:boolean;connected:boolean}>('slow.hook',{}, {home,start:false,deadline:performance.now()+3500});
+  assert.deepEqual(slow,{ok:true,connected:true});
+
+  await assert.rejects(brokerCall('abort.hook',{}, {home,start:false,timeout:120,deadline:performance.now()+3500}),{code:'timeout'});
+  await abortHold;
+  assert.equal(observedDisconnected,true,'客户端超时断连后，服务端必须能检测到 socket 已不可写/销毁');
+});

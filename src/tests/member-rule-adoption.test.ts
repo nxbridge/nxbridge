@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {appendFileSync,readFileSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import test,{type TestContext} from 'node:test';
 import {RoomInstructions,type MemberRulesComposer} from '../broker/rooms/instructions.js';
@@ -13,6 +14,7 @@ import {codexSessionAnchor} from '../integration/hooks/hook-output.js';
 import {temporary} from './support/temporary.js';
 import {MEMBER_RULES,composeMemberRules,familySection} from '../integration/member-rules.js';
 import {memberRulesHeader} from '../shared/member-rule-text.js';
+import {memberRulesPullFingerprint,type MemberRulesPull} from '../shared/member-rule-pull.js';
 import {modelStatus} from '../integration/mcp/model-output.js';
 import {processIdentity} from '../process/process.js';
 
@@ -35,6 +37,95 @@ function full(rules:RoomInstructions,peer:Peer,startedAt=Date.now()){
   return rules.prepareCodex(peer,'SessionStart',startedAt,startedAt+10000,200000)!;
 }
 function confirmFull(f:ReturnType<typeof setup>){f.rules.confirmCodex(full(f.rules,f.x).delivery);}
+
+test('无启动回执的 Codex 从状态首项取规则，整份结果经同轮采样后才采用',async t=>{
+  const f=setup(t),home=f.broker.home,actor={host:'codex',memberId:f.x.id,sessionId:f.x.sessionId,callId:'pull-rules'};
+  Object.assign(f.broker.adapters,{agy:new AgyAdapter(home,{},async()=>{throw new Error('此夹具不启动原生后台。');})});
+  f.broker.installRoomSupport(MEMBER_RULES);
+  f.store.rooms.join(f.pair.id,f.store.register(registration('codex','third')).id);
+  const hint=await f.broker.dispatch('hook',{hook_event_name:'PostToolUse',session_id:f.x.sessionId,actor,
+    context_key:process.pid+':test:'+f.x.sessionId,nxbridge_rule_output_started_at:Date.now()}) as {
+      hookSpecificOutput?:{additionalContext:string};nxbridge_member_rules?:unknown};
+  assert.equal(hint.nxbridge_member_rules,undefined);
+  const context=hint.hookSpecificOutput?.additionalContext??'';
+  assert.match(context,/call claude.status \+ read member_rules in full/);
+  assert.ok(Buffer.byteLength(context)<=2500);
+  const status=()=>f.broker.dispatch('status',{actor,model_view:true}) as Promise<{member_rules?:MemberRulesPull;room_id?:string}>;
+  const first=await status(),packet=first.member_rules!;
+  assert.equal(Object.keys(first)[0],'member_rules');
+  assert.equal(first.room_id,f.pair.id);
+  assert.equal(packet.model_family,'gpt');
+  assert.equal(packet.text,memberRulesHeader(MEMBER_RULES.MEMBER_RULES_REVISION)+composeMemberRules('codex','gpt'));
+  assert.equal(readFileSync(packet.path,'utf8'),packet.text);
+  assert.ok(context.includes(JSON.stringify(packet.path)));
+  assert.deepEqual((await status()).member_rules,packet);
+  assert.equal((await f.broker.dispatch('status',{actor}) as {member_rules?:unknown}).member_rules,undefined);
+
+  const file=path.join(home,'rule-pull.jsonl'),timestamp=new Date().toISOString(),turnId='pull-rules-turn';
+  const record=(type:string,payload:unknown,metadata?:unknown)=>JSON.stringify({timestamp,type,payload,metadata})+'\n';
+  const item=(payload:unknown,history_sequence:number,sampled_through_sequence?:number)=>
+    record('response_item',payload,{history_sequence,sampled_through_sequence});
+  const tool=(call_id:string,namespace='mcp__claude')=>({type:'function_call',call_id,name:'status',namespace});
+  const output=(call_id:string,result:MemberRulesPull)=>({type:'function_call_output',call_id,
+    output:[{type:'input_text',text:'Wall time: 0.0001 seconds\nOutput:'},{type:'input_text',text:JSON.stringify({member_rules:result})}]});
+  writeFileSync(file,record('session_meta',{id:f.x.sessionId})+record('event_msg',{type:'task_started',turn_id:turnId})+
+    item(tool('wrong-tool','mcp__other'),1)+item(output('wrong-tool',packet),2)+
+    item(tool('partial'),3)+item(output('partial',{...packet,text:packet.text.slice(0,-1)}),4)+item({type:'reasoning'},5,4)+
+    item(tool('complete'),6)+item(output('complete',packet),7),'utf8');
+  f.store.setSetting('codexTranscript:'+f.x.id,{sessionId:f.x.sessionId,file});
+  assert.deepEqual((await status()).member_rules,packet);
+  appendFileSync(file,item({type:'reasoning',internal_chat_message_metadata_passthrough:{turn_id:'different-turn'}},8,7));
+  assert.deepEqual((await status()).member_rules,packet);
+  appendFileSync(file,item({type:'reasoning',internal_chat_message_metadata_passthrough:{turn_id:turnId}},9,8));
+  assert.equal((await status()).member_rules,undefined);
+  assert.equal(f.store.endpoint(f.x.id)?.neutralRulesRevision,packet.revision);
+  assert.equal((await status()).member_rules,undefined);
+  f.store.observeRuntimeModel(f.x,'claude-opus-5-5');
+  const changed=(await status()).member_rules!;
+  assert.equal(changed.model_family,'claude');
+  assert.notEqual(changed.receipt_id,packet.receipt_id);
+  assert.equal(readFileSync(changed.path,'utf8'),changed.text);
+});
+
+test('状态超过默认原生输出容量时保留整份规则文件，未发出的包不登记回执',t=>{
+  const f=setup(t),copy=composer(),home=f.broker.home,rules=new RoomInstructions(f.store,copy,()=> 'gpt',home);
+  copy.composeMemberRules=()=> '界'.repeat(12000);
+  const source=rules.codexPull(f.x,{})!;
+  assert.deepEqual(Object.keys(source),['revision','model_family','path','reason']);
+  assert.match(readFileSync(source.path,'utf8'),/界{12000}$/u);
+  assert.equal(rules.hasCodexPull(f.x),false);
+  assert.equal(rules.adopted(f.x),false);
+  copy.MEMBER_RULES_REVISION='mr:fixture-2';
+  copy.composeMemberRules=()=> '共享规则';
+  const next=rules.codexPull(f.x,{pending:'界'.repeat(12000)})!;
+  assert.equal('receipt_id'in next,false);
+  rules.pruneCodexPullFiles(Date.now()+1000);
+  assert.throws(()=>readFileSync(source.path),{code:'ENOENT'});
+  assert.equal(readFileSync(next.path,'utf8'),memberRulesHeader(copy.MEMBER_RULES_REVISION)+'共享规则');
+});
+
+test('无原生钩子的 Codex 可以取回全文，但保持规则未采用',t=>{
+  const f=setup(t),rules=new RoomInstructions(f.store,f.copy,()=> 'gpt',f.broker.home);
+  const packet=rules.codexPull(f.x,{}) as MemberRulesPull;
+  assert.equal(packet.text,memberRulesHeader(f.copy.MEMBER_RULES_REVISION)+f.copy.composeMemberRules('codex','gpt'));
+  rules.confirmCodexPull(f.x,[{id:packet.receipt_id,fingerprint:memberRulesPullFingerprint(packet)}]);
+  assert.equal(rules.adopted(f.x),false);
+  assert.deepEqual(rules.codexPull(f.x,{}),packet);
+});
+
+test('没有状态取件时按原生上下文节流规则指引，超预算不消耗提示间隔',t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=setup(t),copy=composer(),rules=new RoomInstructions(f.store,copy,()=> 'gpt',f.broker.home);
+  const hint=(budget=2500)=>rules.codexPullHint(f.x,'PostToolUse',budget);
+  assert.equal(hint(1),undefined);
+  assert.match(hint()!,/call claude.status/);
+  assert.equal(hint(),undefined);
+  t.mock.timers.tick(10001);
+  assert.match(hint()!,/call claude.status/);
+  assert.equal(hint(),undefined);
+  copy.MEMBER_RULES_REVISION='mr:fixture-2';
+  assert.match(hint()!,/fixture-2-gpt\.md/);
+});
 
 test('Codex 当前代次的自然规则载体与全文回执分开核验',t=>{
   const f=setup(t),endpoint=f.store.endpoint(f.x.id)!;

@@ -10,7 +10,7 @@ import {BridgeError} from '../../shared/errors.js';
 import {sameDirectory} from '../../shared/files.js';
 import {validateMessageText} from '../../shared/message-content.js';
 import {memberEnabled,requireMemberEnabled} from '../member-control.js';
-import type {RoomSendRequest} from './coordinator.js';
+import {roomReplyRoute,type RoomSendRequest} from './coordinator.js';
 import {roomMemberName,type RoomRouteMember} from './presentation.js';
 
 const PLAN_MS=600_000;
@@ -129,8 +129,12 @@ interface Plan extends RoomFormationRow {
 const profileKey=(value?:ModelProfile)=>[value?.model??null,value?.effort??null,value?.serviceTier??null];
 const profileFacts=(profile:{model?:string|null;effort?:string|number|null})=>({...profile.model&&{model:profile.model},
   ...(profile.effort!=null&&{effort:profile.effort})});
-const draftKey=(draft?:RoomFormationRequest['draft'])=>draft?[draft.message,draft.to??null,draft.in_reply_to??null,!!draft.reply_expected,
-  !!draft.close_topic,draft.intent??null,draft.image_refs??[]]:null;
+const draftKey=(draft?:RoomFormationRequest['draft'])=>{
+  if(!draft)return null;
+  const {required,resolves,replyExpected}=roomReplyRoute(draft);
+  return [draft.message,draft.to??null,draft.in_reply_to??null,replyExpected,!!draft.close_topic,draft.intent??null,draft.image_refs??[],
+    ...(required||resolves?[[required??[],resolves??[]]]:[])];
+};
 const requestFingerprint=(request:RoomFormationRequest,mode:Plan['mode'])=>createHash('sha256').update(JSON.stringify([
   mode,draftKey(request.draft),Object.entries(request.requestedProfiles??{}).sort(([a],[b])=>a.localeCompare(b))
     .map(([host,profile])=>[host,profileKey(profile)]),

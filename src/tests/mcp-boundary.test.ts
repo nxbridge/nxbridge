@@ -96,6 +96,31 @@ test('真实 MCP 协议保留 Codex 房间参数和可信原生轮次',async t=>
   assert.deepEqual(raw,roomSendArgs);
 });
 
+test('MCP 结算请求可省略正文，工具回执保留调用编号和具体结算结果',async t=>{
+  const resolutions=[{message_id:'1234567890ab',status:'withdrawn'}];
+  const f=await mcp(t,'root',{room:true,sendResult:{status:'resolved',resolved_request_ids:['1234567890ab'],
+    resolutions,model_text:'Request resolution recorded.',user_text:'已记录请求处理结果。'}});
+  const result=await f.client.callTool({name:'send_message',arguments:{resolves:['12345678']},_meta:roomSendMeta}) as {isError?:boolean;content:{text:string}[]};
+  const call=f.calls.find(item=>item.method==='send')!;
+  assert.deepEqual([call.params.message,call.params.resolves],['',['12345678']]);
+  assert.notEqual(result.isError,true);
+  const {ok:_pendingHint,...receipt}=JSON.parse(result.content[0]!.text);
+  assert.deepEqual(receipt,{status:'resolved',send_outcome:'resolved',request_id:call.params.actor.callId,
+    resolved_request_ids:['1234567890ab'],resolutions,model_text:'Request resolution recorded.'});
+});
+
+test('MCP 保留已保存答复的结算结果及改正收件人的提示',async t=>{
+  const resolutions=[{message_id:'1234567890ab',status:'requester_not_addressed'}];
+  const f=await mcp(t,'root',{room:true,sendResult:{status:'sent',persisted:true,message_id:'saved-reply',resolutions}});
+  const result=await f.client.callTool({name:'send_message',arguments:{message:'已处理',in_reply_to:'12345678',to:'other'},_meta:roomSendMeta}) as {isError?:boolean;content:{text:string}[]};
+  const receipt=JSON.parse(result.content[0]!.text);
+  assert.notEqual(result.isError,true);
+  assert.equal(receipt.send_outcome,'accepted');
+  assert.equal(receipt.message_id,'saved-reply');
+  assert.deepEqual(receipt.resolutions,resolutions);
+  assert.match(receipt.reply_hint,/Address the requester/);
+});
+
 test('MCP 发信只凭当前消息回执确认入账，断线时保留原调用编号',async t=>{
   for(const scenario of [
     {label:'入账',options:{},outcome:'accepted',error:false,persisted:true},

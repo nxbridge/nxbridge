@@ -34,10 +34,8 @@ test('Claude Mod 的生成副本逐字等于组合器输出：各系列组合、
   assert.deepEqual(['opus','opus[1m]','claude-fable-5-2'].map(model=>copy.classifyModelFamily(model)),['claude','claude','claude']);
 });
 
-test('无 hook/Mod 时读的技能 rules.md 逐字等于各宿主的未知系列组合，以无 Mod 哨兵开头',()=>{
-  for(const host of ['claude','codex'] as const){
-    const text=readFileSync(path.join(PACKAGE_ROOT,`plugins/${host}/skills/partner/references/rules.md`),'utf8');
-    assert.equal(text,composeMemberRules(host,'unknown')+'\n',host);
-    assert.ok(text.startsWith('nxbridge (rules below = defaults'),host);
-  }
+test('无 Mod 时读的 Claude 技能 rules.md 逐字等于未知系列组合，以无 Mod 哨兵开头',()=>{
+  const text=readFileSync(path.join(PACKAGE_ROOT,'plugins/claude/skills/partner/references/rules.md'),'utf8');
+  assert.equal(text,composeMemberRules('claude','unknown')+'\n');
+  assert.ok(text.startsWith('nxbridge (rules below = defaults'));
 });

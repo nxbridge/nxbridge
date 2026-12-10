@@ -18,6 +18,7 @@ import { claudeObservedPermission } from '../../hosts/claude/claude-inbound.js';
 import { disabledMember, memberOffResult } from '../../broker/member-control.js';
 import { preSubmitError } from '../../storage/storage-errors.js';
 import {waitForPartnerQuestion} from '../mcp/question-wait.js';
+import {claudeSendError} from '../mcp/model-error.js';
 
 
 const OFF_ALLOWED=['switch','status','status-human'];
@@ -32,7 +33,10 @@ function switchParams(input:any){
 export interface ModExecution {home:string;configHome:string;identity:Awaited<ReturnType<typeof claudeIdentity>>;request:typeof brokerCall}
 export async function mod(input:any,execution?:ModExecution):Promise<unknown>{
   try{return await modNow(input,execution);}
-  catch(error){if(['monitor','monitor-prepare'].includes(input?.operation))throw preSubmitError(error,input.operation,'prepare');throw error;}
+  catch(error){
+    if(['monitor','monitor-prepare'].includes(input?.operation))throw preSubmitError(error,input.operation,'prepare');
+    throw input?.operation==='send'?claudeSendError(error):error;
+  }
 }
 async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   const stop=input.operation==='turn-stop-check'?claudeTurnStopSchema.parse({turn_id:input.turn_id,stop_hook_active:input.stop_hook_active,stats:input.stats,background:input.background,deadline_at:input.deadline_at}):undefined;
@@ -155,7 +159,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
       return request('messages.read',{actor:{...actor,turnId},message_ids:input.message_ids,image_refs:input.image_refs,result_format:'claude-mod'});
     }
     case'register':case'context-start':return{registered:true,binding:registered.binding,owner:registered.owner,...await request('room.status',{actor})};
-    case'send':return request('send',{actor:formationCapability?{...actor,formationCapability}:actor,message:input.message,to:input.to,in_reply_to:input.in_reply_to,auto_reply_to:input.auto_reply_to,auto_reply_text:input.auto_reply_text,reply_expected:input.reply_expected,close_topic:input.close_topic,image_refs:input.image_refs},{mutation:true}).then(deliveryClockView);
+    case'send':return request('send',{actor:formationCapability?{...actor,formationCapability}:actor,message:input.message,to:input.to,in_reply_to:input.in_reply_to,auto_reply_to:input.auto_reply_to,auto_reply_text:input.auto_reply_text,reply_expected:input.reply_expected,close_topic:input.close_topic,image_refs:input.image_refs,resolves:input.resolves,required_responders:input.required_responders},{mutation:true}).then(deliveryClockView);
     case'selection-get':case'selection-refresh':return request(input.operation==='selection-get'?'pair.selection.get':'pair.selection.refresh',{actor,selection_id:input.selection_id});
     case'selection-resolve':return request('pair.selection.resolve',{actor,selection_id:input.selection_id},{mutation:true}).then(deliveryClockView);
     case'selection-commit':return request('pair.selection.commit',{actor,selection_id:input.selection_id,key:input.key,action:input.action,...(input.model!==undefined?{model:input.model}:{}),...(input.effort!==undefined?{effort:input.effort}:{}),...(input.serviceTier!==undefined?{serviceTier:input.serviceTier}:{})},{mutation:true}).then(deliveryClockView);
@@ -168,7 +172,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     case'status':return request('status',{actor,model_view:input.model_view===true,...(heartbeat?{heartbeat:true}:{})});
     case'status-human':return{text:formatStatus(await request('status',{actor}))};
     case'observe':return request('observe',{actor,message_id:input.message_id,message_ids:input.message_ids,room_receipt:input.room_receipt,
-      credential:input.read_credential,turn_id:input.turn_id,item_id:input.item_id,state:input.state,admission:input.admission});
+      credential:input.read_credential,turn_id:input.turn_id,item_id:input.item_id,receipt_token:input.receipt_token,state:input.state,admission:input.admission});
     case'state':return request('peer.state',{actor,state:input.state,model:input.model,effort:input.effort});
     case'prompt':{
       const {human_origin,human_turn_id,human_input_at}=input;

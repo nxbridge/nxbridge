@@ -5,17 +5,15 @@ import {AGY_ROOM_INSTRUCTIONS,CODEX_ROOM_INSTRUCTIONS} from '../integration/room
 import {fixture} from './support/broker-fixture.js';
 import {registration} from './support/registration.js';
 
-test('Codex 在加入多人上下文时锁定规则，压缩和新成员加入会重新附带',t=>{
+test('Codex 旧兼容全文只由会话开始承载，短钩子由当前规则入口提示取件',t=>{
   const f=fixture(t),rules=new RoomInstructions(f.store);
   f.store.pair(f.c.id,f.x.id);
   assert.equal(rules.codex(f.x,'SessionStart'),undefined);
   const y=f.store.register(registration('codex','y')),pair=f.store.pairFor(f.x.id)!,room=f.store.rooms.promotePair(pair.id,y.id,f.store.rooms.room(pair.id)!.revision);
-  assert.equal(rules.codex(f.x,'PostToolUse'),CODEX_ROOM_INSTRUCTIONS);
   assert.equal(rules.codex(f.x,'PostToolUse'),undefined);
   assert.equal(rules.codex(f.x,'SessionStart'),CODEX_ROOM_INSTRUCTIONS);
   assert.equal(rules.codex(f.x,'UserPromptSubmit'),undefined);
   const z=f.store.register(registration('codex','z'));f.store.rooms.join(room.id,z.id);
-  assert.equal(rules.codex(f.x,'PostToolUse'),CODEX_ROOM_INSTRUCTIONS);
   assert.equal(rules.codex(f.x,'PostToolUse'),undefined);
   f.store.rooms.leave(room.id,z.id);
   assert.equal(rules.codex(f.x,'PostToolUse'),undefined);

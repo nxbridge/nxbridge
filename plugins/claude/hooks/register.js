@@ -1,4 +1,4 @@
-import { questionSubmit, questionCall, questionStart, questionAppend, questionTurn, questionComplete, questionReset, turnSource, receiptIds, messageReceipt, appendedText } from './questions.js';
+import { questionSubmit, questionCall, questionStart, questionAppend, questionTurn, questionComplete, questionReset, turnSource, receiptIds, messageReceipt, appendedText, isRoomWire } from './questions.js';
 import { modelMessage, referenceDeny, debugLog } from './errors.js';
 import { configurationStart, configurationCall, configurationCommand } from './configuration.js';
 import { call, read, OFF_TEXT, captureContext, observeImageReceiver, publishImageReceiver, markContextEnd, setModVersion, observePermission, noteReceiptFailure, observeInbound, observeProfile, beginEffortCommand, observeEffortAppend, scheduleProfileRead, ownedProfileContext, userOwnedContext, predictedHold, isOff, markContextStarted, publishFacts, observeDecision, observeInteractive, observeUserSurface, modelTime, refreshMemberRulesModel } from './mod-control.js';
@@ -19,7 +19,7 @@ import { humanOrigin, humanPrompt, inputSource, attestedHuman } from './human-or
 import { permissionText, pairPermission, admissionText } from './admission.js';
 import { TurnCompletion, checkTurnStop, closeTurnStop, turnCompletionFacts, publishStopConfirmation } from './turn-completion.js';
 import { createNativeUser, observeNativeRequests, nativeRequestsText, nextNativeRequest, popNativeRequest } from './native-user.js';
-import { createRoom, observeCapabilities, roomEnabled, imagesEnabled, parseAddress, parseMarkers, bridgeAddress, roomSendFields, roomSendText, rosterSize, rosterLines, canonicalRoom, currentRoster, tickRoster, captureImages, uploadImages, holdUploads, dropUploads, awaitUploads, failedUploads, failedUploadText, pendingUploads, pendingUploadText } from './room.js';
+import { createRoom, observeCapabilities, roomEnabled, roomPending, imagesEnabled, parseAddress, parseMarkers, bridgeAddress, roomSendFields, roomSendText, rosterSize, rosterLines, canonicalRoom, currentRoster, tickRoster, captureImages, uploadImages, holdUploads, dropUploads, awaitUploads, failedUploads, failedUploadText, pendingUploads, pendingUploadText } from './room.js';
 import { prepareFirstMemberRules, prepareInputMemberRules, prepareToolMemberRules, rejectMemberRuleCarrier, settleMemberRuleInput, recordMemberRulesRow, confirmMemberRulesStep, finishMemberRulesTurn, compactMemberRules, pruneMemberRules, observeComposedMemberModel } from './member-rule-adoption.js';
 
 const ADDRESS = 'nxbridge:codex';
@@ -218,6 +218,9 @@ const selfRecoveryText = r => r?.state === 'ready' && r.adopted ? '本窗口已�
 
 const noteLines = response => (Array.isArray(response?.notes) ? response.notes : []).map(note => typeof note?.text === 'string' ? note.text.trim() : '').filter(Boolean).slice(0, 3);
 const extraFacts = response => [
+  response?.resolutions?.length ? 'Request resolutions '+JSON.stringify(response.resolutions) : '',
+  response?.resolutions?.some(item=>item.status==='requester_not_addressed') ?
+    'Reply duty remains open. Address the requester when sending the answer.' : '',
   response?.permission_guidance ? 'permission: ' + response.permission_guidance.state + (response.permission_guidance.message ? ' - ' + response.permission_guidance.message : '') : '',
   response?.native_issue && response.native_issue.kind !== 'tool_failed' ? `codex native issue: ${response.native_issue.kind}${response.native_issue.tool ? ' tool=' + response.native_issue.tool : ''}${response.native_issue.message ? ' - ' + response.native_issue.message : ''}` : '',
   ...noteLines(response),
@@ -313,7 +316,7 @@ function imageRejection(text){
   return{status:Number(match[1])};
 }
 async function observeIds($,room,state,ids,fields){
-  if(ids.length>1&&roomEnabled(room)){
+  if(ids.length>1&&(roomEnabled(room)||fields?.item_id||fields?.receipt_token||fields?.room_receipt)){
     const payload={message_id:ids.at(-1),message_ids:ids,...fields};
     if(await receipt($,'observe',payload,state))return true;
     queueObserveRetry(state,[payload]);return false;
@@ -937,6 +940,9 @@ export function register(on) {
 
 
     const markers=roomEnabled(room)?parseMarkers(e.message,{room:true,images:imagesEnabled(room)}):undefined;
+    if(markers?.emptyMarker)return{result:{success:false,
+      message:markers.emptyMarker==='reply'?'[reply:<members>] needs at least one member. Use [reply] if any addressee may answer.':'[resolves:<id>] needs at least one request ID.',
+      display:markers.emptyMarker==='reply'?'未发送：指定答复时请填写成员。':'未发送：处理请求时请填写请求编号。'}};
     const replyExpected=markers?markers.reply:typeof e.message==='string'&&REPLY_MARK.test(e.message);
     if(markers)e={...e,message:markers.message};
     else if(replyExpected)e={...e,message:e.message.replace(REPLY_MARK,'')};
@@ -949,7 +955,7 @@ export function register(on) {
       if(failed.length)return{result:{success:false,message:failedUploadText(failed),display:'图片上传失败，未发送（请重新粘贴图片）'}};
       if(pending.length)return{result:{success:false,message:pendingUploadText(pending),display:'图片还在上传，未发送'}};
     }
-    if (!e.message) return { result: { success: false, message: 'nxbridge: msg body required (idle notify unsupported); partner state -> ListAgents', display: '未发送' } };
+    if (!e.message&&!roomFields.resolves) return { result: { success: false, message: 'nxbridge: msg body required (idle notify unsupported); partner state -> ListAgents', display: '未发送' } };
     let acceptedMessageId;
 
     const receiptId=value=>{
@@ -966,10 +972,12 @@ export function register(on) {
 
       const original = await call($, 'send', { context, message: e.message, via: e.agentId, agents, callId: e.tool_use_id,turnId,...(evidence?{auto_reply_to:evidence.id,auto_reply_text:evidence.text}:{}),...(replyExpected?{reply_expected:true}:{}),...roomFields,...formationClientOptions() });
       acceptedMessageId=receiptId(original);
+      const resolved=original?.status==='resolved'&&Array.isArray(original.resolved_request_ids)&&original.resolved_request_ids.length>0;
       if(links&&acceptedMessageId)links.linked=Math.max(links.linked,observed);
 
-      if((await captureContext($))!==context)return{result:{success:!!acceptedMessageId,message:`send result belongs to the previous conversation; check it there before retrying${acceptedMessageId?'; message_id='+acceptedMessageId:''}`,display:acceptedMessageId?'原对话的消息已保存':'对话已切换，请回原对话查看发送结果'}};
+      if((await captureContext($))!==context)return{result:resolved?{success:true,message:original.model_text,display:'原对话已记录请求处理结果'}:{success:!!acceptedMessageId,message:`send result belongs to the previous conversation; check it there before retrying${acceptedMessageId?'; message_id='+acceptedMessageId:''}`,display:acceptedMessageId?'原对话的消息已保存':'对话已切换，请回原对话查看发送结果'}};
       if(original?.disabled===true)return{result:{success:false,message:original.message??'nxbridge is off in this window; message not sent',display:'本窗口的 nxbridge 已关闭，消息未发送'}};
+      if(resolved)return{result:{success:true,message:withTip(original.model_text,original),display:original.user_text}};
 
       if(original?.status==='formation_required')return{result:await formationSend($,original,{interactive:interactive&&!e.agentId,agentId:e.agentId,requestId:e.tool_use_id})};
 
@@ -1045,13 +1053,18 @@ export function register(on) {
 
   on('session.receive', async ($, e, next) => {
 
-    const ids = ['peer', 'peer-send-message'].includes(e.origin?.kind) ? receiptIds(e.text) : [];
+    const roomReceipt = messageReceipt(e.text);
+    const inRoom = roomEnabled(room) || (roomPending(room) && (!!roomReceipt || isRoomWire(e.text)));
+
+    const ids = ['peer', 'peer-send-message'].includes(e.origin?.kind) ? receiptIds(e.text, inRoom && !roomReceipt) : [];
     if (ids.length) {
 
       const fromMode = /from-mode="([^"]*)"/.exec(e.text)?.[1];
       const hold = predictedHold(await captureContext($), fromMode);
-      const roomReceipt = messageReceipt(e.text);
-      await observeIds($, room, receiptState, ids, { state: 'observed', ...(hold ? { admission: 'approval_required' } : {}), ...(roomReceipt ? { room_receipt: roomReceipt } : {}) });
+
+      if (!inRoom || roomReceipt || hold) {
+        await observeIds($, room, receiptState, ids, { state: 'observed', ...(hold ? { admission: 'approval_required' } : {}), ...(roomReceipt ? { room_receipt: roomReceipt } : {}), ...(inRoom && !roomReceipt && hold ? { room_credential: true } : {}) });
+      }
     }
 
     return next(e);
@@ -1074,11 +1087,13 @@ export function register(on) {
       linksFor(context).observed.push(evidence);
     }
 
-    const text = appendedText(e, result), ids = receiptIds(text);
+    const text = appendedText(e, result), roomReceipt = messageReceipt(text), inRoom = roomEnabled(room) || (roomPending(room) && (!!roomReceipt || isRoomWire(text))), ids = receiptIds(text, inRoom && !roomReceipt);
     if (ids.length) {
-      const roomReceipt = messageReceipt(text);
 
-      const rootTurn = turns.get('root'), rows = roomEnabled(room) ? { ...(typeof e.uuid === 'string' && e.uuid ? { item_id: e.uuid } : {}), ...(rootTurn?.turnId && rootTurn.context === context ? { turn_id: rootTurn.turnId } : {}) } : {};
+      const rootTurn = turns.get('root');
+      const rowUuid = typeof e.uuid === 'string' && e.uuid ? e.uuid : undefined;
+      const receiptToken = typeof result?.origin?.msg_id === 'string' && result.origin.msg_id ? result.origin.msg_id : typeof e.origin?.msg_id === 'string' && e.origin.msg_id ? e.origin.msg_id : undefined;
+      const rows = inRoom ? { ...(rowUuid ? { item_id: rowUuid } : {}), ...(receiptToken ? { receipt_token: receiptToken } : {}), ...(rootTurn?.turnId && rootTurn.context === context ? { turn_id: rootTurn.turnId } : {}) } : {};
       await observeIds($, room, receiptState, ids, { state: 'contextObserved',context,...(roomReceipt ? { room_receipt: roomReceipt } : {}),...rows });
     }
     return result;

@@ -4,6 +4,12 @@ import {HOSTS,type Host} from '../../shared/host-metadata.js';
 
 
 export const errors:Record<string,string>={
+  reply_resolution_unavailable:'request has no open reply duty for this membership; use a currently visible request ID',
+  reply_body_required:'this request needs a reply with text. Send message with resolves or in_reply_to',
+  reply_recipient_required:'include each request sender named by resolves in to',
+  legacy_reply_use_resolves:'pair-era request has no room topic. Use resolves without message to record the resolution, or send message with in_reply_to to reply',
+  resolution_address_reference:'for resolves without message, put request IDs only in resolves. Omit in_reply_to and any #ID in to',
+  required_responders_not_addressed:'each member in required_responders must also be addressed in to',
   shared_runtime:'runtime also hosts another Codex root session; restart refused; nothing stopped; tell user',
   subagent_active:'own subagent thread(s) still running on this runtime; restart refused; nothing stopped; retry once after they finish; no loop',
   subagent_control_unverified:'subagent workload check unconfirmed; runtime preserved; retry after native child unload; no loop',
@@ -103,6 +109,21 @@ export const errors:Record<string,string>={
 };
 export const MODEL_ERROR_FALLBACK='call failed (unmapped nxbridge error); tell user (originating window)';
 export const referenceDeny=(reason:string)=>`nxref not expanded: ${reason}; fix ref or inline text`;
+
+const claudeSendErrors:Readonly<Record<string,string>>={
+  reply_body_required:'this request needs a reply with text. Send text to nxbridge:<sender>#<id>, or start the text with [resolves:<id>] and address the sender',
+  reply_recipient_required:'include each request sender named by [resolves:<id>] in the SendMessage address',
+  legacy_reply_use_resolves:'pair-era request has no room topic. Send only [resolves:<id>] to nxbridge:<member>, or reply with text to nxbridge:<sender>#<id>',
+  resolution_address_reference:'for bookkeeping, send only [resolves:<id>] to nxbridge:<member> without #id in the address',
+  required_responders_not_addressed:'each member in [reply:<members>] must also be in the SendMessage address',
+};
+
+export function claudeSendError(error:unknown):unknown{
+  const detail=error as {code?:unknown;message?:string}|null;
+  if(typeof detail?.code==='string'&&Object.hasOwn(claudeSendErrors,detail.code))
+    Object.assign(error as object,{model_message:claudeSendErrors[detail.code],user_text:detail.message});
+  return error;
+}
 
 export function modelError(error:unknown):{code:string;message:string;user_text?:string;host?:Host;uncertain?:boolean;phase?:StoragePhase;operation?:string;sqliteCode?:number;enable_command?:string;status_text?:{en:string;zh:string}}{
   error=storageError(error,'sqlite');

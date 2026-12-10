@@ -93,9 +93,11 @@ test('两端都在等对方回复时各自只提醒一次，通知轮次和观�
     assert.equal(count(),initial,'通知轮次不是新工作');assert.equal(f.codex.woken.length,0,'空闲提醒从不唤醒');
   }
   assert.equal(f.store.peer(f.x.id).activityAt,undefined,'工具输出不能冒充普通输入');
-  ask(f,pair,f.c,'后续新增的需要回复的任务','latest');
+  const latest=ask(f,pair,f.c,'后续新增的需要回复的任务','latest');
   await ordinaryInput(f,f.x);f.store.updatePeer(f.x.id,{state:'busy'});t.mock.timers.tick(1000);f.store.updatePeer(f.x.id,{state:'ready'});t.mock.timers.tick(IDLE);await f.broker.pump();await f.broker.pump();
-  assert.ok(count()>initial,'真实新输入后的新任务仍保留提醒能力');assert.equal(f.codex.woken.length,0);assert.equal(f.store.messages().length,3);
+  assert.ok(f.broker.deliveryHealth.recordedForSource(pair.id,f.c.id,'idle_unanswered').some(notice=>notice.affectedMessageIds?.includes(latest.id)),
+    '真实新输入后的新任务可更新尚未发送的提醒');
+  assert.equal(f.codex.woken.length,0);assert.equal(f.store.messages().length,3);
 });
 
 test('持久工作阶段在数据库重开后仍只提醒一次，真实新输入和新上下文保留重新提醒能力',t=>{
@@ -117,15 +119,23 @@ test('持久工作阶段在数据库重开后仍只提醒一次，真实新输�
   const third=health.peek(pair.id,c.id)[0];assert.ok(third,'发起方换了上下文（之前的提醒已不在它的上下文里）后重新提醒');assert.notEqual(third.id,second.id);
 });
 
-test('关联或无关联的后续发信都关闭旧提醒，未入上下文不算已读且不伪造回复状态',async t=>{
+test('仅明确关联的答复关闭欠答提醒，未入上下文不伪造已读或答复',async t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
-  for(const mode of ['linked','unlinked','unseen'] as const){
+  for(const mode of ['linked','unlinked','auto','via','unseen'] as const){
     const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.c.id,{state:'busy'});
     const task=f.store.accept(pair,f.c,'完成后台任务','task',undefined,undefined,'explicit',true);if(mode!=='unseen')f.store.transition(task.id,'contextObserved','原生上下文证据');else{f.store.claim(task.id);f.store.transition(task.id,'unknown');}
-    const final=f.store.accept(pair,f.x,'工作已完成','final',mode==='linked'?task.id:undefined);f.store.transition(final.id,'contextObserved','原生上下文证据');
+    const final=f.store.accept(pair,f.x,'工作已完成','final',mode!=='unlinked'?task.id:undefined,
+      mode==='via'?'child':undefined,mode==='auto'?'auto':'explicit');f.store.transition(final.id,'contextObserved','原生上下文证据');
     t.mock.timers.tick(IDLE);await f.broker.pump();
-    assert.equal(f.broker.deliveryHealth.peek(pair.id,f.c.id).filter(notice=>notice.source==='idle_unanswered').length,0,mode);
-    assert.equal(f.store.message(task.id).state,mode==='linked'?'responded':mode==='unseen'?'unknown':'contextObserved');
+    const owed=mode==='unlinked'||mode==='auto'||mode==='via';
+    assert.deepEqual(f.store.expectedReplyFacts(pair.id,f.x.id).map(row=>row.id),owed?[task.id]:[],mode);
+    assert.equal(f.broker.deliveryHealth.peek(pair.id,f.c.id).filter(notice=>notice.source==='idle_unanswered').length,owed?1:0,mode);
+    assert.equal(f.store.message(task.id).state,mode==='unseen'?'unknown':mode==='linked'?'responded':'contextObserved');
+    assert.equal(f.store.rooms.deliveryFor(task.id,f.x.id)?.replyMessageId,mode==='linked'||mode==='unseen'?final.id:null);
+    if(mode!=='unseen'){
+      f.store.rooms.adoptPair(pair.id,f.store.rooms.room(pair.id)!.revision);
+      assert.deepEqual(f.store.rooms.owedReplies(pair.id,f.x.id,[f.c.id]),owed?[task.id]:[],mode);
+    }
   }
 });
 
@@ -160,7 +170,8 @@ test('尚未发送的空闲提醒在最终回复、关闭和上下文变化后�
 test('Claude 自动回复是软关联，明确关联优先，错误与跨配对来源不影响发信',t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),task=f.store.accept(pair,f.x,'后台任务','task'),other=f.store.accept(pair,f.x,'另一个任务','other');
   const send=(callId:string,auto_reply_to?:string,in_reply_to?:string,auto_reply_text='后台任务')=>f.broker.send({actor:{host:'claude',sessionId:'c',callId},message:'结果',auto_reply_to,auto_reply_text,in_reply_to},false);
-  const first=send('auto',task.id);assert.equal(f.store.message(first.message_id).inReplyTo,task.id);assert.equal(f.store.message(first.message_id).replySource,'auto');assert.equal(f.store.message(task.id).state,'responded');
+  const first=send('auto',task.id);assert.equal(f.store.message(first.message_id).inReplyTo,task.id);assert.equal(f.store.message(first.message_id).replySource,'auto');
+  assert.equal(f.store.message(task.id).state,'accepted');assert.equal(f.store.rooms.deliveryFor(task.id,f.c.id)?.repliedAt,null);
   assert.equal(send('auto',task.id,undefined,'不同证据').message_id,first.message_id,'重试沿用已保存关联，不因可选证据改变而重复发送');
   const explicit=send('explicit',task.id,other.id);assert.equal(f.store.message(explicit.message_id).inReplyTo,other.id);assert.equal(f.store.message(explicit.message_id).replySource,'explicit');
   assert.equal(f.store.message(send('missing','missing-id').message_id).inReplyTo,null);
@@ -175,7 +186,7 @@ test('Claude 自动回复只接受实际投递正文，缺少或冒用证据时�
     const result=await broker.dispatch('send',{actor:{host:'claude',sessionId:'c',callId},message:'回复',auto_reply_to:task.id,...(auto_reply_text===undefined?{}:{auto_reply_text})}) as {message_id:string};
     assert.equal(store.message(result.message_id).inReplyTo,callId==='valid'?task.id:null,callId);
   }
-  assert.equal(store.message(task.id).state,'responded');
+  assert.equal(store.message(task.id).state,'accepted');assert.equal(store.rooms.deliveryFor(task.id,c.id)?.repliedAt,null);
 });
 
 test('空闲提醒按同毫秒发信边界撤销旧指针，只显示最新三条；重开观察器不会恢复旧提醒',t=>{
@@ -184,15 +195,18 @@ test('空闲提醒按同毫秒发信边界撤销旧指针，只显示最新三�
   const old=ask(f,pair,f.c,'旧任务','old');
   t.mock.timers.tick(IDLE);observer.observe(pair,f.store.peer(f.x.id),2);
   const pending=health.peek(pair.id,f.c.id)[0]!;assert.ok(pending);
-  const ack=f.store.accept(pair,f.x,'已收到，继续处理','ack');observer.observe(pair,f.store.peer(f.x.id),2);
-  assert.equal(health.get(pair.id,f.c.id,pending.id),undefined);assert.equal(f.store.message(old.id).state,'contextObserved');
+  const ack=f.store.accept(pair,f.x,'已收到，继续处理','ack',old.id);observer.observe(pair,f.store.peer(f.x.id),2);
+  assert.equal(health.get(pair.id,f.c.id,pending.id),undefined);assert.equal(f.store.message(old.id).state,'responded');
   const fresh=Array.from({length:8},(_,index)=>ask(f,pair,f.c,'新消息'+index,'fresh-'+index).id);
   t.mock.timers.tick(600001);new IdleNotices(f.store,health).observe(pair,f.store.peer(f.x.id),2);
-  const text=health.peek(pair.id,f.c.id)[0]!.message;
+  const text=health.peek(pair.id,f.c.id)[0]!.message.split(' Last partner msg:')[0]!;
   for(const id of fresh.slice(-3))assert.ok(text.includes(id));
-  for(const id of [old.id,ack.id,...fresh.slice(0,-3)])assert.ok(!text.includes(id)||id===ack.id);
+  for(const id of [old.id,ack.id,...fresh.slice(0,-3)])assert.ok(!text.includes(id));
   assert.ok(text.indexOf(fresh[7]!)<text.indexOf(fresh[6]!)&&text.indexOf(fresh[6]!)<text.indexOf(fresh[5]!));
   assert.doesNotMatch(text,/\+\d+ older|w\/o linked reply/);
   f.store.accept(pair,f.x,'新的无关联进度','progress');observer.observe(pair,f.store.peer(f.x.id),2);
+  assert.equal(health.peek(pair.id,f.c.id).length,1);
+  f.store.accept(pair,f.x,'逐条答复','batch',undefined,undefined,'explicit',false,[],{resolves:fresh});
+  observer.observe(pair,f.store.peer(f.x.id),2);
   assert.equal(health.peek(pair.id,f.c.id).length,0);
 });

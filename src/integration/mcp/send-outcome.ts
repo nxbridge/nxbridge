@@ -16,12 +16,17 @@ export function committedSendId(value:unknown):string|undefined{
   if(reply.persisted===true&&!selectionPending.has(status)&&!(formationPending.has(status)&&reply.plan))return reply.message_id;
 }
 
-export function sendOutcome(value:unknown,requestId?:string){
+export function sendOutcome(value:unknown,requestId?:string,resolutionOnly=false){
   const reply=fields(value),status=typeof reply.status==='string'?reply.status:'';
   const request=requestId===undefined?{}:{request_id:requestId};
   const messageId=committedSendId(reply);
   if(messageId)return{...reply,...request,send_outcome:'accepted' as const,persisted:true,message_id:messageId};
   const {message_id:_messageId,persisted:_persisted,...detail}=reply;
+  if(resolutionOnly&&status==='resolved'&&Array.isArray(reply.resolved_request_ids)&&reply.resolved_request_ids.length&&
+      reply.resolved_request_ids.every(identifier)){
+    const {user_text:_userText,...resolution}=detail;
+    return{...resolution,...request,send_outcome:'resolved' as const};
+  }
   if(reply.disabled===true||rejected.has(status)||reply.new_message_sent===false&&reply.new_message_queued===false||
       status==='no_pair_options'&&!identifier(reply.pairing_code)){
     return{...detail,...request,send_outcome:'rejected' as const,persisted:false};

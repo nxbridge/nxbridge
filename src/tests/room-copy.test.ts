@@ -261,9 +261,9 @@ test('通知、回复提示、发信结果和工具说明都是简短英文',()=
   assert.equal(nativeRequestNotice({id:'r1',kind:'form',label:'Gemini'}),
     'nxbridge: Gemini needs the user (form request r1); call resolve_native_request with it before ending your turn; only the user answers it');
   assert.doesNotMatch(nativeRequestNotice({id:'r1',kind:'permission'}),/permission\|form/);
-  assert.equal(roomReplyHint('claude','codex','0123456789abcdef'),'reply: nxbridge:codex#01234567');
-  assert.equal(roomReplyHint('codex','claude','0123456789abcdef'),'reply: in_reply_to=01234567');
-  assert.equal(roomReplyHint('agy','claude','0123456789abcdef'),'reply: in_reply_to=01234567');
+  assert.equal(roomReplyHint('claude','codex','0123456789'),'reply: nxbridge:codex#0123456789');
+  assert.equal(roomReplyHint('codex','claude','01234567'),'reply: in_reply_to=01234567');
+  assert.equal(roomReplyHint('agy','claude','01234567'),'reply: in_reply_to=01234567');
   assert.equal(roomSendResult({messageId:'m1',addressees:[],intent:'operator'}),'sent; topic new; to op; message_id=m1');
   assert.equal(roomSendResult({messageId:'m1',addressees:['codex','gemini'],broadcast:true}),'sent; topic new; to all; message_id=m1');
   assert.equal(roomSendResult({messageId:'m1',addressees:['gemini'],inReplyTo:'abcdef0123',topicId:'1234567890',replySource:'auto',

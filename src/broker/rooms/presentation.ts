@@ -37,8 +37,11 @@ export function roomHeader(store:Store,message:RoomMessage,delivery:RoomDelivery
   const replyId=message.inReplyTo?(options.shortIds?shortRoomMessageId(store,message.roomId,message.inReplyTo):message.inReplyTo):undefined;
   const parent=replyId?' '+(store.rooms.room(message.roomId)!.kind==='room'?'re=':'in_reply_to=')+replyId:'';
   const topic=!message.inReplyTo&&message.topicId?' topic '+message.topicId.slice(0,8):'';
-  const hint=options.omitReplyHint?'':'; '+roomReplyHint(store.peer(delivery.peerId).host,from,message.id);
-  return`[nxbridge message_id=${id} from ${JSON.stringify(from)} to ${JSON.stringify(to)}${topic}${message.intent==='close'?' intent=close':''}${delivery.replyRequired?' reply_expected':''}${parent}${receipt?' room_receipt='+receipt.id+' room_anchor='+receipt.anchor:''}${hint}]`;
+  const reply=delivery.replyRequired&&!store.rooms.replyResolution(delivery)?
+    store.rooms.replyPolicy(message.id)==='any'?' reply_expected=any':' reply_expected':'';
+  const hint=options.omitReplyHint?'':'; '+roomReplyHint(store.peer(delivery.peerId).host,from,
+    options.shortIds?id:shortRoomMessageId(store,message.roomId,message.id));
+  return`[nxbridge message_id=${id} from ${JSON.stringify(from)} to ${JSON.stringify(to)}${topic}${message.intent==='close'?' intent=close':''}${reply}${parent}${receipt?' room_receipt='+receipt.id+' room_anchor='+receipt.anchor:''}${hint}]`;
 }
 
 
@@ -49,12 +52,15 @@ export function receivedRoomMessage(store:Store,message:RoomMessage,delivery:Roo
   const inReplyTo=message.inReplyTo?(options.shortRefs?shortRoomMessageId(store,message.roomId,message.inReplyTo):message.inReplyTo):undefined;
   const topicId=!message.inReplyTo&&message.topicId?(options.shortRefs?message.topicId.slice(0,8):message.topicId):undefined;
   const imageRefs=message.attachments.map(attachment=>attachment.ref);
+  const replyResolution=delivery.replyRequired?store.rooms.replyResolution(delivery):undefined;
+  const policy=delivery.replyRequired?store.rooms.replyPolicy(message.id):undefined;
   return{
     message_id:id,
     from:roomAlias(store,message.roomId,message.senderId),
     to,
     ...(delivery.addressed?{addressed:true as const}:{}),
-    ...(delivery.replyRequired?{reply_expected:true as const}:{}),
+    ...(delivery.replyRequired&&!replyResolution?{reply_expected:true as const,...(policy?{reply_policy:policy}:{})}:{}),
+    ...(replyResolution?{reply_resolution:replyResolution}:{}),
     ...(message.intent!=='message'?{intent:message.intent}:{}),
     ...(topicId?{topic_id:topicId}:{}),
     ...(inReplyTo?{in_reply_to:inReplyTo,...(message.replySource!=='explicit'?{reply_source:message.replySource}:{})}:{}),

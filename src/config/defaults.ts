@@ -17,6 +17,8 @@ export const DEFAULT_CONFIG: BridgeConfig = {
   claudeSdkUserPrompt: false,
   agyRooms: true,
   syncTipMinutes: 30,
+  passiveWakeMinutes: 30,
+  passiveWakeMessages: 7,
   contextTipTokens: [400000,600000,850000],
   idleNoticeMinutes: 5,
   completionWakeLimit: 4,

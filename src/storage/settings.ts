@@ -19,14 +19,14 @@ const peerFamilies=[
   'integration','legacyTakeoverReturned','managedLaunchSourceReported','memberRuleDelivery','memberRulesAdoption','modReceiptDiagnostic','modReload','ownedClaudePolicy','pairChange','pairIssues',
   'partnerProfile','pendingHintTurn','providerRecovery','recoveryRevision','replyContract','roomFormationActivation','runtimeIncident',
   'subagentCompletions','transportMigration','turnEndFact','turnEndForeground','turnEndIntervention',
-  'turnEndOrigins','turnEndStop','roomDeliveryStatus','roomCodexWake',
+  'turnEndOrigins','turnEndStop','roomDeliveryStatus','roomCodexWake','roomBatchHookBoundary',
 ] as const;
 const cachedPeerFamilies=['receive','ref:agent','subagentCompletionSeen'] as const;
 const pairFamilies=['brokerDegraded','daemonWakeConsent','turnHealthIncident'] as const;
 const pairMemberFamilies=['turnHealthDelivery'] as const;
-const messageFamilies=['agyOrigin','claudeApproval','communicationTip:message','syncTip:message','ref:message','roomBatch','roomLegacyDelivery'] as const;
+const messageFamilies=['agyOrigin','claudeApproval','communicationTip:message','syncTip:message','ref:message','roomBatch','roomLegacyDelivery','roomReply'] as const;
 const legacyMessageAliases=['communicationTip:message','syncTip:message'] as const;
-const agedFamilies=['codexRecovery'] as const;
+const agedFamilies=['codexRecovery','roomReplyCall'] as const;
 const hookAttemptsKey='codexHookRestarts',hookArchiveFamily=hookAttemptsKey+'.invalid';
 const processFamilies=['codexForegroundEnd','daemonNativeContext','providerRetries'] as const;
 const retiredForwardingFamilies=['codexFinalForward','codexFinalForwardStreak'] as const;
@@ -38,7 +38,7 @@ const globalKeys=[
 const nullIsAbsent=new Set<string>(globalKeys);
 const ownedPrefixes=[
   ...peerFamilies,...cachedPeerFamilies,...pairFamilies,...pairMemberFamilies,...messageFamilies,
-  ...agedFamilies,...processFamilies,...retiredForwardingFamilies,hookArchiveFamily,'ownedNative','hookContext','pendingCodex','recoveryLaunches','syncTip',
+  ...agedFamilies,...processFamilies,...retiredForwardingFamilies,hookArchiveFamily,'ownedNative','hookContext','pendingCodex','recoveryLaunches','roomReceipt','syncTip',
 ].map(family=>family+':');
 const isTombstone=(key:string)=>nullIsAbsent.has(key)||ownedPrefixes.some(prefix=>key.startsWith(prefix));
 
@@ -122,6 +122,20 @@ export function pruneSettings(db:DatabaseSync,owners:SettingOwners,rooms=false):
   for(const [table,families] of [['peers',peerFamilies],[roomTable,pairFamilies],[rooms?'room_messages':'messages',messageFamilies]] as const){
     const remove=statement(db,'DELETE FROM settings WHERE key>=? AND key<? AND NOT EXISTS (SELECT 1 FROM '+table+' WHERE id=substr(settings.key,?))');
     for(const family of families)remove.run(...familyRange(family),family.length+2);
+  }
+
+  for(const {key,value} of statement(db,'SELECT key,value FROM settings WHERE key>=? AND key<?').all(...familyRange('roomReceipt'))){
+    const tokenId=String(key).slice('roomReceipt:'.length);
+    let entry:{anchor?:unknown;membershipId?:unknown}|undefined;
+    try{entry=JSON.parse(String(value)) as {anchor?:unknown;membershipId?:unknown};}catch{}
+    const anchor=typeof entry?.anchor==='string'?entry.anchor:undefined;
+    const membershipId=typeof entry?.membershipId==='string'?entry.membershipId:undefined;
+    const rawBatch=anchor?statement(db,'SELECT value FROM settings WHERE key=?').get('roomBatch:'+anchor)?.value:undefined;
+    let live=false;
+    if(typeof rawBatch==='string'&&membershipId){
+      try{live=(JSON.parse(rawBatch) as Record<string,{id?:unknown}>)[membershipId]?.id===tokenId;}catch{}
+    }
+    if(!live)deleteSetting(db,String(key));
   }
   statement(db,`DELETE FROM settings WHERE key>=? AND key<? AND key NOT GLOB 'syncTip:message:*'
     AND NOT EXISTS (SELECT 1 FROM peers WHERE id=substr(settings.key,?))`).run(...familyRange('syncTip'),'syncTip:'.length+1);

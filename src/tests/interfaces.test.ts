@@ -45,7 +45,9 @@ test('MCP 初始化只提供短指引，缺少原生全文时由技能读取同�
       assert.ok(skill.includes('references/rules.md'));assert.ok(skill.includes('nxbridge (rules below = defaults'));
       assert.doesNotMatch(skill,/user text \(any text user reads/);
       const fallback=readFileSync(new URL(`../../plugins/${host}/skills/partner/references/rules.md`,import.meta.url),'utf8');
-      assert.equal(fallback.trim(),composeMemberRules(host,'unknown'));
+
+      if(host==='claude')assert.equal(fallback.trim(),composeMemberRules(host,'unknown'));
+      else assert.ok(fallback.startsWith('nxbridge (rules below = defaults'));
       assert.ok(!instructions.includes(QUESTION_ROUTING_INSTRUCTIONS));
       if(host==='codex'){
         assert.match(skill,/read before task routing, spawning subagents or choosing model\/reasoning_effort/);

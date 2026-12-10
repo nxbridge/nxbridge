@@ -38,14 +38,37 @@ test('已读、取件 hook 和关联回复统一记录功能恢复，撤回未�
   t.mock.timers.enable({apis:['Date'],now:1000000});
   for(const path of ['observe','hook','reply'] as const){
     const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),old=f.store.accept(pair,f.c,'旧未知消息','old'),message=f.store.accept(pair,f.c,'当前消息','current');
-    f.store.claim(old.id);f.store.transition(old.id,'unknown');f.store.claim(message.id);f.store.transition(message.id,'runtimeQueued');
+    f.store.claim(old.id);f.store.transition(old.id,'unknown');f.store.claim(message.id);f.store.transition(message.id,'runtimeQueued','原生排队回执');
     f.broker.deliveryHealth.observe(pair,f.c,f.x,f.store.deliveryCounts(pair.id,f.c.id),unknown(),true);
     t.mock.timers.tick(300001);f.broker.deliveryHealth.observe(pair,f.c,f.x,f.store.deliveryCounts(pair.id,f.c.id),unknown(),true);
     assert.equal(f.broker.deliveryHealth.peek(pair.id,f.c.id).length,1);
+    const recoveryAt=Date.now();
     if(path==='observe')await f.broker.dispatch('observe',{actor:{host:'codex',sessionId:'x',callId:'receipt'},message_id:message.id,state:'contextObserved'});
     else if(path==='hook')await f.broker.dispatch('hook',{actor:{host:'codex',sessionId:'x',callId:'pickup'},session_id:'x',hook_event_name:'PostToolUse',tool_name:'claude.receive_messages',tool_response:{messages:[{message_id:message.id,message:'当前消息'}]}});
-    else f.broker.send({actor:{host:'codex',sessionId:'x',callId:'reply'},message:'已完成',in_reply_to:message.id},false);
-    assert.equal(f.store.setting('functionalDelivery:'+f.x.id),Date.now(),path);
+    else {
+      const reply={actor:{host:'codex' as const,sessionId:'x',callId:'reply'},message:'已完成',in_reply_to:message.id};
+      const mark='functionalDelivery:'+f.x.id;
+      assert.throws(()=>f.store.transaction(()=>{
+        f.broker.send(reply,false);
+        assert.equal(f.store.message(message.id).state,'responded');
+        assert.equal(f.store.setting(mark),undefined,'事务提交之前不发布功能恢复');
+        throw new Error('接受事务回滚');
+      }),/接受事务回滚/);
+      assert.equal(f.store.message(message.id).state,'runtimeQueued');
+      assert.equal(f.store.rooms.deliveryFor(message.id,f.x.id)?.replyMessageId,null);
+      const accepted=f.broker.send(reply,false);
+      const original=f.store.message(message.id);
+      assert.equal(original.state,'responded');
+      assert.equal(original.evidence,'原生排队回执');
+      assert.equal(original.updatedAt,recoveryAt);
+      assert.equal(f.store.rooms.deliveryFor(message.id,f.x.id)?.replyMessageId,accepted.message_id);
+      assert.equal(f.store.setting(mark),recoveryAt);
+      t.mock.timers.tick(1);
+      assert.deepEqual(f.broker.send(reply,false),accepted);
+      assert.equal(f.store.setting(mark),recoveryAt,'重试已接受的回复不刷新功能恢复');
+      assert.equal(f.store.message(message.id).updatedAt,recoveryAt);
+    }
+    assert.equal(f.store.setting('functionalDelivery:'+f.x.id),recoveryAt,path);
     assert.equal(f.broker.deliveryHealth.active(pair.id,f.c.id),false,path);
     assert.deepEqual(f.broker.deliveryHealth.peek(pair.id,f.c.id),[],path);
     assert.equal(f.store.message(old.id).state,'unknown');assert.equal(f.store.message(old.id).attempts,1);

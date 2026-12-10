@@ -225,7 +225,7 @@ export async function brokerCall<T=any>(method:string,params:unknown={},options:
   let c:RpcClient;
   if(options.start===false)c=await connect();else c=await ensureBroker(home,connectionOptions);
   const timeout=brokerRequestTimeout(method,options.timeout);
-  try{return await c.request<T>(method,params,{timeout:options.deadline===undefined?timeout:remainingTime(options.deadline,timeout??2000),mutation:options.mutation,writeAhead:options.writeAhead});}finally{c.close();}
+  try{return await c.request<T>(method,params,{timeout:options.deadline===undefined?timeout:remainingTime(options.deadline,timeout??Infinity),mutation:options.mutation,writeAhead:options.writeAhead});}finally{c.close();}
 }
 
 
@@ -335,7 +335,7 @@ export function listenWorkerSocket(home:string,handler:(method:string,params:unk
 }
 
 
-export async function listenServiceBroker(home:string,handler:(method:string,params:unknown)=>Promise<unknown>,owner?:BrokerOwner):Promise<BrokerListener>{
+export async function listenServiceBroker(home:string,handler:(method:string,params:unknown,socket:net.Socket)=>Promise<unknown>,owner?:BrokerOwner):Promise<BrokerListener>{
   if(process.platform!=='win32'){
     const location=ownedSocketSelection(home);
     if(location.kind==='legacy'&&!checkPrivateSocketDirectory(location.directory)){
@@ -353,7 +353,7 @@ export async function listenServiceBroker(home:string,handler:(method:string,par
 }
 
 
-export async function listenBroker(home:string,handler:(method:string,params:unknown)=>Promise<unknown>,address=ipcAddress(home),owner?:BrokerOwner,reclaimVacantWorker=false):Promise<BrokerListener>{
+export async function listenBroker(home:string,handler:(method:string,params:unknown,socket:net.Socket)=>Promise<unknown>,address=ipcAddress(home),owner?:BrokerOwner,reclaimVacantWorker=false):Promise<BrokerListener>{
   const server=localRpcServer(ipcToken(home),handler),listen=(replace?:UnixSocketIdentity)=>server.listen(address,replace);
   try{await listen();}catch(error){
     if((error as NodeJS.ErrnoException).code!=='EADDRINUSE')throw error;

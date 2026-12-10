@@ -104,7 +104,8 @@ export class Store {
         if(repair)repairRoomSchema(this.db);
         const transaction=<T>(work:()=>T)=>this.transaction(work);
         this.mediaLedger=new MediaLedger(this.db,transaction);
-        this.roomLedger=new RoomLedger(this.db,transaction,this.mediaLedger,(copy,requireRetired)=>this.legacyDeliveryContext(copy,requireRetired));
+        this.roomLedger=new RoomLedger(this.db,transaction,this.mediaLedger,(copy,requireRetired)=>this.legacyDeliveryContext(copy,requireRetired),
+          id=>this.recordDeliveryTransition(this.message(id)));
       }
       this.bindings = new SessionBindings(this.db,!!this.roomLedger);
       this.selections = new PairSelections(this.db,this);
@@ -116,6 +117,7 @@ export class Store {
     if(!this.roomLedger)throw new BridgeError('schema_outdated','当前账本尚未升级到房间版本。');
     return this.roomLedger;
   }
+  pairReplyFacts(message:Pick<Message,'id'|'to'>){return this.roomLedger?.pairReplyFacts(message.id,message.to);}
   private legacyDeliveryContext(copy:RoomDelivery,requireRetired:boolean){
     if(!copy.epoch)return;
     const original=this.bindings.context(copy.peerId,copy.epoch);
@@ -127,11 +129,13 @@ export class Store {
     if(original&&original.sessionId!==active.sessionId&&this.endpoints(copy.peerId).some(endpoint=>
       endpoint.active&&!endpoint.pendingContext&&endpoint.bindingEpoch===active.epoch))return original;
   }
-  recordLegacyCodexRetirement(peer:Peer,endpoint:Endpoint,verified:ReadonlyMap<string,{attempts:number;updatedAt:number}>):void{
+  recordLegacyCodexRetirement(peer:Peer,endpoint:Endpoint,verified:ReadonlyMap<string,{attempts:number;updatedAt:number}>,runtimeOwner:Peer=peer):void{
     if(!verified.size)return;
     const room=this.roomLedger?.cooperationFor(peer.id);
-    const current=this.getPeer(peer.id);
-    if(room?.kind!=='pair'||peer.host!=='codex'||current?.owner!=='nxbridge'||!peer.sessionId||current.sessionId!==peer.sessionId)return;
+    const current=this.getPeer(peer.id),owner=this.getPeer(runtimeOwner.id);
+
+    if(!room?.membershipId||peer.host!=='codex'||owner?.owner!=='nxbridge'||owner.sessionId!==runtimeOwner.sessionId||
+      runtimeOwner.id!==peer.id&&current?.kind!=='subagent'||!peer.sessionId||current?.sessionId!==peer.sessionId)return;
     this.transaction(()=>{
       for(const [id,proof] of verified){
         const copy=this.roomLedger!.deliveryFor(id,peer.id);
@@ -270,6 +274,11 @@ export class Store {
     });
   }
   setting<T>(key: string): T | undefined { const value=this.rawSetting(key);if(value===undefined)return;try{return JSON.parse(value) as T;}catch{throw new BridgeError('record_invalid','状态记录无法解析：'+key);} }
+  codexRoomBatches<T>(membershipId:string):T[]{
+    return statement(this.db,`SELECT member.value FROM settings s JOIN json_each(s.value) member
+      WHERE s.key>='roomBatch:' AND s.key<'roomBatch;' AND member.key=? AND json_extract(member.value,'$.transport')='codex'`)
+      .all(membershipId).map(row=>JSON.parse(String(row.value)) as T);
+  }
   setSetting(key:string,value:unknown):void{writeSetting(this.db,key,value);}
   deleteSetting(key:string):void{deleteSetting(this.db,key);}
   ongoingCodexRecycles():string[]{
@@ -481,10 +490,10 @@ export class Store {
     this.peer(peerId);const current=this.bindings.current(peerId);if(!current)throw new BridgeError('context_changed','上下文接续缺少当前租约。');
     const pair=this.pairFor(peerId),room=this.roomLedger?.roomFor(peerId),roomId=room?.id??pair?.id;
     const member=room&&this.roomLedger?.membership(room.id,peerId);
-    const messages=pair?this.messagesFor(pair.id).filter(m=>m.to===peerId):member?this.roomLedger!.contextDeliveries(member.id):[];
+    const messages=member?this.roomLedger!.contextDeliveries(member.id,room?.kind==='pair'):
+      pair?this.messagesFor(pair.id).filter(m=>m.to===peerId):[];
     const idOf=(m:(typeof messages)[number])=>'id'in m?m.id:m.messageId;
-    const unanswered=messages.filter(m=>['runtimeQueued','contextObserved','held'].includes(m.state)&&
-      ('id'in m||m.addressed&&m.replyRequired&&m.repliedAt===null)).map(idOf);
+    const unanswered=messages.filter(m=>['runtimeQueued','contextObserved','held'].includes(m.state)).map(idOf);
     const uncertain=messages.filter(m=>['sending','unknown'].includes(m.state)).map(idOf);
     const rotation:ContextRotation={id:randomUUID(),peerId,...(roomId?{pairId:roomId}:{}),oldSessionId:before.sessionId,sessionId:current.sessionId,oldEpoch:before.epoch,epoch:current.epoch,reason,at:Date.now(),unanswered:pair?unanswered:unanswered.slice(-8),uncertain:pair?uncertain:uncertain.slice(-8)};
     for(const message of messages)if(message.state==='sending'){
@@ -661,7 +670,7 @@ export class Store {
     if(changed)this.event('context.notice.admitted',{noticeId:id,peerId,state:'unknown'});return changed;
   }
 
-  accept(pair: Pair, sender: Peer, content: string|MessageContent, callId: string, inReplyTo?: string, via?: string,replySource:'explicit'|'auto'='explicit',replyExpected=false,attachments:readonly RoomAttachment[]=[],routing?:{broadcast?:boolean;requestKey?:string;intent?:'progress'}): Message {
+  accept(pair: Pair, sender: Peer, content: string|MessageContent, callId: string, inReplyTo?: string, via?: string,replySource:'explicit'|'auto'='explicit',replyExpected=false,attachments:readonly RoomAttachment[]=[],routing?:{broadcast?:boolean;requestKey?:string;intent?:'progress';resolves?:readonly string[];replyPolicy?:'named'}): Message {
     const body=legacyMessageText(content);
     return this.transaction(()=>{
       const previous=statement(this.db,'SELECT '+messageFields+' FROM messages WHERE sender=? AND call_id=?').get(sender.id,callId);
@@ -709,7 +718,11 @@ export class Store {
         statement(this.db,'INSERT INTO messages(id,pair_id,sender,recipient,body,in_reply_to,via,call_id,state,created_at,updated_at,reply_expected) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(id,pair.id,sender.id,to,body,inReplyTo??null,via??null,callId,'accepted',now,now,replyExpected?1:0);
         if(inReplyTo)statement(this.db,'UPDATE messages SET reply_source=? WHERE id=?').run(replySource,id);
       }
-      if(inReplyTo)this.transition(inReplyTo,'responded','搭档明确关联回复');
+      if(inReplyTo&&!this.roomLedger&&replySource==='explicit'&&!via){
+        const original=this.message(inReplyTo);
+        if(original.state==='runtimeQueued'||original.state==='contextObserved')
+          this.transition(inReplyTo,'responded',original.evidence??undefined,original.error??undefined);
+      }
       this.event('message.accepted',{messageId:id,pairId:pair.id,from:sender.id,to},[sender.id,to]);return this.message(id);
     });
   }
@@ -874,8 +887,9 @@ export class Store {
     });
     return unsettled?{id:String(unsettled.id),state:String(unsettled.state)}:undefined;
   }
-  subagentRestartUnsettled(peerId:string):{id:string;state:string}|undefined{
-    return statement(this.db,"SELECT id,state FROM messages WHERE recipient=? AND state IN ('accepted','sending','runtimeQueued','held','unknown') LIMIT 1").get(peerId) as {id:string;state:string}|undefined;
+  subagentRestartUnsettled(peerId:string,options:{verifiedUnknown?:ReadonlyMap<string,{attempts:number;updatedAt:number}>;checkUnknown?:boolean}={}):{id:string;state:string}|undefined{
+    return this.restartUnsettled(peerId,undefined,options)??this.pendingFacts(peerId).map(message=>({id:message.id,state:'accepted'}))[0]??
+      (this.cooperationFor(peerId)?.kind==='room'?this.rooms.pendingGroupActivity(peerId,{includePaused:true}).map(({message})=>({id:message.id,state:'accepted'}))[0]:undefined);
   }
   partnerRestartUnsettled(pairId:string,recipientId:string,verifiedUnknown?:ReadonlyMap<string,{attempts:number;updatedAt:number}>,checkUnknown=true):{id:string;state:string}|undefined{
     const member=this.cooperationFor(recipientId);
@@ -897,6 +911,8 @@ export class Store {
     const unsettled=rows.find(row=>{
       if(absent?.has(String(row.id))&&['unknown','runtimeQueued'].includes(String(row.state)))return false;
       if(row.state!=='unknown')return true;
+      const copy=this.rooms.delivery({messageId:String(row.id),membershipId});
+      if(copy&&this.rooms.isRetiredUnknown(copy,this.getPeer(copy.peerId)?.sessionId??null))return false;
       if(!checkUnknown)return false;
       const proof=verifiedUnknown?.get(String(row.id));
       return !proof||proof.attempts!==row.attempts||proof.updatedAt!==row.updated_at;
@@ -935,10 +951,15 @@ export class Store {
     const message=this.message(id),before=message.state;
 
     if(!canTransitionDelivery(before,state))return;
-    const [table,column]=this.roomLedger?['message_recipients','message_id']:['messages','id'];
-    statement(this.db,'UPDATE '+table+' SET state=?,evidence=?,error=?,updated_at=? WHERE '+column+'=?').run(state,evidence??null,error??null,Date.now(),id);
-    this.event('message.state',{messageId:id,state,evidence,error},[message.from,message.to]);
-    if(this.onDeliveryObserved&&(state==='contextObserved'||state==='responded')){const observed={...message,state,updatedAt:Date.now()};this.afterCommit('delivery_observed',()=>this.onDeliveryObserved?.(observed));}
+    const [table,column]=this.roomLedger?['message_recipients','message_id']:['messages','id'],now=Date.now();
+    statement(this.db,'UPDATE '+table+' SET state=?,evidence=?,error=?,updated_at=? WHERE '+column+'=?').run(state,evidence??null,error??null,now,id);
+    this.recordDeliveryTransition({...message,state,updatedAt:now,evidence:evidence??null,error:error??null});
+  }
+  private recordDeliveryTransition(message:Message):void{
+    const {id:messageId,state,evidence,error}=message;
+    this.event('message.state',{messageId,state,evidence:evidence??undefined,error:error??undefined},[message.from,message.to]);
+    if(this.onDeliveryObserved&&(state==='contextObserved'||state==='responded'))
+      this.afterCommit('delivery_observed',()=>this.onDeliveryObserved?.(message));
   }
 
   interruptedDeliverySnapshot():{pairs:readonly Pair[];sending:ReadonlyMap<string,number>}{

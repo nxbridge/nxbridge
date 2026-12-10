@@ -8,6 +8,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import type {RpcClient,RpcRequestOptions} from '../ipc/rpc.js';
 import type {Endpoint,Peer} from '../types.js';
+import type {CodexThread} from '../hosts/codex/adapter.js';
 import {stopCodexRuntime} from '../hosts/codex/codex-restart.js';
 import {codexRestartSourceId} from '../hosts/codex/codex-restart-profile.js';
 import {saveManagedRuntime} from '../hosts/managed-runtimes.js';
@@ -33,13 +34,15 @@ async function stopProfileFixture(t:TestContext){
   const row=(type:string,payload:object)=>JSON.stringify({type,payload})+'\n',turn={id:'finished',status:'completed'};
   const settings={model:'fixture',model_provider:'fixture',reasoning_effort:null,service_tier:null,approval_policy:'never',approvals_reviewer:'user',permission_profile:{type:'disabled'},cwd:home};
   writeFileSync(file,row('session_meta',{id})+row('turn_context',settings)+row('event_msg',{type:'task_complete',turn_id:turn.id}),'utf8');
-  const createRpc=(onSettingsApplied?:()=>void)=>{
+  const createRpc=(onSettingsApplied?:()=>void,children:CodexThread[]=[])=>{
     const calls:string[]=[],thread={id,path:file,status:{type:'idle'},turns:[turn]};
-    const rpc={closed:false,close:()=>{},request:async(method:string,_params?:unknown,options?:RpcRequestOptions)=>{
+    const rpc={closed:false,close:()=>{},request:async(method:string,params?:{threadId?:string},options?:RpcRequestOptions)=>{
       calls.push(method);options?.beforeSend?.();
-      if(method==='thread/loaded/list')return{data:[id]};
-      if(method==='thread/read')return{thread};
-      if(method==='thread/turns/list')return{data:[turn]};
+      if(method==='thread/loaded/list')return{data:[id,...children.filter(child=>child.status?.type!=='notLoaded').map(child=>child.id)]};
+      if(method==='thread/list')return{data:children};
+      const selected=children.find(child=>child.id===params?.threadId)??thread;
+      if(method==='thread/read')return{thread:selected};
+      if(method==='thread/turns/list')return{data:[...(selected.turns??[])].reverse()};
       if(method==='thread/queue/list'||method==='thread/backgroundTerminals/list')return{data:[]};
       if(method==='config/read')return{config:{features:{plugins:false}}};
       if(method==='thread/resume')return{thread,model:'fixture',reasoningEffort:null,serviceTier:null,approvalPolicy:'never',approvalsReviewer:'user',cwd:home};
@@ -69,6 +72,32 @@ test('真实停止路径用独立读取围栏核验配置，投递证明之后�
       onStopSubmitted:()=>assert.fail('夹具不能提交真实停止'),
     }),{code:result==='cancelled'?'session_changed':result==='verified'?'test_stop_boundary':'delivery_unsettled'});
     assert.ok(prepared>0);assert.equal(proofs,result==='cancelled'?0:1);assert.equal(finals,result==='cancelled'?0:1);
+  });
+});
+
+test('自动刷新准备只暂缓未知投递，子线程持久证明后仍严格核对最终停止围栏',async t=>{
+  const {home,peer,endpoint,createRpc}=await stopProfileFixture(t);
+  const child:CodexThread={id:'delivery-child',cwd:home,parentThreadId:peer.sessionId!,status:{type:'idle'},path:path.join(home,'child.jsonl'),turns:[{id:'child-final',status:'completed'}]};
+  writeFileSync(child.path!,JSON.stringify({type:'session_meta',payload:{id:child.id}})+'\n'+JSON.stringify({type:'event_msg',payload:{type:'task_complete',turn_id:'child-final'}})+'\n','utf8');
+  for(const result of ['verified','unverified','late-sending'] as const)await t.test(result,async()=>{
+    let committed=0,prepared=0,finals=0,proofs=0,verified=false,sending=false;
+    const guard=(stage?:'prepare')=>{
+      if(stage==='prepare')prepared++;else finals++;
+      if(sending||stage!=='prepare'&&!verified)throw new BridgeError('delivery_unsettled','尚无当前投递的最终证明');
+      if(stage!=='prepare')throw new BridgeError('test_stop_boundary','已完成最终围栏，夹具不提交停止');
+    };
+    const {rpc,calls}=createRpc(undefined,[child]);
+    await assert.rejects(stopCodexRuntime({peer,endpoint,home,connect:async()=>rpc,borrowLostSocket:async()=>rpc,guard,
+      beforeCommit:async()=>{committed++;},deliveryChildren:[child.id],
+      childControl:(connection,method,id,beforeSend,timeout)=>connection.request(method,{threadId:id,limit:1},{beforeSend,timeout}),
+      verifyDelivery:async(thread,children)=>{
+        proofs++;assert.equal(thread.id,peer.sessionId);assert.deepEqual(children,[child]);
+        verified=result==='verified';sending=result==='late-sending';
+      },
+      onStopSubmitted:()=>assert.fail('夹具不能提交真实停止'),
+    }),{code:result==='verified'?'test_stop_boundary':'delivery_unsettled'});
+    assert.equal(committed,1);assert.ok(prepared>0);assert.equal(proofs,1);assert.equal(finals,1);
+    assert.equal(calls.filter(method=>method==='thread/resume').length,1,'只沿用根线程原有的配置快照，不恢复子线程');
   });
 });
 

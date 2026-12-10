@@ -7,8 +7,8 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {RoomRuntime,type RoomRuntimePorts} from '../broker/rooms/runtime.js';
 import {roomInboxReceipt} from '../broker/rooms/presentation.js';
 import type {RoomServices} from '../broker/rooms/services.js';
-import {roomShouldWake} from '../broker/rooms/wake-policy.js';
-import type {RuntimeNotice} from '../broker/health/contracts.js';
+import {roomWakeWork} from '../broker/rooms/wake-policy.js';
+import {deliveryHealthKey,type RuntimeNotice} from '../broker/health/contracts.js';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
 import {CodexAdapter,codexContextReceipts} from '../hosts/codex/adapter.js';
 import {CodexDirectDelivery} from '../hosts/codex/codex-direct.js';
@@ -17,6 +17,7 @@ import type {CodexFunctionOutput,DeliveryMessage} from '../hosts/host-contract.j
 import {saveManagedRuntime} from '../hosts/managed-runtimes.js';
 import {managedMarker} from '../install/installation.js';
 import {DeliveryError} from '../shared/errors.js';
+import {codexRoomHookIdentities} from '../shared/codex-room-hook-frame.js';
 import {RpcClient} from '../ipc/rpc.js';
 import {fixture,lifecycle} from './support/broker-fixture.js';
 import {registration} from './support/registration.js';
@@ -51,14 +52,15 @@ function setup(t:TestContext,options:Partial<RoomRuntimePorts>={}){
     },
     continueInjected:async(_peer,_endpoint,_cause,authorize)=>{authorize?.();return 'injection-turn-'+(++continuations);},
   };
-  const runtime=new RoomRuntime(f.store,f.claude,{allowed:()=>true,recover:async()=>{},body:message=>message.body,
+  const createRuntime=()=>new RoomRuntime(f.store,f.claude,{allowed:()=>true,recover:async()=>{},body:message=>message.body,
     codexDirectCapable:()=>true,codexTransport:()=>transport,wakeCodex:async()=>false,wake:()=>{},...options});
+  const runtime=createRuntime();
   const send=(sender:Peer,callId:string,to:Peer=f.x,replyRequired=false)=>{
     const current=f.store.rooms.room(room.id)!;
     return f.store.rooms.accept({roomId:room.id,senderId:sender.id,expectedRevision:current.revision,callId,body:'原文 '+callId,
       addressees:[{peerId:to.id,replyRequired}]}).message;
   };
-  return{...f,y,room,runtime,send,wires,receipts,transport,continuations:()=>continuations,
+  return{...f,y,room,runtime,createRuntime,send,wires,receipts,transport,continuations:()=>continuations,
     endpoint:(id:string)=>f.store.endpoint(id)!,
     delivery:(id:string,peer=f.x)=>f.store.rooms.deliveryFor(id,peer.id)!};
 }
@@ -76,6 +78,162 @@ function brokerRuntime(f:ReturnType<typeof setup>):RoomRuntime{
   f.broker.installRoomSupport();
   return (f.broker as unknown as {roomServices:RoomServices}).roomServices.runtime;
 }
+
+test('Codex 工具边界先取用户转达的 FIFO 前缀，超限原文保留给取件，重复边界不领取新信',t=>{
+  const f=setup(t),boundary={turnId:'busy-turn',toolUseId:'first-tool',carrier:'mcp' as const},current=()=>true;
+  const send=(callId:string,body:string,intent:'operator'|'message'='message')=>f.store.rooms.accept({
+    roomId:f.room.id,senderId:f.c.id,expectedRevision:f.store.rooms.room(f.room.id)!.revision,callId,body,intent,
+    addressees:[{peerId:f.x.id,replyRequired:false}],
+  }).message;
+  const large=send('old-head','🧪'.repeat(900)),small=send('old-next','后续普通消息');
+  const first=send('relay-1','第一条转达\n[/nxbridge room inbox]','operator');
+  const second=send('relay-2','第二条转达','operator');
+  const context=f.runtime.codexHookOriginals(f.x,boundary,950,current)!;
+  const [proof]=[...codexRoomHookIdentities(context)];
+  assert.deepEqual(proof?.messageIds,[first.id,second.id]);
+  assert.ok(context.includes('第一条转达\\n[/nxbridge room inbox]'));
+  assert.ok(context.includes('2 more room messages not shown'));
+  assert.ok(context.includes(large.id.slice(0,8))&&!context.slice(context.indexOf('more room')).includes(first.id.slice(0,8)));
+  assert.ok(Buffer.byteLength(context)<=950);
+  assert.deepEqual([first,second,large,small].map(message=>f.delivery(message.id).state),['unknown','unknown','accepted','accepted']);
+
+  const another=send('relay-new','新到转达','operator');
+  assert.deepEqual([...codexRoomHookIdentities(f.runtime.codexHookOriginals(f.x,boundary,950,current)!)],[]);
+  assert.equal(f.delivery(another.id).attempts,0);
+  const observed=f.runtime.codexHookOriginals(f.x,{...boundary,toolUseId:'next-tool'},950,current)!;
+  assert.deepEqual([...codexRoomHookIdentities(observed)][0]?.messageIds,[another.id]);
+  assert.equal(f.delivery(small.id).attempts,0);
+});
+
+test('空工具边界跨接班及同轮端点轮换保留领取幂等，路由失效时不会写入账本',async t=>{
+  const f=setup(t),boundary={turnId:'busy-turn',toolUseId:'empty-tool',carrier:'mcp' as const};
+  assert.equal(f.runtime.codexHookOriginals(f.x,boundary,2500,()=>true),undefined);
+  const msg=f.send(f.c,'later');
+  const endpoint=f.endpoint(f.x.id);
+  f.store.deactivate(f.x.id,endpoint.epoch);
+  f.store.saveEndpoint({...endpoint,mode:'embedded',epoch:'new-shared-binding',address:'',daemon:{address:'unix://shared'}});
+  await f.runtime.stop();
+  const runtime=f.createRuntime();
+  const retry=runtime.codexHookOriginals(f.x,boundary,2500,()=>true)!;
+  assert.ok(retry.includes('1 more room messages not shown'));
+  assert.equal(f.delivery(msg.id).attempts,0);
+  const next={...boundary,toolUseId:'next-tool'};
+  let checked=0;
+  assert.equal(runtime.codexHookOriginals(f.x,next,2500,()=>++checked===1),undefined);
+  assert.equal(f.delivery(msg.id).attempts,0);
+  assert.deepEqual([...codexRoomHookIdentities(runtime.codexHookOriginals(f.x,next,2500,()=>true)!)][0]?.messageIds,[msg.id]);
+});
+
+for(const route of ['app-server','embedded','closed-embedded','broken-app-server','old-hook','aborted-hook'] as const)test('Codex hook 整帧补证不依赖投递路由与连接：'+route,async t=>{
+  let file:string|undefined;
+  const f=setup(t,{codexTranscript:()=>file}),turnId='root-native-turn',originals=[f.send(f.c,'first'),f.send(f.y,'second')];
+  const context=f.runtime.codexHookOriginals(f.x,{turnId,toolUseId:'tool',carrier:'mcp'},2500,()=>true)!;
+  const [frame]=[...codexRoomHookIdentities(context)];
+  assert.ok(frame);
+  const receipt={messageId:frame.token.anchor,roomReceipt:frame.token,turnId,itemId:'native-item'};
+  const proof={sessionId:f.x.sessionId!,durable:true,wholeBatch:true,messageIds:frame.messageIds,
+    hookFrame:{...frame,carrier:'mcp' as const}};
+  assert.equal(f.runtime.observed(f.x,receipt,{...proof,hookFrame:undefined}),false);
+  assert.equal(f.runtime.observed(f.x,{...receipt,turnId:'other-turn'},proof),false);
+  assert.equal(f.runtime.observed(f.x,{...receipt,roomReceipt:{...frame.token,id:randomUUID()}},proof),false);
+  assert.equal(f.runtime.observed(f.y,receipt,proof),false);
+  assert.equal(f.runtime.observed(f.x,receipt,{...proof,messageIds:frame.messageIds.toReversed()}),false);
+  assert.equal(f.runtime.observed(f.x,receipt,{...proof,hookFrame:{...proof.hookFrame,fingerprint:'改写原文'}}),false);
+  const endpoint=f.endpoint(f.x.id);
+  f.store.deactivate(f.x.id,endpoint.epoch);
+  f.store.saveEndpoint({...endpoint,epoch:'next-process'});
+  file=path.join(f.broker.home,'room-hook.jsonl');
+  const timestamp=new Date().toISOString(),metadata={turn_id:turnId};
+  const rows=[
+    {type:'session_meta',payload:{id:f.x.sessionId}},
+    {type:'event_msg',timestamp,payload:{type:'task_started',turn_id:turnId}},
+    {type:'response_item',timestamp,payload:{type:'message',role:'developer',id:'hook-item',content:[{type:'input_text',text:context}],
+      internal_chat_message_metadata_passthrough:{...metadata,content_item_kinds:['hooks.additional_context'],
+        content_item_metadata:[{provenance:{type:'tool'}}]}},metadata:{history_sequence:8}},
+    {type:'response_item',timestamp,payload:{type:'reasoning',internal_chat_message_metadata_passthrough:metadata},
+      metadata:{history_sequence:10,sampled_through_sequence:9}},
+  ];
+  const write=(count:number)=>{
+    const tail=route==='old-hook'||route==='aborted-hook'?[
+      ...(route==='old-hook'?[
+        {type:'event_msg',timestamp,payload:{type:'task_complete',turn_id:turnId}},
+        {type:'event_msg',timestamp,payload:{type:'task_started',turn_id:'later-long-turn'}},
+      ]:[]),
+      ...Array.from({length:80},()=>({type:'event_msg',timestamp,payload:{type:'agent_message',message:'x'.repeat(128*1024)}})),
+      ...(route==='aborted-hook'?[{type:'event_msg',timestamp,payload:{type:'turn_aborted',turn_id:turnId}}]:[]),
+    ]:[];
+    writeFileSync(file!,[...rows.slice(0,count),...tail].map(row=>JSON.stringify(row)).join('\n')+'\n','utf8');
+  };
+  write(3);
+  await f.runtime.stop();
+  if(route==='embedded'||route==='closed-embedded'){
+    const embedded={...f.endpoint(f.x.id),mode:'embedded' as const,address:''};
+    f.store.saveEndpoint(embedded);
+    if(route==='closed-embedded')f.store.deactivate(f.x.id,embedded.epoch);
+  }
+  if(route==='broken-app-server')f.transport.reconcile=async()=>{throw new Error('模拟 App Server 已断开');};
+  const runtime=f.createRuntime();
+  runtime.drain(true);
+  runtime.reconcileCodexHooks(f.x);
+  await settle(runtime);
+  assert.ok(originals.every(original=>f.delivery(original.id).state==='unknown'));
+  write(4);
+  runtime.reconcileCodexHooks(f.x);
+  await settle(runtime);
+  if(route==='old-hook'||route==='aborted-hook'){
+    assert.ok(originals.every(original=>f.delivery(original.id).state==='unknown'));
+    await runtime.verifyCodexHooks(f.x,file,()=>{});
+  }
+  if(route==='aborted-hook'){
+    assert.ok(originals.every(original=>f.delivery(original.id).state==='unknown'));
+    return;
+  }
+  assert.ok(originals.every(original=>f.delivery(original.id).state==='contextObserved'&&f.delivery(original.id).attempts===1));
+});
+
+test('同一共享进程及原生会话重新加入房间，旧成员批次证明仍不能结算',t=>{
+  const f=setup(t),turnId='shared-native-turn',original=f.send(f.c,'before-rejoin');
+  const context=f.runtime.codexHookOriginals(f.x,{turnId,toolUseId:'same-tool',carrier:'mcp'},2500,()=>true)!;
+  const [frame]=[...codexRoomHookIdentities(context)];
+  assert.ok(frame);
+  const previous=f.store.rooms.membership(f.room.id,f.x.id)!;
+  f.store.rooms.leave(f.room.id,f.x.id);
+  const next=f.store.rooms.join(f.room.id,f.x.id);
+  assert.notEqual(previous.id,next.id);
+  assert.equal(f.runtime.observed(f.x,{messageId:frame.token.anchor,roomReceipt:frame.token,turnId,itemId:'native-item'},
+    {sessionId:f.x.sessionId!,durable:true,wholeBatch:true,messageIds:frame.messageIds,hookFrame:{...frame,carrier:'mcp'}}),false);
+  assert.notEqual(f.store.rooms.delivery({messageId:original.id,membershipId:previous.id})?.state,'contextObserved');
+  const later=f.send(f.c,'after-rejoin');
+  const replay=f.runtime.codexHookOriginals(f.x,{turnId,toolUseId:'same-tool',carrier:'mcp'},2500,()=>true)!;
+  assert.deepEqual([...codexRoomHookIdentities(replay)],[]);
+  assert.equal(f.delivery(later.id).attempts,0);
+});
+
+test('重绑端点使历史定位有歧义时，原生结束轮次仍处理欠答并保留未知原文',async t=>{
+  const f=setup(t),runtime=brokerRuntime(f),turnId='overlapping-native-routes';
+  const duty=f.send(f.c,'previously-observed',f.x,true);
+  f.store.rooms.transition(f.delivery(duty.id),'contextObserved');
+  const original=f.send(f.c,'issued-hook-frame',f.x,true);
+  assert.ok(runtime.codexHookOriginals(f.x,{turnId,toolUseId:'tool',carrier:'mcp'},2500,()=>true));
+  const originalRoute=f.endpoint(f.x.id),nextRoute={...originalRoute,epoch:'overlap',address:'unix://next-room-server'};
+  f.store.saveEndpoint(nextRoute);
+  assert.throws(()=>f.store.endpoint(f.x.id),{code:'ambiguous_endpoint'});
+
+  f.codex.emit('native',{address:originalRoute.address,message:{method:'turn/completed',
+    params:{threadId:f.x.sessionId,turn:{id:turnId,status:'completed'}}}});
+  await settle(runtime);
+  f.store.deactivate(f.x.id,nextRoute.epoch);
+
+  const stages=f.store.faults.status().map(fault=>fault.stage);
+  assert.ok(stages.includes('room_receipts:'+f.x.id));
+  assert.ok(stages.includes('turn_end_completion:'+f.x.id));
+  const notices=f.store.setting<{notices:RuntimeNotice[]}>(deliveryHealthKey(f.room.id,f.c.id))
+    ?.notices.filter(notice=>notice.kind==='room:reply_owed')??[];
+  assert.equal(notices.length,1);
+  assert.ok(notices[0]?.message.includes(duty.id));
+  assert.equal(f.delivery(original.id).state,'unknown');
+  assert.equal(f.delivery(original.id).attempts,1);
+});
 
 for(const {label,address,owner,third} of [
   {label:'两人房间前台认证回环',address:loopbackAddress,owner:'user',third:false},
@@ -237,6 +395,46 @@ test('同一 Codex 会话重接后按持久历史逐条结清迟到回执，未�
   assert.equal(f.delivery(second.id).state,'unknown');
   assert.equal(f.delivery(second.id).attempts,1);
   assert.equal(f.wires.length,0);
+});
+
+for(const draining of [false,true])test('暂挂路由的回执读取独立于派工，合并并发后仍继续下一片：'+draining,async t=>{
+  let allowed=true;
+  const f=setup(t,{allowed:()=>allowed}),message=f.send(f.c,'held-positive');
+  const taken=f.runtime.received({host:'codex',sessionId:f.x.sessionId!,callId:'take-held'},f.x);
+  assert.ok('room_receipt'in taken&&taken.room_receipt);
+  const gate=deferred<void>();let reads=0;
+  f.transport.reconcile=async()=>{
+    reads++;
+    if(reads===1){await gate.promise;return[];}
+    return[{messageId:message.id,turnId:'native-turn',itemId:'native-output',roomReceipt:taken.room_receipt}];
+  };
+  allowed=false;f.runtime.drain(draining);
+  const first=f.runtime.reconcileCodex(f.x),same=f.runtime.reconcileCodex(f.x);
+  f.runtime.poll();assert.equal(first,same);
+  await delay(0);assert.equal(reads,1);
+  gate.resolve();await first;
+  assert.equal(f.delivery(message.id).state,'sending');
+  f.runtime.poll();await settle(f.runtime);
+  assert.equal(reads,2);assert.equal(f.delivery(message.id).state,'contextObserved');
+  assert.equal(f.wires.length,0);assert.equal(f.continuations(),0);assert.equal(f.delivery(message.id).attempts,1);
+});
+
+for(const changed of ['membership','session','endpoint','claim'] as const)test('暂挂补证跨异步读取不结算已改变的目标：'+changed,async t=>{
+  const f=setup(t),message=f.send(f.c,'stale-positive'),taken=f.runtime.received({host:'codex',sessionId:f.x.sessionId!,callId:'take-stale'},f.x);
+  assert.ok('room_receipt'in taken&&taken.room_receipt);
+  const entered=deferred<void>(),gate=deferred<void>(),before=f.delivery(message.id);
+  f.transport.reconcile=async()=>{entered.resolve();await gate.promise;return[{messageId:message.id,turnId:'native-turn',itemId:'native-output',roomReceipt:taken.room_receipt}];};
+  const reading=f.runtime.reconcileCodex(f.x);await entered.promise;
+  if(changed==='membership'){f.store.rooms.leave(f.room.id,f.x.id);f.store.rooms.join(f.room.id,f.x.id);}
+  if(changed==='session')f.store.updatePeer(f.x.id,{sessionId:'other-native-session'});
+  if(changed==='endpoint')f.store.saveEndpoint({...f.endpoint(f.x.id),epoch:'other-native-epoch'});
+  if(changed==='claim'){
+    f.store.rooms.transition(before,'accepted');
+    assert.ok(f.store.rooms.claim(before,'new-attempt',before.attempts));
+  }
+  gate.resolve();await reading;
+  const copy=f.store.rooms.delivery({messageId:message.id,membershipId:before.membershipId})!;
+  assert.notEqual(copy.state,'contextObserved');assert.equal(f.wires.length,0);
 });
 
 test('真实 Codex 注入等待连接时撤销授权，未出线的原文可以结算为未提交',async t=>{
@@ -517,25 +715,144 @@ for(const loss of ['before-submit','before-retry'] as const)test('Codex 续跑�
   assert.equal(CodexDirectDelivery.pending(f.store,f.receiver.id),false);
 });
 
-test('新话题、释放和管理信使用同一唤醒规则，普通进展留待下一次取件',t=>{
+test('点名工作、全员和管理信立即唤醒，话题首条、发布历史和结案不会单独唤醒旁观者',t=>{
   const f=fixture(t),other=f.store.register(registration('codex','other')),rooms=f.broker.enableRooms();
   const room=f.store.rooms.create([f.c.id,f.x.id,other.id]),actor={host:'codex' as const,sessionId:'x',callId:'first'};
   const root=rooms.send({actor,to:'other',message:'话题开始'}).message;
   const observer=(messageId:string)=>f.store.rooms.pendingGroupActivity(f.c.id).find(value=>value.message.id===messageId)!;
-  assert.equal(roomShouldWake(f.store,observer(root.id)),true);
+  const wakes=(id:string,peer=f.c)=>roomWakeWork(f.store,f.store.rooms.pendingGroupActivity(peer.id)).some(activity=>activity.message.id===id);
+  assert.equal(wakes(root.id),false);
+  assert.equal(wakes(root.id,other),true);
   const quiet=rooms.send({actor:{...actor,callId:'progress'},to:'other',message:'继续交流',in_reply_to:root.id,intent:'progress'}).message;
   assert.equal(observer(quiet.id),undefined);
   const bare=rooms.send({actor:{...actor,callId:'another'},to:'other',message:'旁听信息',intent:'progress'}).message;
-  assert.equal(roomShouldWake(f.store,observer(bare.id)),false);
+  assert.equal(wakes(bare.id),false);
   const unlinked=rooms.send({actor:{...actor,callId:'unlinked'},message:'默认向全体发布的新话题',intent:'progress'}).message;
   assert.equal(unlinked.inReplyTo,null);assert.equal(unlinked.broadcast,true);
-  assert.equal(roomShouldWake(f.store,observer(unlinked.id)),true);
+  assert.equal(wakes(unlinked.id),true);
   const op=rooms.send({actor:{...actor,callId:'control'},to:'op',message:'用户调整范围'}).message;
-  assert.equal(roomShouldWake(f.store,observer(op.id)),true);
+  assert.equal(wakes(op.id),true);
   assert.equal(observer(quiet.id),undefined);
-  rooms.send({actor:{...actor,callId:'release'},to:'all',in_reply_to:root.id,message:'发布原文'});
-  assert.equal(roomShouldWake(f.store,observer(quiet.id)),true);
+  const release=rooms.send({actor:{...actor,callId:'release'},to:'all',in_reply_to:root.id,message:'发布原文'}).message;
+  assert.equal(wakes(release.id),true);
+  assert.equal(wakes(quiet.id),false);
+  const close=f.store.rooms.accept({roomId:room.id,expectedRevision:f.store.rooms.room(room.id)!.revision,
+    senderId:f.x.id,callId:'close-fixture',body:'话题已结案',intent:'close',broadcast:true,addressees:[]}).message;
+  assert.equal(wakes(close.id),false);
   assert.ok(room.id);
+});
+
+test('旁观成员持续空闲，最早原文满半小时后巡检唤醒一次，按进入顺序收取积压',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:10_000_000});
+  const f=setup(t,{allowed:peer=>peer.sessionId==='y'});
+  const oldest=f.send(f.c,'old-passive');
+  t.mock.timers.tick(10*60_000);
+  const recent=[f.send(f.c,'new-passive-1'),f.send(f.c,'new-passive-2')];
+  t.mock.timers.tick(20*60_000-1);
+  f.runtime.poll();await settle(f.runtime);
+  assert.equal(f.wires.length,0);
+  assert.equal(f.delivery(oldest.id,f.y).state,'accepted');
+  t.mock.timers.tick(1);
+  f.runtime.poll();await settle(f.runtime);
+  f.runtime.poll();await settle(f.runtime);
+  assert.equal(f.wires.length,1);
+  assert.equal(f.continuations(),1);
+  assert.deepEqual(f.receipts.map(receipt=>receipt.messageId),[oldest,...recent].map(message=>message.id));
+});
+
+test('旁观条数只算当前可领取副本，暂停和原生忙碌解除后才直投续跑',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:10_000_000});
+  const f=setup(t,{allowed:peer=>peer.sessionId==='y'});
+  const sendProgress=(callId:string,peer:Peer,defer=false)=>f.store.rooms.accept({roomId:f.room.id,
+    expectedRevision:f.store.rooms.room(f.room.id)!.revision,senderId:f.c.id,callId,body:'进展 '+callId,
+    intent:'progress',addressees:[{peerId:peer.id,replyRequired:false}],
+    ...(defer?{topic:{id:'deferred-progress'},deferredMembershipIds:[f.store.rooms.membership(f.room.id,f.y.id)!.id]}:{})}).message;
+  const old=f.send(f.c,'left-behind');
+  f.store.rooms.leave(f.room.id,f.y.id);
+  f.store.rooms.join(f.room.id,f.y.id);
+  const visible=Array.from({length:6},(_,i)=>sendProgress('passive-'+i,f.x));
+  const deferred=sendProgress('deferred',f.x,true);
+  const unknown=sendProgress('old-unknown',f.x),copy=f.delivery(unknown.id,f.y);
+  assert.ok(f.store.rooms.claim(copy,'stale-route'));
+  assert.ok(f.store.rooms.transition(copy,'unknown'));
+  const addressedProgress=sendProgress('quiet-addressed',f.y);
+  f.runtime.poll();await settle(f.runtime);
+  assert.equal(f.wires.length,0);
+  f.store.updatePeer(f.y.id,{state:'busy'});
+  const seventh=sendProgress('passive-seventh',f.x);
+  f.runtime.poll();await settle(f.runtime);
+  assert.equal(f.wires.length,0);
+  f.store.updatePeer(f.y.id,{state:'ready'});
+  f.store.rooms.setPaused(f.room.id,true);
+  f.runtime.poll();await settle(f.runtime);
+  assert.equal(f.wires.length,0);
+  f.store.rooms.setPaused(f.room.id,false);
+  f.runtime.poll();await settle(f.runtime);
+  assert.equal(f.wires.length,1);
+  assert.equal(f.continuations(),1,'本批原文已领取后仍保留精确的续跑依据');
+  assert.deepEqual(f.receipts.map(receipt=>receipt.messageId),[...visible,addressedProgress,seventh].map(message=>message.id));
+  assert.equal(f.delivery(deferred.id,f.y).eligibility,'deferred');
+  assert.equal(f.delivery(unknown.id,f.y).state,'unknown');
+  assert.equal(f.store.rooms.deliveryFor(old.id,f.y.id),undefined);
+});
+
+test('旁观续跑重试只认可同一个原生批次的当前领取证明',async t=>{
+  type Claim={attempts:number;epoch:string};
+  type Token={id:string;anchor:string};
+  type Source={id:string;expected?:Claim;roomReceipt?:Token};
+  type Batch={id:string;epoch:string;sessionId:string;transport:'codex';claims:{id:string;claim:Claim}[]};
+  for(const proof of ['同一批次','分属两批','缺少领取证明','旧尝试编号'] as const)await t.test(proof,async sub=>{
+    sub.mock.timers.enable({apis:['Date'],now:10_000_000});
+    const f=setup(sub,{allowed:peer=>peer.sessionId==='y'}),start=f.transport.continueInjected.bind(f.transport);
+    let attempts=0;
+    sub.mock.method(f.transport,'continueInjected',async(...args:Parameters<typeof start>)=>{
+      if(++attempts===1){args[3]?.();throw new DeliveryError('fixture_unsubmitted','原生续跑未提交',false);}
+      return start(...args);
+    });
+    const originals=Array.from({length:7},(_,i)=>f.send(f.c,'passive-retry-'+i));
+    f.runtime.poll();await settle(f.runtime);
+    assert.equal(attempts,1);
+    assert.equal(f.wires.length,1);
+    assert.ok(originals.every(message=>f.delivery(message.id,f.y).state==='contextObserved'));
+    const membership=f.store.rooms.membership(f.room.id,f.y.id)!.id,setting='codexDirect:'+f.y.id;
+    const reservation=f.store.setting<{continuation:{sources:Source[]}}>(setting)!;
+    const source=reservation.continuation.sources[0]!,token=source.roomReceipt!;
+    const batchSetting='roomBatch:'+token.anchor;
+    const batch=f.store.setting<Record<string,Batch>>(batchSetting)![membership]!;
+    assert.deepEqual(source.expected,batch.claims.find(entry=>entry.id===source.id)!.claim);
+    assert.deepEqual(source.roomReceipt,{id:batch.id,anchor:originals[0]!.id});
+    if(proof==='分属两批'){
+      reservation.continuation.sources=[batch.claims.slice(0,3),batch.claims.slice(3)].flatMap((claims,index)=>{
+        const receipt={id:'independent-batch-'+index,anchor:claims[0]!.id};
+        f.store.setSetting('roomBatch:'+receipt.anchor,{[membership]:{...batch,id:receipt.id,claims}});
+        return claims.map(({id,claim})=>({id,expected:claim,roomReceipt:receipt}));
+      });
+    }else if(proof==='缺少领取证明'){
+      reservation.continuation.sources=batch.claims.map(({id})=>({id,roomReceipt:token}));
+    }else if(proof==='旧尝试编号'){
+      batch.claims[0]!.claim.attempts++;
+      f.store.setSetting(batchSetting,{[membership]:batch});
+    }
+    f.store.setSetting(setting,reservation);
+    sub.mock.timers.tick(31_000);
+    f.runtime.poll();await settle(f.runtime);
+    assert.equal(attempts,proof==='同一批次'?2:1);
+    assert.equal(f.continuations(),proof==='同一批次'?1:0);
+    assert.equal(f.wires.length,1,'已经写入的原文不重投');
+  });
+});
+
+test('旁观积压超过原生批次大小时，续跑合并本批精确领取与其余待投递副本',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:10_000_000});
+  const f=setup(t,{allowed:peer=>peer.sessionId==='y',passiveWakePolicy:()=>({passiveWakeMinutes:30,passiveWakeMessages:17})});
+  const originals=Array.from({length:17},(_,index)=>f.send(f.c,'passive-batch-prefix-'+index));
+  f.runtime.poll();await settle(f.runtime);
+  assert.equal(f.wires.length,1);
+  assert.equal(f.continuations(),1);
+  assert.deepEqual(f.receipts.map(receipt=>receipt.messageId),originals.slice(0,16).map(message=>message.id));
+  assert.equal(f.delivery(originals[16]!.id,f.y).state,'accepted');
+  f.runtime.poll();await settle(f.runtime);
+  assert.equal(f.wires.length,1);
 });
 
 test('托管房间按原会话恢复，无会话、暂停和等待原生接管不会新建后台',async t=>{

@@ -106,6 +106,11 @@ for(const formed of [false,true])test(`当前未知原文允许${formed?'通过�
   assert.deepEqual(f.store.rooms.deliveryFor(message.id,target.id),original);
   assert.equal(f.store.rooms.deliveryFor(message.id,joinedId),undefined);
   assert.deepEqual(f.store.rooms.pendingGroup(joinedId),[]);
+  assert.equal(f.store.restartUnsettled(target.id)?.id,message.id,'加入成员只保存来源，不能冒充原生停机核验');
+  assert.equal(f.store.rooms.retainedUnknownFacts(original.membershipId,input.sessionId).total,0);
+  f.store.updatePeer(target.id,{owner:'nxbridge'});
+  f.store.recordLegacyCodexRetirement(f.store.peer(target.id),f.store.endpoint(target.id)!,new Map([[message.id,original]]));
+  assert.equal(f.store.rooms.retainedUnknownFacts(original.membershipId,input.sessionId).total,1);
   assert.equal(f.store.rooms.observeLegacyCodexDelivery(target.id,'unrelated-session',message.id,'错误来源'),false);
   assert.equal(f.store.rooms.observeLegacyCodexDelivery(target.id,input.sessionId,message.id,'同一原生会话的迟到回执'),true);
   assert.equal(f.store.rooms.deliveryFor(message.id,joinedId),undefined);
@@ -115,7 +120,7 @@ test('Gemini 运行时在原生规则全部就绪后仍只处理现有成员',as
   const f=install(t),pair=f.store.pair(f.c.id,f.x.id);
   const adapter=new AgyAdapter(f.broker.home,{},async()=>assert.fail('没有已加入的 Gemini 成员。'));
   const runtime=new AgyRoomRuntime(f.store,f.broker.config,adapter,{
-    shouldWake:()=>true,wake:()=>{},render:async()=>assert.fail('没有已加入的 Gemini 成员。'),
+    wakeWork:work=>work,wake:()=>{},render:async()=>assert.fail('没有已加入的 Gemini 成员。'),
   });
   adapter.bindRoomEvents(runtime.events);
   try{

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { fixture } from './support/broker-fixture.js';
 import { registration } from './support/registration.js';
-import { CODEX_DEVELOPER_ANCHOR, codexSessionAnchor } from '../broker/recovery/recovery.js';
+import { CODEX_DEVELOPER_ANCHOR, Recovery, codexSessionAnchor } from '../broker/recovery/recovery.js';
 
 test('状态文件只存引用、单调修订和来源；拒绝工程内、相对路径与子代理',t=>{
   const f=fixture(t);f.store.pair(f.c.id,f.x.id);
@@ -124,4 +124,81 @@ test('压缩恢复事实：摘要已带完整正文的搭档消息不再要求�
   assert.ok(partial.includes(`not in digest below: "${first.id}"; re-read these msg ids`),'只重读摘要外的那条');
   const plain=f.broker.recovery.facts(actor)!.text;
   assert.ok(plain.includes(`newest first): "${second.id}", "${first.id}"; re-read these msg ids`),'没有摘要时照旧');
+});
+
+test('房间恢复事实压缩：省略内部字段与默认值、8 位短编号、待回复截断提示 +N more、紧凑成员行与内联去重',t=>{
+  const f=fixture(t);
+  const rooms=f.broker.enableRooms();
+  const agy=f.store.placeholder('agy',f.x.cwd);
+  f.store.updatePeer(agy.id,{name:'Gemini',state:'ready'});
+  f.store.updatePeer(f.c.id,{name:'nxbridge-4c',state:'ready'});
+  f.store.updatePeer(f.x.id,{name:'Codex',state:'busy'});
+  const room=f.store.rooms.create([f.c.id,f.x.id,agy.id]);
+  const bindingC=f.store.bindings.current(f.c.id);
+  const actorC={host:'claude' as const,memberId:f.c.id,sessionId:f.c.sessionId!,callId:'room-rec-c',...(bindingC?{binding:{key:bindingC.key,epoch:bindingC.epoch}}:{})};
+  const actorX={host:'codex' as const,memberId:f.x.id,sessionId:f.x.sessionId!,callId:'room-rec-x'};
+
+
+  const empty=f.broker.recovery.facts(actorC)!.text;
+  assert.match(empty,/^nxbridge recovery facts rev \d+ @/);
+  assert.ok(empty.includes(`room ${room.id}; checkpoint none`));
+  assert.doesNotMatch(empty,/membership |paused false|checkpoint rev 0|Recent room message IDs|Your outstanding reply IDs|Current room members|reply_syntax|"enabled":true/);
+  assert.match(empty,/^members:\n- nxbridge-4c \(id=/m);
+  assert.ok(empty.includes(`id=${f.c.id.slice(0,8)}`));
+  assert.ok(empty.includes(`id=${f.x.id.slice(0,8)}`));
+  assert.ok(empty.includes(`id=${agy.id.slice(0,8)}`));
+  const withAgyStatus=new Recovery(f.store,()=>'Gemini: no new progress for 55 min',(id,host)=>rooms.memberViews(id,host)).facts(actorC)!.text;
+  assert.ok(withAgyStatus.includes('\nGemini: no new progress for 55 min'),'应保留 AGY 进度停滞状态行');
+
+
+  const cp=path.join(tmpdir(),'room-slim-current.md');
+  f.broker.recovery.checkpoint(actorC,{action:'set',path:cp});
+  const sentIds:string[]=[];
+  for(let i=0;i<10;i++){
+    const m=rooms.send({actor:{...actorX,callId:`req-${i}`},to:'nxbridge-4c',reply_expected:true,message:`任务 ${i}`}).message;
+    sentIds.push(m.id);
+  }
+  f.store.rooms.setPaused(room.id,true);
+  const full=f.broker.recovery.facts(actorC)!.text;
+  assert.ok(full.includes(`room ${room.id}; paused; checkpoint ${JSON.stringify(cp)} (rev 1)`));
+  const recentLine=full.split('\n').find(l=>l.startsWith('recent (<=5): '))!;
+  assert.ok(recentLine,'应包含 recent (<=5) 行');
+  for(const id of sentIds.slice(-5))assert.ok(recentLine.includes(id.slice(0,8))&&!recentLine.includes(id),'recent 应使用 8 位短前缀');
+  const owedLine=full.split('\n').find(l=>l.startsWith('owed: '))!;
+  assert.ok(owedLine,'应包含 owed 行');
+  assert.match(owedLine,/\(\+2 more\)$/);
+  for(const id of sentIds.slice(-8))assert.ok(owedLine.includes(id.slice(0,8))&&!owedLine.includes(id),'owed 应使用 8 位短前缀');
+
+
+  f.store.rooms.setPaused(room.id,false);
+  const reply=rooms.send({actor:{...actorX,callId:'req-reply'},to:'nxbridge-4c',in_reply_to:sentIds[9],message:'跟进补充'}).message;
+  const inlined=f.broker.recovery.facts(actorC,{includeMessages:true,messageIds:[sentIds[9]!,reply.id]})!.text;
+  assert.match(inlined,/recent \(<=5, not inlined\): /);
+  const notInlinedLine=inlined.split('\n').find(l=>l.startsWith('recent (<=5, not inlined): '))!;
+  assert.ok(!notInlinedLine.includes(reply.id.slice(0,8))&&!notInlinedLine.includes(sentIds[9]!.slice(0,8)),'已内联消息不重复列入 recent');
+  assert.ok(notInlinedLine.includes(sentIds[8]!.slice(0,8)),'未内联的近期消息仍在 recent');
+  assert.ok(inlined.includes(`"id":"${reply.id.slice(0,8)}"`)&&inlined.includes('"from":"Codex"')&&inlined.includes(`"re":"${sentIds[9]!.slice(0,8)}"`),'内联消息应使用短编号、别名和父回复短编号');
+  assert.ok(!inlined.includes(f.x.id),'内联消息不应暴露发送者完整 UUID');
+  assert.ok(inlined.split('\n').some(l=>l.startsWith('owed: ')&&l.includes(sentIds[9]!.slice(0,8))),'已内联但仍待回复的编号必须留在 owed');
+
+
+  const dup=f.store.register(registration('codex','dup-codex',{name:'Codex\nInjected'}));
+  f.store.updatePeer(dup.id,{enabled:false,launchFailure:{code:'spawn_failed',at:Date.now(),message:'boom'}});
+  f.store.rooms.join(room.id,dup.id);
+  const withFlags=f.broker.recovery.facts(actorC)!.text;
+  const dupLine=withFlags.split('\n').find(l=>l.startsWith(`- ${dup.id} (`))!;
+  assert.ok(dupLine,'非法/重名成员应以 member_id 为 address');
+  assert.ok(!dupLine.includes(`id=${dup.id.slice(0,8)}`),'address 已是完整 member_id 时不重复输出 id=');
+  assert.ok(dupLine.includes('name="Codex\\nInjected"')&&dupLine.includes('disabled')&&dupLine.includes('launch_failure=spawn_failed'));
+
+
+  const emittedShortIds=recentLine.slice('recent (<=5): '.length).split(', ');
+  const readBack=rooms.read({...actorC,callId:'room-rec-read'},{message_ids:emittedShortIds});
+  assert.deepEqual(readBack.messages.map(m=>m.id),sentIds.slice(-5).reverse(),'recent 短编号必须兼容 read_messages 精确还原');
+  const collided=new Recovery(f.store,undefined,()=>[
+    {member_id:'deadbeef-1111-4000-8000-000000000001',membership_id:'m1',name:'Alpha',host:'claude',state:'ready',enabled:true,host_enabled:true,model:'claude-opus-5-5',model_family:'claude',user_window:'here',address:'Alpha',reply_syntax:''},
+    {member_id:'deadbeef-2222-4000-8000-000000000002',membership_id:'m2',name:'Beta',host:'codex',state:'ready',enabled:true,host_enabled:true,model:'gpt-6.1-sol',model_family:'gpt',user_window:'background',address:'Beta',reply_syntax:''},
+  ]).facts(actorC)!.text;
+  assert.ok(collided.includes('- Alpha (id=deadbeef-1,'),'成员短编号碰撞时必须加长到唯一前缀');
+  assert.ok(collided.includes('- Beta (id=deadbeef-2,'),'成员短编号碰撞时必须加长到唯一前缀');
 });

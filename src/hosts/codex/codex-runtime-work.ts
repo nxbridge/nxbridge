@@ -95,14 +95,17 @@ interface RuntimeScopeOptions {
   probe?:(id:string,thread:CodexThread)=>Promise<void>;
   observed?:(ids:ReadonlySet<string>)=>void;
   readinessDeadline?:number;
+  deliveryChildren?:readonly string[];
 }
 
 
-export async function assertCodexRuntimeScope(rpc:RpcClient,id:string,options:RuntimeScopeOptions={}):Promise<void>{
+export async function assertCodexRuntimeScope(rpc:RpcClient,id:string,options:RuntimeScopeOptions={}):Promise<CodexThread[]>{
   const deadline=options.readinessDeadline,loaded=await loadedCodexThreads(rpc,deadline);if(!loaded.delete(id))confirmCodexThreadAbsent(rpc,id);
   options.observed?.(loaded);
+
+  const deliveryChildren=new Set(options.deliveryChildren),targets=new Set([...loaded,...deliveryChildren]),verifiedChildren:CodexThread[]=[];
   const catalog={ancestorThreadId:id,deadline};
-  const threads=await timeCodexRestart('native_thread_catalog',()=>catalogCodexThreads(rpc,loaded,catalog));
+  const threads=await timeCodexRestart('native_thread_catalog',()=>catalogCodexThreads(rpc,targets,catalog));
   const incomplete=()=>new BridgeError('restart_verification_failed','没能确认 Codex 子任务的身份或状态，未执行重启。');
   const read=async(threadId:string)=>{
     let thread=threads.get(threadId);
@@ -113,7 +116,7 @@ export async function assertCodexRuntimeScope(rpc:RpcClient,id:string,options:Ru
     }
     return thread;
   };
-  for(const threadId of loaded){
+  for(const threadId of targets){
     let metadata:CodexThread|undefined;
     try{
       metadata=await read(threadId);
@@ -126,10 +129,13 @@ export async function assertCodexRuntimeScope(rpc:RpcClient,id:string,options:Ru
       }
       if(!verified)throw incomplete();
       assertCodexWorkIdle(metadata,true,true);
-      if(options.inspectOnly)continue;
-      if(!options.probe){
-        if(!await codexThreadLoaded(rpc,threadId,deadline))continue;
-        throw new BridgeError('subagent_active','Codex 子代理尚未卸载，暂不能核验其后台工作已结束；稍后再试。');
+      const delivery=deliveryChildren.has(threadId);
+      let present=loaded.has(threadId);
+      if(options.inspectOnly&&!delivery)continue;
+      if(present&&!options.probe){
+        if(await codexThreadLoaded(rpc,threadId,deadline))throw new BridgeError('subagent_active','Codex 子代理尚未卸载，暂不能核验其后台工作已结束；稍后再试。');
+        if(!delivery)continue;
+        present=false;
       }
       let latest:NonNullable<CodexThread['turns']>[number]|undefined;
       if(!metadata.ephemeral){
@@ -138,10 +144,16 @@ export async function assertCodexRuntimeScope(rpc:RpcClient,id:string,options:Ru
         latest=page.data[0];
         if(latest?.status==='inProgress')throw new CodexNativeWorkError('subagent_active','Codex 子代理的轮次尚未结束，未执行重启。',{...scopeFor(threadId,metadata),kind:'active'});
       }
-      await options.probe(threadId,metadata);
-      if(latest)await timeCodexRestart('terminal_proof_child',()=>durable({...metadata!,turns:[latest!]},deadline));
+      if(present)await options.probe!(threadId,metadata);
+      const snapshot={...metadata,turns:latest?[latest]:[]};
+      if(latest||delivery)await timeCodexRestart('terminal_proof_child',()=>durable(snapshot,deadline));
+
+      if(delivery&&!present&&await codexThreadLoaded(rpc,threadId,deadline))
+        throw new CodexNativeWorkError('subagent_active','子代理在投递核验期间重新加载，未执行重启。',{...scopeFor(threadId,metadata),kind:'active'});
+      if(delivery)verifiedChildren.push(snapshot);
     }catch(error){throw unverified(error,scopeFor(threadId,metadata));}
   }
+  return verifiedChildren;
 }
 
 function currentChildControls(home:string,runtime:ManagedRuntime):RuntimeRecord{

@@ -469,9 +469,9 @@ export const roomMemberIds=(rooms:readonly any[]|undefined):string[]=>(rooms??[]
 
 
 export function roomReplyOwedNotice(name:string,id:string,waitingHost:Host):string{
-  const close=waitingHost==='claude'?`reply to nxbridge:all#${id8(id)} starting [close]`:
-    `${waitingHost==='codex'?'claude.send_message':'send_message'} to="all", in_reply_to=${id8(id)}, close_topic=true`;
-  return`nxbridge: ${name} went idle; reply still owed for ${id} (nothing linked to it; an unlinked msg from ${name} may be the answer -> check; still missing -> ask ${name} to answer w/ a reply link; done -> close the topic: ${close})`;
+  const withdraw=waitingHost==='claude'?`SendMessage to nxbridge:${name} with only [resolves:${id}]`:
+    `${waitingHost==='codex'?'claude.send_message':'send_message'} with resolves=["${id}"] and no message`;
+  return`nxbridge: ${name} went idle; reply still owed for ${id} (an unlinked msg from ${name} may be the answer -> check; still missing -> ask ${name} to answer w/ a reply link; reply no longer needed -> withdraw the request: ${withdraw})`;
 }
 
 export function nativeRequestNotice({id,kind,label='Gemini'}:{id:string;kind:'permission'|'form';label?:string}):string{
@@ -495,8 +495,8 @@ export function agyRecoveryBlockedNotice(code:AgyRecoveryBlock):string{
   return `nxbridge: Gemini ${cause}; msgs to it kept${code==='agy_recovery_config_unverified'?'':', not auto-replayed'}; reassign urgent work; tell the user only if Gemini is needed (fix = disable + re-enable Gemini via set_enabled, on the user's word)`;
 }
 
-export function roomReplyHint(recipientHost:string,from:string,messageId:string):string{
-  return recipientHost==='claude'?`reply: nxbridge:${from}#${id8(messageId)}`:`reply: in_reply_to=${id8(messageId)}`;
+export function roomReplyHint(recipientHost:string,from:string,reference:string):string{
+  return recipientHost==='claude'?`reply: nxbridge:${from}#${reference}`:`reply: in_reply_to=${reference}`;
 }
 
 export function roomSendResult(input:{messageId:string;topicId?:string|null;inReplyTo?:string|null;replySource?:'auto'|'explicit';addressees:readonly string[];intent?:string;broadcast?:boolean;unavailable?:readonly string[]}):string{

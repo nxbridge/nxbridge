@@ -144,7 +144,14 @@ test('双人任意组合和三人房间按读取宿主提供相同可恢复事�
       assert.deepEqual(members.map(member=>member.member_id),group.map(peer=>peer.id));
       assert.ok(members.every(member=>viewer.host==='claude'?member.reply_syntax.startsWith('nxbridge:'):member.reply_syntax.includes('in_reply_to=')));
       const facts=recovery.facts(actor)!.text;
-      assert.ok(facts.includes(JSON.stringify(members)));
+      assert.match(facts,/^members:/m);
+      for(const member of members){
+        assert.ok(facts.includes(`- ${member.address} (`),`恢复事实缺少成员 ${member.address}`);
+        assert.ok(facts.includes(member.member_id.slice(0,8)),`恢复事实缺少成员短编号 ${member.member_id.slice(0,8)}`);
+        assert.ok(facts.includes(`${member.model_family}/${member.model}`),`恢复事实缺少模型事实 ${member.model_family}/${member.model}`);
+        assert.ok(facts.includes(`user_window=${member.user_window}`),`恢复事实缺少窗口事实 ${member.user_window}`);
+      }
+      assert.doesNotMatch(facts,/membership_id|reply_syntax|"enabled":true/);
       assert.match(facts,/No verified human surface/);
     }
     if(group.includes(a)){

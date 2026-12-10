@@ -31,7 +31,7 @@ import type {TurnHealth} from '../health/turn-health.js';
 import {neutralRuleCapability} from '../../shared/member-rule-capability.js';
 
 export interface RoomServicePorts extends Omit<RoomRuntimePorts,'renderCodex'> {
-  shouldWake(original:RoomPendingActivity):boolean;
+  wakeWork(work:readonly RoomPendingActivity[]):readonly RoomPendingActivity[];
   prepareProfile?(peer:Peer):Promise<boolean>;
   profileHeld?(peer:Peer):boolean;
   authorizeOrigin(message:RoomMessage,actor:Actor):AgyUserOrigin|undefined;
@@ -64,7 +64,7 @@ export class RoomServices {
 
   constructor(private store:Store,config:BridgeConfig,private adapters:Adapters,home:string,ports:RoomServicePorts,rules?:MemberRulesComposer){
     this.nativeUser=new NativeRoomUser(store,ports.userRequest,ports.userRequestEnded);
-    this.instructions=new RoomInstructions(store,rules,peer=>observedMemberFacts(store,peer,(p,e)=>this.agyProfile(p,e)).model_family);
+    this.instructions=new RoomInstructions(store,rules,peer=>observedMemberFacts(store,peer,(p,e)=>this.agyProfile(p,e)).model_family,home);
     this.replyDuties=new RoomReplyDuties(store,(memberId,id,message)=>ports.replyOwed?.(memberId,id,message));
     this.images=new RoomImages(home,store,{receiverEvidence:async(peer,endpoint,format)=>{
       if(!endpoint)return;
@@ -88,7 +88,7 @@ export class RoomServices {
       renderCodex:(peer,endpoint,text,messages)=>this.renderCodex(peer,endpoint,text,messages)});
     pruneStaleAgyHookBundles(home);
     this.agy=new AgyRoomRuntime(store,config,adapters.agy,{
-      shouldWake:ports.shouldWake,wake:ports.wake,
+      wakeWork:ports.wakeWork,wake:ports.wake,
       prepareWorkNotice:ports.prepareWorkNotice,workNoticeOutcome:ports.noticeOutcome,
       prepareProfile:ports.prepareProfile,profileHeld:ports.profileHeld,
       authorizeOrigin:ports.authorizeOrigin,deliveryHeld:ports.deliveryHeld,recoveryBlocked:ports.recoveryBlocked,nativeUser:this.nativeUser,

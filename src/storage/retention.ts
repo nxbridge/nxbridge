@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Endpoint, Peer, RetentionConfig } from '../types.js';
 import { liveProcess } from '../process/process.js';
 import { statement } from './sql-statements.js';
+import {openRoomReply} from './room-reply-facts.js';
 import { forgetPeerRecovery } from '../broker/recovery/peer-recovery-state.js';
 import { familyRange, implicitPartnerMayHaveStarted, implicitPartnerReferences, pruneSettings, replacementMayHaveStarted, replacementReferences, submittedFormationPeers } from './settings.js';
 
@@ -16,6 +17,11 @@ export function pruneHistory(db:DatabaseSync,policy:RetentionConfig,now:number,p
   const disabled="SELECT id FROM peers WHERE CASE WHEN json_valid(data) THEN json_extract(data,'$.enabled')=0 END";
   const protectedDeliveries=rooms?`SELECT m.id FROM room_messages m WHERE EXISTS(
     SELECT 1 FROM message_recipients d WHERE d.message_id=m.id AND d.eligibility<>'cancelled' AND d.state NOT IN ${terminal})
+    UNION SELECT m.id FROM room_messages m JOIN rooms r ON r.id=m.room_id AND r.archived=0
+      JOIN message_recipients d ON d.message_id=m.id AND d.updated_at>=?
+      JOIN room_members recipient ON recipient.id=d.membership_id AND recipient.left_at IS NULL
+      JOIN settings policy ON policy.key='roomReply:'||m.id AND CASE WHEN json_valid(policy.value) THEN json_extract(policy.value,'$.policy') IS NOT NULL END
+      WHERE ${openRoomReply}
     UNION SELECT id FROM room_messages WHERE sender_id IN (${disabled})
     UNION SELECT message_id FROM message_recipients WHERE peer_id IN (${disabled})`
     :`SELECT id FROM messages WHERE state NOT IN ${terminal}
@@ -39,7 +45,7 @@ export function pruneHistory(db:DatabaseSync,policy:RetentionConfig,now:number,p
     ${protectedDeliveries}
     UNION SELECT CASE WHEN json_valid(data) THEN json_extract(data,'$.messageId') END FROM questions
     UNION SELECT m.in_reply_to FROM ${messageTable} m JOIN protected p ON m.id=p.id WHERE m.in_reply_to IS NOT NULL
-  ) INSERT INTO protected_messages SELECT id FROM protected WHERE id IS NOT NULL`)).run();
+  ) INSERT INTO protected_messages SELECT id FROM protected WHERE id IS NOT NULL`)).run(...(rooms?[cutoff]:[]));
   statement(db,                          embeddedSource("sql", `INSERT INTO retained_messages SELECT id FROM protected_messages
     UNION SELECT id FROM (${terminalMessages}) WHERE updated_at>=?`)).run(policy.maxMessages,cutoff);
 

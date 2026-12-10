@@ -39,8 +39,15 @@ import {PendingProjectionGate} from '../../broker/rooms/pending-projection.js';
 const imageRefsSchema=z.array(z.string().min(1).max(128)).max(IMAGE_LIMITS.count).optional();
 const imageRefsJson=(description:string)=>({type:'array',description,maxItems:IMAGE_LIMITS.count,items:{type:'string',minLength:1,maxLength:128}});
 const roomToField={anyOf:[{type:'string'},{type:'array',minItems:1,items:{type:'string'}}],description:ROOM_FIELD_DESCRIPTIONS.to};
-const sendSchema=z.object({message:z.string().min(1),in_reply_to:z.string().optional(),reply_expected:z.boolean().optional(),
-  to:z.union([z.string().min(1),z.array(z.string().min(1)).min(1)]).optional(),close_topic:z.boolean().optional(),image_refs:imageRefsSchema}).strict();
+const sendSchema=z.object({message:z.string().default(''),in_reply_to:z.string().optional(),reply_expected:z.boolean().optional(),
+  to:z.union([z.string().min(1),z.array(z.string().min(1)).min(1)]).optional(),close_topic:z.boolean().optional(),image_refs:imageRefsSchema,
+  resolves:z.array(z.string().trim().min(1).max(512)).min(1).max(32).optional(),
+  required_responders:z.array(z.string().trim().min(1).max(512)).min(1).optional()}).strict()
+  .refine(input=>input.message.length||input.resolves,'需要消息正文或要处理的请求编号。');
+const replyRequestFields={
+  resolves:{type:'array',minItems:1,maxItems:32,items:{type:'string'},description:'exact request IDs to resolve; omit message for bookkeeping only'},
+  required_responders:{type:'array',minItems:1,items:{type:'string'},description:'each listed addressee must reply; otherwise one addressed member is enough'},
+};
 const readSchema=readMessagesSchema.extend({image_refs:imageRefsSchema});
 const askSchema=codexAskSchema.extend({to:z.string().min(1).optional()});
 const agyAskSchema=askSchema.required({to:true});
@@ -60,7 +67,7 @@ export const MESSAGE_TOOLS=[
   readTool,
   NATIVE_REQUEST_TOOL,
 
-  {name:'send_message',description:'msg member(s); returns once saved, doesnt wait read/reply; saved msgs need no resend/polling, replies/alerts come via nxbridge delivery',inputSchema:{type:'object' as const,properties:{message:{type:'string'},reply_expected:{type:'boolean',description:'true for a task/question that needs a reply; omitted/false for reports or FYI'},in_reply_to:{type:'string',description:ROOM_FIELD_DESCRIPTIONS.in_reply_to},to:roomToField,close_topic:{type:'boolean',description:ROOM_FIELD_DESCRIPTIONS.close_topic},image_refs:imageRefsJson(ROOM_FIELD_DESCRIPTIONS.image_refs)},required:['message'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
+  {name:'send_message',description:'msg member(s); returns once saved, doesnt wait read/reply; saved msgs need no resend/polling, replies/alerts come via nxbridge delivery',inputSchema:{type:'object' as const,properties:{message:{type:'string'},reply_expected:{type:'boolean',description:'true when one addressee must reply; omitted/false for reports or FYI'},in_reply_to:{type:'string',description:ROOM_FIELD_DESCRIPTIONS.in_reply_to},to:roomToField,close_topic:{type:'boolean',description:ROOM_FIELD_DESCRIPTIONS.close_topic},image_refs:imageRefsJson(ROOM_FIELD_DESCRIPTIONS.image_refs),...replyRequestFields},anyOf:[{required:['message']},{required:['resolves']}],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
 
   {name:'status',description:'members + link state + needs-human flags; doesnt wake anyone',inputSchema:{type:'object' as const,properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}},
 
@@ -151,6 +158,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
   server.setRequestHandler(CallToolRequestSchema,async(request,extra)=>{
     const sending=request.params.name==='send_message';
     let sendRequestId:string|undefined;
+    let resolutionOnly=false;
     const result=(value:unknown,isError=false)=>({...(isError?{isError:true}:{}),content:[{type:'text' as const,text:JSON.stringify(value)}]});
     const off=(peer:Pick<Peer,'host'|'id'>)=>{
       const value=memberOffResultFor(peer);
@@ -243,16 +251,17 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
         }
         case'send_message':{
           const args=sendSchema.parse(request.params.arguments);
-          if(args.to!==undefined||args.close_topic||args.image_refs?.length){
+          if(args.to!==undefined||args.close_topic||args.image_refs?.length||args.resolves||args.required_responders){
             const supported=await roomCapabilities();
             if(!supported.room)throw new BridgeError('room_unavailable','当前协调器未启用房间发信。');
             if(args.image_refs?.length&&!supported.images)throw new BridgeError('room_images_unavailable','当前协调器未启用图片发信。');
           }
           const sender:Actor=host==='codex'?{...actor,formationCapability:(await roomCapabilities()).formation_queue?2:1}:actor;
           sendRequestId=sender.callId;
+          resolutionOnly=!!args.resolves&&!args.message.trim();
           const original=await brokerCall('send',{actor:sender,...args},{mutation:true});
           value=original;
-          if(host==='codex'){
+          if(host==='codex'&&!resolutionOnly){
             const messageId=committedSendId(original);
             try{
               const selected=formationNeeded(original)?await formationForm(original,true):await legacyPicker(original);
@@ -309,7 +318,13 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
       }
       if(Object.keys(hint).length&&value&&typeof value==='object')value={...value,...hint};
       const output=modelToolResult(request.params.name,value);
-      if(sending){const outcome=sendOutcome(output,sendRequestId);return result(outcome,outcome.send_outcome==='rejected'||outcome.send_outcome==='unknown');}
+      if(sending){
+        const outcome=sendOutcome(output,sendRequestId,resolutionOnly);
+        const correction='resolutions' in outcome&&Array.isArray(outcome.resolutions)&&
+          outcome.resolutions.some(item=>item?.status==='requester_not_addressed');
+        return result(correction?{...outcome,reply_hint:'Reply duty remains open. Address the requester when sending the answer.'}:outcome,
+          outcome.send_outcome==='rejected'||outcome.send_outcome==='unknown');
+      }
       return result(output);
     }catch(error){
       if(!(error instanceof BridgeError)&&!(error instanceof z.ZodError))process.stderr.write(JSON.stringify({type:'mcp.error',tool:request.params.name,error:error instanceof Error?error.stack:String(error)})+'\n');

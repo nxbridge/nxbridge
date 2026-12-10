@@ -25,6 +25,26 @@ for(const name of ['receive_messages','read_messages'])test(name+' 上下文证�
   assert.deepEqual(codexContextReceipts(valid,undefined),[]);
 });
 
+test('实时取件回执识别 Claude MCP 拆分名称并保留不同的批次令牌',()=>{
+  const first={id:'one',anchor:'notice'},second={id:'two',anchor:'message'};
+  const content=[
+    {type:'text',text:JSON.stringify({room_receipt:first,messages:[{message_id:'message'}],notices:[{notice_id:'notice'}]})},
+    {type:'text',text:JSON.stringify({room_receipt:second,messages:[{message_id:'message'},{message_id:'message'}]})},
+    {type:'text',text:JSON.stringify({messages:[{message_id:'message'}]})},
+  ];
+  const fn={...item('ignored'),namespace:'mcp__claude',output:content};
+  const mcp={type:'mcpToolCall',id:fn.id,server:'mcp__claude',tool:'read_messages',status:'completed',result:{content}};
+  const expected=[
+    {messageId:'message',roomReceipt:first},{messageId:'notice',roomReceipt:first},
+    {messageId:'message',roomReceipt:second},{messageId:'message'},
+  ].map(receipt=>({...receipt,turnId:'turn',itemId:fn.id}));
+  for(const input of [fn,{...fn,namespace:undefined,name:'mcp__claude__receive_messages'},mcp])
+    assert.deepEqual(codexContextReceipts(input,'turn'),expected);
+  for(const input of [{...fn,namespace:'other',name:'mcp__claude__receive_messages'},{...mcp,server:'other'},
+    {...mcp,status:'failed'},{...mcp,error:{message:'失败'}}])
+    assert.deepEqual(codexContextReceipts(input,'turn'),[]);
+});
+
 test('通知和消息的原生回执分别解析，错误集合不丢弃另一类有效编号',async t=>{
   const notice={messages:{},notices:[{notice_id:'notice'},{notice_id:'notice'},null,{message_id:'wrong'}]};
   const message={messages:[{message_id:'message'}],notices:'bad'};

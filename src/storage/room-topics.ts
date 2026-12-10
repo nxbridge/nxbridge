@@ -2,6 +2,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import {BridgeError} from '../shared/errors.js';
 import type {RoomDeliveryKey,RoomTopic,RoomTopicPlan,RoomTopicRelease} from '../shared/room-model.js';
 import {statement} from './sql-statements.js';
+import {openRoomReply} from './room-reply-facts.js';
 
 type Row=Record<string,unknown>;
 const topicFrom=(r:Row):RoomTopic=>({id:r.id as string,roomId:r.room_id as string,createdAt:r.created_at as number,
@@ -45,12 +46,15 @@ export class RoomTopics {
   rememberFirstOrder(id:string,order:number):void{
     statement(this.db,'UPDATE work_topics SET first_order=? WHERE id=? AND first_order IS NULL').run(order,id);
   }
-  hasOpenReplies(id:string,except?:{messageId:string;recipientId:string}):boolean{
+  hasOpenReplies(id:string):boolean{
     return !!statement(this.db,`SELECT 1 FROM room_messages m JOIN message_recipients d ON d.message_id=m.id
       JOIN room_members r ON r.id=d.membership_id WHERE m.topic_id=? AND r.left_at IS NULL
-        AND d.reply_required=1 AND d.replied_at IS NULL AND d.eligibility='ready'
-        AND d.state NOT IN ('refused','expired') AND (? IS NULL OR m.id<>? OR d.peer_id<>?) LIMIT 1`)
-      .get(id,except?.messageId??null,except?.messageId??null,except?.recipientId??null);
+        AND ${openRoomReply} LIMIT 1`).get(id);
+  }
+
+  shortenRelease(id:string,at:number):void{
+    statement(this.db,`UPDATE work_topics SET next_release_at=?,revision=revision+1
+      WHERE id=? AND closed_at IS NULL AND next_release_at>?`).run(at,id,at);
   }
 
 

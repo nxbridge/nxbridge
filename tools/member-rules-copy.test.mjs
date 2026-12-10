@@ -4,12 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {MEMBER_RULES_SOURCES as SOURCES,MOD_RULES_FILE,SKILL_RULES_FILES,loadMemberRules,memberRulesFiles,synchronizeMemberRules} from './member-rules-copy.mjs';
+import {MEMBER_RULES_SOURCES as SOURCES,MOD_RULES_FILE,SKILL_RULES_FILES,FROZEN_CODEX_RULES_FILE,loadMemberRules,memberRulesFiles,synchronizeMemberRules} from './member-rules-copy.mjs';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const OUTPUTS=[MOD_RULES_FILE,...Object.values(SKILL_RULES_FILES)];
 
-test('仓库里的生成副本与当前规则源码一致；技能 rules.md 逐字等于各宿主的未知系列组合',async()=>{
+test('Claude 生成副本与当前规则源码一致，Codex 静态副本保留 P0 原始字节',async()=>{
   assert.deepEqual(await synchronizeMemberRules(root,{check:true}),OUTPUTS);
   const {rules}=await loadMemberRules(root);
   for(const [host,relative] of Object.entries(SKILL_RULES_FILES))
@@ -20,6 +20,8 @@ test('--check 发现生成文件或规则源码的任何改动；重新生成后
   const scratch=mkdtempSync(path.join(os.tmpdir(),'nxbridge-member-rules-'));
   t.after(()=>rmSync(scratch,{recursive:true,force:true}));
   for(const relative of SOURCES){mkdirSync(path.dirname(path.join(scratch,relative)),{recursive:true});copyFileSync(path.join(root,relative),path.join(scratch,relative));}
+  const frozen=path.join(scratch,FROZEN_CODEX_RULES_FILE),originalFrozen=readFileSync(path.join(root,FROZEN_CODEX_RULES_FILE));
+  mkdirSync(path.dirname(frozen),{recursive:true});copyFileSync(path.join(root,FROZEN_CODEX_RULES_FILE),frozen);
   await assert.rejects(synchronizeMemberRules(scratch,{check:true}),/成员规则生成副本未同步/);
   assert.deepEqual(await synchronizeMemberRules(scratch),OUTPUTS);
   for(const relative of OUTPUTS)assert.equal(readFileSync(path.join(scratch,relative),'utf8'),readFileSync(path.join(root,relative),'utf8'),relative);
@@ -36,6 +38,11 @@ test('--check 发现生成文件或规则源码的任何改动；重新生成后
   await synchronizeMemberRules(scratch);
   await synchronizeMemberRules(scratch,{check:true});
   for(const relative of OUTPUTS)assert.doesNotMatch(readFileSync(path.join(scratch,relative),'utf8'),/talk often \(short msgs/,relative);
+  assert.deepEqual(readFileSync(frozen),originalFrozen);
+  writeFileSync(frozen,Buffer.concat([originalFrozen,Buffer.from('\n')]));
+  await assert.rejects(synchronizeMemberRules(scratch),/Codex 静态规则副本必须保留 P0 原始字节/);
+  await assert.rejects(synchronizeMemberRules(scratch,{check:true}),/Codex 静态规则副本必须保留 P0 原始字节/);
+  writeFileSync(frozen,originalFrozen);
 
   const textSource=path.join(scratch,SOURCES[2]),skills=Object.values(SKILL_RULES_FILES).map(relative=>readFileSync(path.join(scratch,relative),'utf8'));
   writeFileSync(textSource,readFileSync(textSource,'utf8').replace("'nxbridge rules rev '","'nxbridge rules revision '"),'utf8');

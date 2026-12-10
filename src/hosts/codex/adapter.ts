@@ -50,7 +50,7 @@ import { selectSessionLaunch } from '../session-launch.js';
 import { launchProfileSource, recordManagedSessionLaunch, sameLaunchProfileSource, type LaunchProfileAffinity, type LaunchProfileDecision } from '../launch-profiles.js';
 import { restoreState } from '../../broker/pairing/pair-restore.js';
 import { backgroundState, requireBackgroundRetry } from '../background-state.js';
-import { catchUpCodexHistory, codexToolOutputReceipts, readCodexHistory, type CodexToolReceipt, type HistoryCursor, type HistoryEvidence } from './codex-history.js';
+import { catchUpCodexHistory, codexMessageReadTool, codexReceiptKey, codexToolOutputReceipts, readCodexHistory, type CodexToolReceipt, type HistoryCursor, type HistoryEvidence } from './codex-history.js';
 import { catalogCodexThreads, observeCodexThreadIdentity, readCodexThread, readCodexItems } from './codex-evidence.js';
 import { classifyCodexPermission, codexRuntimeEvidence } from './codex-permission.js';
 import { markOwnedCreationAbsent, ownedCreationWasAbsent, startOwnedCodex, unloadFailedOwnedCodex } from '../owned-launch-policy.js';
@@ -92,7 +92,8 @@ function sameRecycleProfile(source:RecycleLaunchProof,current:LaunchProfileAffin
 export interface CodexRestartOptions {
   identityMigration?:boolean;verificationRecovery?:boolean;lostSocketRecovery?:boolean;requesterSession?:string;
   profileReadGuard?:()=>void;claimStop?:()=>void;
-  verifyDelivery?:(thread:CodexThread)=>Promise<void>;beforeStop?:()=>void|Promise<void>;beforeLaunch?:()=>void|Promise<void>;beforeCommit?:()=>Promise<void>;onStopSubmitted?:()=>void;
+  deliveryChildren?:readonly string[];verifyDelivery?:(thread:CodexThread,children?:readonly CodexThread[])=>Promise<void>;
+  beforeStop?:()=>void|Promise<void>;beforeLaunch?:()=>void|Promise<void>;beforeCommit?:()=>Promise<void>;onStopSubmitted?:()=>void;
 }
 interface AppServerConnectionProof {runtimeId:string;image:string;socket:UnixSocketProof}
 
@@ -108,14 +109,14 @@ export interface CodexInjectionReadOptions {cursor?:HistoryCursor;tail?:boolean;
 export function codexContextReceipts(item:any,turnId:unknown):CodexContextReceipt[]{
   if(typeof item?.id!=='string'||!item.id||typeof turnId!=='string'||!turnId)return[];
   let receipts:CodexToolReceipt[];
-  if(item.type==='functionCallOutput'&&item.namespace==='claude'&&['receive_messages','read_messages'].includes(item.name)){
+  if(item.type==='functionCallOutput'&&codexMessageReadTool(item.name,item.namespace)){
     receipts=codexToolOutputReceipts(item.output);
-  }else if(item.type==='mcpToolCall'&&item.server==='claude'&&['receive_messages','read_messages'].includes(item.tool)&&item.status==='completed'&&!item.error){
+  }else if(item.type==='mcpToolCall'&&item.server!==undefined&&codexMessageReadTool(item.tool,item.server)&&item.status==='completed'&&!item.error){
     const content=item.result?.content;
     if(!Array.isArray(content))return[];
     receipts=codexToolOutputReceipts(content);
   }else return[];
-  return [...new Map(receipts.map(receipt=>[receipt.messageId,receipt])).values()].map(receipt=>({...receipt,turnId,itemId:item.id}));
+  return [...new Map(receipts.map(receipt=>[codexReceiptKey(receipt),receipt])).values()].map(receipt=>({...receipt,turnId,itemId:item.id}));
 }
 
 
@@ -1220,20 +1221,23 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
   }
   async reconcile(peer:Peer,endpoint:Endpoint,options:{since?:number}={}):Promise<CodexContextReceipt[]>{
     this.requireMember(peer.id);
+    const readLocalHistory=async(file:unknown)=>{
+      const history=options.since===undefined?await readCodexHistory(file,peer.sessionId!,{tail:true}):await catchUpCodexHistory(file,peer.sessionId!,options.since);
+      this.emit('historyCompatibility',{sessionId:peer.sessionId,address:endpoint.address,status:history.status,reason:history.reason});
+      return history.receipts;
+    };
     if(peer.owner==='nxbridge'&&!this.hasSubscription(peer,endpoint)){
       const runtime=runtimeFor(this.home,{endpoint:endpoint.address})?.value;
       if(!localCodexEndpoint(this.home,endpoint.address)||runtime?.kind!=='owned'||runtime.peerId!==peer.id)return [];
       const file=endpoint.nativeSession?.transcriptPath??sessionFile(runtime.configHome??endpoint.configHome??'',peer.sessionId!);
-      const history=await readCodexHistory(file,peer.sessionId!,options.since===undefined?{tail:true}:{since:options.since});
-      this.emit('historyCompatibility',{sessionId:peer.sessionId,address:endpoint.address,status:history.status,reason:history.reason});
-      return history.receipts;
+      return readLocalHistory(file);
     }
     const rpc=await this.connect(endpoint.address);
     this.requireMember(peer.id);
     const thread=await readCodexThread(rpc,peer.sessionId!);
+    if(localCodexEndpoint(this.home,endpoint.address))return readLocalHistory(thread.path);
     const receipts:CodexContextReceipt[]=[];
-    if(localCodexEndpoint(this.home,endpoint.address)){const history=await readCodexHistory(thread.path,peer.sessionId!,options.since===undefined?{tail:true}:{since:options.since});this.emit('historyCompatibility',{sessionId:peer.sessionId,address:endpoint.address,status:history.status,reason:history.reason});receipts.push(...history.receipts);}
-    else for(const entry of (await readCodexItems(rpc,peer.sessionId!)).items){const item=entry.item??entry;receipts.push(...codexContextReceipts(item,entry.turnId??thread.turns?.at(-1)?.id));}
+    for(const entry of (await readCodexItems(rpc,peer.sessionId!)).items){const item=entry.item??entry;receipts.push(...codexContextReceipts(item,entry.turnId??thread.turns?.at(-1)?.id));}
     return receipts;
   }
   async injectionState(peer:Peer,endpoint:Endpoint,options:CodexInjectionReadOptions={}){
@@ -1382,7 +1386,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
         if(!prepared.authenticatedLoopback)await socketDirectory(this.home);
         guard('prepare');
       }
-      return restartCodexRuntime({peer,endpoint,home:this.home,connect:address=>this.connect(address),...(interrupted?.sessionVerification?{profile:interrupted.sessionVerification.profile}:{}),profileReadGuard:options.profileReadGuard,claimStop:options.claimStop,verifyDelivery:options.verifyDelivery,beforeCommit:options.beforeCommit,onStopSubmitted:options.onStopSubmitted,onStopped:()=>this.emit('runtimeStopped',endpoint),verifyResume:async profile=>{
+      return restartCodexRuntime({peer,endpoint,home:this.home,connect:address=>this.connect(address),...(interrupted?.sessionVerification?{profile:interrupted.sessionVerification.profile}:{}),profileReadGuard:options.profileReadGuard,claimStop:options.claimStop,deliveryChildren:options.deliveryChildren,verifyDelivery:options.verifyDelivery,beforeCommit:options.beforeCommit,onStopSubmitted:options.onStopSubmitted,onStopped:()=>this.emit('runtimeStopped',endpoint),verifyResume:async profile=>{
         prepared??=await this.prepareRuntimeLaunch(peer.cwd,peer.id,peer.sessionId!,original?.configHome??endpoint.configHome,options.requesterSession,original);
         await verifyCodexResumePrerequisites({home:this.home,configHome:prepared.launch.configHome,launch:prepared.launch,profile});
       },...(options.identityMigration?{
