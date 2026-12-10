@@ -24,7 +24,9 @@ import {DeliveryHealth,STALE_DELIVERY_AGE_MS} from '../broker/health/delivery.js
 import type {BrokerHealthCoordinator} from '../broker/health/coordinator.js';
 import {SILENCE_MS} from '../broker/health/turn-health.js';
 import {AgyRoomRuntime,type AgyRoomPorts} from '../broker/rooms/agy-runtime.js';
+import {RoomRuntime,claimRoomBatch,saveRoomBatch} from '../broker/rooms/runtime.js';
 import {RoomServices} from '../broker/rooms/services.js';
+import {AGY_PROMPT_BATCH_CUTOFF_KEY} from '../storage/settings.js';
 import {randomUUID} from 'node:crypto';
 import {agyTaskContext} from '../broker/rooms/agy-context.js';
 import {formationActivation,reserveFormationActivation} from '../broker/rooms/formation-activation.js';
@@ -1510,11 +1512,12 @@ test('H3 按消息来源在请求时核验唯一活动用户窗口；多活动�
   const win1=f.send(b.x,b.pair.id,'fg-codex-win1');
   const win2=f.send(b.c,b.pair.id,'fg-claude-win2');
   f.runtime.poll();
-  await until(()=>f.messages().some(m=>m.id==='permission'&&m.result?.outcome?.outcome==='cancelled'));
+  await until(()=>f.messages().some(m=>m.id==='permission'&&m.result?.outcome?.outcome==='cancelled')&&
+    f.store.rooms.deliveryFor(win1.id,agyB.peerId)?.state==='unknown'&&
+    f.store.rooms.deliveryFor(win2.id,agyB.peerId)?.state==='unknown'&&
+    f.runtime.handoffReady());
   assert.equal(shown.length,2,'多活动用户窗口歧义时绝不能向任一窗口误弹确认框');
-  assert.equal(f.runtime.userOrigin(agyB.peerId),undefined);
-  await until(()=>f.store.rooms.deliveryFor(win1.id,agyB.peerId)?.state==='unknown'&&
-    f.store.rooms.deliveryFor(win2.id,agyB.peerId)?.state==='unknown');
+  assert.equal(f.runtime.activeTaskProvenance(agyB.peerId),undefined,'已结束的歧义轮次不再提供任务来源');
   assert.equal(f.store.rooms.deliveryFor(win1.id,agyB.peerId)?.attempts,1);
   assert.equal(f.store.rooms.deliveryFor(win2.id,agyB.peerId)?.attempts,1);
   assert.ok(f.store.events(0).some(ev=>ev.type==='agy.native_user.ambiguous'));
@@ -1899,6 +1902,7 @@ test('F2 回归：真实 IPC 慢钩子耗尽预算时不扣下消息；认领前
   });
   f.runtime.poll();
   await midClaim.promise;
+  assert.equal(f.runtime.activeTaskProvenance(agy.peerId),undefined,'准备中的原生请求不能证明当前任务来源');
   assert.equal(f.adapter.promptInProgress(f.store.cooperationFor(agy.peerId)?{roomId:p.pair.id,memberId:agy.peerId,membershipId:agy.id,sessionId,generation:(f.runtime as any).live.get(p.pair.id).opened.route.generation}:null as any),false);
   const lateRes=await f.runtime.hookEvent({token:token!,event:'PreInvocation',conversation_id:sessionId,invocation_num:1,
     initial_num_steps:2,hook_pid:childPid,started_at:Date.now()});
@@ -2046,15 +2050,18 @@ test('Blocker 1 回归：失效捕获来源不坍缩为另一存活窗口；未�
 
 
   const a=f.pair('stale-collapse'),agyA=f.promote(a);
-  f.send(a.c,a.pair.id,'fg-claude-a');
-  f.send(a.x,a.pair.id,'fg-codex-b');
+  const msgA=f.send(a.c,a.pair.id,'fg-claude-a');
+  const msgB=f.send(a.x,a.pair.id,'fg-codex-b');
   const epB=f.store.endpoint(a.x.id)!;
   f.store.deactivate(a.x.id,epB.epoch);
   f.store.saveEndpoint({...epB,epoch:'rotated-window-b'});
   f.runtime.poll();
-  await until(()=>f.messages().some(m=>m.id==='permission'&&m.result?.outcome?.outcome==='cancelled'));
+  await until(()=>f.messages().some(m=>m.id==='permission'&&m.result?.outcome?.outcome==='cancelled')&&
+    f.store.rooms.deliveryFor(msgA.id,agyA.peerId)?.state==='unknown'&&
+    f.store.rooms.deliveryFor(msgB.id,agyA.peerId)?.state==='unknown'&&
+    f.runtime.handoffReady());
   assert.equal(shown.length,0,'B 失效后混合批次仍为歧义，不得坍缩路由给 A');
-  assert.equal(f.runtime.userOrigin(agyA.peerId),undefined);
+  assert.equal(f.runtime.activeTaskProvenance(agyA.peerId),undefined,'已结束的歧义轮次不再提供任务来源');
   assert.ok(f.store.events(0).some(ev=>ev.type==='agy.native_user.ambiguous'&&(ev.data as {roomId?:string})?.roomId===a.pair.id));
 
 
@@ -2069,18 +2076,19 @@ test('Blocker 1 回归：失效捕获来源不坍缩为另一存活窗口；未�
   mkdirSync(logsDirB,{recursive:true});
   const transcriptB=path.join(logsDirB,'transcript.jsonl');
   const fullPathB=path.join(logsDirB,'transcript_full.jsonl');
-  assert.equal(f.runtime.userOrigin(agyB.peerId),undefined);
+  assert.equal(f.runtime.activeTaskProvenance(agyB.peerId)?.user.kind,'none');
   f.send(b.c,b.pair.id,'fg-claude-mid');
   const claimedB=await f.runtime.hookEvent({token:hookTokenB,event:'PreInvocation',conversation_id:sessionIdB,
     invocation_num:1,initial_num_steps:2,transcript_path:transcriptB,hook_pid:childPidB,started_at:Date.now()});
   assert.ok(claimedB.inject_text);
-  assert.equal(f.runtime.userOrigin(agyB.peerId),undefined,'未确认落盘的轮中消息不得提前授予用户来源权限');
+  assert.equal(f.runtime.activeTaskProvenance(agyB.peerId)?.user.kind,'none','未确认落盘的轮中消息不得提前授予用户来源权限');
   writeFileSync(fullPathB,JSON.stringify({step_index:2,source:'SYSTEM_SDK',type:'SYSTEM_MESSAGE',status:'DONE',content:claimedB.inject_text})+'\n');
   await f.runtime.hookEvent({token:hookTokenB,event:'PreInvocation',conversation_id:sessionIdB,
     invocation_num:2,initial_num_steps:3,transcript_path:transcriptB,hook_pid:childPidB,started_at:Date.now()});
-  assert.equal(f.runtime.userOrigin(agyB.peerId)?.peerId,b.c.id,'落盘确认后才进入已确认来源集合');
+  const confirmed=f.runtime.activeTaskProvenance(agyB.peerId)?.user;
+  assert.equal(confirmed?.kind==='unique'&&confirmed.origin.peerId,b.c.id,'落盘确认后才进入已确认来源集合');
   await f.wires[1]!.request('_fixture/progress',{phase:'complete'}).response;
-  await until(()=>f.runtime.status(b.pair.id)?.state==='ready');
+  await until(()=>f.runtime.status(b.pair.id)?.state==='ready'&&f.runtime.handoffReady());
 
 
   pendingDecision=pendingValue();
@@ -2103,7 +2111,7 @@ test('Blocker 1 回归：失效捕获来源不坍缩为另一存活窗口；未�
   await until(()=>f.messages().filter(m=>m.id==='permission').length>=2);
   assert.deepEqual(f.messages().filter(m=>m.id==='permission').at(-1)!.result,{outcome:{outcome:'cancelled'}},'来源集合改变后绝不提交旧窗口批准');
   await f.wires[2]!.request('_fixture/progress',{phase:'complete'}).response;
-  await until(()=>f.runtime.status(c.pair.id)?.state==='ready');
+  await until(()=>f.runtime.status(c.pair.id)?.state==='ready'&&f.runtime.handoffReady());
 });
 
 test('Blocker 2 回归：旧提示 A 的迟到或跨异步核验回调绝不跨入新提示 B 领取消息',async t=>{
@@ -2147,7 +2155,7 @@ test('Blocker 2 回归：旧提示 A 的迟到或跨异步核验回调绝不跨�
 
 
   await f.wires[0]!.request('_fixture/progress',{phase:'complete'}).response;
-  await until(()=>f.store.rooms.deliveryFor(promptA.id,agy.peerId)?.state==='contextObserved'&&f.runtime.status(p.pair.id)?.state==='ready');
+  await until(()=>f.store.rooms.deliveryFor(promptA.id,agy.peerId)?.state==='contextObserved'&&f.runtime.status(p.pair.id)?.state==='ready'&&f.runtime.handoffReady());
   await delay(10);
   const promptB=f.send(p.x,p.pair.id,'prompt-B');
   f.runtime.poll();
@@ -2495,6 +2503,10 @@ test('d61f754f activeDelivery：只读返回精确成员/会话/代次与逐副�
   const snapObserved=f.runtime.activeDelivery(agy.peerId);
   assert.deepEqual(snapObserved?.midturnOffered,[]);
   assert.deepEqual(snapObserved?.midturnObserved,[{messageId:mid.id,topicId:mid.topicId,attempts:1,epoch:generation}]);
+  assert.deepEqual(f.runtime.activeTaskProvenance(agy.peerId)?.messageIds,[first.id,mid.id]);
+  const closedPrompt=t.mock.method(f.adapter,'promptInProgress',()=>false);
+  assert.equal(f.runtime.activeTaskProvenance(agy.peerId),undefined,'原生请求结束后，即使仍在收尾，也不能证明当前任务来源');
+  closedPrompt.mock.restore();
 
 
   const savedEp=f.store.endpoint(agy.peerId);
@@ -2609,8 +2621,8 @@ test('原生权限停在发起用户窗口时，另一房间继续投递；旧�
   const waiting=await shown.promise;
   assert.equal(waiting.origin.peerId,a.x.id);
   assert.equal(waiting.request.origin?.messageId,workA.id);
-  assert.deepEqual(f.runtime.userOrigin(agyA.peerId),waiting.origin);
-  assert.equal(f.runtime.userOrigin(a.x.id),undefined);
+  assert.deepEqual(f.runtime.activeTaskProvenance(agyA.peerId),{messageIds:[workA.id],user:{kind:'unique',origin:waiting.origin}});
+  assert.equal(f.runtime.activeTaskProvenance(a.x.id),undefined);
   assert.equal(f.runtime.status(a.pair.id)?.state,'waiting_user');
   assert.equal(f.runtime.handoffReady(),false);
   const b=f.pair('b'),agyB=f.promote(b),workB=f.send(b.x,b.pair.id,'task-b');
@@ -3025,4 +3037,411 @@ test('PreInvocation 客户端在认领前已断连时不认领原文也不推进
   await until(()=>f.store.rooms.deliveryFor(first.id,agy.peerId)?.state==='contextObserved'&&f.runtime.handoffReady());
   assert.equal(f.store.rooms.deliveryFor(mid.id,agy.peerId)?.state,'unknown');
   assert.equal(f.store.rooms.deliveryFor(mid.id,agy.peerId)?.error,'agy_midturn_unconfirmed');
+});
+
+test('AGY 初始提示在轮次报错或取消后，若 transcript 已落盘 USER_INPUT 则立即收敛为 contextObserved 且不发假告警；缺证据仍保留 unknown',async t=>{
+  const tmp=temporaryDirectory();
+  await ensureHome(tmp.directory);
+  const noticeOutcomes:{id:string;state:string}[]=[];
+  let writePromptToTranscript=true;
+  let lastRenderedPacket='';
+  let lastTranscriptRoot:string|undefined;
+  const f=roomFixture(t,['bare-server-error','cancelled','bare-server-error'],{
+    prepareWorkNotice:()=>({id:'notice-turn-1',message:'work-notice',wake:false,state:'sending'}),
+    workNoticeOutcome:(_peer,id,state)=>noticeOutcomes.push({id,state}),
+    render:async(open,originals,_recovery,batchId)=>{
+      const packet=JSON.stringify({
+        room_id:open.route.roomId,
+        ...(batchId?{prompt_batch:batchId}:{}),
+        messages:originals.map(o=>({
+          message_id:o.message.id.slice(0,8),
+          from:f.store.peer(o.message.senderId).name,
+          message:o.message.body,
+        })),
+      });
+      lastRenderedPacket=packet;
+      lastTranscriptRoot=open.transcriptRoot?.realRoot;
+      return{content:[{type:'text',text:packet}],count:originals.length,selected:originals};
+    },
+  });
+  const openOrig=f.adapter.openOwned.bind(f.adapter);
+  t.mock.method(f.adapter,'openOwned',(input:AgyOpenInput)=>openOrig({...input,env:isolatedAgyEnv(tmp.directory)}));
+  const sendOrig=f.adapter.sendOwned.bind(f.adapter);
+  t.mock.method(f.adapter,'sendOwned',(route:AgyRoute,input:AgyPromptInput)=>sendOrig(route,{
+    ...input,
+    beforeSubmit:async()=>{
+      const ok=await input.beforeSubmit();
+      if(ok&&writePromptToTranscript&&lastTranscriptRoot){
+
+        const logsDir=path.join(lastTranscriptRoot,'brain',route.sessionId,'.system_generated','logs');
+        mkdirSync(logsDir,{recursive:true});
+        appendFileSync(path.join(logsDir,'transcript_full.jsonl'),JSON.stringify({
+          step_index:10,
+          source:'USER_EXPLICIT',
+          type:'USER_INPUT',
+          status:'DONE',
+          content:`<USER_REQUEST>\nnxbridge rules rev mr:test${lastRenderedPacket}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>`,
+        })+'\n');
+      }
+      return ok;
+    },
+  }));
+  t.after(()=>tmp.cleanup());
+
+  const p=f.pair('http2-timeout-converge'),agy=f.promote(p);
+  const six=Array.from({length:6},(_,i)=>f.send(p.x,p.pair.id,`incident-msg-${i+1}`));
+  f.runtime.poll();
+  await until(()=>six.every(m=>f.store.rooms.deliveryFor(m.id,agy.peerId)?.state==='contextObserved')&&f.runtime.status(p.pair.id)?.state==='held');
+  assert.equal(f.held.length,0,'已由 transcript 正向证明的初始提示不得发送假 deliveryHeld 告警');
+  assert.ok(noticeOutcomes.some(item=>item.id==='notice-turn-1'&&item.state==='submitted'),'随该批提交的通知同步结算为 submitted');
+  assert.equal(f.runtime.status(p.pair.id)?.state,'held','传输报错仍须如实记录 held，不掩盖连接异常');
+  for(const m of six){
+    assert.match(f.store.rooms.deliveryFor(m.id,agy.peerId)?.evidence??'',/AGY prompt transcript verified/);
+  }
+
+
+  const pCancel=f.pair('cancelled-converge'),agyCancel=f.promote(pCancel);
+  const cancelledMsg=f.send(pCancel.x,pCancel.pair.id,'cancelled-but-persisted');
+  f.runtime.poll();
+  await until(()=>f.store.rooms.deliveryFor(cancelledMsg.id,agyCancel.peerId)?.state==='contextObserved'&&f.runtime.status(pCancel.pair.id)?.state==='ready');
+  assert.equal(f.held.length,0,'已落盘的取消轮次初始提示不得发假告警');
+
+
+  writePromptToTranscript=false;
+  const p2=f.pair('http2-timeout-absent'),agy2=f.promote(p2);
+  const absent=f.send(p2.x,p2.pair.id,'truly-absent-msg');
+  f.runtime.poll();
+  await until(()=>f.store.rooms.deliveryFor(absent.id,agy2.peerId)?.state==='unknown'&&f.runtime.status(p2.pair.id)?.state==='held');
+  assert.equal(f.held.some(h=>h.message.id===absent.id),true,'真正缺席的副本仍须保持 unknown 并通知发件人');
+});
+
+test('共享 RoomRuntime 对账可跨轮次、离线与重启收敛迟到落盘的 prompt_batch 与 midturn_batch，同时保护在途初始提示且不污染 activeTaskProvenance',async t=>{
+  const tmp=temporaryDirectory();
+  await ensureHome(tmp.directory);
+  const observedNotices:{roomId:string;messageId:string;attempts:number}[]=[];
+  let latestPromptPacket:string|undefined;
+  const f=roomFixture(t,['passive-progress'],{
+    hookConfig:()=>({entry:createHookEntryStub(tmp.directory),home:tmp.directory}),
+    render:async(open,originals,_recovery,batchId)=>{
+      latestPromptPacket=JSON.stringify({
+        room_id:open.route.roomId,
+        ...(batchId?{prompt_batch:batchId}:{}),
+        messages:originals.map(o=>({
+          message_id:o.message.id.slice(0,8),
+          from:f.store.peer(o.message.senderId).name,
+          message:o.message.body,
+        })),
+      });
+      return{content:[{type:'text',text:latestPromptPacket}],count:originals.length,selected:originals};
+    },
+    renderMidturn:(open,originals,batchId)=>{
+      const shortIds=originals.map(o=>o.message.id.slice(0,8));
+      return{
+        text:JSON.stringify({midturn_batch:batchId,room_id:open.route.roomId,midturn:true,
+          messages:originals.map((o,i)=>({message_id:shortIds[i],message:o.message.body}))}),
+        count:originals.length,selected:originals,shortIds,
+      };
+    },
+  });
+  const openOrig=f.adapter.openOwned.bind(f.adapter);
+  t.mock.method(f.adapter,'openOwned',(input:AgyOpenInput)=>openOrig({...input,env:isolatedAgyEnv(tmp.directory)}));
+  t.after(()=>tmp.cleanup());
+
+  const roomRuntime=new RoomRuntime(f.store,{deliver:async()=>{throw new Error('unused');}},{
+    allowed:()=>true,
+    recover:async()=>{},
+    body:m=>m.body,
+    codexDirectCapable:()=>false,
+    codexTransport:()=>{throw new Error('unused');},
+    wakeCodex:async()=>false,
+    wake:()=>{},
+    agyTranscript:(peer,membershipId)=>f.runtime.transcriptSource(peer,membershipId),
+    agyDeliveryObserved:(roomId,message,delivery)=>observedNotices.push({roomId,messageId:message.id,attempts:delivery.attempts}),
+  });
+  t.after(()=>roomRuntime.stop());
+
+  const p=f.pair('shared-reconcile'),agy=f.promote(p);
+  const initial=f.send(p.c,p.pair.id,'initial-in-flight');
+  f.runtime.poll();
+  await until(()=>f.count('session/prompt')===1&&f.store.rooms.deliveryFor(initial.id,agy.peerId)?.state==='sending');
+  const sessionId=f.store.peer(agy.peerId).sessionId!;
+  const transcriptRoot=path.join(tmp.directory,'.gemini','antigravity-cli');
+  const logsDir=path.join(transcriptRoot,'brain',sessionId,'.system_generated','logs');
+  mkdirSync(logsDir,{recursive:true});
+  const fullPath=path.join(logsDir,'transcript_full.jsonl');
+
+
+  writeFileSync(fullPath,JSON.stringify({
+    step_index:1,source:'USER_EXPLICIT',type:'USER_INPUT',status:'DONE',
+    content:`<USER_REQUEST>\n${latestPromptPacket}\n</USER_REQUEST>`,
+  })+'\n');
+  assert.equal(await roomRuntime.reconcile(f.store.peer(agy.peerId)),true);
+  assert.equal(f.store.rooms.deliveryFor(initial.id,agy.peerId)?.state,'sending','在途初始提示必须保持 sending 以维护状态投影与拒答语义');
+
+
+
+  const hookToken=readLaunchHookToken(f.launchInputs[0]!.addDirs![0]!)!;
+  const childPid=((await f.wires[0]!.request('_fixture/spawn_hook',{}).response) as {pid:number}).pid;
+  const mid=f.send(p.x,p.pair.id,'delayed-midturn-copy');
+  const midClaim=await f.runtime.hookEvent({token:hookToken,event:'PreInvocation',conversation_id:sessionId,invocation_num:1,
+    initial_num_steps:2,transcript_path:path.join(logsDir,'transcript.jsonl'),hook_pid:childPid,started_at:Date.now()});
+  assert.ok(midClaim.inject_text);
+
+  await f.wires[0]!.request('_fixture/progress',{phase:'complete'}).response;
+  await until(()=>f.store.rooms.deliveryFor(initial.id,agy.peerId)?.state==='contextObserved'&&
+    f.store.rooms.deliveryFor(mid.id,agy.peerId)?.state==='unknown'&&f.runtime.handoffReady());
+  assert.equal(f.store.rooms.deliveryFor(mid.id,agy.peerId)?.error,'agy_midturn_unconfirmed');
+
+
+  const crossPrompt=f.send(p.x,p.pair.id,'cross-kind-prompt');
+  const crossMid=f.send(p.x,p.pair.id,'cross-kind-midturn');
+  const crossPromptId=randomUUID(),crossMidId=randomUUID();
+  const agyPeer=f.store.peer(agy.peerId);
+  claimRoomBatch(f.store,{membershipId:agy.id,sessionId,epoch:'old-gen',transport:'agy',agyKind:'prompt'},
+    [f.store.rooms.deliveryFor(crossPrompt.id,agy.peerId)!],{id:crossPromptId,anchor:crossPrompt.id});
+  f.store.rooms.transition(f.store.rooms.deliveryFor(crossPrompt.id,agy.peerId)!,'unknown',{error:'agy_unconfirmed'});
+  claimRoomBatch(f.store,{membershipId:agy.id,sessionId,epoch:'old-gen',transport:'agy',agyKind:'midturn'},
+    [f.store.rooms.deliveryFor(crossMid.id,agy.peerId)!],{id:crossMidId,anchor:crossMid.id});
+  f.store.rooms.transition(f.store.rooms.deliveryFor(crossMid.id,agy.peerId)!,'unknown',{error:'agy_midturn_unconfirmed'});
+  appendFileSync(fullPath,JSON.stringify({
+    step_index:2,source:'SYSTEM_SDK',type:'SYSTEM_MESSAGE',status:'DONE',
+    content:JSON.stringify({midturn_batch:crossPromptId,messages:[{message_id:crossPrompt.id.slice(0,8)}]}),
+  })+'\n');
+  appendFileSync(fullPath,JSON.stringify({
+    step_index:3,source:'USER_EXPLICIT',type:'USER_INPUT',status:'DONE',
+    content:`<USER_REQUEST>\n${JSON.stringify({room_id:p.pair.id,prompt_batch:crossMidId,messages:[{message_id:crossMid.id.slice(0,8)}]})}\n</USER_REQUEST>`,
+  })+'\n');
+
+
+  await f.runtime.stop();
+  const restartedAdapter=new AgyAdapter(f.adapter.home);
+  const restartedAgy=new AgyRoomRuntime(f.store,{...DEFAULT_CONFIG,agyBinary:process.execPath},restartedAdapter,{
+    wakeWork:w=>w,wake:()=>{},render:async(_open,originals)=>({content:originals.map(o=>({type:'text',text:o.message.body})),count:originals.length}),
+  });
+  t.after(()=>restartedAgy.stop());
+  const restartedRoomRuntime=new RoomRuntime(f.store,{deliver:async()=>{throw new Error('unused');}},{
+    allowed:()=>true,recover:async()=>{},body:m=>m.body,codexDirectCapable:()=>false,
+    codexTransport:()=>{throw new Error('unused');},wakeCodex:async()=>false,wake:()=>{},
+    agyTranscript:(peer,membershipId)=>restartedAgy.transcriptSource(peer,membershipId),
+    agyDeliveryObserved:(roomId,message,delivery)=>observedNotices.push({roomId,messageId:message.id,attempts:delivery.attempts}),
+  });
+  t.after(()=>restartedRoomRuntime.stop());
+
+
+  appendFileSync(fullPath,JSON.stringify({
+    step_index:4,source:'SYSTEM_SDK',type:'SYSTEM_MESSAGE',status:'DONE',content:midClaim.inject_text,
+  })+'\n');
+  assert.equal(await restartedRoomRuntime.reconcile(agyPeer),true);
+  assert.equal(f.store.rooms.deliveryFor(mid.id,agy.peerId)?.state,'contextObserved','重启离线后仍能按持久 transcriptRoot 与 BatchReceipt 收敛迟到轮中副本');
+  assert.ok(observedNotices.some(n=>n.messageId===mid.id),'收敛后触发 agyDeliveryObserved 以便取消待发未确认告警');
+  assert.equal(restartedAgy.activeTaskProvenance(agy.peerId),undefined,'历史对账只结算副本，不得伪造或刷新 activeTaskProvenance');
+  assert.equal(f.store.rooms.deliveryFor(crossPrompt.id,agy.peerId)?.state,'unknown','SYSTEM_MESSAGE 不得证明 prompt 批次');
+  assert.equal(f.store.rooms.deliveryFor(crossMid.id,agy.peerId)?.state,'unknown','USER_INPUT 不得证明 midturn 批次');
+});
+
+test('AGY 升级前旧 unknown 初始提示仅在无 roomBatch、早于首次启动截断且 USER_EXPLICIT 外层正文完全匹配时收敛，新格式与缺席副本绝不降级',async t=>{
+  const tmp=temporaryDirectory();
+  await ensureHome(tmp.directory);
+  const f=roomFixture(t,['normal']);
+  const openOrig=f.adapter.openOwned.bind(f.adapter);
+  t.mock.method(f.adapter,'openOwned',(input:AgyOpenInput)=>openOrig({...input,env:isolatedAgyEnv(tmp.directory)}));
+  t.after(()=>tmp.cleanup());
+
+  const p=f.pair('legacy-bounds'),agy=f.promote(p);
+  const boot=f.send(p.x,p.pair.id,'boot-session');
+  f.runtime.poll();
+  await until(()=>f.store.rooms.deliveryFor(boot.id,agy.peerId)?.state==='contextObserved'&&f.runtime.handoffReady());
+  const sessionId=f.store.peer(agy.peerId).sessionId!;
+  const transcriptRoot=path.join(tmp.directory,'.gemini','antigravity-cli');
+  const logsDir=path.join(transcriptRoot,'brain',sessionId,'.system_generated','logs');
+  mkdirSync(logsDir,{recursive:true});
+  const fullPath=path.join(logsDir,'transcript_full.jsonl');
+
+  const mkUnknown=(body:string,createdAt:number,options:{error?:string;withBatch?:boolean;leaveAccepted?:boolean}={})=>{
+    const msg=f.store.rooms.accept({
+      roomId:p.pair.id,senderId:p.x.id,callId:'legacy-'+randomUUID(),
+      expectedRevision:f.store.rooms.room(p.pair.id)!.revision,body,addressees:[{peerId:agy.peerId,replyRequired:false}],
+    },createdAt).message;
+    const delivery=f.store.rooms.deliveryFor(msg.id,agy.peerId)!;
+    if(options.leaveAccepted)return msg;
+    assert.equal(f.store.rooms.claim(delivery,'legacy-gen',delivery.attempts),true);
+    if(options.withBatch){
+      saveRoomBatch(f.store,{membershipId:agy.id,sessionId,epoch:'legacy-gen',transport:'agy',agyKind:'prompt'},
+        {id:randomUUID(),anchor:msg.id},[{id:msg.id,claim:{attempts:delivery.attempts+1,epoch:'legacy-gen'}}]);
+    }
+    f.store.rooms.transition({messageId:msg.id,membershipId:agy.id},'unknown',{
+      expected:{attempts:delivery.attempts+1,epoch:'legacy-gen'},
+      error:options.error??'agy_unconfirmed',
+    });
+    return msg;
+  };
+
+  const cutoff=Date.now()-1000;
+  f.store.setSetting(AGY_PROMPT_BATCH_CUTOFF_KEY,cutoff);
+  const senderName=f.store.peer(p.x.id).name;
+
+  const okLegacy=mkUnknown('legacy-valid-before-cutoff',cutoff-500);
+  const afterCutoff=mkUnknown('after-cutoff-denied',cutoff+500);
+  const newFormatLostBatch=mkUnknown('new-format-lost-db-row',cutoff-400);
+  const wrongBody=mkUnknown('expected-body-exact',cutoff-300);
+  const wrongSource=mkUnknown('echoed-by-model',cutoff-200);
+  const midturnErr=mkUnknown('midturn-err-never-legacy',cutoff-150,{error:'agy_midturn_unconfirmed'});
+  const hasBatch=mkUnknown('has-batch-never-legacy',cutoff-100,{withBatch:true});
+  const trulyAbsent=mkUnknown('never-in-transcript',cutoff-50);
+  const stillAccepted=mkUnknown('still-accepted-cas',cutoff-40,{leaveAccepted:true});
+
+  const userInputRow=(step:number,inner:string)=>JSON.stringify({
+    step_index:step,source:'USER_EXPLICIT',type:'USER_INPUT',status:'DONE',
+    content:`<USER_REQUEST>\n${inner}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>`,
+  });
+  writeFileSync(fullPath,[
+
+    userInputRow(1,'nxbridge rules rev mr:old'+JSON.stringify({
+      room_id:p.pair.id,
+      messages:[
+        {message_id:okLegacy.id.slice(0,8),from:senderName,message:'legacy-valid-before-cutoff'},
+        {message_id:afterCutoff.id.slice(0,8),from:senderName,message:'after-cutoff-denied'},
+        {message_id:wrongBody.id.slice(0,8),from:senderName,message:'tampered-body'},
+        {message_id:midturnErr.id.slice(0,8),from:senderName,message:'midturn-err-never-legacy'},
+        {message_id:hasBatch.id.slice(0,8),from:senderName,message:'has-batch-never-legacy'},
+        {message_id:stillAccepted.id.slice(0,8),from:senderName,message:'still-accepted-cas'},
+      ],
+    })),
+
+    userInputRow(2,JSON.stringify({
+      room_id:p.pair.id,prompt_batch:randomUUID(),
+      messages:[{message_id:newFormatLostBatch.id.slice(0,8),from:senderName,message:'new-format-lost-db-row'}],
+    })),
+
+    JSON.stringify({
+      step_index:3,source:'MODEL',type:'PLANNER_RESPONSE',status:'DONE',
+      content:`<USER_REQUEST>\n${JSON.stringify({room_id:p.pair.id,messages:[{message_id:wrongSource.id.slice(0,8),from:senderName,message:'echoed-by-model'}]})}\n</USER_REQUEST>`,
+    }),
+  ].join('\n')+'\n');
+
+  const observed:string[]=[];
+  const roomRuntime=new RoomRuntime(f.store,{deliver:async()=>{throw new Error('unused');}},{
+    allowed:()=>true,recover:async()=>{},body:m=>m.body,codexDirectCapable:()=>false,
+    codexTransport:()=>{throw new Error('unused');},wakeCodex:async()=>false,wake:()=>{},
+    agyTranscript:(peer,membershipId)=>f.runtime.transcriptSource(peer,membershipId),
+    agyDeliveryObserved:(_roomId,message)=>observed.push(message.id),
+  });
+  t.after(()=>roomRuntime.stop());
+
+  assert.equal(await roomRuntime.reconcile(f.store.peer(agy.peerId)),true);
+  assert.equal(f.store.rooms.deliveryFor(okLegacy.id,agy.peerId)?.state,'contextObserved','满足全部旧路径边界的副本收敛');
+  assert.deepEqual(observed,[okLegacy.id]);
+  assert.equal(f.store.rooms.deliveryFor(afterCutoff.id,agy.peerId)?.state,'unknown','createdAt>=cutoff 绝不走旧路径');
+  assert.equal(f.store.rooms.deliveryFor(newFormatLostBatch.id,agy.peerId)?.state,'unknown','带 prompt_batch 的新包绝不降级走旧路径');
+  assert.equal(f.store.rooms.deliveryFor(wrongBody.id,agy.peerId)?.state,'unknown','正文不一致不得收敛');
+  assert.equal(f.store.rooms.deliveryFor(wrongSource.id,agy.peerId)?.state,'unknown','非 USER_EXPLICIT 不得收敛');
+  assert.equal(f.store.rooms.deliveryFor(midturnErr.id,agy.peerId)?.state,'unknown','agy_midturn_unconfirmed 不走旧初始提示路径');
+  assert.equal(f.store.rooms.deliveryFor(hasBatch.id,agy.peerId)?.state,'unknown','已有 roomBatch 的副本不走旧路径');
+  assert.equal(f.store.rooms.deliveryFor(trulyAbsent.id,agy.peerId)?.state,'unknown','真正缺席的副本保持 unknown');
+  assert.equal(f.store.rooms.deliveryFor(stillAccepted.id,agy.peerId)?.state,'accepted','非 unknown 副本不被旧路径改写');
+
+
+  assert.equal(await roomRuntime.reconcile(f.store.peer(agy.peerId)),true);
+  assert.equal(f.store.rooms.deliveryFor(trulyAbsent.id,agy.peerId)?.state,'unknown');
+});
+
+test('review 3f396212 回归：部分 CAS 失败副本在同次 settle 转 unknown 不卡 sending，且稳态巡检在文件与待结算集合未变时跳过 roomBatch DB 扫描与 transcriptSource',async t=>{
+  const tmp=temporaryDirectory();
+  await ensureHome(tmp.directory);
+  let lastPacket='',lastRoot:string|undefined;
+  let tamperSecondClaim=false;
+  const f=roomFixture(t,['bare-server-error'],{
+    render:async(open,originals,_recovery,batchId)=>{
+      lastPacket=JSON.stringify({
+        room_id:open.route.roomId,
+        ...(batchId?{prompt_batch:batchId}:{}),
+        messages:originals.map(o=>({message_id:o.message.id.slice(0,8),from:f.store.peer(o.message.senderId).name,message:o.message.body})),
+      });
+      lastRoot=open.transcriptRoot?.realRoot;
+      return{content:[{type:'text',text:lastPacket}],count:originals.length,selected:originals};
+    },
+  });
+  const openOrig=f.adapter.openOwned.bind(f.adapter);
+  t.mock.method(f.adapter,'openOwned',(input:AgyOpenInput)=>openOrig({...input,env:isolatedAgyEnv(tmp.directory)}));
+  const sendOrig=f.adapter.sendOwned.bind(f.adapter);
+  let secondId='';
+  t.mock.method(f.adapter,'sendOwned',(route:AgyRoute,input:AgyPromptInput)=>sendOrig(route,{
+    ...input,
+    beforeSubmit:async()=>{
+      const ok=await input.beforeSubmit();
+      if(ok&&lastRoot){
+        const logsDir=path.join(lastRoot,'brain',route.sessionId,'.system_generated','logs');
+        mkdirSync(logsDir,{recursive:true});
+        appendFileSync(path.join(logsDir,'transcript_full.jsonl'),JSON.stringify({
+          step_index:1,source:'USER_EXPLICIT',type:'USER_INPUT',status:'DONE',
+          content:`<USER_REQUEST>\n${lastPacket}\n</USER_REQUEST>`,
+        })+'\n');
+        if(tamperSecondClaim){
+
+          const batches=f.store.roomBatches<{id:string;claims:{id:string;claim:{attempts:number;epoch:string}}[]}>(route.membershipId,'agy');
+          const firstBatch=batches[0]!;
+          const raw=f.store.setting<Record<string,{claims:{id:string;claim:{attempts:number;epoch:string}}[]}>>('roomBatch:'+firstBatch.anchor)!;
+          const targetClaim=raw[route.membershipId]!.claims.find(c=>c.id===secondId)!;
+          targetClaim.claim.attempts=99;
+          f.store.setSetting('roomBatch:'+firstBatch.anchor,raw);
+        }
+      }
+      return ok;
+    },
+  }));
+  t.after(()=>tmp.cleanup());
+
+
+  const p=f.pair('partial-cas-and-gate'),agy=f.promote(p);
+  const m1=f.send(p.x,p.pair.id,'msg-1-proven');
+  const m2=f.send(p.x,p.pair.id,'msg-2-cas-miss');
+  secondId=m2.id;
+  tamperSecondClaim=true;
+  f.runtime.poll();
+  await until(()=>f.runtime.status(p.pair.id)?.state==='held'&&f.store.rooms.deliveryFor(m1.id,agy.peerId)?.state==='contextObserved');
+  assert.equal(f.store.rooms.deliveryFor(m2.id,agy.peerId)?.state,'unknown','未通过 CAS 的同批副本必须在同次 settle 结算为 unknown，绝不滞留 sending');
+  assert.equal(f.held.some(h=>h.message.id===m2.id),true);
+  assert.equal(f.held.some(h=>h.message.id===m1.id),false);
+
+
+
+  const sessionId=f.store.peer(agy.peerId).sessionId!;
+  const delayed=f.send(p.x,p.pair.id,'delayed-after-gate');
+  const delayedBatchId=randomUUID();
+  claimRoomBatch(f.store,{membershipId:agy.id,sessionId,epoch:'gate-gen',transport:'agy',agyKind:'prompt'},
+    [f.store.rooms.deliveryFor(delayed.id,agy.peerId)!],{id:delayedBatchId,anchor:delayed.id});
+  f.store.rooms.transition(f.store.rooms.deliveryFor(delayed.id,agy.peerId)!,'unknown',{error:'agy_unconfirmed'});
+
+  let dbScanCalls=0,transcriptSourceCalls=0;
+  const origRoomBatches=f.store.roomBatches.bind(f.store);
+  t.mock.method(f.store,'roomBatches',(...args:Parameters<typeof origRoomBatches>)=>{dbScanCalls++;return origRoomBatches(...args);});
+  const roomRuntime=new RoomRuntime(f.store,{deliver:async()=>{throw new Error('unused');}},{
+    allowed:()=>true,recover:async()=>{},body:m=>m.body,codexDirectCapable:()=>false,
+    codexTransport:()=>{throw new Error('unused');},wakeCodex:async()=>false,wake:()=>{},
+    agyActivePromptIds:peerId=>f.runtime.activePromptIds(peerId),
+    agyTranscript:(peer,membershipId)=>{transcriptSourceCalls++;return f.runtime.transcriptSource(peer,membershipId);},
+  });
+  t.after(()=>roomRuntime.stop());
+
+  const agyPeer=f.store.peer(agy.peerId);
+  assert.equal(await roomRuntime.reconcile(agyPeer),true);
+  assert.equal(dbScanCalls,1);
+  assert.equal(transcriptSourceCalls,1);
+  assert.equal(f.store.rooms.deliveryFor(delayed.id,agy.peerId)?.state,'unknown');
+
+
+  assert.equal(await roomRuntime.reconcile(agyPeer),true);
+  assert.equal(await roomRuntime.reconcile(agyPeer),true);
+  assert.equal(dbScanCalls,1,'文件与待结算集合未变时必须跳过 roomBatch:* DB 扫描');
+  assert.equal(transcriptSourceCalls,1,'文件与待结算集合未变时必须跳过 transcriptSource / readJson');
+
+
+  const fullPath=path.join(lastRoot!,'brain',sessionId,'.system_generated','logs','transcript_full.jsonl');
+  appendFileSync(fullPath,JSON.stringify({
+    step_index:2,source:'USER_EXPLICIT',type:'USER_INPUT',status:'DONE',
+    content:`<USER_REQUEST>\n${JSON.stringify({room_id:p.pair.id,prompt_batch:delayedBatchId,messages:[{message_id:delayed.id.slice(0,8)}]})}\n</USER_REQUEST>`,
+  })+'\n');
+  assert.equal(await roomRuntime.reconcile(agyPeer),true);
+  assert.equal(f.store.rooms.deliveryFor(delayed.id,agy.peerId)?.state,'contextObserved','文件增长后巡检立即放行并收敛迟到副本');
+  assert.equal(dbScanCalls,2);
 });

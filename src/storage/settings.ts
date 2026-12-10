@@ -17,7 +17,7 @@ const peerFamilies=[
   'codexWake','communicationTips','communicationTurn','completionWakeBudget','cooperation','cooperationUnpaired',
   'daemonContinuity','embeddedWake','functionalDelivery','healthNoticeAdmission','hookCallFailure','idleNotice',
   'integration','legacyTakeoverReturned','managedLaunchSourceReported','memberRuleDelivery','memberRulesAdoption','modReceiptDiagnostic','modReload','ownedClaudePolicy','pairChange','pairIssues',
-  'partnerProfile','pendingHintTurn','providerRecovery','recoveryRevision','replyContract','roomFormationActivation','runtimeIncident',
+  'partnerProfile','pendingHintTurn','providerRecovery','questionHumanTurn','recoveryRevision','replyContract','roomFormationActivation','runtimeIncident',
   'subagentCompletions','transportMigration','turnEndFact','turnEndForeground','turnEndIntervention',
   'turnEndOrigins','turnEndStop','roomDeliveryStatus','roomCodexWake','roomBatchHookBoundary',
 ] as const;
@@ -30,9 +30,11 @@ const agedFamilies=['codexRecovery','roomReplyCall'] as const;
 const hookAttemptsKey='codexHookRestarts',hookArchiveFamily=hookAttemptsKey+'.invalid';
 const processFamilies=['codexForegroundEnd','daemonNativeContext','providerRetries'] as const;
 const retiredForwardingFamilies=['codexFinalForward','codexFinalForwardStreak'] as const;
+export const AGY_PROMPT_BATCH_CUTOFF_KEY='agyPromptBatchCutoff';
 const globalKeys=[
   ...memberMapKeys,STORAGE_SCHEMA_MARKER,'codexForegroundWindows',hookAttemptsKey,'lastHook',
   'ownedProcessMigrationComplete','ownedProcessMigrationSnapshot','questionContinuity','turnEndUpgrade:1',
+  AGY_PROMPT_BATCH_CUTOFF_KEY,
 ] as const;
 
 const nullIsAbsent=new Set<string>(globalKeys);

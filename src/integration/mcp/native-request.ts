@@ -4,6 +4,7 @@ import {ElicitRequestFormParamsSchema, ErrorCode, McpError} from '@modelcontextp
 import {z} from 'zod';
 import {BridgeError} from '../../shared/errors.js';
 import {NATIVE_REQUEST_EXPIRED_MESSAGE} from '../room-copy.js';
+import {userQuestionFeedback} from './question-audience.js';
 
 export const NATIVE_REQUEST_TOOL={
   name:'resolve_native_request',
@@ -13,7 +14,7 @@ export const NATIVE_REQUEST_TOOL={
 };
 
 export const nativeRequestInput=z.object({request_id:z.string().min(1).max(256)}).strict();
-type Claim={request_id:string;lease:string;expires_at:number;message:string;requested_schema:unknown};
+type Claim={request_id:string;lease:string;expires_at:number;message:string;requested_schema:unknown;question_items?:unknown};
 type Lease={request_id:string;lease:string};
 type NativeRequestRpc=<T>(method:string,params:Record<string,unknown>)=>Promise<T>;
 type PendingReason='native_form_unavailable'|'form_dismissed'|'form_timed_out'|'form_interrupted';
@@ -23,6 +24,36 @@ const pendingMessages:Record<PendingReason,string>={
   form_timed_out:'The form timed out. The request is still pending.',
   form_interrupted:'The form was interrupted. The request is still pending.',
 };
+
+interface InlineQuestionReceipt {
+  request_id:string;
+  inline_form?:Pick<Claim,'lease'|'expires_at'|'message'|'requested_schema'>;
+}
+export async function resolveInlineQuestion(server:Pick<Server,'getClientCapabilities'|'elicitInput'>,receipt:InlineQuestionReceipt,
+  rpc:NativeRequestRpc,options:Pick<RequestOptions,'signal'|'relatedRequestId'>):Promise<unknown>{
+  const {inline_form:claim,...pending}=receipt;
+  if(!claim)return pending;
+  const finish=(action:'accept'|'decline'|'cancel',content?:unknown)=>rpc('question.user.submit',
+    {request_id:receipt.request_id,lease:claim.lease,action,...(content===undefined?{}:{content})});
+  const cancel=async(reason:PendingReason)=>{
+    const closed=await finish('cancel').catch(error=>{
+      if(error instanceof BridgeError&&error.code==='obsolete_form')return{...pending,status:'needs_user'};
+      throw error;
+    });
+    const feedback=userQuestionFeedback(reason==='native_form_unavailable'?'native_form_unavailable':'native_form_interrupted',claim.expires_at);
+    return{...closed as object,reason,...feedback,message:feedback.model_text};
+  };
+  const form=ElicitRequestFormParamsSchema.safeParse({mode:'form',message:claim.message,requestedSchema:claim.requested_schema});
+  if(!form.success||!server.getClientCapabilities()?.elicitation?.form)return cancel('native_form_unavailable');
+  if(options.signal?.aborted)return cancel('form_interrupted');
+  const timeout=claim.expires_at-Date.now();
+  if(timeout<=0)return cancel('form_timed_out');
+  let result:Awaited<ReturnType<Server['elicitInput']>>;
+  try{result=await server.elicitInput(form.data,{...options,timeout,maxTotalTimeout:timeout});}
+  catch(error){return cancel(error instanceof McpError&&error.code===ErrorCode.RequestTimeout?'form_timed_out':'form_interrupted');}
+  if(options.signal?.aborted||Date.now()>=claim.expires_at)return cancel(options.signal?.aborted?'form_interrupted':'form_timed_out');
+  return result.action==='accept'&&result.content?finish('accept',result.content):result.action==='decline'?finish('decline'):cancel('form_dismissed');
+}
 
 
 export async function resolveNativeRequest(server:Pick<Server,'getClientCapabilities'|'elicitInput'>,request_id:string,
@@ -45,6 +76,8 @@ export async function resolveNativeRequest(server:Pick<Server,'getClientCapabili
     }
     return pending(reason);
   };
+
+  if(claim.question_items)return dismiss('native_form_unavailable');
   const deadline=Math.min(claim.expires_at,Date.now()+60000);
   const timeout=deadline-Date.now();
   if(timeout<=0)return dismiss('form_timed_out');

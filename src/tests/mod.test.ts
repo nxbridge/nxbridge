@@ -1288,7 +1288,10 @@ test('Mod 自动关联证据随发送请求透传，发信不单独核对来源�
   }
   assert.equal(h.calls.filter(c=>c.operation==='origin').length,0,'最新来信和本轮来源都通过现有发送请求核对');
   let native=0;await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'question'},async()=>{native++;return{};});
-  assert.equal(native,1);assert.equal(h.calls.filter(c=>c.operation==='create').length,0);
+  assert.equal(native,0);
+  const question=h.calls.find(c=>c.operation==='create');assert.equal(question.peer_routing,true);
+  assert.equal(question.task_message_id,undefined);assert.deepEqual(question.task_message_ids,[]);
+  assert.equal(h.calls.some(c=>c.operation==='user'),false);
   assert.equal(h.calls.filter(c=>c.operation==='origin').length,1,'只有实际提问才单独核对来源');
 });
 
@@ -1312,7 +1315,7 @@ test('Mod 同轮重复回复透传实际追加证据，重新追加不沿用旧�
     const replacement=await send('replacement');assert.equal(replacement.auto_reply_to,id);assert.equal(replacement.auto_reply_text,`[nxbridge message_id=${id}]替换后的正文`);
     assert.equal((await send('replacement-again')).auto_reply_text,replacement.auto_reply_text);
     assert.equal(h.calls.filter(c=>c.operation==='origin').length,1,'追加后发信仍不启动核对进程');
-    let native=0;await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'replacement-question'},async()=>{native++;return{};});assert.equal(native,1);
+    let native=0;await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'replacement-question'},async()=>{native++;return{};});assert.equal(native,0);
     assert.equal(h.calls.filter(c=>c.operation==='origin').length,2,'同编号的新追加不能继承旧正文的证明');
     await h.run('prompt.submit',{origin:{kind:'composer'},text:'用户新任务'});await h.run('turn.start',{turnId:'human'});
     assert.equal((await send('human')).auto_reply_to,undefined);
@@ -1931,7 +1934,7 @@ test('Mod 配置命令只接受根输入框来源，模型接口不提供确认'
   const before=h.calls.length;assert.match((await h.run('tool.call',{tool:'mcp__nxbridge__config',action:'list',agentId:'child'})).deny,/root session/);assert.equal(h.calls.length,before);
 });
 
-test('Mod 接管成员来源问题，返回成员答案和来源；needs_user 时由后台决定，本窗口是用户窗口才原生提问且状态真实',async()=>{
+test('Mod 接管成员来源问题，返回成员答案和来源，超时或转交后不自行弹表单',async()=>{
   const h=await harness(),id='1234-abcd',text='[nxbridge message_id='+id+']正文';
   h.response('origin',{body:'正文'});h.response('create',{request_id:'q-test',status:'pending'});
   await h.run('prompt.submit',{origin:{kind:'peer'},text});await h.run('session.append',{origin:{kind:'peer'},uuid:'row'},async()=>({uuid:'row',message:{role:'user',content:[{type:'text',text}]}}));await h.run('turn.start',{turnId:'turn'});
@@ -1942,10 +1945,34 @@ test('Mod 接管成员来源问题，返回成员答案和来源；needs_user �
   h.waitResult({request_id:'q-test',status:'answered',answers:{问题:'用户定的'},source:{kind:'user_via_native',host:'codex'}});
   const byUser=await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'call-user'},next);
   assert.equal(native,0);assert.deepEqual(byUser.result.answers,{问题:'用户定的'});assert.match(byUser.context[0],/^answered by the user in their window; request q-test$/,'成员转给用户后由用户答的，照实写成用户的回答');
-  h.waitResult({status:'needs_user'});h.response('user',{native_allowed:true});const fallback=await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'next'},next);
-  assert.equal(native,1);assert.equal(fallback.ref,9);assert.deepEqual(h.calls.filter(c=>c.operation==='state').slice(-2).map(c=>c.state),['needsHuman','busy']);
+  h.waitResult({status:'awaiting_user',user_routed:true});const forwarded=await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'next'},next);
+  assert.equal(native,0);assert.deepEqual(forwarded.result,{questions:[],answers:{}});
+  assert.equal(JSON.parse(forwarded.context[0]).user_routed,true);
+  h.waitResult({status:'timed_out'});const timedOut=await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'late'},next);
+  assert.deepEqual(timedOut.result,{questions:[],answers:{}});assert.equal(JSON.parse(timedOut.context[0]).status,'timed_out');
   assert.equal(h.calls.filter(c=>c.operation==='origin').length,1,'同轮来源只在实际提问时核对一次');
-  const routed=h.calls.find(c=>c.operation==='user');assert.equal(routed.request_id,'q-test');assert.equal(routed.task_message_id,id);assert.equal(routed.callId,'next:user');assert.deepEqual(routed.questions,[],'成员没答上时也带上原问题，供后台另存新的直接提问');
+  assert.equal(h.calls.some(c=>c.operation==='user'),false);
+  h.error('create',{code:'unknown_method',message:'旧协调器不支持成员路由'});
+  const failed=await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'old-broker'},next);
+  assert.match(failed.deny,/SendMessage with \[reply\]/);
+  assert.equal(native,0);assert.equal(h.calls.some(c=>c.operation==='user'||c.operation==='cancel'),false);
+});
+
+test('Mod 没有本轮交办来源时交由协调器选择答题成员，协调器拒绝后也不弹原生表单',async()=>{
+  const h=await harness();await h.run('session.start',{});await h.run('turn.start',{turnId:'without-giver'});
+  h.response('create',{request_id:'q-default',status:'pending'});
+  h.waitResult({request_id:'q-default',status:'answered',answers:{问题:'成员答案'},rationale:'成员理由'});
+  let native=0;
+  const ask=(tool_use_id:string)=>h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id},async()=>{native++;return{};});
+  const answered=await ask('default-peer');
+  assert.deepEqual(answered.result.answers,{问题:'成员答案'});
+  assert.match(answered.context[0],/answered by a member, not the user/);
+  const created=h.calls.find(c=>c.operation==='create');
+  assert.equal(created.peer_routing,true);assert.equal(created.turn_id,'without-giver');
+  assert.equal(created.task_message_id,undefined);assert.equal(created.task_message_ids,undefined);
+  h.error('create',{code:'room_respondent_required',message:'须指定答题成员'});
+  assert.equal((await ask('no-default')).deny,"not asked: can't tell who gave this task. For engineering, use SendMessage with [reply] to ask the named responsible member. For a decision only the user can make, use ask_user.");
+  assert.equal(native,0);assert.ok(!h.calls.some(c=>c.operation==='user'));
 });
 
 test('本窗口关了 nxbridge 时，提问照旧原生，不经后台转发',async()=>{
@@ -1957,47 +1984,35 @@ test('本窗口关了 nxbridge 时，提问照旧原生，不经后台转发',as
   assert.equal(native,1);assert.equal(h.calls.some(c=>c.operation==='user'),false);
 });
 
-test('要用户定的问题：后台转到用户窗口时在这里等回答，没有用户窗口时先保存，绝不在本窗口弹表单',async()=>{
+test('Claude 显式用户问题转交后台时立即返回，持有当前原生租约时才弹表单',async()=>{
   const h=await harness();await h.run('session.start',{});
-  await h.run('prompt.submit',{origin:{kind:'composer'},text:'任务'});await h.run('turn.start',{turnId:'t'});
-  let native=0;const next=async()=>{native++;return{result:{answers:{问题:'本窗口'}}};};
-  h.response('user',{request_id:'u1',status:'awaiting_user',user_routed:true,user_routing:{state:'routed',member_id:'m1'},expires_at:Date.now()+60_000});
-  h.waitResult({request_id:'u1',status:'answered',answers:{问题:'用户答案'},source:{kind:'user_via_native',host:'codex'}});
-  const routed=await h.run('tool.call',{tool:'AskUserQuestion',questions:[{question:'问题'}],tool_use_id:'ask1'},next);
-  assert.equal(native,0);assert.deepEqual(routed.result.answers,{问题:'用户答案'});assert.match(routed.context[0],/answered by the user in their window; request u1/);
-  const call=h.calls.find(c=>c.operation==='user');assert.equal(call.callId,'ask1');assert.deepEqual(call.questions,[{question:'问题'}]);assert.equal(call.request_id,undefined);assert.equal(call.turn_id,'t');
-  h.waitResult({request_id:'u1',status:'timed_out'});
-  const late=await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'ask2'},next);
-  assert.equal(native,0);assert.ok(late.deny.includes("user didn't answer in time (request u1, timed_out); question closed; still needed -> ask again later"),late.deny);
-  h.waitResult({request_id:'u1',status:'cancelled'});
-  const declined=await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'ask2b'},next);
-  assert.ok(declined.deny.includes('question closed unanswered (request u1, cancelled);'),declined.deny);
-  h.waitResult({request_id:'u1',status:'needs_user'});
-  const reheld=await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'ask2c'},next);
-  assert.ok(reheld.deny.includes("can't pick a user window for this question now")&&!reheld.deny.includes('question closed'),'表单没完成又存回去时按“先保存”说，不说已关闭');
-  h.response('user',{request_id:'u2',status:'needs_user',user_routed:false,user_routing:{state:'held',reason:'user_window_unavailable'}});
-  const held=await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'ask3'},next);
-  assert.equal(native,0);assert.ok(held.deny.includes("can't pick a user window for this question now (none, or several w/o a clear one); saved (request u2, shown in status); if one becomes clear by then"),held.deny);
-  h.response('user',{native_allowed:true});await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'ask4'},next);assert.equal(native,1);
-  h.response('user',{request_id:'u3',status:'answered',answers:{问题:'已答'},source:{kind:'user_via_native',host:'claude'},replayed:true});
-  const replay=await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'ask7'},next);
-  assert.equal(native,1,'已答回执不再提问');assert.deepEqual(replay.result.answers,{问题:'已答'});assert.match(replay.context[0],/^answered by the user in their window; request u3$/);
-  h.response('answer',{request_id:'q',status:'awaiting_user',user_routed:true,user_routing:{state:'routed',member_id:'m1'}});
-  const answered=await h.run('tool.call',{tool:'mcp__nxbridge__answer_question',request_id:'q',action:'needs_user',rationale:'要用户定',tool_use_id:'ans'});
-  assert.equal(JSON.parse(answered.result).user_routed,true);assert.deepEqual(h.nativeCalls,[],'已转给用户窗口时不在本窗口弹表单');
-  assert.deepEqual(h.calls.find(c=>c.operation==='answer').input,{request_id:'q',action:'needs_user',rationale:'要用户定'});
-  h.error('user',{code:'unknown_operation',message:'unknown operation'});
-  const unproven=await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'ask5'},next);
-  assert.equal(native,1,'没确认是用户窗口时不原生提问');assert.match(unproven.deny,/couldn't route this question to the user .*not asked here since this window may be unattended/);
-  h.response('register',{owner:'user',paired:true,partner:{state:'ready'}});await h.run('session.start',{});
-  await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'ask6'},next);assert.equal(native,2,'登记确认是用户自己打开的窗口时退回原生提问');
-  h.error('user',undefined);
-  for(const [status,expect] of [['cancelled','question closed unanswered (request u9, cancelled);'],['expired','question closed unanswered (request u9, expired);'],['timed_out',"user didn't answer in time (request u9, timed_out)"]] as const){
-    h.response('user',{request_id:'u9',status,user_routed:true,user_routing:{state:'routed',member_id:'m1'},replayed:true});
-    const replay=await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'replay-'+status},next);
-    assert.ok(replay.deny?.includes(expect),status+': '+JSON.stringify(replay));
-  }
-  assert.equal(native,2,'重放给出已关闭的回执时，即使是用户自己的窗口也不再原生提问');
+  await h.run('turn.start',{turnId:'t'});
+  const items=[{id:'q1',header:'任务',question:'问题',options:[{label:'甲',description:'一',preview:'预览'},{label:'乙',description:'二'}],multiSelect:true,isOther:true}];
+  const ask=(tool_use_id:string)=>h.run('tool.call',{tool:'mcp__nxbridge__ask_user',questions:items,tool_use_id});
+  h.response('user',{request_id:'u1',status:'pending',forwarding_member_id:'m1'});
+  const routed=await ask('ask1');
+  assert.deepEqual(JSON.parse(routed.result),{request_id:'u1',status:'pending',forwarding_member_id:'m1'});
+  assert.deepEqual(h.nativeCalls,[]);
+  const call=h.calls.find(c=>c.operation==='user');
+  assert.equal(call.version,1);assert.equal(call.callId,'ask1:user');assert.equal(call.turn_id,'t');
+  h.response('user',{request_id:'u2',status:'needs_user',reason:'user_window_unavailable'});
+  assert.equal(JSON.parse((await ask('ask2')).result).reason,'user_window_unavailable');
+  assert.deepEqual(h.nativeCalls,[]);
+  h.response('user',{native_allowed:true});
+  assert.match((await ask('legacy')).deny,/unavailable/);
+  h.response('user',{request_id:'u3',status:'awaiting_user',inline_form:{lease:'l',expires_at:Date.now()+60_000,
+    question_items:items,question_intro:'Claude需要你决定：任务'}});
+  h.nativeResult((e:any)=>({result:{answers:{[e.questions[0].question]:'Seattle, WA'},annotations:{[e.questions[0].question]:{notes:'用户批注'}}}}));
+  h.response('user_submit',{request_id:'u3',status:'answered',answers:{问题:'Seattle, WA'},source:{kind:'user_via_native',host:'claude'}});
+  const answered=await ask('ask3');
+  assert.equal(JSON.parse(answered.result).status,'answered');
+  assert.equal(h.nativeCalls.length,1);
+  const submit=h.calls.find(c=>c.operation==='user_submit');
+  assert.deepEqual(submit.content,{q1:'Seattle, WA'});assert.equal(submit.lease,'l');assert.equal(submit.turn_id,'t');
+  assert.deepEqual(submit.annotations,{问题:{notes:'用户批注'}});
+  assert.match((h.nativeCalls[0] as any).questions[0].question,/需要你决定：任务/);
+  assert.equal((h.nativeCalls[0] as any).questions[0].options[0].preview,'预览');
+  assert.ok(!h.tools.some(tool=>tool.name==='ask_member'));
 });
 
 test('Mod 延后核对仍拒绝正文冒用，来源核对期间换对话、轮次或追加正文时不弹出旧问题',async()=>{
@@ -2014,21 +2029,42 @@ test('Mod 延后核对仍拒绝正文冒用，来源核对期间换对话、轮�
       return{body:change==='body'?'另一个任务':'实际正文'};
     });
     let native=0;const result=await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'source'},async()=>{native++;return{result:{answers:{问题:'用户'}}};});
-    assert.equal(h.calls.some(c=>c.operation==='create'),false);
-    if(change==='body')assert.equal(native,1);
-    else{assert.equal(native,0);assert.match(result.deny,/origin context changed/);}
+    assert.equal(native,0);
+    const created=h.calls.find(c=>c.operation==='create');
+    if(change==='body'){assert.equal(created.task_message_id,undefined);assert.deepEqual(created.task_message_ids,[]);}
+    else{assert.equal(created,undefined);assert.match(result.deny,/origin context changed/);}
   }
 });
 
-test('Mod 用户或子代理提问原生，不会创建搭档问题；答题注册保留原生 schema',async()=>{
-  const h=await harness();await h.run('session.start',{});
-  await h.run('prompt.submit',{origin:{kind:'composer'},text:'用户任务'});await h.run('turn.start',{turnId:'human'});
-  let native=0;await h.run('tool.call',{tool:'AskUserQuestion',questions:[]},async()=>{native++;return{result:{answers:{问题:'用户'}}};});
-  await h.run('tool.call',{tool:'AskUserQuestion',agentId:'child',questions:[]},async()=>{native++;return{};});
-  assert.equal(native,2);assert.ok(!h.calls.some(c=>c.operation==='create'));assert.ok(!h.calls.some(c=>c.question_diagnostics),'用户自己的提问不上报来源诊断');
+test('Mod 内建提问需要本轮用户证据，子代理不能弹根表单；答题保留原生 schema',async()=>{
+  const h=await harness();h.response('register',{owner:'user',paired:true});h.response('context-start',{owner:'user',paired:true});await h.run('session.start',{});
+  await h.run('prompt.submit',{origin:{kind:'composer'},text:'用户任务'});await h.run('turn.start',{turnId:'human',text:'用户任务'});
+  h.response('user',{request_id:'q-held',status:'needs_user',reason:'native_form_unavailable'});
+  let native=0;const held=await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'root-question'},async()=>{native++;return{result:{answers:{问题:'用户'}}};});
+  assert.deepEqual(held.result,{questions:[],answers:{}});
+  assert.deepEqual(JSON.parse(held.context[0]),{request_id:'q-held',status:'needs_user',reason:'native_form_unavailable'});
+  const child=await h.run('tool.call',{tool:'AskUserQuestion',agentId:'child',questions:[]},async()=>{native++;return{};});
+  assert.match(child.deny,/root session/);
+  assert.equal(native,0);assert.ok(!h.calls.some(c=>c.operation==='create'));assert.ok(!h.calls.some(c=>c.question_diagnostics),'用户自己的提问不上报来源诊断');
+  const user=h.calls.filter(c=>c.operation==='user');assert.equal(user.length,1);assert.equal(user[0].turn_id,'human');
   h.response('answer',{request_id:'q',status:'answered',expires_at:'2026-12-07T07:35:53.982Z'});
   const answered=await h.run('tool.call',{tool:'mcp__nxbridge__answer_question',request_id:'q',answers:{问题:'答案'},rationale:'理由',tool_use_id:'answer'});
   assert.equal(JSON.parse(answered.result).status,'answered');assert.equal(JSON.parse(answered.result).expires_at,'2026-12-07T07:35:53Z','给模型的期限只到秒，截断不进位');assert.equal(h.calls.at(-1).callId,'answer');
+});
+
+test('未组队的 Claude 保留本人根轮次的内建表单，后续未核验轮次不能借用资格',async()=>{
+  const h=await harness();
+  h.response('register',{owner:'user',paired:false});h.response('context-start',{owner:'user',paired:false});
+  h.error('user',{code:'not_paired',message:'未加入房间'});
+  await h.run('session.start',{});
+  await h.run('prompt.submit',{origin:{kind:'composer'},text:'用户任务'});await h.run('turn.start',{turnId:'human',text:'用户任务'});
+  let native=0;
+  const invoke=(tool_use_id:string)=>h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id},async()=>{native++;return{};});
+  await invoke('verified');assert.equal(native,1);
+  await h.run('turn.start',{turnId:'unverified',text:'后台唤醒'});
+  h.error('create',{code:'room_respondent_required',message:'须指定答题成员'});
+  const held=await invoke('unverified');assert.equal(native,1);assert.match(held.deny,/SendMessage with \[reply\]/);
+  assert.equal(h.calls.filter(c=>c.operation==='user').length,1);
 });
 
 test('Mod 升级用保存的问题原生提问，经内部入口回填，重试不再弹表单',async()=>{
@@ -2398,12 +2434,14 @@ test('Mod 原生 SessionStart 不带模式时用引擎判定核对实际效果�
   await h.run('classic.PreToolUse',{session_id:'session',permission_mode:'default'},async(e:any)=>e);assert.equal(h.calls.filter((c,i)=>c.operation==='register'&&i>started).length,after.length);
 });
 
-test('Mod 来源核对失败时 AskUserQuestion 走原生，并把各阶段诊断（不含正文）随登记报给后台',async()=>{
+test('Mod 来源核对失败时不弹表单，并把各阶段诊断（不含正文）随登记报给后台',async()=>{
   const h=await harness(),id='9999-abcd',text='[nxbridge message_id='+id+']机密正文';await h.run('session.start',{});
   h.error('origin',{code:'unknown_turn_source',message:'不是本会话的任务'});
   await h.run('prompt.submit',{origin:{kind:'peer'},text});await h.run('session.append',{origin:{kind:'peer'},uuid:'row'},async()=>({uuid:'row',message:{role:'user',content:[{type:'text',text}]}}));await h.run('turn.start',{turnId:'turn'});
   let native=0;await h.run('tool.call',{tool:'AskUserQuestion',questions:[],tool_use_id:'call'},async()=>{native++;return{result:{answers:{问题:'用户'}}};});
-  assert.equal(native,1);assert.ok(!h.calls.some(c=>c.operation==='create'));
+  assert.equal(native,0);
+  const created=h.calls.find(c=>c.operation==='create');assert.equal(created.peer_routing,true);
+  assert.equal(created.task_message_id,undefined);assert.deepEqual(created.task_message_ids,[]);
   const report=h.calls.filter(c=>c.operation==='register'&&c.question_diagnostics).at(-1);assert.ok(report,'没有上报诊断');
   const phases=report.question_diagnostics.map((d:any)=>d.p);
   assert.ok(phases.includes('submit')&&phases.includes('start')&&phases.at(-1)==='ask');
@@ -3753,6 +3791,52 @@ async function nativeHarness(requests:any[]|undefined,{interactive=true}:{intera
 }
 const popTick=async(h:any)=>{await h.tick();await h.flush();};
 const nativeOps=(h:any)=>h.calls.filter((c:any)=>c.operation.startsWith('native-user-'));
+
+test('需要完整 Claude 表单的问题被动提示，在转交工具中领取同一租约并提交整份答案',async()=>{
+  const expires_at=new Date(Date.now()+60_000).toISOString(),{h,credential}=await nativeHarness([nativeRequest('saved-form','form',{tool_only:true})]);
+  const items=[{id:'q1',header:'第一题',question:'城市？',options:[{label:'甲',description:'说明',preview:'预览'},{label:'乙',description:'说明'}],multiSelect:true,isOther:true},
+    {id:'q2',header:'第二题',question:'确认？',options:[{label:'是',description:''},{label:'否',description:''}],multiSelect:false,isOther:true}];
+  h.response('answer',{request_id:'saved-question',status:'awaiting_user',native_request_id:'saved-form',expires_at});
+  h.response('native-user-claim',{kind:'form',lease:'lease',expires_at:Date.parse(expires_at),question_items:items,
+    question_intro:'Gemini需要你决定：第一题',tool_only:true});
+  h.response('get',{request_id:'saved-question',status:'answered'});
+  h.nativeResult((input:any)=>({result:{answers:{[input.questions[0].question]:'Seattle, WA','确认？':'是'},
+    annotations:{[input.questions[0].question]:{notes:'备注'}}}}));
+  await popTick(h);
+  assert.equal(h.statuses.at(-1),'有问题需要你决定，已保存。在这个窗口里发一句话（比如“继续”），就会弹出完整的问题。');
+  assert.deepEqual(nativeOps(h),[]);
+  h.response('register',{registered:true,owner:'user',...ROOM_CAPS});
+  await h.snapshot('register');
+  h.response('native-user-status',{forwarded_forms:['saved-question']});
+  const echo=(input:any)=>input;
+  const memberPrompt=await h.run('prompt.submit',{origin:{kind:'peer'},text:'搭档来信'},echo);
+  assert.equal(memberPrompt.context,undefined);
+  const humanPrompt=await h.run('prompt.submit',{origin:{kind:'composer'},text:'继续'},echo);
+  assert.equal(humanPrompt.context.filter((note:string)=>note.includes('answer_question(request_id: saved-question')).length,1);
+  assert.equal(h.calls.filter((call:any)=>call.operation==='native-user-status').length,1);
+  await h.run('turn.start',{turnId:'forwarder-turn'});
+  const result=await h.run('tool.call',{tool:'mcp__nxbridge__answer_question',request_id:'saved-question',tool_use_id:'forward',
+    action:'needs_user',rationale:'需要用户决定。'});
+  assert.deepEqual(JSON.parse(result.result),{request_id:'saved-question',status:'answered'});
+  const [claimed,answered]=nativeOps(h).filter((call:any)=>call.operation!=='native-user-status');
+  assert.equal(claimed.request_id,'saved-form');assert.equal(answered.request_id,claimed.request_id);assert.equal(answered.lease,'lease');
+  assert.deepEqual(answered.content,{q1:'Seattle, WA',q2:'是'});
+  assert.deepEqual(answered.annotations,{'城市？':{notes:'备注'}});
+  assert.deepEqual(answered.read_credential,credential);
+  assert.equal(h.nativeCalls[0].questions[0].options[0].preview,'预览');
+});
+
+test('空闲的 Claude 单题直接使用原生界面可表达的文字，Other 的逗号不拆分',async()=>{
+  const {h}=await nativeHarness([nativeRequest('single','form')]),expires_at=Date.now()+60_000;
+  const items=[{id:'place',header:'城市',question:'选择城市？',options:[{label:'甲',description:''},{label:'乙',description:''}],multiSelect:true,isOther:true}];
+  h.response('native-user-claim',{kind:'form',lease:'single-lease',expires_at,question_items:items,tool_only:false});
+  h.$.ui.ask=async(question,options)=>{
+    assert.equal(question,'选择城市？');assert.deepEqual(options.options,['甲','乙']);assert.equal(options.multiSelect,true);
+    return'Seattle, WA';
+  };
+  await popTick(h);
+  assert.deepEqual(nativeOps(h).at(-1).content,{place:'Seattle, WA'});
+});
 
 test('房间成员的权限请求：只在本窗口空闲时弹出，状态栏提示；选的选项原样作为 accept 回答（拒绝类选项也是），带本人输入凭据；模型看不到',async()=>{
   const {h,credential}=await nativeHarness([nativeRequest('req-1')]);

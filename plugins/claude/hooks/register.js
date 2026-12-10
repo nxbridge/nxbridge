@@ -545,7 +545,16 @@ export function register(on) {
     const source=await inputSource($,e),human=await humanPrompt($,e,source);
 
     const surface=humanOrigin(e,source);
-    if(surface){observeUserSurface(surface);try{await publishFacts($,context);}catch{}}
+    if(surface){
+      observeUserSurface(surface);try{await publishFacts($,context);}catch{}
+      if(context&&userOwnedContext(context)&&!isOff())try{
+        const {forwarded_forms:forms}=await call($,'native-user-status',{context});
+        if(await captureContext($)===context&&Array.isArray(forms)&&forms.length){
+          const notes=forms.map(id=>`[nxbridge] A saved question needs the user in this window. Open the full form now with answer_question(request_id: ${id}, action: needs_user, rationale: "需要你决定已保存的问题"). Use the existing request.`);
+          e={...e,context:[...(e.context??[]),...notes]};
+        }
+      }catch{}
+    }
     if (human) {
       const note=receiptNote(e);if(note)e={...e,context:[...(e.context??[]),note]};
     }
@@ -618,7 +627,7 @@ export function register(on) {
     if(context&&e.tool==='AskUserQuestion')progress(context,turnId,'human',undefined,false);
     if(context&&syncContext!==context){syncContext=context;syncCheckedAt=Date.now();}
     let result;
-    try{result=await questionCall($,e,next,{nativeFallback:userOwnedContext,off:isOff});}finally{if(e.tool_use_id)activeCalls.delete(e.tool_use_id);if(context&&turnId&&!e.agentId)completion.finished(completion.current(context,turnId),e.tool,bridgeSend);if(context&&(!e.agentId||currentProgress(health,turns)))progress(context,turnId,e.agentId?'progress':'tool_end',e.agentId?undefined:e.tool_use_id,work);}
+    try{result=await questionCall($,e,next,{off:isOff,verifiedUserTurn:(context,turnId)=>userOwnedContext(context)&&humanTurns.attested(context,turnId)});}finally{if(e.tool_use_id)activeCalls.delete(e.tool_use_id);if(context&&turnId&&!e.agentId)completion.finished(completion.current(context,turnId),e.tool,bridgeSend);if(context&&(!e.agentId||currentProgress(health,turns)))progress(context,turnId,e.agentId?'progress':'tool_end',e.agentId?undefined:e.tool_use_id,work);}
     if(own)return result;
     if(!result?.deny){const note=receiptNote(e);if(note)result={...result,context:[...(result?.context??[]),note]};}
 

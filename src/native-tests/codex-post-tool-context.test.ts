@@ -14,6 +14,7 @@ import {environmentPath} from '../process/environment.js';
 import {executeContainedCommand} from '../process/contained-command.js';
 import {nativeDescendant} from '../process/process.js';
 import {connectAppServer} from '../hosts/codex/adapter.js';
+import {codexToolOutputReceipts} from '../hosts/codex/codex-history.js';
 import {readCodexTurnEvidence} from '../hosts/codex/codex-turn-evidence.js';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
@@ -32,7 +33,7 @@ import type {RoomMessage} from '../shared/room-model.js';
 import type {Peer} from '../types.js';
 import type {RpcMessage} from '../ipc/rpc.js';
 
-test('原生 Codex 同轮采样后确认规则全文和 PostToolUse 房间原文',{timeout:30000},async t=>{
+test('原生 Codex 采样房间原文与普通取件后，向当前任务交办成员提问',{timeout:60000},async t=>{
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),codexHome=path.join(root,'codex');
   mkdirSync(home);mkdirSync(codexHome);
   const modelName='gpt-5.1-codex',toolOutputTokens=10000;
@@ -43,46 +44,44 @@ test('原生 Codex 同轮采样后确认规则全文和 PostToolUse 房间原文
   const broker=new Broker(store,config,{codex,claude,agy} as unknown as Adapters,home);
   broker.installRoomSupport(MEMBER_RULES);
   await ensureHome(home);
-  const server=await listenBroker(home,(method,params)=>broker.dispatch(method,params));
-  let peer:Peer|undefined,originals:RoomMessage[]=[],issued:MemberRulesPull|undefined;
-  const callsFile=path.join(root,'hook-input.jsonl'),fixture=path.join(root,'mcp.cjs');
-
-  writeFileSync(fixture,String.raw`
-const readline=require('node:readline'),{appendFileSync}=require('node:fs');
-const clients=Promise.all([import(${JSON.stringify(new URL('../ipc/ipc.js',import.meta.url).href)}),
-  import(${JSON.stringify(new URL('../integration/hooks/mcp-hook.js',import.meta.url).href)})])
-  .then(([{BrokerSession,connectBroker},{McpHook}])=>{
-    const connection=new BrokerSession(${JSON.stringify(home)},()=>connectBroker(${JSON.stringify(home)}));
-    return{connection,hooks:new McpHook(connection)};
+  const brokerCalls:{method:string;params:any;result?:any;error?:unknown}[]=[];
+  const server=await listenBroker(home,async(method,params,socket)=>{
+    const context={connected:()=>!socket.destroyed};
+    if(!['hook.client.mcp','receive','question.peer'].includes(method))return broker.dispatch(method,params,context);
+    const request:typeof brokerCalls[number]={method,params};
+    brokerCalls.push(request);
+    try{return request.result=await broker.dispatch(method,params,context);}
+    catch(error){request.error={code:(error as {code?:string}).code,message:String(error)};throw error;}
   });
-readline.createInterface({input:process.stdin}).on('line',async line=>{
-  const request=JSON.parse(line);
-  if(request.id===undefined)return;
-  const results={
-    initialize:()=>({protocolVersion:request.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'probe',version:'1'}}),
-    'tools/list':()=>({tools:[{name:'status',description:'读取协调器的模型状态',inputSchema:{type:'object',properties:{}},
-      annotations:{readOnlyHint:true,openWorldHint:false}}]}),
-    'tools/call':async()=>{
-      const isHook=request.params.name==='nxbridge_hook';
-      const {connection,hooks}=await clients;
-      if(!isHook){
-        const actor={host:'codex',sessionId:request.params._meta?.threadId,callId:String(request.id)};
-        const output=await connection.request('status',{actor,model_view:true},{timeout:5000});
-        return{content:[{type:'text',text:JSON.stringify(output)}]};
-      }
-      appendFileSync(${JSON.stringify(callsFile)},JSON.stringify(request.params)+'\n');
-      const receipts=new Map();
-      try{
-        const output=await hooks.run(request.params.arguments,request.params._meta,request.id,receipts);
-        return{content:[{type:'text',text:JSON.stringify(output)}]};
-      }catch(error){return{isError:true,content:[{type:'text',text:error.message}]};}
-    },
-    ping:()=>({}),
+  let peer:Peer|undefined,originals:RoomMessage[]=[],pickedUp:RoomMessage[]=[],issued:MemberRulesPull|undefined;
+  let queuePickup:()=>RoomMessage[];
+  const callsFile=path.join(root,'mcp-input.jsonl'),fixture=path.join(root,'mcp.mjs');
+
+  writeFileSync(fixture,`
+import {appendFileSync} from 'node:fs';
+import {StdioServerTransport} from ${JSON.stringify(import.meta.resolve('@modelcontextprotocol/sdk/server/stdio.js'))};
+import {BrokerSession,connectBroker} from ${JSON.stringify(new URL('../ipc/ipc.js',import.meta.url).href)};
+import {serveMcp} from ${JSON.stringify(new URL('../integration/mcp/server.js',import.meta.url).href)};
+const home=${JSON.stringify(home)},transport=new StdioServerTransport();
+const start=transport.start.bind(transport);
+transport.start=()=>{
+  const receive=transport.onmessage;
+  transport.onmessage=(request,extra)=>{
+    if(request.method==='tools/call')appendFileSync(${JSON.stringify(callsFile)},JSON.stringify(request.params)+'\\n');
+    receive(request,extra);
   };
-  const result=await results[request.method]?.();
-  process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,...(result?{result}:{error:{code:-32601,message:'Method not found'}})})+'\n');
-});
+  return start();
+};
+const server=await serveMcp('codex',{connection:new BrokerSession(home,()=>connectBroker(home)),transport});
+process.stdin.once('end',()=>void server.close());
 `,'utf8');
+  const questions=[{id:'format',header:'格式',question:'原文按哪种格式提交？',
+    options:[{label:'摘要',description:'只提交结论'},{label:'全文',description:'提交完整正文'}]}];
+  const modelCalls=[
+    ['status','probe-call'], ['ask','ask-after-frame'], undefined,
+    ['receive_messages','ordinary-receive'], ['ask','ask-after-receive'], undefined,
+    ['ask','ask-without-current-task'], undefined,
+  ] as const;
   const requests:any[][]=[],events:RpcMessage[]=[],errors:string[]=[];
   const model=http.createServer(async(req,res)=>{
     try{
@@ -90,6 +89,7 @@ readline.createInterface({input:process.stdin}).on('line',async line=>{
       if(!req.url?.endsWith('/responses')){res.writeHead(200,{'content-type':'application/json'});res.end('{"data":[]}');return;}
       const body=JSON.parse(raw.toString('utf8'));
       requests.push(body.input);
+      if(requests.length===4)pickedUp=queuePickup();
 
       if(requests.length===2){
         assert.ok(originals.every(original=>store.rooms.deliveryFor(original.id,peer!.id)?.state==='unknown'));
@@ -109,11 +109,13 @@ readline.createInterface({input:process.stdin}).on('line',async line=>{
       const id='post-tool-probe-'+requests.length;
       const tools=(body.tools??[]).flatMap((tool:any)=>tool.type==='namespace'?
         (tool.tools??[]).map((inner:any)=>({...inner,namespace:tool.name})):[tool]);
-      const status=tools.find((tool:any)=>/(?:^|__)status$/.test(tool.name));
-      if(requests.length===1)assert.ok(status,'隔离的状态工具未进入模型目录');
-      const item=requests.length===1?
-        {type:'function_call',id:'probe-item',call_id:'probe-call',name:status.name,...(status.namespace?{namespace:status.namespace}:{}),arguments:'{}'}:
-        {type:'message',id:'msg-'+id,role:'assistant',phase:'final_answer',status:'completed',content:[{type:'output_text',text:'隔离探针完成'}]};
+      const call=modelCalls[requests.length-1];
+      const item=call?(()=>{
+        const [name,callId]=call,tool=tools.find((tool:any)=>tool.name===name||tool.name===`mcp__claude__${name}`);
+        assert.ok(tool,`模型目录缺少 MCP 工具 ${name}：`+JSON.stringify(tools.map((candidate:any)=>[candidate.type,candidate.namespace,candidate.name])));
+        return{type:'function_call',id:'fc-'+id,call_id:callId,name:tool.name,
+          ...(tool.namespace?{namespace:tool.namespace}:{}),arguments:JSON.stringify(name==='ask'?{questions}:{})};
+      })():{type:'message',id:'msg-'+id,role:'assistant',phase:'final_answer',status:'completed',content:[{type:'output_text',text:'隔离探针完成'}]};
       res.writeHead(200,{'content-type':'text/event-stream'});
       for(const event of [{type:'response.created',response:{id,status:'in_progress',output:[]}},
         {type:'response.output_item.added',output_index:0,item},{type:'response.output_item.done',output_index:0,item},
@@ -147,14 +149,14 @@ readline.createInterface({input:process.stdin}).on('line',async line=>{
     CODEX_HOME:codexHome,NXBRIDGE_HOME:home,PATH:environmentPath(process.env),
     SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR,ComSpec:process.env.ComSpec,
     TEMP:root,TMP:root,TMPDIR:root,DISABLE_AUTOUPDATER:'1'};
-  const fields=['session_id','hook_event_name','cwd','transcript_path','turn_id','model','permission_mode','tool_name','tool_input','tool_response','tool_use_id'];
-  const hooks={PostToolUse:[{hooks:[{type:'mcp_tool',server:'claude',tool:'nxbridge_hook',
-    input:Object.fromEntries(fields.map(key=>[key,'${'+key+'}'])),timeout:10}]}]};
+  const installedHooks=JSON.parse(readFileSync(new URL('../../plugins/codex/hooks/hooks.json',import.meta.url),'utf8')).hooks;
+  const hooks={PostToolUse:installedHooks.PostToolUse};
   writeFileSync(path.join(codexHome,'hooks.json'),JSON.stringify({hooks}),'utf8');
   const configFile=path.join(codexHome,'config.toml');
   writeFileSync(configFile,stringify({model:modelName,model_provider:'post_tool_local',tool_output_token_limit:toolOutputTokens,
     approval_policy:'never',sandbox_mode:'read-only',web_search:'disabled',check_for_update_on_startup:false,
-    projects:{[root]:{trust_level:'trusted'}},features:{hooks:true,apps:false,remote_plugin:false,code_mode:false},
+    projects:{[root]:{trust_level:'trusted'}},features:{hooks:true,apps:false,remote_plugin:false,
+      code_mode:{enabled:false,direct_only_tool_namespaces:['claude']}},
     mcp_servers:{claude:{command:process.execPath,args:[fixture],env:{HOME:root,USERPROFILE:root,CODEX_HOME:codexHome}}},
     model_providers:{post_tool_local:{name:'隔离验收',base_url:'http://127.0.0.1:'+(model.address() as AddressInfo).port+'/v1',
       wire_api:'responses',requires_openai_auth:false,request_max_retries:0,stream_max_retries:0}},
@@ -176,32 +178,53 @@ readline.createInterface({input:process.stdin}).on('line',async line=>{
   const trusted=(await rpc.request('hooks/list',{cwds:[root]})).data.flatMap((entry:any)=>entry.hooks??[]);
   rpc.on('notification',event=>{events.push(event);codex.emit('native',{address,message:event});});
   const {thread}=await rpc.request('thread/start',{cwd:root,approvalPolicy:'never',sandbox:'read-only',config:{bypass_hook_trust:true}});
+  const mcp=await rpc.request('mcpServerStatus/list',{threadId:thread.id,limit:100});
+  const tools=mcp.data.find((server:any)=>server.name==='claude')?.tools;
+  assert.ok(tools?.status&&tools?.ask&&tools?.receive_messages,JSON.stringify({version,errors,mcp:mcp.data}));
   const nativeProcess=await nativeDescendant(child.pid!,'codex',0,undefined,record);
   peer=store.register(registration('codex',thread.id,{cwd:root,endpoint:{mode:'app-server',address,epoch:'native-post-tool',
-    pid:nativeProcess.pid,procStart:nativeProcess.startedAt,configHome:codexHome,processKind:'app-server'}}));
+    pid:nativeProcess.pid,procStart:nativeProcess.startedAt,configHome:codexHome,processKind:'app-server',nativeSession:{transcriptPath:thread.path}}}));
   store.observeRuntimeModel(peer,modelName);
   const sender=store.register(registration('claude','post-tool-sender',{cwd:root}));
-  const room=store.rooms.create([peer.id,sender.id]);
-  originals=bodies.map((body,index)=>store.rooms.accept({roomId:room.id,senderId:sender.id,expectedRevision:room.revision,
-    callId:'original-'+index,body,addressees:[{peerId:peer!.id,replyRequired:false}]}).message);
-  const {turn}=await rpc.request('turn/start',{threadId:thread.id,input:[{type:'text',text:'隔离的原生工具边界验收'}]});
-  const deadline=Date.now()+15000;
-  while(!events.some(event=>event.method==='turn/completed')){
-    assert.ok(Date.now()<deadline,JSON.stringify({errors,events:events.map(event=>event.method),requests:requests.length}));
-    await delay(30);
-  }
+  const other=store.register(registration('claude','receive-sender',{cwd:root}));
+  const room=store.rooms.create([peer.id,sender.id,other.id]);
+  const accept=(giver:Peer,callId:string,body:string,replyRequired:boolean)=>store.rooms.accept({roomId:room.id,senderId:giver.id,
+    expectedRevision:room.revision,callId,body,addressees:[{peerId:peer!.id,replyRequired}]}).message;
+  originals=[accept(sender,'frame-task',bodies[0]!,true),accept(other,'frame-fyi',bodies[1]!,false)];
+
+  queuePickup=()=>[accept(other,'receive-task','普通取件的工程任务',true),accept(sender,'receive-fyi','普通取件的知会',false)];
+  const runTurn=async(text:string)=>{
+    const {turn}=await rpc!.request('turn/start',{threadId:thread.id,input:[{type:'text',text}]});
+    const deadline=Date.now()+15000;
+    for(;;){
+      const completed=events.find(event=>event.method==='turn/completed'&&event.params?.turn?.id===turn.id);
+      if(completed){assert.equal(completed.params.turn.status,'completed',JSON.stringify({version,errors,turn:completed.params.turn}));return turn.id as string;}
+      assert.ok(Date.now()<deadline,JSON.stringify({version,errors,events:events.map(event=>event.method),requests:requests.length}));
+      await delay(30);
+    }
+  };
+  const frameTurn=await runTurn('隔离的原生工具边界验收');
+
+  const firstAsk=brokerCalls.find(call=>call.method==='question.peer');
+  const request_id=firstAsk?.result?.request_id;
+  assert.equal(typeof request_id,'string',JSON.stringify({version,firstAsk}));
+  const answered=await broker.dispatch('question.answer',{actor:{host:sender.host,memberId:sender.id,sessionId:sender.sessionId,callId:'answer-frame'},
+    input:{request_id,answers:{[questions[0]!.question]:'全文'},rationale:'保留原文。'}}) as {status:string};
+  assert.equal(answered.status,'answered');
+  const receiveTurn=await runTurn('读取本轮新的房间任务');
+  const emptyTurn=await runTurn('检查后续轮次的提问对象');
   const inputs=readCompleteJsonl(callsFile);
+  const hookInputs=inputs.filter(input=>input.name==='nxbridge_hook');
   const runs=events.filter(event=>event.method==='hook/completed').map(event=>event.params?.run);
   const diagnostic=JSON.stringify({version,errors,listed,trusted,requests:requests.length,
     runs:runs.map(run=>({id:run?.id,event:run?.eventName,status:run?.status})),
-    inputs:inputs.map(input=>({session:input.arguments?.session_id,turn:input.arguments?.turn_id,tool:input.arguments?.tool_use_id})),
+    inputs:inputs.map(input=>({name:input.name,meta:input._meta,session:input.arguments?.session_id,turn:input.arguments?.turn_id,tool:input.arguments?.tool_use_id})),
     turns:events.filter(event=>event.method==='turn/completed').map(event=>({status:event.params?.turn?.status,error:event.params?.turn?.error}))});
-  assert.equal(inputs.length,1,diagnostic);
-  assert.equal(inputs[0]?.arguments?.session_id,thread.id,diagnostic);
-  assert.equal(inputs[0]?.arguments?.turn_id,turn.id,diagnostic);
-  assert.equal(inputs[0]?.arguments?.tool_use_id,'probe-call',diagnostic);
-  assert.equal(inputs[0]?._meta?.threadId,thread.id,diagnostic);
-  assert.equal(requests.length,2,diagnostic);
+  const statusHook=hookInputs.find(input=>input.arguments?.tool_use_id==='probe-call');
+  assert.equal(statusHook?.arguments?.session_id,thread.id,diagnostic);
+  assert.equal(statusHook?.arguments?.turn_id,frameTurn,diagnostic);
+  assert.equal(statusHook?._meta?.threadId,thread.id,diagnostic);
+  assert.equal(requests.length,modelCalls.length,diagnostic);
   assert.ok(issued,JSON.stringify({condition:'状态规则未完整到达模型请求',errors}));
   assert.ok(!requests[0]?.some(item=>JSON.stringify(item).includes(originals[0]!.id)),diagnostic);
   const frame=requests[1]?.filter(item=>item.type==='message'&&item.role==='developer')
@@ -212,6 +235,59 @@ readline.createInterface({input:process.stdin}).on('line',async line=>{
   assert.ok(bodies.every(body=>frame.includes(JSON.stringify(body))));
   assert.ok(runs.some(run=>run?.eventName==='postToolUse'&&run.status==='completed'&&
     run.id?.endsWith(':probe-call')&&run.entries?.some((entry:any)=>entry.kind==='context'&&entry.text===frame)),diagnostic);
+  const outputOf=(index:number,callId:string)=>requests[index]?.find(item=>item.type==='function_call_output'&&item.call_id===callId)?.output;
+  const memberAsks=inputs.filter(input=>input.name==='ask');
+  const questionsOnWire=brokerCalls.filter(call=>call.method==='question.peer');
+  const askResult=(index:number,callId:string)=>{
+    const output=outputOf(index,callId),text=Array.isArray(output)?output.find(part=>typeof part?.text==='string'&&part.text.startsWith('{'))?.text:output;
+    assert.equal(typeof text,'string',JSON.stringify({callId,output,questionResults:questionsOnWire.map(({result,error})=>({result,error})),
+      nativeOutputs:requests[index]?.filter(item=>String(item.call_id).startsWith('ask-'))}));
+    return JSON.parse(text);
+  };
+  const routedQuestion=(index:number,callId:string)=>{
+    const result=askResult(index,callId),brokerCall=questionsOnWire.find(call=>call.params.actor.callId===callId);
+    assert.equal(typeof result.request_id,'string',JSON.stringify({callId,result,brokerError:brokerCall?.error}));
+    assert.equal(result.request_id,brokerCall?.result?.request_id);
+    return store.question(result.request_id);
+  };
+  assert.equal(memberAsks.length,3,diagnostic);
+  assert.deepEqual(questionsOnWire.map(call=>[call.params.actor.memberId,call.params.actor.sessionId,call.params.actor.turnId]),
+    [frameTurn,receiveTurn,emptyTurn].map(turnId=>[peer!.id,thread.id,turnId]),diagnostic);
+  for(const [index,input] of memberAsks.entries()){
+    assert.equal(input._meta?.threadId,thread.id,diagnostic);
+    assert.equal(input._meta?.turnId??input._meta?.['x-codex-turn-metadata']?.turn_id,questionsOnWire[index]?.params.actor.turnId,diagnostic);
+    assert.equal(input._meta?.callId,questionsOnWire[index]?.params.actor.callId,diagnostic);
+    assert.deepEqual(input.arguments,{questions});
+  }
+  const postStatus=brokerCalls.findIndex(call=>call.method==='hook.client.mcp'&&call.params.input?.tool_use_id==='probe-call');
+  assert.ok(postStatus>=0,diagnostic);
+  assert.equal(brokerCalls[postStatus+1],questionsOnWire[0],'采样后的第一次原生回调就是成员提问');
+  const frameQuestion=routedQuestion(2,'ask-after-frame');
+  assert.equal(frameQuestion.to,sender.id);
+  assert.equal(frameQuestion.taskMessageId,originals[0]!.id);
+  const receiveHook=hookInputs.find(input=>input.arguments?.tool_use_id==='ordinary-receive');
+  assert.equal(receiveHook?._meta?.threadId,thread.id,diagnostic);
+  assert.equal(receiveHook?.arguments?.turn_id,receiveTurn,diagnostic);
+  const postReceive=brokerCalls.findIndex(call=>call.method==='hook.client.mcp'&&call.params.input?.tool_use_id==='ordinary-receive');
+  assert.ok(postReceive>0,diagnostic);
+  const receiveCall=brokerCalls[postReceive-1];
+  assert.equal(receiveCall?.method,'receive',diagnostic);
+  assert.equal(receiveCall?.params.turnId,receiveTurn,diagnostic);
+  assert.equal(receiveCall?.params.sessionId,thread.id,diagnostic);
+  assert.equal(receiveCall?.params.callId,'ordinary-receive',diagnostic);
+  assert.equal(brokerCalls[postReceive+1],questionsOnWire[1],diagnostic);
+  const callbackReceipts=codexToolOutputReceipts(brokerCalls[postReceive]!.params.input.tool_response);
+  const pickupIds=pickedUp.map(message=>message.id);
+  assert.deepEqual(callbackReceipts.map(receipt=>receipt.messageId).filter(id=>pickupIds.includes(id)),pickupIds,diagnostic);
+  assert.ok(callbackReceipts[0]?.roomReceipt?.id&&callbackReceipts.every(receipt=>
+    receipt.roomReceipt?.id===callbackReceipts[0]!.roomReceipt!.id&&receipt.roomReceipt?.anchor===callbackReceipts[0]!.messageId),diagnostic);
+  assert.deepEqual(callbackReceipts,codexToolOutputReceipts(outputOf(4,'ordinary-receive')),diagnostic);
+  const receiveQuestion=routedQuestion(5,'ask-after-receive');
+  assert.equal(receiveQuestion.to,other.id);
+  assert.equal(receiveQuestion.taskMessageId,pickedUp[0]!.id);
+  assert.equal(askResult(7,'ask-without-current-task').code,'room_respondent_required',diagnostic);
+  assert.equal(store.questions().length,2);
+  const deadline=Date.now()+5000;
   let rows=readCompleteJsonl(thread.path);
   while(!rows.some(row=>row.type==='response_item'&&row.payload?.role==='assistant'&&row.payload.phase==='final_answer')){
     assert.ok(Date.now()<deadline,JSON.stringify({condition:'原生模型响应未写入会话历史',errors,version}));
@@ -223,7 +299,7 @@ readline.createInterface({input:process.stdin}).on('line',async line=>{
   assert.ok(index>=0,diagnostic);
   const row=rows[index]!,native=row.payload.internal_chat_message_metadata_passthrough;
   const part=row.payload.content.findIndex((value:any)=>value.text===frame);
-  assert.equal(native?.turn_id,turn.id);
+  assert.equal(native?.turn_id,frameTurn);
   assert.equal(native?.content_item_kinds?.[part],'hooks.additional_context');
   const provenance=native?.content_item_metadata?.[part]?.provenance;
   assert.ok(Number.isSafeInteger(row.metadata?.history_sequence));
@@ -231,14 +307,16 @@ readline.createInterface({input:process.stdin}).on('line',async line=>{
   const fact={version,modelRequests:requests.length,realModelCalls:0,rulesBytes:Buffer.byteLength(issued.text),
     rulesPacketBytes:Buffer.byteLength(JSON.stringify({member_rules:issued})),toolOutputTokens,eligibilityCapBytes:36000,
     provenance,historySequence:row.metadata.history_sequence,
-    frameMetadata:row.metadata,sample:samples.map(next=>({metadata:next.metadata,scope:next.payload.internal_chat_message_metadata_passthrough?.turn_id}))};
+    frameMetadata:row.metadata,sample:samples.map(next=>({metadata:next.metadata,scope:next.payload.internal_chat_message_metadata_passthrough?.turn_id})),
+    frameQuestion:{turn:frameTurn,respondent:frameQuestion.to,task:frameQuestion.taskMessageId},
+    receiveQuestion:{turn:receiveTurn,respondent:receiveQuestion.to,task:receiveQuestion.taskMessageId},emptyTurn};
   t.diagnostic(JSON.stringify(fact));
-  assert.ok(samples.some(next=>next.payload.internal_chat_message_metadata_passthrough?.turn_id===turn.id&&
+  assert.ok(samples.some(next=>next.payload.internal_chat_message_metadata_passthrough?.turn_id===frameTurn&&
     next.metadata?.sampled_through_sequence>=row.metadata.history_sequence),JSON.stringify(fact));
 
   assert.deepEqual(provenance,{type:'tool'});
   const evidence=await readCodexTurnEvidence(thread.path,thread.id);
-  assert.deepEqual(evidence.roomHooks?.map(hook=>[hook.turnId,hook.fingerprint]),[[turn.id,identity?.fingerprint]]);
+  assert.deepEqual(evidence.roomHooks?.map(hook=>[hook.turnId,hook.fingerprint]),[[frameTurn,identity?.fingerprint]]);
   const status=await broker.dispatch('status',{actor:{host:'codex',memberId:peer.id,sessionId:thread.id,callId:'check-rule-adoption'},
     model_view:true}) as {member_rules?:MemberRulesPull};
   assert.ok(!status.member_rules,JSON.stringify({fact,
@@ -247,9 +325,10 @@ readline.createInterface({input:process.stdin}).on('line',async line=>{
         outputTypes:Array.isArray(value.payload.output)?value.payload.output.map((part:any)=>part.type):typeof value.payload.output,metadata:value.metadata})),
     memberRules:evidence.memberRules}));
   assert.equal(store.endpoint(peer.id)?.neutralRulesRevision,MEMBER_RULES.MEMBER_RULES_REVISION);
-  while(!originals.every(original=>store.rooms.deliveryFor(original.id,peer!.id)?.state==='contextObserved')){
+  const delivered=[...originals,...pickedUp];
+  while(!delivered.every(original=>store.rooms.deliveryFor(original.id,peer!.id)?.state==='contextObserved')){
     assert.ok(Date.now()<deadline,'已采样的房间原文未通过持久证据结算；'+JSON.stringify(evidence.roomHooks));
     await delay(30);
   }
-  assert.ok(originals.every(original=>store.rooms.deliveryFor(original.id,peer!.id)?.attempts===1));
+  assert.ok(delivered.every(original=>store.rooms.deliveryFor(original.id,peer!.id)?.attempts===1));
 });

@@ -217,13 +217,16 @@ test('要用户定的问题：状态写明转到了哪个窗口，或因为确�
   const now=1_000_000,members=[{member_id:'c1',name:'Claude',host:'claude',state:'ready'},{member_id:'x1',name:'Codex',host:'codex',state:'ready'}];
   const iso=(ms:number)=>new Date(ms).toISOString();
   const views=[{user_routing:{state:'routed',member_id:'x1'},expires_at:iso(now+60_000)},{user_routing:{state:'routed',member_id:'c1'},expires_at:iso(now+60_000)},
-    {user_routing:{state:'held'},expires_at:iso(now+480_000)},{user_routing:{state:'held'},expires_at:iso(now+600_000)},{user_routing:{state:'held'},expires_at:iso(now-1)},{}];
+    {user_routing:{state:'held',same_window:true},expires_at:iso(now+480_000)},{user_routing:{state:'held'},expires_at:iso(now+600_000)},{user_routing:{state:'held'},expires_at:iso(now-1)},{}];
   assert.deepEqual(questionRoutingLines(views,members,now,'c1'),['1 个要你决定的问题已转到 Codex，请在那个窗口里回答','1 个要你决定的问题在本窗口等你回答',
-    '2 个要你决定的问题先保存着：暂时无法确定该送到你的哪个窗口（现在没有，或有几个而分不清）；到期前能确定时会自动转过去（约 8 分钟后过期）']);
+    '问题已保存，你回到那个窗口时再问（约 8 分钟后过期）','问题已保存，暂未发送。请在继续对话的窗口重新提出（约 10 分钟后过期）']);
   assert.deepEqual(questionRoutingLines([{userRouting:{state:'routed',origin:{peerId:'x1'}},expiresAt:now+60_000}],members,now),['1 个要你决定的问题已转到 Codex，请在那个窗口里回答']);
   assert.deepEqual(questionRoutingLines(undefined,members,now),[]);
+  const richForm={user_routing:{state:'routed',member_id:'c1',tool_only:true},expires_at:iso(now+60_000)};
+  assert.deepEqual(questionRoutingLines([richForm],members,now,'c1'),['有问题需要你决定，已保存。在这个窗口里发一句话（比如“继续”），就会弹出完整的问题。']);
+  assert.deepEqual(questionRoutingLines([richForm],members,now,'x1'),['有问题需要你决定，已保存。在 Claude 窗口里发一句话（比如“继续”），就会弹出完整的问题。']);
   const lines=formatRoomStatus({...roomStatus,agy:undefined,native_requests:[],questions:[{user_routing:{state:'held'},expires_at:iso(Date.now()+120_000)}]}).split(String.fromCharCode(10));
-  assert.match(lines.at(-1)!,/^1 个要你决定的问题先保存着：/);
+  assert.match(lines.at(-1)!,/^问题已保存，暂未发送。/);
   const rooms=[{id:'r1',kind:'room',paused:false,members,questions:[{userRouting:{state:'routed',origin:{peerId:'c1'}},expiresAt:Date.now()+60_000}]}];
   assert.match(formatGlobalRoomRows(rooms)[0]!,/1 个要你决定的问题已转到 Claude，请在那个窗口里回答$/);
 });

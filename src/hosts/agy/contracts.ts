@@ -157,6 +157,7 @@ export interface AgyHostOps {
   recoverHeld(route:AgyRoute,authorize:()=>void):Promise<boolean>;
   disconnectOwned(route: AgyRoute): Promise<void>;
   ownedSession(scope:AgyMemberScope):string|undefined;
+  ownedTranscriptRoot?(scope:AgyMemberScope):AgyTranscriptRoot|undefined;
   ownedProcess(route:AgyRoute):AgyOwnedProcess|undefined;
   previousProcessState(scope:AgyMemberScope):Promise<'none'|'alive'|'dead'|'unknown'>;
   modelProfile(peer: Peer): ModelProfile;

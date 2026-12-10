@@ -9,8 +9,8 @@ import type {
 } from '../../hosts/agy/contracts.js';
 import type {RoomReceiptToken} from '../../hosts/host-contract.js';
 import {scopeKey} from '../../hosts/agy/runtime-record.js';
-import {AGY_HOOK_CLAIM_RESERVE_MS,AGY_HOOK_NODE_ENV,createAgyLaunchHookBundle,createTranscriptCursor,initTranscriptCursorAtEnd,matchesExecutableImage,matchesOfficialHookArgs,matchesOfficialHookImage,matchesOfficialHookShell,removeAgyLaunchHookBundle,resolveSafeAgyTranscriptPath,scanAgyTranscriptBatches,scanAgyTranscriptBatchesAsync,type AgyLaunchHookBundle,type AgyTranscriptCursor} from '../../hosts/agy/hook-bundle.js';
-import {claimRoomBatch,failRoomBatch,observeRoomBatch,readVerifiedRoomBatch,type RoomBatchTarget} from './runtime.js';
+import {AGY_HOOK_CLAIM_RESERVE_MS,AGY_HOOK_NODE_ENV,createAgyLaunchHookBundle,createTranscriptCursor,initTranscriptCursorAtEnd,matchesExecutableImage,matchesOfficialHookArgs,matchesOfficialHookImage,matchesOfficialHookShell,removeAgyLaunchHookBundle,resolveSafeAgyTranscriptPath,scanAgyTranscriptBatches,scanAgyTranscriptBatchesAsync,type AgyLaunchHookBundle,type AgyTranscriptBatchKind,type AgyTranscriptCursor} from '../../hosts/agy/hook-bundle.js';
+import {claimRoomBatch,failRoomBatch,observeRoomBatch,readVerifiedRoomBatch,saveRoomBatch,type RoomBatchTarget} from './runtime.js';
 import {processAncestors,processArguments} from '../../process/process.js';
 import {processStartWallClock} from '../../process/process-wall-time.js';
 import {BridgeError} from '../../shared/errors.js';
@@ -57,7 +57,7 @@ export interface AgyRoomPorts {
   workNoticeOutcome?(peer:Peer,id:string,state:'pending'|'submitted'|'unknown'):void;
   wakeWork(work:readonly RoomPendingActivity[]):readonly RoomPendingActivity[];
 
-  render(open:AgyOpenResult,originals:readonly AgyRoomOriginal[],contextRecovery?:true):Promise<AgyRoomRender>;
+  render(open:AgyOpenResult,originals:readonly AgyRoomOriginal[],contextRecovery?:true,batchId?:string):Promise<AgyRoomRender>;
   renderMidturn?(open:AgyOpenResult,originals:readonly AgyRoomOriginal[],batchId:string):AgyMidturnRender|undefined;
   hookConfig?():{entry:string;home:string;node?:string}|undefined;
   imageRejected?(route:AgyRoute,scopes:readonly string[],rejection:ImageAdmissionRejection):void;
@@ -126,6 +126,8 @@ interface Live {
     pendingJumpInvNum?:number;
     jumpReported?:boolean;
     initialClaims:AgyActiveDeliveryCopy[];
+    promptToken?:RoomReceiptToken;
+    promptCursor?:AgyTranscriptCursor;
     confirmedMessageIds:string[];
     pendingMidturnMessageIds:string[];
     imageScopes:Set<string>;
@@ -228,24 +230,25 @@ export class AgyRoomRuntime {
     return{kind:'unique',origin:distinctLive.values().next().value!};
   }
 
-  userOrigin(peerId:string):AgyUserOrigin|undefined{
+  private submittedPrompt(peerId:string,allowPaused=false){
     const room=this.store.cooperationFor(peerId),entry=room&&this.live.get(room.id);
-    const route=entry?.opened.route;
-    if(route?.memberId!==peerId||!this.current(route)||!entry?.active)return;
-    const resolved=this.resolveActiveOrigin(route.roomId,entry.active);
-    return resolved.kind==='unique'?resolved.origin:undefined;
+    const route=entry?.opened.route,active=entry?.active,submittedAt=active?.submittedAt;
+    if(!room||!route||!active||submittedAt===undefined||route.memberId!==peerId||route.membershipId!==room.membershipId||!this.current(route,allowPaused))return;
+    const endpoint=this.store.endpoint(peerId);
+    if(endpoint&&endpoint.runtimeId!==route.generation||this.adapter.promptInProgress&&!this.adapter.promptInProgress(route,active.originMessageId))return;
+    return{route,active,submittedAt};
+  }
+
+  activeTaskProvenance(peerId:string):{messageIds:readonly string[];user:OriginResolution}|undefined{
+    const current=this.submittedPrompt(peerId);
+    if(current)return{messageIds:current.active.confirmedMessageIds.slice(),user:this.resolveActiveOrigin(current.route.roomId,current.active)};
   }
 
 
   activeDelivery(peerId:string):AgyActiveDelivery|undefined{
-    const room=this.store.cooperationFor(peerId),entry=room&&this.live.get(room.id);
-    const route=entry?.opened.route,active=entry?.active;
-    if(!room||!route||!active||active.submittedAt===undefined)return;
-    if(route.memberId!==peerId||route.membershipId!==room.membershipId)return;
-    if(!this.current(route,true))return;
-    const endpoint=this.store.endpoint(peerId);
-    if(endpoint&&endpoint.runtimeId!==route.generation)return;
-    if(this.adapter.promptInProgress&&!this.adapter.promptInProgress(route,active.originMessageId))return;
+    const current=this.submittedPrompt(peerId,true);
+    if(!current)return;
+    const {route,active,submittedAt}=current;
     const progress=this.adapter.turnProgress(route);
     const midturnOffered:AgyActiveDeliveryCopy[]=[];
     const midturnObserved:AgyActiveDeliveryCopy[]=[];
@@ -261,14 +264,13 @@ export class AgyRoomRuntime {
       membershipId:route.membershipId,
       sessionId:route.sessionId,
       generation:route.generation,
-      startedAt:active.submittedAt,
+      startedAt:submittedAt,
       ...(progress?{progress:{...progress}}:{}),
       initialClaims:active.initialClaims.map(copy=>({...copy})),
       midturnOffered,
       midturnObserved,
     };
   }
-
   handoffReady():boolean{
     return !this.jobs.size&&!this.closes.size&&[...this.live.values()].every(entry=>entry.opened.state==='ready'||entry.opened.state==='offline');
   }
@@ -349,14 +351,65 @@ export class AgyRoomRuntime {
       route,capabilities:live.opened.capabilities};
   }
 
-  private batchTarget(route:AgyRoute):RoomBatchTarget{
-    return{membershipId:route.membershipId,sessionId:route.sessionId,epoch:route.generation,transport:'agy'};
+  private batchTarget(route:AgyRoute,agyKind?:AgyTranscriptBatchKind):RoomBatchTarget{
+    return{membershipId:route.membershipId,sessionId:route.sessionId,epoch:route.generation,transport:'agy',...(agyKind?{agyKind}:{})};
+  }
+
+
+  activePromptIds(peerId:string):ReadonlySet<string>|undefined{
+    const room=this.store.cooperationFor(peerId),live=room&&this.live.get(room.id);
+    if(!live||live.opened.route.memberId!==peerId||live.opened.route.membershipId!==room.membershipId)return;
+    const active=live.active;
+    if(!active||active.submittedAt===undefined||!active.initialClaims.length)return;
+    if(this.adapter.promptInProgress&&!this.adapter.promptInProgress(live.opened.route,active.originMessageId))return;
+    return new Set(active.initialClaims.map(copy=>copy.messageId));
+  }
+
+
+  transcriptSource(peer:Peer,membershipId:string):{file:string;root?:AgyTranscriptRoot;activePromptIds?:ReadonlySet<string>}|undefined{
+    const room=this.store.cooperationFor(peer.id);
+    if(room?.kind!=='room'||room.membershipId!==membershipId||!peer.sessionId)return;
+    const live=this.live.get(room.id);
+    if(live&&live.opened.route.membershipId===membershipId&&live.opened.route.sessionId===peer.sessionId){
+      const root=live.opened.transcriptRoot;
+      const file=live.active?.transcriptPath??(root?path.join(root.realRoot,'brain',peer.sessionId,'.system_generated','logs','transcript.jsonl'):undefined);
+      if(!file)return;
+      const activeIds=this.activePromptIds(peer.id);
+      return{file,root,...(activeIds?{activePromptIds:activeIds}:{})};
+    }
+    const scope={roomId:room.id,memberId:peer.id,membershipId};
+    if(this.adapter.ownedSession(scope)!==peer.sessionId)return;
+    const root=this.adapter.ownedTranscriptRoot?.(scope);
+    if(!root)return;
+    return{file:path.join(root.realRoot,'brain',peer.sessionId,'.system_generated','logs','transcript.jsonl'),root};
   }
 
   private transcriptCandidate(active:NonNullable<Live['active']>,route:AgyRoute,transcriptRoot?:AgyTranscriptRoot):string|undefined{
     if(active.transcriptPath)return active.transcriptPath;
     if(!transcriptRoot)return;
     return path.join(transcriptRoot.realRoot,'brain',route.sessionId,'.system_generated','logs','transcript.jsonl');
+  }
+
+  private async tryVerifyPromptFromTranscript(live:Live,active:NonNullable<Live['active']>,route:AgyRoute,notice?:RuntimeNotice):Promise<boolean>{
+    const token=active.promptToken;
+    if(!token)return false;
+    const transcriptRoot=live.opened.transcriptRoot;
+    const candidate=this.transcriptCandidate(active,route,transcriptRoot);
+    if(!candidate)return false;
+    const cursor=active.promptCursor??(active.promptCursor=createTranscriptCursor());
+    const scanned=await scanAgyTranscriptBatchesAsync(candidate,route.sessionId,cursor,transcriptRoot);
+    const hit=scanned.get(token.id);
+    if(!hit||hit.kind!=='prompt')return false;
+    const target=this.batchTarget(route,'prompt');
+    if(!readVerifiedRoomBatch(this.store,target,token,{orderedIds:hit.shortIds}))return false;
+    return this.store.transaction(()=>{
+      const proved=observeRoomBatch(this.store,target,token,hit.shortIds,'AGY prompt transcript verified at turn end');
+      if(proved&&notice){
+        const noticePeer=this.current(route,true)?.peer;
+        if(noticePeer)this.ports.workNoticeOutcome?.(noticePeer,notice.id,'submitted');
+      }
+      return proved;
+    });
   }
 
   private settleObservedMidturnFromTranscript(live:Live,active:NonNullable<Live['active']>,route:AgyRoute):void{
@@ -367,10 +420,10 @@ export class AgyRoomRuntime {
     if(!unsettled.length)return;
 
     const scanned=scanAgyTranscriptBatches(candidate,route.sessionId,live.transcriptCursor,transcriptRoot);
-    const target=this.batchTarget(route);
+    const target=this.batchTarget(route,'midturn');
     const verified=unsettled.flatMap(batch=>{
       const hit=scanned.get(batch.token.id);
-      if(!hit||hit.stepIndex<batch.expectedStepIndex)return[];
+      if(!hit||(hit.kind??'midturn')!=='midturn'||hit.stepIndex<batch.expectedStepIndex)return[];
       if(!readVerifiedRoomBatch(this.store,target,batch.token,{orderedIds:hit.shortIds}))return[];
       return[{batch,hit}];
     });
@@ -499,7 +552,7 @@ export class AgyRoomRuntime {
     let claimedCopies:AgyActiveDeliveryCopy[];
     try{
 
-      const claimed=claimRoomBatch(this.store,this.batchTarget(route),selected.map(original=>original.delivery),token);
+      const claimed=claimRoomBatch(this.store,this.batchTarget(route,'midturn'),selected.map(original=>original.delivery),token);
       const topics=new Map(selected.map(original=>[original.message.id,original.message.topicId]));
       claimedCopies=claimed.map(item=>{
         const topicId=topics.get(item.id);
@@ -545,10 +598,10 @@ export class AgyRoomRuntime {
     const scanned=candidate
       ?await scanAgyTranscriptBatchesAsync(candidate,route.sessionId,live.transcriptCursor,transcriptRoot)
       :undefined;
-    const target=this.batchTarget(route);
+    const target=this.batchTarget(route,'midturn');
     const outcomes=unsettled.map(batch=>{
       const hit=scanned?.get(batch.token.id);
-      const verified=!!hit&&hit.stepIndex>=batch.expectedStepIndex&&!!readVerifiedRoomBatch(this.store,target,batch.token,{orderedIds:hit.shortIds});
+      const verified=!!hit&&(hit.kind??'midturn')==='midturn'&&hit.stepIndex>=batch.expectedStepIndex&&!!readVerifiedRoomBatch(this.store,target,batch.token,{orderedIds:hit.shortIds});
       return{batch,hit,verified};
     });
     this.store.transaction(()=>{
@@ -808,7 +861,8 @@ export class AgyRoomRuntime {
     let batch=this.selectPendingBatch(pending);
     if(!batch.length)return;
     const route=entry.opened.route;
-    let rendered=await this.ports.render(entry.opened,batch,this.adapter.contextRecoveryNeeded(route));
+    const promptBatchId=randomUUID();
+    let rendered=await this.ports.render(entry.opened,batch,this.adapter.contextRecoveryNeeded(route),promptBatchId);
     if(!Number.isInteger(rendered.count)||rendered.count<1||rendered.count>batch.length||!rendered.content.length)
       throw new BridgeError('agy_render_unavailable','AGY 原文暂无法以当前宿主能力完整投递。');
 
@@ -816,7 +870,7 @@ export class AgyRoomRuntime {
       const operators=batch.filter(original=>original.message.intent==='operator');
       if(operators.length){
         batch=operators;
-        rendered=await this.ports.render(entry.opened,batch,this.adapter.contextRecoveryNeeded(route));
+        rendered=await this.ports.render(entry.opened,batch,this.adapter.contextRecoveryNeeded(route),promptBatchId);
         if(!Number.isInteger(rendered.count)||rendered.count<1||rendered.count>batch.length||!rendered.content.length)
           throw new BridgeError('agy_render_unavailable','AGY 原文暂无法以当前宿主能力完整投递。');
       }
@@ -837,16 +891,22 @@ export class AgyRoomRuntime {
     let observed=false;
     let drainFenced=false;
     const firstOrigin=this.userRequests.origin(first.message);
+    const promptToken:RoomReceiptToken={id:promptBatchId,anchor:first.message.id};
+    const promptCursor=createTranscriptCursor();
     const activeState:NonNullable<Live['active']>={
       originMessageId:first.message.id,
       minStepIndex:0,
       lastInvocationNum:0,
       initialClaims:[],
+      promptToken,
+      promptCursor,
       confirmedMessageIds:selected.map(original=>original.message.id),
       pendingMidturnMessageIds:[],
       imageScopes,
       midturnBatches:new Map(),
     };
+    const preCandidate=this.transcriptCandidate(activeState,route,entry.opened.transcriptRoot);
+    if(preCandidate)initTranscriptCursorAtEnd(preCandidate,route.sessionId,promptCursor,entry.opened.transcriptRoot,{force:true});
     entry.active=activeState;
     try{
       const result=await this.adapter.sendOwned(route,{
@@ -871,6 +931,9 @@ export class AgyRoomRuntime {
 
               if(noticeBudget>0)notice=this.ports.prepareWorkNotice?.(current.peer,noticeBudget);
               if(notice)prompt.unshift({type:'text',text:runtimeNoticeText(notice)});
+              saveRoomBatch(this.store,this.batchTarget(route,'prompt'),promptToken,
+                claimed.map(delivery=>({id:delivery.messageId,claim:{attempts:delivery.attempts,epoch:delivery.epoch!}})),
+                notice?[notice.id]:[]);
               return claimed;
             });
             delete entry.completedAt;
@@ -884,10 +947,10 @@ export class AgyRoomRuntime {
             return true;
           }catch(error){if(error instanceof BridgeError&&error.code==='agy_claim_changed')return false;throw error;}
         },
-        receipt:receipt=>{
+        receipt:async receipt=>{
           if(receipt.state==='unknown'&&receipt.imageRejection&&this.current(route))
             this.ports.imageRejected?.(route,[...imageScopes],receipt.imageRejection);
-          this.settle(route,claims,receipt,rulesDelivery,notice);
+          await this.settle(entry,activeState,route,claims,receipt,rulesDelivery,notice);
         },
       });
       observed=result.state==='observed'&&result.stopReason!=='refusal'&&result.stopReason!=='cancelled';
@@ -895,6 +958,11 @@ export class AgyRoomRuntime {
     }catch(error){
       await this.settleUnverifiedMidturn(entry,activeState,route);
       if(drainFenced&&codeOf(error)==='agy_submit_fenced')return;
+      const hasUnsettledInitial=claims.some(claim=>{
+        const state=this.store.rooms.delivery(claim)?.state;
+        return state==='sending'||state==='runtimeQueued';
+      });
+      if(hasUnsettledInitial)await this.tryVerifyPromptFromTranscript(entry,activeState,route,notice);
 
       this.store.transaction(()=>{for(const claim of claims){
         const latest=this.store.rooms.delivery(claim);
@@ -947,10 +1015,12 @@ export class AgyRoomRuntime {
     if(entry&&sameRoute(entry.opened.route,route)&&this.current(route))entry.active?.imageScopes.add(scope);
   }
 
-  private settle(route:AgyRoute,claims:readonly DeliveryClaim[],receipt:AgyPromptReceipt,rules?:MemberRuleDelivery,notice?:RuntimeNotice):void{
+  private async settle(live:Live,active:NonNullable<Live['active']>,route:AgyRoute,claims:readonly DeliveryClaim[],receipt:AgyPromptReceipt,rules?:MemberRuleDelivery,notice?:RuntimeNotice):Promise<void>{
 
     if(receipt.state==='submitted')return;
     const safelyRejected=receipt.state==='not_submitted'||receipt.state==='not_processed';
+    const needsPromptCheck=claims.length>0&&(receipt.state==='unknown'||(receipt.state==='observed'&&receipt.stopReason==='cancelled'));
+    const promptVerified=needsPromptCheck&&await this.tryVerifyPromptFromTranscript(live,active,route,notice);
     this.store.transaction(()=>{
 
       const current=this.current(route);
@@ -960,9 +1030,11 @@ export class AgyRoomRuntime {
           this.ports.rulesSettled?.(route,rules,true);
       }
       const noticePeer=notice&&(current??this.current(route,true))?.peer;
-      if(notice&&noticePeer)this.ports.workNoticeOutcome?.(noticePeer,notice.id,safelyRejected?'pending':
+      if(notice&&noticePeer&&!promptVerified)this.ports.workNoticeOutcome?.(noticePeer,notice.id,safelyRejected?'pending':
         receipt.state==='observed'&&receipt.stopReason!=='refusal'&&receipt.stopReason!=='cancelled'?'submitted':'unknown');
       for(const claim of claims){
+
+        if(promptVerified&&this.store.rooms.delivery(claim)?.state==='contextObserved')continue;
         const state=safelyRejected?'accepted':receipt.state==='unknown'?'unknown':
           receipt.stopReason==='refusal'?'refused':receipt.stopReason==='cancelled'?'unknown':'contextObserved';
         const code='code'in receipt?receipt.code:state==='refused'?'agy_refusal':receipt.stopReason==='cancelled'?'agy_cancelled':undefined;

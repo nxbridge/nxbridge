@@ -13,6 +13,10 @@ export const STALE_DELIVERY_AGE_MS=300000;
 export const STALE_DELIVERY_NOTICE_PREFIX='stale-delivery:';
 export const isStaleDeliveryNotice=(notice:RuntimeNotice)=>notice.kind==='stale_delivery';
 export const isRoomHealthNotice=(notice:RuntimeNotice)=>isStaleDeliveryNotice(notice)||notice.kind?.startsWith('room:')===true;
+interface NativeUserNoticeView {scope?:string;visible(notice:RuntimeNotice):boolean}
+const runtimeOnlyNotice=(notice:RuntimeNotice)=>!notice.source&&!isStaleDeliveryNotice(notice)&&notice.kind!=='room:native_user';
+const nativeUserVisible=(notice:RuntimeNotice,view:NativeUserNoticeView|undefined)=>
+  notice.kind!=='room:native_user'||!view||notice.scope===view.scope&&view.visible(notice);
 export function staleDeliveryText(fact:OutstandingDeliveryFact):string{
   const state=fact.state==='unknown'?'Delivery is still unconfirmed for at least one recipient.':'Delivery is still pending for at least one recipient.';
   return `Your message ${fact.id} was saved at least 5 minutes ago. ${state} Do not resend this message.`;
@@ -21,7 +25,11 @@ export function staleDeliveryText(fact:OutstandingDeliveryFact):string{
 
 export class DeliveryHealth {
   private policy:HealthNoticePolicy;
-  constructor(private storage:HealthStorage){this.policy=new HealthNoticePolicy(storage);}
+  constructor(private storage:HealthStorage,private readNativeUserView?:(recipient:string)=>NativeUserNoticeView){this.policy=new HealthNoticePolicy(storage);}
+  private nativeUserView(recipient:string,value:DeliveryIncident|undefined,matches?:(notice:RuntimeNotice)=>boolean):NativeUserNoticeView|undefined{
+    return value?.notices.some(notice=>notice.kind==='room:native_user'&&(matches?matches(notice):!notice.admitted&&(notice.state==='pending'||notice.state==='sending')))
+      ?this.readNativeUserView?.(recipient):undefined;
+  }
   bindForegroundEdge(read:(recipient:string)=>string):void{this.policy.bindForegroundEdge(read);}
   private retain(recipient:string,notices:RuntimeNotice[],keep:(notice:RuntimeNotice)=>boolean):RuntimeNotice[]{
     return notices.filter(notice=>{
@@ -247,8 +255,8 @@ export class DeliveryHealth {
       this.storage.setSetting(key,value);this.storage.event('health.delivery.restart',{pairId:pair.id,senderId:sender.id,noticeId:id,counts,recoveredSending});
     });
   }
-  private pending(value:DeliveryIncident|undefined,senderId:string,onlyRuntime:boolean):RuntimeNotice[]{
-    return this.policy.filterEligible(senderId,value?.notices.filter(n=>!n.admitted&&(!onlyRuntime||!n.source&&!isStaleDeliveryNotice(n))&&(n.state==='pending'||n.state==='sending'&&Date.now()-(n.claimedAt??0)>=60000))??[]);
+  private pending(value:DeliveryIncident|undefined,senderId:string,onlyRuntime:boolean,view?:NativeUserNoticeView):RuntimeNotice[]{
+    return this.policy.filterEligible(senderId,value?.notices.filter(n=>!n.admitted&&(!onlyRuntime||runtimeOnlyNotice(n))&&nativeUserVisible(n,view)&&(n.state==='pending'||n.state==='sending'&&Date.now()-(n.claimedAt??0)>=60000))??[]);
   }
   private groups(notices:RuntimeNotice[],recipient:string):RuntimeNotice[]{
 
@@ -256,13 +264,14 @@ export class DeliveryHealth {
   }
 
   peek(pairId:string,senderId:string,onlyRuntime=false,visible?:(notice:RuntimeNotice)=>boolean):RuntimeNotice[]{
-    const pending=this.pending(this.storage.setting<DeliveryIncident>(deliveryHealthKey(pairId,senderId)),senderId,onlyRuntime);
+    const value=this.storage.setting<DeliveryIncident>(deliveryHealthKey(pairId,senderId));
+    const pending=this.pending(value,senderId,onlyRuntime,this.nativeUserView(senderId,value));
     return this.groups(visible?pending.filter(visible):pending,senderId);
   }
   take(pairId:string,senderId:string,onlyRuntime=false):RuntimeNotice[]{
     return this.storage.transaction(()=>{
       const key=deliveryHealthKey(pairId,senderId),value=this.storage.setting<DeliveryIncident>(key);if(!value)return[];
-      const pending=this.pending(value,senderId,onlyRuntime);
+      const pending=this.pending(value,senderId,onlyRuntime,this.nativeUserView(senderId,value));
       for(const notice of value.notices)if(pending.some(n=>n.id===notice.id)){notice.state='sending';notice.claimedAt=Date.now();}
       if(pending.length)this.storage.setSetting(key,value);return this.groups(pending,senderId);
     });
@@ -277,8 +286,8 @@ export class DeliveryHealth {
     return this.recordedNotice(pairId,recipient,id)?.state;
   }
   get(pairId:string,senderId:string,id:string):RuntimeNotice|undefined{
-    const notice=this.recordedNotice(pairId,senderId,id);
-    if(notice&&!notice.admitted&&(notice.state==='pending'||notice.state==='sending'))
+    const value=this.storage.setting<DeliveryIncident>(deliveryHealthKey(pairId,senderId)),notice=value?.notices.find(notice=>notice.id===id);
+    if(notice&&!notice.admitted&&(notice.state==='pending'||notice.state==='sending')&&nativeUserVisible(notice,this.nativeUserView(senderId,value)))
       return {...notice,tier:noticeTier(notice),wake:this.policy.canWake(senderId,notice)};
   }
   acknowledgePassiveRoomNotice(roomId:string,senderId:string,scope:string,id:string,state:RuntimeNotice['state'],error?:string):boolean{
@@ -289,7 +298,12 @@ export class DeliveryHealth {
       return true;
     });
   }
-  recordedCanWake(pairId:string,recipient:string,id:string,visible?:(notice:RuntimeNotice)=>boolean):boolean{return this.storage.setting<DeliveryIncident>(deliveryHealthKey(pairId,recipient))?.notices.some(n=>(n.id===id||n.batchId===id)&&(!visible||visible(n))&&(n.admitted?noticeCanWake(n,recipient):this.policy.canWake(recipient,n)))===true;}
+  recordedCanWake(pairId:string,recipient:string,id:string,visible?:(notice:RuntimeNotice)=>boolean):boolean{
+    const value=this.storage.setting<DeliveryIncident>(deliveryHealthKey(pairId,recipient)),matches=(notice:RuntimeNotice)=>notice.id===id||notice.batchId===id;
+
+    const view=this.nativeUserView(recipient,value,matches);
+    return value?.notices.some(n=>matches(n)&&nativeUserVisible(n,view)&&(!visible||visible(n))&&(n.admitted?noticeCanWake(n,recipient):this.policy.canWake(recipient,n)))===true;
+  }
   eligible(pairId:string,recipient:string,id:string):boolean{const notice=this.get(pairId,recipient,id);return !!notice&&this.policy.eligible(recipient,notice);}
   retryHold(pairId:string,recipient:string,id:string):'notice_retry_held'|undefined{const notice=this.get(pairId,recipient,id);return notice?this.policy.retryHold(recipient,notice):undefined;}
   private combined(notices:RuntimeNotice[],recipient:string):RuntimeNotice{
@@ -297,14 +311,19 @@ export class DeliveryHealth {
     const wakeComponentIds=notices.filter(notice=>this.policy.canWake(recipient,notice)).map(notice=>notice.id);
     return{...notices[0]!,tier:Math.max(...notices.map(noticeTier)) as 3|4,wake:wakeComponentIds.length>0,wakeComponentIds,...(notices.some(n=>n.readyOnly)?{readyOnly:true}:{}),message:[...new Set(notices.map(n=>n.message))].join('\n'),componentIds:notices.map(n=>n.id),...(interventionIds.length?{interventionIds:[...new Set(interventionIds)]}:{})};
   }
-  due(pairId:string,senderId:string):boolean{return this.pending(this.storage.setting<DeliveryIncident>(deliveryHealthKey(pairId,senderId)),senderId,false).length>0;}
+  due(pairId:string,senderId:string):boolean{
+    const value=this.storage.setting<DeliveryIncident>(deliveryHealthKey(pairId,senderId));
+    return this.pending(value,senderId,false,this.nativeUserView(senderId,value)).length>0;
+  }
   prepare(pairId:string,senderId:string,id:string,scope?:string,onlyRuntime=false,requireWake=false,readyBoundary=false,visible?:(notice:RuntimeNotice)=>boolean,maxBytes=Infinity):RuntimeNotice|undefined{
     return this.storage.transaction(()=>{
       const key=deliveryHealthKey(pairId,senderId),value=this.storage.setting<DeliveryIncident>(key),notice=value?.notices.find(n=>n.id===id&&!n.admitted&&(n.state==='pending'||n.state==='sending'));
       if(!value||!notice||notice.readyOnly&&!readyBoundary)return;
-      const valid=(n:RuntimeNotice)=>!(n.scope&&scope!==n.scope||n.source!=='managed_recovery'&&n.incidentId&&(n.incidentId!==value.id||n.phase==='alert'&&!value.active||n.phase==='recovery'&&value.active));
+      const view=this.nativeUserView(senderId,value);
+
+      const valid=(n:RuntimeNotice)=>!(n.scope&&(n.kind==='room:native_user'&&view?view.scope:scope)!==n.scope||n.source!=='managed_recovery'&&n.incidentId&&(n.incidentId!==value.id||n.phase==='alert'&&!value.active||n.phase==='recovery'&&value.active));
       for(const n of value.notices)if(!n.admitted&&(n.state==='pending'||n.state==='sending')&&!valid(n)&&!isStaleDeliveryNotice(n))n.state='denied';
-      const eligible=this.policy.filterEligible(senderId,value.notices.filter(n=>!n.admitted&&(n.state==='pending'||n.state==='sending')&&(!onlyRuntime||!n.source&&!isStaleDeliveryNotice(n))&&!!n.readyOnly===!!notice.readyOnly&&valid(n)&&(!visible||visible(n))));
+      const eligible=this.policy.filterEligible(senderId,value.notices.filter(n=>!n.admitted&&(n.state==='pending'||n.state==='sending')&&(!onlyRuntime||runtimeOnlyNotice(n))&&nativeUserVisible(n,view)&&!!n.readyOnly===!!notice.readyOnly&&valid(n)&&(!visible||visible(n))));
       if(!eligible.includes(notice)){this.storage.setSetting(key,value);return;}
       let pending=eligible;
       if(Number.isFinite(maxBytes)){
@@ -360,5 +379,6 @@ export class DeliveryHealth {
       return notices.map(notice=>({text:notice.message}));
     });
   }
-  hasPending(pairId:string,senderId:string):boolean{return this.storage.setting<DeliveryIncident>(deliveryHealthKey(pairId,senderId))?.notices.some(n=>n.state==='pending'||n.state==='sending')===true;}
+
+  hasPending(pairId:string,senderId:string,visible?:(notice:RuntimeNotice)=>boolean):boolean{return this.storage.setting<DeliveryIncident>(deliveryHealthKey(pairId,senderId))?.notices.some(n=>noticeTier(n)>=3&&(n.state==='pending'||n.state==='sending')&&(!visible||visible(n)))===true;}
 }

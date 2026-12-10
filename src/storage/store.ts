@@ -235,7 +235,7 @@ export class Store {
         const from=this.roomLedger.membership(q.pairId,q.from),to=this.roomLedger.membership(q.pairId,q.to);
         if(!from||!to||from.id===to.id&&!q.userOnly||this.roomLedger.room(q.pairId)?.archived)throw new BridgeError('room_membership_changed','问题的房间成员已变化。');
 
-        if(!q.userOnly){
+        if(!q.userOnly&&!(q.userAudience==='forward'&&!q.messageId&&q.userRouting?.resumeOnHuman)){
           const notice=this.roomLedger.message(q.messageId),delivery=this.roomLedger.delivery({messageId:q.messageId,membershipId:to.id});
           if(notice?.roomId!==q.pairId||notice.senderMembershipId!==from.id||!delivery?.addressed)
             throw new BridgeError('question_changed','问题通知不属于本次指定的房间成员。');
@@ -274,10 +274,13 @@ export class Store {
     });
   }
   setting<T>(key: string): T | undefined { const value=this.rawSetting(key);if(value===undefined)return;try{return JSON.parse(value) as T;}catch{throw new BridgeError('record_invalid','状态记录无法解析：'+key);} }
+  roomBatches<T>(membershipId:string,transport:'codex'|'claude'|'agy'):{anchor:string;batch:T}[]{
+    return statement(this.db,`SELECT s.key,member.value FROM settings s JOIN json_each(s.value) member
+      WHERE s.key>='roomBatch:' AND s.key<'roomBatch;' AND member.key=? AND json_extract(member.value,'$.transport')=?`)
+      .all(membershipId,transport).map(row=>({anchor:String(row.key).slice('roomBatch:'.length),batch:JSON.parse(String(row.value)) as T}));
+  }
   codexRoomBatches<T>(membershipId:string):T[]{
-    return statement(this.db,`SELECT member.value FROM settings s JOIN json_each(s.value) member
-      WHERE s.key>='roomBatch:' AND s.key<'roomBatch;' AND member.key=? AND json_extract(member.value,'$.transport')='codex'`)
-      .all(membershipId).map(row=>JSON.parse(String(row.value)) as T);
+    return this.roomBatches<T>(membershipId,'codex').map(entry=>entry.batch);
   }
   setSetting(key:string,value:unknown):void{writeSetting(this.db,key,value);}
   deleteSetting(key:string):void{deleteSetting(this.db,key);}
@@ -453,6 +456,7 @@ export class Store {
     if(sameRuntimeContext&&!endpoint.managedSessionId)endpoint.managedSessionId=oldEndpoint.managedSessionId;
     if(sameModContext){
       endpoint.mcpForm=input.endpoint.mcpForm??oldEndpoint?.mcpForm;
+      endpoint.processKind=input.endpoint.processKind??oldEndpoint?.processKind;
       endpoint.roomCapability=input.endpoint.roomCapability??oldEndpoint?.roomCapability;
       endpoint.imageReceiver=input.endpoint.imageReceiver??oldEndpoint?.imageReceiver;
     }

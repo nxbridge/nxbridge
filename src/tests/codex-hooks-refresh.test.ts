@@ -4,7 +4,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdirSync,writeFileSync,readFileSync,existsSync,symlinkSync} from 'node:fs';
+import {mkdirSync,writeFileSync,appendFileSync,readFileSync,existsSync,symlinkSync} from 'node:fs';
 import {CodexHooks} from '../broker/lifecycle/codex-hooks.js';
 import {RoomFormation} from '../broker/rooms/formation.js';
 import {CodexHookTrust,type HookTrust} from '../hosts/codex/codex-hook-trust.js';
@@ -502,6 +502,46 @@ test('停止前拒绝只在实际历史或信任进展后重试，失效信任�
   f.hooks.restart=succeed;f.progress();await f.sweep();assert.equal(f.calls.length,2);
   const next=f.store.peer(f.x.id);f.mark();t.mock.method(f.controller,'schedule',()=>{});await f.controller.refresh();f.controller.guard(next,f.store.endpoint(next.id)!);
   f.setTrust('required');assert.doesNotThrow(()=>f.controller.guard(next,f.store.endpoint(next.id)!));
+});
+
+test('房间主线程的旧子结果唤醒在历史完成后结算，信息摘要不再卡住自动刷新',async t=>{
+  const f=harness(t),pair=f.store.cooperationFor(f.x.id)!;
+  f.store.rooms.join(pair.id,f.store.placeholder('agy',f.home).id);
+  assert.equal(f.store.cooperationFor(f.x.id)?.kind,'room');
+  assert.equal(f.store.pairFor(f.x.id),undefined,'覆盖没有旧配对兼容对象的真实房间');
+  const production=(f.broker as any).codexHooks.hooks;
+  Object.assign(f.hooks,{progress:production.progress,workProgress:production.workProgress});
+  (f.broker as any).codexHooks=f.controller;
+  const endpoint=f.store.endpoint(f.x.id)!,file=path.join(f.home,'completed-child-wake.jsonl'),turnId='ended-child-wake';
+  const at=Date.now()-2000,row=(payload:unknown,offset:number)=>JSON.stringify({timestamp:new Date(at+offset).toISOString(),type:'event_msg',payload})+'\n';
+  writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:f.x.sessionId}})+'\n'+row({type:'task_started',turn_id:turnId},0),'utf8');
+  f.store.setSetting('codexTranscript:'+f.x.id,{sessionId:f.x.sessionId,file});
+  const key='codexWake:'+f.x.id,scope=JSON.stringify([pair.id,f.x.sessionId,endpoint.epoch,endpoint.bindingEpoch]);
+  f.store.setSetting(key,{scope,anchor:randomUUID(),attempts:1,at,turnId});
+  f.broker.deliveryHealth.enqueue(pair.id,f.x.id,{id:'old-restart-summary',kind:'bridge_restart',state:'pending',message:'协调器已重启，旧消息已经检查'});
+  let attempts=0,stops=0;
+  f.hooks.restart=async(peer,current,onRequest)=>{
+    attempts++;const requestId=randomUUID();onRequest(requestId);
+    return f.broker.dispatch('codex.restart',{peer_id:peer.id,session_id:peer.sessionId,request_id:requestId,
+      hooks_refresh:true,preserve_pause:true,expected_runtime:codexRuntimeRoute(current)}) as Promise<any>;
+  };
+  (f.codex as any).restart=async(peer:Peer,current:Endpoint,guard:(stage?:'prepare')=>void,options:any)=>{
+    guard('prepare');await options.verifyDelivery({id:peer.sessionId,path:file,turns:[]});guard();
+    await options.beforeCommit?.();await options.beforeStop?.();guard();options.onStopSubmitted?.();stops++;
+    const replacement=f.replace(peer,current);
+    return{oldPid:current.pid,pid:replacement.pid,resumed:{model:'gpt-6.1-sol',reasoningEffort:'xhigh'}};
+  };
+  f.mark();await f.sweep();
+  assert.equal(attempts,1);assert.equal(stops,0,'只有空闲状态、没有精确结束证据时不能清除预约');
+  assert.equal(f.store.setting<any>(key)?.completed,undefined);
+  appendFileSync(file,row({type:'task_complete',turn_id:turnId},1000),'utf8');
+  await f.broker.pump();await f.sweep();
+  assert.equal(stops,1,'历史补证推进实际状态后自动刷新，不需要手动重试或改账本');
+  assert.equal(f.store.peer(f.x.id).sessionId,f.x.sessionId);
+  assert.notEqual(f.store.endpoint(f.x.id)?.epoch,endpoint.epoch);
+  assert.equal(f.store.setting<any>(key)?.completed,true);
+  assert.equal(f.broker.deliveryHealth.noticeState(pair.id,f.x.id,'old-restart-summary'),'pending','信息提示保留，不伪造投递');
+  assert.equal(f.store.events().filter(event=>event.type==='wake.completed').length,1);
 });
 
 test('旧运行时已删除而替代会话未核验时，跨协调器重建仍暂停投递与后续重启',async t=>{

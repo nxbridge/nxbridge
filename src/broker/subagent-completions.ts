@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Store } from '../storage/store.js';
 import type { Peer } from '../types.js';
 import { captureCodexSubagentReadFloor, readCodexSubagentContinuation, readCodexSubagentCompletions, type CodexSubagentReadFloor } from '../hosts/codex/codex-subagent-read.js';
-import { CODEX_WAKE_RETRY_MS } from '../hosts/codex/codex-wake.js';
+import { CODEX_WAKE_RETRY_MS, codexWakeScope } from '../hosts/codex/codex-wake.js';
 import { HEALTH_UNVERIFIED_MS } from './health/notice-policy.js';
 
 interface Completion {key:string;agentId:string;childTurnId:string;agentPath?:string;floor?:CodexSubagentReadFloor;notified?:boolean;offered?:boolean}
@@ -32,9 +32,7 @@ export class SubagentCompletions {
     if(current?.host!=='codex'||!['root','fork'].includes(current.kind)||!current.sessionId||current.sessionId!==peer.sessionId)return;
     const room=this.store.cooperationFor(peer.id),endpoint=this.store.endpoint(peer.id),binding=this.store.bindings.current(peer.id);
     if(!room||!endpoint?.active||endpoint.pendingContext||binding?.transitioning)return;
-
-    return JSON.stringify([room.id,current.sessionId,endpoint.epoch,endpoint.bindingEpoch,
-      ...(room.kind==='room'&&!room.legacyMember?[room.membershipId]:[])]);
+    return codexWakeScope(current,endpoint,room);
   }
   context(peer:Peer):string|undefined{return this.scope(peer);}
   holdWakeHook(peer:Peer,scope:string,deadline:number):WakeHookRelease|undefined{
@@ -92,6 +90,13 @@ export class SubagentCompletions {
     if(!value.pending.some(completion=>!completion.notified))delete value.batchId;
     if(value.wake?.turnId===parentTurnId)delete value.wake;
     this.store.setSetting(key(peer.id),value);if(read.size)this.store.event('subagent.results_read',{peerId:peer.id,count:read.size});
+  }
+  wakeTurn(peer:Peer,scope:string):string|undefined{return this.get(peer,scope)?.wake?.turnId;}
+  completedWake(peer:Peer,scope:string,turnId:string):void{
+    const value=this.get(peer,scope);
+    if(value?.wake?.turnId!==turnId||this.inFlight.has(value.wake.id))return;
+    delete value.wake;
+    this.store.setSetting(key(peer.id),value);
   }
 
   async observe(peer:Peer,file:unknown):Promise<void>{

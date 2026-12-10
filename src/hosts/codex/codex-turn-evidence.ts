@@ -27,6 +27,7 @@ export interface CodexTurnEvidence {
   roomHooks?:SampledRoomHookFrame[];
   memberRules?:MemberRulesPullProof[];
   reason?:string;
+  completedTargets?:readonly string[];
 }
 
 export interface CodexRoomHookEvidence {
@@ -46,6 +47,7 @@ interface Cursor {
   idleBoundary:boolean;queuedAgentMetadata:boolean;lastCompletedAt?:number;latestTurnId?:string;
   active?:ActiveTurn;turns:CodexCompletedTurn[];
   latestTurnEnd?:CodexTurnEvidence['latestTurnEnd'];
+  targets?:{requested:ReadonlySet<string>;completed:Set<string>;fallback?:'tail'|'queued'};
   offeredCall?:{id:string;sequence:number};offeredInjection?:Injection;
   hookFrames:Map<string,{frame:RoomHookFrame;offset:number}>;
   sampledHooks:Map<string,{frame:SampledRoomHookFrame;offset:number}>;
@@ -77,7 +79,7 @@ function changeHookCount(counts:Map<string,number>,token:string,delta:number):vo
   if(count)counts.set(token,count);else counts.delete(token);
 }
 
-function resetEvidence(cursor:Cursor):void{
+function resetEvidence(cursor:Cursor,abortedTurnId?:string):void{
   if(cursor.fullHooks){
     cursor.fullHooks.gap??='原生钩子历史包含损坏记录或无法核验的轮次边界';
     cursor.fullHooks.retained.clear();
@@ -88,6 +90,8 @@ function resetEvidence(cursor:Cursor):void{
   cursor.latestTurnId=cursor.lastCompletedAt=undefined;
   cursor.latestTurnEnd=undefined;
   cursor.turns=[];
+  if(abortedTurnId)cursor.targets?.completed.delete(abortedTurnId);
+  else cursor.targets?.completed.clear();
   clearHookCandidates(cursor);
   cursor.sampledHooks.clear();
   cursor.sampledRules.clear();
@@ -135,6 +139,10 @@ function complete(cursor:Cursor,p:any,at:number):void{
   if(cursor.fullHooks&&(!turn||at<turn.startedAt))return resetEvidence(cursor);
   cursor.latestTurnId=p.turn_id;
   const failed=p.error!=null||p.status!=null&&p.status!=='completed';
+  if(cursor.targets?.requested.has(p.turn_id)){
+    if(!failed&&(!turn||at>=turn.startedAt))cursor.targets.completed.add(p.turn_id);
+    else cursor.targets.completed.delete(p.turn_id);
+  }
   cursor.latestTurnEnd=!turn||at>=turn.startedAt?{turnId:p.turn_id,state:failed?'failed':'completed',completedAt:at}:undefined;
   cursor.active=undefined;
   clearHookCandidates(cursor);
@@ -334,7 +342,10 @@ function accept(cursor:Cursor,frame:Extract<RolloutFrame,{kind:'line'}>,sessionI
   if(!p||typeof p.type!=='string')return;
   const at=typeof row.timestamp==='string'?Date.parse(row.timestamp):NaN;
   if(row.type==='event_msg'){
+    if(cursor.targets&&p.thread_id!==undefined&&p.thread_id!==sessionId)return;
     if(p.type==='turn_aborted'&&cursor.fullHooks&&Number.isFinite(at))return abortHookTurn(cursor,p.turn_id,at,cursor.fullHooks);
+
+    if(p.type==='turn_aborted'&&id(p.turn_id))return resetEvidence(cursor,p.turn_id);
     if(p.type==='thread_rolled_back'||p.type==='turn_aborted')return resetEvidence(cursor);
     if(startEvents.has(p.type))return Number.isFinite(at)?start(cursor,p,at):resetEvidence(cursor);
     if(completeEvents.has(p.type))return Number.isFinite(at)?complete(cursor,p,at):resetEvidence(cursor);
@@ -382,43 +393,47 @@ export async function readCodexRoomHookEvidence(file:unknown,sessionId:string,re
   return{status,caughtUp,roomHooks,bytesRead,...(reason?{reason}:{})};
 }
 
-async function readEvidence(file:unknown,sessionId:string,maxBytes:number,requested?:readonly string[]):Promise<CodexTurnEvidence>{
+async function readEvidence(file:unknown,sessionId:string,maxBytes:number,requested?:readonly string[],targets?:readonly string[]):Promise<CodexTurnEvidence>{
   if(!id(file)||!id(sessionId))return empty('unavailable');
   const fd=await open(file,'r').catch(()=>undefined);if(!fd)return empty('unavailable');
   const stat=await fd.stat({bigint:true}).catch(()=>undefined);
   if(!stat){await fd.close();return empty('unavailable');}
-  const key=JSON.stringify(requested?[file,sessionId,requested]:[file,sessionId]),running=pending.get(key);
+  const key=JSON.stringify(targets?[file,sessionId,'turns',targets]:requested?[file,sessionId,requested]:[file,sessionId]),running=pending.get(key);
   if(running){
     await fd.close();
     if(sameRolloutVersion(running.stat,stat))return running.work;
     await running.work;
-    return readEvidence(file,sessionId,maxBytes,requested);
+    return readEvidence(file,sessionId,maxBytes,requested,targets);
   }
-  const work=read(file,sessionId,key,fd,stat,maxBytes,requested).finally(()=>pending.delete(key));pending.set(key,{stat,work});return work;
+  const work=read(file,sessionId,key,fd,stat,maxBytes,requested,targets).finally(()=>pending.delete(key));pending.set(key,{stat,work});return work;
 }
 
 
-export async function catchUpCodexTurnEvidence(file:unknown,sessionId:string,current?:()=>boolean):Promise<CodexTurnEvidence>{
-  let result=await readCodexTurnEvidence(file,sessionId),bytes=result.bytesRead;
+export async function catchUpCodexTurnEvidence(file:unknown,sessionId:string,current?:()=>boolean,targets?:readonly string[]):Promise<CodexTurnEvidence>{
+  const requested=targets?.length?[...new Set(targets)].sort():undefined;
+  const read=(maxBytes:number)=>readEvidence(file,sessionId,maxBytes,undefined,requested);
+  let result=await read(SCAN_BYTES),bytes=result.bytesRead;
   while(result.status==='supported'&&!result.caughtUp&&result.bytesRead&&bytes<SCAN_BYTES&&current?.()!==false){
     await yieldToIo();if(current?.()===false)break;
-    result=await readCodexTurnEvidence(file,sessionId,SCAN_BYTES-bytes);bytes+=result.bytesRead;
+    result=await read(SCAN_BYTES-bytes);bytes+=result.bytesRead;
   }
   return{...result,bytesRead:bytes};
 }
 
-async function read(file:string,sessionId:string,key:string,fd:FileHandle,stat:BigIntStats,maxBytes:number,requested?:readonly string[]):Promise<CodexTurnEvidence>{
+async function read(file:string,sessionId:string,key:string,fd:FileHandle,stat:BigIntStats,maxBytes:number,requested?:readonly string[],targets?:readonly string[]):Promise<CodexTurnEvidence>{
   try{
     const size=Number(stat.size),read=rolloutReads(fd);let cursor=cursors.get(key);
     if(!stat.isFile()||!Number.isSafeInteger(size))return empty('unavailable');
     if(cursor&&!sameRolloutVersion(cursor.stat,stat)&&(!sameRollout(cursor.stat,stat)||stat.size<=cursor.stat.size||!cursor.seam||!await matchesRolloutSeam(read,cursor.seam))){
       cursors.delete(key);cursor=undefined;
     }
-    if(!cursor){
+    const fromHeader=cursor?.targets?.fallback==='queued';
+    if(!cursor||fromHeader){
       const header=await rolloutHeader(read,size,sessionId);if(!header)return empty('unsupported');
-      const offset=requested?header.end:Math.max(header.end,size-SCAN_BYTES),skip=offset>header.end&&(await read(offset-1,1))[0]!==10;
+      const offset=requested||fromHeader?header.end:Math.max(header.end,size-SCAN_BYTES),skip=offset>header.end&&(await read(offset-1,1))[0]!==10;
       cursor={stat,frames:new RolloutFrames(offset,undefined,skip),idleBoundary:offset===header.end,queuedAgentMetadata:false,turns:[],
         hookFrames:new Map(),sampledHooks:new Map(),sampledRules:new Map(),
+        ...(targets?{targets:{requested:new Set(targets),completed:new Set<string>(),...(offset>header.end?{fallback:'tail' as const}:{})}}:{}),
         ...(requested?{fullHooks:{requested:new Set(requested),retained:new Map(),candidates:new Map()}}:{})};
     }
     cursors.delete(key);cursors.set(key,cursor);
@@ -438,13 +453,16 @@ async function read(file:string,sessionId:string,key:string,fd:FileHandle,stat:B
     cursor.stat=stat;
     const reason=cursor.fullHooks?.gap;
     const caughtUp=!reason&&frames.offset===size&&!frames.partial&&current.size===stat.size;
+    if(caughtUp&&cursor.targets?.fallback==='tail'&&cursor.targets.completed.size<cursor.targets.requested.size)
+      cursor.targets.fallback='queued';
     if(!cursor.fullHooks)for(const map of [cursor.hookFrames,cursor.sampledHooks])
       for(const [key,{offset}] of map)if(offset<frames.offset-SCAN_BYTES)map.delete(key);
     for(const [key,{offset}] of cursor.sampledRules)if(offset<frames.offset-SCAN_BYTES)cursor.sampledRules.delete(key);
     const roomHooks=[...cursor.sampledHooks.values()].map(value=>value.frame);
     const memberRules=[...cursor.sampledRules.values()].map(value=>value.proof);
     return{status:'supported',caughtUp,latestTurnId:cursor.latestTurnId,latestTurnEnd:cursor.latestTurnEnd,openTurnId:cursor.active?.turnId,
-      turns:[...cursor.turns],bytesRead,...(roomHooks.length?{roomHooks}:{}),...(memberRules.length?{memberRules}:{}),...(reason?{reason}:{})};
+      turns:[...cursor.turns],bytesRead,...(cursor.targets?{completedTargets:[...cursor.targets.completed]}:{}),
+      ...(roomHooks.length?{roomHooks}:{}),...(memberRules.length?{memberRules}:{}),...(reason?{reason}:{})};
   }catch{cursors.delete(key);return empty('unavailable');}
   finally{if(fd.fd!==-1)await fd.close();}
 }

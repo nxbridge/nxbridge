@@ -100,7 +100,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   const binding=modContextSchema.shape.binding.parse(input.binding);
   if(input.operation==='monitor-enqueue')return queueRuntimeNotice(home,identity.record.sessionId,native,z.object({key:z.string(),epoch:z.string()}).parse(binding),z.string().min(1).parse(input.inbox),z.string().min(1).max(128).parse(input.notice_id),z.string().regex(/^[a-f0-9]{16}$/).parse(input.mod_revision),observation||decision?permission:undefined);
 
-  const passive=['register','prompt','state','observe','tip-agent','tip-sync','ref-capture','turn-stop-check','turn-completed'].includes(input.operation);
+  const passive=['register','prompt','state','observe','tip-agent','tip-sync','ref-capture','turn-stop-check','turn-completed','native-user-status'].includes(input.operation);
   const request=<T=any>(method:string,params:any,options:Parameters<typeof brokerCall>[2]={})=>rawRequest<T>(method,params,{...options,...(passive?{start:false,timeout:options?.timeout??2000}:{})});
 
   if(input.operation==='monitor'||input.operation==='monitor-prepare'){
@@ -129,9 +129,12 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   const execute=async()=>{switch(input.operation){
     case'question-create':case'question-user':case'question-get':case'question-answer':case'question-answer_user':case'question-cancel':case'question-cancel_turn':case'question-origin':case'question-wait':{
       const operation=input.operation.slice('question-'.length) as 'create'|'user'|'get'|'answer'|'answer_user'|'cancel'|'cancel_turn'|'origin'|'wait';
-      const params={actor,...(input.form_lease?{form_lease:input.form_lease}:{}),...(operation==='create'||operation==='user'?{questions:input.questions,request_id:input.request_id,turn_id:input.turn_id,tool_use_id:input.tool_use_id,task_message_id:input.task_message_id}:operation==='origin'?{message_id:input.message_id}:operation==='cancel_turn'?{turn_id:input.turn_id}:operation==='answer'||operation==='answer_user'?{input:input.input}:{request_id:input.request_id})};
-      return operation==='wait'?waitForPartnerQuestion(params,home):request('question.'+operation,params,{mutation:['create','user','answer','answer_user','cancel','cancel_turn'].includes(operation)});
+      const params={actor,...(input.form_lease?{form_lease:input.form_lease}:{}),...(operation==='create'||operation==='user'?{questions:input.questions,request_id:input.request_id,turn_id:input.turn_id,tool_use_id:input.tool_use_id,task_message_id:input.task_message_id,task_message_ids:input.task_message_ids}:operation==='origin'?{message_id:input.message_id,message_ids:input.message_ids}:operation==='cancel_turn'?{turn_id:input.turn_id}:operation==='answer'||operation==='answer_user'?{input:input.input,tool_form:input.tool_form}:{request_id:input.request_id})};
+      return operation==='wait'?waitForPartnerQuestion({...params,stop_on_user_routing:input.stop_on_user_routing},home,input.stop_on_user_routing===true):
+        request('question.'+(operation==='create'&&input.peer_routing?'peer':operation),{...params,...(input.version===1?{version:1,form_supported:input.form_supported,local_only:input.local_only}:{})},
+          {mutation:['create','user','answer','answer_user','cancel','cancel_turn'].includes(operation)});
     }
+    case'question-user_submit':return request('question.user.submit',{actor,request_id:input.request_id,lease:input.lease,action:input.action,content:input.content,annotations:input.annotations},{mutation:true});
     case'checkpoint':return request('checkpoint',{actor,input:input.input},{mutation:true}).then(modelCheckpointResult);
     case'recovery':return request('recovery.facts',{actor},{start:false,timeout:2000});
     case'room-status':return request('room.status',{actor});
@@ -151,7 +154,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
       const operation=input.operation.slice('native-user-'.length);
       return request('native-user.'+operation,{actor,source:'mod',credential:input.read_credential,...(operation==='status'?{}:{request_id:input.request_id}),
         ...(['answer','release'].includes(operation)?{lease:input.lease}:{}),...(operation==='release'&&input.reason?{reason:input.reason}:{}),
-        ...(operation==='answer'?{action:input.action,content:input.content}:{})},{mutation:operation!=='status'});
+        ...(operation==='answer'?{action:input.action,content:input.content,annotations:input.annotations}:{})},{mutation:operation!=='status'});
     }
     case'read-messages':{
       const health=registration.endpoint.nativeHealth;

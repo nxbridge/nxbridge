@@ -1,20 +1,56 @@
 import type { Store } from '../../storage/store.js';
+import type {Endpoint,Peer} from '../../types.js';
+import type {CooperationMembership} from '../../shared/room-model.js';
 import {describeError} from '../../shared/errors.js';
 import {redactDiagnosticText} from '../../shared/diagnostic-redaction.js';
 
 export const CODEX_WAKE_RETRY_MS=30000,CODEX_WAKE_MAX_ATTEMPTS=3;
-interface WakeReservation {scope:string;anchor:string;attempts:number;at:number;error?:string;exhausted?:boolean;turnId?:string}
+interface WakeReservation {scope:string;anchor:string;attempts:number;at:number;error?:string;exhausted?:boolean;turnId?:string;completed?:true}
 interface RoomWakeReservations {scope:string;items:WakeReservation[]}
 interface WakeSlot {read():WakeReservation|undefined;save(value:WakeReservation|undefined):void}
+interface WakeSubmission {scope:string;completed:Set<string>}
+
+
+export function codexWakeScope(peer:Peer,endpoint:Endpoint,room:Pick<CooperationMembership,'id'>&Partial<CooperationMembership>):string{
+  return JSON.stringify([room.id,peer.sessionId,endpoint.epoch,endpoint.bindingEpoch,
+    ...(room.kind==='room'&&!room.legacyMember?[room.membershipId]:[])]);
+}
 
 
 export class CodexWakeSignals {
-  private active=new Set<string>();
+  private active=new Map<string,WakeSubmission>();
   constructor(private store:Store,private now=Date.now){}
   status(peerId:string):WakeReservation|undefined{return this.store.setting<WakeReservation>('codexWake:'+peerId);}
+  pending(peerId:string):WakeReservation|undefined{
+    const value=this.status(peerId);
+    if(value&&!value.completed)return value;
+  }
+  inFlight(peerId:string):boolean{return this.active.has(peerId);}
   private roomReservations(peerId:string,scope:string):WakeReservation[]{
     const saved=this.store.setting<RoomWakeReservations>('roomCodexWake:'+peerId);
     return saved?.scope===scope?saved.items:[];
+  }
+  pendingTurnIds(peerId:string,scope:string):string[]{
+    const wake=this.pending(peerId),room=this.roomReservations(peerId,scope);
+    const values=wake?.scope===scope?[wake,...room]:room;
+    return [...new Set(values.flatMap(value=>!value.completed&&value.turnId?[value.turnId]:[]))];
+  }
+
+  complete(peerId:string,scope:string,turnId:string):boolean{
+    if(!turnId)return false;
+    const active=this.active.get(peerId);
+
+    if(active?.scope===scope)active.completed.add(turnId);
+    const wake=this.pending(peerId),room=this.roomReservations(peerId,scope);
+    const matches=(value:WakeReservation)=>value.scope===scope&&value.turnId===turnId&&!value.completed;
+    const common=!!wake&&matches(wake),roomMatch=room.some(matches);
+    if(!common&&!roomMatch)return false;
+    this.store.transaction(()=>{
+      if(common)this.store.setSetting('codexWake:'+peerId,{...wake,completed:true});
+      if(roomMatch)this.store.setSetting('roomCodexWake:'+peerId,{scope,items:room.map(value=>matches(value)?{...value,completed:true}:value)});
+      this.store.event('wake.completed',{peerId,turnId});
+    });
+    return true;
   }
   roomChoice(peerId:string,scope:string,anchors:readonly string[],unsettled:(anchor:string)=>boolean):{anchor?:string;hasBudget:boolean}{
     if(this.active.has(peerId))return{hasBudget:true};
@@ -47,8 +83,8 @@ export class CodexWakeSignals {
   }
   clear(peerId:string):void{if(this.status(peerId))this.store.setSetting('codexWake:'+peerId,null);}
   restartCandidate(peerId:string,scope:string):WakeReservation|undefined{
-    const value=this.status(peerId);
-    if(!this.active.has(peerId)&&value?.scope===scope&&value.attempts===1&&value.error===undefined&&!value.exhausted)return value;
+    const value=this.pending(peerId);
+    if(!this.active.has(peerId)&&value?.scope===scope&&value.attempts===1&&!value.turnId&&value.error===undefined&&!value.exhausted)return value;
   }
   settleQuiesced(peerId:string,expected:WakeReservation):boolean{
     const current=this.restartCandidate(peerId,expected.scope);
@@ -73,7 +109,8 @@ export class CodexWakeSignals {
   }
   private async reserve(peerId:string,scope:string,anchor:string,slot:WakeSlot,submit:(accepted:(turnId:string)=>void)=>Promise<void|false>):Promise<void>{
     if(this.active.has(peerId))return;
-    this.active.add(peerId);
+    const work:WakeSubmission={scope,completed:new Set()};
+    this.active.set(peerId,work);
     try{
       const previous=slot.read(),state=this.disposition(previous,scope,anchor);
       if(state==='waiting'||state==='exhausted')return;
@@ -83,11 +120,23 @@ export class CodexWakeSignals {
       }
       const reservation:WakeReservation={scope,anchor,attempts:state==='retry'?previous!.attempts+1:1,at:this.now()};
       slot.save(reservation);
+      const pending=()=>{
+        const value=slot.read();
+        return value?.scope===scope&&value.anchor===anchor&&value.at===reservation.at&&!value.completed?value:undefined;
+      };
       try{
-        const accepted=(turnId:string)=>{if(slot.read()?.at===reservation.at){reservation.turnId=turnId;slot.save(reservation);}};
-        if(await submit(accepted)===false&&slot.read()?.at===reservation.at)slot.save(previous);
+        const accepted=(turnId:string)=>{
+          const value=pending();if(!turnId||!value||value.turnId||this.active.get(peerId)!==work)return;
+          slot.save({...value,turnId});
+          if(work.completed.has(turnId))this.complete(peerId,scope,turnId);
+        };
+        if(await submit(accepted)===false&&pending())slot.save(previous);
       }
-      catch(error){const detail=redactDiagnosticText(describeError(error)).slice(0,1200);if(slot.read()?.at===reservation.at)slot.save({...reservation,error:detail});this.store.event('wake.unknown',{peerId,error:detail});}
+      catch(error){
+        const value=pending();if(!value)return;
+        const detail=redactDiagnosticText(describeError(error)).slice(0,1200);
+        slot.save({...value,error:detail});this.store.event('wake.unknown',{peerId,error:detail});
+      }
     }finally{this.active.delete(peerId);}
   }
 }

@@ -573,10 +573,18 @@ test('表单显示能力变化后仍保留原请求通知，说明查询失败�
     request:{route:{roomId:room.id,memberId:agy.id,membershipId:f.store.rooms.membership(room.id,agy.id)!.id,generation:'fixture',sessionId:'agy-native'},
       origin:null,requestKey:'form',kind:'form',message:'原生表单',requestedSchema:{type:'object',properties:{}}},
     expiresAt:Date.now()+120_000,signal:new AbortController().signal});
+  const id=native.status(f.c.id)[0]!.request_id;
+  assert.equal(f.broker.deliveryHealth.noticeState(room.id,f.c.id,id),'pending');
   assert.equal(internal.roomNotices(f.c).some(notice=>notice.kind==='room:native_user'),false);
   renderable=false;
-  assert.equal(internal.roomNotices(f.c).some(notice=>notice.kind==='room:native_user'),true);
+  assert.equal(internal.roomNotices(f.c).find(notice=>notice.kind==='room:native_user')?.id,id);
   assert.equal(internal.roomNotices(f.c).find(notice=>notice.kind==='room:native_user')?.wake,true);
+  renderable=true;
+  assert.equal(internal.roomNotices(f.c).some(notice=>notice.kind==='room:native_user'),false);
+  assert.equal(f.broker.deliveryHealth.noticeState(room.id,f.c.id,id),'pending');
+  const claim=native.claim(actor,id);
+  native.release(actor,id,claim.lease,'unrenderable');
+  assert.equal(internal.roomNotices(f.c).find(notice=>notice.kind==='room:native_user')?.id,id);
   native.close();assert.equal(await result,undefined);
   const original=new BridgeError('paused','原本的暂停错误');let recorded=false;
   t.mock.method(internal,'dispatchRequest',async()=>{throw original;});
@@ -584,6 +592,93 @@ test('表单显示能力变化后仍保留原请求通知，说明查询失败�
   t.mock.method(internal,'recordModCall',()=>{recorded=true;});
   await assert.rejects(f.broker.dispatch('send',{actor:{host:'codex',sessionId:'x',callId:'error'}}),error=>error===original);
   assert.equal(recorded,true);
+});
+
+test('工具专用表单不因界面能力变化或重新公告生成原生通知',async t=>{
+  const f=setup(t),agy=f.store.placeholder('agy',f.c.cwd),room=f.store.rooms.create([f.c.id,f.x.id,agy.id]);
+  const internal=f.broker as unknown as {nativeFormInMod():boolean;roomNotices(peer:Peer):RuntimeNotice[]};
+  let renderable=true;t.mock.method(internal,'nativeFormInMod',()=>renderable);
+  const native=(f.broker as unknown as {roomServices:RoomServices}).roomServices.nativeUser,actor=f.actor(f.c,'tool-form'),endpoint=f.store.endpoint(f.c.id)!;
+  const id=randomUUID(),abort=new AbortController();
+  const result=native.present({origin:{peerId:f.c.id,sessionId:actor.sessionId,endpointEpoch:endpoint.epoch,bindingEpoch:actor.binding?.epoch},
+    request:{route:{roomId:room.id,memberId:agy.id,membershipId:f.store.rooms.membership(room.id,agy.id)!.id,generation:'fixture',sessionId:'agy-native'},
+      origin:null,requestKey:'tool-form',kind:'form',message:'工具内表单',requestedSchema:{type:'object',properties:{}}},
+    questionPresentation:{requestId:id,toolOnly:true},expiresAt:Date.now()+120_000,signal:abort.signal});
+  assert.equal(native.status(f.c.id)[0]?.tool_only,true);
+  assert.equal(f.broker.deliveryHealth.noticeState(room.id,f.c.id,id),undefined);
+  renderable=false;
+  const claim=native.claim(actor,id);
+  native.release(actor,id,claim.lease,'unrenderable');
+  assert.equal(f.broker.deliveryHealth.noticeState(room.id,f.c.id,id),undefined);
+  assert.equal(internal.roomNotices(f.c).some(notice=>notice.kind==='room:native_user'),false);
+  abort.abort();assert.equal(await result,undefined);
+});
+
+test('维护通知快照共用当前可见性，隐藏旧通知且完全不回写账本',t=>{
+  const f=setup(t),room=f.store.rooms.create([f.c.id,f.x.id,f.y.id]),health=f.broker.deliveryHealth;
+  const internal=f.broker as unknown as {roomNoticeScope(peer:Peer):string;roomNoticeView(peer:Peer,reconcile:boolean):{visible(notice:RuntimeNotice):boolean}};
+  const scope=internal.roomNoticeScope(f.x),key='turnHealthDelivery:'+room.id+':'+f.x.id;
+  health.enqueue(room.id,f.x.id,{id:'pair-leftover',kind:'explicit_recovery',state:'pending',message:'旧配对行动通知'});
+  health.enqueue(room.id,f.x.id,{id:'stale-room',kind:'room:delivery_terminal',scope:'old-binding',tier:4,state:'pending',message:'旧窗口通知'});
+  health.enqueue(room.id,f.x.id,{id:'orphan-user',kind:'room:native_user',scope,tier:4,state:'pending',message:'已不存在的用户请求'});
+  const {db}=f.store as unknown as {db:{prepare(sql:string):{get():{count:number}}}};
+  const changes=()=>db.prepare('SELECT total_changes() AS count').get().count;
+  const snapshot=()=>{
+    const before=f.store.rawSetting(key),count=changes(),view=internal.roomNoticeView(f.x,false);
+    const pending=health.hasPending(room.id,f.x.id,view.visible);
+    assert.equal(f.store.rawSetting(key),before,'持久通知正文和状态逐字节不变');
+    assert.equal(changes(),count,'包括其他表在内，整个快照读取没有 SQL 写入');
+    return pending;
+  };
+  assert.equal(snapshot(),false,'旧配对、旧绑定和孤立用户请求不能阻止房间维护');
+  health.enqueue(room.id,f.x.id,{id:'current-action',kind:'room:delivery_terminal',scope,tier:4,state:'pending',message:'当前房间的行动通知'});
+  assert.equal(snapshot(),true,'当前仍可递交的行动通知必须保留围栏');
+});
+
+test('双人配对经原生监测及准入隐藏表单通知，失去显示能力后沿用原编号并在作答后取消',async t=>{
+  const f=setup(t),pair=f.store.pair(f.c.id,f.x.id);
+  const internal=f.broker as unknown as {nativeFormInMod():boolean;enqueueRoomNotice(peerId:string,id:string,message:string,kind:string,wake?:boolean):void};
+  let renderable=true;t.mock.method(internal,'nativeFormInMod',()=>renderable);
+  const native=(f.broker as unknown as {roomServices:RoomServices}).roomServices.nativeUser,actor=f.actor(f.c,'pair-native-form'),endpoint=f.store.endpoint(f.c.id)!;
+  const expiresAt=Date.now()+120_000;
+  const result=native.present({origin:{peerId:f.c.id,sessionId:actor.sessionId,endpointEpoch:endpoint.epoch,bindingEpoch:actor.binding?.epoch},
+    request:{route:{roomId:pair.id,memberId:f.x.id},origin:null,requestKey:'pair-native-form',kind:'form',message:'配对表单',requestedSchema:{type:'object',properties:{}}},
+    expiresAt,signal:new AbortController().signal});
+  const id=native.status(f.c.id)[0]!.request_id;
+  const monitor=()=>f.broker.dispatch('health.monitor',{actor,admit:false}) as Promise<{notices:{id:string}[]}>;
+  assert.equal(f.broker.deliveryHealth.noticeState(pair.id,f.c.id,id),'pending');
+  const clock=t.mock.method(Date,'now',()=>expiresAt+1),writes=t.mock.method(f.store,'setSetting');
+  try{
+    assert.deepEqual(f.broker.deliveryHealth.peek(pair.id,f.c.id),[]);
+    assert.equal(f.broker.deliveryHealth.get(pair.id,f.c.id,id),undefined);
+    assert.equal(f.broker.deliveryHealth.due(pair.id,f.c.id),false);
+    assert.equal(f.broker.deliveryHealth.recordedCanWake(pair.id,f.c.id,id),false);
+    assert.equal(f.broker.deliveryHealth.noticeState(pair.id,f.c.id,id),'pending');
+    assert.equal(writes.mock.callCount(),0,'只读通知快照不能结算过期请求');
+  }finally{clock.mock.restore();writes.mock.restore();}
+  assert.equal(f.broker.deliveryHealth.due(pair.id,f.c.id),false);
+  assert.equal(f.broker.deliveryHealth.recordedCanWake(pair.id,f.c.id,id),false);
+  internal.enqueueRoomNotice(f.c.id,'pair-info','配对被动事实','member_joined',false);
+  assert.equal((await monitor()).notices.some(notice=>notice.id===id),false);
+  const prepared=await f.broker.dispatch('health.monitor',{actor,admit:true,notice_id:'pair-info'}) as {notices:RuntimeNotice[]};
+  assert.equal(prepared.notices.find(notice=>notice.id==='pair-info')?.message,'配对被动事实');
+  assert.deepEqual(prepared.notices.find(notice=>notice.id==='pair-info')?.componentIds,['pair-info']);
+  assert.equal(f.broker.deliveryHealth.noticeState(pair.id,f.c.id,id),'pending');
+  renderable=false;
+  assert.equal((await monitor()).notices.some(notice=>notice.id===id),true);
+
+  assert.equal(f.broker.deliveryHealth.peek(pair.id,f.c.id,true).some(notice=>notice.componentIds?.includes(id)),false);
+  renderable=true;
+  assert.equal((await monitor()).notices.some(notice=>notice.id===id),false);
+  const claim=native.claim(actor,id);
+  native.answer(actor,{request_id:id,lease:claim.lease,action:'accept',content:{}});
+  assert.equal(f.broker.deliveryHealth.noticeState(pair.id,f.c.id,id),'denied');
+  internal.enqueueRoomNotice(f.c.id,'pair-terminal','配对终止事实','delivery_terminal');
+  const snapshots=t.mock.method(native,'snapshot');
+  assert.ok(f.broker.deliveryHealth.peek(pair.id,f.c.id).some(notice=>notice.id==='pair-terminal'));
+  assert.equal(snapshots.mock.callCount(),0,'普通通知不读取原生请求快照');snapshots.mock.restore();
+  assert.equal((await monitor()).notices.some(notice=>notice.id==='pair-terminal'),true);
+  assert.equal((await result)?.kind,'form');
 });
 
 test('原生表单经协调器领取、关闭和作答，租约只向请求的发起窗口开放',async t=>{

@@ -17,7 +17,7 @@ import {pinAgyTranscriptRoot,refreshPinnedTranscriptRoot} from './hook-bundle.js
 import {capabilitiesOf, contextUsage, decisionResult, modelProgress, offersCompact, permissionOptions, profileOptions, stopReasonOf, toolActivity,
   type AgyContextUsage, type AgyOption} from './protocol.js';
 import {AGY_CONTEXT_TARGET, agyContextAllowsCompaction, agyContextPreferences} from './context-policy.js';
-import {AgyRuntimeRecords, scopeKey, type AgyRuntimeRecord} from './runtime-record.js';
+import {AgyRuntimeRecords, decodeTranscriptRoot, encodeTranscriptRoot, scopeKey, type AgyRuntimeRecord} from './runtime-record.js';
 import {AgyRpcError, openAgyStdio, rpcObject, type AgyInbound, type AgyRpcCall, type AgyStdio} from './stdio.js';
 
 const CONTROL_MS = 30000;
@@ -98,6 +98,17 @@ export class AgyAdapter implements AgyHostOps {
 
   ownedSession(scope:AgyMemberScope):string|undefined{return this.records.get(scope)?.sessionId;}
 
+  ownedTranscriptRoot(scope:AgyMemberScope):AgyTranscriptRoot|undefined{
+    const live=this.runtimes.get(scopeKey(scope));
+    if(live)return live.transcriptRoot;
+    const record=this.records.get(scope);
+    if(!record?.sessionId)return;
+    const decoded=decodeTranscriptRoot(record.transcriptRoot);
+    if(decoded)return refreshPinnedTranscriptRoot(decoded);
+
+    return pinAgyTranscriptRoot(path.dirname(agyContextPreferences(process.env).settingsFile));
+  }
+
   ownedProcess(route:AgyRoute){
     const runtime=this.find(route);
     return runtime.record.process?{...runtime.record.process,contained:runtime.wire.contained,executable:runtime.record.executable}:undefined;
@@ -114,7 +125,7 @@ export class AgyAdapter implements AgyHostOps {
     return sessionId ? {...scope, generation, sessionId} : undefined;
   }
 
-  private saveRuntime(runtime:Runtime, changes:Partial<Pick<AgyRuntimeRecord,'phase'|'recoveryUsed'|'needsContextRecovery'>>):void {
+  private saveRuntime(runtime:Runtime, changes:Partial<Pick<AgyRuntimeRecord,'phase'|'recoveryUsed'|'needsContextRecovery'|'transcriptRoot'>>):void {
     if (this.runtimes.get(scopeKey(runtime.record.scope)) !== runtime) {
       throw hold('agy_stale_route', 'AGY 原生会话路由已失效。');
     }
@@ -251,7 +262,8 @@ export class AgyAdapter implements AgyHostOps {
     if (this.closed) throw hold('agy_adapter_closed', 'AGY 适配器已关闭。');
     const nativeCwd=previous?.cwd??cwd;
     let record: AgyRuntimeRecord = {version: 1, scope, generation: randomUUID(), cwd:nativeCwd, executable, phase: 'starting', sessionId: previousId,
-      recoveryUsed:previous?.recoveryUsed,needsContextRecovery:previous?.needsContextRecovery};
+      recoveryUsed:previous?.recoveryUsed,needsContextRecovery:previous?.needsContextRecovery,
+      transcriptRoot:encodeTranscriptRoot(launchTranscriptRoot)};
     this.records.set(record);
     let wire: AgyStdio | undefined;
     let runtime: Runtime | undefined;
@@ -315,7 +327,8 @@ export class AgyAdapter implements AgyHostOps {
 
       if(wire.closed)throw new DeliveryError('agy_disconnected','AGY 打开会话后原生连接已断开。',true);
       current.transcriptRoot=refreshPinnedTranscriptRoot(current.transcriptRoot);
-      this.phase(current,current.backgroundTools.size||current.native.size?'held':'ready');
+      this.saveRuntime(current,{phase:current.backgroundTools.size||current.native.size?'held':'ready',
+        transcriptRoot:encodeTranscriptRoot(current.transcriptRoot)});
       current.idleProof=true;
       current.opening=false;
       this.refreshIdle(current);

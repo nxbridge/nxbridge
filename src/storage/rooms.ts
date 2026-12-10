@@ -3,8 +3,8 @@ import type {DatabaseSync} from 'node:sqlite';
 import {BridgeError} from '../shared/errors.js';
 import {validateMessageText} from '../shared/message-content.js';
 import type {Pair} from '../types.js';
-import type {CooperationMembership,Room,RoomAcceptance,RoomDelivery,RoomDeliveryKey,RoomDeliveryState,RoomKind,RoomMember,RoomMessage,
-  RoomSend,RoomTopic,RoomTopicRelease,RoomResolution,RoomReplyResolution} from '../shared/room-model.js';
+import {PASSIVE_ROOM_COPY_SQL,type CooperationMembership,type Room,type RoomAcceptance,type RoomDelivery,type RoomDeliveryKey,type RoomDeliveryState,type RoomKind,type RoomMember,type RoomMessage,
+  type RoomSend,type RoomTopic,type RoomTopicRelease,type RoomResolution,type RoomReplyResolution} from '../shared/room-model.js';
 import {RoomTopics} from './room-topics.js';
 import {MediaLedger,messageAttachmentsProjection} from './media.js';
 import {statement} from './sql-statements.js';
@@ -650,7 +650,7 @@ export class RoomLedger {
       JOIN room_members member ON member.id=d.membership_id AND member.room_id=d.room_id
       JOIN rooms r ON r.id=member.room_id
       WHERE member.left_at IS NULL AND r.kind='room' AND r.archived=0 AND r.paused=0
-      AND d.eligibility='ready' AND d.addressed=0 AND m.intent<>'operator' AND (m.broadcast=0 OR m.intent='close')
+      AND d.eligibility='ready' AND ${PASSIVE_ROOM_COPY_SQL}
       AND d.delivery_epoch=? AND d.attempts=json_extract(claim.value,'$.attempts')
       AND (d.state='contextObserved' OR ?=1 AND d.state='sending')`)
       .get(JSON.stringify(batch.claims),membershipId,batch.epoch,Number(batch.injecting))!;
@@ -663,6 +663,7 @@ export class RoomLedger {
       JOIN room_members recipient ON recipient.id=d.membership_id AND recipient.left_at IS NULL
       JOIN json_each(?) eligible ON eligible.key=d.peer_id
       WHERE d.room_id=? AND d.state IN ('accepted','unknown') AND d.eligibility='ready'
+      AND NOT (${PASSIVE_ROOM_COPY_SQL})
       AND (d.state='unknown' OR eligible.value=1) AND m.sender_membership_id=? AND m.created_at<=?
       ORDER BY m.created_at,m.accepted_order,d.state DESC,d.membership_id LIMIT 1`)
       .get(JSON.stringify(recipients),roomId,senderMembershipId,cutoff) as OutstandingDeliveryFact|undefined;
@@ -672,6 +673,11 @@ export class RoomLedger {
     const row=statement(this.db,`SELECT min(m.created_at) AS since FROM message_recipients d JOIN room_messages m ON m.id=d.message_id
       WHERE d.membership_id=? AND d.state IN ('sending','runtimeQueued','held','unknown')`).get(membershipId);
     return (row?.since??undefined) as number|undefined;
+  }
+  unsettledDeliveries(membershipId:string):RoomDelivery[]{
+    return statement(this.db,`SELECT d.* FROM message_recipients d
+      WHERE d.membership_id=? AND d.eligibility='ready' AND d.state IN ('sending','runtimeQueued','held','unknown')
+      ORDER BY d.rowid`).all(membershipId).map(deliveryFrom);
   }
   pendingGroupActivity(peerId:string,options:{includePaused?:boolean}={}):RoomPendingActivity[]{
     return statement(this.db,`SELECT d.*,m.id,m.sender_id,m.sender_membership_id,m.accepted_order,m.topic_id,m.intent,m.broadcast,

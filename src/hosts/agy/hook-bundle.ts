@@ -275,10 +275,26 @@ export function refreshPinnedTranscriptRoot(pin:AgyTranscriptRoot):AgyTranscript
   return pin;
 }
 
+export type AgyTranscriptBatchKind='midturn'|'prompt';
+
 export interface VerifiedAgyMidturnBatch {
   batchId:string;
   stepIndex:number;
   shortIds:string[];
+  kind?:AgyTranscriptBatchKind;
+}
+
+export interface VerifiedAgyLegacyPromptMessage {
+  stepIndex:number;
+  roomId:string;
+  messageId:string;
+  from:string;
+  message:string;
+}
+
+export interface AgyLegacyPromptFilter {
+  roomId:string;
+  matchesId:(shortOrFullId:string)=>string|undefined;
 }
 
 export interface AgyTranscriptCursor {
@@ -288,13 +304,45 @@ export interface AgyTranscriptCursor {
   offset:number;
   remainder:string;
   batches:Map<string,VerifiedAgyMidturnBatch>;
+
+  retainBatchIds?:ReadonlySet<string>;
+
+  legacyFilter?:AgyLegacyPromptFilter;
+  legacyMessages?:Map<string,VerifiedAgyLegacyPromptMessage[]>;
 }
 
 export function createTranscriptCursor():AgyTranscriptCursor{
   return{offset:0,remainder:'',batches:new Map()};
 }
 
+
+export function isAgyTranscriptCursorUnchanged(
+  cursor:Pick<AgyTranscriptCursor,'file'|'dev'|'ino'|'offset'|'remainder'>,
+  missingPaths?:readonly string[],
+):boolean{
+  if(cursor.file){
+    if(cursor.remainder||cursor.dev===undefined||cursor.ino===undefined)return false;
+    try{
+      const stat=lstatSync(cursor.file,{bigint:true});
+      return stat.isFile()&&!stat.isSymbolicLink()&&stat.dev===cursor.dev&&stat.ino===cursor.ino&&Number(stat.size)===cursor.offset;
+    }catch{
+      return false;
+    }
+  }
+  if(!missingPaths?.length)return false;
+  for(const candidate of missingPaths){
+    try{
+      lstatSync(candidate);
+      return false;
+    }catch(error){
+      if((error as NodeJS.ErrnoException).code!=='ENOENT')return false;
+    }
+  }
+  return true;
+}
+
 const MIDTURN_BATCH_RE=/"midturn_batch"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i;
+const PROMPT_BATCH_RE=/"prompt_batch"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i;
 
 function extractMidturnPacket(content:string):{batchId:string;shortIds:string[]}|undefined{
   const match=MIDTURN_BATCH_RE.exec(content);
@@ -307,9 +355,61 @@ function extractMidturnPacket(content:string):{batchId:string;shortIds:string[]}
     const parsed=JSON.parse(raw) as {midturn_batch?:unknown;messages?:unknown};
     if(parsed?.midturn_batch===match[1]&&Array.isArray(parsed.messages)){
       const shortIds=parsed.messages.map(item=>typeof (item as {message_id?:unknown})?.message_id==='string'?(item as {message_id:string}).message_id:'').filter(Boolean);
-      if(shortIds.length)return{batchId:match[1]!,shortIds};
+      if(shortIds.length===parsed.messages.length&&shortIds.length)return{batchId:match[1]!,shortIds};
     }
   }catch{}
+}
+
+function extractUserRequestBody(content:string):string{
+  if(content.startsWith('<USER_REQUEST>')){
+    const close=content.lastIndexOf('</USER_REQUEST>');
+    const inner=close>'<USER_REQUEST>'.length?content.slice('<USER_REQUEST>'.length,close):content.slice('<USER_REQUEST>'.length);
+    return inner.trimEnd();
+  }
+  return content.trimEnd();
+}
+
+function extractPromptPacket(content:string):{batchId:string;shortIds:string[]}|undefined{
+  const body=extractUserRequestBody(content);
+  const match=PROMPT_BATCH_RE.exec(body);
+  if(!match)return;
+  const start=body.lastIndexOf('{',match.index);
+  if(start<0)return;
+  try{
+    const parsed=JSON.parse(body.slice(start)) as {prompt_batch?:unknown;room_id?:unknown;messages?:unknown};
+    if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)&&parsed.prompt_batch===match[1]&&
+      typeof parsed.room_id==='string'&&parsed.room_id&&Array.isArray(parsed.messages)){
+      const shortIds=parsed.messages.map(item=>typeof (item as {message_id?:unknown})?.message_id==='string'?(item as {message_id:string}).message_id:'').filter(Boolean);
+      if(shortIds.length===parsed.messages.length&&shortIds.length)return{batchId:match[1]!,shortIds};
+    }
+  }catch{}
+}
+
+function extractLegacyPromptMessages(content:string,stepIndex:number,filter:AgyLegacyPromptFilter):VerifiedAgyLegacyPromptMessage[]{
+  const body=extractUserRequestBody(content);
+  const needle='{"room_id":'+JSON.stringify(filter.roomId);
+  let pos=body.indexOf(needle);
+  while(pos>=0){
+    try{
+      const parsed=JSON.parse(body.slice(pos)) as Record<string,unknown>;
+      if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)&&parsed.room_id===filter.roomId&&
+        !Object.prototype.hasOwnProperty.call(parsed,'prompt_batch')&&
+        !Object.prototype.hasOwnProperty.call(parsed,'midturn_batch')&&
+        Array.isArray(parsed.messages)){
+        const found:VerifiedAgyLegacyPromptMessage[]=[];
+        for(const item of parsed.messages){
+          if(!item||typeof item!=='object')continue;
+          const row=item as {message_id?:unknown;from?:unknown;message?:unknown};
+          if(typeof row.message_id!=='string'||typeof row.from!=='string'||typeof row.message!=='string')continue;
+          const fullId=filter.matchesId(row.message_id);
+          if(fullId)found.push({stepIndex,roomId:filter.roomId,messageId:fullId,from:row.from,message:row.message});
+        }
+        return found;
+      }
+    }catch{}
+    pos=body.indexOf(needle,pos+1);
+  }
+  return[];
 }
 
 function isRegularFile(file:string):boolean{
@@ -388,23 +488,48 @@ export function resolveSafeAgyTranscriptPath(
   return chosen;
 }
 
-function parseTranscriptLine(line:string,batches:Map<string,VerifiedAgyMidturnBatch>,checkCompleteJson=false):boolean{
+function recordVerifiedBatch(cursor:AgyTranscriptCursor,batch:VerifiedAgyMidturnBatch):void{
+  if(cursor.retainBatchIds&&!cursor.retainBatchIds.has(batch.batchId))return;
+  const previous=cursor.batches.get(batch.batchId);
+  if(!previous||batch.stepIndex<previous.stepIndex)cursor.batches.set(batch.batchId,batch);
+}
 
-  if(!line.includes('midturn_batch')){
+function parseTranscriptLine(line:string,cursor:AgyTranscriptCursor,checkCompleteJson=false):boolean{
+
+  const hasMidturn=line.includes('midturn_batch');
+  const hasPrompt=line.includes('prompt_batch');
+  const hasLegacy=!!cursor.legacyFilter&&line.includes('"USER_INPUT"')&&line.includes(cursor.legacyFilter.roomId);
+  if(!hasMidturn&&!hasPrompt&&!hasLegacy){
     if(!checkCompleteJson)return true;
     try{JSON.parse(line);return true;}catch{return false;}
   }
   let row:{step_index?:unknown;type?:unknown;source?:unknown;content?:unknown};
   try{row=JSON.parse(line);}catch{return false;}
-
-  if(row.type!=='SYSTEM_MESSAGE'||(row.source!=='SYSTEM_SDK'&&row.source!=='SYSTEM'))return true;
   if(typeof row.step_index!=='number'||!Number.isInteger(row.step_index)||row.step_index<0)return true;
   if(typeof row.content!=='string')return true;
-  const packet=extractMidturnPacket(row.content);
-  if(!packet)return true;
-  const previous=batches.get(packet.batchId);
-  if(!previous||row.step_index<previous.stepIndex){
-    batches.set(packet.batchId,{batchId:packet.batchId,stepIndex:row.step_index,shortIds:packet.shortIds});
+
+  if(row.type==='SYSTEM_MESSAGE'&&(row.source==='SYSTEM_SDK'||row.source==='SYSTEM')){
+    const packet=extractMidturnPacket(row.content);
+    if(packet)recordVerifiedBatch(cursor,{batchId:packet.batchId,stepIndex:row.step_index,shortIds:packet.shortIds,kind:'midturn'});
+    return true;
+  }
+  if(row.type==='USER_INPUT'&&row.source==='USER_EXPLICIT'){
+    const packet=extractPromptPacket(row.content);
+    if(packet){
+      recordVerifiedBatch(cursor,{batchId:packet.batchId,stepIndex:row.step_index,shortIds:packet.shortIds,kind:'prompt'});
+      return true;
+    }
+    if(cursor.legacyFilter){
+      const found=extractLegacyPromptMessages(row.content,row.step_index,cursor.legacyFilter);
+      if(found.length){
+        cursor.legacyMessages??=new Map();
+        for(const item of found){
+          const list=cursor.legacyMessages.get(item.messageId)??[];
+          list.push(item);
+          cursor.legacyMessages.set(item.messageId,list);
+        }
+      }
+    }
   }
   return true;
 }
@@ -464,6 +589,7 @@ export function initTranscriptCursorAtEnd(
     cursor.offset=Number(opened.stat.size);
     cursor.remainder='';
     cursor.batches.clear();
+    cursor.legacyMessages?.clear();
   }finally{
     try{closeSync(opened.fd);}catch{}
   }
@@ -473,6 +599,7 @@ function syncCursorIdentity(cursor:AgyTranscriptCursor,file:string,stat:BigIntSt
   const size=Number(stat.size);
   if(cursor.file!==file||cursor.dev!==stat.dev||cursor.ino!==stat.ino||size<cursor.offset){
     cursor.batches.clear();
+    cursor.legacyMessages?.clear();
     cursor.file=file;
     cursor.dev=stat.dev;
     cursor.ino=stat.ino;
@@ -490,14 +617,14 @@ function consumeTranscriptChunk(fd:number,cursor:AgyTranscriptCursor,toRead:numb
   const text=cursor.remainder+buffer.subarray(0,bytesRead).toString('utf8');
   const lines=text.split('\n');
   cursor.remainder=lines.pop()??'';
-  for(const line of lines){if(line)parseTranscriptLine(line,cursor.batches,false);}
+  for(const line of lines){if(line)parseTranscriptLine(line,cursor,false);}
   return bytesRead;
 }
 
 function flushTrailingRemainder(cursor:AgyTranscriptCursor,size:number):void{
   if(cursor.offset===size&&cursor.remainder.trim()){
 
-    if(parseTranscriptLine(cursor.remainder,cursor.batches,true)){
+    if(parseTranscriptLine(cursor.remainder,cursor,true)){
       cursor.remainder='';
     }
   }
@@ -519,6 +646,7 @@ export function scanAgyTranscriptBatches(
   const {fd,stat}=opened;
   try{
     const size=syncCursorIdentity(cursor,file,stat);
+    if(cursor.offset===size&&!cursor.remainder)return cursor.batches;
     let totalRead=0;
     while(cursor.offset<size&&totalRead<MAX_TURN_END_SCAN_BYTES){
       const toRead=Math.min(size-cursor.offset,MAX_TRANSCRIPT_READ_BYTES,MAX_TURN_END_SCAN_BYTES-totalRead);
@@ -550,6 +678,7 @@ export async function scanAgyTranscriptBatchesAsync(
   const {fd,stat}=opened;
   try{
     const size=syncCursorIdentity(cursor,file,stat);
+    if(cursor.offset===size&&!cursor.remainder)return cursor.batches;
     let totalRead=0;
     while(cursor.offset<size&&totalRead<MAX_TURN_END_SCAN_BYTES){
       const toRead=Math.min(size-cursor.offset,TURN_END_CHUNK_BYTES,MAX_TURN_END_SCAN_BYTES-totalRead);

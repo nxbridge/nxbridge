@@ -14,6 +14,7 @@ import {ensureHome} from '../ipc/home.js';
 import {listenBroker} from '../ipc/ipc.js';
 import {mod,type ModExecution} from '../integration/mod/mod-control.js';
 import {atomicJson} from '../shared/files.js';
+import {isPassiveRoomCopy,type RoomIntent} from '../shared/room-model.js';
 import {fixture} from './support/broker-fixture.js';
 import {FakeAdapter} from './support/fake-adapter.js';
 import {registration} from './support/registration.js';
@@ -336,4 +337,48 @@ test('房间 Mod 通过真实协调器扫描与确认被动提醒，原信先结
     assert.equal(health.noticeState(room.id,c.id,otherId),'submitted');
     assert.equal(claude.delivered.length+codex.delivered.length,0);
   }finally{await server.close();}
+});
+
+test('旁观副本未确认或长期排队不触发 stale-delivery，点名、显式与隐式广播及 op 仍触发且与 isPassiveRoomCopy 一致',t=>{
+  const store=ledger(t),c=store.register(registration('claude','c')),x=store.register(registration('codex','x')),g=store.register(registration('agy','g'));
+  const room=store.rooms.create([c.id,x.id,g.id]),cutoff=1000;
+  const accept=(callId:string,addressees:{peerId:string;replyRequired:boolean}[],intent:RoomIntent='message',broadcast=false,createdAt=100)=>
+    store.rooms.accept({roomId:room.id,expectedRevision:store.rooms.room(room.id)!.revision,senderId:c.id,callId,
+      body:'测试 '+callId,addressees,intent,broadcast},createdAt).message;
+
+
+  const msg=accept('addressed-x',[{peerId:x.id,replyRequired:false}],'message',false,100);
+  const xCopy=store.rooms.deliveryFor(msg.id,x.id)!,gCopy=store.rooms.deliveryFor(msg.id,g.id)!;
+  assert.equal(store.rooms.transition(xCopy,'contextObserved',{now:120})?.state,'contextObserved');
+  assert.equal(store.rooms.claim(gCopy,'gen-1',0,120),true);
+  assert.equal(store.rooms.transition(gCopy,'unknown',{now:130,error:'agy_midturn_unconfirmed'})?.state,'unknown');
+  assert.equal(store.oldestOutgoing(c.id,cutoff),undefined,'仅剩旁观 unknown 副本时不得触发 stale-delivery');
+
+  const health=new DeliveryHealth(store);
+  health.reconcileStaleDelivery(room.id,c.id,'scope-1',store.oldestOutgoing(c.id,cutoff));
+  assert.equal(health.noticeState(room.id,c.id,'stale-delivery:'+msg.id),undefined);
+
+
+  const passiveClose=accept('passive-close',[],'close',true,110);
+  assert.equal(store.oldestOutgoing(c.id,cutoff),undefined,'旁观关闭副本不触发 stale-delivery');
+  for(const peerId of [x.id,g.id])store.rooms.transition(store.rooms.deliveryFor(passiveClose.id,peerId)!,'contextObserved',{now:140});
+
+
+  const intents:RoomIntent[]=['message','progress','operator','close'];
+  let seq=200;
+  for(const intent of intents){
+    for(const broadcast of [false,true]){
+      for(const addressed of [false,true]){
+        const callId=`matrix-${intent}-${Number(broadcast)}-${Number(addressed)}`;
+        const m=accept(callId,addressed?[{peerId:g.id,replyRequired:false}]:[],intent,broadcast,seq++);
+
+        store.rooms.transition(store.rooms.deliveryFor(m.id,x.id)!,'contextObserved',{now:seq});
+        const copy=store.rooms.deliveryFor(m.id,g.id)!;
+        const expectedPassive=isPassiveRoomCopy({message:m,delivery:copy});
+        const found=store.oldestOutgoing(c.id,cutoff);
+        assert.equal(found?.id,expectedPassive?undefined:m.id,`SQL 与 isPassiveRoomCopy 必须一致: ${callId}`);
+        store.rooms.transition(copy,'contextObserved',{now:seq});
+      }
+    }
+  }
 });

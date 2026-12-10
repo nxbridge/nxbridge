@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import path from 'node:path';
 import {setImmediate as yieldToIo} from 'node:timers/promises';
 import {roomImagesLine} from '../../integration/room-copy.js';
 import type {Store} from '../../storage/store.js';
@@ -11,7 +12,7 @@ import type {CodexAdapter,CodexContextReceipt} from '../../hosts/codex/adapter.j
 import type {ClaudeAdapter} from '../../hosts/claude/adapter.js';
 import type {CodexFunctionOutput,DeliveryMessage,RoomReceiptToken} from '../../hosts/host-contract.js';
 import {receivedRoomMessage,roomHeader,roomInboxBatchHeader,roomMemberName} from './presentation.js';
-import {shortRoomMessageId} from './message-ids.js';
+import {resolveRoomMessageId,shortRoomMessageId} from './message-ids.js';
 import {SHORT_MESSAGE_ID_MIN} from '../../shared/message-ids.js';
 import {MOD_REVISION} from '../../mod-revision.js';
 import {roomNeedsTurn,roomWakeWork,type PassiveWakePolicy} from './wake-policy.js';
@@ -21,6 +22,9 @@ import type {RuntimeNotice} from '../health/contracts.js';
 import {catchUpCodexTurnEvidence,readCodexRoomHookEvidence,type SampledRoomHookFrame} from '../../hosts/codex/codex-turn-evidence.js';
 import {codexRoomHookFingerprint,codexRoomHookFrame} from '../../shared/codex-room-hook-frame.js';
 import {codexRoomHookPointer} from './pending-projection.js';
+import type {AgyTranscriptRoot} from '../../hosts/agy/contracts.js';
+import {createTranscriptCursor,isAgyTranscriptCursorUnchanged,scanAgyTranscriptBatchesAsync,type AgyTranscriptBatchKind,type AgyTranscriptCursor} from '../../hosts/agy/hook-bundle.js';
+import {AGY_PROMPT_BATCH_CUTOFF_KEY} from '../../storage/settings.js';
 
 type CodexTransport=Pick<CodexAdapter,'injectionState'|'inject'|'continueInjected'>&Partial<Pick<CodexAdapter,'reconcile'>>;
 type BatchCopy={message:RoomMessage;delivery:RoomDelivery;body:string};
@@ -28,19 +32,24 @@ type Attempt={id:string;claim:CodexClaim};
 interface Route {roomId:string;membershipId:string;peer:Peer;endpoint:Endpoint;pickup?:true}
 export interface BatchReceipt {
   id:string;epoch:string;sessionId:string;transport:'codex'|'claude'|'agy';claims:Attempt[];notices?:string[];observedNotices?:string[];
+  bindingEpoch?:string;
   hook?:CodexHookBatch;
+  agyKind?:AgyTranscriptBatchKind;
 }
 type CodexHookBoundary={turnId:string;toolUseId:string;carrier:'mcp'|'command'};
 interface CodexHookBatch extends CodexHookBoundary {fingerprint:string;observed?:true}
 interface CodexHookBoundaries {sessionId:string;turnId:string;tools:string[]}
 export interface RoomBatchTarget {
-  membershipId:string;sessionId:string;epoch:string;transport:BatchReceipt['transport'];
+  membershipId:string;sessionId:string;epoch:string;transport:BatchReceipt['transport'];bindingEpoch?:string;agyKind?:AgyTranscriptBatchKind;
 }
 type NativeRoomReceipt=Pick<CodexContextReceipt,'messageId'|'roomReceipt'>&Partial<Pick<CodexContextReceipt,'turnId'|'itemId'>>;
 export interface NativeRoomContext {
   sessionId:string;epoch?:string;durable?:boolean;wholeBatch?:boolean;strictBatch?:true;messageIds?:readonly string[];
+
+  currentTask?:true;
   nativeAppend?:true;
   hookFrame?:Pick<SampledRoomHookFrame,'fingerprint'|'carrier'|'roomId'>;
+  agyKind?:AgyTranscriptBatchKind;
   stage?:'runtimeQueued'|'held'|'refused';
 }
 export interface RoomReceiveResult {
@@ -59,6 +68,9 @@ export interface RoomRuntimePorts {
   codexDirectCapable(address:string):boolean;
   codexTransport(endpoint:Endpoint):CodexTransport;
   codexTranscript?(peer:Peer):string|undefined;
+  agyActivePromptIds?(peerId:string):ReadonlySet<string>|undefined;
+  agyTranscript?(peer:Peer,membershipId:string):{file:string;root?:AgyTranscriptRoot;activePromptIds?:ReadonlySet<string>}|undefined;
+  agyDeliveryObserved?(roomId:string,message:RoomMessage,delivery:RoomDelivery):void;
 
   wakeCodex(peer:Peer,endpoint:Endpoint,guard:(anchor:string)=>boolean,anchors:readonly string[]):Promise<boolean>;
   ownChildrenPending?(peer:Peer):boolean;
@@ -73,7 +85,7 @@ export interface RoomRuntimePorts {
   noticeOutcome?(peer:Peer,id:string,state:'pending'|'unknown'|'submitted',error?:string):void;
   noticeCanContinue?(peer:Peer,id:string):boolean;
   wake():void;
-  contextObserved?(peer:Peer,turnId:string|undefined):void;
+  contextObserved?(peer:Peer,turnId:string|undefined,originalIds?:readonly string[]):void;
   rulesAdopted?(peer:Peer):boolean;
 }
 
@@ -101,7 +113,7 @@ export function saveRoomBatch(store:Store,target:RoomBatchTarget,token:RoomRecei
   const previousId=saved[target.membershipId]?.id;
   if(previousId&&previousId!==token.id)store.deleteSetting(receiptIndexKey(previousId));
   saved[target.membershipId]={id:token.id,epoch:target.epoch,sessionId:target.sessionId,transport:target.transport,claims:[...claims],
-    ...(notices.length?{notices:[...notices]}:{}),...(hook?{hook}:{})};
+    ...(target.bindingEpoch?{bindingEpoch:target.bindingEpoch}:{}),...(target.agyKind&&target.agyKind!=='midturn'?{agyKind:target.agyKind}:{}),...(notices.length?{notices:[...notices]}:{}),...(hook?{hook}:{})};
   store.setSetting(key,saved);
   if(target.transport==='claude')store.setSetting(receiptIndexKey(token.id),{anchor:token.anchor,membershipId:target.membershipId} satisfies RoomReceiptIndex);
 }
@@ -135,6 +147,7 @@ export function readVerifiedRoomBatch(
   const saved=store.setting<Record<string,BatchReceipt>>(batchKey(token.anchor));
   const batch=saved?.[target.membershipId];
   if(!batch||batch.id!==token.id||batch.sessionId!==target.sessionId||batch.transport!==target.transport)return;
+  if(target.transport==='agy'&&target.agyKind&&(batch.agyKind??'midturn')!==target.agyKind)return;
   if(!options.durable&&batch.epoch!==target.epoch)return;
   if(options.orderedIds&&!matchesOrderedIds(batch.claims,options.orderedIds))return;
   return batch;
@@ -146,12 +159,15 @@ function observeBatchClaims(
   claims:readonly Attempt[],
   state:Message['state'],
   evidence:string,
+  observed?:string[],
 ):boolean{
   let proved=false;
   for(const {id,claim} of claims){
     const key={messageId:id,membershipId},copy=store.rooms.delivery(key);
     if(!copy||copy.eligibility!=='ready'||copy.attempts!==claim.attempts||copy.epoch!==claim.epoch||copy.state==='accepted')continue;
-    if(copy.state===state||store.rooms.transition(key,state,{expected:claim,evidence}))proved=true;
+    if(copy.state===state||store.rooms.transition(key,state,{expected:claim,evidence})){
+      proved=true;observed?.push(id);
+    }
   }
   return proved;
 }
@@ -204,6 +220,7 @@ export class RoomRuntime {
   private stopped=false;
   private draining=false;
   private readonly receiptReads=new Map<string,Promise<boolean>>();
+  private readonly agyCursors=new Map<string,{cursor:AgyTranscriptCursor;lastStateKey?:string;noCandidates?:boolean;missingPaths?:string[]}>();
 
   constructor(private store:Store,private claude:Pick<ClaudeAdapter,'deliver'>,private ports:RoomRuntimePorts){}
 
@@ -219,7 +236,7 @@ export class RoomRuntime {
     if(this.stopped)return;
     for(const peerId of this.store.activeGroupMembers()){
       const peer=this.store.peer(peerId);
-      if(peer.host==='codex')this.reconcileCodexHooks(peer);
+      if(peer.host==='codex'||peer.host==='agy')void this.reconcile(peer);
       if(peer.host==='agy'||this.jobs.has(peerId)||!memberEnabled(this.store,peer)||['paused','needsHuman'].includes(peer.state))continue;
       const member=this.store.cooperationFor(peerId);
       if(!member||member.paused||!member.membershipId)continue;
@@ -266,6 +283,10 @@ export class RoomRuntime {
   acceptsWake(peer:Peer):boolean{
     const route=this.route(peer);
     return !!route&&this.wakeAnchors(peer,route.endpoint).length>0;
+  }
+
+  wakeOriginalIds(peer:Peer):string[]{
+    return this.route(peer)?this.wakeWork(this.work(peer.id)).map(({message})=>message.id):[];
   }
 
   private wakeAnchors(peer:Peer,endpoint:Endpoint):string[]{
@@ -476,12 +497,12 @@ export class RoomRuntime {
   }
 
   private claimBatch(route:Route,copies:readonly BatchCopy[],token:RoomReceiptToken,transport:BatchReceipt['transport'],notices:readonly string[]=[],hook?:CodexHookBatch):Attempt[]{
-    return claimRoomBatch(this.store,{membershipId:route.membershipId,sessionId:route.peer.sessionId!,epoch:route.endpoint.epoch,transport},
+    return claimRoomBatch(this.store,{membershipId:route.membershipId,sessionId:route.peer.sessionId!,epoch:route.endpoint.epoch,transport,bindingEpoch:route.endpoint.bindingEpoch},
       copies.map(copy=>copy.delivery),token,notices,()=>this.current(route),hook);
   }
 
   private saveBatch(route:Route,token:RoomReceiptToken,transport:BatchReceipt['transport'],claims:readonly Attempt[],notices:readonly string[]=[]):void{
-    saveRoomBatch(this.store,{membershipId:route.membershipId,sessionId:route.peer.sessionId!,epoch:route.endpoint.epoch,transport},token,claims,notices);
+    saveRoomBatch(this.store,{membershipId:route.membershipId,sessionId:route.peer.sessionId!,epoch:route.endpoint.epoch,transport,bindingEpoch:route.endpoint.bindingEpoch},token,claims,notices);
   }
 
   private settle(route:Route,claims:readonly Attempt[],state:Message['state'],evidence?:string,error?:string):void{
@@ -532,33 +553,214 @@ export class RoomRuntime {
   }
 
 
-  reconcileCodex(peer:Peer):Promise<boolean>{
-    if(this.stopped||peer.host!=='codex'||!peer.sessionId)return Promise.resolve(false);
+  reconcile(peer:Peer):Promise<boolean>{
+    if(this.stopped||!peer.sessionId||peer.host!=='codex'&&peer.host!=='agy')return Promise.resolve(false);
     const pending=this.receiptReads.get(peer.id);if(pending)return pending;
-    const read=async()=>{
-      const route=this.route(peer,undefined,false);
-      if(!route)return false;
-      const since=this.store.rooms.unsettledSince(route.membershipId);
-      if(since===undefined)return true;
-      const current=()=>this.current(route,false),transport=this.ports.codexTransport(route.endpoint);
-
-      const results=await Promise.allSettled([
-        (async()=>{
-          if(!transport.reconcile||route.endpoint.mode!=='app-server'&&!route.endpoint.daemon)return;
-          const receipts=await transport.reconcile(route.peer,route.endpoint,{since});
-          if(!current())return;
-          for(const receipt of receipts)this.observed(route.peer,receipt,{sessionId:peer.sessionId!,epoch:route.endpoint.epoch,durable:true});
-        })(),
-        this.readCodexHooks(route.peer,current),
-      ]);
-      for(const result of results)if(result.status==='rejected')throw result.reason;
-      this.store.faults.recovered('room_receipts:'+peer.id);
-      return current();
-    };
+    const read=peer.host==='agy'?()=>this.reconcileAgyMember(peer):()=>this.reconcileCodexMember(peer);
     const work=Promise.resolve().then(read).catch(error=>{this.store.faults.failed('room_receipts:'+peer.id,error);return false;})
       .finally(()=>this.receiptReads.delete(peer.id));
     this.receiptReads.set(peer.id,work);
     return work;
+  }
+
+  reconcileCodex(peer:Peer):Promise<boolean>{
+    return peer.host==='codex'?this.reconcile(peer):Promise.resolve(false);
+  }
+
+  private async reconcileCodexMember(peer:Peer):Promise<boolean>{
+    const route=this.route(peer,undefined,false);
+    if(!route)return false;
+    const since=this.store.rooms.unsettledSince(route.membershipId);
+    if(since===undefined)return true;
+    const current=()=>this.current(route,false),transport=this.ports.codexTransport(route.endpoint);
+
+    const results=await Promise.allSettled([
+      (async()=>{
+        if(!transport.reconcile||route.endpoint.mode!=='app-server'&&!route.endpoint.daemon)return;
+        const receipts=await transport.reconcile(route.peer,route.endpoint,{since});
+        if(!current())return;
+        for(const receipt of receipts)this.observed(route.peer,receipt,{sessionId:peer.sessionId!,epoch:route.endpoint.epoch,durable:true});
+      })(),
+      this.readCodexHooks(route.peer,current),
+    ]);
+    for(const result of results)if(result.status==='rejected')throw result.reason;
+    this.store.faults.recovered('room_receipts:'+peer.id);
+    return current();
+  }
+
+  private async reconcileAgyMember(peer:Peer):Promise<boolean>{
+    const sessionId=peer.sessionId;
+    const member=this.store.cooperationFor(peer.id);
+    const currentPeer=this.store.getPeer(peer.id);
+    if(!sessionId||!currentPeer||currentPeer.host!=='agy'||currentPeer.sessionId!==sessionId||
+      member?.kind!=='room'||!member.membershipId||!memberEnabled(this.store,currentPeer))return false;
+    const roomId=member.id,membershipId=member.membershipId;
+    const stillCurrent=()=>{
+      if(this.stopped)return false;
+      const fresh=this.store.getPeer(peer.id),coop=this.store.cooperationFor(peer.id);
+      return !!fresh&&fresh.host==='agy'&&fresh.sessionId===sessionId&&memberEnabled(this.store,fresh)&&
+        coop?.kind==='room'&&coop.id===roomId&&coop.membershipId===membershipId;
+    };
+    if(this.store.rooms.unsettledSince(membershipId)===undefined){
+      this.store.faults.recovered('room_receipts:'+peer.id);
+      return true;
+    }
+    const unsettled=this.store.rooms.unsettledDeliveries(membershipId);
+    if(!unsettled.length){
+      this.store.faults.recovered('room_receipts:'+peer.id);
+      return stillCurrent();
+    }
+    const cutoff=this.store.setting<number>(AGY_PROMPT_BATCH_CUTOFF_KEY);
+    const cursorKey=membershipId+':'+sessionId;
+    const stateKeyFor=(copies:readonly RoomDelivery[],inFlight?:ReadonlySet<string>)=>
+      String(cutoff??'')+'#'+copies.map(copy=>`${copy.messageId}:${copy.state}:${copy.attempts}:${copy.epoch??''}:${copy.error??''}:${inFlight?.has(copy.messageId)?'1':'0'}`).join('|');
+    const quickActiveIds=this.ports.agyActivePromptIds?.(currentPeer.id);
+    const cached=this.agyCursors.get(cursorKey);
+    if(cached&&cached.lastStateKey!==undefined){
+      const quickKey=stateKeyFor(unsettled,quickActiveIds);
+      if(cached.lastStateKey===quickKey&&(cached.noCandidates||isAgyTranscriptCursorUnchanged(cached.cursor,cached.missingPaths))){
+        this.store.faults.recovered('room_receipts:'+peer.id);
+        return stillCurrent();
+      }
+    }
+    const source=this.ports.agyTranscript?.(currentPeer,membershipId);
+    if(!source){
+      this.store.faults.recovered('room_receipts:'+peer.id);
+      return stillCurrent();
+    }
+    const activePromptIds=this.ports.agyActivePromptIds?quickActiveIds:source.activePromptIds;
+    const stateKey=stateKeyFor(unsettled,activePromptIds);
+
+    const reconcilable=unsettled.filter(copy=>!(copy.state==='sending'&&activePromptIds?.has(copy.messageId)));
+    if(!reconcilable.length){
+      this.store.faults.recovered('room_receipts:'+peer.id);
+      return stillCurrent();
+    }
+    const unsettledById=new Map(unsettled.map(copy=>[copy.messageId,copy]));
+    const reconcilableById=new Map(reconcilable.map(copy=>[copy.messageId,copy]));
+    const allBatches=this.store.roomBatches<BatchReceipt>(membershipId,'agy');
+    const coveredByAnyBatch=new Set<string>();
+    const retainBatchIds=new Set<string>();
+    const candidateBatches:{anchor:string;batch:BatchReceipt}[]=[];
+    for(const entry of allBatches){
+      for(const {id} of entry.batch.claims)coveredByAnyBatch.add(id);
+      if(entry.batch.sessionId!==sessionId)continue;
+      const matchesUnsettled=entry.batch.claims.some(({id,claim})=>{
+        const copy=unsettledById.get(id);
+        return !!copy&&copy.attempts===claim.attempts&&copy.epoch===claim.epoch;
+      });
+      if(!matchesUnsettled)continue;
+
+      retainBatchIds.add(entry.batch.id);
+      const matchesReconcilable=entry.batch.claims.some(({id,claim})=>{
+        const copy=reconcilableById.get(id);
+        return !!copy&&copy.attempts===claim.attempts&&copy.epoch===claim.epoch;
+      });
+      if(matchesReconcilable)candidateBatches.push(entry);
+    }
+    const legacyCandidates:{copy:RoomDelivery;message:RoomMessage}[]=[];
+    if(cutoff!==undefined){
+      for(const copy of reconcilable){
+        if(copy.state!=='unknown'||copy.attempts<1||copy.error==='agy_midturn_unconfirmed'||coveredByAnyBatch.has(copy.messageId))continue;
+        const message=this.store.rooms.message(copy.messageId);
+        if(!message||message.roomId!==roomId||message.createdAt>=cutoff)continue;
+        legacyCandidates.push({copy,message});
+      }
+    }
+    for(const key of this.agyCursors.keys())if(key.startsWith(membershipId+':')&&key!==cursorKey)this.agyCursors.delete(key);
+    let slot=this.agyCursors.get(cursorKey);
+    if(!slot){slot={cursor:createTranscriptCursor()};this.agyCursors.set(cursorKey,slot);}
+    if(!candidateBatches.length&&!legacyCandidates.length){
+      slot.lastStateKey=stateKey;
+      slot.noCandidates=true;
+      slot.missingPaths=undefined;
+      this.store.faults.recovered('room_receipts:'+peer.id);
+      return stillCurrent();
+    }
+    slot.noCandidates=false;
+    const {cursor}=slot;
+    cursor.retainBatchIds=retainBatchIds;
+    if(legacyCandidates.length){
+      const byFull=new Set(legacyCandidates.map(item=>item.message.id));
+      cursor.legacyFilter={
+        roomId,
+        matchesId:(ref:string)=>{
+          const resolved=resolveRoomMessageId(this.store,roomId,ref);
+          if(resolved.status!=='ok')return;
+          return byFull.has(resolved.message.id)?resolved.message.id:undefined;
+        },
+      };
+    }else{
+      cursor.legacyFilter=undefined;
+    }
+    await scanAgyTranscriptBatchesAsync(source.file,sessionId,cursor,source.root);
+    if(!stillCurrent())return false;
+    const freshPeer=this.store.peer(peer.id);
+    const freshActivePromptIds=this.ports.agyActivePromptIds
+      ?this.ports.agyActivePromptIds(freshPeer.id)
+      :this.ports.agyTranscript?.(freshPeer,membershipId)?.activePromptIds;
+    const observedNotifications:{message:RoomMessage;delivery:RoomDelivery}[]=[];
+    for(const {anchor,batch} of candidateBatches){
+      const hit=cursor.batches.get(batch.id);
+      const expectedKind=batch.agyKind??'midturn';
+      if(!hit||(hit.kind??'midturn')!==expectedKind)continue;
+      if(expectedKind==='prompt'&&freshActivePromptIds?.size&&batch.claims.some(({id})=>{
+        if(!freshActivePromptIds.has(id))return false;
+        return this.store.rooms.delivery({messageId:id,membershipId})?.state==='sending';
+      }))continue;
+      const beforeStates=new Map(batch.claims.map(({id})=>[id,this.store.rooms.delivery({messageId:id,membershipId})?.state]));
+      const proved=this.observed(freshPeer,{messageId:anchor,roomReceipt:{id:batch.id,anchor},itemId:'step:'+hit.stepIndex,turnId:'step:'+hit.stepIndex},
+        {sessionId,durable:true,strictBatch:true,wholeBatch:true,messageIds:hit.shortIds,agyKind:expectedKind});
+      if(proved){
+        let allObserved=true;
+        for(const {id} of batch.claims){
+          const after=this.store.rooms.delivery({messageId:id,membershipId});
+          if(after?.state!=='contextObserved')allObserved=false;
+          if(beforeStates.get(id)==='contextObserved')continue;
+          const message=after?.state==='contextObserved'?this.store.rooms.message(id):undefined;
+          if(after&&message)observedNotifications.push({message,delivery:after});
+        }
+        if(allObserved)cursor.batches.delete(batch.id);
+      }
+    }
+    if(legacyCandidates.length&&cursor.legacyMessages?.size){
+      for(const {copy,message} of legacyCandidates){
+        const hits=cursor.legacyMessages.get(copy.messageId);
+        if(!hits?.length)continue;
+        const sender=this.store.getPeer(message.senderId);
+        if(!sender)continue;
+        const expectedFrom=roomMemberName(sender),expectedBody=this.ports.body(message);
+        const matched=hits.find(hit=>hit.roomId===roomId&&hit.from===expectedFrom&&hit.message===expectedBody);
+        if(!matched)continue;
+        const saved=this.store.transaction(()=>{
+          if(!stillCurrent())return;
+          const latest=this.store.rooms.delivery({messageId:copy.messageId,membershipId});
+          if(latest?.state!=='unknown'||latest.attempts!==copy.attempts||latest.epoch!==copy.epoch||latest.error==='agy_midturn_unconfirmed')return;
+          return this.store.rooms.transition({messageId:copy.messageId,membershipId},'contextObserved',{
+            expected:{attempts:copy.attempts,epoch:copy.epoch},
+            evidence:'AGY legacy USER_INPUT transcript verified at step '+matched.stepIndex,
+          });
+        });
+        if(saved){
+          observedNotifications.push({message,delivery:saved});
+          cursor.legacyMessages.delete(copy.messageId);
+        }
+      }
+    }
+    for(const {message,delivery} of observedNotifications){
+      this.ports.agyDeliveryObserved?.(roomId,message,delivery);
+    }
+    for(const batchId of [...cursor.batches.keys()]){
+      if(!retainBatchIds.has(batchId))cursor.batches.delete(batchId);
+    }
+    const afterUnsettled=this.store.rooms.unsettledDeliveries(membershipId);
+    slot.lastStateKey=stateKeyFor(afterUnsettled,freshActivePromptIds);
+    slot.missingPaths=cursor.file?undefined:[
+      path.join(path.dirname(source.file),'transcript_full.jsonl'),
+      source.file,
+    ];
+    this.store.faults.recovered('room_receipts:'+peer.id);
+    return stillCurrent();
   }
 
 
@@ -576,6 +778,13 @@ export class RoomRuntime {
     for(const frame of evidence.roomHooks??[])
       this.observed(peer,{messageId:frame.token.anchor,roomReceipt:frame.token,turnId:frame.turnId,itemId:frame.itemId},
         {sessionId,durable:true,wholeBatch:true,messageIds:frame.messageIds,hookFrame:frame});
+  }
+
+
+  observedCurrentCodexHooks(peer:Peer,endpoint:Endpoint,turnId:string,frames:readonly SampledRoomHookFrame[]):void{
+    for(const frame of frames)if(frame.turnId===turnId)this.observed(peer,
+      {messageId:frame.token.anchor,roomReceipt:frame.token,turnId,itemId:frame.itemId},
+      {sessionId:peer.sessionId!,epoch:endpoint.epoch,durable:true,currentTask:true,wholeBatch:true,messageIds:frame.messageIds,hookFrame:frame});
   }
 
 
@@ -655,12 +864,15 @@ export class RoomRuntime {
     if(!token||(stage?context.durable:!receipt.itemId||!receipt.turnId&&!append)||!current||current.sessionId!==context.sessionId||!memberEnabled(this.store,current)||
       membership?.kind!=='room'||!membership.membershipId)return false;
     const key=batchKey(token.anchor),saved=this.store.setting<Record<string,BatchReceipt>>(key),batch=saved?.[membership.membershipId];
+    const active=!context.durable||context.currentTask?this.store.endpoint(peer.id):undefined;
     if(!batch||batch.id!==token.id||batch.sessionId!==context.sessionId||batch.transport!==peer.host||
-      !context.durable&&(batch.epoch!==context.epoch||this.store.endpoint(peer.id)?.epoch!==context.epoch))return false;
+      (!context.durable||context.currentTask)&&(batch.epoch!==context.epoch||active?.epoch!==context.epoch))return false;
+    if(peer.host==='codex'&&(!context.durable||context.currentTask)&&batch.bindingEpoch!==active?.bindingEpoch)return false;
+    if(peer.host==='agy'&&context.agyKind&&(batch.agyKind??'midturn')!==context.agyKind)return false;
     const state=stage??'contextObserved';
     const ids=context.messageIds,hook=batch.hook,frame=context.hookFrame;
 
-    const sampledHook=!!(hook&&!hook.observed&&frame&&context.durable&&!stage&&receipt.messageId===token.anchor&&
+    const sampledHook=!!(hook&&(!hook.observed||context.currentTask)&&frame&&context.durable&&!stage&&receipt.messageId===token.anchor&&
       batch.transport==='codex'&&frame.roomId===membership.id&&frame.carrier===hook.carrier&&
       frame.fingerprint===hook.fingerprint&&receipt.turnId===hook.turnId&&ids?.length===batch.claims.length&&
       batch.claims.every((claim,index)=>claim.id===ids[index]));
@@ -671,13 +883,14 @@ export class RoomRuntime {
         :(!!ids&&ids.length===1&&ids[0]===token.anchor&&batch.notices?.[0]===token.anchor);
       if(!exactBatch||receipt.messageId!==token.anchor)return false;
     }
-    const whole=sampledHook||(context.wholeBatch&&peer.host==='claude'&&receipt.messageId===token.anchor&&
+    const whole=sampledHook||(context.wholeBatch&&(peer.host==='claude'||peer.host==='agy')&&receipt.messageId===token.anchor&&
       (context.strictBatch||batch.claims.length<=1||!!ids&&matchesOrderedIds(batch.claims,ids)));
     const claims=whole?batch.claims:batch.claims.filter(claim=>claim.id===receipt.messageId),
       notices=whole?batch.notices??[]:(batch.notices??[]).filter(id=>id===receipt.messageId);
     if(!claims.length&&!notices.length)return false;
     return this.store.transaction(()=>{
-      const proved=observeBatchClaims(this.store,membership.membershipId!,claims,state,receiptEvidence[state]);
+      const originalIds:string[]|undefined=(!context.durable||context.currentTask)&&peer.host==='codex'&&receipt.turnId&&state==='contextObserved'?[]:undefined;
+      const proved=observeBatchClaims(this.store,membership.membershipId!,claims,state,receiptEvidence[state],originalIds);
 
       const fresh=state==='contextObserved'?notices.filter(id=>!batch.observedNotices?.includes(id)):[];
       for(const id of fresh)this.ports.noticeOutcome?.(current,id,'submitted');
@@ -686,7 +899,7 @@ export class RoomRuntime {
         if(sampledHook&&proved)hook!.observed=true;
         this.store.setSetting(key,saved);
       }
-      if(proved&&state==='contextObserved')this.ports.contextObserved?.(current,receipt.turnId);
+      if(proved&&state==='contextObserved')this.ports.contextObserved?.(current,receipt.turnId,originalIds);
       return proved||notices.length>0;
     });
   }

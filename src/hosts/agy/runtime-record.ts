@@ -4,9 +4,39 @@ import path from 'node:path';
 import {atomicJson, readJson} from '../../shared/files.js';
 import {BridgeError} from '../../shared/errors.js';
 import type {OwnedIdentity} from '../../process/process-stop.js';
-import type {AgyMemberScope} from './contracts.js';
+import type {AgyMemberScope,AgyTranscriptRoot} from './contracts.js';
 
 type RuntimePhase = 'starting' | 'opening' | 'ready' | 'active' | 'held' | 'closed';
+
+export interface StoredAgyTranscriptRoot {
+  rawRoot: string;
+  realRoot: string;
+  dev?: string;
+  ino?: string;
+}
+
+export function encodeTranscriptRoot(root: AgyTranscriptRoot): StoredAgyTranscriptRoot {
+  return {
+    rawRoot: root.rawRoot,
+    realRoot: root.realRoot,
+    ...(root.dev !== undefined ? {dev: root.dev.toString()} : {}),
+    ...(root.ino !== undefined ? {ino: root.ino.toString()} : {}),
+  };
+}
+
+export function decodeTranscriptRoot(raw: unknown): AgyTranscriptRoot | undefined {
+  if (!raw || typeof raw !== 'object') return;
+  const {rawRoot, realRoot, dev, ino} = raw as Record<string, unknown>;
+  if (typeof rawRoot !== 'string' || !rawRoot || typeof realRoot !== 'string' || !realRoot) return;
+  if (dev !== undefined && (typeof dev !== 'string' || !/^\d+$/.test(dev))) return;
+  if (ino !== undefined && (typeof ino !== 'string' || !/^\d+$/.test(ino))) return;
+  return {
+    rawRoot,
+    realRoot,
+    ...(dev !== undefined ? {dev: BigInt(dev)} : {}),
+    ...(ino !== undefined ? {ino: BigInt(ino)} : {}),
+  };
+}
 
 export interface AgyRuntimeRecord {
   version: 1;
@@ -19,6 +49,7 @@ export interface AgyRuntimeRecord {
   process?: OwnedIdentity;
   recoveryUsed?: true;
   needsContextRecovery?: true;
+  transcriptRoot?: StoredAgyTranscriptRoot;
 }
 
 export const scopeKey = (scope: AgyMemberScope): string => JSON.stringify([scope.roomId, scope.memberId, scope.membershipId]);

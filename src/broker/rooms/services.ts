@@ -29,6 +29,7 @@ import type {CodexFunctionOutput} from '../../hosts/host-contract.js';
 import type {RoomInjectionOutput} from '../../hosts/codex/codex-direct.js';
 import type {TurnHealth} from '../health/turn-health.js';
 import {neutralRuleCapability} from '../../shared/member-rule-capability.js';
+import {AGY_PROMPT_BATCH_CUTOFF_KEY} from '../../storage/settings.js';
 
 export interface RoomServicePorts extends Omit<RoomRuntimePorts,'renderCodex'> {
   wakeWork(work:readonly RoomPendingActivity[]):readonly RoomPendingActivity[];
@@ -78,9 +79,12 @@ export class RoomServices {
       const state=await adapters.codex.imageState(peer,endpoint),native=runtimeFor(home,{peerId:peer.id,endpoint:endpoint.address})?.value;
       return codexImageEvidence(peer,endpoint,format,{...state,cliVersion:/\b(0\.\d+\.\d+)\b/.exec(native?.version??'')?.[1]},true);
     }});
+    if(store.setting<number>(AGY_PROMPT_BATCH_CUTOFF_KEY)===undefined)store.setSetting(AGY_PROMPT_BATCH_CUTOFF_KEY,Date.now());
     this.runtime=new RoomRuntime(store,adapters.claude,{...ports,
       automaticAllowed:async(peer,endpoint)=>!await this.imageWakePaused(peer,endpoint),
       rulesAdopted:peer=>this.instructions.adopted(peer),
+      agyActivePromptIds:peerId=>this.agy.activePromptIds(peerId),
+      agyTranscript:(peer,membershipId)=>this.agy.transcriptSource(peer,membershipId),
       exposeImages:(peer,endpoint,turnId,scopes)=>{
         this.images.exposed(peer,endpoint,turnId,scopes);
         ports.exposeImages?.(peer,endpoint,turnId,scopes);
@@ -144,7 +148,7 @@ export class RoomServices {
         const peer=store.peer(route.memberId);
         for(const scope of scopes)this.images.recordNativeRejection(peer,scope,rejection);
       },
-      render:async(open,originals,contextRecovery)=>{
+      render:async(open,originals,contextRecovery,batchId)=>{
         const factsRouteKey=this.agyFactsKey(open.route);
         this.agyPendingFacts.delete(factsRouteKey);
         const peer=store.peer(open.route.memberId),endpoint=store.endpoint(peer.id);
@@ -159,6 +163,7 @@ export class RoomServices {
         const needFacts=!!factsSnapshot&&(contextRecovery===true||this.agyDeliveredFacts.get(factsRouteKey)!==factsSnapshot);
 
         const packet=(messages:unknown[],facts=needFacts?rawFacts:undefined,context?:ReturnType<typeof agyTaskContext>)=>JSON.stringify({room_id:open.route.roomId,
+          ...(batchId?{prompt_batch:batchId}:{}),
           ...(context?.operator&&!context.observed.some(message=>message.intent==='operator')?{latest_observed_op:context.operator}:{}),
           ...(context?.observed.length?{current_context:{newer_than:context.newerThan,purpose:'already observed; apply newer state, do not repeat completed work',messages:context.observed}}:{}),
           ...(context?.line?{newer_pending:context.line}:{}),messages,

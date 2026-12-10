@@ -1,18 +1,12 @@
 import type {Store} from '../../storage/store.js';
 import type {RoomPendingActivity} from '../../storage/rooms.js';
+import {isPassiveRoomCopy} from '../../shared/room-model.js';
 import type {BridgeConfig} from '../../types.js';
 import {DEFAULT_CONFIG} from '../../config/defaults.js';
 
+export {isPassiveRoomCopy};
 export type PassiveWakePolicy=Pick<BridgeConfig,'passiveWakeMinutes'|'passiveWakeMessages'>;
 
-
-export function isPassiveRoomCopy({message,delivery}:{
-  message:Pick<RoomPendingActivity['message'],'intent'|'broadcast'>;
-  delivery:Pick<RoomPendingActivity['delivery'],'addressed'|'replyRequired'>;
-}):boolean{
-  return !delivery.addressed&&!delivery.replyRequired&&
-    message.intent!=='operator'&&(!message.broadcast||message.intent==='close');
-}
 const eligible=({delivery}:RoomPendingActivity)=>delivery.eligibility==='ready'&&!['responded','refused','expired'].includes(delivery.state);
 const accepted=({delivery}:RoomPendingActivity)=>delivery.state==='accepted'&&delivery.eligibility==='ready';
 

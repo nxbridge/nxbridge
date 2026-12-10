@@ -1,8 +1,11 @@
 import { modelMessage, processError } from './errors.js';
 import { call, captureContext, unpackContext, modelTime } from './mod-control.js';
 import { nativeForm, isNativeForm } from './native-form.js';
+import { questionForm } from './question-form.js';
+import { presentForwardedQuestion } from './native-user.js';
 
 const peerOrigin = origin => ['peer', 'peer-send-message'].includes(origin?.kind);
+const unknownQuestionSource = "not asked: can't tell who gave this task. For engineering, use SendMessage with [reply] to ask the named responsible member. For a decision only the user can make, use ask_user.";
 
 
 
@@ -118,8 +121,10 @@ const verifications = new WeakMap();
 function verifySource($, evidence, context) {
   if (!verifications.has(evidence)) verifications.set(evidence, (async () => {
     try {
-      const original = await control($, 'origin', { message_id: evidence.id, context });
-      if (evidence.text.includes(original.body.replaceAll('</cross-session-message>', '&lt;/cross-session-message&gt;'))) return true;
+      const originals = evidence.ids.length === 1 ? [await control($, 'origin', { message_id: evidence.id, context })] :
+        (await control($, 'origin', { message_ids: evidence.ids, context })).messages;
+      if (originals.length === evidence.ids.length && originals.every(original =>
+        evidence.text.includes(original.body.replaceAll('</cross-session-message>', '&lt;/cross-session-message&gt;')))) return originals.map(original => original.message_id);
       note({p:'append',id:evidence.id,r:'body_mismatch'});
     } catch (error) { note({p:'append',id:evidence.id,r:'origin_error',code:typeof error?.code==='string'?error.code.slice(0,64):'unknown'}); }
     return false;
@@ -128,7 +133,7 @@ function verifySource($, evidence, context) {
 }
 async function wait($, requestId,context) {
   let stdout = '', stderr = '';
-  const stream = $.process.spawn({ argv: ['node', '--no-warnings', $.plugin.root + '/bridge.cjs', 'question-control'], input: JSON.stringify(await input($, 'wait', { request_id: requestId,context })) });
+  const stream = $.process.spawn({ argv: ['node', '--no-warnings', $.plugin.root + '/bridge.cjs', 'question-control'], input: JSON.stringify(await input($, 'wait', { request_id: requestId,stop_on_user_routing:true,context })) });
   for await (const piece of stream) {
     if (piece.stream === 'stdout') stdout += piece.text;
     else stderr += piece.text;
@@ -142,8 +147,6 @@ async function human($, next, run,context) {
   finally { if (!next.signal.aborted) try { await call($,'state',{state:'busy',context}); } catch {} }
 }
 
-const heldText = (requestId, expiresAt) => `nxbridge: can't pick a user window for this question now (none, or several w/o a clear one); saved${expiresAt != null ? ' until ' + modelTime(expiresAt) : ''} (request ${requestId}, shown in status); if one becomes clear by then, the user's answer arrives as an nxbridge notice; don't decide it for the user; continue work that doesn't depend on it`;
-
 
 const USER_SOURCES = ['user_via_native', 'user_via_claude'];
 function answeredResult(e, result, requestId, defaultUser) {
@@ -153,48 +156,54 @@ function answeredResult(e, result, requestId, defaultUser) {
     context: [byUser ? `answered by the user in their window; request ${requestId}` : `answered by a member, not the user; request ${requestId}; rationale: ${result.rationale}`] };
 }
 
-
-function settleUserReceipt(e, receipt, id, expiresAt) {
-  const status = receipt?.status;
-  if (status === 'answered') return answeredResult(e, receipt, id, true);
-  if (status === 'needs_user') return { deny: heldText(id, receipt.expires_at ?? expiresAt) };
-
-  if (status === 'timed_out') return { deny: `nxbridge: user didn't answer in time (request ${id}, timed_out); question closed; still needed -> ask again later; don't decide it for the user; continue work that doesn't depend on it` };
-
-
-  if (status === 'cancelled' || status === 'expired') return { deny: `nxbridge: question closed unanswered (request ${id}, ${status}); don't decide it for the user; still needed -> ask again later; continue work that doesn't depend on it` };
-  return undefined;
+function unansweredResult(e, receipt) {
+  const status=modelJson(receipt);
+  return e.tool==='AskUserQuestion'?{result:{questions:e.questions,answers:{}},context:[status]}:{result:status};
 }
-
-
-
-
-
-async function askUser($, next, e, context, { requestId, task, nativeFallback } = {}) {
-  let routed, failure;
+async function askUser($, next, e, context, tasks, verifiedUserTurn) {
+  const turnId=sources.current?.turnId;
   try {
-    routed = await control($, 'user', { callId: e.tool_use_id + (requestId || task ? ':user' : ''), questions: e.questions, ...(requestId ? { request_id: requestId } : {}),
-      ...(task ? { task_message_id: task } : {}), ...(sources.current?.turnId ? { turn_id: sources.current.turnId } : {}), tool_use_id: e.tool_use_id, context });
-  } catch (error) {
-    if (next.signal.aborted) throw error;
-    failure = error;
+    const receipt=await control($,'user',{version:1,form_supported:true,callId:e.tool_use_id+':user',
+      questions:e.questions,...(tasks?{task_message_ids:tasks}:{}),...(e.tool==='AskUserQuestion'?{local_only:true}:{}),
+      turn_id:turnId,tool_use_id:e.tool_use_id,context});
+    if(await captureContext($)!==context||sources.current?.turnId!==turnId)return{deny:'origin context changed; old native question canceled'};
+    const claim=receipt?.inline_form;
+    if(!claim){
+      if(!receipt?.request_id)return{deny:'nxbridge: user question routing is unavailable in this version'};
+      if(e.tool==='AskUserQuestion'&&receipt.status==='answered')return answeredResult(e,receipt,receipt.request_id,true);
+      return unansweredResult(e,receipt);
+    }
+    const form=questionForm(claim.question_items,claim.question_intro),timeout=claim.expires_at-Date.now();
+    let answer;
+    if(form&&timeout>0&&!next.signal.aborted)try{
+      const native=await human($,next,()=>nativeForm($,form.questions,{timeoutMs:timeout}),context);
+      answer=form.interpret(native.result);
+    }catch{                 }
+    if(await captureContext($)!==context||sources.current?.turnId!==turnId)return{deny:'origin context changed; old native question canceled'};
+    const result=await control($,'user_submit',{callId:e.tool_use_id+':inline',request_id:receipt.request_id,lease:claim.lease,
+      ...(!next.signal.aborted&&answer?answer:{action:'cancel'}),turn_id:turnId,context});
+    if(!form)return unansweredResult(e,{...result,reason:'native_form_unavailable'});
+    return e.tool==='AskUserQuestion'&&result.status==='answered'?answeredResult(e,result,receipt.request_id,true):unansweredResult(e,result);
+  }catch(error){
+    if(next.signal.aborted)throw error;
+    if(e.tool==='AskUserQuestion'&&error.code==='not_paired'&&await captureContext($)===context&&
+      sources.current?.turnId===turnId&&verifiedUserTurn?.(context,turnId))return human($,next,()=>next(e),context);
+    return{deny:'nxbridge: user question could not be completed: '+modelMessage(error)};
   }
-  if ((await captureContext($)) !== context) return { deny: 'origin context changed; old native question canceled' };
-  if (routed?.native_allowed === true) return human($, next, () => next(e), context);
-  const id = routed?.request_id ?? requestId;
-  let receipt = routed;
-  if (receipt?.user_routed === true && receipt.status === 'awaiting_user') {
-    receipt = await wait($, routed.request_id, context);
-    if ((await captureContext($)) !== context) throw new Error('origin context changed');
-    if (next.signal.aborted) throw new Error('user interrupted'            );
-  }
-
-  const settled = settleUserReceipt(e, receipt, id, routed?.expires_at);
-  if (settled) return settled;
-  if (nativeFallback?.(context)) return human($, next, () => next(e), context);
-
-  return { deny: `nxbridge: couldn't route this question to the user (${failure ? modelMessage(failure) : 'unexpected reply'}); not asked here since this window may be unattended; continue work that doesn't depend on it, ask again later` };
 }
+
+export const ASK_USER_SPEC={
+  name:'ask_user',isDeferred:false,
+  description:"Ask for a decision only the user can make. If the user typed this turn in this window, open the native form now. Else route to the member the user talks to and return status immediately. Keep working and wait for the answer message. Don't poll.",
+  inputSchema:{type:'object',additionalProperties:false,required:['questions'],properties:{
+    questions:{type:'array',minItems:1,maxItems:4,items:{type:'object',additionalProperties:false,required:['question','header','options','multiSelect'],properties:{
+      question:{type:'string',description:'Complete question the user can answer'},header:{type:'string',description:'Short task label'},
+      options:{type:'array',minItems:2,maxItems:4,items:{type:'object',additionalProperties:false,required:['label','description'],properties:{
+        label:{type:'string'},description:{type:'string'},preview:{type:'string'},
+      }}},multiSelect:{type:'boolean'},
+    }}},
+  }},
+};
 
 export const ANSWER_SPEC = {
   name: 'answer_question', isDeferred: false,
@@ -210,11 +219,12 @@ const modelJson = value => JSON.stringify(value?.expires_at != null ? { ...value
 
 const sources = new TurnSources();
 let answerTool;
+let askUserTool;
 let sourceSession;
 async function questionContext($){const context=await captureContext($);if(sourceSession!==context){if(sourceSession)note({p:'reset'});sources.clear();sourceSession=context;}return context;}
 export async function questionSubmit($, e, next) { await questionContext($);sources.submit(e); return next(e); }
 
-export async function questionCall($, e, next, { nativeFallback, off } = {}) {
+export async function questionCall($, e, next, { off, verifiedUserTurn } = {}) {
     const context=await questionContext($);
     if (answerTool && e.tool === answerTool) {
 
@@ -223,7 +233,17 @@ export async function questionCall($, e, next, { nativeFallback, off } = {}) {
       let escalating = false, nativeAnswers, nativeAnnotations,formLease;
       try {
 
-        const receipt = await control($, 'answer', { callId: e.tool_use_id, input: args,context,...(sources.current?.turnId?{turn_id:sources.current.turnId}:{}) });
+        const turnId=sources.current?.turnId;
+        const rawReceipt = await control($, 'answer', { callId: e.tool_use_id, input: args,context,...(turnId?{turn_id:turnId,tool_form:true}:{}) });
+        const {native_request_id:requestId,...receipt}=rawReceipt;
+        if(requestId&&!receipt.replayed){
+          const current=async()=>!next.signal.aborted&&await captureContext($)===context&&sources.current?.turnId===turnId;
+          if(await current()){
+            await presentForwardedQuestion($,context,requestId,receipt.expires_at,current,open=>human($,next,open,context));
+            if(await current())return {result:modelJson(await control($,'get',{request_id:receipt.request_id,context}))};
+          }
+          return {result:modelJson(receipt)};
+        }
 
 
         if (!['ask_user', 'needs_user'].includes(args.action) || receipt.status !== 'awaiting_user' || receipt.replayed || receipt.user_routed !== undefined) return { result: modelJson(receipt) };
@@ -244,43 +264,53 @@ export async function questionCall($, e, next, { nativeFallback, off } = {}) {
         return { deny: 'answer to member q not completed: '                    + modelMessage(error) + (nativeAnswers ? '\n' + JSON.stringify({ request_id: args.request_id, user_answers: nativeAnswers, ...(nativeAnnotations ? { user_annotations: nativeAnnotations } : {}) }) : '') };
       }
     }
-    if (e.tool !== 'AskUserQuestion') return next(e);
+    const explicitUser=!!askUserTool&&e.tool===askUserTool;
+    if(e.tool!=='AskUserQuestion'&&!explicitUser)return next(e);
     if(isNativeForm(e))return next(e);
+    if(e.agentId)return{deny:'nxbridge questions: root session only'};
 
-    if (off?.()) return human($, next, () => next(e), context);
-    const evidence = turnSource(e.agentId, context);
-    let task;
+    if(off?.())return explicitUser?{deny:'nxbridge is disabled in this window'}:human($,next,()=>next(e),context);
+    const turn=sources.current,evidence=turnSource(e.agentId, context);
+    let tasks;
     if(evidence){
-      const turn=sources.current,verified=await verifySource($,evidence,context);
+      const verified=await verifySource($,evidence,context);
       if((await captureContext($))!==context||sources.current!==turn||turn.candidate.evidence!==evidence)return{deny:'origin context changed; old native question canceled'};
-      if(verified)task=evidence.id;else turn.source=undefined;
+      if(verified)tasks=verified.map((id,index)=>id??evidence.ids[index]);else turn.sourceUnverified=true;
     }
-    if (!task) {
+    if(explicitUser||!tasks){
 
       if (!e.agentId && trace.slice(trace.findLastIndex(entry => entry.p === 'reset') + 1).some(entry => entry.id)) { note({ p:'ask', source:false }); try { await call($, 'register', { context, question_diagnostics: trace.slice() }); } catch {} }
-      return askUser($, next, e, context, { nativeFallback });
+      if(await captureContext($)!==context||sources.current!==turn)return{deny:'origin context changed; old native question canceled'};
+      if(explicitUser||verifiedUserTurn?.(context,turn?.turnId))
+        return askUser($,next,e,context,tasks??(turn?.sourceUnverified?[]:undefined),verifiedUserTurn);
     }
-    let requestId, cancelled = false;
+    let requestId;
     try {
-      const created = await control($, 'create', { callId: e.tool_use_id, questions: e.questions, turn_id: sources.current?.turnId, tool_use_id: e.tool_use_id, task_message_id: task,context });
-      requestId = created.request_id;
+      const created = await control($, 'create', { callId:e.tool_use_id,questions:e.questions,turn_id:turn?.turnId,
+        tool_use_id:e.tool_use_id,task_message_id:tasks?.length===1?tasks[0]:undefined,task_message_ids:tasks??(turn?.sourceUnverified?[]:undefined),peer_routing:true,context });
+      requestId=created.request_id;
       const result = created.status === 'pending' ? await wait($, requestId,context) : created;
       if((await captureContext($))!==context)throw new Error('origin context changed');
       if (next.signal.aborted) throw new Error('user interrupted'            );
 
-      if (result.status === 'answered') return answeredResult(e, result, requestId, false);
+      if(result.status==='answered')return answeredResult(e,result,requestId,false);
+      return unansweredResult(e,result);
     } catch (error) {
       if (error.code === 'question_pending') return { deny: modelMessage(error) };
+      if (['unknown_turn_source','room_respondent_required'].includes(error.code)) return { deny: unknownQuestionSource };
       if (next.signal.aborted) throw error;
-      if (requestId) try { await control($, 'cancel', { request_id: requestId,context }); cancelled = true; } catch {}
+      if (requestId) return { deny: 'Member question ' + requestId + ' was saved. The result could not be read. Check its status before re-asking. Keep working.' };
+      if (error.uncertain === true) return { deny: 'Member question delivery is unconfirmed. Check status before re-asking. Keep working.' };
+      return { deny: 'Member question could not be completed. Use SendMessage with [reply] to ask the responsible member. ' + modelMessage(error) };
     }
-    if((await captureContext($))!==context)return{deny:'origin context changed; old native question canceled'};
-
-    return askUser($, next, e, context, { requestId: cancelled ? undefined : requestId, task, nativeFallback });
 }
 
 
-export async function questionStart($) { sources.clear();note({p:'reset'});sourceSession=await captureContext($); answerTool = (await $.tool.register(ANSWER_SPEC)).tool; }
+export async function questionStart($) {
+  sources.clear();note({p:'reset'});sourceSession=await captureContext($);
+  answerTool=(await $.tool.register(ANSWER_SPEC)).tool;
+  askUserTool=(await $.tool.register(ASK_USER_SPEC)).tool;
+}
 export async function questionAppend($, e, result,context) {
       const current=await questionContext($);
       if(context&&current!==context)return;

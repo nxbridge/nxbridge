@@ -4,6 +4,7 @@ export class HumanTurns {
   pending = new WeakMap();
   latest = new WeakMap();
   input = new WeakMap();
+  attestedTurns = new WeakMap();
 
   bound = [];
   takeBound() { const bound = this.bound; this.bound = []; return bound; }
@@ -34,6 +35,7 @@ export class HumanTurns {
 
     if(entry && this.input.get(context)===entry && entry.first===turn && candidate.origin && turn.turnId && candidate.text===turn.text) {
       this.input.delete(context);
+      this.attestedTurns.set(context,turn.turnId);
       return {human_origin:candidate.origin,human_turn_id:turn.turnId,human_input_at:turn.startedAt};
     }
     return {};
@@ -70,6 +72,9 @@ export class HumanTurns {
     const current = this.latest.get(context);
     return !current || current.turnId === turnId;
   }
+  attested(context,turnId) {
+    return !!turnId&&this.attestedTurns.get(context)===turnId&&this.latest.get(context)?.turnId===turnId;
+  }
 
 
 
@@ -85,5 +90,5 @@ export class HumanTurns {
     if (candidate.entry) this.bound.push({ entry: candidate.entry, turnId });
     return true;
   }
-  clear(context) { this.pending.delete(context); this.latest.delete(context); this.input.delete(context); this.bound = []; }
+  clear(context) { this.pending.delete(context); this.latest.delete(context); this.input.delete(context); this.attestedTurns.delete(context); this.bound = []; }
 }

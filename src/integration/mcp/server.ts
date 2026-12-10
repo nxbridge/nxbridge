@@ -31,7 +31,7 @@ import { CODEX_HOOK_TOOL, McpHook } from '../hooks/mcp-hook.js';
 import {claudeRootTool} from '../../hosts/claude/mcp-authority.js';
 import {agyMcpLaunch, requireAgyMcpIdentity} from './agy-session.js';
 import {IMAGE_LIMITS} from '../../media/contracts.js';
-import {NATIVE_REQUEST_TOOL, nativeRequestInput, resolveNativeRequest} from './native-request.js';
+import {NATIVE_REQUEST_TOOL, nativeRequestInput, resolveInlineQuestion, resolveNativeRequest} from './native-request.js';
 import {elicitRoomFormation,formationChooseInput,formationChooseProperties,formationNeeded,prepareMcpFormation} from './room-formation.js';
 import {AGY_TOOL_DESCRIPTIONS,AGY_FIELD_DESCRIPTIONS,READ_FIELD_DESCRIPTIONS,ROOM_FIELD_DESCRIPTIONS,AGY_UNKNOWN_TOOL_MESSAGE} from '../room-copy.js';
 import {PendingProjectionGate} from '../../broker/rooms/pending-projection.js';
@@ -49,16 +49,18 @@ const replyRequestFields={
   required_responders:{type:'array',minItems:1,items:{type:'string'},description:'each listed addressee must reply; otherwise one addressed member is enough'},
 };
 const readSchema=readMessagesSchema.extend({image_refs:imageRefsSchema});
-const askSchema=codexAskSchema.extend({to:z.string().min(1).optional()});
-const agyAskSchema=askSchema.required({to:true});
+const askSchema=codexAskSchema.extend({audience:z.enum(['peer','user']).default('peer'),to:z.string().min(1).optional(),
+  task_message_id:z.string().min(1).optional()});
 const agyAnswerSchema=z.object({request_id:z.string().min(1),action:z.enum(['answer','needs_user']).default('answer'),
   answers:z.record(z.string(),z.object({answers:z.array(z.string()).min(1)}).strict()).optional(),rationale:z.string().min(1)}).strict();
 const readTool={...READ_MESSAGES_TOOL,inputSchema:{...READ_MESSAGES_TOOL.inputSchema,
   properties:{...READ_MESSAGES_TOOL.inputSchema.properties,image_refs:imageRefsJson(READ_FIELD_DESCRIPTIONS.image_refs)}}};
-const askTool={...ASK_TOOL,inputSchema:{...ASK_TOOL.inputSchema,properties:{...ASK_TOOL.inputSchema.properties,to:{type:'string',description:'member name to ask; required in a room'}}}};
+const askTool={...ASK_TOOL,inputSchema:{...ASK_TOOL.inputSchema,properties:{...ASK_TOOL.inputSchema.properties,
+  audience:{type:'string',enum:['peer','user'],default:'peer',description:'peer (default): engineering question to a member. user: decision only the user can make'},
+  to:{type:'string',description:"Member to ask (audience=peer). Omit to ask your verified task giver, or the only other member if the giver is unknown. Otherwise required."},
+  task_message_id:{type:'string',description:'ID of the observed member message that assigned this task, if several messages arrived in this turn'}}}};
 const agyAnswerTool={...ANSWER_TOOL,description:AGY_TOOL_DESCRIPTIONS.answer_question};
-const agyAskTool={...askTool,description:AGY_TOOL_DESCRIPTIONS.ask,
-  inputSchema:{...askTool.inputSchema,properties:{...askTool.inputSchema.properties,to:{type:'string',description:'member name to ask'}},required:['to','questions']}};
+const agyAskTool={...askTool,description:AGY_TOOL_DESCRIPTIONS.ask};
 
 export const MESSAGE_TOOLS=[
   PARTNER_PROFILE_TOOL,
@@ -240,9 +242,22 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
         case'config':value=await brokerCall('config.model',{actor,input:request.params.arguments},{mutation:true});break;
         case'ask':{
           if(host==='claude')throw new BridgeError('unknown_tool','Claude 通过 Mod 路由原生提问。');
-          const args=(host==='agy'?agyAskSchema:askSchema).parse(request.params.arguments);
-          if(host==='codex'&&args.to&&!(await roomCapabilities()).room)throw new BridgeError('room_unavailable','当前协调器未启用房间提问。');
-          value=await brokerCall('question.create',{actor,...args},{mutation:true});break;
+          const {audience,to,...args}=askSchema.parse(request.params.arguments);
+          const questionCall=<T>(method:string,params:Record<string,unknown>)=>brokerCall<T>(method,params,{mutation:true}).catch(error=>{
+            if(error instanceof BridgeError&&error.code==='unknown_method')
+              throw new BridgeError('question_routing_unavailable','当前协调器不支持按受众提问。请重新加载更新后的集成。');
+            throw error;
+          });
+          if(audience==='user'){
+            if(to)throw new BridgeError('invalid_question_target','面向用户的问题不能指定成员。');
+            const receipt=await questionCall<Parameters<typeof resolveInlineQuestion>[1]>('question.user',{actor,...args,version:1,
+              form_supported:host==='codex'&&!!server.getClientCapabilities()?.elicitation?.form});
+            value=await resolveInlineQuestion(server,receipt,(method,params)=>brokerCall(method,{actor:{...actor,callId:actor.callId+':inline'},...params},{mutation:true}),
+              {signal:extra.signal,relatedRequestId:extra.requestId});
+          }else{
+            value=await questionCall('question.peer',{actor,...args,to});
+          }
+          break;
         }
         case'answer_question':{
           if(host==='claude')throw new BridgeError('unknown_tool','Claude 使用 Mod 注册的答题工具。');

@@ -4,7 +4,7 @@ let pending;
 
 
 
-export async function nativeForm($, questions, { timeoutMs } = {}) {
+export async function nativeForm($, questions, { timeoutMs, plainSingle = false } = {}) {
   const first=questions[0];
   if(!first)throw Object.assign(new Error('native form has no questions'),{model_message:'native form returned no full answers'});
   if(pending)throw new Error('nxbridge native form already open');
@@ -12,9 +12,15 @@ export async function nativeForm($, questions, { timeoutMs } = {}) {
   pending=state;
   try{
     state.sessionId=await $.session.id();
-    try{await $.ui.ask(first.question,{header:first.header,options:first.options?.map(option=>option.label),...(first.multiSelect?{multiSelect:true}:{})});}
-    catch(error){if(!state.result)throw error;}
-    if(!state.result)throw Object.assign(new Error('native form result unavailable'),{model_message:'native form returned no full answers'});
+    let answer;
+    try{answer=await $.ui.ask(first.question,{header:first.header,options:first.options?.map(option=>option.label),...(first.multiSelect?{multiSelect:true}:{})});}
+    catch(error){if(state.claimed&&!state.result)throw error;}
+
+    if(!state.result&&plainSingle&&typeof answer==='string'&&answer.trim())
+      return{result:{answers:{[first.question]:answer}}};
+    if(!state.result)throw Object.assign(new Error('native form result unavailable'),{
+      ...(state.claimed?{}:{code:'native_form_incomplete'}),model_message:'native form returned no full answers',
+    });
     return state.result;
   }finally{if(pending===state)pending=undefined;}
 }
