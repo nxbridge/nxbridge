@@ -1024,13 +1024,14 @@ for(const scenario of ['当前资格','成员资格变化','上次 Linux 启动'
     const detached=f.state()?.status_text;
     assert.ok(detached);
     assert.doesNotMatch(JSON.stringify(detached),/自动再试|自动继续|automatically|nxbridge config|room leave|unpair/);
-    const otherRoom=store.rooms.create([peer.id,store.register(registration('agy','另一房间成员')).id]);
+    const otherMember=store.register(registration('agy','另一房间成员'));
+    const otherRoom=await call<{id:string}>('room.create',{peer_ids:[peer.id,otherMember.id],terminal_origin:terminal});
     const rejoined=f.state()?.status_text;
     assert.ok(rejoined);
     assert.ok(rejoined?.zh.includes(`nxbridge room leave --room ${otherRoom.id} --member ${peer.id}`));
     assert.ok(!rejoined.zh.includes(exit));
   }
-  if(!changedScope)broker.config.claudeCommand=undefined;
+  broker.config.claudeCommand=undefined;
   originalVisible=true;t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);await f.pump();
   if(!changedScope){
     const copy=f.state()?.status_text?.zh??'';
@@ -1049,7 +1050,32 @@ for(const scenario of ['当前资格','成员资格变化','上次 Linux 启动'
   assert.equal(store.peer(peer.id).sessionId,peer.sessionId);
   assert.equal(store.rooms.message(originalMessage.id)?.body,originalMessage.body);
   assert.equal(store.rooms.delivery({messageId:originalMessage.id,membershipId:member.id})?.attempts,0);
-  if(!changedScope){
+  if(changedScope){
+    assert.ok(incident);
+    const scope=store.cooperationFor(peer.id)!;
+    assert.notEqual(scope.id,incident.pairId);
+    const official=new ClaudeAdapter(broker.config,broker.home);
+    t.after(()=>official.close());
+
+    f.adapter.observeResumeHandle=proof=>official.observeResumeHandle(proof);
+    t.mock.timers.tick(60000);
+    await life.schedulePairedRecovery(peer.id,false);
+    const recovery=broker.managedRecovery.get(peer.id),refresh=store.setting<OwnedModRefresh>('modReloadRestart:'+peer.id);
+    assert.ok(recovery);
+    assert.notEqual(recovery.id,incident.id);
+    assert.equal(recovery.pairId,scope.id);assert.equal(recovery.membershipId,scope.membershipId);
+    assert.equal(recovery.state,'pending');assert.equal(recovery.launchPark,undefined);
+    assert.equal(recovery.userAuthorization,undefined);
+    assert.equal(refresh?.recoveryId,recovery.id);assert.equal(refresh?.code,'claude_mod_launch_failed');
+    assert.equal(refresh?.roomId,scope.id);assert.equal(refresh?.membershipId,scope.membershipId);
+    assert.equal(f.starts.length,1,'交接只移交恢复权限');
+    const resume=f.seedLaunch;
+    f.adapter.wake=async(...args)=>{await resume(...args);throw new BridgeError('claude_start_pending','等待本次测试恢复的新连接');};
+    await life.schedulePairedRecovery(peer.id,false);
+    assert.equal(f.starts.length,2,'新房间的普通恢复能按额度提交原会话');
+    assert.equal(f.starts.at(-1)?.peer.sessionId,peer.sessionId);
+    assert.equal(f.starts.at(-1)?.affinity?.configHome,broker.home);
+  }else{
     const key='modReloadRestart:'+peer.id,ledger=(store as unknown as {db:{exec:(sql:string)=>void}}).db;
     const official=new ClaudeAdapter(broker.config,broker.home);
     t.after(()=>official.close());

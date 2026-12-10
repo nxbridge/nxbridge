@@ -1635,7 +1635,11 @@ export class BrokerLifecycleCoordinator {
     }else if(!current())return;
     store.transaction(()=>{
       engine.rearm(incident);engine.absent(incident);
-      writeOwnedModRefresh(store,id,{...value,roomId:scope.id,membershipId:scope.membershipId,code:'claude_mod_launch_failed',retryAt:undefined});
+
+      const recovery=this.recoveryIncident(store.peer(id),scope);
+      if(!recovery.ownedModRefreshProjection)store.setSetting(managedRecoveryKey(id),{...recovery,ownedModRefreshProjection:true});
+      writeOwnedModRefresh(store,id,{...value,roomId:scope.id,membershipId:scope.membershipId,recoveryId:recovery.id,
+        code:'claude_mod_launch_failed',retryAt:undefined});
     });
   }
   private modLaunchHold(peer:Peer,opening=false):RuntimeRecoveryHold{

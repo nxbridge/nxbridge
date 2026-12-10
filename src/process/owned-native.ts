@@ -24,24 +24,38 @@ export const isNativeResumeObservation=(value:NativeOwnership|undefined):boolean
 export async function nativeSupervisorAvailable(configHome:string):Promise<boolean>{
   return !!await nativeSupervisorIdentity(configHome);
 }
-export async function nativeSupervisorIdentity(configHome:string,deadline=performance.now()+250):Promise<ProcessIdentity|undefined>{
+export function nativeSupervisorIdentity(configHome:string,deadline=performance.now()+250):Promise<ProcessIdentity|undefined>{
+  return readNativeSupervisorIdentity(configHome,deadline,false);
+}
+
+export function verifyNativeSupervisorIdentity(configHome:string,deadline=performance.now()+250):Promise<ProcessIdentity|undefined>{
+  return readNativeSupervisorIdentity(configHome,deadline,true);
+}
+async function readNativeSupervisorIdentity(configHome:string,deadline:number,requireAbsenceProof:boolean):Promise<ProcessIdentity|undefined>{
   const filename=path.join(configHome,'daemon.status.json');
   const unverified=()=>new BridgeError('claude_session_unverified','Claude 原生管理器登记暂时无法核验，保留当前后台。');
   let value:{supervisorPid?:number;supervisorProcStart?:string;pid?:number;procStart?:string};
   try{value=await readJsonAfterWrite(filename,deadline);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw unverified();}
   if(!value||typeof value!=='object')throw unverified();
-  const supervisor='supervisorPid' in value||'supervisorProcStart' in value;
-  const pid=supervisor?value.supervisorPid:value.pid,generation=supervisor?value.supervisorProcStart:value.procStart;
-  const validGeneration=typeof generation==='string'&&(process.platform==='darwin'?
-    /^[A-Z][a-z]{2} [A-Z][a-z]{2} {1,2}\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(generation)&&Number.isFinite(Date.parse(generation+' UTC')):
-    /^\d+$/.test(generation));
-  if(typeof pid!=='number'||!Number.isSafeInteger(pid)||pid<=0||!validGeneration)throw unverified();
+  const supervisorFields='supervisorPid' in value||'supervisorProcStart' in value;
+  const pid=requireAbsenceProof&&supervisorFields?value.supervisorPid:value.supervisorPid??value.pid;
+  const generation=requireAbsenceProof&&supervisorFields?value.supervisorProcStart:value.supervisorProcStart??value.procStart;
+
+  if(requireAbsenceProof){
+    const validGeneration=typeof generation==='string'&&(process.platform==='darwin'?
+      /^[A-Z][a-z]{2} [A-Z][a-z]{2} {1,2}\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(generation)&&Number.isFinite(Date.parse(generation+' UTC')):
+      /^\d+$/.test(generation));
+    if(typeof pid!=='number'||!Number.isSafeInteger(pid)||pid<=0||!validGeneration)throw unverified();
+  }
+  if(!pid||!generation)return;
   try{
     const identity=await processIdentity(pid);
-    if(['Z','X'].includes(identity.state??''))return;
-    if(!identity.procStart&&!identity.procStartFt)throw unverified();
+    if(requireAbsenceProof){
+      if(['Z','X'].includes(identity.state??''))return;
+      if(!identity.procStart&&!identity.procStartFt)throw unverified();
+    }
     return matchesProcess({procStart:generation},identity)?identity:undefined;
-  }catch(error){if((error as BridgeError).code==='process_missing')return;throw unverified();}
+  }catch(error){if((error as BridgeError).code==='process_missing')return;throw requireAbsenceProof?unverified():error;}
 }
 const file=(home:string,peerId:string)=>path.join(processRegistryDirectory(home),'native-'+peerId+'.json');
 export function nativeOwnership(home:string,peerId:string,options:{includePreviousBoot?:boolean}={}):NativeOwnership|undefined{

@@ -8,16 +8,16 @@ import {readJson,sameDirectory} from '../../shared/files.js';
 import {readJsonAfterWrite} from '../../shared/file-observation.js';
 import {runCli} from '../../process/host-command.js';
 import { prepareOwnedLaunch, recordHostLaunch, selectHostLaunch } from '../host-launch.js';
-import { isStandaloneClaudeImage } from '../host-image.js';
+import { isRenamedWindowsHostImage, isStandaloneClaudeImage } from '../host-image.js';
 import { selectSessionLaunch } from '../session-launch.js';
 import {liveProcess,processIdentity,processAncestors,processArguments,matchesProcess,type ProcessIdentity} from '../../process/process.js';
 import type { CommonHostOps, DeliveryMessage, EffectiveModelProfile, HostRuntimeProbe } from '../host-contract.js';
 import { deliverClaudeInbox, type SessionRecord } from './claude-inbox.js';
 import { ClaudeReplySockets } from './claude-reply-sockets.js';
 import { claudeBackground, claudeBackgroundMode, requireClaudeBackground, CLAUDE_UNRESOLVED_LAUNCH_NOTICE } from './claude-capability.js';
-import { claudeChild, childCall, ensureClaudeChild, findClaudeChild, stopClaudeChild, type ClaudeChildLaunchCause } from './claude-child.js';
+import { claudeChild, childCall, ensureClaudeChild, findClaudeChild, stopClaudeChild, type ClaudeChildLaunchAffinity, type ClaudeChildLaunchCause } from './claude-child.js';
 import {probePeerRuntime} from '../../broker/health/probe.js';
-import { beginNativeLaunch, bindNativeLaunch, captureNativeProcess, failNativeLaunch, forgetNativeOwnership, isNativeResumeObservation, nativeLaunchHandle, nativeOwnership, nativeOwnershipForSession, nativeSupervisorAvailable, nativeSupervisorIdentity, saveNativeOwnership } from '../../process/owned-native.js';
+import { beginNativeLaunch, bindNativeLaunch, captureNativeProcess, failNativeLaunch, forgetNativeOwnership, isNativeResumeObservation, nativeLaunchHandle, nativeOwnership, nativeOwnershipForSession, nativeSupervisorAvailable, nativeSupervisorIdentity, saveNativeOwnership, verifyNativeSupervisorIdentity } from '../../process/owned-native.js';
 import { ownedProcesses, ownedRecordMatchesGeneration, ownedRecordPredatesBoot, predatesLinuxBoot, releaseOwnedProcess, type OwnedProcessRecord } from '../../process/owned-processes.js';
 import { ownedProcessState } from '../../process/process-stop.js';
 import type { NativeOwnership } from '../../process/owned-native.js';
@@ -67,7 +67,7 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
     requireClaudeBackground(this.home,this.config);
     let binding=nativeOwnership(this.home,peer.id,{includePreviousBoot:true});
     if(binding?.phase==='unproven')throw new BridgeError('resume_identity_mismatch','还没核实原会话的恢复条件，未创建另一个后台。');
-    if(this.childMode())return(await ensureClaudeChild(this.home,this.config,peer,beforeLaunch,sourcePermission,beforeCreate,this.modelProfile(peer))).sessionId;
+    if(this.childMode())return(await ensureClaudeChild(this.home,this.config,peer,beforeLaunch,sourcePermission,beforeCreate,{modelProfile:this.modelProfile(peer)})).sessionId;
     const name=`nxbridge-${peer.id}`;
     if(binding?.releasedToUser)throw new BridgeError('process_owned_by_user','该后台会话已经交给用户窗口，未自动恢复。');
     if(binding&&predatesLinuxBoot(binding.bootId)&&binding.phase!=='failed'){
@@ -162,15 +162,16 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
     const registration=claudeRegistration({record,pid:agent.pid},record.messagingSocketPath);registration.endpoint.configHome=directory;
     return{...registration,state:agent.status==='waiting'?'needsHuman':agent.status==='busy'?'busy':'ready'};
   }
-  async wake(peer:Peer,_endpoint?:Endpoint,_signal?:AbortSignal,beforeLaunch?:(cause?:ClaudeChildLaunchCause,workerLaunchId?:string)=>void|Promise<void>,affinity?:{configHome?:string;executable?:string;profileId?:string;modelProfile?:ModelProfile}):Promise<void>{
+  async wake(peer:Peer,_endpoint?:Endpoint,_signal?:AbortSignal,beforeLaunch?:(cause?:ClaudeChildLaunchCause,workerLaunchId?:string)=>void|Promise<void>,affinity?:ClaudeChildLaunchAffinity):Promise<void>{
     this.requireMember(peer);
     requireClaudeBackground(this.home,this.config);
     const previous=nativeOwnership(this.home,peer.id,{includePreviousBoot:true});
     if(previous?.phase==='unproven')throw new BridgeError('resume_identity_mismatch','还没核实原会话的恢复条件，未重复启动。');
     if(this.childMode()||peer.sessionId&&findClaudeChild(this.home,peer.sessionId,[peer.id])){
-      const prepared=this.restartLaunches.get(peer.id);
-      const baseline=affinity?.modelProfile;
-      await ensureClaudeChild(this.home,this.config,peer,beforeLaunch,undefined,undefined,prepared?.sessionId===peer.sessionId?prepared.profile:baseline);
+      const prepared=this.restartLaunches.get(peer.id),restart=prepared?.sessionId===peer.sessionId?prepared:undefined;
+      await ensureClaudeChild(this.home,this.config,peer,beforeLaunch,undefined,undefined,{
+        ...affinity,configHome:affinity?.configHome??restart?.launch.configHome,modelProfile:restart?restart.profile:affinity?.modelProfile,
+      });
       this.restartLaunches.delete(peer.id);return;
     }
     if(previous?.sessionId&&previous.sessionId!==peer.sessionId)throw new BridgeError('session_changed','后台启动记录属于后继会话，未恢复旧会话或覆盖启动记录。');
@@ -242,17 +243,19 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
     const proof=nativeOwnership(this.home,peer.id);
     if(proof)return this.registerNativeHandle(proof);
   }
-  private async officialResumeInventory(proof:NativeOwnership):Promise<NativeAgent[]|undefined>{
-    const supervisor=await nativeSupervisorIdentity(proof.configHome);
-    if(!supervisor)return [];
-    if(!supervisor.image||!path.isAbsolute(supervisor.image)||
-      !/^claude(?:\.exe)?$/i.test(supervisor.name)&&!(process.platform!=='win32'&&isStandaloneClaudeImage(supervisor.image)))return;
+  private async officialResumeInventory(proof:NativeOwnership,requireAbsenceProof=false):Promise<NativeAgent[]|undefined>{
+    const readSupervisor=requireAbsenceProof?verifyNativeSupervisorIdentity:nativeSupervisorIdentity;
+    const supervisor=await readSupervisor(proof.configHome);
+    if(!supervisor)return requireAbsenceProof?[]:undefined;
+    if(!supervisor.image||!path.isAbsolute(supervisor.image))return;
+    const knownImage=process.platform==='win32'?isRenamedWindowsHostImage(supervisor.image,'claude'):isStandaloneClaudeImage(supervisor.image);
+    if(!/^claude(?:\.exe)?$/i.test(supervisor.name)&&!knownImage)return;
 
     const config={...this.config,claudeCommand:undefined,claudeBinary:undefined,claudeHome:proof.configHome};
     const launch=selectHostLaunch('claude',config,{home:this.home,sessionId:proof.sessionId,configHome:proof.configHome,executable:supervisor.image});
     const result:unknown=JSON.parse(await runCli('claude',['agents','--json','--all'],{config,home:this.home,timeout:5000,
       launch:{...launch,executable:{command:supervisor.image,prefix:[]},explicitExecutable:true}}));
-    const current=await nativeSupervisorIdentity(proof.configHome);
+    const current=await readSupervisor(proof.configHome);
     if(current?.pid!==supervisor.pid||current.startedAt!==supervisor.startedAt||current.image!==supervisor.image||
       !Array.isArray(result)||!result.every(agent=>agent&&typeof agent.id==='string'&&typeof agent.sessionId==='string'))return;
     return result;
@@ -260,7 +263,7 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
 
   async observeResumeHandle(proof:NativeOwnership):Promise<{differentSession:boolean;originalAbsent:boolean}|undefined>{
     if(!proof.handle||!proof.sessionId||proof.releasedToUser||proof.phase!=='intent'&&!isNativeResumeObservation(proof))return;
-    const agents=await this.officialResumeInventory(proof);
+    const agents=await this.officialResumeInventory(proof,true);
     if(!agents)return;
     const returned=agents.filter(agent=>agent.id===proof.handle);
     if(returned.length>1)return;
@@ -351,11 +354,18 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
     control?.guard();
     let binding=nativeOwnership(this.home,peer.id,{includePreviousBoot:true});
 
-    if(isNativeResumeObservation(binding)){
-      if(beforeStop||control?.settled)throw new BridgeError('claude_release_pending','未核实恢复回执的进程归属，不能确认原生停止结果。');
+    const observation=isNativeResumeObservation(binding),unverifiedStop=()=>new BridgeError('claude_release_pending','未核实恢复回执的进程归属，不能确认原生停止结果。');
+    if(binding?.phase==='unproven'){
+      if(beforeStop||control?.settled)throw unverifiedStop();
       return;
     }
-    const child=claudeChild(this.home,peer.id)??(peer.sessionId?findClaudeChild(this.home,peer.sessionId,[peer.id]):undefined);if(child){
+    const memberChild=claudeChild(this.home,peer.id);
+    if(observation&&(!memberChild||memberChild.sessionId!==(peer.sessionId??binding?.sessionId))){
+      if(beforeStop||control?.settled)throw unverifiedStop();
+      return;
+    }
+
+    const child=memberChild??(peer.sessionId?findClaudeChild(this.home,peer.sessionId,[peer.id]):undefined);if(child){
       if(beforeStop){
 
         if(predatesLinuxBoot(child.bootId)||child.native&&(await Promise.all([child.native,child.worker,child.wrapper].filter(Boolean).map(identity=>ownedProcessState(identity!)))).every(state=>state==='dead'))return;

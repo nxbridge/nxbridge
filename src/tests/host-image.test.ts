@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
 import { temporaryAlias } from './support/temporary.js';
-import { isStandaloneClaudeImage, relaunchHostImage, updatedHostEntry } from '../hosts/host-image.js';
+import { isRenamedWindowsHostImage, isStandaloneClaudeImage, relaunchHostImage, updatedHostEntry } from '../hosts/host-image.js';
 
 test('原安装自更新后只追随同渠道稳定入口，不借用 PATH、其他安装或越界链接',t=>{
   const root=temporaryAlias(t),old=path.join(root,'Cellar','codex','0.164.0','bin','codex'),current=path.join(root,'Cellar','codex','0.166.0'),opt=path.join(root,'opt');mkdirSync(path.join(current,'bin'),{recursive:true});mkdirSync(opt);writeFileSync(path.join(current,'bin','codex'),'原生入口','utf8');symlinkSync(current,path.join(opt,'codex'),process.platform==='win32'?'junction':'dir');
@@ -14,7 +14,20 @@ test('原安装自更新后只追随同渠道稳定入口，不借用 PATH、其
 test('Claude 官方原生版本目录接续自身入口，任意自定义版本目录不猜测',t=>{
   const root=temporaryAlias(t),versions=path.join(root,'.local','share','claude','versions'),bin=path.join(root,'.local','bin');mkdirSync(versions,{recursive:true});mkdirSync(bin);const current=path.join(versions,'2.1.34');writeFileSync(current,'原生入口','utf8');symlinkSync(current,path.join(bin,'claude'));
   assert.equal(updatedHostEntry(path.join(versions,'2.1.30'),'claude'),path.join(bin,'claude'));assert.equal(updatedHostEntry(path.join(root,'custom','2.1.30'),'claude'),undefined);
+  const deleted=path.join(versions,'2.1.30 (deleted)');
+  assert.equal(relaunchHostImage(deleted,'claude'),path.join(bin,'claude'));
+  assert.equal(isStandaloneClaudeImage(deleted),false);
   assert.equal(relaunchHostImage('C:\\tools\\codex.exe.old.123','codex','win32'),'C:\\tools\\codex.exe');
+});
+
+test('Windows 改名映像的识别与重启入口规范化采用同一精确后缀',()=>{
+  const root='C:\\tools\\',old=root+'CLAUDE.EXE.old.1793751136207';
+  assert.equal(isRenamedWindowsHostImage(old,'claude'),true);
+  assert.equal(relaunchHostImage(old,'claude','win32'),root+'claude.exe');
+  for(const name of ['codex.exe.old.42','claude.exe.old.','claude.exe.old.-1','claude.exe.old.1.exe','myclaude.exe.old.42']){
+    assert.equal(isRenamedWindowsHostImage(root+name,'claude'),false);
+    assert.equal(relaunchHostImage(root+name,'claude','win32'),root+name);
+  }
 });
 
 test('Claude 原生版本号作为映像文件名时只接受官方独立安装路径',()=>{
