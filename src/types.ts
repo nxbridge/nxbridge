@@ -35,6 +35,7 @@ export interface SessionBinding extends WindowIdentity {
   observedAt: number;
   activatedAt?: number;
   lifecycleBoundaryAt?: number;
+  contextStartFloorAt?: number;
 }
 
 export interface ContextRotation {

@@ -410,7 +410,8 @@ export class Store {
       if(!binding?.active||binding.sessionId!==input.sessionId){
 
         const reason=input.contextReason&&input.contextReason!=='unknown'?input.contextReason:binding?.active?binding.transitionReason??'unknown':'unknown';
-        current=this.bindings.activate(window,peer.id,input.sessionId,reason);
+        const contextStartFloorAt=binding?.active?binding.activatedAt??0:0;
+        current=this.bindings.activate(window,peer.id,input.sessionId,reason,contextStartFloorAt);
         if(binding?.active&&binding.sessionId!==input.sessionId){
           this.rotateContext(peer.id,binding,reason);
         }
@@ -418,8 +419,10 @@ export class Store {
       }else{
 
         const now=Date.now(),transitioning=input.host==='claude'&&binding.transitioning&&!input.contextStart;
+        const startAt=input.host==='claude'&&input.contextStart?Math.min(input.boundaryStartedAt??now,now):undefined;
         this.bindings.save({...binding,observedAt:now,transitioning,transitionReason:input.contextStart?undefined:binding.transitionReason,
-          ...(input.host==='claude'&&input.contextStart?{lifecycleBoundaryAt:Math.min(input.boundaryStartedAt??now,now)}:{})});
+
+          ...(startAt===undefined?{}:{lifecycleBoundaryAt:Math.max(binding.lifecycleBoundaryAt??0,startAt),contextStartFloorAt:binding.contextStartFloorAt??binding.lifecycleBoundaryAt??0})});
       }
     }
     for(const old of this.endpoints(peer.id))if(old.active&&old.pid&&(!liveProcess(old.pid)||(old.pid===input.endpoint.pid&&old.mode===input.endpoint.mode&&old.epoch!==input.endpoint.epoch)))this.deactivate(peer.id,old.epoch);
@@ -645,9 +648,9 @@ export class Store {
   });}
   private stageContextEnd(peer:Peer,binding:SessionBinding|undefined,reason:ContextChangeReason,startedAt=Date.now()):boolean{
     if(binding){
-      const now=Date.now();
+      const now=Date.now(),endedAt=Math.min(startedAt,now);
       this.bindings.save({...binding,transitioning:true,transitionReason:reason!=='unknown'?reason:binding.transitionReason??reason,observedAt:now,
-        ...(binding.host==='claude'?{lifecycleBoundaryAt:Math.min(startedAt,now)}:{})});
+        ...(binding.host==='claude'?{lifecycleBoundaryAt:endedAt,contextStartFloorAt:endedAt}:{})});
     }
     this.selections.invalidate(peer.id);this.applyContextEnd?.(peer.id);
     if(this.onContextEnd)this.afterCommit('context_ended',()=>this.onContextEnd?.(peer.id));

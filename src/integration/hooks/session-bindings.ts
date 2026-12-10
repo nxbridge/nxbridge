@@ -37,7 +37,16 @@ export class SessionBindings {
 
   get(key: string): SessionBinding | undefined {
     const r = statement(this.db,'SELECT data FROM window_bindings WHERE key=?').get(key);
-    return r ? JSON.parse(r.data as string) : undefined;
+    if(!r)return;
+    const binding:SessionBinding=JSON.parse(r.data as string);
+    if(binding.host==='claude'&&binding.contextStartFloorAt===undefined){
+      const boundary=binding.lifecycleBoundaryAt;
+
+      const firstStart=binding.active&&!binding.transitioning&&boundary!==undefined&&binding.activatedAt!==undefined&&
+        boundary<binding.activatedAt&&!this.priorSession(binding);
+      binding.contextStartFloorAt=firstStart?0:boundary??0;
+    }
+    return binding;
   }
   current(peerId: string): SessionBinding | undefined {
     const r = statement(this.db,'SELECT data FROM window_bindings WHERE peer_id=? AND active=1').get(peerId);
@@ -50,8 +59,9 @@ export class SessionBindings {
   save(binding: SessionBinding): void {
     statement(this.db,'INSERT INTO window_bindings(key,peer_id,active,data) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET peer_id=excluded.peer_id,active=excluded.active,data=excluded.data').run(binding.key, binding.peerId, Number(binding.active), JSON.stringify(binding));
   }
-  activate(identity: WindowIdentity, peerId: string, sessionId: string, reason: string): SessionBinding {
-    const now=Date.now(),binding: SessionBinding = { ...identity, key: windowKey(identity), peerId, sessionId, epoch: randomUUID(), active: true, transitioning: false, observedAt:now,activatedAt:now };
+  activate(identity: WindowIdentity, peerId: string, sessionId: string, reason: string, contextStartFloorAt=0): SessionBinding {
+    const now=Date.now(),binding: SessionBinding = { ...identity, key: windowKey(identity), peerId, sessionId, epoch: randomUUID(), active: true, transitioning: false, observedAt:now,activatedAt:now,
+      ...(identity.host==='claude'?{contextStartFloorAt}:{}) };
     const previous = this.current(peerId);
     if (previous && previous.key !== binding.key) this.save({ ...previous, active: false });
     this.save(binding);
@@ -59,13 +69,18 @@ export class SessionBindings {
     return binding;
   }
   known(peerId: string, sessionId: string): boolean { return !!statement(this.db,'SELECT 1 FROM session_lineage WHERE peer_id=? AND session_id=? LIMIT 1').get(peerId, sessionId); }
+  private priorSession(binding:SessionBinding):boolean{
+    return !!statement(this.db,'SELECT 1 FROM session_lineage WHERE peer_id=? AND session_id=? AND epoch<>? LIMIT 1').get(binding.peerId,binding.sessionId,binding.epoch);
+  }
   acceptsBoundary(binding:SessionBinding,sessionId:string,startedAt:number,contextStart=false):boolean{
-    if(binding.lifecycleBoundaryAt!==undefined&&startedAt<binding.lifecycleBoundaryAt)return false;
 
-    if(contextStart&&binding.host==='claude'&&binding.sessionId===sessionId)return true;
+    if(contextStart&&binding.host==='claude'&&binding.sessionId===sessionId)return startedAt>=(binding.contextStartFloorAt??binding.lifecycleBoundaryAt??0);
+
+    if(contextStart&&binding.host==='claude'&&binding.transitioning)return startedAt>=(binding.activatedAt??0);
+    if(binding.lifecycleBoundaryAt!==undefined&&startedAt<binding.lifecycleBoundaryAt)return false;
     if(binding.activatedAt===undefined||startedAt>=binding.activatedAt)return true;
 
-    return binding.sessionId===sessionId&&!statement(this.db,'SELECT 1 FROM session_lineage WHERE peer_id=? AND session_id=? AND epoch<>? LIMIT 1').get(binding.peerId,sessionId,binding.epoch);
+    return binding.sessionId===sessionId&&!this.priorSession(binding);
   }
   lineage(peerId: string): {sessionId:string;epoch:string;reason:string;observedAt:number}[] {
     return statement(this.db,'SELECT session_id,epoch,reason,observed_at FROM session_lineage WHERE peer_id=? ORDER BY observed_at,rowid').all(peerId).map(r => ({sessionId:r.session_id as string,epoch:r.epoch as string,reason:r.reason as string,observedAt:Number(r.observed_at)}));
