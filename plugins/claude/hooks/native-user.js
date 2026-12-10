@@ -1,6 +1,7 @@
 import { call } from './mod-control.js';
 import { nativeForm } from './native-form.js';
 import { debugLog } from './errors.js';
+import { questionForm } from './question-form.js';
 
 
 
@@ -10,15 +11,18 @@ import { debugLog } from './errors.js';
 
 const SUPPRESS_MS = 2 * 60_000, WAIT_MS = 60_000, MIN_WAIT_MS = 1_000, QUIET = new Set(['native_request_expired', 'native_request_claimed']);
 const DECLINE_PERMISSION = '都不选（取消这一步）', SUBMIT = '提交', DECLINE_FORM = '拒绝', EMPTY = '留空', TYPE = '输入内容';
+const SAVED_QUESTION = '有问题需要你决定，已保存。在这个窗口里发一句话（比如“继续”），就会弹出完整的问题。';
 const valid = request => request && typeof request === 'object' && typeof request.request_id === 'string' && request.request_id && ['permission', 'form'].includes(request.kind) && Number.isFinite(request.expires_at);
 
 const memberName = value => typeof value?.label === 'string' && value.label.trim() ? value.label.trim() : '房间成员';
 
-export function createNativeUser() { return { requests: undefined, suppressed: new Map(), dismissed: new Set(), open: false }; }
+export function createNativeUser() { return { requests: undefined, questions: undefined, suppressed: new Map(), dismissed: new Set(), open: false }; }
 
 export function observeNativeRequests(state, status) {
   if (!status || typeof status !== 'object') return;
   state.requests = Array.isArray(status.native_requests) ? status.native_requests.filter(valid) : undefined;
+  const memberId=status.self_member_id??status.self?.id??status.self?.member_id;
+  state.questions=memberId&&Array.isArray(status.questions)?status.questions.filter(question=>question?.user_routing?.tool_only&&question.user_routing?.member_id===memberId):undefined;
 }
 
 const handledElsewhere = (state, request) => request.native_form_required === true || state.suppressed.get(request.request_id) === Infinity;
@@ -26,14 +30,18 @@ const handledElsewhere = (state, request) => request.native_form_required === tr
 
 export function nativeRequestsText(state) {
   const now = Date.now(), members = new Map();
+  let fullForm=state.questions?.some(question=>Date.parse(question.expires_at)>now)===true;
   for (const request of state.requests ?? []) {
     if (request.expires_at <= now || handledElsewhere(state, request)) continue;
+    if (request.tool_only) { fullForm=true;continue; }
     const name = memberName(request), entry = members.get(name) ?? { count: 0, earliest: Infinity, dismissed: false };
     members.set(name, { count: entry.count + 1, earliest: Math.min(entry.earliest, request.expires_at), dismissed: entry.dismissed || state.dismissed.has(request.request_id) });
   }
-  return members.size ? [...members].map(([name, { count, earliest, dismissed }]) => dismissed
+  const lines=[...members].map(([name, { count, earliest, dismissed }]) => dismissed
     ? `${name} 有 ${count} 个请求等你确认（你关掉了表单，${Math.max(1, Math.ceil((earliest - now) / 60_000))} 分钟后到期，到期按“取消”处理）`
-    : `${name} 有 ${count} 个请求等你确认，本窗口空闲时会弹出`).join('；') : undefined;
+    : `${name} 有 ${count} 个请求等你确认，本窗口空闲时会弹出`);
+  if(fullForm)lines.unshift(SAVED_QUESTION);
+  return lines.length?lines.join('；'):undefined;
 }
 
 export function nextNativeRequest(state) {
@@ -41,7 +49,7 @@ export function nextNativeRequest(state) {
   const now = Date.now(), live = new Set((state.requests ?? []).map(request => request.request_id));
   for (const [id, until] of state.suppressed) if (until <= now || !live.has(id)) state.suppressed.delete(id);
   for (const id of state.dismissed) if (!live.has(id)) state.dismissed.delete(id);
-  return (state.requests ?? []).find(request => !request.claimed && request.native_form_required !== true && request.expires_at > now + MIN_WAIT_MS && !state.suppressed.has(request.request_id));
+  return (state.requests ?? []).find(request => !request.claimed && request.native_form_required !== true && request.tool_only !== true && request.expires_at > now + MIN_WAIT_MS && !state.suppressed.has(request.request_id));
 }
 export async function popNativeRequest($, state, context, idle) {
   const request = nextNativeRequest(state);
@@ -51,29 +59,39 @@ export async function popNativeRequest($, state, context, idle) {
   catch (error) { debugLog($, 'native request', error); }
   finally { state.open = false; }
 }
-async function handleRequest($, state, context, request, idle) {
-  const id = request.request_id, suppress = () => { state.suppressed.set(id, Date.now() + SUPPRESS_MS); };
+export function presentForwardedQuestion($, context, requestId, expiresAt, current, show) {
+  return handleRequest($, undefined, context, { request_id:requestId, expires_at:Date.parse(expiresAt) }, current, show);
+}
+async function handleRequest($, state, context, request, current, show) {
+  const id = request.request_id, suppress = () => { state?.suppressed.set(id, Date.now() + SUPPRESS_MS); };
   let claim;
   try { claim = await call($, 'native-user-claim', { context, request_id: id }); }
   catch (error) { if (QUIET.has(error?.code)) { suppress(); return; } throw error; }
   const lease = claim?.lease, member = memberName(claim?.label ? claim : request);
   if (typeof lease !== 'string' || !lease) { suppress(); return; }
+  if (claim.tool_only && !show) { await settle($, context, id, lease, undefined); return; }
   const form = buildForm(claim, member), wait = Math.min((Number(claim.expires_at) || request.expires_at) - Date.now(), WAIT_MS);
 
-  if (!form) { await settle($, context, id, lease, undefined, 'unrenderable'); state.suppressed.set(id, Infinity); return; }
+  if (!form) { await settle($, context, id, lease, undefined, 'unrenderable'); state?.suppressed.set(id, Infinity); return; }
 
-  if (!idle() || wait < MIN_WAIT_MS) { await settle($, context, id, lease, undefined); suppress(); return; }
-  let answers;
-  try { answers = (await nativeForm($, form.questions, { timeoutMs: wait }))?.result?.answers; } catch {}
-  const decision = answers && typeof answers === 'object' ? form.interpret(answers) : undefined;
+  if (!await current() || wait < MIN_WAIT_MS) { await settle($, context, id, lease, undefined); suppress(); return; }
+  let result;
+  const open=()=>nativeForm($, form.questions, { timeoutMs: wait, plainSingle: !!claim.question_items && claim.tool_only === false });
+  try { result = (await (show ? show(open) : open()))?.result; }
+  catch (error) {
+    if (claim.question_items && error?.code === 'native_form_incomplete') {
+      await settle($, context, id, lease, undefined, 'unrenderable'); state?.suppressed.set(id, Infinity); return;
+    }
+  }
+  const decision = result?.answers && (!show || await current()) ? (claim.question_items ? form.interpret(result) : form.interpret(result.answers)) : undefined;
   await settle($, context, id, lease, decision);
 
-  if (!decision) { suppress(); state.dismissed.add(id); }
+  if (!decision) { suppress(); state?.dismissed.add(id); }
 }
 
 async function settle($, context, id, lease, decision, reason) {
   try {
-    if (decision) await call($, 'native-user-answer', { context, request_id: id, lease, action: decision.action, ...(decision.content ? { content: decision.content } : {}) });
+    if (decision) await call($, 'native-user-answer', { context, request_id: id, lease, ...decision });
     else await call($, 'native-user-release', { context, request_id: id, lease, ...(reason ? { reason } : {}) });
   } catch (error) { if (!QUIET.has(error?.code)) throw error; }
 }
@@ -84,6 +102,7 @@ const intro = (claim, title) => [title, typeof claim.title === 'string' ? claim.
 const header = text => [...String(text)].slice(0, 12).join('');
 export function buildForm(claim, member) {
   if (!claim || typeof claim !== 'object') return undefined;
+  if (claim.kind === 'form' && claim.question_items) return questionForm(claim.question_items, claim.question_intro);
   return claim.kind === 'permission' ? permissionForm(claim, member) : claim.kind === 'form' ? fieldsForm(claim, member) : undefined;
 }
 

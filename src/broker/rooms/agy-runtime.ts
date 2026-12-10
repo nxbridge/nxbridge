@@ -228,24 +228,25 @@ export class AgyRoomRuntime {
     return{kind:'unique',origin:distinctLive.values().next().value!};
   }
 
-  userOrigin(peerId:string):AgyUserOrigin|undefined{
+  private submittedPrompt(peerId:string,allowPaused=false){
     const room=this.store.cooperationFor(peerId),entry=room&&this.live.get(room.id);
-    const route=entry?.opened.route;
-    if(route?.memberId!==peerId||!this.current(route)||!entry?.active)return;
-    const resolved=this.resolveActiveOrigin(route.roomId,entry.active);
-    return resolved.kind==='unique'?resolved.origin:undefined;
+    const route=entry?.opened.route,active=entry?.active,submittedAt=active?.submittedAt;
+    if(!room||!route||!active||submittedAt===undefined||route.memberId!==peerId||route.membershipId!==room.membershipId||!this.current(route,allowPaused))return;
+    const endpoint=this.store.endpoint(peerId);
+    if(endpoint&&endpoint.runtimeId!==route.generation||this.adapter.promptInProgress&&!this.adapter.promptInProgress(route,active.originMessageId))return;
+    return{route,active,submittedAt};
+  }
+
+  activeTaskProvenance(peerId:string):{messageIds:readonly string[];user:OriginResolution}|undefined{
+    const current=this.submittedPrompt(peerId);
+    if(current)return{messageIds:current.active.confirmedMessageIds.slice(),user:this.resolveActiveOrigin(current.route.roomId,current.active)};
   }
 
 
   activeDelivery(peerId:string):AgyActiveDelivery|undefined{
-    const room=this.store.cooperationFor(peerId),entry=room&&this.live.get(room.id);
-    const route=entry?.opened.route,active=entry?.active;
-    if(!room||!route||!active||active.submittedAt===undefined)return;
-    if(route.memberId!==peerId||route.membershipId!==room.membershipId)return;
-    if(!this.current(route,true))return;
-    const endpoint=this.store.endpoint(peerId);
-    if(endpoint&&endpoint.runtimeId!==route.generation)return;
-    if(this.adapter.promptInProgress&&!this.adapter.promptInProgress(route,active.originMessageId))return;
+    const current=this.submittedPrompt(peerId,true);
+    if(!current)return;
+    const {route,active,submittedAt}=current;
     const progress=this.adapter.turnProgress(route);
     const midturnOffered:AgyActiveDeliveryCopy[]=[];
     const midturnObserved:AgyActiveDeliveryCopy[]=[];
@@ -261,14 +262,13 @@ export class AgyRoomRuntime {
       membershipId:route.membershipId,
       sessionId:route.sessionId,
       generation:route.generation,
-      startedAt:active.submittedAt,
+      startedAt:submittedAt,
       ...(progress?{progress:{...progress}}:{}),
       initialClaims:active.initialClaims.map(copy=>({...copy})),
       midturnOffered,
       midturnObserved,
     };
   }
-
   handoffReady():boolean{
     return !this.jobs.size&&!this.closes.size&&[...this.live.values()].every(entry=>entry.opened.state==='ready'||entry.opened.state==='offline');
   }

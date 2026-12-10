@@ -18,11 +18,17 @@ interface Pending extends RequestInput {
   membershipId:string;
   lease?:FormLease;
   nativeFormRequired?:true;
+  settle?:(decision:AgyNativeDecision)=>void;
   finish(value:AgyNativeDecision|undefined):void;
 }
 
 const FORM_LEASE_MS=60_000;
 const expired=()=>new BridgeError('native_request_expired','原生请求已结束，或当前窗口的表单租约已失效。');
+
+export function sameUserOrigin(a:UserWindowOrigin,b:UserWindowOrigin):boolean{
+  return a.peerId===b.peerId&&a.sessionId===b.sessionId&&a.endpointEpoch===b.endpointEpoch&&
+    a.bindingEpoch===b.bindingEpoch&&a.membershipId===b.membershipId;
+}
 
 export function currentUserMembership(store:Store,origin:UserWindowOrigin,roomId:string):string|undefined{
   const peer=store.getPeer(origin.peerId),room=store.cooperationFor(origin.peerId);
@@ -66,13 +72,13 @@ export class NativeRoomUser implements AgyNativeUserPort {
   constructor(private readonly store:Store,private readonly announce:(origin:AgyUserOrigin,id:string)=>void,
     private readonly ended?:(origin:AgyUserOrigin,id:string,roomId:string)=>void){}
 
-  present(input:RequestInput):Promise<AgyNativeDecision|undefined>{
+  present(input:RequestInput,settle?:(decision:AgyNativeDecision)=>void):Promise<AgyNativeDecision|undefined>{
     const remaining=input.expiresAt-Date.now();
     if(this.closed||input.signal.aborted||remaining<=0)return Promise.resolve(undefined);
     const membershipId=this.currentMembership(input.origin,input.request.route.roomId);
     if(!membershipId)return Promise.resolve(undefined);
     return new Promise(resolve=>{
-      const id=randomUUID();
+      const id=input.questionPresentation?.requestId??randomUUID();
       const finish=(value:AgyNativeDecision|undefined)=>{
         if(!this.pending.delete(id))return;
         clearTimeout(timer);
@@ -83,7 +89,7 @@ export class NativeRoomUser implements AgyNativeUserPort {
       const cancel=()=>finish(undefined);
       const timer=setTimeout(cancel,remaining);
       timer.unref();
-      this.pending.set(id,{...input,id,membershipId,finish});
+      this.pending.set(id,{...input,id,membershipId,finish,settle});
       input.signal.addEventListener('abort',cancel,{once:true});
       try{this.announce(input.origin,id);}catch{cancel();}
     });
@@ -93,9 +99,13 @@ export class NativeRoomUser implements AgyNativeUserPort {
     return currentUserMembership(this.store,origin,roomId);
   }
 
+  private current(entry:Pending,now:number):boolean{
+    return !entry.signal.aborted&&entry.expiresAt>now&&
+      this.currentMembership(entry.origin,entry.request.route.roomId)===entry.membershipId;
+  }
+
   private active(entry:Pending,now:number):boolean{
-    if(!entry.signal.aborted&&entry.expiresAt>now&&
-      this.currentMembership(entry.origin,entry.request.route.roomId)===entry.membershipId)return true;
+    if(this.current(entry,now))return true;
     entry.finish(undefined);
     return false;
   }
@@ -127,10 +137,12 @@ export class NativeRoomUser implements AgyNativeUserPort {
         requested_schema:{type:'object' as const,properties:{option:{type:'string',title:PERMISSION_FIELD_TITLE,enum:options.map(option=>option.id),
           enumNames:permissionOptionLabels(request.options)}},required:['option'],additionalProperties:false}};
     }
-    return{...base,kind:request.kind,message:request.message,requested_schema:request.requestedSchema};
+    return{...base,kind:request.kind,message:request.message,requested_schema:request.requestedSchema,
+      ...(entry.questionPresentation?{tool_only:entry.questionPresentation.toolOnly===true}:{}),
+      ...(request.questionItems?{question_items:request.questionItems,question_intro:request.questionIntro}:{})};
   }
 
-  answer(actor:Actor,input:{request_id:string;lease:string;action:'accept'|'decline'|'cancel';content?:Record<string,unknown>}):{applied:true}{
+  answer(actor:Actor,input:{request_id:string;lease:string;action:'accept'|'decline'|'cancel';content?:Record<string,unknown>;annotations?:Record<string,unknown>}):{applied:true}{
     const entry=this.leased(actor,input.request_id,input.lease);
     if(input.action==='cancel')throw new BridgeError('invalid_answer','关闭原生表单时请释放租约，保留待回答的请求。');
     let decision:AgyNativeDecision;
@@ -143,18 +155,26 @@ export class NativeRoomUser implements AgyNativeUserPort {
         decision={kind:'permission',outcome:'selected',optionId:option};
       }
     }else if(input.action==='decline')decision={kind:'form',action:'decline'};
-    else decision={kind:'form',action:'accept',content:(input.content??{}) as Record<string,AgyFormValue>};
+    else decision={kind:'form',action:'accept',content:(input.content??{}) as Record<string,AgyFormValue>,
+      ...(entry.request.questionItems&&input.annotations?{annotations:input.annotations}:{})};
 
 
     decisionResult(entry.request,decision);
+    entry.settle?.(decision);
     entry.finish(decision);
     return{applied:true};
   }
 
-  release(actor:Actor,id:string,lease:string,reason?:'unrenderable'):{pending:true}{
+  release(actor:Actor,id:string,lease:string,reason?:'unrenderable'):{pending:boolean}{
     const entry=this.get(actor,id,Date.now());
 
     if(entry.lease?.id!==lease)throw expired();
+    if(reason==='unrenderable'&&entry.request.kind==='form'&&entry.settle){
+      const decision={kind:'form',action:'cancel',unrenderable:true} as const;
+      entry.settle(decision);
+      entry.finish(decision);
+      return{pending:false};
+    }
     delete entry.lease;
     if(reason==='unrenderable'){
       entry.nativeFormRequired=true;
@@ -163,14 +183,24 @@ export class NativeRoomUser implements AgyNativeUserPort {
     return{pending:true};
   }
 
+  private requestStatus(entry:Pending,now:number){
+    const member=this.store.getPeer(entry.request.route.memberId);
+    return{request_id:entry.id,kind:entry.request.kind,label:member?roomMemberName(member):'Gemini',expires_at:entry.expiresAt,
+      claimed:!!entry.lease&&entry.lease.expiresAt>now,...(entry.nativeFormRequired?{native_form_required:true}:{}),
+      ...(entry.questionPresentation?.toolOnly?{tool_only:true}:{})};
+  }
+
+
+  snapshot(peerId:string){
+    const now=Date.now();
+    return[...this.pending.values()].filter(entry=>entry.origin.peerId===peerId&&this.current(entry,now))
+      .map(entry=>this.requestStatus(entry,now));
+  }
+
   status(peerId:string){
     const now=Date.now();
     return[...this.pending.values()].filter(entry=>entry.origin.peerId===peerId&&this.active(entry,now))
-      .map(entry=>{
-        const member=this.store.getPeer(entry.request.route.memberId);
-        return{request_id:entry.id,kind:entry.request.kind,label:member?roomMemberName(member):'Gemini',expires_at:entry.expiresAt,
-          claimed:!!entry.lease&&entry.lease.expiresAt>now,...(entry.nativeFormRequired?{native_form_required:true}:{})};
-      });
+      .map(entry=>this.requestStatus(entry,now));
   }
 
   close():void{

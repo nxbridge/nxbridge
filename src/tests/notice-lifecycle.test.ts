@@ -24,6 +24,36 @@ for(const blocker of ['startup','hosting'] as const)test('主动健康提醒按�
 
 const availability=(blocked:boolean)=>({state:blocked?'blocked' as const:'reachable' as const,reasons:blocked?['隔离故障']:[],checked_at:Date.now()});
 
+for(const otherAction of [false,true])test('已准入混合批次按当前原生请求核验续跑，并保留其他行动：'+otherAction,t=>{
+  const f=fixture(t),room=f.store.rooms.create([f.c.id,f.x.id]);
+  let pending=true,inMod=false,reads=0;
+  const health=new DeliveryHealth(f.store,recipient=>{
+    assert.equal(recipient,f.x.id);reads++;
+    return{scope:'native-room-scope',visible:()=>pending&&!inMod};
+  });
+  health.enqueue(room.id,f.x.id,{id:'info',kind:'room:delivery_terminal',tier:otherAction?4:3,scope:'ordinary-health-scope',state:'pending',message:'其他事实'});
+  health.enqueue(room.id,f.x.id,{id:'native',kind:'room:native_user',tier:4,scope:'native-room-scope',state:'pending',message:'用户请求'});
+  health.enqueue(room.id,f.x.id,{id:'unrelated',kind:'explicit_recovery',tier:4,readyOnly:true,scope:'ordinary-health-scope',state:'pending',message:'另一批行动'});
+  const batch=health.prepare(room.id,f.x.id,'info','ordinary-health-scope')!;
+  assert.deepEqual(batch.componentIds,['info','native']);
+  assert.equal(health.noticeState(room.id,f.x.id,'native'),'unknown');
+  reads=0;
+  const writes=t.mock.method(f.store,'setSetting');
+  assert.equal(health.recordedCanWake(room.id,f.x.id,'unrelated'),true);
+  assert.equal(reads,0,'其他批次的原生分量不能触发快照读取');
+  assert.equal(health.recordedCanWake(room.id,f.x.id,batch.id),true);
+  inMod=true;
+  assert.equal(health.recordedCanWake(room.id,f.x.id,batch.id),otherAction);
+  assert.equal(health.recordedCanWake(room.id,f.x.id,'native'),false);
+  inMod=false;
+  assert.equal(health.recordedCanWake(room.id,f.x.id,batch.id),true);
+  pending=false;
+  assert.equal(health.recordedCanWake(room.id,f.x.id,batch.id),otherAction);
+  assert.equal(health.recordedCanWake(room.id,f.x.id,'native'),false);
+  assert.equal(health.noticeState(room.id,f.x.id,'native'),'unknown');
+  assert.equal(writes.mock.callCount(),0,'续跑判断只读取快照，不能重新准入或结算通知');
+});
+
 test('未上报 revision 的旧 Mod 获取已准入正文，继续遵守统一一分钟闸门',async t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),actor={host:'claude',sessionId:'c',callId:'legacy-monitor'};

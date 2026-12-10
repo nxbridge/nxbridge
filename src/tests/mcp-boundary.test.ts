@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { serveMcp } from '../integration/mcp/server.js';
 import { agyMcpLaunch, agyMcpServer, type AgyMcpIdentity } from '../integration/mcp/agy-session.js';
@@ -17,7 +18,7 @@ import type { Peer } from '../types.js';
 import {CLAUDE_PARTNER_INSTRUCTIONS,CODEX_MCP_INSTRUCTIONS} from '../integration/instructions.js';
 import { temporary } from './support/temporary.js';
 
-async function mcp(t:TestContext,kind:Peer['kind'],options:{host?:'claude'|'codex';disabled?:boolean;enabled?:boolean;hookReceipt?:boolean;room?:boolean;toolError?:BridgeError;sendResult?:unknown;selectionError?:BridgeError;foreground?:boolean;form?:boolean}={}){
+async function mcp(t:TestContext,kind:Peer['kind'],options:{host?:'claude'|'codex';disabled?:boolean;enabled?:boolean;hookReceipt?:boolean;room?:boolean;toolError?:BridgeError;sendResult?:unknown;selectionError?:BridgeError;foreground?:boolean;form?:boolean;questionReceipt?:unknown}={}){
   const home=temporary(t),before={NXBRIDGE_HOME:process.env.NXBRIDGE_HOME,CODEX_HOME:process.env.CODEX_HOME};
   process.env.NXBRIDGE_HOME=home;process.env.CODEX_HOME=path.join(home,'codex');
   t.after(()=>{for(const [key,value]of Object.entries(before))if(value===undefined)delete process.env[key];else process.env[key]=value;});
@@ -37,6 +38,8 @@ async function mcp(t:TestContext,kind:Peer['kind'],options:{host?:'claude'|'code
       return Object.hasOwn(options,'sendResult')?options.sendResult:{status:'queued',persisted:true,message_id:'accepted-message'};
     }
     if(method==='pair.selection.resolve'&&options.selectionError)throw options.selectionError;
+    if(method==='question.user')return options.questionReceipt;
+    if(method==='question.user.submit')return{request_id:params.request_id,status:'answered'};
     if(method==='hook.client.mcp')return{output:{hookSpecificOutput:{hookEventName:'PostToolUse',additionalContext:'隐藏 hook 输出'}},...(options.hookReceipt?{receipt:'receipt-after-send'}:{})};
     return{ok:true};
   });
@@ -58,6 +61,22 @@ for(const form of [false,true])test('MCP 初始化后不等模型调用就上报
 
 const roomSendArgs={message:'转发截图',to:['王工','nxbridge:agy'],in_reply_to:'74e8ab12',close_topic:true,image_refs:['#1']};
 const roomSendMeta={threadId:'root',sessionId:'root','x-codex-turn-metadata':{turn_id:'native-turn'}};
+
+test('Codex 显式用户问题通过本连接弹表单，后台回执直接返回且租约不进入模型结果',async t=>{
+  const inline_form={lease:'inline-lease',expires_at:Date.now()+60_000,message:'请选择',requested_schema:{type:'object',
+    properties:{choice:{type:'string',enum:['甲','乙']}},required:['choice'],additionalProperties:false}};
+  const input={audience:'user',questions:[{id:'choice',header:'任务',question:'请选择'}]};
+  const f=await mcp(t,'root',{form:true,questionReceipt:{request_id:'q-user',status:'awaiting_user',inline_form}});
+  let shown=0;
+  f.client.setRequestHandler(ElicitRequestSchema,request=>{shown++;assert.equal(request.params.message,'请选择');return{action:'accept',content:{choice:'乙'}};});
+  const result=await f.client.callTool({name:'ask',arguments:input,_meta:roomSendMeta});
+  assert.equal(shown,1);
+  assert.doesNotMatch(JSON.stringify(result),/inline-lease/);
+  const created=f.calls.find(call=>call.method==='question.user')?.params;
+  assert.equal(created.version,1);assert.equal(created.form_supported,true);assert.equal(created.actor.turnId,'native-turn');
+  assert.deepEqual(f.calls.find(call=>call.method==='question.user.submit')?.params.content,{choice:'乙'});
+  assert.equal(f.calls.some(call=>call.method==='question.create'),false);
+});
 
 test('真实 MCP 错误只带模型说明，中文界面原因不进入模型结果',async t=>{
   const toolError=Object.assign(new BridgeError('unknown_room_member','房间中没有这个成员'),
@@ -239,10 +258,17 @@ test('Gemini 先列出房间工具，每次调用按实际进程和原生房间�
     assert.deepEqual(calls.find(call=>call.method===method)?.params,{actor:identity.actor,...input});
   }
   const ask={to:'王工',questions:[{id:'q',header:'标题',question:'是否完成？'}]};
-  assert.equal((await invoke('ask',{questions:ask.questions})).isError,true);
+  assert.notEqual((await invoke('ask',{questions:ask.questions})).isError,true);
   assert.notEqual((await invoke('ask',ask)).isError,true);
-  assert.equal(calls.filter(call=>call.method==='question.create').length,1);
-  assert.equal(calls.find(call=>call.method==='question.create')?.params.to,ask.to);
+  const asks=calls.filter(call=>call.method==='question.peer');
+  assert.equal(asks.length,2);
+  assert.equal(asks[0]?.params.to,undefined);
+  assert.equal(asks[1]?.params.to,ask.to);
+  assert.notEqual((await invoke('ask',{audience:'user',questions:ask.questions})).isError,true);
+  const human=calls.find(call=>call.method==='question.user')?.params;
+  assert.equal(human.form_supported,false);
+  assert.equal(human.version,1);
+  assert.equal(calls.some(call=>call.method==='question.user.submit'),false);
   const escalation={request_id:'request',action:'needs_user',rationale:'需要人处理'};
   assert.notEqual((await invoke('answer_question',escalation)).isError,true);
   assert.deepEqual(calls.filter(call=>call.method==='question.answer').at(-1)?.params,{actor:identity.actor,input:escalation});
@@ -281,6 +307,15 @@ for(const [label,entry] of [['CLI',CLI_PATH],['stdio',path.join(PACKAGE_ROOT,'di
         return{actor,peer:{id:actor.memberId,host:'agy',sessionId},route:{...scope,sessionId,generation:'native-process'}};
       }
       if(method==='messages.pending-hint')return{};
+      if(method==='question.peer'){
+        assert.equal((params as any).actor.memberId,scope.memberId);assert.equal((params as any).to,'Claude');
+        return{request_id:'peer-q',status:'pending'};
+      }
+      if(method==='question.user'){
+        assert.equal((params as any).actor.memberId,scope.memberId);assert.equal((params as any).version,1);
+        assert.equal((params as any).form_supported,false);
+        return{request_id:'user-q',status:'pending',forwarding_member_id:'claude'};
+      }
       assert.equal(method,'status');assert.deepEqual(params,{actor,model_view:true});
       return{capabilities:{room:true,images:true},self_member_id:actor.memberId};
     });
@@ -296,6 +331,11 @@ for(const [label,entry] of [['CLI',CLI_PATH],['stdio',path.join(PACKAGE_ROOT,'di
       assert.notEqual(result.isError,true);
       assert.equal(ids.length,1);
       assert.notEqual(ids[0],process.pid);
+      const questions=[{id:'choice',header:'范围',question:'用户选择哪个范围？'}];
+      assert.notEqual((await client.callTool({name:'ask',arguments:{to:'Claude',questions}})).isError,true);
+      const routed=await client.callTool({name:'ask',arguments:{audience:'user',questions}}) as {isError?:boolean;content:{text:string}[]};
+      assert.equal(JSON.parse(routed.content[0]!.text).forwarding_member_id,'claude');
+      assert.equal(ids.length,3,'每次 stdio 工具调用重新核验运行身份');
     }finally{await client.close();await backend.close();}
   });
 

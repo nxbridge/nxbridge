@@ -5,7 +5,7 @@ export interface TurnEndStats {
   startedAt:number;covered:boolean;actions:number;workTools:number;lastWorkAt?:number;
   partnerDriven?:boolean;partnerMessageIds?:string[];
 }
-interface TurnTrace extends TurnEndStats {scope:string;turnId:string;items:Set<string>;completed?:boolean}
+interface TurnTrace extends TurnEndStats {scope:string;turnId:string;items:Set<string>;completed?:boolean;observedMessages?:Set<string>}
 export const turnNativeScope=(peer:Peer,endpoint:Endpoint)=>JSON.stringify([peer.sessionId,endpoint.address,endpoint.epoch,endpoint.bindingEpoch,endpoint.pid,endpoint.procStart]);
 const plain=new Set(['userMessage','agentMessage','reasoning','functionCallOutput']);
 const tools=/^(?:commandExecution|fileChange|webSearch|imageGeneration|imageView|computerCall|sleep|toolSearch|.*ToolCall|functionCall|customToolCall)$/;
@@ -18,15 +18,21 @@ export class TurnEndEvidence {
   prune(peers:ReadonlyMap<string,unknown>):void{
     for(const records of [this.traces,this.partners])for(const id of records.keys())if(!peers.has(id))records.delete(id);
   }
+  private begin(peer:Peer,endpoint:Endpoint,turnId:string,covered:boolean):void{
+    const scope=turnNativeScope(peer,endpoint),previous=this.traces.get(peer.id);
+    if(previous?.scope===scope&&previous.turnId===turnId)return;
+    const value:TurnTrace={scope,turnId,startedAt:Date.now(),covered,actions:0,workTools:0,items:new Set()};
+    const partner=this.partners.get(peer.id);this.partners.delete(peer.id);
+    if(partner?.scope===scope&&partner.turnId===turnId){value.partnerDriven=true;value.partnerMessageIds=partner.ids;}
+    this.traces.set(peer.id,value);
+  }
+
+  startedFromHook(peer:Peer,endpoint:Endpoint,turnId:string):void{this.begin(peer,endpoint,turnId,false);}
   observe(peer:Peer,endpoint:Endpoint,message:RpcMessage):void {
     const p=message.params??{},turnId=p.turn?.id??p.turnId,method=message.method;
     let value=this.traces.get(peer.id);
     if(method==='turn/started'&&typeof turnId==='string'){
-      if(value?.turnId===turnId&&value.scope===turnNativeScope(peer,endpoint))return;
-      value={scope:turnNativeScope(peer,endpoint),turnId,startedAt:Date.now(),covered:true,actions:0,workTools:0,items:new Set()};
-      const partner=this.partners.get(peer.id);this.partners.delete(peer.id);
-      if(partner?.scope===value.scope&&partner.turnId===turnId){value.partnerDriven=true;value.partnerMessageIds=partner.ids;}
-      this.traces.set(peer.id,value);return;
+      this.begin(peer,endpoint,turnId,true);return;
     }
     if(!value||value.scope!==turnNativeScope(peer,endpoint)||turnId&&value.turnId!==turnId||value.completed)return;
     if(method==='error'){value.covered=false;return;}
@@ -50,6 +56,16 @@ export class TurnEndEvidence {
     if(value?.scope===scope&&value.turnId===turnId){value.partnerDriven=true;value.partnerMessageIds=messageIds;}
     else this.partners.set(peer.id,{scope,turnId,ids:messageIds});
   }
+  observedMessage(peer:Peer,endpoint:Endpoint,turnId:string,id:string):void{
+    const value=this.traces.get(peer.id);
+    if(value?.scope!==turnNativeScope(peer,endpoint)||value.turnId!==turnId||value.completed)return;
+    (value.observedMessages??=new Set()).add(id);
+  }
+  currentTaskMessages(peer:Peer,endpoint:Endpoint,turnId:string):readonly string[]{
+    const value=this.traces.get(peer.id);
+    return value?.scope===turnNativeScope(peer,endpoint)&&value.turnId===turnId&&!value.completed?
+      [...value.observedMessages??[]]:[];
+  }
   sent(peer:Peer,endpoint:Endpoint):void {
     const value=this.traces.get(peer.id);
 
@@ -62,6 +78,6 @@ export class TurnEndEvidence {
       ...(value.lastWorkAt!==undefined?{lastWorkAt:value.lastWorkAt}:{}),...(value.partnerDriven?{partnerDriven:true,partnerMessageIds:value.partnerMessageIds}: {})};
   }
   disconnected(address:string,peers:Peer[],endpoint:(peer:Peer)=>Endpoint|undefined):void {
-    for(const peer of peers){const current=endpoint(peer),trace=this.traces.get(peer.id);if(current?.address===address){this.partners.delete(peer.id);if(trace)trace.covered=false;}}
+    for(const peer of peers){const current=endpoint(peer),trace=this.traces.get(peer.id);if(current?.address===address){this.partners.delete(peer.id);if(trace){trace.covered=false;trace.observedMessages?.clear();}}}
   }
 }

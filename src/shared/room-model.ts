@@ -166,3 +166,16 @@ export interface RoomTopicRelease {
   membershipIds?:readonly string[];
   nextReleaseAt?:number|null;
 }
+
+
+export function isPassiveRoomCopy({message,delivery}:{
+  message:Pick<RoomMessage,'intent'|'broadcast'>;
+  delivery:Pick<RoomDelivery,'addressed'|'replyRequired'>;
+}):boolean{
+  return !delivery.addressed&&!delivery.replyRequired&&
+    message.intent!=='operator'&&(!message.broadcast||message.intent==='close');
+}
+
+
+export const PASSIVE_ROOM_COPY_SQL=
+  "d.addressed=0 AND d.reply_required=0 AND m.intent<>'operator' AND (m.broadcast=0 OR m.intent='close')";

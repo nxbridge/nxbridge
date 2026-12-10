@@ -17,7 +17,7 @@ const peerFamilies=[
   'codexWake','communicationTips','communicationTurn','completionWakeBudget','cooperation','cooperationUnpaired',
   'daemonContinuity','embeddedWake','functionalDelivery','healthNoticeAdmission','hookCallFailure','idleNotice',
   'integration','legacyTakeoverReturned','managedLaunchSourceReported','memberRuleDelivery','memberRulesAdoption','modReceiptDiagnostic','modReload','ownedClaudePolicy','pairChange','pairIssues',
-  'partnerProfile','pendingHintTurn','providerRecovery','recoveryRevision','replyContract','roomFormationActivation','runtimeIncident',
+  'partnerProfile','pendingHintTurn','providerRecovery','questionHumanTurn','recoveryRevision','replyContract','roomFormationActivation','runtimeIncident',
   'subagentCompletions','transportMigration','turnEndFact','turnEndForeground','turnEndIntervention',
   'turnEndOrigins','turnEndStop','roomDeliveryStatus','roomCodexWake','roomBatchHookBoundary',
 ] as const;

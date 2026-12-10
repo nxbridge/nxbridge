@@ -732,7 +732,8 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     this.hookWorkRevisions.set(endpoint,(this.hookWorkRevisions.get(endpoint)??0)+1);
     const rpc=threadId&&this.clients.get(endpoint),subscription=rpc&&threadId?
       this.userTurnSubscription(endpoint,threadId,rpc)??(runtime&&this.ownedRoutes.nativeLease(endpoint,threadId,rpc,runtime)):undefined;
-    this.emit('native',{address:endpoint,message,subscription,...(runtime?{runtime:{runtimeId:runtime.id,pid:runtime.pid??null,procStart:runtime.procStart??null}}:{})});
+    const runtimeIdentity=runtime?{runtimeId:runtime.id,pid:runtime.pid??null,procStart:runtime.procStart??null}:undefined;
+    this.emit('native',{address:endpoint,message,subscription,...(runtimeIdentity?{runtime:runtimeIdentity}:{})});
     if(message.method==='thread/started'&&p.thread){
       const rpc=this.clients.get(endpoint);if(rpc)observeCodexThreadIdentity(rpc,p.thread);
       this.nativeStates.set(endpoint+'|'+p.thread.id,{state:codexThreadState(p.thread),revision:++this.nativeStateRevision});this.record(p.thread,endpoint);
@@ -767,7 +768,8 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     if(message.method==='turn/completed'&&p.turn?.status==='interrupted'){this.nativeStates.set(endpoint+'|'+p.threadId,{state:'paused',revision:++this.nativeStateRevision});this.emit('interrupted',p.threadId,endpoint,p.turn.id);}
     if(message.method==='item/completed'){
       this.emit('item',p);
-      if(typeof p.threadId==='string')for(const receipt of codexContextReceipts(p.item,p.turnId))this.emit('contextObserved',{...receipt,sessionId:p.threadId,address:endpoint});
+      if(typeof p.threadId==='string')for(const receipt of codexContextReceipts(p.item,p.turnId))
+        this.emit('contextObserved',{...receipt,sessionId:p.threadId,address:endpoint,...(runtimeIdentity?{runtime:runtimeIdentity}:{})});
     }
   }
 

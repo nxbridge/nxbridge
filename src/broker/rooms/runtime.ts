@@ -28,17 +28,20 @@ type Attempt={id:string;claim:CodexClaim};
 interface Route {roomId:string;membershipId:string;peer:Peer;endpoint:Endpoint;pickup?:true}
 export interface BatchReceipt {
   id:string;epoch:string;sessionId:string;transport:'codex'|'claude'|'agy';claims:Attempt[];notices?:string[];observedNotices?:string[];
+  bindingEpoch?:string;
   hook?:CodexHookBatch;
 }
 type CodexHookBoundary={turnId:string;toolUseId:string;carrier:'mcp'|'command'};
 interface CodexHookBatch extends CodexHookBoundary {fingerprint:string;observed?:true}
 interface CodexHookBoundaries {sessionId:string;turnId:string;tools:string[]}
 export interface RoomBatchTarget {
-  membershipId:string;sessionId:string;epoch:string;transport:BatchReceipt['transport'];
+  membershipId:string;sessionId:string;epoch:string;transport:BatchReceipt['transport'];bindingEpoch?:string;
 }
 type NativeRoomReceipt=Pick<CodexContextReceipt,'messageId'|'roomReceipt'>&Partial<Pick<CodexContextReceipt,'turnId'|'itemId'>>;
 export interface NativeRoomContext {
   sessionId:string;epoch?:string;durable?:boolean;wholeBatch?:boolean;strictBatch?:true;messageIds?:readonly string[];
+
+  currentTask?:true;
   nativeAppend?:true;
   hookFrame?:Pick<SampledRoomHookFrame,'fingerprint'|'carrier'|'roomId'>;
   stage?:'runtimeQueued'|'held'|'refused';
@@ -73,7 +76,7 @@ export interface RoomRuntimePorts {
   noticeOutcome?(peer:Peer,id:string,state:'pending'|'unknown'|'submitted',error?:string):void;
   noticeCanContinue?(peer:Peer,id:string):boolean;
   wake():void;
-  contextObserved?(peer:Peer,turnId:string|undefined):void;
+  contextObserved?(peer:Peer,turnId:string|undefined,originalIds?:readonly string[]):void;
   rulesAdopted?(peer:Peer):boolean;
 }
 
@@ -101,7 +104,7 @@ export function saveRoomBatch(store:Store,target:RoomBatchTarget,token:RoomRecei
   const previousId=saved[target.membershipId]?.id;
   if(previousId&&previousId!==token.id)store.deleteSetting(receiptIndexKey(previousId));
   saved[target.membershipId]={id:token.id,epoch:target.epoch,sessionId:target.sessionId,transport:target.transport,claims:[...claims],
-    ...(notices.length?{notices:[...notices]}:{}),...(hook?{hook}:{})};
+    ...(target.bindingEpoch?{bindingEpoch:target.bindingEpoch}:{}),...(notices.length?{notices:[...notices]}:{}),...(hook?{hook}:{})};
   store.setSetting(key,saved);
   if(target.transport==='claude')store.setSetting(receiptIndexKey(token.id),{anchor:token.anchor,membershipId:target.membershipId} satisfies RoomReceiptIndex);
 }
@@ -146,12 +149,15 @@ function observeBatchClaims(
   claims:readonly Attempt[],
   state:Message['state'],
   evidence:string,
+  observed?:string[],
 ):boolean{
   let proved=false;
   for(const {id,claim} of claims){
     const key={messageId:id,membershipId},copy=store.rooms.delivery(key);
     if(!copy||copy.eligibility!=='ready'||copy.attempts!==claim.attempts||copy.epoch!==claim.epoch||copy.state==='accepted')continue;
-    if(copy.state===state||store.rooms.transition(key,state,{expected:claim,evidence}))proved=true;
+    if(copy.state===state||store.rooms.transition(key,state,{expected:claim,evidence})){
+      proved=true;observed?.push(id);
+    }
   }
   return proved;
 }
@@ -266,6 +272,10 @@ export class RoomRuntime {
   acceptsWake(peer:Peer):boolean{
     const route=this.route(peer);
     return !!route&&this.wakeAnchors(peer,route.endpoint).length>0;
+  }
+
+  wakeOriginalIds(peer:Peer):string[]{
+    return this.route(peer)?this.wakeWork(this.work(peer.id)).map(({message})=>message.id):[];
   }
 
   private wakeAnchors(peer:Peer,endpoint:Endpoint):string[]{
@@ -476,12 +486,12 @@ export class RoomRuntime {
   }
 
   private claimBatch(route:Route,copies:readonly BatchCopy[],token:RoomReceiptToken,transport:BatchReceipt['transport'],notices:readonly string[]=[],hook?:CodexHookBatch):Attempt[]{
-    return claimRoomBatch(this.store,{membershipId:route.membershipId,sessionId:route.peer.sessionId!,epoch:route.endpoint.epoch,transport},
+    return claimRoomBatch(this.store,{membershipId:route.membershipId,sessionId:route.peer.sessionId!,epoch:route.endpoint.epoch,transport,bindingEpoch:route.endpoint.bindingEpoch},
       copies.map(copy=>copy.delivery),token,notices,()=>this.current(route),hook);
   }
 
   private saveBatch(route:Route,token:RoomReceiptToken,transport:BatchReceipt['transport'],claims:readonly Attempt[],notices:readonly string[]=[]):void{
-    saveRoomBatch(this.store,{membershipId:route.membershipId,sessionId:route.peer.sessionId!,epoch:route.endpoint.epoch,transport},token,claims,notices);
+    saveRoomBatch(this.store,{membershipId:route.membershipId,sessionId:route.peer.sessionId!,epoch:route.endpoint.epoch,transport,bindingEpoch:route.endpoint.bindingEpoch},token,claims,notices);
   }
 
   private settle(route:Route,claims:readonly Attempt[],state:Message['state'],evidence?:string,error?:string):void{
@@ -579,6 +589,13 @@ export class RoomRuntime {
   }
 
 
+  observedCurrentCodexHooks(peer:Peer,endpoint:Endpoint,turnId:string,frames:readonly SampledRoomHookFrame[]):void{
+    for(const frame of frames)if(frame.turnId===turnId)this.observed(peer,
+      {messageId:frame.token.anchor,roomReceipt:frame.token,turnId,itemId:frame.itemId},
+      {sessionId:peer.sessionId!,epoch:endpoint.epoch,durable:true,currentTask:true,wholeBatch:true,messageIds:frame.messageIds,hookFrame:frame});
+  }
+
+
   async verifyCodexHooks(peer:Peer,file:string|undefined,guard:()=>void):Promise<void>{
     const member=this.store.cooperationFor(peer.id),sessionId=peer.sessionId;
     if(member?.kind!=='room'||!member.membershipId||!sessionId)return;
@@ -655,12 +672,14 @@ export class RoomRuntime {
     if(!token||(stage?context.durable:!receipt.itemId||!receipt.turnId&&!append)||!current||current.sessionId!==context.sessionId||!memberEnabled(this.store,current)||
       membership?.kind!=='room'||!membership.membershipId)return false;
     const key=batchKey(token.anchor),saved=this.store.setting<Record<string,BatchReceipt>>(key),batch=saved?.[membership.membershipId];
+    const active=!context.durable||context.currentTask?this.store.endpoint(peer.id):undefined;
     if(!batch||batch.id!==token.id||batch.sessionId!==context.sessionId||batch.transport!==peer.host||
-      !context.durable&&(batch.epoch!==context.epoch||this.store.endpoint(peer.id)?.epoch!==context.epoch))return false;
+      (!context.durable||context.currentTask)&&(batch.epoch!==context.epoch||active?.epoch!==context.epoch))return false;
+    if(peer.host==='codex'&&(!context.durable||context.currentTask)&&batch.bindingEpoch!==active?.bindingEpoch)return false;
     const state=stage??'contextObserved';
     const ids=context.messageIds,hook=batch.hook,frame=context.hookFrame;
 
-    const sampledHook=!!(hook&&!hook.observed&&frame&&context.durable&&!stage&&receipt.messageId===token.anchor&&
+    const sampledHook=!!(hook&&(!hook.observed||context.currentTask)&&frame&&context.durable&&!stage&&receipt.messageId===token.anchor&&
       batch.transport==='codex'&&frame.roomId===membership.id&&frame.carrier===hook.carrier&&
       frame.fingerprint===hook.fingerprint&&receipt.turnId===hook.turnId&&ids?.length===batch.claims.length&&
       batch.claims.every((claim,index)=>claim.id===ids[index]));
@@ -677,7 +696,8 @@ export class RoomRuntime {
       notices=whole?batch.notices??[]:(batch.notices??[]).filter(id=>id===receipt.messageId);
     if(!claims.length&&!notices.length)return false;
     return this.store.transaction(()=>{
-      const proved=observeBatchClaims(this.store,membership.membershipId!,claims,state,receiptEvidence[state]);
+      const originalIds:string[]|undefined=(!context.durable||context.currentTask)&&peer.host==='codex'&&receipt.turnId&&state==='contextObserved'?[]:undefined;
+      const proved=observeBatchClaims(this.store,membership.membershipId!,claims,state,receiptEvidence[state],originalIds);
 
       const fresh=state==='contextObserved'?notices.filter(id=>!batch.observedNotices?.includes(id)):[];
       for(const id of fresh)this.ports.noticeOutcome?.(current,id,'submitted');
@@ -686,7 +706,7 @@ export class RoomRuntime {
         if(sampledHook&&proved)hook!.observed=true;
         this.store.setSetting(key,saved);
       }
-      if(proved&&state==='contextObserved')this.ports.contextObserved?.(current,receipt.turnId);
+      if(proved&&state==='contextObserved')this.ports.contextObserved?.(current,receipt.turnId,originalIds);
       return proved||notices.length>0;
     });
   }

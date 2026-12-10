@@ -209,6 +209,29 @@ test('同一共享进程及原生会话重新加入房间，旧成员批次证�
   assert.equal(f.delivery(later.id).attempts,0);
 });
 
+test('历史钩子补证只结算副本，当前原生回调才提供同轮原文编号',t=>{
+  const seen:(readonly string[]|undefined)[]=[];
+  const f=setup(t,{contextObserved:(_peer,_turn,ids)=>seen.push(ids)}),message=f.send(f.c,'current-original');
+  const turnId='live-native-turn',context=f.runtime.codexHookOriginals(f.x,{turnId,toolUseId:'issued-tool',carrier:'mcp'},2500,()=>true)!;
+  const [identity]=[...codexRoomHookIdentities(context)];assert.ok(identity);
+  const frame={...identity,turnId,itemId:'native-hook-item',carrier:'mcp' as const,historySequence:8,sampledThroughSequence:9};
+  assert.equal(f.runtime.observed(f.x,{messageId:identity.token.anchor,roomReceipt:identity.token,turnId,itemId:frame.itemId},
+    {sessionId:f.x.sessionId!,durable:true,wholeBatch:true,messageIds:frame.messageIds,hookFrame:frame}),true);
+  assert.deepEqual(seen,[undefined]);
+  f.runtime.observedCurrentCodexHooks(f.x,f.endpoint(f.x.id),turnId,[frame]);
+  assert.deepEqual(seen,[undefined,[message.id]],'先被巡检结算不应丢掉随后同轮原生回调的来源');
+  f.runtime.observedCurrentCodexHooks(f.x,f.endpoint(f.x.id),'other-turn',[frame]);
+  assert.equal(seen.length,2);
+  f.runtime.observedCurrentCodexHooks(f.x,f.endpoint(f.x.id),turnId,[{...frame,fingerprint:'伪造整帧'}]);
+  assert.equal(seen.length,2);
+  f.store.saveEndpoint({...f.endpoint(f.x.id),bindingEpoch:'other-native-binding'});
+  f.runtime.observedCurrentCodexHooks(f.x,f.endpoint(f.x.id),turnId,[frame]);
+  assert.equal(seen.length,2,'同一地址和轮次也不能跨原生绑定借用任务来源');
+  const endpoint=f.endpoint(f.x.id);f.store.deactivate(f.x.id,endpoint.epoch);f.store.saveEndpoint({...endpoint,epoch:'new-binding'});
+  f.runtime.observedCurrentCodexHooks(f.x,f.endpoint(f.x.id),turnId,[frame]);
+  assert.equal(seen.length,2,'重绑后的回调不能借用上一端点的任务来源');
+});
+
 test('重绑端点使历史定位有歧义时，原生结束轮次仍处理欠答并保留未知原文',async t=>{
   const f=setup(t),runtime=brokerRuntime(f),turnId='overlapping-native-routes';
   const duty=f.send(f.c,'previously-observed',f.x,true);

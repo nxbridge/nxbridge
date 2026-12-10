@@ -50,7 +50,7 @@ for(const sender of ['claude','agy'] as const)for(const third of [false,true])te
   assert.deepEqual(await f.prompt(),{continue:false});
   assert.equal(f.store.setting('memberRuleDelivery:'+f.x.id),undefined);
   const original=f.send('foreground-task');
-  const result=await f.prompt();
+  const boundary=f.turn(),result=await f.prompt(ROOM_WAKE_NOTICE,boundary);
   assert.notEqual(result.continue,false);assert.match(result.hookSpecificOutput!.additionalContext,/room msgs\/notices pending/);
   assert.equal(f.store.peer(f.x.id).activityAt,activity);
   assert.equal(f.store.rooms.deliveryFor(original.id,f.x.id)?.attempts,0);
@@ -58,6 +58,12 @@ for(const sender of ['claude','agy'] as const)for(const third of [false,true])te
   assert.equal(picked.status,'received');
   assert.equal(picked.messages.find(message=>message.message_id===original.id)?.message,'保留原文 foreground-task');
   assert.ok(picked.room_receipt);
+  const runtime=(f.broker as unknown as {roomServices:RoomServices}).roomServices.runtime;
+  assert.equal(runtime.observed(f.x,{messageId:original.id,roomReceipt:picked.room_receipt,turnId:boundary.turn_id,itemId:'native-pickup'},
+    {sessionId:f.x.sessionId!,epoch:f.store.endpoint(f.x.id)!.epoch}),true);
+  const asked=await f.broker.dispatch('question.peer',{actor:{...f.actor,turnId:boundary.turn_id,callId:'after-first-wake'},
+    questions:[{id:'choice',header:'接口',question:'这个任务应使用哪个接口？'}]}) as {request_id:string};
+  assert.equal(f.store.question(asked.request_id).to,original.senderId,'重建观察时钟后的首次真实房间任务能够找到交接人');
 });
 
 test('前台成员在正常工具回调中获知房间进展，不依赖旧配对待收计数或空闲唤醒授权',async t=>{

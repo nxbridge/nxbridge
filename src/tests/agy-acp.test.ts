@@ -1510,11 +1510,12 @@ test('H3 按消息来源在请求时核验唯一活动用户窗口；多活动�
   const win1=f.send(b.x,b.pair.id,'fg-codex-win1');
   const win2=f.send(b.c,b.pair.id,'fg-claude-win2');
   f.runtime.poll();
-  await until(()=>f.messages().some(m=>m.id==='permission'&&m.result?.outcome?.outcome==='cancelled'));
+  await until(()=>f.messages().some(m=>m.id==='permission'&&m.result?.outcome?.outcome==='cancelled')&&
+    f.store.rooms.deliveryFor(win1.id,agyB.peerId)?.state==='unknown'&&
+    f.store.rooms.deliveryFor(win2.id,agyB.peerId)?.state==='unknown'&&
+    f.runtime.handoffReady());
   assert.equal(shown.length,2,'多活动用户窗口歧义时绝不能向任一窗口误弹确认框');
-  assert.equal(f.runtime.userOrigin(agyB.peerId),undefined);
-  await until(()=>f.store.rooms.deliveryFor(win1.id,agyB.peerId)?.state==='unknown'&&
-    f.store.rooms.deliveryFor(win2.id,agyB.peerId)?.state==='unknown');
+  assert.equal(f.runtime.activeTaskProvenance(agyB.peerId),undefined,'已结束的歧义轮次不再提供任务来源');
   assert.equal(f.store.rooms.deliveryFor(win1.id,agyB.peerId)?.attempts,1);
   assert.equal(f.store.rooms.deliveryFor(win2.id,agyB.peerId)?.attempts,1);
   assert.ok(f.store.events(0).some(ev=>ev.type==='agy.native_user.ambiguous'));
@@ -1899,6 +1900,7 @@ test('F2 回归：真实 IPC 慢钩子耗尽预算时不扣下消息；认领前
   });
   f.runtime.poll();
   await midClaim.promise;
+  assert.equal(f.runtime.activeTaskProvenance(agy.peerId),undefined,'准备中的原生请求不能证明当前任务来源');
   assert.equal(f.adapter.promptInProgress(f.store.cooperationFor(agy.peerId)?{roomId:p.pair.id,memberId:agy.peerId,membershipId:agy.id,sessionId,generation:(f.runtime as any).live.get(p.pair.id).opened.route.generation}:null as any),false);
   const lateRes=await f.runtime.hookEvent({token:token!,event:'PreInvocation',conversation_id:sessionId,invocation_num:1,
     initial_num_steps:2,hook_pid:childPid,started_at:Date.now()});
@@ -2046,15 +2048,18 @@ test('Blocker 1 回归：失效捕获来源不坍缩为另一存活窗口；未�
 
 
   const a=f.pair('stale-collapse'),agyA=f.promote(a);
-  f.send(a.c,a.pair.id,'fg-claude-a');
-  f.send(a.x,a.pair.id,'fg-codex-b');
+  const msgA=f.send(a.c,a.pair.id,'fg-claude-a');
+  const msgB=f.send(a.x,a.pair.id,'fg-codex-b');
   const epB=f.store.endpoint(a.x.id)!;
   f.store.deactivate(a.x.id,epB.epoch);
   f.store.saveEndpoint({...epB,epoch:'rotated-window-b'});
   f.runtime.poll();
-  await until(()=>f.messages().some(m=>m.id==='permission'&&m.result?.outcome?.outcome==='cancelled'));
+  await until(()=>f.messages().some(m=>m.id==='permission'&&m.result?.outcome?.outcome==='cancelled')&&
+    f.store.rooms.deliveryFor(msgA.id,agyA.peerId)?.state==='unknown'&&
+    f.store.rooms.deliveryFor(msgB.id,agyA.peerId)?.state==='unknown'&&
+    f.runtime.handoffReady());
   assert.equal(shown.length,0,'B 失效后混合批次仍为歧义，不得坍缩路由给 A');
-  assert.equal(f.runtime.userOrigin(agyA.peerId),undefined);
+  assert.equal(f.runtime.activeTaskProvenance(agyA.peerId),undefined,'已结束的歧义轮次不再提供任务来源');
   assert.ok(f.store.events(0).some(ev=>ev.type==='agy.native_user.ambiguous'&&(ev.data as {roomId?:string})?.roomId===a.pair.id));
 
 
@@ -2069,18 +2074,19 @@ test('Blocker 1 回归：失效捕获来源不坍缩为另一存活窗口；未�
   mkdirSync(logsDirB,{recursive:true});
   const transcriptB=path.join(logsDirB,'transcript.jsonl');
   const fullPathB=path.join(logsDirB,'transcript_full.jsonl');
-  assert.equal(f.runtime.userOrigin(agyB.peerId),undefined);
+  assert.equal(f.runtime.activeTaskProvenance(agyB.peerId)?.user.kind,'none');
   f.send(b.c,b.pair.id,'fg-claude-mid');
   const claimedB=await f.runtime.hookEvent({token:hookTokenB,event:'PreInvocation',conversation_id:sessionIdB,
     invocation_num:1,initial_num_steps:2,transcript_path:transcriptB,hook_pid:childPidB,started_at:Date.now()});
   assert.ok(claimedB.inject_text);
-  assert.equal(f.runtime.userOrigin(agyB.peerId),undefined,'未确认落盘的轮中消息不得提前授予用户来源权限');
+  assert.equal(f.runtime.activeTaskProvenance(agyB.peerId)?.user.kind,'none','未确认落盘的轮中消息不得提前授予用户来源权限');
   writeFileSync(fullPathB,JSON.stringify({step_index:2,source:'SYSTEM_SDK',type:'SYSTEM_MESSAGE',status:'DONE',content:claimedB.inject_text})+'\n');
   await f.runtime.hookEvent({token:hookTokenB,event:'PreInvocation',conversation_id:sessionIdB,
     invocation_num:2,initial_num_steps:3,transcript_path:transcriptB,hook_pid:childPidB,started_at:Date.now()});
-  assert.equal(f.runtime.userOrigin(agyB.peerId)?.peerId,b.c.id,'落盘确认后才进入已确认来源集合');
+  const confirmed=f.runtime.activeTaskProvenance(agyB.peerId)?.user;
+  assert.equal(confirmed?.kind==='unique'&&confirmed.origin.peerId,b.c.id,'落盘确认后才进入已确认来源集合');
   await f.wires[1]!.request('_fixture/progress',{phase:'complete'}).response;
-  await until(()=>f.runtime.status(b.pair.id)?.state==='ready');
+  await until(()=>f.runtime.status(b.pair.id)?.state==='ready'&&f.runtime.handoffReady());
 
 
   pendingDecision=pendingValue();
@@ -2103,7 +2109,7 @@ test('Blocker 1 回归：失效捕获来源不坍缩为另一存活窗口；未�
   await until(()=>f.messages().filter(m=>m.id==='permission').length>=2);
   assert.deepEqual(f.messages().filter(m=>m.id==='permission').at(-1)!.result,{outcome:{outcome:'cancelled'}},'来源集合改变后绝不提交旧窗口批准');
   await f.wires[2]!.request('_fixture/progress',{phase:'complete'}).response;
-  await until(()=>f.runtime.status(c.pair.id)?.state==='ready');
+  await until(()=>f.runtime.status(c.pair.id)?.state==='ready'&&f.runtime.handoffReady());
 });
 
 test('Blocker 2 回归：旧提示 A 的迟到或跨异步核验回调绝不跨入新提示 B 领取消息',async t=>{
@@ -2147,7 +2153,7 @@ test('Blocker 2 回归：旧提示 A 的迟到或跨异步核验回调绝不跨�
 
 
   await f.wires[0]!.request('_fixture/progress',{phase:'complete'}).response;
-  await until(()=>f.store.rooms.deliveryFor(promptA.id,agy.peerId)?.state==='contextObserved'&&f.runtime.status(p.pair.id)?.state==='ready');
+  await until(()=>f.store.rooms.deliveryFor(promptA.id,agy.peerId)?.state==='contextObserved'&&f.runtime.status(p.pair.id)?.state==='ready'&&f.runtime.handoffReady());
   await delay(10);
   const promptB=f.send(p.x,p.pair.id,'prompt-B');
   f.runtime.poll();
@@ -2495,6 +2501,10 @@ test('d61f754f activeDelivery：只读返回精确成员/会话/代次与逐副�
   const snapObserved=f.runtime.activeDelivery(agy.peerId);
   assert.deepEqual(snapObserved?.midturnOffered,[]);
   assert.deepEqual(snapObserved?.midturnObserved,[{messageId:mid.id,topicId:mid.topicId,attempts:1,epoch:generation}]);
+  assert.deepEqual(f.runtime.activeTaskProvenance(agy.peerId)?.messageIds,[first.id,mid.id]);
+  const closedPrompt=t.mock.method(f.adapter,'promptInProgress',()=>false);
+  assert.equal(f.runtime.activeTaskProvenance(agy.peerId),undefined,'原生请求结束后，即使仍在收尾，也不能证明当前任务来源');
+  closedPrompt.mock.restore();
 
 
   const savedEp=f.store.endpoint(agy.peerId);
@@ -2609,8 +2619,8 @@ test('原生权限停在发起用户窗口时，另一房间继续投递；旧�
   const waiting=await shown.promise;
   assert.equal(waiting.origin.peerId,a.x.id);
   assert.equal(waiting.request.origin?.messageId,workA.id);
-  assert.deepEqual(f.runtime.userOrigin(agyA.peerId),waiting.origin);
-  assert.equal(f.runtime.userOrigin(a.x.id),undefined);
+  assert.deepEqual(f.runtime.activeTaskProvenance(agyA.peerId),{messageIds:[workA.id],user:{kind:'unique',origin:waiting.origin}});
+  assert.equal(f.runtime.activeTaskProvenance(a.x.id),undefined);
   assert.equal(f.runtime.status(a.pair.id)?.state,'waiting_user');
   assert.equal(f.runtime.handoffReady(),false);
   const b=f.pair('b'),agyB=f.promote(b),workB=f.send(b.x,b.pair.id,'task-b');

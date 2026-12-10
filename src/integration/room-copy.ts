@@ -404,7 +404,7 @@ export function launchFailureText(code:string|undefined):{en:string;zh:string}|u
   if(!code)return undefined;
   return LAUNCH_FAILURE_TEXT[code]??{en:`unavailable (${code}); see nxbridge status`,zh:`暂时不可用（原因代码 ${code}），可运行 nxbridge status 查看`};
 }
-interface NativeRequestView {kind?:string;expires_at?:number;label?:string}
+interface NativeRequestView {kind?:string;expires_at?:number;label?:string;tool_only?:boolean}
 
 const memberName=(member:MemberView)=>{const name=member.label??member.name??hostName(member.host),host=hostName(member.host);return name.toLowerCase()===host.toLowerCase()?name:`${name}（${host}）`;};
 const memberLine=(member:MemberView,agy:string|undefined,self:boolean)=>{const failure=launchFailureText(member.launch_failure?.code)?.zh;return`${self?'本窗口':'成员'}：${memberName(member)} · ${STATE_ZH[member.state??'']??member.state??'未知'}${member.enabled===false?' · nxbridge 已关闭':''}${agy?' · '+agy:''}${failure?' · '+failure:''}${fallbackText(member)?' · '+fallbackText(member):''}`;};
@@ -415,28 +415,41 @@ const agyText=(agy:any,member:MemberView,now:number)=>agy&&member.host==='agy'&&
 
 export function nativeRequestLines(requests:readonly NativeRequestView[]|undefined,now:number):string[]{
   const counts=new Map<string,number>();
-  for(const request of requests??[])if(!request.expires_at||request.expires_at>now){const name=request.label??'房间成员';counts.set(name,(counts.get(name)??0)+1);}
+  for(const request of requests??[])if(!request.tool_only&&(!request.expires_at||request.expires_at>now)){const name=request.label??'房间成员';counts.set(name,(counts.get(name)??0)+1);}
   return[...counts].map(([name,count])=>`${name} 有 ${count} 个请求等你在本窗口确认`);
 }
 
-interface QuestionRow {user_routing?:{state?:string;member_id?:string};expires_at?:string;userRouting?:{state?:string;origin?:{peerId?:string}};expiresAt?:number}
+interface QuestionRow {user_routing?:{state?:string;member_id?:string;same_window?:boolean;reason?:string;tool_only?:boolean};expires_at?:string;userAudience?:string;userRouting?:{state?:string;origin?:{peerId?:string};resumeOnHuman?:number;reason?:string;toolOnly?:boolean};expiresAt?:number}
 
 export function questionRoutingLines(questions:readonly QuestionRow[]|undefined,members:readonly MemberView[],now:number,selfId?:string):string[]{
-  const held:number[]=[],routed=new Map<string,number>();
+  const held=new Map<string,number[]>(),routed=new Map<string,number>(),fullForms=new Set<string>();
   for(const q of questions??[]){
     const state=q.user_routing?.state??q.userRouting?.state,expires=typeof q.expiresAt==='number'?q.expiresAt:q.expires_at?Date.parse(q.expires_at):NaN;
     if(Number.isFinite(expires)&&expires<=now)continue;
-    if(state==='held')held.push(expires);
+    const id=q.user_routing?.member_id??q.userRouting?.origin?.peerId,member=members.find(item=>item.member_id===id);
+    const where=id&&id===selfId?'本窗口':member?memberName(member):'你的窗口';
+    if((q.user_routing?.tool_only||q.userAudience==='forward'&&q.userRouting?.toolOnly)&&(state==='routed'||q.user_routing?.same_window||q.userRouting?.resumeOnHuman)){
+      fullForms.add(where);continue;
+    }
+    if(state==='held'){
+      const reason=q.user_routing?.same_window||q.userRouting?.resumeOnHuman?'same_window':
+        q.user_routing?.reason??q.userRouting?.reason??'user_window_unavailable';
+      const dates=held.get(reason)??[];
+      dates.push(expires);held.set(reason,dates);
+    }
     else if(state==='routed'){
-      const id=q.user_routing?.member_id??q.userRouting?.origin?.peerId,member=members.find(item=>item.member_id===id);
-      const where=id&&id===selfId?'本窗口':member?memberName(member):'你的窗口';
       routed.set(where,(routed.get(where)??0)+1);
     }
   }
   const lines=[...routed].map(([where,count])=>where==='本窗口'?`${count} 个要你决定的问题在本窗口等你回答`:`${count} 个要你决定的问题已转到 ${where}，请在那个窗口里回答`);
-  if(held.length){
-    const first=Math.min(...held.filter(Number.isFinite));
-    lines.push(`${held.length} 个要你决定的问题先保存着：暂时无法确定该送到你的哪个窗口（现在没有，或有几个而分不清）；到期前能确定时会自动转过去${Number.isFinite(first)?`（${relativeWait(first,now).zh}过期）`:''}`);
+  for(const where of fullForms)lines.push(`有问题需要你决定，已保存。在${where==='本窗口'?'这个窗口里':` ${where} 窗口里`}发一句话（比如“继续”），就会弹出完整的问题。`);
+  for(const [reason,dates] of held){
+    const first=Math.min(...dates.filter(Number.isFinite));
+    const until=Number.isFinite(first)?`（${relativeWait(first,now).zh}过期）`:'';
+    const prefix=dates.length===1?'问题已保存':`${dates.length} 个问题已保存`;
+    lines.push(reason==='same_window'?`${prefix}，你回到那个窗口时再问${until}`:
+      reason==='native_form_unavailable'?`${prefix}。当前窗口无法完整显示表单，请到支持的窗口重新提出${until}`:
+      `${prefix}，暂未发送。请在继续对话的窗口重新提出${until}`);
   }
   return lines;
 }
@@ -533,7 +546,7 @@ export const AGY_TOOL_DESCRIPTIONS={
   status:'room members + their state; doesnt wake anyone',
   receive_messages:'read-only view of msgs waiting for you (count + sender/topic preview); they arrive automatically w/ your next work prompt; no polling',
   read_messages:'re-read room msgs by id (read-only; msgs you could see): after compaction, before acting; ask a member to resend only if still missing. image_refs: also return those images',
-  ask:'ask a named member (to) a q; returns request_id; answer arrives via room delivery; no polling',
+  ask:"Use audience=peer (default) for engineering. Ask the verified task giver or name the responsible member in to. Use audience=user for a decision only the user can make. The question goes to the member the user talks to and returns status immediately. Keep working. The answer arrives as a message. Don't poll.",
   answer_question:"answer pending room q: request_id, answers for every question id, rationale. user must decide -> action=needs_user + rationale, omit answers (nxbridge takes it to the user's window). no counter-ask",
 } as const;
 

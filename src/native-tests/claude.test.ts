@@ -161,11 +161,10 @@ test('官方 Claude：消息、搭档问答、来源路由与可取消等待', {
       const receipt=await brokerCall('question.answer',{actor:{...actor,callId:'answer-'+scenario},input:scenario==='needsUser'?{request_id:questionId,action:'needs_user',rationale:'需要用户决定。'}:{request_id:questionId,answers:{q1:{answers:['搭档答案']}},rationale:'Codex 控制回答。'}});
       if(scenario==='needsUser'){
 
-        assert.equal(receipt.status,'awaiting_user');assert.equal(receipt.user_routed,true);
-        assert.equal(receipt.user_routing.member_id,source.id);
+        assert.equal(receipt.status,'needs_user');assert.equal(receipt.user_routed,false);
+        assert.ok(['native_form_unavailable','user_window_unavailable'].includes(receipt.reason));
         await assert.rejects(brokerCall('question.answer',{actor:{...actor,callId:'model-answer-user-question'},
-          input:{request_id:questionId,answers:{q1:{answers:['搭档答案']}},rationale:'不能替用户决定。'}}),(error:any)=>error.code==='awaiting_user');
-        await brokerCall('question.cancel',{actor:{...actor,callId:'cancel-user-question'},request_id:questionId});
+          input:{request_id:questionId,answers:{q1:{answers:['搭档答案']}},rationale:'不能替用户决定。'}}),(error:any)=>error.code==='question_expired');
       }
     }
     await waitUntil(async()=>requests.some(r=>r.messages?.some((m:any)=>Array.isArray(m.content)&&m.content.some((v:any)=>v.type==='tool_result'&&v.tool_use_id==='native-question-'+scenario))));
@@ -175,11 +174,11 @@ test('官方 Claude：消息、搭档问答、来源路由与可取消等待', {
       assert.ok(requests.some(r=>r.tools?.some((v:any)=>v.name==='ListAgents')&&JSON.stringify(r.messages).includes('answered by a member, not the user')));
     }else{
 
-      assert.equal(Boolean(result.is_error),true);
-      assert.match(JSON.stringify(result.content),scenario==='needsUser'?/question closed unanswered/:/can't pick a user window/);
+      assert.equal(Boolean(result.is_error),false);
+      assert.match(JSON.stringify(result.content),scenario==='needsUser'?/needs_user/:/timed_out/);
       const saved=(await brokerCall('status')).questions.find((q:any)=>q.id===questionId);
       assert.equal(saved.answers,undefined);
-      if(scenario==='needsUser')assert.equal(saved.status,'cancelled');
+      if(scenario==='needsUser')assert.equal(saved.status,'needs_user');
       else assert.ok(Date.now()-pending.createdAt>=600000,'默认十分钟边界未实际等待');
       const agent=JSON.parse(await runCli('claude',['agents','--json','--all'])).find((a:any)=>a.sessionId===sessionId);
       assert.doesNotMatch(await runCli('claude',['logs',agent.id]),/Enter to select/,'后台不能等待原生用户输入');

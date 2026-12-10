@@ -160,6 +160,7 @@ function modelQuestions(questions:any[],selfId:string,host:string){
       ...(active||q.user_routing?{expires_at:displayTimestamp(q.expires_at)}:{}),
       ...(active&&!asker?{questions:(host==='claude'?claudeView:codexView)({items:q.questions,format:q.format} as any)}:{}),
       ...(q.user_routing?{user_routing:q.user_routing,user_routed:q.user_routed}:{}),
+      ...(q.audience?{audience:q.audience}:{}),...(q.model_text?{model_text:q.model_text}:{}),
       ...(q.rationale?{rationale:q.rationale}:{}),...(q.message?{message:q.message}:{}),
     };
   });
