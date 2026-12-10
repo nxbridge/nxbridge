@@ -19,6 +19,23 @@ import {RpcClient,type RpcRequestOptions} from '../ipc/rpc.js';
 const runtimeIdentity=await processIdentity(process.pid);
 function fixture(...args:Parameters<typeof baseFixture>){const value=baseFixture(...args);for(const endpoint of value.store.endpoints(value.x.id))value.store.saveEndpoint({...endpoint,procStart:runtimeIdentity.startedAt});return value;}
 
+for(const waiting of ['queue','shared'])test('维护接续的总期限覆盖已有'+waiting+'等待，超时不取消原操作',async t=>{
+  const adapter=new CodexAdapter(DEFAULT_CONFIG,temporary(t)),store=new Store(':memory:'),rpc=new RpcClient(()=>{},()=>{});
+  t.after(()=>{adapter.close();rpc.close();store.close();});
+  const peer=store.register(registration('codex','maintenance-budget')),endpoint=store.endpoint(peer.id)!,key=endpoint.address+'|'+peer.sessionId;
+  let now=performance.now(),release!:(value:RpcClient)=>void,settled=false;
+  const shared=new Promise<RpcClient>(resolve=>{release=resolve;});void shared.then(()=>{settled=true;});
+  (adapter as any)[waiting==='queue'?'threadOperations':'attaching'].set(key,shared);
+  const calls=t.mock.method(adapter as any,'attachThread');
+  t.mock.method(performance,'now',()=>now);t.mock.timers.enable({apis:['setTimeout']});
+  const pending=adapter.attach(peer,endpoint,{deadline:now+100}),expired=assert.rejects(pending,{code:'timeout'});
+  for(let turn=0;turn<4;turn++)await Promise.resolve();
+  now+=100;t.mock.timers.tick(100);await expired;
+  assert.equal(settled,false);assert.equal(rpc.closed,false);
+  release(rpc);await shared;for(let turn=0;turn<4;turn++)await Promise.resolve();
+  assert.equal(calls.mock.callCount(),waiting==='queue'?0:1,'过期的排队维护不能在原操作结束后重新开始接续');
+});
+
 for(const [status,expected] of [[{type:'idle'},'released'],[{type:'systemError'},'released'],[{type:'active'},'retained'],[{type:'active',activeFlags:['waitingForApproval']},'retained'],[{type:'idle',activeFlags:['waitingForUserInput']},'retained'],[{type:'notLoaded'},'unloaded'],[{},'retained']] as const)test('观察租约按原生状态退订：'+JSON.stringify(status),async t=>{
   const adapter=new CodexAdapter(DEFAULT_CONFIG,temporary(t)),store=new Store(':memory:');t.after(()=>{adapter.close();store.close();});
   const peer=store.register(registration('codex','subscription')),endpoint=store.endpoint(peer.id)!,calls:string[]=[];

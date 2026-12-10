@@ -32,7 +32,7 @@ export interface CodexRestartResult {endpoint:string;oldPid:number;pid:number;re
 export interface RestartSelector extends TargetSelector {partner?:true;expected_runtime?:CodexRuntimeRoute;expected_membership_id?:string;preserve_pause?:true;hooks_refresh?:true}
 interface Runtime {endpoint:string;pid:number;procStart?:string}
 interface CodexStopOptions extends SessionProfileReadOptions {
-  peer:Peer;endpoint:Endpoint;home:string;connect:(address:string)=>Promise<RpcClient>;guard:(stage?:'prepare')=>void;
+  peer:Peer;endpoint:Endpoint;home:string;connect:(address:string)=>Promise<RpcClient>;connectOld?:(address:string)=>Promise<RpcClient>;guard:(stage?:'prepare')=>void;
   profileReadGuard?:()=>void;claimStop?:()=>void;
   profile?:SessionProfile;inspect?:(address:string)=>Promise<RpcClient>;verifyDelivery?:(thread:CodexThread,children?:readonly CodexThread[])=>Promise<void>;observeThread?:(thread:any)=>void;onStopped?:()=>void;onStopSubmitted?:()=>void;
   deliveryChildren?:readonly string[];
@@ -118,7 +118,7 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
   };
   const originalNative=await verify();
   if(!options.borrowLostSocket)await timeCodexRestart('dedicated_endpoint',()=>verifyDedicatedCodex(saved.endpoint,originalNative));
-  const rpc=await timeCodexRestart('connect_old',()=>options.borrowLostSocket?options.borrowLostSocket(saved,originalNative):(options.inspect??connect)(endpoint.address));
+  const rpc=await timeCodexRestart('connect_old',()=>options.borrowLostSocket?options.borrowLostSocket(saved,originalNative):(options.inspect??options.connectOld??connect)(endpoint.address));
   try{
   const inspectThread=(thread:any,allowUnloaded=false)=>{options.observeThread?.(thread);idle(thread,allowUnloaded);};
   if(options.acquire&&await codexThreadLoaded(rpc,id))throw new RuntimeRecoveryHold('owned_subscription_waiting','要等后台 Codex 这个会话闲下来、被 Codex 卸载后，才能完成迁移前的核对；消息已保留。');

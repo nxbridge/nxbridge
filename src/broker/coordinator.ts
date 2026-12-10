@@ -4296,7 +4296,7 @@ export class Broker {
               const restartBlocker=(error as {restartBlocker?:{pid:number;procStart:string;image?:string}}|null)?.restartBlocker;
               const mcpCleanup=(error as {mcpCleanup?:McpCleanupReceipt[]}|null)?.mcpCleanup;
               const nativeWorkBlocker=(error as {nativeWorkBlocker?:unknown}|null)?.nativeWorkBlocker;
-              if(requestId)try{timeCodexRestart('request_result',()=>this.store.event('codex.restart.result',{requestId,error:{code:error instanceof BridgeError?error.code:'internal',message:describeError(error),...(error instanceof DeliveryError?{uncertain:error.uncertain}:{}),...((error as {restartPhase?:string})?.restartPhase==='before_stop'?{restartPhase:'before_stop'}:{}),...(restartBlocker?{restartBlocker}:{}),...(nativeWorkBlocker?{nativeWorkBlocker}:{}),...(mcpCleanup?{mcp_cleanup:mcpCleanup}:{})}}));}
+              if(requestId)try{timeCodexRestart('request_result',()=>this.store.event('codex.restart.result',{requestId,error:{code:error instanceof BridgeError?error.code:'internal',message:describeError(error),...(error instanceof DeliveryError?{uncertain:error.uncertain}:{}),...((error as {restartPhase?:string})?.restartPhase==='before_stop'?{restartPhase:'before_stop'}:{}),...((error as {restartColdResumeSubmitted?:boolean}|null)?.restartColdResumeSubmitted===true?{restartColdResumeSubmitted:true}:{}),...(restartBlocker?{restartBlocker}:{}),...(nativeWorkBlocker?{nativeWorkBlocker}:{}),...(mcpCleanup?{mcp_cleanup:mcpCleanup}:{})}}));}
               catch{                        }
               throw error;
             }
@@ -4325,7 +4325,7 @@ export class Broker {
       case'codex.restart.result':{
         const p=z.object({request_id:text}).strict().parse(raw),outcome=this.store.restartRequest(p.request_id);
         if(outcome?.type==='codex.restart.result'&&outcome.error)
-          throw Object.assign(new DeliveryError(outcome.error.code,outcome.error.message,outcome.error.uncertain),{operation:'codex.restart',...(outcome.error.restartPhase?{restartPhase:outcome.error.restartPhase}:{}),...(outcome.error.restartBlocker?{restartBlocker:outcome.error.restartBlocker}:{}),...(outcome.error.nativeWorkBlocker?{nativeWorkBlocker:outcome.error.nativeWorkBlocker}:{})});
+          throw Object.assign(new DeliveryError(outcome.error.code,outcome.error.message,outcome.error.uncertain),{operation:'codex.restart',...(outcome.error.restartPhase?{restartPhase:outcome.error.restartPhase}:{}),...(outcome.error.restartColdResumeSubmitted?{restartColdResumeSubmitted:true}:{}),...(outcome.error.restartBlocker?{restartBlocker:outcome.error.restartBlocker}:{}),...(outcome.error.nativeWorkBlocker?{nativeWorkBlocker:outcome.error.nativeWorkBlocker}:{})});
         if(outcome?.type==='codex.restart.result'&&Object.hasOwn(outcome,'response'))return outcome.response;
         if(this.restartRequests.has(p.request_id))return{request_id:p.request_id,state:'pending'};
         if(outcome)throw new DeliveryError('restart_result_unknown','请求已登记，但当前协调器没有其完成回执。',true);

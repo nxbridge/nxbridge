@@ -57,6 +57,11 @@ export function exitWaitingStep(command:string,human=true):string{
   return human?`运行 ${command} 解除这个配对、不再等它：原会话和历史都保留；还没发出的消息会作废（记录保留），发送结果不明的标成待核对；旧后台空闲时会被结束，确认不了的进程会保留。之后可以再选新的搭档。`
     :`to stop waiting, user runs ${command} (unpairs; original session/history kept; unsent msgs expire, uncertain stay unknown; idle old bg may be retired; a new partner can be chosen afterwards)`;
 }
+export function hookRefreshRetryLimitMessage(command:string,human=false):string{
+  return human
+    ?'后台 Codex 的自动刷新几次都没成功，已停止自动重试；它仍在运行原来的版本。'+(command?`想现在换到新版本，可以等它空闲时在 Codex 之外的终端运行 ${command}；`:'')+'一直这样的话，告诉 Claude，由它帮你处理。'
+    :'Automatic refresh failed repeatedly; automatic retries stopped. The original Codex process keeps running on its current version. Find and fix the cause (restart --result, doctor)'+(command?`, then run ${command} outside Codex while the session is idle`:'')+'. Involve the user only for steps only they can do.';
+}
 
 
 export function hookRefreshMessage(state:HookRefreshState,command:string,human=false,blocker?:HookRefreshBlocker,reason?:string,work?:HookRefreshWorkBlocker,now=Date.now()):string{
@@ -89,6 +94,22 @@ export function hookRefreshMessage(state:HookRefreshState,command:string,human=f
   return human
     ?'Codex 插件更新前这个后台会话就已经在运行；它空闲后，nxbridge 会按原会话自动重启它（会话和历史保留），这一步不用你操作。'
     :'codex plugin changed after this bg session started; nxbridge auto-restarts it (same session) once hooks trusted + idle; no action';
+}
+
+interface HookRefreshIssue {
+  state?:HookRefreshState;
+  error_code?:string;
+  retry_command?:string;
+  exit_command?:string;
+  blocker?:HookRefreshBlocker;
+  error?:string;
+  work_blocker?:unknown;
+}
+
+export function hookRefreshIssueMessage(issue:HookRefreshIssue,human=false):string{
+  const command=issue.retry_command??issue.exit_command??'';
+  return issue.error_code==='hooks_refresh_retry_limit'?hookRefreshRetryLimitMessage(issue.retry_command??'',human):
+    hookRefreshMessage(issue.state??'waiting_idle',command,human,issue.blocker,issue.error,hookRefreshWorkBlocker(issue.work_blocker));
 }
 
 

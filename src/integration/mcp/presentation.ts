@@ -6,7 +6,7 @@ import type { PartnerQuestion } from './questions.js';
 import {completionGuardText} from '../../broker/turn-end-text.js';
 import {formatGlobalRoomRows,formatRoomStatus,roomMemberIds} from '../room-copy.js';
 import {formationStateText} from '../room-formation-view.js';
-import {configHomeKey,configHookTrustMessage,hookRefreshMessage,hookRefreshUnavailableMessage,hookRefreshUnavailableReason,hookRefreshWorkBlocker,mcpCleanupMessage,isStaleUserWindows,staleUserWindowsMessage,userWindowReloadText,type HookRefreshState} from '../../hosts/codex/codex-hook-text.js';
+import {configHomeKey,configHookTrustMessage,hookRefreshIssueMessage,hookRefreshUnavailableMessage,hookRefreshUnavailableReason,mcpCleanupMessage,isStaleUserWindows,staleUserWindowsMessage,userWindowReloadText} from '../../hosts/codex/codex-hook-text.js';
 
 
 function hookNotices(issues:any[]|undefined,name:(peerId:string)=>string|undefined):string[]{
@@ -30,7 +30,7 @@ function hookNotices(issues:any[]|undefined,name:(peerId:string)=>string|undefin
     }else if(issue?.code==='hooks_refresh_pending'&&issue.peerId){
       if(seen.has('refresh:'+issue.peerId))continue;seen.add('refresh:'+issue.peerId);
       const label=name(issue.peerId);
-      lines.push((label?`后台 Codex「${label}」：`:'')+hookRefreshMessage((issue.state??'waiting_idle') as HookRefreshState,issue.retry_command??issue.exit_command??'',true,issue.blocker,issue.error,hookRefreshWorkBlocker(issue.work_blocker)));
+      lines.push((label?`后台 Codex「${label}」：`:'')+hookRefreshIssueMessage(issue,true));
     }
   }
   return lines.map(terminalText);

@@ -68,13 +68,14 @@ for(const submitted of [false,true])test('停止前拒绝凭证来自停止边�
   (f.codex as any).restart=async(_peer:Peer,_endpoint:Endpoint,guard:()=>void,options:{claimStop?:()=>void;onStopSubmitted?:()=>void})=>{
     guard();options.claimStop?.();if(submitted)options.onStopSubmitted?.();
 
-    throw new BridgeError('session_busy','原生状态发生变化');
+    throw Object.assign(new BridgeError('session_busy','原生状态发生变化'),submitted?{}:{restartColdResumeSubmitted:true});
   };
   const requestId='stop-phase-'+submitted,expected=submitted?undefined:'before_stop';
-  const check=(error:any)=>{assert.equal(error.code,'session_busy');assert.equal(error.restartPhase,expected);assert.equal(Object.hasOwn(modelError(error),'restartPhase'),false);return true;};
+  const check=(error:any)=>{assert.equal(error.code,'session_busy');assert.equal(error.restartPhase,expected);assert.equal(error.restartColdResumeSubmitted,submitted?undefined:true);assert.equal(Object.hasOwn(modelError(error),'restartPhase'),false);assert.equal(Object.hasOwn(modelError(error),'restartColdResumeSubmitted'),false);return true;};
   await assert.rejects(f.broker.dispatch('codex.restart',{peer_id:f.x.id,request_id:requestId}),check);
   assert.equal(claimed,1,'领取额度不能冒充停止已经提交，保存失败仍须留下停止前凭证');
   assert.equal(f.store.restartRequest(requestId)?.error?.restartPhase,expected);
+  assert.equal(f.store.restartRequest(requestId)?.error?.restartColdResumeSubmitted,submitted?undefined:true);
   await assert.rejects(f.broker.dispatch('codex.restart.result',{request_id:requestId}),check);
 });
 

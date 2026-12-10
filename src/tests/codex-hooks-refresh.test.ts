@@ -94,6 +94,74 @@ test('子代理终端等待不占用投递，普通进度与元数据变化不�
   f.hooks.readiness=async()=>({ready:true});workEpoch++;await f.sweep();assert.equal(f.calls.length,1);
 });
 
+test('维护冷恢复失败按代次退避，达到上限后保留诊断并等待明确重启',async t=>{
+  const f=harness(t),normalRestart=f.hooks.restart;let attempts=0;
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{
+    attempts++;onRequest(randomUUID());f.progress();
+    throw Object.assign(new BridgeError('native_prepare_failed','恢复订阅后的隔离预检失败'),{restartPhase:'before_stop',restartColdResumeSubmitted:true});
+  };
+  f.mark();await f.sweep();assert.equal(attempts,1);
+  for(const cooldown of [5000,10000]){
+    const previous:number=attempts;
+    f.advance(cooldown-1);f.progress();await f.sweep();assert.equal(attempts,previous,'冷恢复自身的进度不能绕过退避');
+    f.advance(1);f.progress();await f.sweep();assert.equal(attempts,previous+1);
+  }
+  const issue=f.controller.runtimeIssues([f.x.id])[0]!;
+  assert.equal(issue.state,'held');assert.equal(issue.error_code,'hooks_refresh_retry_limit');assert.equal(issue.maintenance_attempts,3);
+  assert.match(issue.retry_command!,/nxbridge restart codex --member/);assert.equal(f.controller.deliveryHold(f.x.id),undefined,'准备失败不冒充停止结果不明');
+  f.reload();f.advance(60*60_000);f.progress();await f.sweep();assert.equal(attempts,3,'协调器重建或普通进度不能补充同代次额度');
+  f.store.updatePeer(f.x.id,{state:'paused',pauseReason:'restart_incomplete'});
+  const manualFailure=f.controller.runtimeIssues([f.x.id])[0]!;
+  assert.equal(manualFailure.error_code,'restart_incomplete');assert.equal(manualFailure.human_message,undefined);
+  assert.doesNotMatch(manualFailure.message,/original Codex process keeps running/);
+  f.store.updatePeer(f.x.id,{state:'ready',pauseReason:undefined});
+
+  f.hooks.restart=normalRestart;f.controller.completed(f.store.peer(f.x.id));await f.sweep();assert.equal(f.calls.length,1);
+});
+
+test('维护曾冷恢复也不把后续忙碌或交接拒绝计成新的冷恢复失败',async t=>{
+  const f=harness(t);let attempts=0;
+  const codes=['cold_failed','session_busy','handoff_retry','delivery_unsettled'];
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{
+    onRequest('cold-fact-'+attempts);const first=attempts===0,code=codes[attempts++]!;
+    throw Object.assign(new BridgeError(code,'隔离的停止前拒绝'),{restartPhase:'before_stop',...(first?{restartColdResumeSubmitted:true}:{})});
+  };
+  f.mark();await f.sweep();
+  for(const cooldown of [5000,10000,20000]){f.advance(cooldown);f.progress();await f.sweep();}
+  const issue=f.controller.runtimeIssues([f.x.id])[0]!;
+  assert.equal(attempts,4);assert.equal(issue.maintenance_attempts,1);assert.notEqual(issue.error_code,'hooks_refresh_retry_limit');
+});
+
+test('重试已登记但回复尚未返回时重建协调器，持久失败只记账一次',async t=>{
+  const f=harness(t);let attempts=0,entered!:()=>void,rejectPending!:(error:Error)=>void;
+  const started=new Promise<void>(resolve=>{entered=resolve;}),pending=new Promise<never>((_resolve,reject)=>{rejectPending=reject;});
+  const failure=()=>Object.assign(new BridgeError('native_prepare_failed','维护冷恢复后拒绝停止'),{restartPhase:'before_stop',restartColdResumeSubmitted:true});
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{
+    attempts++;onRequest('cold-retry-'+attempts);
+    if(attempts<3)throw failure();entered();return pending;
+  };
+  f.mark();await f.sweep();f.advance(5000);f.progress();await f.sweep();
+  f.advance(10000);f.progress();const running=f.sweep();await started;
+  try{
+    f.store.event('codex.restart.result',{requestId:'cold-retry-3',error:{code:'native_prepare_failed',message:'维护冷恢复后拒绝停止',restartPhase:'before_stop',restartColdResumeSubmitted:true}});
+    f.reload();await f.controller.refresh();assert.equal(f.controller.runtimeIssues([f.x.id])[0]?.maintenance_attempts,3);
+    f.reload();await f.controller.refresh();assert.equal(f.controller.runtimeIssues([f.x.id])[0]?.maintenance_attempts,3);assert.equal(attempts,3);
+  }finally{rejectPending(failure());await running;}
+});
+
+test('第三次维护若停止结果不明，优先显示真实停止故障而不是额度用尽',async t=>{
+  const f=harness(t);let attempts=0;
+  f.hooks.restart=async(_peer,_endpoint,onRequest)=>{
+    attempts++;onRequest('cold-stop-'+attempts);
+    throw Object.assign(new BridgeError(attempts<3?'native_prepare_failed':'restart_incomplete','隔离的维护失败'),
+      {restartColdResumeSubmitted:true,...(attempts<3?{restartPhase:'before_stop'}:{})});
+  };
+  f.mark();await f.sweep();for(const wait of [5000,10000]){f.advance(wait);f.progress();await f.sweep();}
+  const issue=f.controller.runtimeIssues([f.x.id])[0]!;
+  assert.equal(issue.state,'held');assert.equal(issue.error_code,'restart_incomplete');assert.equal(issue.maintenance_attempts,2);
+  assert.equal(f.controller.deliveryHold(f.x.id),'restart_incomplete');assert.doesNotMatch(issue.message,/original process retained/);
+});
+
 test('原生快照之后因新任务中止，不借自身历史变化重新触发停止预检',async t=>{
   const f=harness(t),blocker:CodexNativeWorkBlocker={kind:'child_terminal',threadId:'child',processId:'pending',verdict:'unverified'};
   Object.assign(f.hooks,{workProgress:()=>0});

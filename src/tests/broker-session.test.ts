@@ -6,6 +6,26 @@ import { registerMcpIdentity } from '../integration/mcp/server.js';
 import {ensureHome} from '../ipc/home.js';
 import { temporary } from './support/temporary.js';
 import {delay} from '../shared/time.js';
+import {BridgeError} from '../shared/errors.js';
+
+test('维护冷恢复凭证只跨重启 RPC 传递，普通原生错误不能伪造它',async()=>{
+  const rpc=new RpcClient(message=>queueMicrotask(()=>rpc.receive({id:message.id,error:{code:'fixture',message:'隔离错误',data:{restartColdResumeSubmitted:true}}})),()=>{});
+  try{for(const method of ['codex.restart','codex.restart.result','thread/read'])await assert.rejects(rpc.request(method),error=>{
+    assert.equal((error as any).restartColdResumeSubmitted,method.startsWith('codex.restart')?true:undefined);return true;
+  });}finally{rpc.close();}
+});
+
+test('本地重启错误传递维护凭证，普通请求和空异常仍返回有效错误',async t=>{
+  const home=temporary(t);await ensureHome(home);
+  const server=await listenBroker(home,async method=>{
+    if(method==='throws-null')throw null;
+    throw Object.assign(new BridgeError('fixture','隔离错误'),{restartColdResumeSubmitted:true});
+  });t.after(server.close);
+  for(const method of ['codex.restart','codex.restart.result','ordinary'])await assert.rejects(brokerCall(method,{}, {home,start:false}),error=>{
+    assert.equal((error as any).restartColdResumeSubmitted,method.startsWith('codex.restart')?true:undefined);return true;
+  });
+  await assert.rejects(brokerCall('throws-null',{}, {home,start:false}),{code:'internal'});
+});
 
 test('已接通的问题轮询不受重连截止点截断，原有总截止时间仍生效',async t=>{
   const home=temporary(t);await ensureHome(home);

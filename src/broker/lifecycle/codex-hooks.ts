@@ -11,7 +11,7 @@ import {managedRuntimes} from '../../hosts/managed-runtimes.js';
 import {codexHookRefreshRecords,completeCodexHookRefresh,codexHookInstallPending,type CodexHookRefreshRecord} from '../../hosts/codex/codex-hook-refresh.js';
 import {codexRuntimeEndpoint,codexRuntimeRoute,type CodexRuntimeRoute} from '../../hosts/codex/codex-lineage.js';
 import {codexOpenRestartEligible} from '../../hosts/codex/codex-open.js';
-import {configHookTrustMessage,codexResumeCommand,hookRefreshMessage,hookRefreshUnavailableMessage,staleUserWindowsMessage,unpairCommand,userWindowReloadText,type HookRefreshState,type HookRefreshWorkBlocker} from '../../hosts/codex/codex-hook-text.js';
+import {configHookTrustMessage,codexResumeCommand,hookRefreshMessage,hookRefreshRetryLimitMessage,hookRefreshUnavailableMessage,staleUserWindowsMessage,unpairCommand,userWindowReloadText,type HookRefreshState,type HookRefreshWorkBlocker} from '../../hosts/codex/codex-hook-text.js';
 import {parseCodexNativeWorkBlocker,type CodexNativeWorkBlocker} from '../../shared/codex-native-work.js';
 import {hookApprovalRequired,type CodexHookTrust} from '../../hosts/codex/codex-hook-trust.js';
 import {CodexUserHookGenerations,codexUserHookCandidates,isCodexUserHookStorageBusy,type CodexUserHookWindow} from '../../hosts/codex/codex-user-hook-generations.js';
@@ -39,7 +39,7 @@ interface Hooks {
 }
 interface Target {peer:Peer;endpoint:Endpoint;configHome:string}
 interface RequestBroker {pid:number;startedAt:string}
-interface Attempt {peerId:string;sessionId:string;source:CodexRuntimeRoute;configHome:string;progress:string;held:boolean;phase?:'preflight'|'committing'|'stopping';requestId?:string;requestBroker?:RequestBroker;submitted?:boolean;readiness?:string;retryUsed?:boolean;retryProgress?:string;blocked?:boolean;error?:string;code?:string;pausedBefore?:boolean;pausedByFailure?:boolean;quarantined?:boolean;blocker?:{pid:number;procStart:string;image?:string};nativeWork?:CodexNativeWorkBlocker;nativeWorkAt?:number;workProgress?:string}
+interface Attempt {peerId:string;sessionId:string;source:CodexRuntimeRoute;configHome:string;progress:string;held:boolean;phase?:'preflight'|'committing'|'stopping';requestId?:string;requestBroker?:RequestBroker;submitted?:boolean;coldResumeFailures?:number;coldResumeFailureRequestId?:string;readiness?:string;retryUsed?:boolean;retryProgress?:string;blocked?:boolean;error?:string;code?:string;pausedBefore?:boolean;pausedByFailure?:boolean;quarantined?:boolean;blocker?:{pid:number;procStart:string;image?:string};nativeWork?:CodexNativeWorkBlocker;nativeWorkAt?:number;workProgress?:string}
 const parseRequestBroker=(value:unknown):RequestBroker|undefined=>{
   const broker=value as Partial<RequestBroker>|null|undefined,pid=broker?.pid,startedAt=broker?.startedAt;
   if(typeof pid!=='number'||!Number.isSafeInteger(pid)||pid<=0||typeof startedAt!=='string'||!startedAt)return;
@@ -173,9 +173,12 @@ export class CodexHooks {
       const result=attempt.requestId?this.store.restartRequest(attempt.requestId):undefined;
       const restarted=(result?.response as {restarted?:boolean}|undefined)?.restarted;
       if(result?.type==='codex.restart.result'&&typeof restarted==='boolean'){this.attempts.delete(key);this.readinessRetries.delete(key);changed=true;continue;}
-      if(attempt.held&&result?.error?.restartPhase==='before_stop'){
-        attempt.held=false;attempt.phase='preflight';attempt.blocked=true;attempt.error=result.error.message;attempt.code=result.error.code;attempt.blocker=result.error.restartBlocker;
-        const nativeWork=parseCodexNativeWorkBlocker(result.error.nativeWorkBlocker);if(nativeWork)this.setWork(attempt,nativeWork);attempt.blocked=this.workBlocked(nativeWork);changed=true;
+      if(result?.error?.restartPhase==='before_stop'){
+        if(this.recordMaintenanceFailure(attempt,result.error)){attempt.error=result.error.message;attempt.code=result.error.code;changed=true;}
+        if(attempt.held){
+          attempt.held=false;attempt.phase='preflight';attempt.blocked=true;attempt.error=result.error.message;attempt.code=result.error.code;attempt.blocker=result.error.restartBlocker;
+          const nativeWork=parseCodexNativeWorkBlocker(result.error.nativeWorkBlocker);if(nativeWork)this.setWork(attempt,nativeWork);attempt.blocked=this.workBlocked(nativeWork);changed=true;
+        }
       }
       if(!attempt.held&&!runtimes.some(runtime=>runtime.id===attempt.source.runtimeId)){this.attempts.delete(key);this.readinessRetries.delete(key);changed=true;}
     }
@@ -242,6 +245,13 @@ export class CodexHooks {
   }
   private workBlocked(work:CodexNativeWorkBlocker|undefined):boolean{return!work||work.kind!=='active'&&work.kind!=='queue';}
   private stableProgress(peer:Peer,endpoint:Endpoint,trustRevision:unknown):string{return JSON.stringify([this.hooks.workProgress?.(peer,endpoint),trustRevision]);}
+  private maintenanceExhausted(attempt?:Attempt):boolean{return(attempt?.coldResumeFailures??0)>=3;}
+  private recordMaintenanceFailure(attempt:Attempt,error:unknown):boolean{
+    const result=error as {restartPhase?:unknown;restartColdResumeSubmitted?:unknown}|null|undefined;
+    if(result?.restartPhase!=='before_stop'||result.restartColdResumeSubmitted!==true||!attempt.requestId||attempt.coldResumeFailureRequestId===attempt.requestId)return false;
+    attempt.coldResumeFailures=(attempt.coldResumeFailures??0)+1;attempt.coldResumeFailureRequestId=attempt.requestId;
+    return true;
+  }
   private failureIdentity(attempt:Attempt|undefined):string|undefined{
     return attempt?.error?JSON.stringify([attempt.code,attempt.nativeWork&&this.workIdentity(attempt.nativeWork),...(attempt.retryProgress===undefined?[attempt.blocker?.pid,attempt.blocker?.procStart]:[])]):undefined;
   }
@@ -301,15 +311,19 @@ export class CodexHooks {
       const endpoint=this.hooks.endpoint(peer),attempt=[...this.attempts.values()].find(value=>value.peerId===peer.id&&value.sessionId===peer.sessionId&&value.held)??(endpoint?this.attempts.get(JSON.stringify(codexRuntimeRoute(endpoint))):undefined),configHome=attempt?.configHome??endpoint?.configHome??this.config.codexHome;
       if(!attempt?.held&&!this.store.cooperationFor(peer.id))return[];
       if(!configHome||!attempt?.held&&(!endpoint||!this.stale(peer,endpoint,configHome)))return[];
-      const automatic=this.hooks.autoRefresh(),route=automaticRoute(endpoint),state:HookRefreshState=attempt?.held?(this.activeRuntime===attempt.source.runtimeId?(attempt.phase==='committing'?'waiting_idle':'restarting'):'held'):!automatic?'bootstrap_required':outdated?'service_outdated':route&&attempt?.blocked?'blocked':'waiting_idle';
+      const restartIncomplete=peer.pauseReason==='restart_incomplete',exhausted=!restartIncomplete&&!attempt?.held&&this.maintenanceExhausted(attempt);
+      const automatic=this.hooks.autoRefresh(),route=automaticRoute(endpoint),state:HookRefreshState=restartIncomplete||exhausted?'held':attempt?.held?(this.activeRuntime===attempt.source.runtimeId?(attempt.phase==='committing'?'waiting_idle':'restarting'):'held'):!automatic?'bootstrap_required':outdated?'service_outdated':route&&attempt?.blocked?'blocked':'waiting_idle';
       const workBlocker=this.workBlocker(attempt);
       const saved=this.store.setting<ManagedIncident>(managedRecoveryKey(peer.id)),incident=saved?.sessionId===peer.sessionId&&saved.pairId===this.store.cooperationFor(peer.id)?.id&&!['ready','closed'].includes(saved.state)?saved:undefined;
-      const failure=incident?.preconditionCode??hostingRecord(this.store,peer)?.verificationError?.code??attempt?.code;
+      const failure=restartIncomplete?'restart_incomplete':incident?.preconditionCode??hostingRecord(this.store,peer)?.verificationError?.code??attempt?.code;
       const coldExhausted=state==='held'&&!route&&managedRuntimes(this.home).some(({value})=>value.peerId===peer.id&&value.sessionId===peer.sessionId&&value.state!=='failed'
         &&value.coldResumeUnconfirmed?.sessionId===peer.sessionId&&value.coldResumeUnconfirmed.pid===value.pid&&value.coldResumeUnconfirmed.procStart===value.procStart&&value.coldResumeUnconfirmed.attempts===2);
-      const exit=state==='held'&&(coldExhausted||incident?.state==='unknown'||deterministicEntryFailure(failure)||retryableRestartConfigFailure(failure)||['owned_profile_unverified','restart_profile_unverified','restart_profile_changed','profile_verification_failed','original_home_changed','restart_config_probe_unsupported'].includes(failure??''));
+      const exit=state==='held'&&!exhausted&&(coldExhausted||incident?.state==='unknown'||deterministicEntryFailure(failure)||retryableRestartConfigFailure(failure)||['owned_profile_unverified','restart_profile_unverified','restart_profile_changed','profile_verification_failed','original_home_changed','restart_config_probe_unsupported'].includes(failure??''));
       const command=exit?unpairCommand(peer.id):state==='bootstrap_required'?'nxbridge bootstrap':state==='service_outdated'?'nxbridge update':state==='held'?(route?'nxbridge restart codex --member ':'nxbridge open codex --member ')+peer.id:state==='blocked'&&!workBlocker&&manualRetryCodes.has(attempt?.code??'')?'nxbridge restart codex --member '+peer.id:undefined;
-      return[{scope:'runtime' as const,code:'hooks_refresh_pending',peerId:peer.id,owner:'nxbridge' as const,config_home:configHome,state,...(command&&!exit?{retry_command:command}:{}),...(command&&exit?{exit_command:command}:{}),message:hookRefreshMessage(state,command??'',human,attempt?.blocker,attempt?.error,workBlocker),...(workBlocker?{work_blocker:workBlocker}:{}),...(attempt?.held&&attempt.requestId?{request_id:attempt.requestId}:{}),...(attempt?.quarantined?{quarantined:true as const}:{}),...(attempt?.blocker?{blocker:{pid:attempt.blocker.pid,...(attempt.blocker.image?{image:attempt.blocker.image}:{})}}:{}),...(attempt?.error?{error:attempt.error}:{}),...(attempt?.code?{error_code:attempt.code}:{})}];
+      const reason=restartIncomplete?undefined:attempt?.error;
+      const message=exhausted?hookRefreshRetryLimitMessage(command??'',human):hookRefreshMessage(state,command??'',human,attempt?.blocker,reason,workBlocker);
+      const errorCode=restartIncomplete?'restart_incomplete':exhausted?'hooks_refresh_retry_limit':attempt?.code;
+      return[{scope:'runtime' as const,code:'hooks_refresh_pending',peerId:peer.id,owner:'nxbridge' as const,config_home:configHome,state,...(command&&!exit?{retry_command:command}:{}),...(command&&exit?{exit_command:command}:{}),message,...(workBlocker?{work_blocker:workBlocker}:{}),...(attempt?.held&&attempt.requestId?{request_id:attempt.requestId}:{}),...(attempt?.quarantined?{quarantined:true as const}:{}),...(attempt?.blocker?{blocker:{pid:attempt.blocker.pid,...(attempt.blocker.image?{image:attempt.blocker.image}:{})}}:{}),...(reason?{error:reason}:{}),...(errorCode?{error_code:errorCode}:{}),...(exhausted?{human_message:hookRefreshRetryLimitMessage(command??'',true)}:{}),...(attempt?.coldResumeFailures?{maintenance_attempts:attempt.coldResumeFailures}:{})}];
     });
   }
   deliveryHold(id:string):'restart_in_progress'|'restart_incomplete'|undefined{
@@ -421,13 +435,17 @@ export class CodexHooks {
         if(this.trust.current(configHome,peer.cwd)!=='trusted'||!this.stale(peer,endpoint,configHome))continue;
         if([...this.attempts.values()].some(attempt=>attempt.held&&attempt.peerId===peer.id&&attempt.sessionId===peer.sessionId))continue;
         const key=JSON.stringify(codexRuntimeRoute(endpoint)),previous=this.attempts.get(key);
+        if(this.maintenanceExhausted(previous))continue;
         const trustRevision=this.trust.snapshot(configHome,peer.cwd).revision;
         const readinessProgress=JSON.stringify([this.hooks.progress(peer,endpoint),trustRevision]);
         const workProgress=this.stableProgress(peer,endpoint,trustRevision),stableRetry=!!(previous?.nativeWork||previous?.retryProgress!==undefined);
         const sameReadiness=previous?.readiness===readinessProgress;
         const sameWork=previous?.workProgress===workProgress;
-        if(stableRetry?!sameWork:!sameReadiness)this.readinessRetries.delete(key);
+        const failedRestart=!!(previous?.coldResumeFailures&&previous.error);
+
+        if(!failedRestart&&(stableRetry?!sameWork:!sameReadiness))this.readinessRetries.delete(key);
         const retry=this.readinessRetries.get(key),reevaluate=!!previous&&(stableRetry||sameReadiness)&&(!retry||this.now()>=retry.due);
+        if(failedRestart&&retry&&this.now()<retry.due)continue;
         if(stableRetry&&!reevaluate)continue;
         let readiness:Awaited<ReturnType<Hooks['readiness']>>;
         let blockerEnded=false;
@@ -438,7 +456,7 @@ export class CodexHooks {
         }
         catch(error){
           const message=describeError(error);
-          this.attempts.set(key,{peerId:peer.id,sessionId:peer.sessionId!,source:codexRuntimeRoute(endpoint),configHome,progress:previous?.progress??'readiness_unknown',retryUsed:previous?.retryUsed,retryProgress:previous?.retryProgress,readiness:readinessProgress,workProgress,held:false,blocked:true,error:message,code:'hooks_readiness_unavailable'});this.saveAttempts();this.deferReadiness(key);
+          this.attempts.set(key,{peerId:peer.id,sessionId:peer.sessionId!,source:codexRuntimeRoute(endpoint),configHome,progress:previous?.progress??'readiness_unknown',retryUsed:previous?.retryUsed,retryProgress:previous?.retryProgress,coldResumeFailures:previous?.coldResumeFailures,coldResumeFailureRequestId:previous?.coldResumeFailureRequestId,readiness:readinessProgress,workProgress,held:false,blocked:true,error:message,code:'hooks_readiness_unavailable'});this.saveAttempts();this.deferReadiness(key);
           if(previous?.error!==message)this.store.event('codex.hooks.readiness_held',{peerId:peer.id,error:message});
           continue;
         }
@@ -446,7 +464,7 @@ export class CodexHooks {
         if(!this.store.membershipMatches(peer.id,membership))continue;
         if(!readiness.ready){
           const attempt:Attempt={peerId:peer.id,sessionId:peer.sessionId!,source:codexRuntimeRoute(endpoint),configHome,progress:'native_work_pending',readiness:readinessProgress,held:false,phase:'preflight',workProgress,
-            retryProgress:previous?.retryProgress,retryUsed:previous?.retryUsed,blocked:!!readiness.blocker&&this.workBlocked(readiness.blocker),error:readiness.error,code:readiness.code};
+            retryProgress:previous?.retryProgress,retryUsed:previous?.retryUsed,coldResumeFailures:previous?.coldResumeFailures,coldResumeFailureRequestId:previous?.coldResumeFailureRequestId,blocked:!!readiness.blocker&&this.workBlocked(readiness.blocker),error:readiness.error,code:readiness.code};
           if(readiness.blocker){
             if(previous?.nativeWork&&this.workIdentity(previous.nativeWork)!==this.workIdentity(readiness.blocker))this.readinessRetries.delete(key);
             this.setWork(attempt,readiness.blocker,previous);
@@ -461,7 +479,7 @@ export class CodexHooks {
 
         if(previous&&(previous.held||identical&&(!reevaluate||previous.retryUsed&&!retryExpired))){if(reevaluate)this.deferReadiness(key);continue;}
         if(retryExpired)this.readinessRetries.delete(key);
-        const attempt:Attempt={peerId:peer.id,sessionId:peer.sessionId!,source:codexRuntimeRoute(endpoint),configHome,progress,readiness:readinessProgress,retryUsed:identical&&!retryExpired,held:false,phase:'preflight',submitted:false,pausedBefore:peer.state==='paused'};this.attempts.set(key,attempt);
+        const attempt:Attempt={peerId:peer.id,sessionId:peer.sessionId!,source:codexRuntimeRoute(endpoint),configHome,progress,readiness:readinessProgress,retryUsed:identical&&!retryExpired,coldResumeFailures:previous?.coldResumeFailures,coldResumeFailureRequestId:previous?.coldResumeFailureRequestId,held:false,phase:'preflight',submitted:false,pausedBefore:peer.state==='paused'};this.attempts.set(key,attempt);
         this.activeRuntime=endpoint.runtimeId;
         try{
           const result=await this.hooks.restart(peer,endpoint,requestId=>{attempt.requestId=requestId;this.saveAttempts();},membership);
@@ -473,6 +491,7 @@ export class CodexHooks {
           this.reloadRecords();this.store.event('codex.hooks.refreshed',{peerId:peer.id,runtimeId:endpoint.runtimeId});
         }catch(error){
           if(!this.attempts.has(key))continue;
+          this.recordMaintenanceFailure(attempt,error);
           attempt.held=(error as {restartPhase?:string}).restartPhase!=='before_stop';attempt.error=describeError(error);
           attempt.code=(error as {code?:string}).code;
           attempt.pausedByFailure=attempt.code==='restart_incomplete'&&attempt.pausedBefore===false&&this.store.peer(peer.id).pauseReason==='restart_incomplete';
@@ -483,7 +502,7 @@ export class CodexHooks {
           if(!attempt.held){
             const committed=attempt.phase==='committing'||attempt.phase==='stopping';
             attempt.phase='preflight';attempt.workProgress=this.stableProgress(peer,endpoint,this.trust.snapshot(configHome,peer.cwd).revision);attempt.retryProgress=committed?attempt.workProgress:undefined;
-            if(this.failureIdentity(previous)!==this.failureIdentity(attempt)){attempt.retryUsed=false;this.readinessRetries.delete(key);}
+            if(this.failureIdentity(previous)!==this.failureIdentity(attempt)){attempt.retryUsed=false;if(!previous?.coldResumeFailures)this.readinessRetries.delete(key);}
           }
           if(!attempt.held&&(!attempt.blocker||attempt.retryProgress!==undefined))this.deferReadiness(key);else this.readinessRetries.delete(key);
           this.saveAttempts();
