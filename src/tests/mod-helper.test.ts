@@ -25,7 +25,7 @@ test('Mod 辅助程序以安装 home 启动，POSIX、盘符和 UNC 路径不依
 });
 
 test('Mod 辅助程序缺少有效安装 home 时明确启动失败，不回退会话目录或启动进程',async()=>{
-  const runtime=[{},null,{home:''},{home:'.'},{home:'C:relative'},{home:'\\relative'},{home:"/home/example2"},'{'];
+  const runtime=[{},null,{home:''},{home:'.'},{home:'C:relative'},{home:'\\relative'},{home:"/home/example2\u0000example3"},'{'];
   for(const value of runtime){
     helper.resetHelperHome();
     let calls=0;
@@ -120,7 +120,7 @@ test('Mod 辅助程序不会把之前组队草稿的回执提升为本次新消�
 
 test('Mod 辅助程序旁路监测成功或成员关闭不能清除尚未上报的读取诊断',async()=>{
   control.setModVersion(undefined);const requests:any[]=[];let disabled=false;
-  const sdk={session:{id:async()=>'diagnostic-context',cwd:async()=>"C:/Users/example3/work"},env:{get:async()=>undefined},plugin:{root:'/plugin'},fs:{read:async()=>'{"home":"/bridge-home"}'},process:{run:async(_args:unknown,options:any)=>{
+  const sdk={session:{id:async()=>'diagnostic-context',cwd:async()=>"C:/Users/example4/work"},env:{get:async()=>undefined},plugin:{root:'/plugin'},fs:{read:async()=>'{"home":"/bridge-home"}'},process:{run:async(_args:unknown,options:any)=>{
     const input=JSON.parse(options.stdin);requests.push(input);return{exitCode:0,stdout:JSON.stringify(input.operation==='status'&&disabled?{disabled:true,code:'member_disabled'}:input.operation==='monitor'?{notices:[]}:{})};
   }}};
   const context=await control.captureContext(sdk);control.noteReadFailure('status',{code:'helper_start_failed'},context);
@@ -134,7 +134,7 @@ test('Mod 辅助程序目录只影响子进程启动，发送上下文、原始�
   control.setModVersion(undefined);
   const requests:any[]=[],detail={message:'后台拒收',code:'known_broker_failure',model_message:'broker refusal',uncertain:false,user_text:'后台给出的原因'};
   let reject=false;
-  const sdk={session:{id:async()=>'helper-session',cwd:async()=>"C:/Users/example3/work/original"},env:{get:async()=>undefined},plugin:{root:'/plugin'},
+  const sdk={session:{id:async()=>'helper-session',cwd:async()=>"C:/Users/example4/work/original"},env:{get:async()=>undefined},plugin:{root:'/plugin'},
     fs:{read:async()=>'{"home":"/stable-nxbridge-home"}'},process:{run:async(args:string[],options:any)=>{
       assert.equal(options.cwd,'/stable-nxbridge-home');assert.equal(args.at(-1),'-');
       const input=JSON.parse(options.stdin);requests.push(input);
@@ -143,7 +143,7 @@ test('Mod 辅助程序目录只影响子进程启动，发送上下文、原始�
     }}};
   assert.deepEqual(await control.call(sdk,'send',{message:'原始正文',callId:'toolu_original_call'}),{message_id:'saved'});
   const sent=requests.find(input=>input.operation==='send');
-  assert.equal(sent.cwd,"C:/Users/example3/work/original");assert.equal(sent.sessionId,'helper-session');assert.equal(sent.callId,'toolu_original_call');assert.equal(sent.message,'原始正文');
+  assert.equal(sent.cwd,"C:/Users/example4/work/original");assert.equal(sent.sessionId,'helper-session');assert.equal(sent.callId,'toolu_original_call');assert.equal(sent.message,'原始正文');
   reject=true;await assert.rejects(control.call(sdk,'send',{message:'另一次',callId:'toolu_refused'}),detail);
   assert.equal(requests.filter(input=>input.operation==='send'&&input.callId==='toolu_refused').length,1);
 });

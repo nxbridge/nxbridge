@@ -323,8 +323,8 @@ test('三成员房间的 Mod 状态按当前窗口报告过期，稳定后只接
   const agyAdapter=new AgyAdapter(home,{},async()=>{throw new Error('此夹具不会启动原生后台。');});
   const broker=new Broker(store,{...DEFAULT_CONFIG,agyRooms:false},{codex,claude,agy:agyAdapter} as unknown as Adapters,home);
   t.after(async()=>{await broker.stop();store.close();await temp.cleanup();});
-  const old='a'.repeat(16),a=await window(home,configHome,109,old);
-  const c=store.register(registration('claude',a.record.sessionId,{cwd:configHome,endpoint:{mode:'claude-inbox',address:'room-inbox',epoch:'first',pid:109,procStart:a.record.procStart,configHome,questionSupport:true,modVersion:'0.0.1',modRevision:old}}));
+  const old='a'.repeat(16),native=await processIdentity(process.pid),a=await window(home,configHome,native,old);
+  const c=store.register(registration('claude',a.record.sessionId,{cwd:configHome,endpoint:{mode:'claude-inbox',address:'room-inbox',epoch:'first',pid:a.pid,procStart:a.record.procStart,configHome,questionSupport:true,modVersion:'0.0.1',modRevision:old}}));
   const x=store.register(registration('codex','room-member',{cwd:configHome}));
   const agy=store.placeholder('agy',configHome),room=store.rooms.create([c.id,x.id,agy.id]);
   broker.installRoomSupport();
@@ -366,7 +366,7 @@ test('三成员房间的 Mod 状态按当前窗口报告过期，稳定后只接
   assert.notEqual(offer.attemptId,previous.attemptId);
   await assert.rejects(report(previous),{code:'reload_attempt_stale'});
 
-  const installed=await window(home,configHome,109,MOD_REVISION);
+  const installed=await window(home,configHome,native,MOD_REVISION);
   const {modVersion:_previousVersion,...registeredEndpoint}=store.endpoint(c.id)!;
   store.register(registration('claude',a.record.sessionId,{cwd:configHome,endpoint:{...registeredEndpoint,modRevision:MOD_REVISION}}));
   assert.equal(store.endpoint(c.id)?.modVersion,undefined,'当前修订号的登记不能继承旧修订号的包版本');
@@ -375,7 +375,7 @@ test('三成员房间的 Mod 状态按当前窗口报告过期，稳定后只接
   assert.deepEqual(ownStale(await broker.dispatch('status',{actor}) as Status),[]);
   await assert.rejects(report(offer),{code:'reload_attempt_stale'});
   store.saveEndpoint({...store.endpoint(c.id)!,modRevision:old});
-  const rollback=await window(home,configHome,109,old),transport=await open(rollback.credential);
+  const rollback=await window(home,configHome,native,old),transport=await open(rollback.credential);
   const late=await read(transport);
   assert.deepEqual(ownStale(late),[]);assert.equal(late.integrationAction,undefined,'旧环境的迟到心跳不能将当前修订降级');
   t.mock.timers.tick(121_000);
@@ -457,8 +457,8 @@ test('一份托管记录无法核验时全局状态和 Mod 只标记该成员未
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),configHome=path.join(temp.directory,'claude');await ensureHome(home);
   const store=new Store(path.join(home,'nxbridge.db')),codex=new FakeAdapter(),claude=new FakeAdapter(),broker=new Broker(store,DEFAULT_CONFIG,{codex,claude} as unknown as Adapters,home);
   t.after(async()=>{await broker.stop();store.close();await temp.cleanup();});
-  const a=await window(home,configHome,106);
-  const c=store.register(registration('claude',a.record.sessionId,{cwd:configHome,endpoint:{mode:'claude-inbox',address:'isolated-inbox',epoch:'endpoint-106',pid:106,procStart:a.record.procStart,configHome,questionSupport:true}}));
+  const a=await window(home,configHome,await processIdentity(process.pid));
+  const c=store.register(registration('claude',a.record.sessionId,{cwd:configHome,endpoint:{mode:'claude-inbox',address:'isolated-inbox',epoch:'endpoint-106',pid:a.pid,procStart:a.record.procStart,configHome,questionSupport:true}}));
   const x=store.register(registration('codex','other',{cwd:configHome}));store.pair(c.id,x.id);
   const binding=store.bindings.current(c.id)!,actor={...a.actor,binding:{key:binding.key,epoch:binding.epoch}};
   const transport=await broker.dispatch('mod.read.open',{actor,credential:a.credential}) as ModReadTransport;

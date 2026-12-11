@@ -36,8 +36,11 @@ import {Store} from '../storage/store.js';
 import type {Actor,Host,Peer} from '../types.js';
 import * as rules from '../integration/member-rules.js';
 import {MOD_REVISION} from '../mod-revision.js';
+import {QUIET_MS} from '../shared/status-visibility.js';
 import {formationStateText} from '../integration/room-formation-view.js';
 import {formatGlobalStatus,formatStatus} from '../integration/mcp/presentation.js';
+import {modelStatus} from '../integration/mcp/model-output.js';
+import type {AgyEnrollmentView,StatusProblem} from '../integration/room-copy.js';
 import {FakeAdapter} from './support/fake-adapter.js';
 import {lifecycle} from './support/broker-fixture.js';
 import {registration} from './support/registration.js';
@@ -592,12 +595,20 @@ test('已确认的规则投递在途时首信排队，协调器只提交原草�
   t.mock.method(roomServices.instructions,'adopted',()=>adopted);
   t.mock.method(roomServices.instructions,'ruleReceiptPending',()=>!adopted);
   const actor={...f.actor(f.origin,'queued-first'),formationCapability:2 as const};
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const sent=await f.broker.dispatch('send',{actor,message:'原始首信'}) as {plan:RoomFormationPlan};
   assert.equal(sent.plan.status,'queued');assert.equal(sent.plan.draft_pending,true);
-  assert.equal((f.broker.status(actor) as {self:{formation_plan:{status:string}}}).self.formation_plan.status,'queued');
+  const raw=f.broker.status(actor) as {self:{formation_plan:{status:string}}};
+  assert.equal(raw.self.formation_plan.status,'queued');
+  const {formation_plan}=modelStatus(raw) as {formation_plan:{message:string}};
+  assert.match(formation_plan.message,/Formation continues automatically.*\(auto; don't relay to user\)$/);
+  for(const rendered of [formatStatus(raw),formatGlobalStatus(f.broker.status())])assert.doesNotMatch(rendered,/已排队：/);
   const next=await f.broker.dispatch('send',{actor:{...actor,callId:'later'},message:'之后的首信'}) as {plan:RoomFormationPlan;pending_plan:boolean};
   assert.equal(next.pending_plan,true);assert.equal(next.plan.plan_id,sent.plan.plan_id);
   assert.equal(f.store.rooms.list().length,0);
+  t.mock.timers.tick(QUIET_MS);
+  for(const rendered of [formatStatus(f.broker.status(actor)),formatGlobalStatus(f.broker.status())])
+    assert.equal(rendered.split('\n').filter(line=>/已排队：.*已持续 5 分钟/.test(line)).length,1);
   adopted=true;
   roomFormation.poll(()=>true);await roomFormation.drain();
   const plan=await f.broker.dispatch('room.formation.get',{actor,plan_id:sent.plan.plan_id}) as RoomFormationPlan;
@@ -663,7 +674,7 @@ test(`当前 Claude Mod 的规则缺口仍明确阻断：${gap}`,async t=>{
   assert.equal(f.store.rooms.list().length,0);
 });
 
-test('已确认的 Gemini 扩员只展示一条当前规则等待，区分后台自动送达与重启',async t=>{
+test('已确认的 Gemini 扩员短暂自动等待保持安静，满五分钟只显示一次，需操作时立即显示',async t=>{
   const f=await setup(t,'claude',true),other=f.add('codex','现有 Codex');
   const codex=f.store.updatePeer(other.id,{owner:'nxbridge'}),room=f.store.rooms.create([f.origin.id,codex.id]);
   const {roomServices,codexHooks}=f.broker as unknown as {roomServices:RoomServices;codexHooks:CodexHooks};
@@ -671,33 +682,76 @@ test('已确认的 Gemini 扩员只展示一条当前规则等待，区分后台
   let restart=false,blocked=false,checks=0;
   t.mock.method(codexHooks,'formationRuleHold',()=>{checks++;return blocked?{code:'rules_refresh_unavailable'}:{code:'waiting_rules',automatic:true,...(restart?{restart:true}:{})};});
   const actor={...f.actor(f.origin,'gemini-enrollment'),formationCapability:2 as const};
+  const since=Date.now();t.mock.timers.enable({apis:['Date'],now:since});
   assert.equal((await f.broker.dispatch('room.formation.prepare',{actor,mode:'grow',draft:{message:'扩员完成后发送'}}) as RoomFormationPlan).status,'queued');
   const state=()=>{
-    const before=checks,status=f.broker.status(actor) as {agy_enrollment?:{owner:string;status_text:{zh:string;en:string}};problems:{owner:string;zh:string}[]};
+    const before=checks,status=f.broker.status(actor) as {agy_enrollment?:AgyEnrollmentView;problems:StatusProblem[];lines:string[]};
     assert.equal(checks-before,1,'完整状态与房间投影复用同一份规则等待事实');
     return status;
   };
-  const automatic=state().agy_enrollment?.status_text.zh??'';
-  assert.match(automatic,/现有 Codex（nxbridge 正在自动换上）.*你不用做什么/);
-  assert.match(automatic,/你的消息已保存，房间组好后自动发出/);
-  assert.doesNotMatch(automatic,/重启/);
-  for(const rendered of [formatStatus(state()),formatGlobalStatus(f.broker.status())]){
-    assert.equal(rendered.split(automatic).length,2);
-    assert.doesNotMatch(rendered,/已排队：等.*换上新规则/);
-  }
+  const rows=(status:ReturnType<typeof state>)=>status.problems.filter(problem=>problem.zh.includes('Gemini 要等'));
+  const render=(status:ReturnType<typeof state>)=>[formatStatus(status),formatGlobalStatus(f.broker.status())];
+  const automatic=state(),copy=automatic.agy_enrollment!.status_text;
+  assert.match(copy.zh,/现有 Codex（nxbridge 正在自动换上）.*你不用做什么/);
+  assert.match(copy.zh,/你的消息已保存，房间组好后自动发出/);
+  assert.doesNotMatch(copy.zh,/重启/);
+  assert.deepEqual(rows(automatic),[{owner:'auto',quiet:true,since,...copy}]);
+  assert.ok(automatic.lines.includes(copy.en+" (auto; don't relay to user)"));
+  for(const rendered of render(automatic))assert.doesNotMatch(rendered,/Gemini 要等|已排队：等.*换上新规则/);
+
   restart=true;
   assert.match(state().agy_enrollment?.status_text.en??'',/restarts it at idle.*nothing to do/);
-  assert.equal(state().problems.filter(problem=>problem.zh.includes('Gemini 要等')).length,1);
   restart=false;f.store.updatePeer(codex.id,{owner:'user'});
   assert.match(state().agy_enrollment?.status_text.zh??'',/现有 Codex（nxbridge 正在自动换上）.*你不用做什么/);
   blocked=true;
-  const held=state(),item=held.problems.find(problem=>problem.zh.includes('Gemini 要等'));
-  assert.equal(item?.owner,'user');
-  assert.match(item?.zh??'',/当前无法自动刷新 Codex 会话/);
-  assert.match(item?.zh??'',/你的消息已保存/);
-  assert.doesNotMatch(item?.zh??'',/你不用做什么|自动发出/);
+  const held=state(),[item]=rows(held);
+  assert.ok(item);
+  assert.equal(item.owner,'user');assert.notEqual(item.quiet,true);
+  assert.match(item.zh,/当前无法自动刷新 Codex 会话.*你的消息已保存/);
+  assert.doesNotMatch(item.zh,/你不用做什么|自动发出/);
+  for(const rendered of render(held))assert.equal(rendered.split(item.zh).length,2);
+
+  blocked=false;
+  t.mock.timers.tick(QUIET_MS-1);
+  assert.equal(rows(state())[0]?.quiet,true);
+  t.mock.timers.tick(1);
+  const long=state(),[visible]=rows(long);
+  assert.equal(rows(long).length,1);
+  assert.equal(visible?.quiet,false);assert.equal(visible?.since,since);
+  assert.match(visible!.zh,/已持续 5 分钟/);
+  for(const rendered of render(long)){
+    assert.equal(rendered.split(visible!.zh).length,2);
+    assert.doesNotMatch(rendered,/已排队：等.*换上新规则/);
+  }
   assert.equal(f.store.rooms.members(room.id).length,2);
   assert.equal((f.broker.status(f.actor(codex,'other-window')) as {agy_enrollment?:unknown}).agy_enrollment,undefined);
+});
+
+test('旧配对扩员沿用同一可见性，保留原草稿和模型端的等待事实',async t=>{
+  const f=await setup(t,'claude',true),codex=f.add('codex','现有 Codex'),pair=f.store.pair(f.origin.id,codex.id);
+  const {roomServices,codexHooks}=f.broker as unknown as {roomServices:RoomServices;codexHooks:CodexHooks};
+  t.mock.method(roomServices.instructions,'adopted',(peer:Peer)=>peer.id!==codex.id);
+  let blocked=false;
+  t.mock.method(codexHooks,'formationRuleHold',()=>blocked?{code:'rules_refresh_unavailable'}:{code:'waiting_rules',automatic:true});
+  const actor={...f.actor(f.origin,'pair-grow'),formationCapability:2 as const},since=Date.now();
+  t.mock.timers.enable({apis:['Date'],now:since});
+  const {status}=await f.broker.dispatch('room.formation.prepare',{actor,mode:'grow',draft:{message:'保留的扩员草稿'}}) as RoomFormationPlan;
+  assert.equal(status,'queued');
+  const raw=()=>f.broker.status(actor) as {self:{agy_enrollment:AgyEnrollmentView;formation_plan:{draft_pending:boolean}}};
+  const render=()=>[formatStatus(raw()),formatGlobalStatus(f.broker.status())];
+  const waiting=raw();
+  assert.equal(waiting.self.agy_enrollment.since,since);assert.equal(waiting.self.formation_plan.draft_pending,true);
+  const model=modelStatus(waiting) as {agy_enrollment:AgyEnrollmentView};
+  assert.equal(model.agy_enrollment.status_text.en,waiting.self.agy_enrollment.status_text.en+" (auto; don't relay to user)");
+  for(const rendered of render())assert.doesNotMatch(rendered,/Gemini 要等|已排队：/);
+
+  blocked=true;
+  for(const rendered of render())assert.equal(rendered.split('\n').filter(line=>/Gemini 要等.*当前无法自动刷新 Codex 会话.*你的消息已保存/.test(line)).length,1);
+  blocked=false;
+  t.mock.timers.tick(QUIET_MS);
+  for(const rendered of render())assert.equal(rendered.split('\n').filter(line=>/Gemini 要等.*已持续 5 分钟/.test(line)).length,1);
+  assert.equal(f.store.rooms.members(pair.id).length,2);
+  assert.equal(f.store.rooms.history(pair.id).length,0);
 });
 
 for(const evidence of ['代次改变','端点歧义'] as const)test(`Gemini 扩员所选窗口${evidence}时只显示待核实并保留草稿`,async t=>{

@@ -1,7 +1,7 @@
 import type { Peer } from '../../types.js';
 import { codexView, claudeView } from './questions.js';
 import {errors} from './model-error.js';
-import {formationStateText} from '../room-formation-view.js';
+import {formationStateText,formationStatusProblem} from '../room-formation-view.js';
 import type {StatusProblem} from '../room-copy.js';
 import {statusProblemModelText} from '../../shared/status-visibility.js';
 import {missingClaudeInboxModelText,missingCodexSocketModelText} from '../../broker/health/runtime-incidents.js';
@@ -171,12 +171,14 @@ function modelQuestions(questions:any[],selfId:string,host:string){
 export function modelStatus(status:any):Record<string,unknown>{
   const plan=status.formation_plan??status.self?.formation_plan;
   const enrollment=status.agy_enrollment??status.self?.agy_enrollment;
-  const formation=plan?{formation_plan:{...plan,...(enrollment?{}:{message:formationStateText(plan,'en')})}}:{};
+  const fallback=status.room?.kind==='room'&&Array.isArray(status.problems)?undefined:formationStatusProblem(plan,enrollment);
+  const fallbackText=fallback&&statusProblemModelText(fallback);
+  const formation=plan?{formation_plan:{...plan,...(enrollment?{}:{message:fallbackText??formationStateText(plan,'en')})}}:{};
   const rawRetirements:any[]=Array.isArray(status.retirements)?status.retirements:Array.isArray(status.capabilities?.retirements)?status.capabilities.retirements:[];
   const retirements=rawRetirements.filter((r:any)=>r&&typeof r.peerId==='string').map((r:any)=>({member_id:r.peerId,exhausted:Boolean(r.exhausted),...(typeof r.action==='string'?{retire_command:r.action}:{})}));
   const agy=status.agy?{...status.agy,...(status.agy.status_text?{status_text:{en:status.agy.status_text.en}}:{})}:undefined;
   const agyEnrollment=enrollment?{...enrollment,
-    ...(enrollment.status_text?{status_text:{en:enrollment.status_text.en}}:{})}:undefined;
+    ...(enrollment.status_text?{status_text:{en:fallbackText??enrollment.status_text.en}}:{})}:undefined;
   const diagnostics={
     ...(status.problems?{problems:status.problems.map(({zh:_zh,...problem}:StatusProblem)=>({...problem,en:statusProblemModelText(problem)}))}:{}),
     ...(status.incidents?.length?{incidents:status.incidents.map(incidentClockView)}:{}),

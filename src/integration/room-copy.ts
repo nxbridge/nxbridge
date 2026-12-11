@@ -15,6 +15,7 @@ import {CLAUDE_LAUNCH_DIAGNOSTICS} from '../shared/claude-launch-text.js';
 import {LAUNCH_VERSION_PROBE_TEXT} from '../hosts/launch-failure.js';
 import {exitWaitingStep,type RecoveryExit} from '../shared/recovery-exit.js';
 import {visibleStatusProblems,type StatusVisibility} from '../shared/status-visibility.js';
+import {formationStatusProblem} from './room-formation-view.js';
 
 
 const CONTROL=/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
@@ -850,6 +851,8 @@ export function formatRoomStatus(status:any,now=Date.now()):string{
   const roomId=typeof status?.room?.id==='string'&&status.room.id?status.room.id:undefined;
   const paused=Boolean(status?.room?.paused);
   const problems:StatusProblem[]|undefined=Array.isArray(status?.problems)?status.problems:undefined;
+  const formation=!problems?formationStatusProblem(status?.formation_plan??selfPeer?.formation_plan,
+    status?.agy_enrollment??selfPeer?.agy_enrollment,now):undefined;
   const renderMember=(member:MemberView)=>{
     const self=member.member_id===selfId;
     const id=member.member_id?` · ID ${member.member_id}`:'';
@@ -866,7 +869,7 @@ export function formatRoomStatus(status:any,now=Date.now()):string{
     ...nativeRequestLines(status?.native_requests,now),
     ...questionRoutingLines(status?.questions,members,now,selfId),
     ...(status?.room_notice_pending?['有房间提醒待取，继续当前会话时会提示取件。']:[]),
-    ...(!problems&&status?.agy_enrollment?.status_text?.zh?[status.agy_enrollment.status_text.zh]:[]),
+    ...(formation&&!formation.quiet?[formation.zh]:[]),
     ...(status?.outbound?.status_text?.zh?[status.outbound.status_text.zh]:[]),
   ].join('\n');
 }
@@ -890,6 +893,7 @@ export function formatGlobalRoomRows(rooms:readonly any[]|undefined,peers:readon
     const roomId=typeof room?.id==='string'&&room.id?room.id:undefined;
     const paused=Boolean(room?.paused);
     const problems:StatusProblem[]|undefined=Array.isArray(room?.problems)?room.problems:undefined;
+    const enrollment=!problems?formationStatusProblem(undefined,room?.agy_enrollment,now):undefined;
     const merged=members.map(member=>{
       const peer=peers.find(item=>item.id===member.member_id);
       return{member,peer,combined:{...member,owner:member.owner??peer?.owner,state:peer?.state??member.state,
@@ -904,7 +908,7 @@ export function formatGlobalRoomRows(rooms:readonly any[]|undefined,peers:readon
       const agy=!problems||room?.agy?.state==='busy'&&!problems.some(problem=>problem.member_id===member.member_id)?agyText(room?.agy,member,now):undefined;
       return memberLine(combined,agy,false,roomId,Boolean(problems))+id+(open?` · 转前台：${open}`:'');
     };
-    return[`房间 ${index+1}${roomId?`（${roomId}）`:''}${cwd?' · '+cwd:''}${paused&&!problems?` · 已暂停（恢复：nxbridge room resume --room ${roomId??'<房间 ID>'}）`:''}`,...merged.map(roomMemberLine),...(problems?statusProblemLines(problems,members):merged.flatMap(({combined})=>memberRecoveryHostingLines(combined))),...questionRoutingLines(room?.questions,members,now),...(!problems&&room?.agy_enrollment?.status_text?.zh?[room.agy_enrollment.status_text.zh]:[])].join('\n');
+    return[`房间 ${index+1}${roomId?`（${roomId}）`:''}${cwd?' · '+cwd:''}${paused&&!problems?` · 已暂停（恢复：nxbridge room resume --room ${roomId??'<房间 ID>'}）`:''}`,...merged.map(roomMemberLine),...(problems?statusProblemLines(problems,members):merged.flatMap(({combined})=>memberRecoveryHostingLines(combined))),...questionRoutingLines(room?.questions,members,now),...(enrollment&&!enrollment.quiet?[enrollment.zh]:[])].join('\n');
   });
 }
 

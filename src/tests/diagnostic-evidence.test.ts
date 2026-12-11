@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {mkdirSync,readFileSync,realpathSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
@@ -15,7 +15,7 @@ import {inspectAgyHost} from '../hosts/agy/launch.js';
 import {temporary} from './support/temporary.js';
 
 test('原生 Gemini 只运行受限的版本读取，包装入口不执行',async t=>{
-  const home=temporary(t),exe=path.join(home,process.platform==='win32'?'agy.exe':'agy');
+  const home=realpathSync.native(temporary(t)),exe=path.join(home,process.platform==='win32'?'agy.exe':'agy');
   const exeConfig={...DEFAULT_CONFIG,agyBinary:exe};
   const execute=t.mock.fn(async(_program:string,_args:string[],_options:unknown)=>({stdout:'agy 1.2.3\n',stderr:''}));
   assert.deepEqual(await inspectAgyHost(exeConfig,home,home,execute),

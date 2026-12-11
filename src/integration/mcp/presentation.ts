@@ -8,7 +8,7 @@ import {hostLabel,type DeliveryState,type Host,type Message,type Peer} from '../
 import type { PartnerQuestion } from './questions.js';
 import {completionGuardText} from '../../broker/turn-end-text.js';
 import {formatGlobalRoomRows,formatRoomStatus,launchFailureText,memberIsForeground,memberOpenCommand,memberRecoveryHostingLines,recoveryOwnsLaunchStep,roomMemberIds} from '../room-copy.js';
-import {formationStateText} from '../room-formation-view.js';
+import {formationStatusProblem} from '../room-formation-view.js';
 import {configHomeKey,configHookTrustMessage,hookRefreshIssueMessage,hookRefreshUnavailableMessage,hookRefreshUnavailableReason,mcpCleanupMessage,isStaleUserWindows,restartPauseText,staleUserWindowsMessage,userWindowReloadText} from '../../hosts/codex/codex-hook-text.js';
 export {restartPauseText} from '../../hosts/codex/codex-hook-text.js';
 
@@ -121,10 +121,11 @@ function permissionChangeNotice(member:any):string[]{
   return[text];
 }
 export function formatStatus(status:any,options:{showTarget?:boolean;perspective?:'window'|'global'}={}):string{
-  const enrollment=(status.agy_enrollment??status.self?.agy_enrollment)?.status_text?.zh;
-  const plan=status.formation_plan??status.self?.formation_plan,formation=plan&&!enrollment?formationStateText(plan,'zh'):undefined;
 
-  if(status?.room?.kind==='room'&&Array.isArray(status.members))return terminalText(formatRoomStatus(status)+(!Array.isArray(status.problems)&&formation?'\n'+formation:''));
+  if(status?.room?.kind==='room'&&Array.isArray(status.members))return terminalText(formatRoomStatus(status));
+  const enrollment=status.agy_enrollment??status.self?.agy_enrollment;
+  const formation=formationStatusProblem(status.formation_plan??status.self?.formation_plan,enrollment);
+  const formationLine=formation&&!formation.quiet?formation.zh:undefined;
   const global=options.perspective==='global';
   const labels:Record<string,string>={ready:'就绪',busy:'工作中',needsHuman:'等待用户',offline:'离线',unknown:'未知',paused:'已暂停',starting:'启动中'};
   const health=(p:any)=>providerStatusText(p.health)?` · ${providerStatusText(p.health)}`:p.health?.state==='networkRetrying'?` · 网络重连中${p.health.retry?.attempt!==undefined?`，第 ${p.health.retry.attempt}/${p.health.retry.max} 次`:''}，从 ${new Date(p.health.retry.since).toLocaleString('zh-CN',{hour12:false})} 开始`:p.health?.state==='silent'?(p.health.progressEvidence===false?' · 进度暂时无法观测（读不到最新一步，不代表卡住）':` · 已 ${Math.floor((Date.now()-p.health.lastProgressAt)/60000)} 分钟未见进展，原因未知`):p.health?.state==='waitingTool'?' · 正在等待工具或命令执行完成':p.health?.state==='failed'?` · 这一轮执行失败：${p.health.error??'原因未知'}`:'';
@@ -168,11 +169,11 @@ export function formatStatus(status:any,options:{showTarget?:boolean;perspective
     ...[status.self,status.partner].flatMap(p=>{const hold=p?.childCompletions?.hold;if(!hold?.reason)return[];return hold.observing?[`Codex 的子代理已做完，正在核对主线程有没有接着处理（${hold.reason}），不用操作`]:[`Codex 的子代理已做完，尚未确认主线程接着处理：${hold.reason}。没动的话到原 Codex 窗口说一句继续，不用重跑子代理`];}),
 
     ...completionGuardNotices([status.self,status.partner]),
-    ...(enrollment?[enrollment]:[]),
+    ...(enrollment&&formationLine?[formationLine]:[]),
     `待处理消息：${status.pending}；待处理问题：${status.questions?.length??0}`,
     ...(status.identityIssues??[]).map((issue:{message:string})=>'Codex 客户端身份：'+issue.message),
     ...(status.communicationTips?[`发送提示：长报告 ${status.communicationTips.firings.report} 次，引用复用 ${status.communicationTips.firings.reuse} 次；最近 ${status.communicationTips.window.samples} 条字符中位数 ${status.communicationTips.window.median}，P90 ${status.communicationTips.window.p90}`]:[]),
-  ].join('\n');return terminalText(summary+(formation?'\n'+formation:'')+hookNotices(status.integrationIssues,id=>[status.self,status.partner].find((p:any)=>p?.id===id)?.name).map(line=>'\n'+line).join('')+(status.profile_warnings??[]).map((warning:string)=>'\n搭档默认设置：'+warning).join('')+(status.resources?.summary?'\n'+status.resources.summary:'')+(status.claudeBackground?.available===false?'\n'+status.claudeBackground.notice:''));
+  ].join('\n');return terminalText(summary+(formationLine&&(!enrollment||!status.paired)?'\n'+formationLine:'')+hookNotices(status.integrationIssues,id=>[status.self,status.partner].find((p:any)=>p?.id===id)?.name).map(line=>'\n'+line).join('')+(status.profile_warnings??[]).map((warning:string)=>'\n搭档默认设置：'+warning).join('')+(status.resources?.summary?'\n'+status.resources.summary:'')+(status.claudeBackground?.available===false?'\n'+status.claudeBackground.notice:''));
 }
 
 
@@ -203,9 +204,9 @@ export function formatGlobalStatus(status:any):string{
   sections.push(...status.peers.filter((peer:any)=>!projectedRoomMembers.has(peer.id)&&!pairs.some((pair:any)=>pair.claude===peer.id)).flatMap((peer:any)=>peer.claude_context_hold?.zh?[terminalText(peer.claude_context_hold.zh)]:[]));
   const shownPlanOwners=new Set(pairs.map((pair:any)=>pair.claude));
   sections.push(...status.peers.filter((peer:Peer)=>!shownPlanOwners.has(peer.id)).flatMap((peer:any)=>{
-    const enrollment=peer.agy_enrollment?.status_text?.zh;
-    const text=enrollment?(projectedRoomMembers.has(peer.id)?undefined:enrollment):peer.formation_plan&&formationStateText(peer.formation_plan,'zh');
-    return text?[terminalText(`${globalMemberTag(status.peers,peer.id)} · ${text}`)]:[];
+    if(peer.agy_enrollment&&projectedRoomMembers.has(peer.id))return[];
+    const formation=formationStatusProblem(peer.formation_plan,peer.agy_enrollment);
+    return formation&&!formation.quiet?[terminalText(`${globalMemberTag(status.peers,peer.id)} · ${formation.zh}`)]:[];
   }));
   sections.push(...(status.capabilities?.identityIssues??[]).map((issue:{message:string})=>terminalText('Codex 客户端身份：'+issue.message)));
   sections.push(...(status.capabilities?.startupRoutes??[]).map((route:{memberId:string;reason:string})=>

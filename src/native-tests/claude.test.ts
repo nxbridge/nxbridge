@@ -3,12 +3,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
+import { copyFileSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { ClaudeAdapter } from '../hosts/claude/adapter.js';
+import type { SessionRecord } from '../hosts/claude/claude-inbox.js';
 import { temporaryDirectory } from '../tests/support/temporary.js';
 import { setupPublish as setup, uninstallPublish as uninstall } from './publish-fixture.js';
 import { brokerCall } from '../ipc/ipc.js';
@@ -18,9 +20,47 @@ import {runCli,resolveCli} from '../process/host-command.js';
 import {PACKAGE_ROOT} from '../shared/package-location.js';
 import {windowsPowerShell} from '../shared/windows-tools.js';
 import { processIdentity } from '../process/process.js';
+import { nativeOwnership } from '../process/owned-native.js';
+import { ownedProcesses } from '../process/owned-processes.js';
+import { ownedProcessState } from '../process/process-stop.js';
+import { Store } from '../storage/store.js';
 import { pairLegacyClaude } from './legacy-claude-fixture.js';
 
 const execute=promisify(execFile);
+
+type SupervisorFields={pid?:number;procStart?:string;supervisorPid?:number;supervisorProcStart?:string};
+type AgentFields={id?:string;sessionId?:string;pid?:number;kind?:string;state?:string;status?:string};
+const agentFields=({id,sessionId,pid,kind,state,status}:AgentFields)=>({id,sessionId,pid,kind,state,status});
+const evidenceError=(error:unknown)=>({errorCode:(error as {code?:string}|null)?.code??(error instanceof Error?error.name:'unknown')});
+
+function retirementFiles(home:string,configHome:string,peerId:string,agent:AgentFields|undefined){
+  const read=<T>(filename:string,project:(value:T)=>unknown)=>{
+    try{return project(JSON.parse(readFileSync(filename,'utf8')) as T);}
+    catch(error){return evidenceError(error);}
+  };
+  try{
+    const binding=nativeOwnership(home,peerId,{includePreviousBoot:true});
+    const {records}=ownedProcesses(home);
+    const handle=binding?.handle??agent?.id,pid=binding?.native?.pid??agent?.pid;
+    return {
+      binding:binding&&{id:binding.id,handle:binding.handle,sessionId:binding.sessionId,phase:binding.phase,
+        native:binding.native,nativeImage:binding.nativeImage,supervisor:binding.supervisor,releasedToUser:binding.releasedToUser},
+      daemon:read<SupervisorFields>(path.join(configHome,'daemon.status.json'),
+        ({pid,procStart,supervisorPid,supervisorProcStart})=>({pid,procStart,supervisorPid,supervisorProcStart})),
+      session:pid&&read<SessionRecord>(path.join(configHome,'sessions',pid+'.json'),
+        ({pid,sessionId,procStart,procStartFt,pidDomain,kind,unwatched,status})=>({pid,sessionId,procStart,procStartFt,pidDomain,kind,unwatched,status})),
+      job:handle&&/^[a-f0-9-]{8,36}$/i.test(handle)&&read<Record<string,unknown>>(path.join(configHome,'jobs',handle,'state.json'),value=>{
+        const fields=['id','jobId','sessionId','pid','procStart','state','status','exitCode','stoppedAt','endedAt'];
+        return {keys:Object.keys(value).slice(0,32),...Object.fromEntries(fields.flatMap(key=>{
+          const field=value[key];
+          return field===null||typeof field==='string'||typeof field==='number'?[[key,field]]:[];
+        }))};
+      }),
+      owned:records.filter(record=>binding&&record.peerId===peerId&&record.proof.launchId===binding.id)
+        .map(({role,identity})=>({role,pid:identity.pid,startedAt:identity.startedAt})),
+    };
+  }catch(error){return evidenceError(error);}
+}
 
 test('官方 Claude：消息、搭档问答、来源路由与可取消等待', {skip:!['win32','linux','darwin'].includes(process.platform),timeout:Math.max(180000,Number(process.env.NXBRIDGE_TEST_ASK_HOLD_MS??0)+180000)},async t=>{
   const temp=temporaryDirectory(),directory=temp.directory,nxhome=path.join(directory,'bridge'),claudehome=path.join(directory,'claude'),codexhome=path.join(directory,'codex');
@@ -62,9 +102,14 @@ test('官方 Claude：消息、搭档问答、来源路由与可取消等待', {
     try{await temp.cleanup();}finally{model.closeAllConnections();await new Promise<void>(resolve=>model.close(()=>resolve()));restoreEnvironment();}
   });
 
-  const wrapper=path.join(directory,'claude-wrapper.mjs'),nativeClaude=resolveCli('claude');
+  const wrapper=path.join(directory,'claude-wrapper.mjs'),binarySource=resolveCli('claude',process.env.NXBRIDGE_TEST_CLAUDE_BINARY);
+  const privateBinary=process.platform==='win32'&&binarySource.prefix.length===0?path.join(directory,'claude.exe'):undefined;
+
+  if(privateBinary)copyFileSync(binarySource.command,privateBinary);
+  const nativeClaude=privateBinary?resolveCli('claude',privateBinary):binarySource;
   writeFileSync(wrapper,`import {spawn} from 'node:child_process';delete process.env.NXBRIDGE_OWNED_LAUNCH;const c=spawn(${JSON.stringify(nativeClaude.command)},[...${JSON.stringify(nativeClaude.prefix)},...process.argv.slice(2)],{env:process.env,stdio:'inherit',windowsHide:true});c.on('exit',code=>process.exit(code??1));c.on('error',()=>process.exit(1));`,'utf8');
-  const config={...DEFAULT_CONFIG,compatibilityWake:'strict' as const,claudeCommand:[process.execPath,wrapper],claudeHome:claudehome};
+  const config={...DEFAULT_CONFIG,compatibilityWake:'strict' as const,claudeCommand:[process.execPath,wrapper],claudeHome:claudehome,
+    ...(privateBinary?{claudeBinary:privateBinary}:{})};
   writeFileSync(path.join(nxhome,'config.json'),JSON.stringify(config));
 
   const nativeCwd=process.platform==='win32'?(await execute(windowsPowerShell(),['-NoProfile','-NonInteractive','-Command','(Get-Location).Path'],{cwd:directory,windowsHide:true})).stdout.trim():directory;
@@ -148,6 +193,7 @@ test('官方 Claude：消息、搭档问答、来源路由与可取消等待', {
   const answerReceipt=requests.flatMap(r=>r.messages??[]).flatMap(m=>Array.isArray(m.content)?m.content:[]).find(v=>v.type==='tool_result'&&v.tool_use_id==='native-question-codexAsk');assert.equal(Boolean(answerReceipt.is_error),false);assert.match(JSON.stringify(answerReceipt.content),/answered/);
 
   await waitUntil(async()=> (await brokerCall('status')).peers.some((p:any)=>p.sessionId===sessionId&&p.state==='ready'));
+  let lastAgent:ReturnType<typeof agentFields>|undefined;
   for(const scenario of ['claudeAsk',process.env.NXBRIDGE_TEST_ASK_HOLD_MS?'timeout':'needsUser']){
     phase=scenario;
     await brokerCall('send',{actor:{...actor,callId:scenario},message:'请调用原生提问验证 '+scenario});
@@ -185,12 +231,36 @@ test('官方 Claude：消息、搭档问答、来源路由与可取消等待', {
       if(scenario==='needsUser')assert.equal(saved.status,'needs_user');
       else assert.ok(Date.now()-pending.createdAt>=600000,'默认十分钟边界未实际等待');
       const agent=JSON.parse(await runCli('claude',['agents','--json','--all'])).find((a:any)=>a.sessionId===sessionId);
+      if(agent)lastAgent=agentFields(agent);
       assert.doesNotMatch(await runCli('claude',['logs',agent.id]),/Enter to select/,'后台不能等待原生用户输入');
     }
     await waitUntil(async()=> (await brokerCall('status')).peers.some((p:any)=>p.sessionId===sessionId&&p.state==='ready'));
   }
   checkpoint='uninstall';
-  const removed=await uninstall() as any;assert.equal(removed.removed,true);assert.deepEqual(removed.notes,[]);
+  const before=retirementFiles(nxhome,claudehome,target.id,lastAgent);
+  try{
+    const removed=await uninstall() as any;assert.equal(removed.removed,true);assert.deepEqual(removed.notes,[]);
+  }catch(error){
+
+    const after=retirementFiles(nxhome,claudehome,target.id,lastAgent);
+    let receipt;
+    try{
+      const store=new Store(new DatabaseSync(path.join(nxhome,'nxbridge.db'),{readOnly:true}),false);
+      try{
+        const retirement=store.claudeRetirement(target.id);
+        receipt=retirement?{launchId:retirement.reservation.launchId,stopAcknowledged:retirement.stopAcknowledged===true,
+          settled:retirement.settled!==undefined}:null;
+      }finally{store.close();}
+    }catch(detail){receipt=evidenceError(detail);}
+    t.diagnostic(JSON.stringify({stage:'uninstall',lastAgent,before,after,receipt}));
+    const supervisor='binding' in before?before.binding?.supervisor:undefined;
+    const known=[...('owned' in before?before.owned??[]:[]),...(supervisor?[{role:'supervisor',...supervisor}]:[])];
+
+    const deadline=performance.now()+1500;
+    const ownedStates=await Promise.all(known.map(async identity=>({...identity,state:await ownedProcessState(identity,{deadline})})));
+    t.diagnostic(JSON.stringify({stage:'uninstall-generations',ownedStates}));
+    throw error;
+  }
   await assert.rejects(brokerCall('ping'),/已卸载/);
   t.diagnostic('真实 Claude 后台会话、peerToken、Mod 工具接管和回信通过；真实模型调用为 0。');
 });

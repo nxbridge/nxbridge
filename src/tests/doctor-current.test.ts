@@ -282,7 +282,7 @@ test('W2c 文案：doctor 结论不指回自己、不夹原因码、按事实给
   assert.match(unverified.summary_zh,process.platform==='win32'?/taskkill \/PID 7 \/T \/F/:/kill 7/);
   assert.match(unverified.summary_zh,/再运行 nxbridge repair --apply/);
   assert.match(unverified.summary_zh,/^有 1 个进程/);
-  assert.match(unverified.items.map(i=>i.zh).join(''),/有 1 个进程.*；进程归属记录读不了/);
+  assert.match(unverified.items.map(i=>i.zh).join(''),/有 1 个进程.*；无法核验进程归属记录 a\.json：坏了/);
   const abnormal=buildRepairVerdict({preview:true,broker:{state:'unknown',ipcError:'ECONNREFUSED'},legacy:{verified:[],unverified:[]}});
   assert.doesNotMatch(abnormal.items.map(i=>i.zh).join(''),/ECONNREFUSED/);
 
