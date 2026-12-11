@@ -487,7 +487,7 @@ export class BrokerLifecycleCoordinator {
   }
 
   async prepare(peer:Peer,{extraReason,provisional,claimedAttempt,migration,authorization,formation,modRefresh,openingClaude}:{
-    extraReason?:string;provisional?:{peerId:string;sessionId:string;authorize?:()=>void;beforeCreate?:()=>void;persistDraft?:()=>void};
+    extraReason?:string;provisional?:{peerId:string;sessionId:string;authorize?:()=>void;authorizeCreation?:()=>void;beforeCreate?:()=>void;persistDraft?:()=>void};
     claimedAttempt?:string;migration?:TransportMigration;authorization?:RecoveryAuthorization;formation?:FormationActivation;
     modRefresh?:{affinity?:OwnedModRefresh['affinity'];guard:()=>void;claim:(workerLaunchId?:string)=>void};
     openingClaude?:true;
@@ -586,6 +586,8 @@ export class BrokerLifecycleCoordinator {
         const targetHost=peer.host==='claude'?'claude':'codex';
         const permission=formation?formationCreationPermission(store,formation,source!,targetHost):source?.permission??'unknown';
         const beforeCreate=(scope?:CodexCreationScope)=>{
+
+          provisional?.authorizeCreation?.();
           if(provisional?.beforeCreate){
             store.transaction(()=>{
               provisional.beforeCreate!();

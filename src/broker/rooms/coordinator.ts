@@ -61,7 +61,7 @@ export interface RoomCoordinatorPorts {
   hostEnabled?(host:Host):boolean;
   topics:RoomTopicPolicy;
   authorizeRoster(change:RoomRosterChange,actor:Actor|undefined,proof:unknown):void|Promise<void>;
-  changeRoster<T>(change:RoomRosterChange,memberIds:string[],work:()=>T):Promise<T>;
+  changeRoster<T>(change:RoomRosterChange,memberIds:string[],work:()=>T,actor?:Actor):Promise<T>;
   rosterChanged?(room:Room,peerIds:string[]):void;
   memberFacts?(peer:Peer):RoomMemberFacts;
   memberHealth?(peer:Peer):RoomMemberView['health'];
@@ -326,7 +326,7 @@ export class RoomCoordinator {
       message:route.body,...(route.required?{reply_expected:true}:{}),...(replies[0]?{in_reply_to:replies[0].id}:{})}};
   }
 
-  send(input:RoomSendRequest,verifiedSender?:Peer,prepared?:PreparedRoomImages):RoomAcceptance{
+  send(input:RoomSendRequest,verifiedSender?:Peer,prepared?:PreparedRoomImages,retainedAttachments?:readonly RoomAttachment[]):RoomAcceptance{
     const context=this.context(input.actor,verifiedSender,verifiedSender!==undefined);
     const {room,member,peer}=context;
     const route=parseRoute(input),operator=route.selectors.includes('op'),pair=room.kind==='pair';
@@ -359,7 +359,7 @@ export class RoomCoordinator {
       const replies=route.references.map(value=>this.resolveReply(room.id,value));
       if(replies.some(reply=>reply.id!==replies[0]?.id))throw routingConflict();
       const content=roomImageSelection(route.body,input.image_refs??[],prepared?.sourceRefs);
-      const attachments=content.refs.length?this.ports.imageAttachments?.(peer,input.actor,content.refs,prepared):[];
+      const attachments=retainedAttachments??(content.refs.length?this.ports.imageAttachments?.(peer,input.actor,content.refs,prepared):[]);
       if(!attachments)throw new BridgeError('room_images_unavailable','当前房间入口无法核验图片引用。');
       return ledger.accept({roomId:room.id,expectedRevision:room.revision,senderId:peer.id,callId:legacy.callId,actorScope:'',
         body:content.body,contentType:attachments.length?'text_images':'text',attachments,intent:legacy.intent,broadcast:legacy.broadcast,
@@ -399,8 +399,8 @@ export class RoomCoordinator {
         room,members,sender:{id:peer.id},addressees:address,reply,intent,all,close:route.close,now
       });
       const content=roomImageSelection(route.body,input.image_refs??[],prepared?.sourceRefs);
-      if(content.refs.length&&!this.ports.imageAttachments)throw new BridgeError('room_images_unavailable','当前房间入口无法接收图片引用。');
-      const attachments=content.refs.length?this.ports.imageAttachments!(peer,input.actor,content.refs,prepared):[];
+      if(content.refs.length&&!this.ports.imageAttachments&&!retainedAttachments)throw new BridgeError('room_images_unavailable','当前房间入口无法接收图片引用。');
+      const attachments=retainedAttachments??(content.refs.length?this.ports.imageAttachments!(peer,input.actor,content.refs,prepared):[]);
       const saved=ledger.accept({roomId:room.id,senderId:peer.id,expectedRevision:room.revision,callId,actorScope:scope,requestKey,
         body:content.body,contentType:attachments.length?'text_images':'text',attachments,intent,broadcast:all||route.close,
         via:input.actor.via,inReplyTo:reply?.id,replySource:'explicit',addressees:address,
@@ -473,7 +473,7 @@ export class RoomCoordinator {
         this.ports.rosterChanged?.(next,ids);
       }
       return next;
-    }));
+    }),actor);
   }
 
   claim(key:RoomDeliveryKey,epoch:string,attempts:number):RoomDelivery|undefined{

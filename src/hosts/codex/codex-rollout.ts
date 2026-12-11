@@ -1,6 +1,6 @@
 import {isUtf8} from 'node:buffer';
 import {createHash} from 'node:crypto';
-import {closeSync,fstatSync,openSync,read as readAt,readSync,statSync,type BigIntStats} from 'node:fs';
+import fs,{closeSync,fstatSync,openSync,read as readAt,statSync,type BigIntStats} from 'node:fs';
 import {open,type FileHandle} from 'node:fs/promises';
 import {setImmediate as yieldToIo} from 'node:timers/promises';
 import {BridgeError} from '../../shared/errors.js';
@@ -29,7 +29,7 @@ export function rolloutReads(fd:number|FileHandle):RolloutRead{
 
 export function readRolloutBytesSync(fd:number,start:number,length:number):Buffer{
   const bytes=Buffer.allocUnsafe(length);let offset=0;
-  while(offset<length){const count=readSync(fd,bytes,offset,length-offset,start+offset);if(!count)break;offset+=count;}
+  while(offset<length){const count=fs.readSync(fd,bytes,offset,length-offset,start+offset);if(!count)break;offset+=count;}
   return bytes.subarray(0,offset);
 }
 
@@ -186,7 +186,96 @@ export async function scanRollout(read:RolloutRead,frames:RolloutFrames,end:numb
   return frames.offset-start;
 }
 
+
+export class ReverseRolloutFrames {
+  private block?:{start:number;bytes:Buffer};
+  private search:number;
+  private rowEnd:number;
+  private row?:{frames:RolloutFrames;end:number};
+  constructor(private readonly floor:number,end:number,private discardPartial=false){
+    this.search=end;
+    this.rowEnd=end;
+  }
+  get done():boolean{return this.rowEnd===this.floor&&!this.row;}
+
+  async scan(read:RolloutRead,budget:{bytes:number;deadline:number},accept:AcceptFrame):Promise<void>{
+    while(!this.done&&budget.bytes>0&&performance.now()<budget.deadline){
+      if(this.row){
+        const {frames,end}=this.row;
+        let stopped=false;
+        budget.bytes-=await scanRollout(read,frames,Math.min(end,frames.offset+budget.bytes),frame=>{
+          stopped=accept(frame)===false;
+        },budget.deadline);
+        if(frames.offset===end)this.row=undefined;
+        if(stopped||this.row)return;
+        continue;
+      }
+      if(this.search===this.floor){
+        if(!this.discardPartial)this.row={frames:new RolloutFrames(this.floor,undefined,false,true),end:this.rowEnd};
+        this.rowEnd=this.floor;
+        continue;
+      }
+      const {search}=this;
+      if(!this.block||search<=this.block.start||search>this.block.start+this.block.bytes.length){
+        const length=Math.min(CHUNK,budget.bytes,search-this.floor),start=search-length,bytes=await read(start,length);
+        if(bytes.length!==length)throw rolloutChanged();
+        this.block={start,bytes};
+        budget.bytes-=length;
+      }
+      const {start,bytes}=this.block;
+      const newline=search===this.rowEnd&&!this.discardPartial?search-2:search-1;
+      const prior=newline>=start?bytes.lastIndexOf(10,newline-start):-1;
+      if(prior<0){this.search=start;continue;}
+      const rowStart=start+prior+1,end=this.rowEnd;
+      this.search=this.rowEnd=rowStart;
+      if(this.discardPartial){this.discardPartial=false;continue;}
+      if(end<=start+bytes.length){
+        if(accept({kind:'line',start:rowStart,end,bytes:bytes.subarray(prior+1,end-start-1)})===false)return;
+      }else this.row={frames:new RolloutFrames(rowStart,undefined,false,true),end};
+    }
+  }
+}
+
 export interface RolloutHeader {meta:Record<string,any>;end:number}
+export const ROLLOUT_SCAN_BYTES=8*1024*1024,ROLLOUT_SCAN_MS=60;
+
+
+export function rememberRollout<K,V>(cache:Map<K,V>,key:K,value:V,limit:number,retain?:(value:V)=>boolean):void{
+  cache.delete(key);cache.set(key,value);
+  if(cache.size<=limit)return;
+  for(const [old,current] of cache){
+    if(old!==key&&!retain?.(current))cache.delete(old);
+    if(cache.size<=limit)break;
+  }
+}
+
+export const rolloutStartEvents:ReadonlySet<string>=new Set(['task_started','turn_started']);
+export const rolloutEndEvents:ReadonlySet<string>=new Set(['task_complete','turn_complete','turn_aborted']);
+
+
+export class RolloutTurnStart {
+  private readonly scan:ReverseRolloutFrames;
+  offset?:number;
+  constructor(private readonly floor:number,end:number,partial=false,private readonly turnId?:string){
+    this.scan=new ReverseRolloutFrames(floor,end,partial);
+  }
+  async advance(read:RolloutRead,budget:{bytes:number;deadline:number},sessionId:string):Promise<void>{
+    await this.scan.scan(read,budget,frame=>{
+      const projected=frame.kind==='oversize'?frame.projection:undefined;
+      const row=frame.kind==='line'?parseCodexRolloutRecord(frame.bytes):undefined;
+      const type=row?.type??projected?.type;
+      const event=row?.payload?.type??projected?.payloadType;
+      const thread=frame.kind==='oversize'?projected?.eventThreadId:row?.payload?.thread_id;
+      const turn=frame.kind==='oversize'?projected?.eventTurnId:row?.payload?.turn_id;
+      if(type==='event_msg'&&(thread===undefined||thread===sessionId)
+        &&!(row?.metadata?.compaction_output??projected?.compactionOutput)
+        &&(event==='thread_rolled_back'||rolloutStartEvents.has(event)&&(this.turnId===undefined||turn===this.turnId))){
+        this.offset=frame.start;return false;
+      }
+    });
+    if(this.scan.done)this.offset??=this.floor;
+  }
+}
 export function rolloutMetadata(row:Record<string,any>|null,sessionId?:string):Record<string,any>|undefined{
   const meta=row?.payload;
   if(row?.type==='session_meta'&&typeof meta?.id==='string'&&meta.id&&(sessionId===undefined||meta.id===sessionId))return meta;
@@ -210,6 +299,20 @@ export async function observeRolloutHeader(read:RolloutRead,size:number,sessionI
   return{header,pending:!header&&size<=ROLLOUT_HEADER_BYTES&&(size===0||frames.partial&&frames.offset===size)};
 }
 
+
+export function observeRolloutHeaderSync(read:(start:number,length:number)=>Buffer,size:number,sessionId?:string):{header?:RolloutHeader;pending:boolean}{
+  let header:RolloutHeader|undefined;
+  const frames=new RolloutFrames(0,ROLLOUT_HEADER_BYTES),accept=headerAcceptor(sessionId,value=>{header=value;});
+  const end=Math.min(size,ROLLOUT_HEADER_BYTES+1);
+  let stopped=false;
+  while(!stopped&&frames.offset<end){
+    const length=Math.min(CHUNK,end-frames.offset),bytes=read(frames.offset,length);
+    if(bytes.length!==length)throw rolloutChanged();
+    frames.push(bytes,frame=>{const result=accept(frame);stopped=result===false;return result;});
+  }
+  return{header,pending:!header&&size<=ROLLOUT_HEADER_BYTES&&(size===0||frames.partial&&frames.offset===size)};
+}
+
 export function withRolloutSync<T>(file:unknown,sessionId:string,work:(fd:number,snapshot:BigIntStats,header:RolloutHeader,seam:RolloutSeam)=>T,
   {allowAppend=false}:{allowAppend?:boolean}={}):T|undefined{
   if(typeof file!=='string'||!file||!sessionId)return;
@@ -219,14 +322,8 @@ export function withRolloutSync<T>(file:unknown,sessionId:string,work:(fd:number
       fd=openSync(file,'r');const snapshot=fstatSync(fd,{bigint:true}),size=Number(snapshot.size);
       if(!snapshot.isFile()||!Number.isSafeInteger(size))return;
       const seam=readRolloutSeamSync(fd,size);
-      let header:RolloutHeader|undefined;const frames=new RolloutFrames(0,ROLLOUT_HEADER_BYTES),accept=headerAcceptor(sessionId,value=>{header=value;});
-      let stopped=false;
-      while(!stopped&&frames.offset<Math.min(size,ROLLOUT_HEADER_BYTES+1)){
-        const length=Math.min(CHUNK,size-frames.offset,ROLLOUT_HEADER_BYTES+1-frames.offset),bytes=readRolloutBytesSync(fd,frames.offset,length);
-        if(bytes.length!==length)throw rolloutChanged();
-        frames.push(bytes,frame=>{const result=accept(frame);stopped=result===false;return result;});
-      }
-      if(!header){if(size<=ROLLOUT_HEADER_BYTES&&(size===0||frames.partial&&frames.offset===size))continue;return;}
+      const {header,pending}=observeRolloutHeaderSync((start,length)=>readRolloutBytesSync(fd!,start,length),size,sessionId);
+      if(!header){if(pending)continue;return;}
       const result=work(fd,snapshot,header,seam),current=currentRollout(file,snapshot,allowAppend);
       if(current.size!==snapshot.size){
         if(!readRolloutSeamSync(fd,size).bytes.equals(seam.bytes))throw rolloutChanged();

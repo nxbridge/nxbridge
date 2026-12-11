@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import type {Store} from '../../storage/store.js';
 import type {RoomFormationRow} from '../../storage/room-formation-plans.js';
-import {hostLabel,type Actor,type Host,type ModelProfile,type Peer,type PermissionClass} from '../../types.js';
+import {hostLabel,type Actor,type Endpoint,type Host,type ModelProfile,type Peer,type PermissionClass} from '../../types.js';
 import type {Room,RoomMember} from '../../shared/room-model.js';
 import type {MemberRulesGap} from '../../shared/member-rule-capability.js';
 import type {RoomFormationCandidate,RoomFormationChoice,RoomFormationForm,RoomFormationLeaseRef,RoomFormationMemberReceipt,RoomFormationPlan,
@@ -13,8 +13,10 @@ import {validateMessageText} from '../../shared/message-content.js';
 import {memberEnabled,requireMemberEnabled} from '../member-control.js';
 import {agyEnrollmentUnverified,agyEnrollmentStatusText,type AgyEnrollmentView} from '../../integration/room-copy.js';
 import {formationHoldText,formationStateText} from '../../integration/room-formation-view.js';
-import {roomReplyRoute,type RoomSendRequest} from './coordinator.js';
+import {roomReplyRoute,roomRequestFingerprint,type RoomSendRequest} from './coordinator.js';
 import {roomMemberName,type RoomRouteMember} from './presentation.js';
+import {currentMemberEndpoint} from './member-facts.js';
+import type {RelationshipOperation} from '../recovery/window-recovery.js';
 
 const PLAN_MS=600_000;
 const changed=()=>new BridgeError('formation_changed','候选、选择或当前会话已经改变，请刷新组队方案。');
@@ -85,6 +87,9 @@ export interface RoomFormationPorts {
   sourcePermission?(peer:Peer):PermissionClass;
   admissionHold?(peer:Peer,requestedHosts:readonly Host[]):string|undefined;
   inventoryHold?(peer:Peer,host:Host,room?:Room):string|undefined;
+  assertRelationship?(peer:Peer,operation:RelationshipOperation):void;
+  blocksAutomaticRelationship?(peer:Peer):boolean;
+  attachment?(sources:readonly Peer[],targets:readonly Peer[]):Promise<RelationshipOperation>;
   authorizeNative(actor:Actor,proof:unknown,operation:'claim'|'commit'|'cancel',ref:RoomFormationPlanRef|RoomFormationLeaseRef):void|Promise<void>;
   withRosterChange<T>(memberIds:string[],work:()=>T):Promise<T>;
   validateDraft?(input:RoomSendRequest,sender:Peer,groups:readonly (readonly RoomRouteMember[])[]):void;
@@ -114,6 +119,7 @@ interface Plan extends RoomFormationRow {
   room?:{id:string;revision:number};
   profiles:RoomFormationProfiles;
   draft?:RoomSendRequest;
+  draftRequestKey?:string;
   slots:Slot[];
   choiceHosts?:Host[];
   reasonCode?:string;
@@ -170,17 +176,44 @@ export class RoomFormation {
     if(peer.owner!=='user')throw new BridgeError('formation_user_window_required','请从用户打开的原生主窗口发起或确认组队。');
     const binding=this.store.bindings.current(peer.id),endpoint=this.store.endpoint(peer.id);
     if(binding&&!actor.binding||!endpoint?.active||endpoint.pendingContext)throw changed();
-    return{peer,scope:JSON.stringify([peer.id,peer.sessionId,binding?.key,binding?.epoch,endpoint.epoch,endpoint.address,
-      endpoint.pid,endpoint.procStart,endpoint.native?.pid,endpoint.native?.procStart,endpoint.runtimeId,endpoint.configHome])};
+    return{peer,scope:this.originScope(peer,endpoint,binding)};
+  }
+
+  private originScope(peer:Peer,endpoint:Endpoint,binding=this.store.bindings.current(peer.id)):string{
+    return JSON.stringify([peer.id,peer.sessionId,binding?.key,binding?.epoch,endpoint.epoch,endpoint.address,
+      endpoint.pid,endpoint.procStart,endpoint.native?.pid,endpoint.native?.procStart,endpoint.runtimeId,endpoint.configHome]);
+  }
+
+
+  outsideHold(peer:Peer,hosts:readonly Host[],strictRules=false,submitted?:{host:Host;draftCreatedAt:number},repairSource=false):BridgeError|undefined{
+    const room=this.store.rooms.roomFor(peer.id),endpoint=currentMemberEndpoint(this.store,peer);
+    if(peer.sessionId&&(strictRules||endpoint?.roomCapability===1||endpoint?.neutralRulesGap)){
+      const hold=this.ruleHold(peer,true,{readOnly:true});
+      if(hold)return this.holdError(hold,room);
+    }
+    for(const host of hosts){
+      const code=this.ports.inventoryHold?.(peer,host,room);
+      if(code)return this.holdError({code},room);
+    }
+    const active=endpoint??this.store.endpoint(peer.id);
+    const origin={peer,scope:active?.active&&!active.pendingContext?this.originScope(peer,active):undefined};
+    const retained=this.retainedPlan(origin,room),plan=retained??this.scopedPending(origin);
+    if(!plan||!retained&&!this.currentPending(plan,room))return;
+    if(repairSource&&plan.scope===origin.scope&&!plan.receipt&&['pending','queued','blocked'].includes(plan.status))return;
+
+    if(submitted&&!retained&&plan.reasonCode==='formation_launch_pending'&&plan.createdAt!==undefined
+      &&submitted.draftCreatedAt<=plan.createdAt&&plan.slots.some(({view})=>view.host===submitted.host)
+      &&this.ports.admissionHold?.(peer,[submitted.host])==='formation_launch_pending')return;
+    return this.pendingError(plan,!!retained,true);
   }
 
   private projectCandidates(peer:Peer,policy:RoomFormationHostPolicy,room?:Room,selected?:RoomFormationObservedCandidate):RoomFormationInventoryRequest{
-    const attachable=policy.canAttach&&selected?.kind!=='restore'?this.store.candidates(policy.host,peer.cwd)
-      .filter(value=>value.owner==='user'&&memberEnabled(this.store,value)&&(!selected||value.id===selected.peerId)&&this.ports.supportsRoom(value)):[];
+    const attachable=policy.canAttach&&selected?.kind!=='restore'?this.store.candidateWindows(policy.host,peer.cwd)
+      .filter(value=>value.owner==='user'&&memberEnabled(this.store,value)&&(!selected||value.id===selected.peerId)):[];
     const seen=new Set<string>();
     const historical=this.store.previousRoomMembers(peer.id);
     if(policy.host==='agy'&&room)for(const member of this.store.rooms.members(room.id,true))if(member.leftAt!==null)historical.push(member);
-    const previous=!policy.canCreate||selected?.kind==='attach'?[]:historical.flatMap(membership=>{
+    const previous=this.ports.blocksAutomaticRelationship?.(peer)||!policy.canCreate||selected?.kind==='attach'?[]:historical.flatMap(membership=>{
       if(selected&&membership.peerId!==selected.peerId)return[];
       const target=this.store.getPeer(membership.peerId);
       const sessionlessAgy=target?.host==='agy'&&!target.sessionId;
@@ -208,6 +241,8 @@ export class RoomFormation {
       const previous=observed.kind==='restore'?input.previous.find(value=>value.membership.id===observed.membershipId&&value.peer.id===observed.peerId):undefined;
       const target=observed.kind==='attach'?input.attachable.find(value=>value.id===observed.peerId):previous?.peer;
       if(!target)return;
+
+      if(observed.kind==='attach'&&!this.ports.supportsRoom(target))return;
       const key=observedKey(observed),existing=seen.get(target.id);
       if(existing){
         if(existing!==key)return;
@@ -237,6 +272,7 @@ export class RoomFormation {
   }
 
   private async slots(peer:Peer,room:Room|undefined,profiles:RoomFormationProfiles,choiceHosts?:ReadonlySet<Host>):Promise<Slot[]>{
+    const attachOnly=this.ports.blocksAutomaticRelationship?.(peer);
     const slots=await Promise.all(this.policies(peer,room).map(async(policy):Promise<Slot>=>{
       const {host}=policy,requested_profile={...policy.defaultProfile,...profiles[host]};
       const base={slot_id:host,host,...(Object.keys(requested_profile).length?{requested_profile}:{})};
@@ -248,15 +284,16 @@ export class RoomFormation {
         const candidates=this.candidates(source,inventory);
         if(!candidates)return unavailable(inventory.reasonCode);
         const needsChoice=candidates.length>0||policy.canAutoCreate===false||choiceHosts?.has(host)||this.hostLeft(room,host);
-        if(policy.canCreate)candidates.push({view:{key:randomUUID(),kind:'new',facts:{name:host,owner:'nxbridge',cwd:peer.cwd,...profileFacts(requested_profile)}}});
-        if(!candidates.length)return unavailable(policy.creationReasonCode??'creation_disabled');
+        if(policy.canCreate&&!attachOnly)candidates.push({view:{key:randomUUID(),kind:'new',facts:{name:host,owner:'nxbridge',cwd:peer.cwd,...profileFacts(requested_profile)}}});
+        if(!candidates.length)return unavailable(attachOnly?'lineage_choice':policy.creationReasonCode??'creation_disabled');
         return{view:{...base,mode:needsChoice?'choose':'auto_create'},candidates};
       }catch(error){
         if(error instanceof BridgeError&&error.code==='ambiguous_endpoint')return unavailable();
         throw error;
       }
     }));
-    return[{view:{slot_id:peer.host,host:peer.host,mode:'self'},candidates:[]},...slots];
+    const choices=attachOnly?slots.filter(slot=>slot.view.mode==='choose'):[];
+    return[{view:{slot_id:peer.host,host:peer.host,mode:'self'},candidates:[]},...(choices.length?choices:slots)];
   }
 
   private target(peer:Peer,mode:Plan['mode']):Room|undefined{
@@ -290,7 +327,8 @@ export class RoomFormation {
 
   private setReason(plan:Plan,peer:Peer,room:Room|undefined,defer:boolean):void{
     const hold=this.admission(peer,room,defer);
-    plan.reasonCode=plan.slots.length===1?'formation_unavailable':hold?.automatic?undefined:hold?.code;
+    plan.reasonCode=plan.slots.length===1?'formation_unavailable':hold&&!hold.automatic?hold.code:
+      slotHold(plan.slots)==='lineage_choice'?'lineage_choice':undefined;
     plan.reasonMember=plan.reasonCode===hold?.code?hold?.member:undefined;
   }
 
@@ -319,7 +357,7 @@ export class RoomFormation {
       ...(plan.receipt?{receipt:plan.receipt}:{})};
   }
 
-  private intentOriginMatches(plan:Plan,origin:Origin):boolean{
+  private intentOriginMatches(plan:Plan,origin:Pick<Origin,'peer'>):boolean{
     if(plan.peerId!==origin.peer.id||!plan.intent)return false;
     const binding=this.store.bindings.current(origin.peer.id),source=plan.intent.sourceBinding;
     if(!source||source.key!==binding?.key)return false;
@@ -329,16 +367,32 @@ export class RoomFormation {
   }
 
   private otherPending(origin:Origin,defer=false):Plan|undefined{
-    const retained=this.retainedPlan(origin);
-    const plan=retained??this.store.roomFormationPlans.pending<Plan>(origin.peer.id,origin.scope);
-    if(plan&&(retained||plan.expiresAt>Date.now()))throw Object.assign(
-      new BridgeError('formation_pending','当前会话已有待处理的组队方案，请先处理原方案。'),
-      {formation_plan:this.view(plan,defer),draft_pending:!!plan.draft,retained:!!retained});
+    const room=this.store.rooms.roomFor(origin.peer.id),retained=this.retainedPlan(origin,room);
+    const plan=retained??this.scopedPending(origin);
+    if(plan&&(retained||this.currentPending(plan,room)))throw this.pendingError(plan,!!retained,defer);
     return plan;
   }
 
-  private retainedPlan(origin:Origin):Plan|undefined{
-    const matches=(plan:Plan)=>plan.scope===origin.scope||this.intentOriginMatches(plan,origin);
+  private scopedPending({peer,scope}:Pick<Origin,'peer'>&{scope?:string}):Plan|undefined{
+    return scope===undefined?undefined:this.store.roomFormationPlans.pending<Plan>(peer.id,scope);
+  }
+
+  private currentPending(plan:Plan,room?:Room):boolean{
+    return plan.expiresAt>Date.now()&&this.targetMatches(plan,room);
+  }
+
+  private targetMatches(plan:Plan,room?:Room):boolean{
+    return plan.mode===(room?'grow':'form')&&room?.id===plan.room?.id;
+  }
+
+  private pendingError(plan:Plan,retained:boolean,defer:boolean):BridgeError{
+    return Object.assign(
+      new BridgeError('formation_pending','当前会话已有待处理的组队方案，请先处理原方案。'),
+      {formation_plan:this.view(plan,defer),draft_pending:!!plan.draft,retained});
+  }
+
+  private retainedPlan(origin:Pick<Origin,'peer'>&{scope?:string},room?:Room):Plan|undefined{
+    const matches=(plan:Plan)=>this.targetMatches(plan,room)&&(plan.scope===origin.scope||this.intentOriginMatches(plan,origin));
     const queued=this.store.roomFormationPlans.queued<Plan>(origin.peer.id).find(matches);
     if(queued)return queued;
     const latest=this.store.roomFormationPlans.latestOutcome<Plan>(origin.peer.id);
@@ -346,7 +400,7 @@ export class RoomFormation {
   }
 
   waiting(actor:Actor):{plan:RoomFormationPlan;pending_plan:true;pending_draft?:true}|undefined{
-    const plan=this.retainedPlan(this.origin(actor));
+    const origin=this.origin(actor),plan=this.retainedPlan(origin,this.store.rooms.roomFor(origin.peer.id));
     if(plan)return{plan:this.view(plan,actor.formationCapability===2),pending_plan:true,...(plan.draft?{pending_draft:true as const}:{})};
   }
 
@@ -374,10 +428,29 @@ export class RoomFormation {
     return plan&&this.view(plan,actor.formationCapability===2);
   }
 
-  async prepare(actor:Actor,request:RoomFormationRequest={}):Promise<RoomFormationPlan>{
+  replayDraft(peer:Peer,input:RoomSendRequest){
+    const {actor}=input;
+    if(actor.via||actor.sessionId!==peer.sessionId)return;
+    const plan=this.store.roomFormationPlans.draftByCall<Plan>(peer.id,actor.sessionId,actor.binding?.epoch,actor.callId);
+    if(!plan?.draft)return;
+    const cooperation=this.store.cooperationFor(peer.id),receipt=plan.receipt;
+
+    if(!plan.draftRequestKey&&receipt?.room_id===cooperation?.id&&receipt?.draft_message_id)return;
+    if(!receipt?.draft_message_id&&!cooperation&&!this.ports.blocksAutomaticRelationship?.(peer))return;
+    if((plan.draftRequestKey??roomRequestFingerprint(plan.draft))!==roomRequestFingerprint(input))
+      throw new BridgeError('idempotency_conflict','同一次发送不能修改待选消息。');
+    if(receipt?.draft_message_id)return{status:'sent',message_id:receipt.draft_message_id,room_id:receipt.room_id,reused:true,persisted:true};
+    if(cooperation||plan.status==='cancelled'||plan.status==='expired')throw changed();
+    const view=this.view(plan,actor.formationCapability===2);
+    if(view.status==='pending')view.reason_code='lineage_choice';
+    return{status:'formation_required',plan:view,pending_plan:true,pending_draft:true};
+  }
+
+  async prepare(actor:Actor,request:RoomFormationRequest={},draftRequestKey?:string):Promise<RoomFormationPlan>{
     const defer=actor.formationCapability===2;
     const origin=this.origin(actor),callKey=planCallKey(origin,actor),previous=this.recorded(callKey,request);
     if(previous)return this.view(previous,defer);
+    this.ports.assertRelationship?.(origin.peer,{kind:request.draft?'establish':'inspect'});
     this.otherPending(origin,defer);
     const currentRoom=this.store.rooms.roomFor(origin.peer.id),mode=request.mode??(currentRoom?'grow':'form');
     if(mode==='form'&&currentRoom)throw new BridgeError('formation_already_in_room','当前会话已经在房间里，可查看名单或邀请新成员。');
@@ -391,6 +464,7 @@ export class RoomFormation {
       if(current.scope!==origin.scope)throw changed();
       const repeated=this.recorded(callKey,request);
       if(repeated)return this.view(repeated,defer);
+      this.ports.assertRelationship?.(current.peer,{kind:draft?'establish':'inspect'});
       const target=this.target(current.peer,mode);
       if(room?.id!==target?.id||room?.revision!==target?.revision)throw changed();
       this.validateDraft(draft,current.peer,target,slots);
@@ -399,7 +473,7 @@ export class RoomFormation {
       const createdAt=Date.now();
       const plan:Plan={id:randomUUID(),callKey,peerId:origin.peer.id,createdAt,expiresAt:createdAt+PLAN_MS,status:'pending',
         version:1,scope:origin.scope,origin:actor,mode,fingerprint,room:room&&{id:room.id,revision:room.revision},
-        profiles,draft,slots};
+        profiles,draft,draftRequestKey,slots};
       this.setReason(plan,current.peer,target,defer);
       this.store.roomFormationPlans.save(plan);return this.view(plan,defer);
     });
@@ -414,7 +488,7 @@ export class RoomFormation {
       const selected=this.selection(plan,plan.intent.selections);
       selectedGemini=selected.some(({slot})=>slot.view.host==='agy');
       if(!selectedGemini)return;
-      if(!this.intentOriginMatches(plan,{peer,scope:plan.scope}))return agyEnrollmentUnverified(peer.id);
+      if(!this.intentOriginMatches(plan,{peer}))return agyEnrollmentUnverified(peer.id);
       const room=this.queuedRoom(plan,peer);
       if(!room)return agyEnrollmentUnverified(peer.id);
       const members=this.store.rooms.members(room.id).map(member=>this.store.peer(member.peerId));
@@ -454,6 +528,7 @@ export class RoomFormation {
   async refresh(actor:Actor,ref:RoomFormationPlanRef,profiles?:RoomFormationProfiles):Promise<RoomFormationPlan>{
     const defer=actor.formationCapability===2,origin=this.origin(actor),existing=this.load(origin,ref.plan_id);
     if(existing.status==='queued'||existing.status==='blocked')return this.view(existing,defer);
+    this.ports.assertRelationship?.(origin.peer,{kind:'inspect'});
     const plan=this.pending(origin,ref,{allowRevisionChange:true});
     const nextProfiles={...plan.profiles,...profiles},room=this.target(origin.peer,plan.mode);
 
@@ -463,6 +538,7 @@ export class RoomFormation {
     return this.store.transaction(()=>{
       const current=this.origin(actor),fresh=this.pending(current,ref,{allowRevisionChange:true,admitted:true}),target=this.target(current.peer,fresh.mode);
       if(room?.revision!==target?.revision)throw changed();
+      this.ports.assertRelationship?.(current.peer,{kind:'inspect'});
       fresh.version++;fresh.profiles=nextProfiles;fresh.slots=slots;
       fresh.choiceHosts=choiceHosts.size?[...choiceHosts]:undefined;
       fresh.room=target&&{id:target.id,revision:target.revision};this.setReason(fresh,current.peer,target,defer);
@@ -484,6 +560,7 @@ export class RoomFormation {
     };
     const initial=read();
     if(initial.status==='pending'){
+      this.ports.assertRelationship?.(this.origin(actor).peer,{kind:'inspect'});
       const held=initial.reasonCode??slotHold(initial.slots);
       if(held)throw new BridgeError(held,'组队条件尚未满足，请刷新方案。');
       if(!initial.slots.some(slot=>slot.view.mode==='choose'))
@@ -492,6 +569,7 @@ export class RoomFormation {
     await this.ports.authorizeNative(actor,proof,'claim',ref);
     return this.store.transaction(()=>{
       const plan=read(true),leaseId=randomUUID();
+      if(plan.status==='pending')this.ports.assertRelationship?.(this.origin(actor).peer,{kind:'inspect'});
       plan.leaseUntil=plan.status==='pending'?plan.expiresAt:Date.now()+PLAN_MS;
       plan.leaseId=leaseId;this.store.roomFormationPlans.save(plan);
       return{plan_id:plan.id,version:plan.version,lease_id:leaseId,expires_at:plan.leaseUntil,plan:this.view(plan,defer)};
@@ -569,7 +647,7 @@ export class RoomFormation {
       const source=this.projectCandidates(peer,policy,room,observed);
       if(observed){
         const target=observed.kind==='attach'?source.attachable[0]:source.previous[0]?.peer;
-        if(!target||this.stamp(target)!==candidate.stamp)throw changed();
+        if(!target||observed.kind==='attach'&&!this.ports.supportsRoom(target)||this.stamp(target)!==candidate.stamp)throw changed();
       }
       return source;
     }catch(error){
@@ -596,7 +674,7 @@ export class RoomFormation {
 
   private inventoryStamp(source:RoomFormationInventoryRequest):string{
     return JSON.stringify([
-      source.attachable.map(peer=>[peer.id,this.stamp(peer)]).sort(),
+      source.attachable.map(peer=>[peer.id,this.stamp(peer),this.ports.supportsRoom(peer)]).sort(),
       source.previous.map(value=>[value.membership.id,value.peer.id,this.stamp(value.peer)]).sort()
     ]);
   }
@@ -646,6 +724,8 @@ export class RoomFormation {
     const selected=this.selection(plan,choice?.selections);
     if(choice)try{await this.ports.authorizeNative(actor,proof,'commit',{plan_id:ref.plan_id,version:ref.version});}
     catch(error){const completed=replay(this.origin(actor));if(completed)return completed;throw error;}
+    const operation=await this.relationship(this.origin(actor).peer,plan,selected,!!choice);
+    this.ports.assertRelationship?.(this.origin(actor).peer,operation);
     const attachedHold=this.selectedHold(selected,defer);
     if(attachedHold&&!attachedHold.automatic)throw this.holdError(attachedHold);
     const affected=this.affected(origin.peer,room,selected);
@@ -654,7 +734,7 @@ export class RoomFormation {
       if(resumeAutomatic&&!resumeAutomatic())throw new BridgeError('handoff_retry','协调器正在交接，等待继续组队。');
       const current=this.origin(actor),repeated=replay(current);if(repeated)return repeated;
       const fresh=this.pending(current,ref,{admitted:true});if(choice)this.leased(fresh,choice.lease_id);
-      const target=this.target(current.peer,fresh.mode),blocked=this.commitHold(current.peer,target,fresh,selected,emptyScopes,defer);
+      const target=this.target(current.peer,fresh.mode),blocked=this.commitHold(current.peer,target,fresh,selected,emptyScopes,defer,operation);
       if(blocked&&!blocked.automatic)throw this.holdError(blocked,target);
       if(resumeAutomatic&&fresh.expiresAt<=Date.now())throw expired();
       if(blocked){
@@ -673,6 +753,10 @@ export class RoomFormation {
 
   private holdError(hold:FormationHold,room?:Room):BridgeError{
     if(hold.code==='formation_launch_pending')return pendingLaunch(room);
+    if(hold.code==='inventory_unverified'){
+      const zh=formationHoldText(hold.code,'zh'),en=formationHoldText(hold.code,'en');
+      return Object.assign(new BridgeError(hold.code,zh),{user_text:zh,model_message:en});
+    }
     const rules=formationRuleReasons[hold.code];
     if(rules){
       const member=(hold.member??'房间成员').replace(/[\u0000-\u001f\u007f-\u009f]/g,' ');
@@ -689,7 +773,20 @@ export class RoomFormation {
 
   private membershipIds(room?:Room):string[]{return room?this.store.rooms.members(room.id).map(member=>member.id).sort():[];}
 
-  private commitHold(peer:Peer,room:Room|undefined,plan:Plan,selected:ReturnType<RoomFormation['selection']>,emptyScopes:(string|undefined)[],defer:boolean):FormationHold|undefined{
+  private async relationship(peer:Peer,plan:Plan,selected:ReturnType<RoomFormation['selection']>,human:boolean):Promise<RelationshipOperation>{
+
+    if(human&&!plan.draft&&selected.length&&selected.every(({candidate})=>candidate.observed?.kind==='attach')){
+      const targets=selected.map(({candidate})=>this.store.peer(candidate.observed!.peerId));
+      const operation=await this.ports.attachment?.([peer],targets);
+      if(operation?.kind==='attach')return operation;
+    }
+    return{kind:selected.some(({candidate})=>candidate.observed?.kind==='restore')?'restore':'establish'};
+  }
+
+  private commitHold(peer:Peer,room:Room|undefined,plan:Plan,selected:ReturnType<RoomFormation['selection']>,emptyScopes:(string|undefined)[],defer:boolean,operation:RelationshipOperation):FormationHold|undefined{
+    if(operation.kind==='attach'&&plan.draft)throw changed();
+    this.ports.assertRelationship?.(peer,operation);
+    for(const {candidate} of selected)if(candidate.observed)this.ports.assertRelationship?.(this.store.peer(candidate.observed.peerId),operation);
     const current=this.ports.policies(peer),accepted=!!plan.intent,held=this.hold(peer,room,plan.slots,defer,current,accepted);
     if(held&&!held.automatic)return held;
     if(plan.intent){
@@ -700,7 +797,7 @@ export class RoomFormation {
       }
     }
     const policies=this.policies(peer,room,current);
-    if(policies.length!==selected.length)throw changed();
+    if(operation.kind!=='attach'&&policies.length!==selected.length)throw changed();
 
     selected.forEach(({slot,candidate},index)=>{
       const policy=policies.find(value=>value.host===slot.view.host);
@@ -714,9 +811,10 @@ export class RoomFormation {
   }
 
   private queuedRoom(plan:Plan,peer:Peer):Room|undefined{
-    if(this.store.rooms.roomFor(peer.id)?.paused)throw new BridgeError('room_paused','房间已暂停。');
-    const room=this.target(peer,plan.mode),intent=plan.intent!;
-    if(room?.id!==plan.room?.id||JSON.stringify(this.membershipIds(room))!==JSON.stringify(intent.membershipIds))throw changed();
+    const room=this.store.rooms.roomFor(peer.id);
+    if(room?.paused)throw new BridgeError('room_paused','房间已暂停。');
+    const intent=plan.intent!;
+    if(!this.targetMatches(plan,room)||JSON.stringify(this.membershipIds(room))!==JSON.stringify(intent.membershipIds))throw changed();
     if(room&&plan.room&&room.revision!==plan.room.revision&&!(intent.roomKind==='pair'&&room.kind==='room'&&room.revision===plan.room.revision+1))throw changed();
     return room;
   }
@@ -765,7 +863,8 @@ export class RoomFormation {
     };
     const current=source();if(!current)return;
     const {peer}=current,room=this.queuedRoom(plan,peer),selected=this.selection(plan,plan.intent!.selections);
-    const hold=this.commitHold(peer,room,plan,selected,[],true);
+    const operation=await this.relationship(peer,plan,selected,Object.keys(plan.intent!.selections).length>0);
+    const hold=this.commitHold(peer,room,plan,selected,[],true,operation);
     if(hold){this.recordHold(plan,hold);return;}
     const affected=this.affected(peer,room,selected);
     const emptyScopes=await Promise.all(selected.map(({slot,candidate})=>this.checkSelection(peer,room,slot,candidate)));
@@ -775,7 +874,7 @@ export class RoomFormation {
       const fresh=this.store.roomFormationPlans.get<Plan>(plan.id);
       if(fresh?.status!==plan.status||fresh.version!==plan.version)return;
       const current=source();if(!current)return;
-      const {actor,peer}=current,room=this.queuedRoom(fresh,peer),held=this.commitHold(peer,room,fresh,selected,emptyScopes,true);
+      const {actor,peer}=current,room=this.queuedRoom(fresh,peer),held=this.commitHold(peer,room,fresh,selected,emptyScopes,true,operation);
       if(held){this.recordHold(fresh,held);return;}
       this.commitRoster(peer,room,fresh,selected,affected,actor,fresh.commitKey!);
     }));

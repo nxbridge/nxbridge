@@ -19,6 +19,7 @@ import {inboundAdmission} from '../hosts/claude/claude-inbound.js';
 import type {Endpoint, Message, Peer, PermissionClass} from '../types.js';
 import {processIdentity} from '../process/process.js';
 import {processStartWallClock} from '../process/process-wall-time.js';
+import {hookBudget} from '../shared/time-budget.js';
 import {Store} from '../storage/store.js';
 import {deliveryHealthKey,roomNoticeScope,type RuntimeNotice} from '../broker/health/contracts.js';
 import {DeliveryHealth,STALE_DELIVERY_AGE_MS} from '../broker/health/delivery.js';
@@ -1693,7 +1694,12 @@ test('H5 --add-dir 专用 PreInvocation 钩子目录、条件 System32 置顶与
   assert.equal(provReasons.filter(r=>r==='depth').length,1,'同代次同原因 provenance_rejected 只能发一次');
   assert.equal(provReasons.filter(r=>r==='hook_argv').length,1,'hook_argv 来源拒绝也必须上报且去重');
   assert.equal(f.store.rooms.deliveryFor(mid1.id,agy.peerId)?.state,'accepted');
-  const childPid=((await f.wires[0]!.request('_fixture/spawn_hook',{}).response) as {pid:number}).pid;
+
+  const spawnFreshHook=async()=>{
+    await f.wires[0]!.request('_fixture/spawn_hook',{mode:'kill'}).response;
+    return((await f.wires[0]!.request('_fixture/spawn_hook',{}).response) as {pid:number}).pid;
+  };
+  const childPid=await spawnFreshHook();
 
 
   const preOut=await runAgyHook(JSON.stringify({
@@ -1713,14 +1719,14 @@ test('H5 --add-dir 专用 PreInvocation 钩子目录、条件 System32 置顶与
 
   const dupCandidate=f.send(p.x,p.pair.id,'dup-invocation-check');
   await assert.rejects(f.runtime.hookEvent({token:hookToken,event:'PreInvocation',conversation_id:sessionId,
-    invocation_num:1,initial_num_steps:3,transcript_path:transcriptPath,hook_pid:childPid,started_at:Date.now()}),
+    invocation_num:1,initial_num_steps:3,transcript_path:transcriptPath,hook_pid:await spawnFreshHook(),started_at:Date.now()}),
     {code:'agy_hook_invocation_reused'},'同一提示内重复的 invocation_num 必须拒绝并记录故障');
   assert.ok(f.store.events(0).some(ev=>ev.type==='agy.hook.invocation_reused'));
   const hugeInvRes=await f.runtime.hookEvent({token:hookToken,event:'PreInvocation',conversation_id:sessionId,
-    invocation_num:Number.MAX_SAFE_INTEGER,initial_num_steps:3,transcript_path:transcriptPath,hook_pid:childPid,started_at:Date.now()});
+    invocation_num:Number.MAX_SAFE_INTEGER,initial_num_steps:3,transcript_path:transcriptPath,hook_pid:await spawnFreshHook(),started_at:Date.now()});
   assert.deepEqual(hugeInvRes,{},'R2-d: 超大 invocation_num 必须拒绝且不得推进 lastInvocationNum 阻断后续真钩子');
   const secondJumpRes=await f.runtime.hookEvent({token:hookToken,event:'PreInvocation',conversation_id:sessionId,
-    invocation_num:900,initial_num_steps:3,transcript_path:transcriptPath,hook_pid:childPid,started_at:Date.now()});
+    invocation_num:900,initial_num_steps:3,transcript_path:transcriptPath,hook_pid:await spawnFreshHook(),started_at:Date.now()});
   assert.deepEqual(secondJumpRes,{},'单次非常规跨步必须丢弃');
 
   assert.equal(f.store.events(0).filter(ev=>ev.type==='agy.hook.invocation_jump').length,1);
@@ -1750,12 +1756,12 @@ test('H5 --add-dir 专用 PreInvocation 钩子目录、条件 System32 置顶与
   const splitIdx=fullRow.indexOf('}',Math.floor(fullRow.length/2))+1;
   appendFileSync(fullPath,fullRow.slice(0,splitIdx));
   await f.runtime.hookEvent({token:hookToken,event:'PreInvocation',conversation_id:sessionId,invocation_num:2,
-    initial_num_steps:7,transcript_path:transcriptPath,hook_pid:childPid,started_at:Date.now()});
+    initial_num_steps:7,transcript_path:transcriptPath,hook_pid:await spawnFreshHook(),started_at:Date.now()});
   assert.equal(f.store.rooms.deliveryFor(mid1.id,agy.peerId)?.state,'sending','半行未补齐时不提前结算');
   appendFileSync(fullPath,fullRow.slice(splitIdx));
   f.store.setSetting('roomBatch:'+mid1.id,{[agy.id]:{...savedBatch![agy.id]!,epoch:'stale-generation'}});
   await f.runtime.hookEvent({token:hookToken,event:'PreInvocation',conversation_id:sessionId,invocation_num:3,
-    initial_num_steps:7,transcript_path:transcriptPath,hook_pid:childPid,started_at:Date.now()});
+    initial_num_steps:7,transcript_path:transcriptPath,hook_pid:await spawnFreshHook(),started_at:Date.now()});
   assert.equal(f.store.rooms.deliveryFor(mid1.id,agy.peerId)?.state,'sending','generation 不匹配时拒绝结算');
   f.store.setSetting('roomBatch:'+mid1.id,savedBatch!);
 
@@ -1763,27 +1769,28 @@ test('H5 --add-dir 专用 PreInvocation 钩子目录、条件 System32 置顶与
   f.runtime.drain(true);
   const mid2=f.send(p.x,p.pair.id,'queued-during-drain');
   const drainPre=await f.runtime.hookEvent({token:hookToken,event:'PreInvocation',conversation_id:sessionId,invocation_num:4,
-    initial_num_steps:7,transcript_path:transcriptPath,hook_pid:childPid,started_at:Date.now()});
+    initial_num_steps:7,transcript_path:transcriptPath,hook_pid:await spawnFreshHook(),started_at:Date.now()});
   assert.deepEqual(drainPre,{});
   assert.equal(f.store.rooms.deliveryFor(mid1.id,agy.peerId)?.state,'contextObserved');
   assert.equal(f.store.rooms.deliveryFor(mid2.id,agy.peerId)?.state,'accepted');
 
 
   f.runtime.drain(false);
+
+  await delay(hookBudget('agy','PreInvocation').request);
   const claim2=await f.runtime.hookEvent({token:hookToken,event:'PreInvocation',conversation_id:sessionId,invocation_num:5,
-    initial_num_steps:8,transcript_path:transcriptPath,hook_pid:childPid,started_at:Date.now()});
+    initial_num_steps:8,transcript_path:transcriptPath,hook_pid:await spawnFreshHook(),started_at:Date.now()});
   assert.ok(claim2.inject_text);
   assert.equal(f.store.rooms.deliveryFor(mid2.id,agy.peerId)?.state,'sending');
 
 
   const mid3=f.send(p.x,p.pair.id,'after-64-gap');
-  const gapPid=((await f.wires[0]!.request('_fixture/spawn_hook',{}).response) as {pid:number}).pid;
   const gapFirst=await f.runtime.hookEvent({token:hookToken,event:'PreInvocation',conversation_id:sessionId,invocation_num:100,
-    initial_num_steps:8,transcript_path:transcriptPath,hook_pid:gapPid,started_at:Date.now()});
+    initial_num_steps:8,transcript_path:transcriptPath,hook_pid:await spawnFreshHook(),started_at:Date.now()});
   assert.deepEqual(gapFirst,{},'超过 64 步的首次跨步先保守丢弃');
   assert.equal(f.store.rooms.deliveryFor(mid3.id,agy.peerId)?.state,'accepted');
   const gapSecond=await f.runtime.hookEvent({token:hookToken,event:'PreInvocation',conversation_id:sessionId,invocation_num:101,
-    initial_num_steps:8,transcript_path:transcriptPath,hook_pid:gapPid,started_at:Date.now()});
+    initial_num_steps:8,transcript_path:transcriptPath,hook_pid:await spawnFreshHook(),started_at:Date.now()});
   assert.match(gapSecond.inject_text??'',/after-64-gap/,'连续第二次已核验调用必须重锚水位并恢复投递');
   assert.equal(f.store.rooms.deliveryFor(mid3.id,agy.peerId)?.state,'sending');
   assert.equal(f.store.events(0).filter(ev=>ev.type==='agy.hook.invocation_jump').length,1,'同轮连续跨步不重复刷事件');
@@ -1911,6 +1918,16 @@ test('F2 回归：真实 IPC 慢钩子耗尽预算时不扣下消息；认领前
   assert.equal(f.store.rooms.deliveryFor(mid2.id,agy.peerId)?.state,'accepted');
   assert.equal(f.store.rooms.deliveryFor(mid2.id,agy.peerId)?.attempts,0);
 
+
+  const osStartedAt=(await processStartWallClock())((await processIdentity(freshHookPid)).startedAt);
+  assert.notEqual(osStartedAt,undefined,'负向对照必须取得真实钩子进程的 OS 启动时刻');
+  await delay(Math.max(0,osStartedAt!+hookBudget('agy','PreInvocation').request-Date.now()));
+  const refreshedStartRes=await f.runtime.hookEvent({token:token!,event:'PreInvocation',conversation_id:sessionId,
+    invocation_num:3,initial_num_steps:3,hook_pid:freshHookPid,started_at:Date.now()});
+  assert.deepEqual(refreshedStartRes,{},'刷新 started_at 不能重置已过期官方钩子的 OS 认领时限');
+  assert.equal(f.store.rooms.deliveryFor(mid2.id,agy.peerId)?.state,'accepted');
+  assert.equal(f.store.rooms.deliveryFor(mid2.id,agy.peerId)?.attempts,0);
+
   await f.wires[0]!.request('_fixture/progress',{phase:'complete'}).response;
   await until(()=>f.store.rooms.deliveryFor(first.id,agy.peerId)?.state==='contextObserved'&&f.runtime.handoffReady());
 
@@ -1965,9 +1982,10 @@ test('F3/F5/F11 回归：超过 32 个轮中批次全部正常增量结算，事
   f.runtime.poll();
   await until(()=>f.count('session/prompt')===1&&!!f.messages().find(m=>m.mockBridgePid));
   const token=readLaunchHookToken(f.launchInputs[0]!.addDirs![0]!);
-  const spawnFreshHook=async()=>((await f.wires[0]!.request('_fixture/spawn_hook',{}).response) as {pid:number}).pid;
-  let childPid=await spawnFreshHook();
-  let hookSpawnedAt=Date.now();
+  const spawnFreshHook=async()=>{
+    await f.wires[0]!.request('_fixture/spawn_hook',{mode:'kill'}).response;
+    return((await f.wires[0]!.request('_fixture/spawn_hook',{}).response) as {pid:number}).pid;
+  };
   const sessionId=f.store.peer(agy.peerId).sessionId!;
   const logsDir=path.join(tmp.directory,'.gemini','antigravity-cli','brain',sessionId,'.system_generated','logs');
   mkdirSync(logsDir,{recursive:true});
@@ -1977,16 +1995,11 @@ test('F3/F5/F11 回归：超过 32 个轮中批次全部正常增量结算，事
 
   const mids:RoomMessage[]=[];
   for(let i=0;i<35;i++){
-    if(Date.now()-hookSpawnedAt>1200){
-      await f.wires[0]!.request('_fixture/spawn_hook',{mode:'kill'}).response;
-      childPid=await spawnFreshHook();
-      hookSpawnedAt=Date.now();
-    }
     const msg=f.send(p.c,p.pair.id,'batch-'+i);
     mids.push(msg);
     const step=i+2;
     const res=await f.runtime.hookEvent({token:token!,event:'PreInvocation',conversation_id:sessionId,
-      invocation_num:i+1,initial_num_steps:step,transcript_path:transcriptPath,hook_pid:childPid,started_at:Date.now()});
+      invocation_num:i+1,initial_num_steps:step,transcript_path:transcriptPath,hook_pid:await spawnFreshHook(),started_at:Date.now()});
     assert.ok(res.inject_text,'第 '+(i+1)+' 批应正常领取，不受 32 上限阻断');
     appendFileSync(fullPath,JSON.stringify({step_index:step,source:'SYSTEM_SDK',type:'SYSTEM_MESSAGE',status:'DONE',content:res.inject_text})+'\n');
   }
@@ -1998,10 +2011,10 @@ test('F3/F5/F11 回归：超过 32 个轮中批次全部正常增量结算，事
     return origTx(fn);
   });
   await assert.rejects(f.runtime.hookEvent({token:token!,event:'PreInvocation',conversation_id:sessionId,
-    invocation_num:36,initial_num_steps:40,transcript_path:transcriptPath,hook_pid:childPid,started_at:Date.now()}),/simulated storage_busy/);
+    invocation_num:36,initial_num_steps:40,transcript_path:transcriptPath,hook_pid:await spawnFreshHook(),started_at:Date.now()}),/simulated storage_busy/);
   assert.equal(f.store.rooms.deliveryFor(mids[34]!.id,agy.peerId)?.state,'sending','事务回滚后保持 sending');
   await f.runtime.hookEvent({token:token!,event:'PreInvocation',conversation_id:sessionId,
-    invocation_num:37,initial_num_steps:41,transcript_path:transcriptPath,hook_pid:childPid,started_at:Date.now()});
+    invocation_num:37,initial_num_steps:41,transcript_path:transcriptPath,hook_pid:await spawnFreshHook(),started_at:Date.now()});
   for(const msg of mids)assert.equal(f.store.rooms.deliveryFor(msg.id,agy.peerId)?.state,'contextObserved');
   await f.wires[0]!.request('_fixture/progress',{phase:'complete'}).response;
   await until(()=>f.store.rooms.deliveryFor(first.id,agy.peerId)?.state==='contextObserved');
@@ -3056,11 +3069,13 @@ test('PreInvocation 客户端在认领前已断连时不认领原文也不推进
     }
     return res;
   });
+
+  const freshHookPid=((await f.wires[0]!.request('_fixture/spawn_hook',{}).response) as {pid:number}).pid;
   const claimed=await runAgyHook(JSON.stringify({
     hookEventName:'PreInvocation',conversationId:sessionId,invocationNum:1,initialNumSteps:1,transcriptPath,
   }),{
     env:{[AGY_HOOK_TOKEN_ENV]:hookToken,NXBRIDGE_HOME:tmp.directory},
-    pid:childPid,
+    pid:freshHookPid,
     startedAt:Date.now(),
   });
   assert.match(claimed,/midturn-after-disconnect/,'客户端等待预算必须覆盖 3.2s 服务端认领上限，不能在 2s 提前断连');

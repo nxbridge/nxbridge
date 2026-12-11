@@ -411,11 +411,13 @@ for(const host of ['codex','claude'] as Host[])test('启动来源目录优先于
 
 test('两种 CLI 恢复入口均展示已保留的配对和启动前置条件',async t=>{
   const f=fixture(t);await ensureHome(f.broker.home);const methods:string[]=[],pending={status:'launch_precondition',pair_id:'old-pair',launch_precondition:{code:'plugin_unavailable',message:'请等待原会话登记。'}};
-  const server=await listenBroker(f.broker.home,async method=>{
+  const server=await listenBroker(f.broker.home,async(method,params)=>{
     methods.push(method);
     if(method==='ping')return{pid:process.pid};
     if(method==='pair.inventory')return{pairs:[],members:f.store.selections.inventory()};
-    assert.ok(method==='pair'||method==='pair.restore');return pending;
+    assert.ok(method==='pair'||method==='pair.restore');
+    if(method==='pair')assert.deepEqual(params,{claude:f.c.id,codex:f.x.id,replace:false});
+    return pending;
   });
   t.after(()=>server.close());
   for(const args of [['--restore','old-pair'],['--claude',f.c.id,'--codex',f.x.id]]){

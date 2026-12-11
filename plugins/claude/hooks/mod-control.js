@@ -4,7 +4,7 @@ import { stopDeadline } from './mod-deadline.js';
 import { bindContextError, hadModelRefusal, processError } from './errors.js';
 import { runHelper, helperValue, resetHelperHome } from './mod-helper.js';
 import {observeInvocation,failInvocation} from './mod-outcome.js';
-import { checkIdleMemberRules, observeMemberRulesModel } from './member-rule-adoption.js';
+import { checkIdleMemberRules, disposeMemberRules, observeMemberRulesModel } from './member-rule-adoption.js';
 
 export const modelTime = value => { const ms = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN, date = new Date(ms); return Number.isNaN(date.getTime()) ? value : date.toISOString().replace(/\.\d{3}Z$/, 'Z'); };
 let active,activeReady,ending,modVersion,modRevision,diagnostics,carried,sessionFacts,windowInteractive,windowUserSurface,generation=0;
@@ -14,7 +14,7 @@ export function noteReceiptFailure(op,error,consecutive){diagnostics={consecutiv
 
 export function noteReadFailure(op,error,context){readDiagnostics.set(context,{last_error:{op,code:typeof error?.code==='string'?error.code:'unknown',at:Date.now()}});}
 
-export function setModVersion(version,revision){resetHelperHome();setOff(false);imageReceiver=undefined;receiverSent=undefined;modVersion=typeof version==='string'&&version?version:undefined;modRevision=revision;generation++;active=activeReady=ending=undefined;}
+export function setModVersion(version,revision){disposeMemberRules(active);resetHelperHome();setOff(false);imageReceiver=undefined;receiverSent=undefined;modVersion=typeof version==='string'&&version?version:undefined;modRevision=revision;generation++;active=activeReady=ending=undefined;}
 export const isCurrentContext=context=>active===context;
 export const isModAgentBlocker=blocker=>blocker==='subagent'||blocker==='teammate';
 export async function modAgentBlocker($){
@@ -35,14 +35,21 @@ export async function captureContext($){
     if(await $.session.id()!==sessionId||loadGeneration!==generation)return captureContext($);
     if(active?.sessionId!==sessionId){
       const contextReason=ending&&ending.context===active?ending.reason:undefined;
+      disposeMemberRules(active);
       active=newContext(sessionId,cwd,inbox,boundaryAt,contextReason);
       ending=undefined;
-      activeReady=observeMemberRulesModel($,active);
+      activeReady=observeContextMemberRules($,active);
     }
   }
   const context=active;
   await activeReady;
   return active===context?context:captureContext($);
+}
+function observeContextMemberRules($,context){
+  return observeMemberRulesModel($,context,undefined,false,async()=>{
+    if(!isOff()&&active===context)await observeMemberRulesModel($,context);
+    if(!isOff()&&active===context&&publishing.get(context)?.started)await call($,'register',{context});
+  });
 }
 function newContext(sessionId,cwd,inbox,boundaryAt,contextReason){
   const context={sessionId,cwd,inbox,contextStart:true,...(contextReason?{contextReason}:{})};
@@ -74,11 +81,12 @@ export async function recoverContextRegistration($,original,completedAt,idle,sto
   if(!proof?.binding||!proof?.boundary||!await sameSession()||!current())return;
   const context=newContext(original.sessionId,original.cwd,original.inbox,began);
   context.binding=proof.binding;
-  const ready=observeMemberRulesModel($,context);
+  const ready=observeContextMemberRules($,context);
   await ready;
   const value=await callOnce($,'context-start',{context,recovery_boundary:proof.boundary},undefined,false,current);
   if(value?.registered!==true||context.contextStart!==false||context.binding?.key!==proof.binding.key||context.binding?.epoch!==proof.binding.epoch||
-    !await sameSession()||await modAgentBlocker($)||!current())return;
+    !await sameSession()||await modAgentBlocker($)||!current()){disposeMemberRules(context);return;}
+  disposeMemberRules(original);
   active=context;activeReady=ready;ending=undefined;
   return{context,value,refusedCalls:hadModelRefusal(original)};
 }

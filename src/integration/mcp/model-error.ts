@@ -1,4 +1,4 @@
-import {BridgeError,DeliveryError,describeError} from '../../shared/errors.js';
+import {BridgeError,DeliveryError,continuationRepairFields,describeError,type RepairFields} from '../../shared/errors.js';
 import { storageError, type StoragePhase } from '../../storage/storage-errors.js';
 import {HOSTS,type Host} from '../../shared/host-metadata.js';
 import {redactDiagnosticText} from '../../shared/diagnostic-redaction.js';
@@ -156,7 +156,7 @@ const unmappedModelMessage=(error:unknown,code:string,rawMessage:unknown):string
   return text?`${code}: ${text}`:MODEL_ERROR_FALLBACK;
 };
 
-export function modelError(error:unknown):{code:string;message:string;user_text?:string;host?:Host;recoverable?:true;uncertain?:boolean;phase?:StoragePhase;operation?:string;sqliteCode?:number;enable_command?:string;status_text?:{en:string;zh:string}}{
+export function modelError(error:unknown):{code:string;message:string;user_text?:string;host?:Host;recoverable?:true;uncertain?:boolean;phase?:StoragePhase;operation?:string;sqliteCode?:number;enable_command?:string;status_text?:{en:string;zh:string}}&RepairFields{
   error=storageError(error,'sqlite');
   const detail=(error??{}) as {code?:unknown;message?:unknown;model_message?:string;user_text?:string;host?:unknown;recoverable?:unknown;uncertain?:boolean;phase?:StoragePhase;operation?:string;sqliteCode?:number;enable_command?:unknown;issues?:{path:unknown[];message:string}[]};
   const code=error instanceof BridgeError?error.code:typeof detail?.code==='string'?detail.code:detail?.issues?'invalid_arguments':'tool_error';
@@ -167,7 +167,7 @@ export function modelError(error:unknown):{code:string;message:string;user_text?
     `${code==='disconnected'?'connection lost':'confirmation timeout'}; ${detail?.uncertain===true?'outcome unknown, may have applied; resend may duplicate':'no unconfirmed write; retry ok'}`:enable_command?`nxbridge is off for this member; nothing sent or started; pair + queued msgs kept; human re-enables in an independent terminal: ${enable_command}`:code==='process_identity_unknown'&&typeof detail.message==='string'?errors[code]+'; '+detail.message:errors[code]??unmappedModelMessage(error,code,detail.message));
   const status_text=code==='broker_busy'?{en:'Broker unresponsive; AI can run nxbridge repair to inspect and repair --apply for verified targets.',zh:'协调器持续未响应；AI 可运行 nxbridge repair 查看，再用 nxbridge repair --apply 修复已核验的目标。'}:
     code==='broker_upgrade_pending'?{en:'Broker upgrade pending; no new writer started. Tell the user to rerun nxbridge update from an ordinary terminal outside Claude/Codex.',zh:'协调器升级尚未完成，本次没有启动或切换协调器。请在 Claude/Codex 等 AI 工具之外的普通终端窗口里重新运行 nxbridge update。'}:undefined;
-  return{code,message,...(user_text?{user_text}:{}),...(host?{host}:{}),...(code==='stale_context'&&detail.recoverable===true?{recoverable:true}:{}),...(enable_command?{enable_command}:{}),...(status_text?{status_text}:{}),...(code==='storage_busy'?{uncertain:detail.uncertain!==false}:error instanceof DeliveryError||typeof detail?.uncertain==='boolean'?{uncertain:detail.uncertain===true}:{}),...(detail.phase?{phase:detail.phase}:{}),...(detail.operation?{operation:detail.operation}:{}),...(detail.sqliteCode===undefined?{}:{sqliteCode:detail.sqliteCode})};
+  return{code,message,...(user_text?{user_text}:{}),...(host?{host}:{}),...(code==='stale_context'&&detail.recoverable===true?{recoverable:true}:{}),...(enable_command?{enable_command}:{}),...(status_text?{status_text}:{}),...(code==='continuation_pair_conflict'?continuationRepairFields(error):{}),...(code==='storage_busy'?{uncertain:detail.uncertain!==false}:error instanceof DeliveryError||typeof detail?.uncertain==='boolean'?{uncertain:detail.uncertain===true}:{}),...(detail.phase?{phase:detail.phase}:{}),...(detail.operation?{operation:detail.operation}:{}),...(detail.sqliteCode===undefined?{}:{sqliteCode:detail.sqliteCode})};
 }
 
 export function errorLine(error:unknown,withModelMessage=true):string{

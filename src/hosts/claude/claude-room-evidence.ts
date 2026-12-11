@@ -1,6 +1,9 @@
 import {createHash} from 'node:crypto';
-import {lstat,open,realpath} from 'node:fs/promises';
+import {lstat,open,realpath,type FileHandle} from 'node:fs/promises';
+import type {BigIntStats} from 'node:fs';
 import path from 'node:path';
+import {ProjectedJsonLines} from '../../shared/projected-json-lines.js';
+import {ClaudeRoomRecordProjection,type ProjectedClaudeRoomRow} from './claude-room-record.js';
 
 const CHUNK_BYTES=256*1024;
 const SCAN_BYTES=4*1024*1024;
@@ -21,9 +24,7 @@ function beforeToolBlock(text:string,start:number):number|undefined{
   if(start>=2&&text.slice(start-2,start)==='\n\n')return start-2;
 }
 
-function sampledFingerprints(content:unknown,pending:readonly QueuedReceipt[]):Set<string>{
-  const hashes=new Set(contentBlocks(content).filter(text=>text.includes('<cross-session-message')).map(fingerprint));
-  if(!Array.isArray(content))return hashes;
+function receiptSampler(pending:readonly QueuedReceipt[]):(text:string,tool:boolean,hashes:Set<string>)=>void{
   const expected=new Map<number,Set<string>>();
   for(const {renderedLength,rendered} of pending){
     let values=expected.get(renderedLength);
@@ -31,9 +32,13 @@ function sampledFingerprints(content:unknown,pending:readonly QueuedReceipt[]):S
     values.add(rendered);
   }
 
-  for(const block of content)if(block?.type==='tool_result'){
-    for(const text of contentBlocks(block.content)){
-      if(!text.includes('<cross-session-message'))continue;
+  return(text,tool,hashes)=>{
+      if(!text.includes('<cross-session-message'))return;
+      if(!tool){
+        if(!expected.has(text.length))return;
+        const hash=fingerprint(text);if(expected.get(text.length)?.has(hash))hashes.add(hash);
+        return;
+      }
       const tail=text.trimEnd();
       const hostTail=TOOL_HOST_TAIL.exec(tail);
       let end=tail.length;
@@ -55,7 +60,14 @@ function sampledFingerprints(content:unknown,pending:readonly QueuedReceipt[]):S
         if(remaining===undefined)break;
         end=remaining;
       }
-    }
+  };
+}
+
+function sampledFingerprints(content:unknown,pending:readonly QueuedReceipt[]):Set<string>{
+  const hashes=new Set<string>(),sample=receiptSampler(pending);
+  for(const text of contentBlocks(content))sample(text,false,hashes);
+  if(Array.isArray(content))for(const block of content)if(block?.type==='tool_result'){
+    for(const text of contentBlocks(block.content))sample(text,true,hashes);
   }
   return hashes;
 }
@@ -80,14 +92,23 @@ export interface ClaudeReceiptCursor {
   offset:number;
   size:number;
   changed?:bigint;
-  partial:Buffer;
-  discard:boolean;
+  seam?:Buffer;
+  lines?:ProjectedJsonLines<ProjectedClaudeRoomRow>;
+  recovery?:number;
+  safeOffset:number;
+  floor?:ClaudeReceiptFloor;
   pending:Map<string,QueuedReceipt>;
 }
 
 export function claudeReceiptCursor():ClaudeReceiptCursor{
-  return{offset:0,size:0,partial:Buffer.alloc(0),discard:false,pending:new Map()};
+  return{offset:0,size:0,safeOffset:0,pending:new Map()};
 }
+
+export interface ClaudeReceiptFloor {identity:string;offset:number;size:number;changed:string;seam:string;boundary:boolean}
+const reset=(cursor:ClaudeReceiptCursor)=>{
+  cursor.identity=cursor.lines=cursor.changed=cursor.seam=cursor.floor=cursor.recovery=undefined;
+  cursor.offset=cursor.size=cursor.safeOffset=0;cursor.pending.clear();
+};
 
 
 function receiptFrame(text:string,itemId:string,originId:unknown):ClaudeReceiptFrame|undefined{
@@ -109,16 +130,18 @@ function receiptFrame(text:string,itemId:string,originId:unknown):ClaudeReceiptF
   return{token,ids,itemId};
 }
 
-function acceptRow(cursor:ClaudeReceiptCursor,row:any,sessionId:string,current:(frame:ClaudeReceiptFrame)=>boolean,hits:ClaudeReceiptFrame[]):void{
+function acceptRow(cursor:ClaudeReceiptCursor,row:any,sessionId:string,current:(frame:ClaudeReceiptFrame)=>boolean,hits:ClaudeReceiptFrame[],
+  projected?:ProjectedClaudeRoomRow):void{
   if(row?.sessionId!==sessionId||row.isSidechain===true)return;
   if(row.type==='user'){
     const content=row.message?.content;
-    const toolResult=Array.isArray(content)&&content.some(block=>block?.type==='tool_result')&&
-      (uuid(row.sourceToolAssistantUUID)||content.every(block=>block?.type==='tool_result'));
+    const toolResult=projected?.toolResult??(Array.isArray(content)&&content.some(block=>block?.type==='tool_result')&&
+      (uuid(row.sourceToolAssistantUUID)||content.every(block=>block?.type==='tool_result')));
 
     if(!toolResult)cursor.pending.clear();
     if(row.isSidechain===false&&uuid(row.uuid)&&peerOrigin(row.origin)&&row.message?.role==='user'){
-      const frame=receiptFrame(contentBlocks(content).join('\n'),row.uuid,row.origin.msg_id);
+      const text=projected?projected.direct:contentBlocks(content).join('\n');
+      const frame=text&&receiptFrame(text,row.uuid,row.origin.msg_id);
       if(frame&&current(frame))hits.push(frame);
     }
     return;
@@ -147,7 +170,7 @@ function acceptRow(cursor:ClaudeReceiptCursor,row:any,sessionId:string,current:(
   if(row.type==='api-request-blob'&&row.message?.role==='user'&&typeof row.hash==='string'&&HASH.test(row.hash)){
     const pending=[...cursor.pending.values()].filter(receipt=>receipt.absorbed&&receipt.blobs.size<MAX_QUEUED);
     if(!pending.length)return;
-    const hashes=sampledFingerprints(row.message.content,pending);
+    const hashes=projected?.sampled??sampledFingerprints(row.message.content,pending);
     for(const receipt of pending)if(hashes.has(receipt.rendered))receipt.blobs.add(row.hash);
     return;
   }
@@ -160,70 +183,104 @@ function acceptRow(cursor:ClaudeReceiptCursor,row:any,sessionId:string,current:(
   }
 }
 
-function readChunk(cursor:ClaudeReceiptCursor,chunk:Buffer,accept:(row:unknown)=>void):void{
-  const bytes=cursor.partial.length?Buffer.concat([cursor.partial,chunk]):chunk;
-  let start=0;
-  for(let end=bytes.indexOf(10,start);end>=0;end=bytes.indexOf(10,start)){
+function framing(cursor:ClaudeReceiptCursor,offset:number,skipPrefix:boolean):void{
+  cursor.offset=offset;cursor.pending.clear();
+  cursor.lines=new ProjectedJsonLines(RECORD_BYTES,()=>{
+    const pending=[...cursor.pending.values()].filter(receipt=>receipt.absorbed);
+    const length=pending.length?pending.reduce((total,receipt)=>total+receipt.renderedLength+4,128):0;
+    const blobs=new Set(pending.flatMap(receipt=>[...receipt.blobs]));
+    return new ClaudeRoomRecordProjection(length,hash=>blobs.has(hash),receiptSampler(pending));
 
-    if(cursor.discard||end-start>RECORD_BYTES)cursor.pending.clear();
-    else{
-      const line=bytes.subarray(start,end).toString('utf8');
-      if(line.includes('cross-session-message')||line.includes('"queue-operation"')||line.includes('"api-request"')||
-        cursor.pending.size>0){
-        let row:unknown;
-        try{row=JSON.parse(line);}catch{                 }
-        if(row&&typeof row==='object'&&!Array.isArray(row))accept(row);
-        else cursor.pending.clear();
-      }
-    }
-    cursor.discard=false;
-    start=end+1;
-  }
-  cursor.discard||=bytes.length-start>RECORD_BYTES;
-  cursor.partial=cursor.discard?Buffer.alloc(0):Buffer.from(bytes.subarray(start));
+  },skipPrefix,offset,bytes=>cursor.pending.size>0||bytes.includes('cross-session-message')||bytes.includes('\\u'));
+}
+
+interface NativeTranscript {handle:FileHandle;stat:BigIntStats;identity:string;size:number;current:()=>Promise<boolean>}
+async function withTranscript<T>(transcript:string,configHome:string,sessionId:string,read:(native:NativeTranscript)=>Promise<T>):Promise<T|undefined>{
+    if(!path.isAbsolute(transcript)||!path.isAbsolute(configHome)||path.basename(transcript)!==sessionId+'.jsonl')return;
+    const home=await realpath(configHome),projects=path.join(home,'projects');
+    const root=await realpath(projects);
+    if(path.relative(projects,root))return;
+    const file=await realpath(transcript),relative=path.relative(root,file);
+    if(!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))return;
+    const site=await lstat(transcript,{bigint:true});
+    if(!site.isFile())return;
+    const handle=await open(file,'r');
+    try{
+      const stat=await handle.stat({bigint:true});
+      if(!stat.isFile()||stat.ino!==site.ino||stat.dev!==site.dev||stat.birthtimeNs!==site.birthtimeNs||stat.size>BigInt(Number.MAX_SAFE_INTEGER))return;
+      const identity=[file,stat.dev,stat.ino,stat.birthtimeNs].join('\0'),size=Number(stat.size);
+      return await read({handle,stat,identity,size,current:async()=>{
+        const last=await lstat(transcript,{bigint:true});
+        return last.isFile()&&last.ino===stat.ino&&last.dev===stat.dev&&last.birthtimeNs===stat.birthtimeNs&&last.size>=stat.size&&
+          (last.size!==stat.size||last.mtimeNs===stat.mtimeNs)&&await realpath(transcript)===file;
+      }});
+    }finally{await handle.close();}
+}
+
+async function transcriptSeam(handle:FileHandle,offset:number):Promise<Buffer>{
+  const bytes=Buffer.allocUnsafe(Math.min(128,offset));
+  const {bytesRead}=bytes.length?await handle.read(bytes,0,bytes.length,offset-bytes.length):{bytesRead:0};
+  if(bytesRead!==bytes.length)throw new Error('读取期间历史发生变化');
+  return bytes;
+}
+const seamHash=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('base64url');
+const createFloor=({identity,size,stat}:NativeTranscript,offset:number,bytes:Buffer):ClaudeReceiptFloor=>
+  ({identity,offset,size,changed:stat.mtimeNs.toString(),seam:seamHash(bytes),boundary:!bytes.length||bytes.at(-1)===10});
+
+
+export async function captureClaudeReceiptFloor(transcript:string,configHome:string,sessionId:string):Promise<ClaudeReceiptFloor|undefined>{
+  try{return await withTranscript(transcript,configHome,sessionId,async native=>{
+    const seam=await transcriptSeam(native.handle,native.size);
+    if(await native.current())return createFloor(native,native.size,seam);
+  });}catch{return;}
 }
 
 
 export async function readClaudeRoomEvidence(cursor:ClaudeReceiptCursor,transcript:string,configHome:string,sessionId:string,
-  current:(frame:ClaudeReceiptFrame)=>boolean):Promise<ClaudeReceiptFrame[]>{
-  if(!path.isAbsolute(transcript)||!path.isAbsolute(configHome)||path.basename(transcript)!==sessionId+'.jsonl')return[];
+  current:(frame:ClaudeReceiptFrame)=>boolean,saved?:ClaudeReceiptFloor):Promise<ClaudeReceiptFrame[]>{
   try{
-    const home=await realpath(configHome),projects=path.join(home,'projects');
-    const root=await realpath(projects);
-    if(path.relative(projects,root))return[];
-    const file=await realpath(transcript),relative=path.relative(root,file);
-    if(!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))return[];
-    const site=await lstat(transcript,{bigint:true});
-    if(!site.isFile())return[];
-    const handle=await open(file,'r');
-    try{
-      const stat=await handle.stat({bigint:true});
-      if(!stat.isFile()||stat.ino!==site.ino||stat.dev!==site.dev||stat.size>BigInt(Number.MAX_SAFE_INTEGER))return[];
-      const identity=[file,stat.dev,stat.ino,stat.birthtimeNs].join('\0'),size=Number(stat.size);
-      if(identity!==cursor.identity||size<cursor.size||size===cursor.size&&stat.mtimeNs!==cursor.changed){
-        Object.assign(cursor,claudeReceiptCursor(),{identity,offset:Math.max(0,size-SCAN_BYTES)});
-        cursor.discard=cursor.offset>0;
+    const hits=await withTranscript(transcript,configHome,sessionId,async native=>{
+      const {handle,stat,identity,size}=native;
+      if(identity!==cursor.identity||size<cursor.size||size===cursor.size&&stat.mtimeNs!==cursor.changed||
+        !!cursor.seam&&size>cursor.size&&!(await transcriptSeam(handle,cursor.offset)).equals(cursor.seam)){
+        reset(cursor);cursor.identity=identity;
+        if(saved?.identity===identity&&Number.isSafeInteger(saved.offset)&&saved.offset>=0&&saved.offset<=saved.size&&saved.size<=size&&
+          (saved.size!==size||saved.changed===stat.mtimeNs.toString())&&seamHash(await transcriptSeam(handle,saved.offset))===saved.seam){
+          cursor.floor=saved;
+        }
+        const floor=cursor.floor?.offset??0,recent=Math.max(floor,size-SCAN_BYTES);
+        if(recent>floor)cursor.recovery=floor;
+        framing(cursor,recent,recent>floor||cursor.floor?.boundary===false);
+        cursor.safeOffset=floor;
+      }else if(cursor.recovery!==undefined){
+        framing(cursor,cursor.recovery,cursor.floor?.boundary===false);
+        cursor.recovery=undefined;
       }
       cursor.size=size;cursor.changed=stat.mtimeNs;
       if(cursor.offset>=size)return[];
-      const hits:ClaudeReceiptFrame[]=[],end=Math.min(size,cursor.offset+SCAN_BYTES);
+      const frames:ClaudeReceiptFrame[]=[],end=Math.min(size,cursor.offset+SCAN_BYTES);
       const buffer=Buffer.allocUnsafe(CHUNK_BYTES);
       while(cursor.offset<end){
         const {bytesRead}=await handle.read(buffer,0,Math.min(buffer.length,end-cursor.offset),cursor.offset);
-        if(!bytesRead)break;
-        readChunk(cursor,buffer.subarray(0,bytesRead),row=>acceptRow(cursor,row,sessionId,current,hits));
+        if(!bytesRead)throw new Error('读取期间历史发生变化');
+        cursor.lines!.push(buffer.subarray(0,bytesRead),(line,offset)=>{
+          if(line.kind==='row')acceptRow(cursor,line.row,sessionId,current,frames);
+          else if(line.kind==='projection')acceptRow(cursor,line.row.row,sessionId,current,frames,line.row);
+          else if(line.kind==='invalid')cursor.pending.clear();
+          if(cursor.recovery===undefined&&!cursor.pending.size)cursor.safeOffset=offset;
+        });
         cursor.offset+=bytesRead;
       }
-      const last=await lstat(transcript,{bigint:true});
-      if(!last.isFile()||last.ino!==stat.ino||last.dev!==stat.dev||last.birthtimeNs!==stat.birthtimeNs||last.size<stat.size||
-        last.size===stat.size&&last.mtimeNs!==stat.mtimeNs||await realpath(transcript)!==file){
-        Object.assign(cursor,claudeReceiptCursor());
-        return[];
-      }
-      return hits;
-    }finally{await handle.close();}
+      const nextFloor=cursor.safeOffset>(cursor.floor?.offset??0)?createFloor(native,cursor.safeOffset,await transcriptSeam(handle,cursor.safeOffset)):undefined;
+      cursor.seam=await transcriptSeam(handle,cursor.offset);
+      if(!await native.current()){reset(cursor);return[];}
+      if(nextFloor)cursor.floor=nextFloor;
+      return frames;
+    });
+    if(!hits)reset(cursor);
+    return hits??[];
   }catch(error){
-    Object.assign(cursor,claudeReceiptCursor());
+    reset(cursor);
     if(['ENOENT','ENOTDIR','ELOOP'].includes((error as NodeJS.ErrnoException).code??''))return[];
     throw error;
   }

@@ -531,7 +531,7 @@ export class Store {
     if(input.replyContract===1)this.adoptReplyContract(peer.id,'mcp');
     return peer;
   }
-  rotateContext(peerId:string,before:{sessionId:string;epoch:string},reason:ContextChangeReason):void{
+  rotateContext(peerId:string,before:{sessionId:string;epoch:string},reason:ContextChangeReason,options:{continuation?:true}={}):void{
     this.peer(peerId);const current=this.bindings.current(peerId);if(!current)throw new BridgeError('context_changed','上下文接续缺少当前租约。');
     const pair=this.pairFor(peerId),room=this.roomLedger?.roomFor(peerId),roomId=room?.id??pair?.id;
     const member=room&&this.roomLedger?.membership(room.id,peerId);
@@ -540,16 +540,16 @@ export class Store {
     const idOf=(m:(typeof messages)[number])=>'id'in m?m.id:m.messageId;
     const unanswered=messages.filter(m=>['runtimeQueued','contextObserved','held'].includes(m.state)).map(idOf);
     const uncertain=messages.filter(m=>['sending','unknown'].includes(m.state)).map(idOf);
-    const rotation:ContextRotation={id:randomUUID(),peerId,...(roomId?{pairId:roomId}:{}),oldSessionId:before.sessionId,sessionId:current.sessionId,oldEpoch:before.epoch,epoch:current.epoch,reason,at:Date.now(),unanswered:pair?unanswered:unanswered.slice(-8),uncertain:pair?uncertain:uncertain.slice(-8)};
+    const rotation:ContextRotation={id:randomUUID(),peerId,...(roomId?{pairId:roomId}:{}),oldSessionId:before.sessionId,sessionId:current.sessionId,oldEpoch:before.epoch,epoch:current.epoch,reason,...(options.continuation?{continuation:true}:{}),at:Date.now(),unanswered:pair?unanswered:unanswered.slice(-8),uncertain:pair?uncertain:uncertain.slice(-8)};
     for(const message of messages)if(message.state==='sending'){
       if('id'in message)this.transition(message.id,'unknown','目标对话切换，传输结果待核对');
       else this.roomLedger!.transition(message,'unknown',{evidence:'目标对话切换，传输结果待核对',expected:message});
     }
     this.selections.invalidate(peerId);this.applyRotation?.(rotation);this.event('context.rotated',rotation);
-    if(room&&this.roomLedger){
+    if(!rotation.continuation&&room&&this.roomLedger){
       const put=statement(this.db,'INSERT INTO context_notices(id,pair_id,recipient,recipient_membership_id,data) VALUES(?,?,?,?,?)'),data=JSON.stringify(rotation);
       for(const recipient of this.roomLedger.members(room.id))if(recipient.peerId!==peerId)put.run(rotation.id,room.id,recipient.peerId,recipient.id,data);
-    }else if(pair)statement(this.db,'INSERT INTO context_notices(id,pair_id,recipient,data) VALUES(?,?,?,?)').run(rotation.id,pair.id,partnerOf(pair,peerId),JSON.stringify(rotation));
+    }else if(!rotation.continuation&&pair)statement(this.db,'INSERT INTO context_notices(id,pair_id,recipient,data) VALUES(?,?,?,?)').run(rotation.id,pair.id,partnerOf(pair,peerId),JSON.stringify(rotation));
     if(this.onRotation)this.afterCommit('context_rotated',()=>this.onRotation?.(rotation));
   }
   saveEndpoint(endpoint: Endpoint): void { statement(this.db,'INSERT INTO endpoints(peer_id,epoch,data) VALUES(?,?,?) ON CONFLICT(peer_id,epoch) DO UPDATE SET data=excluded.data').run(endpoint.peerId,endpoint.epoch,JSON.stringify(endpoint)); }
@@ -581,7 +581,7 @@ export class Store {
   }
   deactivate(peerId: string, epoch?: string): void { for(const ep of this.endpoints(peerId))if(!epoch||ep.epoch===epoch)this.saveEndpoint({...ep,active:false}); }
   placeholder(host: Host, cwd: string, name=legacyManagedPeerName(host)): Peer { return this.savePeer({id:randomUUID(),host,sessionId:null,cwd,name,kind:'root',parentId:null,owner:'nxbridge',state:'starting',permission:'unknown',updatedAt:Date.now()}); }
-  adopt(id: string, input: RegisterInput, provisionalId?:string): Peer {
+  adopt(id: string, input: RegisterInput, provisionalId?:string,options:{continuation?:true}={}): Peer {
     return this.transaction(()=>{
       const target=this.peer(id);
       this.assertAcquirable(id);
@@ -595,14 +595,18 @@ export class Store {
         if(this.hasPairHistory(existing.id))throw new BridgeError('peer_already_paired','恢复发现的会话已参与其他配对，不能收养。');
 
         for(const old of this.bindings.all())if(old.peerId===id&&old.active&&old.key!==binding?.key)this.bindings.save({...old,active:false});
-        this.selections.rebind(existing.id,id);
+        this.selections.rebind(existing.id,id,options.continuation?{sessionId:input.sessionId,epoch:binding?.epoch,cooperation:this.cooperationFor(id)}:undefined);
+        if(binding?.sessionId===input.sessionId)this.mediaLedger?.rebindOrigin(existing.id,id,input.sessionId,binding.epoch);
         for(const endpoint of this.endpoints(existing.id))this.saveEndpoint({...endpoint,peerId:id});
         for(const current of this.bindings.all())if(current.peerId===existing.id)this.bindings.save({...current,peerId:id});
         statement(this.db,'UPDATE session_lineage SET peer_id=? WHERE peer_id=?').run(id,existing.id);
         for(const child of this.peers())if(child.rootPeerId===existing.id)this.updatePeer(child.id,{rootPeerId:id});
         forgetPeerRecovery(this.db,existing.id,id);
         statement(this.db,'DELETE FROM endpoints WHERE peer_id=?').run(existing.id);
-        statement(this.db,'DELETE FROM peers WHERE id=?').run(existing.id);
+
+        const retainedMedia=this.mediaLedger&&statement(this.db,'SELECT 1 FROM image_assets WHERE origin_peer_id=? LIMIT 1').get(existing.id);
+        if(retainedMedia)this.updatePeer(existing.id,{state:'offline',sessionId:null});
+        else statement(this.db,'DELETE FROM peers WHERE id=?').run(existing.id);
         if(window){const key='pendingCodex:'+windowKey(window),pending=this.setting<Record<string,unknown>>(key);if(pending)this.setSetting(key,{...pending,peerId:id,confirmed:true});}
       }
 
@@ -672,7 +676,15 @@ export class Store {
   private assertAcquirable(id:string):void{
     if(this.claudeRetirement(id))throw new BridgeError('peer_releasing','Claude 原生后台仍在退役，等待核验原会话后再接续。');
   }
-  candidates(host: Host,cwd: string): Peer[] {return this.peers().filter(p=>p.enabled!==false&&p.host===host&&(p.sessionId||this.endpoint(p.id)?.pendingContext)&&!this.cooperationFor(p.id)&&['root','fork'].includes(p.kind)&&['ready','busy','needsHuman','paused'].includes(p.state)&&!this.claudeRetirement(p.id)&&!this.bindings.current(p.id)?.transitioning&&sameDirectory(p.cwd,cwd));}
+  candidateWindows(host:Host,cwd:string):Peer[]{
+    return this.peers().filter(peer=>peer.enabled!==false&&peer.host===host&&peer.state!=='offline'&&
+      ['root','fork'].includes(peer.kind)&&!this.cooperationFor(peer.id)&&!this.claudeRetirement(peer.id)&&
+      sameDirectory(peer.cwd,cwd)&&(peer.sessionId||this.endpoint(peer.id)?.pendingContext));
+  }
+  candidates(host:Host,cwd:string):Peer[]{
+    return this.candidateWindows(host,cwd).filter(peer=>['ready','busy','needsHuman','paused'].includes(peer.state)&&
+      !this.bindings.current(peer.id)?.transitioning);
+  }
   endContext(actor:Actor,reason:ContextChangeReason='unknown'):boolean{return this.transaction(()=>{
     const peer=this.resolve(actor),binding=peer&&this.bindings.current(peer.id);
     if(!peer||peer.sessionId!==actor.sessionId)return false;
@@ -681,7 +693,7 @@ export class Store {
     return this.stageContextEnd(peer,binding,reason);
   });}
 
-  endBoundContext(expected:SessionBinding,reason:ContextChangeReason,startedAt:number):boolean{return this.transaction(()=>{
+  endBoundContext(expected:SessionBinding,reason:ContextChangeReason,startedAt:number,options:{preserveQuestions?:true}={}):boolean{return this.transaction(()=>{
     const binding=this.bindings.get(expected.key);
     if(!binding?.active||binding.epoch!==expected.epoch||binding.sessionId!==expected.sessionId)return false;
     const peer=this.getPeer(binding.peerId);
@@ -693,16 +705,16 @@ export class Store {
       if(reason!=='unknown'&&(!binding.transitionReason||binding.transitionReason==='unknown'))this.bindings.save({...binding,transitionReason:reason});
       return false;
     }
-    return this.stageContextEnd(peer,binding,reason,startedAt);
+    return this.stageContextEnd(peer,binding,reason,startedAt,options.preserveQuestions);
   });}
-  private stageContextEnd(peer:Peer,binding:SessionBinding|undefined,reason:ContextChangeReason,startedAt=Date.now()):boolean{
+  private stageContextEnd(peer:Peer,binding:SessionBinding|undefined,reason:ContextChangeReason,startedAt=Date.now(),preserveQuestions=false):boolean{
     if(binding){
       const now=Date.now(),endedAt=Math.min(startedAt,now);
       this.bindings.save({...binding,transitioning:true,transitionReason:reason!=='unknown'?reason:binding.transitionReason??reason,observedAt:now,
         ...(binding.host==='claude'?{lifecycleBoundaryAt:endedAt,contextStartFloorAt:endedAt,contextEndAt:endedAt,
           contextFirstStartedAt:undefined,contextRecoveryStartedAt:undefined}:{})});
     }
-    this.selections.invalidate(peer.id);this.applyContextEnd?.(peer.id);
+    this.selections.invalidate(peer.id);if(!preserveQuestions)this.applyContextEnd?.(peer.id);
     if(this.onContextEnd)this.afterCommit('context_ended',()=>this.onContextEnd?.(peer.id));
     return true;
   }
@@ -740,7 +752,7 @@ export class Store {
         if(record)this.roomLedger!.retry(pair.id,record.senderMembershipId,sender.id,callId,'',routing?.requestKey,true);
         return m;
       }
-      validateMessageText(body);
+      validateMessageText(body,attachments.length>0);
       const to=resolveRoomRecipient(pairMemberIds(pair),sender.id);
       if(!to)throw new BridgeError('unpaired','当前会话不是已配对成员。');
       if(this.pairFor(sender.id)?.id!==pair.id)throw new BridgeError('unpaired','原配对已解除，不能向旧搭档发送。');

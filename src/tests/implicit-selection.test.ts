@@ -1,13 +1,79 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdirSync,writeFileSync} from 'node:fs';
+import path from 'node:path';
 import { fixture } from './support/broker-fixture.js';
 import { elicitPartner } from '../broker/pairing/pair-elicitation.js';
 
-for(const host of ['claude','codex'] as const)test(`${host} 隐式发送过滤无法核验的旧窗口，自动创建后台且不接管窗口`,async t=>{
+for(const host of ['claude','codex'] as const)test(`${host} 隐式发送等待候选核验，确认退出后才新建后台`,async t=>{
   const {store,broker,c,x,codex,claude}=fixture(t,{implicit:'on-demand'}),sender=host==='claude'?c:x,target=host==='claude'?x:c,adapter=host==='claude'?codex:claude;
-  adapter.probe=async peer=>peer.id===target.id?{state:'unknown',nativeState:'unknown',reasons:['无法核验'],checked_at:Date.now()}:{state:'reachable',reasons:[],checked_at:Date.now()};
-  const result=await broker.dispatch('send',{actor:{host,sessionId:sender.sessionId!,callId:'first'},message:'自动配对原正文'}) as any;
-  assert.ok(result.message_id);assert.notEqual(store.message(result.message_id).to,target.id);assert.equal(store.peer(target.id).owner,'user');assert.equal(store.peer(target.id).state,'ready');assert.equal(adapter.attached.length,0);
+  let verdict:'unknown'|'blocked'|'dead'='unknown';
+  adapter.probe=async peer=>peer.id===target.id?{state:verdict==='unknown'?'unknown':'blocked',nativeState:verdict==='blocked'?undefined:verdict,
+    reasons:['原生窗口探测'],checked_at:Date.now()}:{state:'reachable',reasons:[],checked_at:Date.now()};
+  const send=()=>broker.dispatch('send',{actor:{host,sessionId:sender.sessionId!,callId:'first'},message:'自动配对原正文'});
+  await assert.rejects(send(),{code:'inventory_unverified'});
+  verdict='blocked';
+  await assert.rejects(send(),{code:'inventory_unverified'});
+  assert.equal(store.peer(target.id).state,'ready');
+  assert.deepEqual(store.messages(),[]);assert.deepEqual(store.pairs(),[]);assert.equal(adapter.created.length,0);
+  verdict='dead';
+  const result=await send() as {message_id:string};
+  assert.ok(result.message_id);assert.notEqual(store.message(result.message_id).to,target.id);
+  assert.equal(store.peer(target.id).owner,'user');assert.equal(store.peer(target.id).state,'offline');assert.equal(adapter.attached.length,0);
+});
+
+test('显式选择时原生传输暂不可用，原候选仍阻止隐式新建',async t=>{
+  const {store,broker,c,x,codex}=fixture(t,{implicit:'on-demand'}),actor={host:'claude' as const,sessionId:c.sessionId!,callId:'choice'};
+  const dispatch=()=>broker.dispatch('send',{actor,message:'等原候选'});
+  const draft=await dispatch() as {selection_id:string;candidates:{key:string}[]};
+  store.updatePeer(x.id,{state:'paused'});
+  codex.probe=async()=>({state:'blocked',reasons:['传输未就绪'],checked_at:Date.now()});
+  await assert.rejects(broker.dispatch('pair.selection.commit',{actor,selection_id:draft.selection_id,key:draft.candidates[0]!.key}),{code:'selection_expired'});
+  assert.equal(store.peer(x.id).state,'paused');
+  await assert.rejects(dispatch(),{code:'inventory_unverified'});
+  assert.equal(store.peer(x.id).state,'paused');
+  assert.deepEqual(store.pairs(),[]);assert.deepEqual(store.messages(),[]);assert.equal(codex.created.length,0);
+});
+
+test('旧候选代次在探测期间退出，新端点保留为候选',async t=>{
+  const {store,broker,c,x,codex}=fixture(t,{implicit:'on-demand'}),actor={host:'claude' as const,sessionId:c.sessionId!,callId:'new-endpoint'};
+  const endpoint=store.endpoint(x.id)!;
+  codex.probe=async()=>{
+    store.deactivate(x.id,endpoint.epoch);
+    store.saveEndpoint({...endpoint,epoch:'new-endpoint',procStart:'new-generation'});
+    return{state:'blocked',nativeState:'dead',reasons:['旧代次已退出'],checked_at:Date.now()};
+  };
+  const dispatch=()=>broker.dispatch('send',{actor,message:'按当前代次选择'});
+  await assert.rejects(dispatch(),{code:'inventory_unverified'});
+  assert.equal(store.peer(x.id).state,'ready');
+  codex.probe=async()=>({state:'reachable',nativeState:'alive',reasons:[],checked_at:Date.now()});
+  const result=await dispatch() as {status:string;candidates:{member_id:string}[]};
+  assert.equal(result.status,'selection_required');
+  assert.deepEqual(result.candidates.map(candidate=>candidate.member_id),[x.id]);
+  assert.equal(codex.created.length,0);assert.deepEqual(store.messages(),[]);
+});
+
+for(const found of [true,false])test(`归档搭档的原目录待核验时保留隐式发送门槛，恢复访问后处理已核实结果（${found}）`,async t=>{
+  const {store,broker,c,x,codex}=fixture(t,{implicit:'on-demand'}),actor={host:'claude' as const,sessionId:c.sessionId!,callId:'former'};
+  const home=path.join(broker.config.codexHome!,'原会话目录'),endpoint=store.endpoint(x.id)!;
+  store.saveEndpoint({...endpoint,configHome:home});
+  store.updatePeer(x.id,{owner:'nxbridge',state:'offline'});
+  const pair=store.pair(c.id,x.id);store.unpair(pair.id);
+  const dispatch=()=>broker.dispatch('send',{actor,message:'按核实结果处理'});
+  await assert.rejects(dispatch(),{code:'inventory_unverified'});
+  assert.deepEqual(store.pairs(),[]);assert.deepEqual(store.messages(),[]);assert.equal(codex.created.length,0);
+  mkdirSync(path.join(home,'sessions'),{recursive:true});
+  if(found)writeFileSync(path.join(home,'sessions',x.sessionId+'.jsonl'),JSON.stringify({type:'session_meta',payload:{id:x.sessionId}})+'\n');
+  const result=await dispatch() as {status?:string;message_id?:string;candidates?:{restore_state?:string;member_id:string}[]};
+  if(found){
+    assert.equal(result.status,'selection_required');
+    assert.deepEqual(result.candidates?.map(value=>[value.member_id,value.restore_state]),[[x.id,'resumable']]);
+    assert.deepEqual(store.messages(),[]);assert.equal(codex.created.length,0);
+  }else{
+    assert.ok(result.message_id);
+    assert.notEqual(store.message(result.message_id).to,x.id);
+    assert.equal(codex.created.length,1);
+  }
 });
 
 test('最后候选消失后在显示前自动提交原草稿，并发重试和重读只接受一次',async t=>{

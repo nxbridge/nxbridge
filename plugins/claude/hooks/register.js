@@ -117,7 +117,7 @@ const launchFailedText = issue => typeof issue?.message === 'string' && issue.me
   : INTEGRATION_TEXT.launch_failed;
 
 
-const roomBar = status => status?.room?.kind === 'room' ? status.status_bar : undefined;
+const statusBar = status => status?.status_bar;
 const roomProjection = status => status?.room?.kind === 'room' && status.problems !== undefined && Array.isArray(status.lines) ? status : undefined;
 const barText = value => typeof value === 'string' && value ? value : undefined;
 const brokerIntegrationText = issue => typeof issue?.human_message==='string'&&issue.human_message.trim()?issue.human_message:undefined;
@@ -919,18 +919,19 @@ export function register(on) {
         const launchIssue=status?.integrationIssues?.find(issue=>(issue?.code??issue)==='launch_failed');
         const recovery=recoveryText(status?.partner?.recovery,'Codex')??selfRecoveryText(status?.self?.recovery);
 
-        const bar=roomBar(status);
-        const userAction=(!status ? undefined
+        const bar=statusBar(status);
+        const legacyAdmission=admissionText(status?.delivery_admission,permission);
+        const activeApproval=Number.isInteger(status?.delivery_admission?.inbound?.held)&&status.delivery_admission.inbound.held>0?legacyAdmission:undefined;
+        const partnerApproval=state==='needsHuman'&&status.partner?.delivery_wait?.state==='needs_human'?humanWaitText(status.partner.delivery_wait):undefined;
+        const userAction=partnerApproval??activeApproval??nativeRequestsText(nativeUser)??barText(bar?.user)??(!status ? undefined
           : !status.paired && status.pair_lost ? lostStatusText(status.pair_lost)
           : status.partner?.enabled === false ? 'Codex 的 nxbridge 已关闭，不会向它投递或拉起它（输入 /nxbridge on codex 打开）'
           : status.paused ? '配对已暂停（运行 nxbridge resume' + (status.self?.id ? ' --member ' + status.self.id : '') + ' 恢复）'
           : status.self?.state === 'paused' ? '本窗口已暂停（中断后，发消息即恢复）'
           : state === 'paused' ? pausedText(status.partner)
-
-          : state === 'needsHuman' && status.partner?.delivery_wait?.state === 'needs_human' ? humanWaitText(status.partner.delivery_wait)
           : launchIssue&&!recovery ? launchFailedText(launchIssue)
           : state === 'needsHuman' ? 'Codex 等待人工处理（到 Codex 窗口查看）'
-          : admissionText(status.delivery_admission,permission)??(permissionAdvisory?undefined:permissionText(permission)))??nativeRequestsText(nativeUser)??barText(bar?.user);
+          : legacyAdmission??(permissionAdvisory?undefined:permissionText(permission)));
         const ownFault=contextFault??status?.self?.claude_context_hold?.zh??receiptState.text??ownReloadText(status);
         const actionable=managedContextHold??(!status ? (strikes >= 2 ? '获取不到 nxbridge 状态，后台服务可能停了：持续 2 分钟会自动请一个 AI 处理（也可自己运行 nxbridge bootstrap）' : undefined)
 
@@ -1043,6 +1044,7 @@ export function register(on) {
       const line = status.paired
         ? `codex peer: ${ADDRESS}, state ${status.partner.state}${status.partner.context_state?', '+status.partner.context_state:''}${status.partner.health ? ', native=' + status.partner.health.state : ''}${profileText(status.partner) ? ', ' + profileText(status.partner) : ''}${status.partner.delivery_mode==='daemon-direct' ? ', delivery daemon-direct (wakes while that Codex window is open; receipt still required)' : ''}${status.partner.delivery_mode==='daemon-pull' ? ', delivery daemon-pull (no wake; idle needs user input in that Codex window'+(status.partner.delivery_wait?.pending ? ', '+status.partner.delivery_wait.pending+' waiting' : '')+')' : ''}${status.paused ? ', pair paused' : ''}${status.partner.delivery_wait?.open_command ? ', needs ' + humanAskModel(status.partner.delivery_wait) + ': user runs "' + status.partner.delivery_wait.open_command + '" in project terminal' : ''}${status.partner.delivery_wait?.reason === 'awaiting_first_prompt' ? ', codex window has no conversation yet: user types once there' : ''}${(status.permission_guidance ?? status.partner.permission_guidance) ? ', permission ' + (status.permission_guidance ?? status.partner.permission_guidance).state : ''}${status.partner.native_issue ? ', last native issue ' + status.partner.native_issue.kind + ' (tool fact, not task outcome)' : ''}${status.partner.recovery?.state ? `, managed recovery ${status.partner.recovery.state}${status.partner.recovery.attempts_used !== undefined ? ' ' + status.partner.recovery.attempts_used + '/' + status.partner.recovery.attempts_max + (status.partner.recovery.extra_used ? '+1' : '') : ''}${status.partner.recovery.precondition ? ' (' + status.partner.recovery.precondition + ')' : ''}${status.partner.recovery.user_step ? ', user step `' + status.partner.recovery.user_step + '`' : ''} incident ${status.partner.recovery.incident_id}` : ''}. send via SendMessage; member ${status.self?.member_id}, conversation ${status.self?.session_id}, pair ${status.pair_id}`
         : inRoom ? undefined
+        : status.window_recovery&&typeof status.notice==='string' ? status.notice
         : status.pair_lost ? lostModelLine(status.pair_lost)
         : formationSupport()===true ? "no room for this window yet (other windows' rooms not shown); first SendMessage to nxbridge:all forms a room w/ every enabled member host (user picks sessions in a native form)"
         : `codex peer: none for this window (pairs of other windows not shown); first SendMessage to ${ADDRESS} pairs on demand`;
@@ -1050,9 +1052,10 @@ export function register(on) {
       const members=projection?projection.lines.filter(item=>typeof item==='string'&&item):rosterLines(roster);
 
       const enrollment=projection?undefined:status.agy_enrollment?.status_text?.en,formation=projection?undefined:status.formation_plan?.message,outbound=status.outbound?.status_text?.en;
+      const continuation=projection?[]:(status.problems??[]).filter(problem=>problem?.code==='continuation_pair_conflict'&&typeof problem.en==='string').map(problem=>problem.en);
       if (result && result.result && typeof result.result.listing === 'string') {
 
-        return withListing(result,result.result.listing + (line === undefined ? '' : '\n' + line + (status.paired && hostingModel(status.partner?.hosting) ? '; ' + hostingModel(status.partner.hosting) : '')) + [...members,...[enrollment,formation,outbound].filter(value=>typeof value==='string'&&value),...noteLines(status)].map(note => '\n' + note).join(''));
+        return withListing(result,result.result.listing + (line === undefined ? '' : '\n' + line + (status.paired && hostingModel(status.partner?.hosting) ? '; ' + hostingModel(status.partner.hosting) : '')) + [...members,...continuation,...[enrollment,formation,outbound].filter(value=>typeof value==='string'&&value),...noteLines(status)].map(note => '\n' + note).join(''));
       }
       return result;
     } catch { return result; }
@@ -1092,7 +1095,7 @@ export function register(on) {
       if(failed.length)return{result:{success:false,message:failedUploadText(failed),display:'图片上传失败，未发送（请重新粘贴图片）'}};
       if(pending.length)return{result:{success:false,message:pendingUploadText(pending),display:'图片还在上传，未发送'}};
     }
-    if (!e.message&&!roomFields.resolves) return { result: { success: false, message: 'nxbridge: msg body required (idle notify unsupported); partner state -> ListAgents', display: '未发送' } };
+    if (!e.message&&!roomFields.resolves&&!roomFields.image_refs?.length) return { result: { success: false, message: 'nxbridge: msg body required (idle notify unsupported); partner state -> ListAgents', display: '未发送' } };
     let acceptedMessageId;
 
     const receiptId=committedMessageId;
@@ -1126,7 +1129,7 @@ export function register(on) {
       if(response.status==='no_pair_options')return{result:{success:false,message:'not sent: '+pairingModelResult(response)+(response.pairing_code?'; original message sends after pairing by code, do not resend':''),display:noPairOptionsText(response)}};
       if(!acceptedMessageId){
         if(['selection_required','bootstrap_required','launch_precondition','lineage_held'].includes(response.status)&&response.selection_id)
-          return{result:{success:false,message:response.status==='selection_required'?selectionModelJson({...response,persisted:false}):`${response.message??'draft pending'}; selection_id=${response.selection_id}; no message receipt yet; do not resend the draft`,display:response.reason==='pair_lost'?'原配对已断开，等待选择恢复或新建':'原消息暂留草稿，等待配对或后台就绪'}};
+          return{result:{success:false,message:response.status==='selection_required'?selectionModelJson({...response,persisted:false}):`${response.message??'draft pending'}; selection_id=${response.selection_id}; no message receipt yet; do not resend the draft`,display:response.user_text??(response.reason==='pair_lost'?'原配对已断开，等待选择恢复或新建':'原消息暂留草稿，等待配对或后台就绪')}};
         if(response.status==='selection_declined'||response.status==='unpaired')
           return{result:{success:false,message:response.message??'No message was sent.',display:'配对未完成，消息未发送'}};
         return{result:{success:false,message:`send outcome unknown; no committed message receipt; check status and do not resend while the original may still commit${e.tool_use_id?'; request_id='+e.tool_use_id:''}`,display:'发送结果未确认：消息可能已经送出，不会自动重发。'}};

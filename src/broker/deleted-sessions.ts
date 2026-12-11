@@ -4,7 +4,7 @@ import { memberEnabled } from './member-control.js';
 import { pairLoss, pairLossKey, type PairLoss } from './pairing/pair-loss.js';
 import { pairChangeKey } from './pairing/pair-changes.js';
 import { References } from './delivery/references.js';
-import { sessionHistoryState, recordSessionHistory, verifySessionHistory, sessionHistoryNeedsVerification } from './recovery/session-history.js';
+import { sessionHistoryState, recordSessionHistory, verifySessionHistory, sessionHistoryNeedsVerification, sessionHistoryStillMissing } from './recovery/session-history.js';
 import { hostingRecord } from './recovery/session-hosting.js';
 import {BridgeError,DeliveryError,describeError} from '../shared/errors.js';
 import {pairMemberIds,otherHost,partnerOf,type BridgeConfig,type Endpoint,type Pair,type Peer} from '../types.js';
@@ -32,6 +32,7 @@ interface Dependencies {
   beforeCreate:()=>void;
   retire:(peerId:string)=>void;
   notifyFailure?:(peer:Peer,loss:PairLoss)=>void;
+  admissionHeld?:(peer:Peer)=>boolean;
   presence?:(peer:Peer)=>Promise<SessionPresence>;
 }
 const replacementKey=(id:string)=>'deletedReplacement:'+id;
@@ -166,7 +167,7 @@ export class DeletedSessions {
           if(this.scope(pair)!==scope||!this.allowed(this.store.peer(survivor.id))||!memberEnabled(this.store,this.store.peer(peer.id)))return;
           if(!explicit&&await this.deps.holder(peer)!=='dead')return;
           if(this.scope(pair)!==scope)return;
-          if(!explicit&&sessionHistoryState(this.store,peer,ep)!=='missing')return;
+          if(!explicit&&!sessionHistoryStillMissing(this.store,peer,ep))return;
           this.store.transaction(()=>{
             for(const message of this.store.messagesFor(pair.id)){
               if(['accepted','held'].includes(message.state)&&message.attempts===0)this.store.transition(message.id,message.from===peer.id?'held':'expired',message.from===peer.id?'session_deleted: 原搭档留下的未读消息，保留供原接收方读取。':'session_deleted: 原会话历史已删除；未转发给新搭档。');
@@ -194,7 +195,7 @@ export class DeletedSessions {
   }
   private eligible(peer:Peer,loss:PairLoss):boolean{
     const dead=this.store.getPeer(loss.deleted_member_id??'');
-    return this.config.implicit!=='never'&&this.allowed(peer)&&!!dead&&memberEnabled(this.store,dead)&&!loss.replacement_suppressed&&!(loss.replacement?.state==='failed'&&loss.replacement.terminal)&&!this.store.cooperationFor(peer.id)&&pairLoss(this.store,peer)?.id===loss.id&&peer.sessionId===loss.session_id&&!hostingRecord(this.store,peer)?.released&&pairLossView(this.store,peer)?.restore_state!=='resumable';
+    return this.config.implicit!=='never'&&this.allowed(peer)&&!!dead&&memberEnabled(this.store,dead)&&!loss.replacement_suppressed&&!(loss.replacement?.state==='failed'&&loss.replacement.terminal)&&!this.store.cooperationFor(peer.id)&&pairLoss(this.store,peer)?.id===loss.id&&peer.sessionId===loss.session_id&&!hostingRecord(this.store,peer)?.released&&pairLossView(this.store,peer)?.restore_state!=='resumable'&&!this.deps.admissionHeld?.(peer);
   }
   private async replace(peer:Peer,loss:PairLoss):Promise<void>{
     if(!this.eligible(peer,loss)||!peer.sessionId)return;
@@ -241,9 +242,14 @@ export class DeletedSessions {
     }catch(error){
       const selected=this.store.pairFor(peer.id),handoff=!!selected&&partnerOf(selected,peer.id)===target.id;
       if(handoff&&this.store.peer(target.id).sessionId){this.complete(peer,loss,claim,selected);return;}
-      const fresh=pairLoss(this.store,this.store.peer(peer.id))??(handoff?loss:undefined);
+      const current=this.store.peer(peer.id),fresh=pairLoss(this.store,current)??(handoff?loss:undefined);
       if(fresh?.id===loss.id){
         const pending=claim.creationPending&&!this.store.peer(target.id).sessionId;
+        if(!pending&&!handoff&&this.deps.admissionHeld?.(current)){
+          const saved=this.store.setting<Replacement>(key);
+          if(saved?.lossId===loss.id&&saved.memberId===target.id)this.store.setSetting(key,{...saved,attempts:Math.max(0,(saved.attempts??1)-1)});
+          return;
+        }
         const uncertain=error instanceof DeliveryError?error.uncertain:!recoveryPrecondition(error)||error instanceof BridgeError&&error.code==='owned_launch_cleanup_failed';
         if(pending&&uncertain&&!ownedCreationWasAbsent(error)){this.uncertain(peer,fresh,claim,describeError(error));return;}
         const terminal=(claim.attempts??0)>=3,nextAt=terminal?Number.MAX_SAFE_INTEGER:Date.now()+30000*2**Math.max(0,(claim.attempts??1)-1),errorText=describeError(error);

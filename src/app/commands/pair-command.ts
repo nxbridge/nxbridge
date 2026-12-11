@@ -30,6 +30,15 @@ export function startupPending(result:PairResult):string|undefined{
   return `，但原会话暂时没能在后台启动：${reason}。配对已保留，不用重新配对；可以用 nxbridge status 查看进度。\n`;
 }
 export async function pairCommand(args:string[]):Promise<void>{
+  try{await runPairCommand(args);}
+  catch(error){
+    if(!(error instanceof BridgeError)||error.code!=='inventory_unverified')throw error;
+    const zh='还没查清有哪些可用的会话，这次没有改动。稍后再运行一次即可。';
+    const en='Available sessions could not be verified; nothing was changed. Run the command again shortly.';
+    throw Object.assign(new BridgeError(error.code,zh),{user_text:zh,model_message:en});
+  }
+}
+async function runPairCommand(args:string[]):Promise<void>{
   if(args[0]==='--restore'){
     if(args.length!==2||!args[1]||args[1].startsWith('-'))throw new BridgeError('invalid_arguments','用法：nxbridge pair --restore <原配对 ID>。');
     const restored=await brokerCall<PairResult&{pair_id:string}>('pair.restore',{pair_id:args[1]},{mutation:true,timeout:90000});stdout.write('已恢复原配对 '+restored.pair_id+(startupPending(restored)??'，继续使用原成员和会话。\n'));return;

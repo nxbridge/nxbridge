@@ -173,7 +173,11 @@ export function formatStatus(status:any,options:{showTarget?:boolean;perspective
     `待处理消息：${status.pending}；待处理问题：${status.questions?.length??0}`,
     ...(status.identityIssues??[]).map((issue:{message:string})=>'Codex 客户端身份：'+issue.message),
     ...(status.communicationTips?[`发送提示：长报告 ${status.communicationTips.firings.report} 次，引用复用 ${status.communicationTips.firings.reuse} 次；最近 ${status.communicationTips.window.samples} 条字符中位数 ${status.communicationTips.window.median}，P90 ${status.communicationTips.window.p90}`]:[]),
-  ].join('\n');return terminalText(summary+(formationLine&&(!enrollment||!status.paired)?'\n'+formationLine:'')+hookNotices(status.integrationIssues,id=>[status.self,status.partner].find((p:any)=>p?.id===id)?.name).map(line=>'\n'+line).join('')+(status.profile_warnings??[]).map((warning:string)=>'\n搭档默认设置：'+warning).join('')+(status.resources?.summary?'\n'+status.resources.summary:'')+(status.claudeBackground?.available===false?'\n'+status.claudeBackground.notice:''));
+  ].join('\n');return terminalText(summary+continuationLines(status).map(line=>'\n'+line).join('')+(formationLine&&(!enrollment||!status.paired)?'\n'+formationLine:'')+hookNotices(status.integrationIssues,id=>[status.self,status.partner].find((p:any)=>p?.id===id)?.name).map(line=>'\n'+line).join('')+(status.profile_warnings??[]).map((warning:string)=>'\n搭档默认设置：'+warning).join('')+(status.resources?.summary?'\n'+status.resources.summary:'')+(status.claudeBackground?.available===false?'\n'+status.claudeBackground.notice:''));
+}
+
+function continuationLines(status:{problems?:{code?:string;zh:string;quiet?:boolean}[]}):string[]{
+  return (status.problems??[]).filter(problem=>(problem.code==='continuation_pair_conflict'||problem.code==='lineage_choice')&&!problem.quiet).map(problem=>terminalText(problem.zh));
 }
 
 
@@ -200,6 +204,7 @@ export function formatGlobalStatus(status:any):string{
   });
 
   sections.push(...formatGlobalRoomRows(status.rooms,status.peers).map(terminalText));
+  sections.push(...continuationLines(status));
   const projectedRoomMembers=new Set(roomMemberIds(status.rooms?.filter((room:any)=>Array.isArray(room.problems))));
   sections.push(...status.peers.filter((peer:any)=>!projectedRoomMembers.has(peer.id)&&!pairs.some((pair:any)=>pair.claude===peer.id)).flatMap((peer:any)=>peer.claude_context_hold?.zh?[terminalText(peer.claude_context_hold.zh)]:[]));
   const shownPlanOwners=new Set(pairs.map((pair:any)=>pair.claude));

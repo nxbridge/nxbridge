@@ -50,6 +50,7 @@ export interface ContextRotation {
   oldEpoch: string;
   epoch: string;
   reason: ContextChangeReason;
+  continuation?:true;
   at: number;
   unanswered: string[];
   uncertain: string[];

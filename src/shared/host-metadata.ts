@@ -3,6 +3,8 @@ export const HOSTS=['claude','codex','agy'] as const;
 export type Host=(typeof HOSTS)[number];
 
 export type PluginHost=Exclude<Host,'agy'>;
+const nativeHostProcess=new RegExp(`^(?:${HOSTS.join('|')})(?:\\.exe)?(?:\\.old\\.\\d+)?$`,'i');
+export const isNativeHostProcess=(name:string):boolean=>nativeHostProcess.test(name);
 
 
 export const legacyManagedPeerName=(host:Host)=>`nxbridge · ${host} 搭档`;

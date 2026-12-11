@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
-import { captureCodexSubagentReadFloor, readCodexSubagentCompletions, readCodexSubagentContinuation, type CodexSubagentReadCandidate } from '../hosts/codex/codex-subagent-read.js';
+import { captureCodexSubagentReadFloor, readCodexSubagentContinuation, type CodexSubagentReadCandidate } from '../hosts/codex/codex-subagent-read.js';
 import {readCodexRolloutHeader,withRolloutSync} from '../hosts/codex/codex-rollout.js';
 import { temporary } from './support/temporary.js';
 
@@ -31,90 +31,99 @@ function fixture(t:TestContext){
     assert.ok(floor);
     return{key:childTurnId,agentId,childTurnId,floor,...(withPath?{agentPath}:{})};
   };
-  const read=(...pending:CodexSubagentReadCandidate[])=>[...readCodexSubagentCompletions(file,sessionId,parentTurn,pending)];
-  const continuation=(...pending:CodexSubagentReadCandidate[])=>readCodexSubagentContinuation(file,sessionId,pending);
+  const batch=(...pending:CodexSubagentReadCandidate[])=>readCodexSubagentContinuation(file,sessionId,pending);
+  const continuation=async(...pending:CodexSubagentReadCandidate[])=>{
+    let proof=await batch(...pending);
+    for(let attempt=0;proof.scanning&&attempt<100;attempt++)proof=await batch(...pending);
+    return proof;
+  };
+  const inTurn=async(turnId:string,...pending:CodexSubagentReadCandidate[])=>{
+    const proof=await continuation(...pending);
+    return proof.openTurnId===turnId?[...proof.legacy??[]].filter(([,match])=>match.turnId===turnId).map(([key])=>key):[];
+  };
+  const read=(...pending:CodexSubagentReadCandidate[])=>inTurn(parentTurn,...pending);
   const readSampled=async(...pending:CodexSubagentReadCandidate[])=>[...(await continuation(...pending)).read];
-  return{file,append,completion,read,readSampled,continuation};
+  return{file,append,completion,read,readSampled,continuation,batch,inTurn};
 }
 
-test('V1 只确认本轮原生匹配结果之后的父会话输出',t=>{
+test('V1 只确认本轮原生匹配结果之后的父会话输出',async t=>{
   const f=fixture(t),pending=f.completion();
   f.append(output(),v1('other-child'),output(),v1());
-  assert.deepEqual(f.read(pending),[]);
+  assert.deepEqual(await f.read(pending),[]);
   f.append(output());
-  assert.deepEqual(f.read(pending),[pending.key]);
-  assert.deepEqual([...readCodexSubagentCompletions(f.file,sessionId,'other-turn',[pending])],[]);
+  assert.deepEqual(await f.read(pending),[pending.key]);
+  assert.deepEqual(await f.inTurn('other-turn',pending),[]);
   f.append(event('task_complete'));
-  assert.deepEqual(f.read(pending),[]);
+  assert.deepEqual(await f.read(pending),[]);
 });
 
-test('父线程空闲期间的结果在下一轮模型输出后得到确认，回滚则撤销证明',t=>{
+test('父线程空闲期间的结果在下一轮模型输出后得到确认，回滚则撤销证明',async t=>{
   const f=fixture(t),pending=f.completion();
   f.append(event('task_complete'),v1());
-  assert.deepEqual(f.read(pending),[]);
+  assert.deepEqual(await f.read(pending),[]);
   f.append(event('task_started'),output());
-  assert.deepEqual(f.read(pending),[pending.key]);
+  assert.deepEqual(await f.read(pending),[pending.key]);
   f.append(event('thread_rolled_back'),event('task_started'),output());
-  assert.deepEqual(f.read(pending),[]);
+  assert.deepEqual(await f.read(pending),[]);
 });
 
-test('V2 使用采样边界区分旧请求输出和结果进入上下文后的输出',t=>{
+test('V2 使用采样边界区分旧请求输出和结果进入上下文后的输出',async t=>{
   const f=fixture(t),pending=f.completion('child-turn',true);
   f.append(v2(91),output(91));
-  assert.deepEqual(f.read(pending),[]);
+  assert.deepEqual(await f.read(pending),[]);
   f.append(v2Meta,v2(94),output(93),event('token_count'));
-  assert.deepEqual(f.read(pending),[]);
+  assert.deepEqual(await f.read(pending),[]);
   f.append(output(94));
-  assert.deepEqual(f.read(pending),[pending.key]);
+  assert.deepEqual(await f.read(pending),[pending.key]);
 });
 
-test('父会话最后一步之后的子代理结果，以及同一子代理先前轮次的结果均不确认',t=>{
+test('父会话最后一步之后的子代理结果，以及同一子代理先前轮次的结果均不确认',async t=>{
   const f=fixture(t),first=f.completion();
   f.append(v1(),output());
-  assert.deepEqual(f.read(first),[first.key]);
+  assert.deepEqual(await f.read(first),[first.key]);
   const later=f.completion('child-followup');
-  assert.deepEqual(f.read(later),[]);
+  assert.deepEqual(await f.read(later),[]);
   f.append(v1(),event('token_count'));
-  assert.deepEqual(f.read(later),[]);
+  assert.deepEqual(await f.read(later),[]);
   f.append(output());
-  assert.deepEqual(f.read(later),[later.key]);
-  assert.deepEqual(f.read(first,later),[]);
+  assert.deepEqual(await f.read(later),[later.key]);
+  assert.deepEqual(await f.read(first,later),[]);
 });
 
-test('同名非原生通知、重复原生通知和压缩输出不能证明模型读取',t=>{
+test('同名非原生通知、重复原生通知和压缩输出不能证明模型读取',async t=>{
   const f=fixture(t),pending=f.completion();
   const plain=v1();
   f.append({...plain,payload:{...plain.payload,internal_chat_message_metadata_passthrough:undefined}},output());
-  assert.deepEqual(f.read(pending),[]);
+  assert.deepEqual(await f.read(pending),[]);
   f.append(v1(),{...output(),metadata:{compaction_output:true}});
-  assert.deepEqual(f.read(pending),[]);
+  assert.deepEqual(await f.read(pending),[]);
   f.append(v1(),output());
-  assert.deepEqual(f.read(pending),[]);
+  assert.deepEqual(await f.read(pending),[]);
 });
 
-test('损坏、轮换或超过读取上限的父会话历史保留待确认项',t=>{
+test('跨过旧尾窗仍能确认子结果，轮换和损坏记录撤销旧证据',async t=>{
   const f=fixture(t),pending=f.completion();
   assert.equal(captureCodexSubagentReadFloor(f.file,'unverified-session'),undefined);
-  f.append(v1(),output(),{type:'response_item',payload:{text:'a'.repeat(1024*1024)}});
-  assert.deepEqual(f.read(pending),[]);
+  f.append(v1(),output(),{type:'response_item',payload:{type:'function_call_output',output:'a'.repeat(5*1024*1024)}});
+  assert.deepEqual(await f.read(pending),[pending.key]);
   renameSync(f.file,f.file+'.old');
   f.append(meta,event('task_started'));
   const rotated=f.completion();
   f.append(v1(),output());
-  assert.deepEqual(f.read(pending),[]);
-  assert.deepEqual(f.read(rotated),[rotated.key]);
+  assert.deepEqual(await f.read(pending),[]);
+  assert.deepEqual(await f.read(rotated),[rotated.key]);
   appendFileSync(f.file,'{无效记录}\n','utf8');
-  assert.deepEqual(f.read(rotated),[]);
+  assert.deepEqual(await f.read(rotated),[]);
 });
 
-test('长会话头、空白和损坏行不会抹掉缺口后重新建立的子代理读取证明',t=>{
+test('长会话头、空白和损坏行不会抹掉缺口后重新建立的子代理读取证明',async t=>{
   const f=fixture(t),head={...meta,payload:{...meta.payload,base_instructions:'很长的指令😀'.repeat(12000)}};
   writeFileSync(f.file,' \r\n'+JSON.stringify(head)+'\r\n');f.append(event('task_started'));
   const before=f.completion('before');f.append(v1(),output());
-  appendFileSync(f.file,'\t\r\n');assert.deepEqual(f.read(before),[before.key]);
+  appendFileSync(f.file,'\t\r\n');assert.deepEqual(await f.read(before),[before.key]);
   appendFileSync(f.file,'{缺口}\r\n');f.append(event('task_started'));
   const after=f.completion('after');f.append(v1(),output());
-  assert.deepEqual(f.read(before,after),[after.key]);
+  assert.deepEqual(await f.read(before,after),[after.key]);
 });
 
 test('长轮次可分别确认同一子代理的两次完成',async t=>{
@@ -126,14 +135,16 @@ test('长轮次可分别确认同一子代理的两次完成',async t=>{
   f.append(nativeCompleted(first.childTurnId),v2Meta,nativeResult(91,parentTurn,'一'.repeat(100_000)),sampled(91));
   const second=f.completion('second',true);
   f.append(nativeCompleted(second.childTurnId),v2Meta,nativeResult(94),sampled(93,parentTurn,'function_call'));
-  assert.deepEqual(await f.readSampled(expired,first,second),[first.key]);
+  const batch=await f.batch(expired,first,second);
+  assert.equal(batch.scanning,true);assert.deepEqual(batch.read,new Set());
+  assert.deepEqual(await f.readSampled(expired,first,second),[expired.key,first.key]);
   f.append(sampled(94,parentTurn,'function_call'));
-  assert.deepEqual(await f.readSampled(expired,first,second),[first.key,second.key]);
+  assert.deepEqual(await f.readSampled(expired,first,second),[expired.key,first.key,second.key]);
   const inferred=await f.continuation(expired,first,second);
-  assert.deepEqual(inferred,{verified:true,read:new Set([first.key,second.key]),continued:new Set([first.key,second.key]),openTurnId:parentTurn});
+  assert.deepEqual(inferred,{verified:true,read:new Set([expired.key,first.key,second.key]),continued:new Set([expired.key,first.key,second.key]),openTurnId:parentTurn});
   assert.deepEqual(await f.continuation(),{verified:true,read:new Set(),continued:new Set(),openTurnId:parentTurn});
   f.append(event('task_complete'),sampled(94));
-  assert.deepEqual(await f.continuation(first,second),{verified:true,read:inferred.read,continued:new Set(),closedTurnId:parentTurn});
+  assert.deepEqual(await f.continuation(first,second),{verified:true,read:new Set([first.key,second.key]),continued:new Set(),closedTurnId:parentTurn});
   assert.equal((await f.continuation()).openTurnId,undefined);
 });
 
@@ -195,6 +206,15 @@ test('相邻两次完成之间缺少结果时不会把迟到消息归给后一�
   assert.deepEqual(await f.readSampled(first),[]);
 });
 
+test('只有新完成项待办时，冷读也不会把跨父轮次迟到的旧作者结果归给新完成',async t=>{
+  const f=fixture(t);
+  f.append(nativeCompleted('previous-child'),event('task_complete'),event('task_started','next-parent'));
+  const next=f.completion('next-child',true);
+  f.append(nativeCompleted(next.childTurnId),v2Meta,v2(119),output(119),v2Meta,nativeResult(120,'next-parent'),sampled(120,'next-parent'));
+  assert.deepEqual(await f.readSampled(next),[]);
+  assert.deepEqual(await f.inTurn('next-parent',next),[]);
+});
+
 test('只处理完整记录，重复结果撤销当前完成的采样证明',async t=>{
   const f=fixture(t),pending=f.completion();
   f.append(nativeCompleted(pending.childTurnId),v2Meta,nativeResult(91));
@@ -217,13 +237,13 @@ test('压缩前已完成的采样保留，回滚和轮换使原文件证明失�
   renameSync(f.file,f.file+'.old');
   f.append(meta,event('task_started'));
   const rotated=f.completion('first',true);
-  f.append(nativeCompleted(rotated.childTurnId),v2Meta,nativeResult(91),sampled(91),output(91));
+  f.append(nativeCompleted(rotated.childTurnId),v2Meta,nativeResult(91),sampled(91));
   const sameRoundedInode={...first,floor:{...first.floor,ino:rotated.floor.ino}};
   assert.deepEqual(await f.readSampled(sameRoundedInode),[]);
   assert.deepEqual((await f.continuation(sameRoundedInode)).continued,new Set());
-  assert.deepEqual(f.read(sameRoundedInode),[]);
+  assert.deepEqual(await f.read(sameRoundedInode),[]);
   assert.deepEqual(await f.readSampled(rotated),[rotated.key]);
-  assert.deepEqual(f.read(rotated),[rotated.key]);
+  assert.deepEqual(await f.read(rotated),[]);
 });
 
 test('只有唯一原生结果之后的同轮 MCP 调用能独立确认继续工作',async t=>{
@@ -241,7 +261,7 @@ test('只有唯一原生结果之后的同轮 MCP 调用能独立确认继续工
   f.append({...event('mcp_tool_call_begin'),timestamp:at});
   assert.deepEqual(await f.continuation(pending),{verified:true,read:new Set(),continued:new Set([pending.key]),openTurnId:parentTurn,lastProgressAt:Date.parse(at)});
   appendFileSync(f.file,JSON.stringify(event('thread_rolled_back')),'utf8');
-  assert.deepEqual(await f.continuation(pending),{verified:false,read:new Set(),continued:new Set()});
+  assert.deepEqual(await f.continuation(pending),{verified:false,unchecked:new Set([pending.key]),read:new Set(),continued:new Set()});
   appendFileSync(f.file,'\n','utf8');
   f.append(event('mcp_tool_call_begin'),sampled(95));
   assert.deepEqual(await f.continuation(pending),{verified:true,read:new Set(),continued:new Set()});
@@ -255,6 +275,17 @@ test('只有当前父轮次采样才能确认结果，终态之后的迟到采�
   assert.deepEqual(await f.continuation(pending),{verified:true,read:new Set(),continued:new Set(),closedTurnId:parentTurn});
   f.append(event('turn_started','next-turn'),sampled(92,'next-turn'));
   assert.deepEqual(await f.continuation(pending),{verified:true,read:new Set(),continued:new Set(),openTurnId:'next-turn'});
+});
+
+test('迟到的旧父轮次终态不影响当前子结果的冷读和追加取证',async t=>{
+  for(const warm of [false,true]){
+    const f=fixture(t);
+    if(warm)assert.equal((await f.continuation()).openTurnId,parentTurn);
+    f.append(event('task_complete','earlier-parent'));
+    const pending=f.completion();
+    f.append(nativeCompleted(pending.childTurnId),v2Meta,nativeResult(91),event('turn_aborted','earlier-parent'),sampled(91));
+    assert.deepEqual(await f.readSampled(pending),[pending.key]);
+  }
 });
 
 test('最后一轮的推理和最终答复可证明采样但不能证明继续工作',async t=>{
@@ -306,7 +337,7 @@ test('扫描中追加的回滚先保留待确认项，下次只读取未扫过�
   const positions=await readPositions(t,f.file,position=>{
     if(position===0&&!appended){appended=true;f.append(event('thread_rolled_back'),event('task_started','new-parent'));}
   });
-  assert.deepEqual(await f.continuation(pending),{verified:false,read:new Set(),continued:new Set()});
+  assert.deepEqual(await f.batch(pending),{verified:false,scanning:true,read:new Set(),continued:new Set()});
   assert.ok(appended);positions.length=0;
   assert.deepEqual(await f.continuation(pending),{verified:true,read:new Set(),continued:new Set(),openTurnId:'new-parent'});
   assert.ok(positions.length>0&&positions.every(position=>position>=boundary-128));
@@ -335,7 +366,7 @@ test('新增完整记录增量读取，重复结果撤销已取得的继续工�
   assert.deepEqual(positions,[]);
   f.append(v2Meta,nativeResult(92),event('mcp_tool_call_begin'));
   assert.deepEqual((await f.continuation(pending)).continued,new Set());
-  assert.ok(positions.length>0&&positions.every(position=>position>pending.floor.offset));
+  assert.ok(positions.length>0&&positions.every(position=>position>=pending.floor.offset));
 });
 
 test('同一文件截断后增长不会沿用旧的结果和轮次证明',async t=>{
@@ -344,23 +375,26 @@ test('同一文件截断后增长不会沿用旧的结果和轮次证明',async 
   assert.deepEqual((await f.continuation(pending)).read,new Set([pending.key]));
   writeFileSync(f.file,'','utf8');
   f.append(meta,event('task_started','replacement'),{type:'response_item',payload:{text:'a'.repeat(2000)}},event('task_complete','replacement'));
-  assert.deepEqual(await f.continuation(pending),{verified:true,read:new Set(),continued:new Set(),closedTurnId:'replacement'});
+  assert.deepEqual(await f.continuation(pending),{verified:true,unchecked:new Set([pending.key]),read:new Set(),continued:new Set(),closedTurnId:'replacement'});
 });
 
 test('超过行上限的图像结果不妨碍核验之后的父轮次活动和子结果',async t=>{
   const f=fixture(t),before=f.completion('before-image');
   f.append(nativeCompleted(before.childTurnId),v2Meta,nativeResult(91),sampled(91,parentTurn,'function_call'));
   f.append({type:'response_item',payload:{type:'function_call_output',output:[{type:'input_image',image_url:'data:image/png;base64,'+'A'.repeat(5*1024*1024)}]}});
+  f.append({type:'event_msg',payload:{type:'item_completed',thread_id:sessionId,turn_id:parentTurn,
+    item:{type:'McpToolCall',id:'tool-output',result:'A'.repeat(5*1024*1024)}}});
   const after={...f.completion('after-image'),agentId:'other-child',agentPath:'/root/other'},at='2026-11-26T10:40:07.000Z';
   f.append(nativeCompleted(after.childTurnId,sessionId,after.agentId,after.agentPath),v2Meta,nativeResult(94,parentTurn,'另一子代理结果',after.agentPath),{...sampled(94,parentTurn,'function_call'),timestamp:at});
-  assert.deepEqual(await f.continuation(before,after),{verified:true,read:new Set([after.key]),continued:new Set([after.key]),openTurnId:parentTurn,lastProgressAt:Date.parse(at)});
+  assert.deepEqual(await f.continuation(before,after),{verified:true,read:new Set([before.key,after.key]),
+    continued:new Set([before.key,after.key]),openTurnId:parentTurn,lastProgressAt:Date.parse(at)});
 });
 
 test('超大行未写完时缓存跳过位置，增量读到换行后才能输出新证据',async t=>{
   const f=fixture(t),pending=f.completion(),positions=await readPositions(t,f.file);
   f.append(nativeCompleted(pending.childTurnId),v2Meta,nativeResult(91));
   appendFileSync(f.file,'{"type":"response_item","payload":{"output":"'+'A'.repeat(5*1024*1024),'utf8');
-  const unavailable={verified:false,read:new Set(),continued:new Set()};
+  const unavailable={verified:false,unchecked:new Set([pending.key]),read:new Set(),continued:new Set()};
   assert.deepEqual(await f.continuation(pending),unavailable);
   assert.ok(positions.includes(0));positions.length=0;
   assert.deepEqual(await f.continuation(pending),unavailable);
@@ -373,7 +407,7 @@ test('超大行未写完时缓存跳过位置，增量读到换行后才能输�
   }
   appendFileSync(f.file,'"}}\n','utf8');
   f.append(sampled(91,parentTurn,'function_call'));
-  assert.deepEqual(await f.continuation(pending),{verified:true,read:new Set(),continued:new Set(),openTurnId:parentTurn});
+  assert.deepEqual(await f.continuation(pending),{verified:true,unchecked:new Set([pending.key]),read:new Set(),continued:new Set(),openTurnId:parentTurn});
   assert.ok(positions.length>0&&positions.every(position=>position>5*1024*1024));
 });
 
@@ -383,9 +417,9 @@ test('损坏的完整记录断开前后结果关联，后续轮次证据仍可�
   assert.deepEqual((await f.continuation(pending)).read,new Set([pending.key]));
   appendFileSync(f.file,'{"type":"event_msg","payload":{"type":"thread_rolled_back"\n','utf8');
   f.append(sampled(92,parentTurn,'function_call'));
-  assert.deepEqual(await f.continuation(pending),{verified:true,read:new Set(),continued:new Set(),openTurnId:parentTurn});
+  assert.deepEqual(await f.continuation(pending),{verified:true,unchecked:new Set([pending.key]),read:new Set(),continued:new Set(),openTurnId:parentTurn});
   f.append(event('task_complete'));
-  assert.deepEqual(await f.continuation(pending),{verified:true,read:new Set(),continued:new Set(),closedTurnId:parentTurn});
+  assert.deepEqual(await f.continuation(pending),{verified:true,unchecked:new Set([pending.key]),read:new Set(),continued:new Set(),closedTurnId:parentTurn});
 });
 
 test('存在损坏记录时，不能把同一作者迟到的旧结果归给新完成项',async t=>{
@@ -394,7 +428,7 @@ test('存在损坏记录时，不能把同一作者迟到的旧结果归给新�
   appendFileSync(f.file,'{"type":"event_msg"\n','utf8');
   const after=f.completion('after-gap');
   f.append(nativeCompleted(after.childTurnId),v2Meta,nativeResult(92),sampled(92,parentTurn,'function_call'));
-  assert.deepEqual(await f.continuation(before,after),{verified:true,read:new Set(),continued:new Set(),openTurnId:parentTurn});
+  assert.deepEqual(await f.continuation(before,after),{verified:true,unchecked:new Set([before.key]),read:new Set(),continued:new Set(),openTurnId:parentTurn});
 });
 
 test('无作者路径的旧完成记录损坏时，按已保存的子代理身份拒绝迟到结果',async t=>{
@@ -402,7 +436,7 @@ test('无作者路径的旧完成记录损坏时，按已保存的子代理身�
   appendFileSync(f.file,JSON.stringify(nativeCompleted(before.childTurnId)).slice(0,-2)+'\n','utf8');
   const after=f.completion('new-completion');
   assert.equal(before.agentPath,undefined);
-  assert.deepEqual(await f.continuation(before,after),{verified:true,read:new Set(),continued:new Set()});
+  assert.deepEqual(await f.continuation(before,after),{verified:true,unchecked:new Set([before.key]),read:new Set(),continued:new Set()});
   f.append(nativeCompleted(after.childTurnId),v2Meta,nativeResult(107,parentTurn,'迟到的旧结果'),sampled(107,parentTurn,'function_call'));
-  assert.deepEqual(await f.continuation(before,after),{verified:true,read:new Set(),continued:new Set(),openTurnId:parentTurn});
+  assert.deepEqual(await f.continuation(before,after),{verified:true,unchecked:new Set([before.key]),read:new Set(),continued:new Set(),openTurnId:parentTurn});
 });

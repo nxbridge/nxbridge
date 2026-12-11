@@ -38,7 +38,12 @@ async function harness(options:{deferPrompts?:boolean;noticeTurnId?:string;notic
   const $={
     settings:{read:async(args:any)=>{const all=(responses.settings??{}) as Record<string,any>;if(args?.source)return all[args.source]??{};if(args?.key)return all.merged?.[args.key];return all.merged??{};}},
     session:{id:async()=>sessionId,version:async()=>{const version=responses['session-version']??'2.1.337';if(version instanceof Error)throw version;return typeof version==='object'?version:{version};},info:async()=>({transcriptPath:'/current-transcript.jsonl'}),identity:async()=>{const identity=(responses as any)['session-identity'];if(identity instanceof Error)throw identity;return typeof identity==='function'?identity():identity??{kind:'none'};},model:async()=>{const model=(responses as any)['session-model'];if(model instanceof Error)throw model;return typeof model==='function'?model():model;},cwd:async()=>'/project',surfaces:async()=>(responses.surfaces as string[]|undefined)??[],usage:async()=>{const usage=(responses as any)['session-usage'];if(usage instanceof Error)throw usage;return usage??{context:{window:1000000}};},messages:async(args:any)=>{const rows=(responses as any).messages;if(rows instanceof Error)throw rows;return typeof rows==='function'?rows(args):rows??[];},append:async(input:unknown)=>{appends.push(input);return{};}},env:{get:async(name?:string)=>{const env=(responses as any).env;if(env&&name!==undefined&&Object.hasOwn(env,name)){if(env[name] instanceof Error)throw env[name];return env[name];}return name==='CLAUDE_CODE_EFFORT_LEVEL'?(responses as any)['effort-env']:'/tmp/inbox';}},plugin:{root:'/plugin'},
-    fs:{stat:async()=>({size:String((responses.files as Record<string,string>|undefined)?.['/current-transcript.jsonl']??'').length}),read:async(file:string)=>{const files=responses.files as Record<string,string>|undefined;if(files&&file in files)return files[file];if(file==='/plugin/runtime.json')return JSON.stringify({home:'/bridge-home'});throw Error('missing '+file);}},agent:{list:async()=>[{id:'child',kind:'local_agent',taskStatus:'completed'}]},
+    fs:{stat:async(file:string)=>({size:Buffer.byteLength((responses.files as Record<string,string>|undefined)?.[file]??''),mtimeMs:0}),read:async(file:string,options?:{as?:'bytes';offset?:number;length?:number})=>{
+      const files=responses.files as Record<string,string>|undefined;
+      if(files&&file in files){const offset=options?.offset??0,bytes=Buffer.from(files[file]!).subarray(offset,options?.length===undefined?undefined:offset+options.length);return options?.as==='bytes'?{base64:bytes.toString('base64')}:bytes.toString('utf8');}
+      if(file==='/plugin/runtime.json')return JSON.stringify({home:'/bridge-home'});
+      throw Error('missing '+file);
+    }},agent:{list:async()=>[{id:'child',kind:'local_agent',taskStatus:'completed'}]},
 
     store:{get:async(key:string)=>store.get(key),set:async(key:string,value:unknown)=>{store.set(key,JSON.parse(JSON.stringify(value)));},delete:async(key:string)=>{store.delete(key);},keys:async()=>[...store.keys()]},
     prompt:{media:async(args:any)=>{const media=(responses as any).media;if(media instanceof Error)throw media;return typeof media==='function'?media(args):media??{deny:'no submission in flight'};},submit:async(input:any)=>{const pending={...input,skipHooks:true};if(options.deferPrompts){queuedPrompts.push(pending);return{};}return consumePrompt(pending);}},
@@ -3842,8 +3847,186 @@ test('恢复或分叉没有缓存时从原生归属核对署名正文，单纯�
     assert.equal(start.neutral_rules_capability,authored?1:undefined);
     assert.equal(start.neutral_rules_gap?.code,authored?undefined:'delivery_unverified');
     assert.deepEqual((await ruleBlock(h)).blocks,[]);
-    assert.equal((await ruleInput(h)).context,undefined,'原生或引用中已有全文，不能再叠一份');
+    assert.deepEqual((await ruleInput(h)).context,authored?undefined:[full]);
+    if(!authored){
+      await h.run('turn.start',{turnId:'verified'});
+      await ruleStep(h,'verified');
+      assert.equal(h.calls.findLast(c=>c.operation==='context-start').neutral_rules_capability,undefined);
+      assert.equal(h.calls.some(c=>c.neutral_rules_capability===1),false,'重新提交本身也不能确认');
+      await h.run('turn.complete',{turnId:'verified'});
+      h.response('messages',(args:any)=>args?.after==='fresh-rules'?[]:ruleRows(full));
+      const sent=await ruleInput(h);
+      assert.deepEqual(sent.context,[full]);
+      await ruleRow(h,full,'input','fresh-rules');
+      await h.run('turn.start',{turnId:'retry-native'});
+      await ruleStep(h,'retry-native');
+      assert.equal(h.calls.findLast(c=>c.operation==='register').neutral_rules_revision,MEMBER_RULES_REVISION);
+    }
   }
+});
+
+const ruleDiskPath='/current-transcript.jsonl';
+const diskRuleSection=(uuid:string,text:string,extra:object={})=>JSON.stringify({type:'attachment',uuid,...extra,
+  attachment:{type:'context_sections',sections:[{name:'nxbridge:member-rules',text}]}});
+
+test('大日志分批找到中间跨 UTF-8 块的全文并确认其后的家族提醒',async()=>{
+  const h=await harness(),{CLAUDE_RULES,FAMILY_NOTICE,FAMILY_SECTIONS,MEMBER_RULES_REVISION,RULES_HEADER}=await ruleModule();
+  const full=RULES_HEADER(MEMBER_RULES_REVISION)+CLAUDE_RULES.claude,family=FAMILY_NOTICE('gpt',FAMILY_SECTIONS.gpt);
+  h.session('copied');
+  h.response('session-model','gpt-5.4');
+  const fromChain=new Set(['full','family']);
+  h.response('messages',(args:any)=>args?.after?(fromChain.has(args.after)?[]:{deny:'已回退'}):[...ruleRows(full),...ruleRows(family)]);
+  const range=2*1024*1024,size=278*range+17;
+  const fullRow=Buffer.from('\n'+diskRuleSection('full',full,{hostMetadata:'中文🙂'})+'\r\n');
+  const familyRow=Buffer.from('\n'+JSON.stringify({type:'attachment',uuid:'family',attachment:{type:'hook_additional_context',hookName:'prompt.submit',content:[family]}})+'\n');
+  const removedRow=Buffer.from('\n'+diskRuleSection('rewound',full)+'\n');
+  const entries=[{at:size-146*range-fullRow.indexOf('中')-1,bytes:fullRow},
+    {at:size-3*range,bytes:removedRow},{at:size-familyRow.length-32,bytes:familyRow}];
+  const read=h.$.fs.read;
+  let reads=0;
+  h.$.fs.stat=async()=>({size,mtimeMs:1});
+  h.$.fs.read=async(file,options)=>{
+    if(file!==ruleDiskPath)return read(file,options);
+    assert.equal(options?.as,'bytes');
+    const {offset=0,length=0}=options!;
+    assert.ok(length>0&&length<=range);
+    reads++;
+    const bytes=Buffer.alloc(length,32);
+    const end=offset+length;
+
+    for(const entry of entries){
+      const from=Math.max(offset,entry.at),to=Math.min(end,entry.at+entry.bytes.length);
+      if(from<to)entry.bytes.copy(bytes,from-offset,from-entry.at,to-entry.at);
+    }
+    return{base64:bytes.toString('base64')};
+  };
+  await h.run('session.start',{});
+  assert.equal(reads,1,'启动事件只检查尾部一个块');
+  assert.equal(h.calls.find(c=>c.operation==='context-start').neutral_rules_capability,undefined);
+  assert.equal((await ruleInput(h)).context,undefined,'扫描进行中保留现有规则');
+  for(let batch=0;batch<42&&!h.calls.some(c=>c.neutral_rules_capability===1);batch++)await h.flush();
+  assert.ok(reads>=147&&reads<160,'越过中间记录后停止，不扫描开头剩余数据');
+  assert.equal(h.calls.findLast(c=>c.operation==='register').neutral_rules_revision,MEMBER_RULES_REVISION);
+  assert.equal((await ruleInput(h)).context,undefined);
+});
+
+test('续开的载体最后一行写完后，正常轮次结束时从增长部分恢复',async()=>{
+  const h=await harness(),{CLAUDE_RULES,MEMBER_RULES_REVISION,RULES_HEADER}=await ruleModule();
+  const full=RULES_HEADER(MEMBER_RULES_REVISION)+CLAUDE_RULES.claude,line=diskRuleSection('copied',full);
+  h.response('session-model','claude-sonnet-4-6');
+  h.response('messages',(args:any)=>args?.after==='copied'?[]:ruleRows(full));
+  h.response('files',{[ruleDiskPath]:line.slice(0,-4)});
+  await h.run('session.start',{});
+  assert.equal(h.calls.find(c=>c.operation==='context-start').neutral_rules_gap?.code,'delivery_unverified');
+  await h.run('turn.start',{turnId:'finishing-copy'});
+  await ruleStep(h,'finishing-copy');
+  h.response('files',{[ruleDiskPath]:line+'\n'});
+  await h.run('turn.complete',{turnId:'finishing-copy'});
+  assert.equal(h.calls.findLast(c=>c.operation==='register').neutral_rules_revision,MEMBER_RULES_REVISION);
+  assert.equal((await ruleInput(h)).context,undefined);
+});
+
+test('扫描期间替换的记录必须从当前文件重新核对，旧载体不能发布资格',async()=>{
+  const h=await harness(),{CLAUDE_RULES,MEMBER_RULES_REVISION,RULES_HEADER}=await ruleModule();
+  const full=RULES_HEADER(MEMBER_RULES_REVISION)+CLAUDE_RULES.claude;
+  const old=diskRuleSection('before',full)+'\n',current=diskRuleSection('after-',full)+'\n';
+  assert.equal(Buffer.byteLength(old),Buffer.byteLength(current));
+  h.response('session-model','claude-sonnet-4-6');
+  h.response('messages',(args:any)=>args?.after?[]:ruleRows(full));
+  h.response('files',{[ruleDiskPath]:old});
+  const read=h.$.fs.read,stat=h.$.fs.stat;
+  let mtimeMs=1;
+  h.$.fs.stat=async(file)=>({...await stat(file),mtimeMs});
+  h.$.fs.read=async(file,options)=>{
+    const result=await read(file,options);
+    if(file===ruleDiskPath&&mtimeMs===1){
+      h.response('files',{[ruleDiskPath]:current});
+      mtimeMs=2;
+    }
+    return result;
+  };
+  await h.run('session.start',{});
+  assert.equal(h.calls.find(c=>c.operation==='context-start').neutral_rules_capability,undefined);
+  await h.flush();
+  assert.equal(h.calls.findLast(c=>c.operation==='register').neutral_rules_revision,MEMBER_RULES_REVISION);
+  h.response('messages',(args:any)=>args?.after==='before'?{deny:'旧文件行'}:args?.after?[]:ruleRows(full));
+  assert.equal((await ruleInput(h)).context,undefined,'登记使用的是新文件行');
+});
+
+test('原生定时器被拒绝时，正常根轮次仍会开启补送路径',async()=>{
+  const h=await harness(),{CLAUDE_RULES,MEMBER_RULES_REVISION,RULES_HEADER}=await ruleModule();
+  const full=RULES_HEADER(MEMBER_RULES_REVISION)+CLAUDE_RULES.claude;
+  h.response('session-model','claude-sonnet-4-6');
+  h.response('messages',(args:any)=>args?.after==='fresh'?[]:ruleRows(full));
+  h.response('files',{[ruleDiskPath]:' '.repeat(3*1024*1024)});
+  h.$.clock.after=()=>({cancel(){}});
+  await h.run('session.start',{});
+  assert.equal((await ruleInput(h)).context,undefined);
+  await h.run('turn.start',{turnId:'waiting'});
+  await ruleStep(h,'waiting');
+  await h.run('turn.complete',{turnId:'waiting'});
+  assert.deepEqual((await ruleInput(h)).context,[full]);
+  await ruleRow(h,full,'input','fresh');
+  await h.run('turn.start',{turnId:'recovered'});
+  await ruleStep(h,'recovered');
+  assert.equal(h.calls.findLast(c=>c.operation==='register').neutral_rules_revision,MEMBER_RULES_REVISION);
+});
+
+test('切换会话或压缩时丢弃前一代尚未完成的磁盘检查',async()=>{
+  const {CLAUDE_RULES,MEMBER_RULES_REVISION,RULES_HEADER}=await ruleModule();
+  const full=RULES_HEADER(MEMBER_RULES_REVISION)+CLAUDE_RULES.claude;
+  for(const compact of [false,true]){
+    const h=await harness(),read=h.$.fs.read;
+    let reads=0;
+    h.$.fs.read=async(file,options)=>{if(file===ruleDiskPath)reads++;return read(file,options);};
+    h.response('session-model','claude-sonnet-4-6');
+    h.response('messages',(args:any)=>args?.after?[]:ruleRows(full));
+    h.response('files',{[ruleDiskPath]:diskRuleSection('old-generation',full)+'\n'+' '.repeat(3*1024*1024)});
+    await h.run('session.start',{});
+    assert.equal(reads,1);
+    h.response('messages',[]);
+    if(compact)await h.run('session.compact',{trigger:'manual'},async()=>({messages:[]}));
+    else{h.session('new-generation');await h.snapshot();}
+    await h.flush();
+    assert.equal(reads,1,'旧定时器不会继续扫描');
+    assert.equal(h.calls.some(c=>c.neutral_rules_capability===1),false);
+    assert.equal((await ruleBlock(h)).blocks[0].text,full);
+  }
+});
+
+test('磁盘不可读及旧失败缓存不会阻拦安全载体补送，仍需当前原生回执',async()=>{
+  const {CLAUDE_RULES,MEMBER_RULES_REVISION,RULES_HEADER}=await ruleModule();
+  const full=RULES_HEADER(MEMBER_RULES_REVISION)+CLAUDE_RULES.claude;
+  for(const revision of ['mr:previous-fixture',MEMBER_RULES_REVISION]){
+    const store=new Map<string,unknown>([['member-rule-adoption:session',{revision,failed:'claude',retried:true,retryFamily:'claude'}]]);
+    const h=await harness({store});
+    h.response('session-model','claude-sonnet-4-6');
+    h.response('messages',(args:any)=>args?.after==='local' ? [] : ruleRows(full));
+    h.$.fs.stat=async()=>{throw Error('原生文件读取被拒绝');};
+    await h.run('session.start',{});
+    assert.equal(h.calls.find(c=>c.operation==='context-start').neutral_rules_gap?.code,'delivery_unverified');
+    assert.deepEqual((await ruleInput(h)).context,[full]);
+    await ruleRow(h,full,'input','local');
+    assert.equal(h.calls.some(c=>c.neutral_rules_capability===1),false);
+    await h.run('turn.start',{turnId:'recovery'});
+    await ruleStep(h,'recovery');
+    assert.equal(h.calls.findLast(c=>c.operation==='register').neutral_rules_revision,MEMBER_RULES_REVISION);
+  }
+});
+
+test('API 只返回最近的 4096 行时继续用安全载体恢复',async()=>{
+  const h=await harness(),{CLAUDE_RULES,MEMBER_RULES_REVISION,RULES_HEADER}=await ruleModule();
+  const full=RULES_HEADER(MEMBER_RULES_REVISION)+CLAUDE_RULES.claude;
+  h.response('session-model','claude-sonnet-4-6');
+  h.response('messages',Array.from({length:4096},(_,index)=>({role:'assistant',uuid:`history-${index}`})));
+  await h.run('session.start',{});
+  assert.equal(h.calls.find(c=>c.operation==='context-start').neutral_rules_capability,undefined);
+  assert.deepEqual((await ruleInput(h)).context,[full]);
+  await ruleRow(h,full,'input','new-full');
+  h.response('messages',(args:any)=>args?.after==='new-full'?[]:ruleRows(full));
+  await h.run('turn.start',{turnId:'full-window'});
+  await ruleStep(h,'full-window');
+  assert.equal(h.calls.findLast(c=>c.operation==='register').neutral_rules_revision,MEMBER_RULES_REVISION);
 });
 
 test('实际已解析模型优先于同一别名，旧对话回退会发现已删除的家族节',async()=>{
@@ -3919,6 +4102,25 @@ test('宿主一时读不到规则证据保留认领，下一请求确认同一�
   assert.equal((await ruleInput(h)).context,undefined);
   await ruleStep(h,'main','claude-sonnet-4-6',{index:1});
   assert.equal(h.calls.findLast(c=>c.operation==='register').neutral_rules_capability,1);
+});
+
+test('重载时暂未返回本会话的载体行，根请求到达后仍核对原认领',async()=>{
+  const {CLAUDE_RULES,MEMBER_RULES_REVISION,RULES_HEADER}=await ruleModule();
+  const full=RULES_HEADER(MEMBER_RULES_REVISION)+CLAUDE_RULES.claude;
+  const store=new Map<string,unknown>([['member-rule-adoption:session',{
+    revision:MEMBER_RULES_REVISION,carrierState:1,retried:true,retryFamily:'claude',
+    pending:{uuid:'recorded',source:'input',kind:'full',family:'claude'}
+  }]]);
+  const h=await harness({store});
+  h.response('session-model','claude-sonnet-4-6');
+  h.response('messages',(args:any)=>args?.after?{deny:'原生载体行仍在安装'}:ruleRows(full));
+  await h.run('session.start',{});
+  assert.equal(h.calls.find(c=>c.operation==='context-start').neutral_rules_capability,undefined);
+  assert.equal((await ruleInput(h)).context,undefined);
+  h.response('messages',(args:any)=>args?.after==='recorded'?[]:ruleRows(full));
+  await h.run('turn.start',{turnId:'after-reload'});
+  await ruleStep(h,'after-reload');
+  assert.equal(h.calls.findLast(c=>c.operation==='register').neutral_rules_revision,MEMBER_RULES_REVISION);
 });
 
 test('已保存的规则行连续两次没进入请求就报告缺口，不继续全量读取或重发',async()=>{
@@ -4225,6 +4427,24 @@ test('新后台的房间状态栏行：要用户处理的排在本窗口原生�
   assert.equal(await show(room({problems:[],status_bar:{user:{zh:user},info:''}})),undefined);
 });
 
+test('原生状态栏在旧配对显示续接修复，在无配对时只显示需要选择的状态',async()=>{
+  const h=await roomHarness();
+  const show=async(status:object)=>{h.response('status',status);await h.tick();await h.flush();return h.statuses.at(-1);};
+  const user='用 nxbridge pair --claude live --codex original --replace 恢复原搭档。';
+  const bar={status_bar:{user}},admission={held:0,expired:1,refused:0,unknown:0,latest_at:Date.now()};
+  for(const legacy of [
+    {paused:true},
+    {partner:{state:'paused'}},
+    {delivery_admission:{approval_required:false,outbound:admission}},
+    {integrationIssues:[{code:'launch_failed',message:'后台启动失败。'}]},
+  ])assert.equal(await show(pairedStatus({...bar,...legacy})),user);
+  assert.match((await show(pairedStatus({...bar,delivery_admission:{approval_required:true,inbound:{...admission,held:1}}})))??'',/在等你审核/);
+  assert.match((await show(pairedStatus({...bar,partner:{state:'needsHuman',delivery_wait:{state:'needs_human',reason:'native_approval',name:'Codex'}}})))??'',/在等你批准操作/);
+  assert.equal(await show({paired:false,window_recovery:{state:'verifying',continuation:true}}),undefined);
+  const choice='这个窗口之前的搭档状态无法确认，请用 nxbridge pair 选择要配对的窗口。';
+  assert.equal(await show({paired:false,status_bar:{user:choice}}),choice);
+});
+
 test('ListAgents：新后台的房间成员行实时显示（不用两分钟的名册缓存）；旧后台照旧用名册行',async()=>{
   const original={result:{listing:'原生列表'}};
   const h=await roomHarness();h.response('room-status',roomMembers('codex','gemini'));
@@ -4501,6 +4721,24 @@ test('Mod 发信拒绝把停用、草稿或缺失入账凭据显示为已保存'
     assert.doesNotMatch(sent.display,/已保存/);
     if(response.selection_id)assert.match(sent.message,/selection_id=saved-draft/);
   }
+});
+
+test('Mod 保存待核验的独立图片并显示续接提示',async()=>{
+  const h=await roomHarness(),hold='这个窗口之前的搭档状态正在核验，消息已保存，核验完成后自动接着发送，不用重发。';
+  h.response('send',{status:'lineage_held',selection_id:'original-draft',persisted:true,user_text:hold});
+  const sent=(await h.run('tool.call',{tool:'SendMessage',to:'nxbridge:codex',message:'[img:ref-1]',tool_use_id:'image-only'})).result;
+  assert.deepEqual(h.calls.findLast(call=>call.operation==='send').image_refs,['ref-1']);
+  assert.equal(h.calls.findLast(call=>call.operation==='send').message,'');
+  assert.equal(sent.success,false);assert.equal(sent.display,hold);
+  assert.match(sent.message,/selection_id=original-draft/);
+});
+
+test('旧配对的 ListAgents 同时展示当前搭档和原搭档修复提示',async()=>{
+  const h=await roomHarness({caps:undefined}),repair='Switch back using nxbridge pair --claude live --codex previous --replace.';
+  h.response('status',pairedStatus({problems:[{code:'continuation_pair_conflict',en:repair}]}));
+  const listing=(await h.run('tool.call',{tool:'ListAgents'},async()=>({result:{listing:'原生列表'}}))).result.listing;
+  assert.match(listing,/codex peer: nxbridge:codex/);
+  assert.equal(listing.split(repair).length,2);
 });
 
 test('Mod 丢失托管选择响应仍保留已经收到的原消息回执',async()=>{

@@ -475,7 +475,10 @@ export class Questions {
     for(const q of this.liveQuestions())if(q.from===peer.id&&turnId!==undefined&&q.turnId===turnId||q.to===peer.id&&q.status==='awaiting_user'&&(turnId!==undefined&&q.formTurnId===turnId||formLease!==undefined&&q.formLease===formLease))this.cancel(peer,q.id,q.to===peer.id?q.formLease:undefined);
   }
   cancelPeer(peerId:string):void{for(const q of this.liveQuestions())if(q.from===peerId||q.to===peerId)this.finish(q,'cancelled');}
-  rotate(rotation:ContextRotation):void{
+  rotate(rotation:ContextRotation,continued?:Set<string>):void{
+    if(rotation.continuation){
+      this.continueContext(rotation,continued);return;
+    }
     for(const q of this.liveQuestions()){
       if(q.from===rotation.peerId){q.terminalReason='origin_context_changed';this.finish(q,'cancelled',undefined,undefined,false);(rotation.cancelledQuestions??=[]).push(q.id);}
       else if(q.to===rotation.peerId){
@@ -492,6 +495,37 @@ export class Questions {
       }
     }
   }
+  private continueContext(rotation:ContextRotation,continued?:Set<string>):void{
+    const {peerId,oldEpoch,oldSessionId,epoch,sessionId}=rotation;
+    const endpoint=this.store.endpoint(peerId);
+    const refresh=(origin:UserWindowOrigin|undefined)=>origin&&endpoint?.bindingEpoch===epoch&&origin.peerId===peerId&&
+      origin.sessionId===oldSessionId&&origin.bindingEpoch===oldEpoch?{...origin,sessionId,bindingEpoch:epoch,endpointEpoch:endpoint.epoch}:origin;
+    for(const q of this.liveQuestions()){
+      if(q.pairId!==rotation.pairId||!this.valid(q)||q.from!==peerId&&q.to!==peerId&&q.userOrigin?.peerId!==peerId&&q.userRouting?.origin?.peerId!==peerId)continue;
+      if(q.from===peerId){
+        q.originEpoch=epoch;q.turnId=undefined;q.toolUseId=undefined;
+      }
+      if(q.to===peerId)q.respondentEpoch=epoch;
+      const origin=refresh(q.userOrigin),formOrigin=refresh(q.userRouting?.origin),reroute=origin!==q.userOrigin||formOrigin!==q.userRouting?.origin;
+      q.userOrigin=origin;
+      if(q.taskUser?.kind==='unique')q.taskUser={...q.taskUser,origin:refresh(q.taskUser.origin)!};
+      if(q.to===peerId||reroute){
+        q.formLease=undefined;q.formTurnId=undefined;q.submissions=undefined;
+        if(q.userAudience==='forward'&&reroute&&q.userRouting){
+          q.status='needs_user';q.userRouting={state:'held',lease:randomUUID(),origin:formOrigin??origin,
+            reason:'native_form_interrupted',resumeOnHuman:rotation.at,toolOnly:q.userRouting.toolOnly,surface:q.userRouting.surface};
+        }else if(q.status==='awaiting_user'){
+          q.status='pending';
+          if(q.userAudience==='inline')q.inlineExpiresAt=q.expiresAt;
+        }
+        this.store.afterCommit('question_continued',()=>{
+          this.userForms.get(q.id)?.abort.abort();this.userForms.delete(q.id);
+        });
+      }
+      this.store.saveQuestion(q);this.changed(q.id);
+      if(continued)this.store.afterCommit('question_continued_at_startup',()=>continued.add(q.id));
+    }
+  }
   endContext(peerId:string):void{
     for(const q of this.liveQuestions()){
       if(q.from===peerId){q.terminalReason='origin_context_ended';this.finish(q,'cancelled',undefined,undefined,false);}
@@ -500,7 +534,7 @@ export class Questions {
     }
   }
   private enabled(q:PartnerQuestion):boolean{return memberEnabled(this.store,this.store.peer(q.from))&&memberEnabled(this.store,this.store.peer(q.to));}
-  recover(planned=false):void{
+  recover(planned=false,continued?:ReadonlySet<string>):void{
     for(const q of this.store.questions(true))this.store.faults.sync('question_recover:'+q.id,()=>this.store.transaction(()=>{
       if(!this.enabled(q))return;
       if(q.userAudience==='forward'){
@@ -509,18 +543,18 @@ export class Questions {
         }
         return;
       }
-      if(!planned){q.terminalReason='broker_restarted';this.finish(q,'expired');}
+      if(!planned&&!continued?.has(q.id)){q.terminalReason='broker_restarted';this.finish(q,'expired');}
     }));
   }
   markHandoff(generation:string,updateId:string):void{this.store.setSetting('questionContinuity',{generation,updateId});}
-  recoverAfterStart():void{
+  recoverAfterStart(continued?:ReadonlySet<string>):void{
     const planned=this.store.transaction(()=>{
       const marker=this.store.setting<{generation:string;updateId:string}>('questionContinuity');
       if(!marker)return false;
       this.store.setSetting('questionContinuity',null);return true;
     });
-    this.recover(planned);
-    if(planned)this.sweep();
+    this.recover(planned,continued);
+    if(planned||continued?.size)this.sweep();
   }
   pauseWaiters():void{
     if([...this.waiters.values()].some(list=>[...list].some(waiter=>!waiter.handoff)))throw new BridgeError('handoff_legacy_wait','旧版调用正在等待问题结果，协调器更新已延后。');

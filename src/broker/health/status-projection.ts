@@ -58,6 +58,7 @@ interface Projection {
   room?:{id:string;paused:boolean}|null;
   selfId?:string;
   members:readonly Member[];
+  continuation?:StatusProblem;
   incidents?:readonly IncidentStatus[];
   integrationIssues?:readonly IntegrationIssue[];
   formation?:Parameters<typeof formationStateText>[0]&{since?:number;plan_id?:string};
@@ -83,6 +84,7 @@ export function projectStatus(input:Projection,now=Date.now()):{problems:StatusP
     seen.add(key);ranked.push({priority,problem:{...(member_id?{member_id}:{}),owner,zh,en},timing});
   };
   const {room,agy,members}=input;
+  if(input.continuation)ranked.push({priority:15,problem:input.continuation});
   if(room?.paused)add('user',20,STATUS_PROJECTION_TEXT.paused(room.id));
   for(const member of members){
     const id=member.member_id;

@@ -130,6 +130,20 @@ export class RoomImages {
     return {...prepared, membershipId: context.member.id};
   }
 
+  ownDraftAttachments(peer:Peer,actor:Actor,refs:readonly string[],selectionId?:string):RoomAttachment[]{
+    this.requireCurrentPeer(peer);
+    const scope=this.sourceScope(peer,actor);
+    if(actor.host!==peer.host||actor.via||actor.sessionId!==peer.sessionId||!actor.turnId||!scope.epoch)throw unavailable();
+    const selectedRefs=refs.map(ref=>{
+      const alias=nativeImageAlias(ref);
+      const asset=alias?this.store.media.byOrigin({originPeerId:peer.id,sourceSessionId:actor.sessionId,sourceEpoch:scope.epoch,sourceTurnId:actor.turnId!,sourceImageId:alias}):this.store.media.get(ref);
+      if(!asset||asset.sourceTurnId!==actor.turnId)throw unavailable();
+      return asset.id;
+    });
+    return this.snapshots.resolveForSend({actor:scope,selectedRefs,
+      retainedDraftRefs:selectionId?selectedRefs.filter(ref=>this.store.media.heldDraftAttachment(ref,selectionId)):undefined});
+  }
+
   attachments(context: RoomContext, actor: Actor, refs: readonly string[], prepared?: PreparedOwnImages | PreparedRoomImages): RoomAttachment[] {
     this.requireCurrent(context);
     const scope = this.sourceScope(context.peer, actor);

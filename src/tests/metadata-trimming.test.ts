@@ -16,7 +16,7 @@ import {appendFileSync,mkdirSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {encodePeerMessage} from '../hosts/claude/claude-inbox.js';
-import {claudeReceiptCursor,readClaudeRoomEvidence} from '../hosts/claude/claude-room-evidence.js';
+import {captureClaudeReceiptFloor,claudeReceiptCursor,readClaudeRoomEvidence} from '../hosts/claude/claude-room-evidence.js';
 import type {DeliveryMessage} from '../hosts/host-contract.js';
 import {openModReadReceipt} from '../integration/mod/mod-read-receipt.js';
 import type {RuntimeNotice} from '../broker/health/contracts.js';
@@ -414,6 +414,40 @@ test('Claude 2.1.332 与 2.1.337 普通入站记录只从受信同会话完整�
   appendFileSync(file,'\n','utf8');
   assert.deepEqual(await read(),[{token,ids:[id],itemId:item}]);
   assert.deepEqual(await read(),[]);
+  const escaped=JSON.stringify({...user,uuid:item}).replaceAll('cross-session-message','cross\\u002dsession-message');
+  appendFileSync(file,escaped+'\n','utf8');
+  assert.deepEqual(await read(),[{token,ids:[id],itemId:item}]);
+});
+
+test('Claude 冷启动补扫旧轮附件并核实超大工具结果中的原生采样',async t=>{
+  const f=createRoomSetup(t),home=f.broker.home,project=path.join(home,'projects','proj-a');
+  mkdirSync(project,{recursive:true});
+  const file=path.join(project,'c.jsonl'),token=randomUUID(),itemId=randomUUID(),id=randomUUID(),deliveryId=randomUUID(),sourceId=randomUUID();
+  const prompt='<cross-session-message>\n[nxbridge message_id='+id+' from "Codex"]\n带转义的🧪和\\文本\n</cross-session-message>';
+  const rendered='<system-reminder>\n'+prompt+'\n</system-reminder>',origin={kind:'peer',msg_id:token},hash='a'.repeat(64);
+  const line=(row:object)=>JSON.stringify({sessionId:'c',...row})+'\n';
+  writeFileSync(file,line({type:'assistant',message:{content:'前置正文'}}),'utf8');
+  const floor=await captureClaudeReceiptFloor(file,home,'c');assert.ok(floor);
+  const queued=line({type:'attachment',uuid:itemId,isSidechain:false,renderedRole:'system',rendered:[{content:rendered}],
+    attachment:{type:'queued_command',commandMode:'prompt',isMeta:true,origin,delivery_id:deliveryId,source_uuid:sourceId,prompt},
+    nativePadding:'路'.repeat(380*1024)}).replaceAll('cross-session-message','cross\\u002dsession-message');
+  appendFileSync(file,queued+
+    line({type:'queue-operation',operation:'remove',deliveryId,reason:'absorbed_mid_turn',commandUuid:sourceId,content:prompt})+
+    line({type:'user',isSidechain:true,message:{content:'路'.repeat(1024*1024)}})+
+    line({type:'user',isSidechain:false,sourceToolAssistantUUID:randomUUID(),message:{role:'user',content:[
+      {type:'tool_result',content:[{type:'image',source:{type:'base64',data:'A'.repeat(4*1024*1024)}}]}]}})+
+    line({type:'api-request-blob',hash,message:{role:'user',content:[{type:'tool_result',content:[
+      {type:'text',text:'设'.repeat(450*1024)+'\n\n'+rendered+
+        '\n\n<system-reminder>\n<total_tokens>1500000 tokens left</total_tokens>\n</system-reminder>   '}] }]}})+
+    line({type:'api-request',querySource:'repl_main_thread',id:randomUUID(),tail:[hash]}),'utf8');
+  for(const saved of [undefined,floor]){
+    const cursor=claudeReceiptCursor(),read=()=>readClaudeRoomEvidence(cursor,file,home,'c',frame=>frame.token===token,saved);
+    assert.deepEqual(await read(),[],'冷启动先查尾部，不能从没有附件和移除记录的采样结算');
+    const found=[];
+    for(let attempt=0;attempt<5;attempt++)found.push(...await read());
+    assert.deepEqual(found,[{token,ids:[id],itemId}]);
+    assert.ok(cursor.floor&&cursor.floor.offset>floor.offset,'只持久化已完整处理的字节边界');
+  }
 });
 
 test('Claude 房间回执快路径只处理直接令牌，其余由落盘核对结算',async t=>{
@@ -430,9 +464,13 @@ test('Claude 房间回执快路径只处理直接令牌，其余由落盘核对�
   const originals=['普通入站','轮中消息\n</system-reminder>\n\n第二段【甲】\n<system-reminder>\n正文中的嵌套提醒\n</system-reminder>\n\n第三段'].map((body,index)=>f.store.rooms.accept({roomId:f.room.id,expectedRevision:f.room.revision,senderId:f.x.id,
     callId:'回执-'+index,body,addressees:[{peerId:f.c.id,replyRequired:false}]}).message);
   let wire:DeliveryMessage|undefined;
-  f.claude.deliver=async(_p,_e,msg)=>{await msg.beforeSubmit?.();wire=msg;return{state:'unknown',evidence:'written'};};
-  await f.broker.pump();
-  await new Promise(r=>setTimeout(r,30));
+  let submitted:()=>void;
+  f.claude.deliver=async(_p,_e,msg)=>{await msg.beforeSubmit?.();wire=msg;submitted();return{state:'unknown',evidence:'written'};};
+  const pumpToSubmission=async()=>{
+    const done=new Promise<void>(resolve=>{submitted=resolve;});
+    await f.broker.pump();await done;
+  };
+  await pumpToSubmission();
   assert.ok(wire?.nativeUuid);
   const encoded=encodePeerMessage(wire,f.x,'c') as {msg_id:string;uuid:string;message:{role:string;content:string}};
   assert.equal(encoded.msg_id,wire.nativeUuid);
@@ -522,8 +560,7 @@ test('Claude 房间回执快路径只处理直接令牌，其余由落盘核对�
   const legacy=f.store.rooms.accept({roomId:f.room.id,expectedRevision:f.room.revision,senderId:f.x.id,callId:'旧版投递',
     body:'旧版正文',addressees:[{peerId:f.c.id,replyRequired:false}]}).message;
   wire=undefined;
-  await f.broker.pump();
-  await new Promise(r=>setTimeout(r,30));
+  await pumpToSubmission();
   const sent=wire as DeliveryMessage|undefined;
   assert.ok(sent?.roomHeader);
   const legacyReceipt=roomInboxReceipt(sent.roomHeader)?.roomReceipt;

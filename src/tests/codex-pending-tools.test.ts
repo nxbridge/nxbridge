@@ -38,12 +38,49 @@ test('原生完成记录、轮次结束和回滚均清除在途调用，旧轮�
   assert.deepEqual((await f.read())?.calls,[]);
 });
 
-test('大历史只读有界尾部，开始记录在窗口外时按显式轮次配对调用与回执',async t=>{
+test('迟到的旧轮次终态不影响当前工具，冷读与追加结果一致',async t=>{
+  for(const warm of [false,true]){
+    const f=fixture(t);
+    f.append(start(),row({type:'function_call',call_id:'current'}));
+    if(warm)assert.deepEqual(await f.read(),{calls:[{id:'current',at:base}],complete:true});
+    f.append(row({type:'task_complete',turn_id:'older'},'event_msg'),row({type:'turn_aborted',turn_id:'older'},'event_msg'));
+    assert.deepEqual(await f.read(),{calls:[{id:'current',at:base}],complete:true});
+  }
+});
+
+test('显式同轮调用可恢复正证据，实际轮次起点出现后才有完整清单',async t=>{
+  const f=fixture(t);
+  f.append(call('scoped'));
+  assert.deepEqual(await f.read(),{calls:[{id:'scoped',at:base}],complete:false});
+  appendFileSync(f.file,JSON.stringify(start()),'utf8');
+  assert.equal((await f.read())?.complete,false);
+  appendFileSync(f.file,'\n','utf8');
+  f.append(row({type:'function_call',call_id:'after-start'}));
+  assert.deepEqual(await f.read(),{calls:[{id:'after-start',at:base}],complete:true});
+});
+
+test('大轮次分批查到早期工具，并按原生编号确认超大工具输出',async t=>{
   const f=fixture(t);f.append(start());
+  f.append(call('early-tool','function_call',''));
+  const early=row({type:'function_call',call_id:'implicit'});
+  f.append(early);
   const padding=JSON.stringify(row({type:'message',role:'assistant',content:[{text:'x'.repeat(128*1024)}]}))+'\n';
-  appendFileSync(f.file,padding.repeat(20),'utf8');f.append(call('outside-start'));
-  assert.equal((await f.read())?.complete,true);assert.deepEqual((await f.read())?.calls.map(call=>call.id),['outside-start']);
-  f.append(output('outside-start'));assert.deepEqual((await f.read())?.calls,[]);assert.equal((await f.read())?.complete,true);
+  for(let block=0;block<10;block++)appendFileSync(f.file,padding.repeat(20),'utf8');
+  f.append(call('outside-start'));
+  assert.deepEqual(await f.read(),{calls:[],complete:false});
+  const caughtUp=async()=>{
+    for(let attempt=0;attempt<100;attempt++){
+      const result=await f.read();
+      if(result?.complete)return result.calls.map(call=>call.id);
+    }
+    assert.fail('工具历史扫描没有完成');
+  };
+  assert.deepEqual(await caughtUp(),['implicit','outside-start']);
+  f.append(row({type:'function_call_output',output:'图像'.repeat(1_000_000),call_id:'implicit'}),output('outside-start'));
+  assert.deepEqual(await caughtUp(),[]);
+  f.append(call('native-item'),row({type:'item_completed',thread_id:session,turn_id:turn,
+    item:{id:'native-item',type:'McpToolCall',result:'图像'.repeat(1_000_000)}},'event_msg'));
+  assert.deepEqual(await caughtUp(),[]);
 });
 
 test('会话身份、完整行和轮次来源无法核验时保留未知；轮换后不复用旧调用',async t=>{

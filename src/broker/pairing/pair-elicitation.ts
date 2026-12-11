@@ -3,12 +3,13 @@ import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.j
 import type { PairCandidate } from './pair-selection.js';
 import { hostLabel } from '../../types.js';
 
-interface SelectionView {status:string;selection_id:string;host:'claude'|'codex';candidates:PairCandidate[];allowed_actions:string[];pairing_code?:string;expires_at:number;mode?:'change';current_partner?:{name:string;owner:string;state:string}}
+interface SelectionView {status:string;reason?:string;selection_id:string;host:'claude'|'codex';candidates:PairCandidate[];allowed_actions:string[];pairing_code?:string;expires_at:number;mode?:'change';current_partner?:{name:string;owner:string;state:string}}
 type SelectionRpc=(method:string,params:Record<string,unknown>)=>Promise<any>;
 
 
 export async function elicitPartner(server:Pick<Server,'getClientCapabilities'|'elicitInput'>,initial:unknown,rpc:SelectionRpc,options?:RequestOptions):Promise<unknown>{
   const value=initial as SelectionView,capabilities=server.getClientCapabilities()?.elicitation;
+  if(value?.reason==='lineage_choice'||value?.reason==='lineage_unverified')return initial;
   if(!['selection_required','launch_precondition','bootstrap_required'].includes(value?.status))return initial;
   let view=await rpc('pair.selection.resolve',{selection_id:value.selection_id}) as SelectionView;
   const inChat=()=>({...view,status:'pick_in_chat',message:'Partner choice could not be confirmed in the native form; draft kept, nothing changed/sent. Ask the user to choose in this conversation; commit only their explicit choice via select_partner using selection_id + key/action. Never choose yourself or resend the draft. Pairing code also works in the target window.'});

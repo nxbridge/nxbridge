@@ -219,8 +219,12 @@ test('已有候选时库存仍须全部核实，歧义只影响对应宿主',asy
   assert.equal(f.slots(ambiguous).agy?.mode,'auto_create');
   f.store.deactivate(candidate.id,'ambiguous');f.unsupported.add(candidate.id);
   const unsupported=await f.formation.refresh(actor,ambiguous);
-  assert.deepEqual(f.slots(unsupported).codex?.candidates.map(item=>item.kind),['new']);
-  assert.equal(f.slots(unsupported).codex?.mode,'auto_create');
+  assert.deepEqual(f.slots(unsupported).codex?.candidates,[]);
+  assert.equal(f.slots(unsupported).codex?.reason_code,'inventory_unverified');
+  f.unsupported.delete(candidate.id);
+  const verified=await f.formation.refresh(actor,unsupported);
+  assert.equal(f.slots(verified).codex?.mode,'choose');
+  assert.deepEqual(f.slots(verified).codex?.candidates.map(item=>item.kind),['attach','new']);
 });
 
 test('已核实的现有窗口和已知启动故障分开描述',async t=>{

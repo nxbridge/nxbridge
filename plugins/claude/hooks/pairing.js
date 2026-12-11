@@ -116,7 +116,7 @@ async function resolveSelection($,selection,context,invocation){
   return call($,'selection-resolve',{selection_id:selection.selection_id,context,invocation});
 }
 export async function choosePartner($,initial,interactive,inTurn=true,resolve=true,invocation){
-  if(initial.status!=='selection_required')return initial;
+  if(initial.status!=='selection_required'||initial.reason==='lineage_choice'||initial.reason==='lineage_unverified')return initial;
   const context=await captureContext($),id=initial.selection_id;let selection=resolve?await resolveSelection($,initial,context,invocation):initial;
   if(selection.status!=='selection_required'||!interactive)return selection;
   let waitingForChoice=false;

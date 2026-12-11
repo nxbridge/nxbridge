@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { processAncestry, processIdentity } from '../process/process.js';
 import {BridgeError} from '../shared/errors.js';
+import {isNativeHostProcess} from '../shared/host-metadata.js';
 
 export const terminalOriginSchema=z.object({pid:z.number().int().positive(),procStart:z.string().min(1),tty:z.literal(true)}).strict();
 export type TerminalOrigin=z.infer<typeof terminalOriginSchema>;
@@ -18,7 +19,7 @@ export async function isExternalTerminal(value?:TerminalOrigin,read=processAnces
   const root=evidence.ancestors[0];
 
 
-  return evidence.complete&&root?.pid===value.pid&&root.startedAt===value.procStart&&!['Z','X'].includes(root.state??'')&&!evidence.ancestors.some(row=>/^(?:claude|codex)(?:\.exe)?$/i.test(row.name));
+  return evidence.complete&&root?.pid===value.pid&&root.startedAt===value.procStart&&!['Z','X'].includes(root.state??'')&&!evidence.ancestors.some(row=>isNativeHostProcess(row.name));
 }
 export async function requireExternalTerminal(value?:TerminalOrigin,read=processAncestry):Promise<void>{
   if(!await isExternalTerminal(value,read))throw new BridgeError('user_terminal_required','此操作需要用户在 Claude/Codex 之外的独立交互终端亲自执行；终端身份和父链必须能够核验。');

@@ -81,6 +81,7 @@ export class ImageSnapshots implements ImageSnapshotAccess {
 
   resolveForSend(selection: ImageSendSelection): RoomAttachment[] {
     const forwarded = new Set(selection.authorizedForwardRefs);
+    const retained = new Set(selection.retainedDraftRefs);
     const refs = [...new Set(selection.selectedRefs)];
     if (refs.length > IMAGE_LIMITS.count) throw new BridgeError('image_count_limit', '一条信件中的图片数量超过上限。');
     let byteLength = 0;
@@ -88,7 +89,7 @@ export class ImageSnapshots implements ImageSnapshotAccess {
       const asset = idPattern.test(ref) ? this.catalog.get(ref) : undefined;
       const {peerId, sessionId, epoch} = selection.actor;
       if (!asset || (!forwarded.has(ref) && (asset.originPeerId !== peerId || asset.sourceSessionId !== sessionId
-        || asset.sourceEpoch !== epoch || asset.expiresAt <= Date.now()))) throw missing();
+        || asset.sourceEpoch !== epoch || asset.expiresAt <= Date.now()&&!retained.has(ref)))) throw missing();
       byteLength += asset.byteLength;
       if (byteLength > IMAGE_LIMITS.aggregateBytes) throw new BridgeError('image_batch_limit', '信件图片超过原始字节总量上限。');
       return {ref};

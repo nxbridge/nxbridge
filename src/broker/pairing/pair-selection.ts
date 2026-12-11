@@ -8,7 +8,7 @@ import {BridgeError,describeError} from '../../shared/errors.js';
 import {validateMessageText} from '../../shared/message-content.js';
 import {hostLabel,otherHost,partnerOf,type Actor,type BridgeConfig,type Host,type Peer} from '../../types.js';
 import { candidateDescription, candidateLabel } from './pair-presentation.js';
-import { pairLossView, restorableOwnedPartner, refreshRestoreObservations, partnerConfigHome } from './pair-restore.js';
+import { pairLossView, ownedPartnerRestoreState, restorableOwnedPartner, refreshRestoreObservations, partnerConfigHome } from './pair-restore.js';
 import { daemonCandidateNotice, daemonDelivery } from '../delivery/delivery-guidance.js';
 import { authorizeDaemonWake } from '../../hosts/codex/daemon-wake.js';
 import { settleChangedPair } from './pair-changes.js';
@@ -41,13 +41,16 @@ export interface PairCandidate {
 }
 interface Selection {
   id:string;peerId:string;callKey:string;sessionId:string;epoch?:string;code:string;createdAt:number;expiresAt:number;
-  status:'pending'|'committed'|'cancelled'|'expired';candidates:PairCandidate[];draft?:SendIntent;receipt?:unknown;reason?:'bootstrap_required'|'launch_precondition'|'lineage_unverified'|'lineage_choice'|'pair_lost'|'hosting';proofDeadline?:number;lineagePairId?:string;lossId?:string;currentPairId?:string;
+  status:'pending'|'committed'|'cancelled'|'expired';candidates:PairCandidate[];draft?:SendIntent;receipt?:unknown;reason?:'bootstrap_required'|'launch_precondition'|'lineage_unverified'|'lineage_choice'|'pair_lost'|'hosting';proofDeadline?:number;lineagePairId?:string;lineageMembershipId?:string;lossId?:string;currentPairId?:string;
   messageId?:string;hostingTarget?:{memberId:string;sessionId:string|null;home?:string;cwd:string};hostingApplied?:true;
   launchPrecondition?:{code:string;message:string};
+  lineageRouteRejection?:{code:string;message:string};
+  attachOnly?:true;
 }
 export interface SelectionChoice {selection_id:string;key?:string;action?:'choose'|'create'|'cancel'|'unpair'|'adopt'|'wait';model?:string;effort?:string|number;serviceTier?:string}
 
 const lineage=(reason:Selection['reason'])=>reason==='lineage_unverified'||reason==='lineage_choice';
+export const LINEAGE_DRAFT_HELD='这个窗口之前的搭档状态正在核验，消息已保存，核验完成后自动接着发送，不用重发。';
 
 const codeEligible=(epoch:Selection['epoch'],reason:Selection['reason'])=>!!epoch&&(!reason||reason==='bootstrap_required');
 const publicCode=(selection:Selection)=>selection.status==='pending'&&codeEligible(selection.epoch,selection.reason)?selection.code:null;
@@ -75,21 +78,36 @@ export class PairSelections {
   private validate(s:Selection,actor:Actor):Peer{
     const peer=this.store.resolve(actor),epoch=peer&&this.store.bindings.current(peer.id)?.epoch;
     if(!peer||peer.id!==s.peerId||peer.sessionId!==s.sessionId||epoch!==s.epoch)throw new BridgeError('selection_expired','发起窗口的对话已改变，原选择失效。');
-    if(s.status==='expired'||s.expiresAt<=Date.now())throw new BridgeError('selection_expired','选择已过期，请重新发送消息。');
-    if(s.status==='pending'&&this.store.cooperationFor(peer.id)?.id!==s.currentPairId)throw new BridgeError('selection_expired','当前搭档已经改变，请重新打开选择。');
+    if((s.status==='expired'||s.expiresAt<=Date.now())&&!lineage(s.reason))throw new BridgeError('selection_expired','选择已过期，请重新发送消息。');
+    if(s.status==='pending'&&!lineage(s.reason)&&this.store.cooperationFor(peer.id)?.id!==s.currentPairId)throw new BridgeError('selection_expired','当前搭档已经改变，请重新打开选择。');
     if(s.status==='pending'&&s.reason==='pair_lost'&&pairLoss(this.store,peer)?.id!==s.lossId)throw new BridgeError('selection_expired','配对解除记录已经改变，请重新选择。');
     return peer;
   }
   maintain():void{this.sweep();}
   pending(peerId:string,sessionId:string):boolean{return!!statement(this.db,"SELECT 1 FROM pair_selections WHERE peer_id=? AND status='pending' AND expires_at>? AND json_extract(data,'$.sessionId')=? AND "+legacySelectionRow+' LIMIT 1').get(peerId,Date.now(),sessionId);}
   committed(actor:Actor,id:string):boolean{const selection=this.get(id);this.validate(selection,actor);return selection.status==='committed';}
+  lineageControl(actor:Actor,id:string,action?:string):boolean{
+    const row=statement(this.db,`SELECT data FROM pair_selections WHERE id=? AND ${legacySelectionRow}
+      AND json_extract(data,'$.reason') IN ('lineage_unverified','lineage_choice')`).get(id);
+    if(!row)return false;
+    const selection=JSON.parse(row.data as string) as Selection;
+    this.validate(selection,actor);
+    return action==='cancel'||selection.receipt!==undefined;
+  }
   private sweep():void{
     statement(this.db,"UPDATE pair_selections SET status='expired',data=json_set(data,'$.status','expired') WHERE status='pending' AND expires_at<=? AND "+legacySelectionRow).run(Date.now());
 
     statement(this.db,`DELETE FROM pair_selections WHERE expires_at<? AND ((NOT (${legacySelectionRow})
       AND (status NOT IN ('queued','blocked') OR (status='blocked' AND json_extract(data,'$.reasonCode') IN ('formation_origin_changed','stale_context'))))
       OR (${legacySelectionRow} AND status!='pending'
-      AND NOT (status='expired' AND COALESCE(json_extract(data,'$.reason'),'') IN ('lineage_unverified','lineage_choice') AND COALESCE(json_type(data,'$.draft'),'')='object')))
+      AND NOT (COALESCE(json_extract(data,'$.reason'),'') IN ('lineage_unverified','lineage_choice') AND COALESCE(json_type(data,'$.draft'),'')='object'
+        AND EXISTS (SELECT 1 FROM window_bindings b WHERE b.peer_id=pair_selections.peer_id AND b.active=1
+          AND json_extract(b.data,'$.sessionId')=json_extract(pair_selections.data,'$.sessionId')
+          AND json_extract(b.data,'$.epoch')=json_extract(pair_selections.data,'$.epoch')))))
+      AND NOT (NOT (${legacySelectionRow}) AND EXISTS (
+        SELECT 1 FROM window_bindings b WHERE b.peer_id=pair_selections.peer_id AND b.active=1
+          AND json_extract(b.data,'$.sessionId')=json_extract(pair_selections.data,'$.draft.actor.sessionId')
+          AND json_extract(b.data,'$.epoch')=json_extract(pair_selections.data,'$.draft.actor.binding.epoch')))
       AND NOT EXISTS (SELECT 1 FROM settings s WHERE s.key='implicitPartner:'||pair_selections.peer_id
         AND CASE WHEN json_valid(s.value) THEN COALESCE(json_extract(s.value,'$.creationPending'),1)<>0
           AND json_extract(s.value,'$.sessionId')=json_extract(pair_selections.data,'$.sessionId')
@@ -97,31 +115,52 @@ export class PairSelections {
           AND (json_extract(s.value,'$.callId') IS NULL OR json_extract(s.value,'$.callId')=json_extract(pair_selections.data,'$.draft.actor.callId')) END)`).run(Date.now()-600000);
   }
   invalidate(peerId:string):void{statement(this.db,"UPDATE pair_selections SET status='expired',data=json_set(data,'$.status','expired') WHERE peer_id=? AND status='pending' AND "+legacySelectionRow).run(peerId);}
-  rebind(from:string,to:string):void{
+  rebind(from:string,to:string,continuation?:{sessionId:string;epoch?:string;cooperation?:{id:string;membershipId:string|null}}):void{
     for(const row of statement(this.db,'SELECT data FROM pair_selections WHERE peer_id=? AND '+legacySelectionRow).all(from)){
       const selection=JSON.parse(row.data as string) as Selection;selection.peerId=to;
       if(selection.draft)selection.draft.actor={...selection.draft.actor,memberId:to};
+      if(continuation?.cooperation&&selection.reason==='lineage_unverified'&&!selection.lineagePairId&&selection.sessionId===continuation.sessionId&&
+        selection.epoch===continuation.epoch){
+        selection.lineagePairId=continuation.cooperation.id;
+        selection.lineageMembershipId=continuation.cooperation.membershipId??undefined;
+      }
       statement(this.db,'UPDATE pair_selections SET peer_id=?,data=? WHERE id=?').run(to,JSON.stringify(selection),selection.id);
     }
   }
-  resumeHeld(peerId:string,send:(intent:SendIntent)=>unknown):void{
+  resumeHeld(peerId:string,send:(intent:SendIntent,selectionId:string)=>unknown):void{
     this.store.transaction(()=>{
       for(const row of statement(this.db,"SELECT data FROM pair_selections WHERE peer_id=? AND status IN ('pending','expired') AND "+legacySelectionRow+' ORDER BY rowid').all(peerId)){
         const selection=JSON.parse(row.data as string) as Selection;
-        if(!selection.draft||!lineage(selection.reason))continue;
+        if(!selection.draft||!lineage(selection.reason)||selection.lineageRouteRejection)continue;
 
-        const peer=this.store.resolve(selection.draft.actor);
-        if(!peer||peer.id!==selection.peerId||peer.sessionId!==selection.sessionId||this.store.bindings.current(peer.id)?.epoch!==selection.epoch)continue;
-        if(!selection.lineagePairId||this.store.pairFor(peer.id)?.id!==selection.lineagePairId)continue;
-        selection.receipt=send(selection.draft);selection.status='committed';this.save(selection);
+        const peer=this.store.getPeer(selection.peerId),binding=peer&&this.store.bindings.current(peer.id);
+        if(!peer||peer.sessionId!==selection.sessionId||binding?.epoch!==selection.epoch||binding?.transitioning
+          ||this.store.resolve(selection.draft.actor)?.id!==peer.id)continue;
+        const cooperation=this.store.cooperationFor(peer.id);
+        if(!cooperation||cooperation.id!==selection.lineagePairId||
+          (cooperation.kind==='room'&&cooperation.membershipId!==selection.lineageMembershipId))continue;
+        try{
+          selection.receipt=this.store.transaction(()=>send(selection.draft!,selection.id));
+        }catch(error){
+          if(!(error instanceof BridgeError)||!['invalid_room_route','unknown_room_member','ambiguous_room_member','ambiguous_reply','unknown_reply',
+            'required_responders_not_addressed','room_addressee_required','invalid_reply','reply_recipient_required',
+            'legacy_reply_use_resolves','resolution_address_reference','reply_resolution_unavailable','reply_body_required'].includes(error.code))throw error;
+          selection.lineageRouteRejection={code:error.code,message:error.message};this.save(selection);
+          this.store.event('context.draft.route_rejected',{peerId:peer.id,selectionId:selection.id,code:error.code},[peer.id]);
+          continue;
+        }
+        selection.status='committed';this.save(selection);
       }
     });
   }
-  refresh(actor:Actor,id:string,config:BridgeConfig,excluded:ReadonlySet<string>=new Set()):unknown{
-    return this.store.transaction(()=>{const s=this.get(id),peer=this.validate(s,actor);if(s.status!=='pending')throw new BridgeError('selection_expired','原选择已经结束。');s.candidates=this.candidates(peer).filter(candidate=>!excluded.has(candidate.member_id));this.save(s);return this.view(actor,id,config);});
+  refresh(actor:Actor,id:string,config:BridgeConfig):unknown{
+    return this.store.transaction(()=>{const s=this.get(id),peer=this.validate(s,actor);if(s.status!=='pending')throw new BridgeError('selection_expired','原选择已经结束。');s.candidates=this.candidates(peer).filter(candidate=>!s.attachOnly||this.liveAttachCandidate(candidate));this.save(s);return this.view(actor,id,config);});
   }
   automaticDraft(actor:Actor,id:string,config:BridgeConfig):SendIntent|undefined{
     const selection=this.get(id),peer=this.validate(selection,actor);
+    return this.liveAutomaticDraft(selection,peer,config);
+  }
+  private liveAutomaticDraft(selection:Selection,peer:Peer,config:BridgeConfig):SendIntent|undefined{
     if(config.implicit==='never'||selection.status!=='pending'||!selection.draft||selection.currentPairId||selection.reason&&!['bootstrap_required','launch_precondition'].includes(selection.reason)||pairLoss(this.store,peer))return;
     return selection.draft;
   }
@@ -135,15 +174,38 @@ export class PairSelections {
       throw new BridgeError('idempotency_conflict','同一次发送不能修改待选消息。');
     return this.view(actor,selection.id,config);
   }
+  replayLineageDraft(peer:Peer,input:SendIntent,config:BridgeConfig,requestKey:()=>string):unknown{
+    const epoch=this.store.bindings.current(peer.id)?.epoch;
+    const row=statement(this.db,"SELECT data FROM pair_selections WHERE peer_id=? AND json_extract(data,'$.sessionId')=? AND COALESCE(json_extract(data,'$.epoch'),'')=? AND json_extract(data,'$.draft.actor.callId')=? AND json_extract(data,'$.reason') IN ('lineage_unverified','lineage_choice') AND "+legacySelectionRow)
+      .get(peer.id,peer.sessionId!,epoch??'',input.actor.callId);
+    if(!row)return;
+    const selection=JSON.parse(row.data as string) as Selection;
+    if(!lineage(selection.reason)||!selection.draft)return;
+    if(selection.draft.roomRequestKey?selection.draft.roomRequestKey!==requestKey():
+      selection.draft.message!==input.message||selection.draft.in_reply_to!==input.in_reply_to)
+      throw new BridgeError('idempotency_conflict','同一次发送不能修改待选消息。');
+    if(selection.receipt)return selection.receipt;
+    if(selection.lineageRouteRejection)throw new BridgeError(selection.lineageRouteRejection.code,selection.lineageRouteRejection.message);
+    if(this.store.cooperationFor(peer.id))
+      throw new BridgeError('selection_expired','选择已过期，请重新发送消息。');
+    return this.view(input.actor,selection.id,config);
+  }
   private provisional(selection:Selection):Peer|undefined{
     const intent=implicitPartner(this.store,selection.peerId);
     if(!intent||intent.sessionId!==selection.sessionId||intent.callId&&selection.draft&&intent.callId!==selection.draft.actor.callId)return;
     const target=this.store.getPeer(intent.peerId);return target?.owner==='nxbridge'&&!this.store.cooperationFor(target.id)?target:undefined;
   }
   provisionalPartner(actor:Actor,id:string):Peer|undefined{const selection=this.get(id);this.validate(selection,actor);return this.provisional(selection);}
+  submittedPartner(actor:Actor,id:string,config:BridgeConfig):{target:Peer;draftCreatedAt:number}|undefined{
+    const selection=this.get(id),peer=this.validate(selection,actor),draft=this.liveAutomaticDraft(selection,peer,config);
+    if(!draft)return;
+    const target=this.provisional(selection),reservation=implicitPartner(this.store,selection.peerId);
+    if(target&&reservation?.creationPending===true&&reservation.callId===draft.actor.callId)
+      return{target,draftCreatedAt:selection.createdAt};
+  }
   commitAutomatic(actor:Actor,id:string,config:BridgeConfig,send:(intent:SendIntent)=>{message_id:string}):{message_id:string}{
     return this.store.transaction(()=>{
-      const selection=this.get(id),draft=this.automaticDraft(actor,id,config);
+      const selection=this.get(id),draft=this.liveAutomaticDraft(selection,this.validate(selection,actor),config);
       if(!draft)throw new BridgeError('selection_expired','原发送草稿已结束，未自动提交。');
 
       const receipt=send(draft);selection.status='committed';selection.receipt={...receipt,status:'paired',persisted:true};this.save(selection);return receipt;
@@ -159,6 +221,18 @@ export class PairSelections {
       selection.status='committed';selection.receipt=receipt;this.save(selection);return receipt;
     });
   }
+  archivedPartnerInventory(peer:Peer,waiting?:Set<Promise<void>>):Map<string,{state:'resumable'|'unverified';at:number}>{
+    const previous=new Map<string,{state:'resumable'|'unverified';at:number}>();
+    for(const pair of this.store.pairHistory(peer.id)){
+      if(!pair.archived)continue;
+      const target=this.store.getPeer(partnerOf(pair,peer.id));
+      if(!target||previous.has(target.id))continue;
+      const state=ownedPartnerRestoreState(this.store,target,undefined,false,waiting);
+      if(state==='resumable'||state==='unverified')previous.set(target.id,{state,at:pair.createdAt});
+    }
+    return previous;
+  }
+
   candidates(peer:Peer,waiting?:Set<Promise<void>>):PairCandidate[]{
     const provisional=this.store.setting<{peerId:string;sessionId:string}>('implicitPartner:'+peer.id);
     const loss=pairLossView(this.store,peer,undefined,false,waiting),former=loss?this.store.getPeer(loss.partner_id):undefined;
@@ -174,11 +248,9 @@ export class PairSelections {
       if(conflict.memberId===peer.id){const partner=this.store.getPeer(partnerOf(pair,old.id));if(partner&&!peers.some(value=>value.id===partner.id))peers.unshift(partner);}
     }
     const previous=new Map<string,number>();
-    for(const pair of this.store.pairHistory(peer.id)){
-      if(!pair.archived)continue;
-      const target=this.store.getPeer(partnerOf(pair,peer.id));
-      if(!target||previous.has(target.id)||!restorableOwnedPartner(this.store,target,undefined,false,waiting))continue;
-      previous.set(target.id,pair.createdAt);if(!peers.some(value=>value.id===target.id))peers.push(target);
+    for(const [id,{state,at}] of this.archivedPartnerInventory(peer,waiting)){
+      if(state!=='resumable')continue;
+      previous.set(id,at);if(!peers.some(value=>value.id===id))peers.push(this.store.peer(id));
     }
     if(former&&availableFormer&&!(loss?.reason==='session_deleted'&&loss.restore_state==='gone')&&!this.store.cooperationFor(former.id)&&!peers.some(p=>p.id===former.id))peers.unshift(former);
     return this.present(peers,peer,previous,loss,target=>conflicts.find(({old,conflict,pair})=>{
@@ -244,7 +316,7 @@ export class PairSelections {
   }
   codeRequester(code:string){
     const {selection,peer,binding}=this.codeSelection(code);
-    return{selectionId:selection.id,peer,binding};
+    return{selectionId:selection.id,peer,binding,manual:!selection.draft};
   }
   private allocateCode():string{
     const used=new Set(statement(this.db,"SELECT code FROM pair_selections WHERE status='pending' AND length(code)=4").all().map(row=>row.code)),start=randomInt(10000);
@@ -254,16 +326,26 @@ export class PairSelections {
     }
     throw new BridgeError('selection_unavailable','有效配对码已满，请稍后重试。');
   }
-  create(peer:Peer,actor:Actor,config:BridgeConfig,draft?:SendIntent,reason?:Selection['reason'],proofDeadline?:number,lineagePairId?:string):unknown{
+  create(peer:Peer,actor:Actor,config:BridgeConfig,draft?:SendIntent,reason?:Selection['reason'],proofDeadline?:number,lineagePairId?:string,lineageMembershipId?:string):unknown{
     return this.store.transaction(()=>{
       this.sweep();
-      if(draft)validateMessageText(draft.message);
+      if(draft)validateMessageText(draft.message,!!draft.image_refs?.length);
       const epoch=this.store.bindings.current(peer.id)?.epoch,callKey=JSON.stringify([peer.id,epoch??actor.sessionId,actor.callId]);
       const previous=statement(this.db,'SELECT data FROM pair_selections WHERE call_key=?').get(callKey);
-      if(previous){const s=JSON.parse(previous.data as string) as Selection;if(s.draft?.message!==draft?.message||s.draft?.in_reply_to!==draft?.in_reply_to)throw new BridgeError('idempotency_conflict','同一次发送不能修改待选消息。');return this.view(actor,s.id,config);}
+      if(previous){
+        const s=JSON.parse(previous.data as string) as Selection;
+        if(s.draft?.message!==draft?.message||s.draft?.in_reply_to!==draft?.in_reply_to||
+          (lineage(reason)&&JSON.stringify(s.draft?.image_refs??[])!==JSON.stringify(draft?.image_refs??[])))
+          throw new BridgeError('idempotency_conflict','同一次发送不能修改待选消息。');
+        if(draft&&s.draft&&lineage(reason)&&!lineage(s.reason)&&s.status==='pending'){
+          s.reason=reason;s.proofDeadline=proofDeadline;s.lineagePairId=lineagePairId;s.lineageMembershipId=lineageMembershipId;this.save(s);
+        }
+        return this.view(actor,s.id,config);
+      }
       if(!reason?.startsWith('lineage_'))statement(this.db,"UPDATE pair_selections SET status='cancelled',data=json_set(data,'$.status','cancelled') WHERE peer_id=? AND status='pending' AND COALESCE(json_extract(data,'$.reason'),'') NOT LIKE 'lineage_%' AND "+legacySelectionRow).run(peer.id);
       const id=randomUUID(),code=codeEligible(epoch,reason)?this.allocateCode():id;
       const current=!draft&&(!reason||reason==='hosting')?this.store.pairFor(peer.id):undefined,loss=pairLossView(this.store,peer),now=Date.now(),s:Selection={id,peerId:peer.id,callKey,sessionId:actor.sessionId,epoch,code,createdAt:now,expiresAt:now+600000,status:'pending',candidates:this.candidates(peer),...(current?{currentPairId:current.id}:{}),...(draft?{draft}:{}),...(reason?{reason}:{}),...(proofDeadline?{proofDeadline}:{}),...(lineagePairId?{lineagePairId}:{}),...(loss?{lossId:loss.id}:{})};
+      if(lineageMembershipId)s.lineageMembershipId=lineageMembershipId;
       if(reason==='hosting'&&current){const target=this.store.peer(current.codex),hosting=this.hostingView(target);s.hostingTarget={memberId:target.id,sessionId:target.sessionId,home:hosting?.config_home,cwd:target.cwd};}
       this.save(s);return this.view(actor,s.id,config);
     });
@@ -277,9 +359,9 @@ export class PairSelections {
       return this.view(actor,s.id,config);
     });
   }
-  launchBlocked(peer:Peer,actor:Actor,config:BridgeConfig,draft:SendIntent,error:unknown,excluded:ReadonlySet<string>=new Set()):unknown{
+  launchBlocked(peer:Peer,actor:Actor,config:BridgeConfig,draft:SendIntent,error:unknown):unknown{
     const value=this.create(peer,actor,config,draft,'launch_precondition') as {selection_id:string},selection=this.get(value.selection_id);
-    selection.reason='launch_precondition';selection.candidates=this.candidates(peer).filter(candidate=>!excluded.has(candidate.member_id));selection.launchPrecondition={code:(error as BridgeError).code??'launch_pending',message:describeError(error)};this.save(selection);
+    selection.reason='launch_precondition';selection.candidates=this.candidates(peer);selection.launchPrecondition={code:(error as BridgeError).code??'launch_pending',message:describeError(error)};this.save(selection);
     return this.view(actor,selection.id,config);
   }
   view(actor:Actor,id:string,config:BridgeConfig):unknown{
@@ -307,20 +389,41 @@ export class PairSelections {
       if(!loss||loss.id!==s.lossId)throw new BridgeError('selection_expired','配对解除记录已经改变，请重新选择。');
       return{status:'selection_required',reason:'pair_lost',pair_lost:loss,selection_id:s.id,expires_at:s.expiresAt,candidates:s.candidates,allowed_actions:config.implicit==='never'?['choose','cancel']:['choose','create','cancel'],message:loss.reason==='session_deleted'&&loss.restore_state==='gone'?'former pair ended: partner session history missing, unavailable while missing; user may explicitly choose another partner'+(config.implicit==='never'?'':', create a new one')+', or cancel. Never choose for user.':'former pair ended ('+loss.reason+'); no new partner started; user may restore same session with '+loss.restore_command+', explicitly choose a new partner, or cancel. Never choose for user.'};
     }
-    if(s.reason==='lineage_unverified'&&Date.now()<(s.proofDeadline??0))return{status:'lineage_held',selection_id:s.id,persisted:true,allowed_actions:['cancel'],proof_deadline:s.proofDeadline,message:'held: this window has an earlier partner whose state cant be verified yet; nxbridge retries, msg kept; still unverified -> user picks via nxbridge pair'};
-    if(s.reason?.startsWith('lineage_'))return{status:'selection_required',reason:s.reason,selection_id:s.id,expires_at:s.expiresAt,candidates:s.candidates,allowed_actions:config.implicit==='never'?['choose','cancel']:['choose','create','cancel'],message:s.reason==='lineage_choice'?'nothing sent: this conversation still runs in another window paired with your earlier partner (or several match); no new partner started. tell user to pick via nxbridge pair, or close the other window':'这个窗口之前的搭档状态无法确认，请用 nxbridge pair 选择要配对的窗口。'};
+    if(s.reason==='lineage_unverified'&&Date.now()<(s.proofDeadline??0))return{status:'lineage_held',selection_id:s.id,persisted:true,allowed_actions:['cancel'],proof_deadline:s.proofDeadline,user_text:LINEAGE_DRAFT_HELD,message:'held: this window has an earlier partner whose state cant be verified yet; nxbridge retries, msg kept; still unverified -> user picks via nxbridge pair'};
+    if(lineage(s.reason))return{status:'selection_required',reason:s.reason,selection_id:s.id,expires_at:s.expiresAt,candidates:s.candidates,allowed_actions:['cancel'],message:s.reason==='lineage_choice'?'nothing sent: this conversation still runs in another window paired with your earlier partner (or several match); no new partner started. tell user to pick via nxbridge pair, or close the other window':'这个窗口之前的搭档状态无法确认，请用 nxbridge pair 选择要配对的窗口。'};
     const code=publicCode(s);
+    if(s.attachOnly)return{status:'selection_required',selection_id:s.id,pairing_code:code,expires_at:s.expiresAt,host:otherHost(actor.host),
+      candidates:s.candidates,allowed_actions:['choose','cancel'],message:'nothing sent: existing unpaired '+otherHost(actor.host)+' window(s) require user confirmation, even a single candidate; show label + description including delivery limits; user may choose an existing window, create a background partner if offered, or cancel; commit only user\'s explicit choice via select_partner (selection_id + key)'+(code?' or user types `nxbridge pair '+code+'` in target window':'')+'. never choose yourself'};
     return{status:s.status==='cancelled'?'selection_declined':s.reason??'selection_required',selection_id:s.id,pairing_code:code,expires_at:s.expiresAt,host:otherHost(actor.host),candidates:s.candidates,allowed_actions:config.implicit==='never'?['choose','cancel']:['choose','create','cancel'],message:s.reason==='bootstrap_required'?'nothing sent/started; original draft kept: AI may attempt `nxbridge bootstrap` once; it verifies independent launch before handover. If refused, tell user in the originating window to run it in ordinary PowerShell outside Claude/Codex. After success, retry select_partner with this same saved selection_id + action=create only if create was already authorized; keep the draft, do not resend. Otherwise show native selection for the user to choose; never choose for user.':'nothing sent: existing unpaired '+otherHost(actor.host)+' window(s) require user confirmation, even a single candidate; show label + description including delivery limits; user may choose an existing window, create a background partner if offered, or cancel; commit only user\'s explicit choice via select_partner (selection_id + key)'+(code?' or user types `nxbridge pair '+code+'` in target window':'')+'. never choose yourself'};
   }
-  commit(actor:Actor,choice:SelectionChoice,config:BridgeConfig,send:(intent:SendIntent)=>unknown):unknown{
+  private liveAttachCandidate(candidate:PairCandidate):boolean{
+    return candidate.owner==='user'&&!candidate.former_partner&&!candidate.continuation_of&&!!candidate.binding_epoch&&!!candidate.endpoint_epoch;
+  }
+  manualAttachment(actor:Actor,id:string):boolean{
+    const selection=this.get(id);
+    this.validate(selection,actor);
+    return !selection.draft;
+  }
+  inspectForAttach(peer:Peer,actor:Actor,config:BridgeConfig):unknown{
+    return this.store.transaction(()=>{
+      const view=this.create(peer,actor,config) as {selection_id:string};
+      const selection=this.get(view.selection_id);
+      if(!selection.receipt){
+        selection.attachOnly=true;selection.candidates=selection.candidates.filter(candidate=>this.liveAttachCandidate(candidate));
+        this.save(selection);
+      }
+      return this.view(actor,selection.id,config);
+    });
+  }
+  commit(actor:Actor,choice:SelectionChoice,config:BridgeConfig,send:(intent:SendIntent)=>unknown,admitContinuation?:(members:Peer[])=>void):unknown{
     return this.store.transaction(()=>{
       const s=this.get(choice.selection_id),peer=this.validate(s,actor);
       if(s.receipt){
         if(s.reason==='hosting'&&!s.hostingApplied&&(s.receipt as {hosting_action?:unknown}).hosting_action)this.hostingMember(s);
         return s.receipt;
       }
-      if(s.status!=='pending')throw new BridgeError('selection_declined','用户已取消选择，消息未发送。');
       const action=choice.action??'choose';
+      if(s.status!=='pending'&&!(lineage(s.reason)&&s.status==='expired'&&action==='cancel'))throw new BridgeError('selection_declined','用户已取消选择，消息未发送。');
       if(action==='adopt'||action==='wait'){
         if(s.reason!=='hosting'||!s.currentPairId||!s.hostingTarget)throw new BridgeError('invalid_action','此选择不支持后台托管操作。');
         const hosting=this.hostingMember(s);
@@ -333,7 +436,9 @@ export class PairSelections {
         const pair=this.store.pairFor(peer.id)!,changes=settleChangedPair(this.store,pair,peer.id);this.store.unpair(pair.id);
         s.status='committed';s.receipt={status:'unpaired',pair_id:pair.id,...changes,message:'pair ended by user; no new partner started; old msgs not replayed'};this.save(s);return s.receipt;
       }
-      if(s.reason==='lineage_unverified'&&Date.now()<(s.proofDeadline??0))throw new BridgeError('lineage_unverified','这个窗口之前的搭档状态正在核验，消息已保存，请稍后重试。');
+      if(s.reason==='lineage_unverified'&&Date.now()<(s.proofDeadline??0))throw new BridgeError('lineage_unverified',LINEAGE_DRAFT_HELD);
+      if(lineage(s.reason))throw new BridgeError('lineage_choice','这个窗口之前的搭档状态无法确认，请用 nxbridge pair 选择要配对的窗口。');
+      if(s.attachOnly&&action!=='choose')throw new BridgeError('lineage_choice','这个窗口之前的搭档状态无法确认，请用 nxbridge pair 选择要配对的窗口。');
       if(this.store.cooperationFor(peer.id)&&!s.currentPairId)throw new BridgeError('selection_expired','当前窗口已有搭档，原选择失效。');
       let target:Peer;
       if(action==='create'){
@@ -353,7 +458,12 @@ export class PairSelections {
           const old=this.store.getPeer(candidate.continuation_of);
           if(!old)throw new BridgeError('selection_expired','原会话已移除，请重新选择。');
           const key='managedSessionConflict:'+old.id,conflict=this.store.setting<{memberId:string;sessionId:string;pairId:string;input:import('../../types.js').RegisterInput;detached:boolean}>(key),pair=this.store.pairFor(old.id),fresh=this.candidates(peer).find(value=>value.member_id===candidate.member_id);
-          if(!conflict?.detached||!pair||pair.id!==conflict.pairId||!fresh||fresh.binding_epoch!==candidate.binding_epoch||fresh.endpoint_epoch!==candidate.endpoint_epoch||fresh.pid!==candidate.pid||fresh.generation!==candidate.generation||old.sessionId!==conflict.sessionId||this.store.getPeer(conflict.memberId)?.sessionId!==old.sessionId||this.store.cooperationFor(conflict.memberId))throw new BridgeError('selection_expired','原会话或恢复窗口已改变，请重新选择。');
+          const continuation=conflict&&this.store.getPeer(conflict.memberId),partner=pair&&this.store.getPeer(partnerOf(pair,old.id));
+          if(!conflict?.detached||!pair||pair.id!==conflict.pairId||!partner||!continuation||fresh?.continuation_of!==old.id||
+            !(peer.id===continuation.id&&candidate.member_id===partner.id||peer.id===partner.id&&candidate.member_id===continuation.id)||
+            fresh.binding_epoch!==candidate.binding_epoch||fresh.endpoint_epoch!==candidate.endpoint_epoch||fresh.pid!==candidate.pid||fresh.generation!==candidate.generation||
+            old.sessionId!==conflict.sessionId||continuation.sessionId!==old.sessionId||this.store.cooperationFor(continuation.id))throw new BridgeError('selection_expired','原会话或恢复窗口已改变，请重新选择。');
+          admitContinuation?.([peer,this.store.peer(candidate.member_id)]);
           const original=this.store.endpoints(old.id).filter(ep=>ep.mode==='app-server').sort((a,b)=>b.seenAt-a.seenAt)[0];this.store.deactivate(old.id);const binding=this.store.bindings.current(old.id);if(binding)this.store.bindings.save({...binding,active:false});this.store.updatePeer(old.id,{owner:'user',state:'offline'});
           const adopted=this.store.adopt(old.id,conflict.input,conflict.memberId);this.store.setSetting(key,null);if(old.owner==='nxbridge'||hostingRecord(this.store,old)?.background)recordManagedAdoption(this.store,adopted,conflict.input,original);else if(hostingRecord(this.store,adopted))writeHosting(this.store,adopted,{phase:undefined,reason:undefined,verified:true});
           const incident=this.store.setting<Record<string,unknown>>('managedRecovery:'+old.id);if(incident)this.store.setSetting('managedRecovery:'+old.id,{...incident,state:'closed'});
@@ -399,6 +509,12 @@ export class PairSelections {
       if(this.store.cooperationFor(target.id))throw new BridgeError('target_paired','这个窗口已有搭档，配对没有改变。');
       const {selection,peer}=this.codeSelection(code,expectedId);
       if(peer.host===target.host)throw new BridgeError('pairing_code_host','配对码要在 '+hostLabel(otherHost(peer.host))+' 窗口里输入。');
+      if(selection.attachOnly){
+        const candidate=selection.candidates.find(item=>item.member_id===target.id),endpoint=this.store.endpoint(target.id),binding=this.store.bindings.current(target.id);
+        if(!candidate||!this.liveAttachCandidate(candidate)||target.owner!=='user'||target.sessionId!==candidate.session_id||
+          binding?.epoch!==candidate.binding_epoch||endpoint?.epoch!==candidate.endpoint_epoch||binding?.pid!==candidate.pid||
+          binding?.procStart!==candidate.generation)throw invalidCode();
+      }
       return this.complete(selection,peer,target,send,'code in target window');
     });
   }

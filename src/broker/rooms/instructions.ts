@@ -36,6 +36,7 @@ const stateKey=(id:string)=>'memberRuleDelivery:'+id;
 
 const CODEX_RULES_STATUS_BYTES=36000;
 const CODEX_RULES_HINT_MS=10000;
+type CodexRulePacket=MemberRulesPull|(MemberRulesFile & {reason:'tool_output_budget'|'hookless_reference';instruction?:string});
 
 
 export class RoomInstructions {
@@ -144,23 +145,44 @@ export class RoomInstructions {
   }
 
 
-  codexPull(peer:Peer,status:Record<string,unknown>):MemberRulesPull|(MemberRulesFile & {reason:'tool_output_budget'|'hookless_reference';instruction?:string})|undefined{
+  codexPull(peer:Peer,status:Record<string,unknown>):CodexRulePacket|undefined{
+    return this.codexPullResult(peer,status,false).rules;
+  }
+
+  codexStatus(peer:Peer,status:Record<string,unknown>):Record<string,unknown>{
+    const result=this.codexPullResult(peer,status,true);
+    return result.rules?{member_rules:result.rules,...result.status}:result.status;
+  }
+
+  private codexPullResult(peer:Peer,status:Record<string,unknown>,shorten:boolean):{rules?:CodexRulePacket;status:Record<string,unknown>}{
     const context=this.codexPullContext(peer);
-    if(!context||context.adopted)return;
+    if(!context||context.adopted)return{status};
     const {next,state}=context,saved=state.pull?.receipt;
     const text=this.full('codex',next),file=this.ruleFile(next,text);
     const source={revision:next.revision,model_family:next.family,path:file};
-    if(state.carrierRevision!==next.revision&&saved?.revision===next.revision&&saved.family===next.family)return{
+    if(state.carrierRevision!==next.revision&&saved?.revision===next.revision&&saved.family===next.family)return{status,rules:{
       ...source,reason:'hookless_reference',
       instruction:'If the full rules section starting with '+JSON.stringify(memberRulesHeader(next.revision).trim())+
         ' is not present in your context (for example after compaction), read '+JSON.stringify(file)+' in full now before more room work.',
-    };
+    }};
     const packet={...source,receipt_id:saved?.revision===next.revision&&saved.family===next.family?saved.id:randomUUID(),text};
-    const output=JSON.stringify({type:'input_text',text:JSON.stringify({member_rules:packet,...status})});
-    if(Buffer.byteLength(output)>CODEX_RULES_STATUS_BYTES)return{...source,reason:'tool_output_budget'};
+    const size=(view:Record<string,unknown>)=>Buffer.byteLength(JSON.stringify({type:'input_text',text:JSON.stringify({member_rules:packet,...view})}));
+    let view=status;
+    if(shorten&&size(status)>CODEX_RULES_STATUS_BYTES){
+
+      const problems=Array.isArray(status.problems)?status.problems.filter(problem=>problem?.owner==='user'):undefined;
+      const shortened={notice:'Status is shortened this time because the full member rules come first. Read the rules, then call status again for the full status.',
+        ...(problems?.length?{problems}:{}),...(status.native_requests?{native_requests:status.native_requests}:{}),
+        ...(status.questions?{questions:status.questions}:{}),...(status.continuation_repair?{continuation_repair:status.continuation_repair}:{}),
+        ...Object.fromEntries(['room_id','roster_revision','self_member_id','pair_id','pair_lost','window_recovery',
+          'formation_plan','promotion_hold','outageLedger','self','partner','integrationIssues']
+          .filter(key=>status[key]!==undefined).map(key=>[key,status[key]]))};
+      if(size(shortened)<=CODEX_RULES_STATUS_BYTES)view=shortened;
+    }
+    if(size(view)>CODEX_RULES_STATUS_BYTES)return{status,rules:{...source,reason:'tool_output_budget'}};
     const receipt={...next,id:packet.receipt_id,fingerprint:memberRulesPullFingerprint(packet)};
     this.store.setSetting(stateKey(peer.id),{...state,pull:{receipt,offeredAt:Date.now()}} satisfies RuleState);
-    return packet;
+    return{status:view,rules:packet};
   }
 
   codexPullHint(peer:Peer,event:string,byteBudget:number):string|undefined{

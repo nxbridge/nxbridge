@@ -6,12 +6,12 @@ export const STORAGE_SCHEMA_MARKER='schema:storage-20261205';
 export const startupRecoveryFamilies=[
   'hosting','managedRuntimeConflict','managedSessionConflict','managedRecovery','managedAdopted',
   'managedLaunchProof','legacyTakeoverNeedsUser','takeover','takeoverPermission','codexIdentity',
-  'pairLoss','sessionHistory','sessionDeleted','deletedReplacement','implicitPartner',
+  'pairLoss','sessionHistory','sessionDeleted','deletedReplacement','implicitPartner','nativeContinuation','continuationRepair',
 ] as const;
 export const memberMapKeys=['windowRecoveryPending','processRetirements','legacyTakeoverMigration:v2'] as const;
 const peerFamilies=[
   ...startupRecoveryFamilies,
-  'agyRoomStatus','checkpoint','claudeAutoFallback','claudeHealth','claudeTurnStart','codexDirect','codexFailedRecovery',
+  'agyRoomStatus','checkpoint','claudeAutoFallback','claudeHealth','claudeReceiptFloor','claudeTurnStart','codexDirect','codexFailedRecovery',
   'codexHistoryCompatibility','codexHistoryRepair','codexMcpCleanup','codexRecoveryFence',
   'codexRecycleAt','codexRecycleCandidate','codexRecycleDeliveredTurn','codexRecycleUserLine','codexTranscript',
   'codexWake','communicationTips','communicationTurn','completionWakeBudget','cooperation','cooperationUnpaired',

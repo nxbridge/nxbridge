@@ -61,9 +61,10 @@ export class RoomFormationService {
     return peer;
   }
 
-  async prepare(actor:Actor,request:RoomFormationRequest={}):Promise<Prepared|Current>{
+  async prepare(actor:Actor,request:RoomFormationRequest={},draftRequestKey?:string):Promise<Prepared|Current>{
     const replay=this.formation.replay(actor,request);if(replay)return this.finishAutomatic(actor,replay);
     const peer=this.peer(actor);
+    this.ports.assertRelationship?.(peer,{kind:request.draft?'establish':'inspect'});
     const waiting=this.formation.waiting(actor);
     if(waiting){const {plan,...prior}=waiting;return{...plan,...prior};}
     await this.ports.syncInventory(peer);
@@ -74,7 +75,7 @@ export class RoomFormationService {
       if(!missing)return{status:'formation_current',room_id:room.id,members:members.map(member=>({member_id:member.id,host:member.host,name:roomMemberName(member)}))};
     }
     let plan:Prepared;
-    try{plan=await this.formation.prepare(actor,request);}
+    try{plan=await this.formation.prepare(actor,request,draftRequestKey);}
     catch(error){
       if(!(error instanceof BridgeError)||error.code!=='formation_pending')throw error;
       const prior=error as BridgeError&{formation_plan:RoomFormationPlan;draft_pending:boolean;retained?:boolean};
@@ -92,8 +93,8 @@ export class RoomFormationService {
     return plan;
   }
 
-  async firstSend(input:RoomSendRequest){
-    const {actor,...draft}=input,plan=await this.prepare(actor,{draft});
+  async firstSend(input:RoomSendRequest,draftRequestKey?:string){
+    const {actor,...draft}=input,plan=await this.prepare(actor,{draft},draftRequestKey);
     if(plan.status==='formation_current')throw new BridgeError('formation_changed','当前窗口已经加入房间，请查看状态后发送。');
     return{status:'formation_required',plan,...(plan.pending_plan?{pending_plan:true,reason_code:'formation_pending'}:{}),
       ...(plan.pending_draft?{pending_draft:true}:{})};

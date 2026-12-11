@@ -68,7 +68,7 @@ To get its full strength, first make sure the user's needs, expectations and con
 
 For Gemini models use Neon with effort high by default. Documentation work can go to Gemini.
 
-Use Gemini for design, brainstorming, review, debugging and optimization. Its backend is "sharp eye, weak hands", not weak across the board: it is very strong where it is strong (review and analysis) and quite poor where it is weak (writing its own code; backend code about the same as Claude). Keep its own code to small fixes and give larger implementations to the strongest coder present.
+Use Gemini for design, brainstorming, review, debugging and optimization. Its backend is "sharp eye, weak hands", not weak across the board: it is very strong where it is strong (review and analysis) and quite poor where it is weak (writing its own code; backend code about the same as Claude). While a model ranked at or above Gemini for that code is present (per the rankings below; a comparable one counts), Gemini makes only small fixes by default: bigger code work goes to that model, with Gemini designing, reviewing and proposing exact fixes. With no such model present, Gemini writes the code. It goes beyond this only when the user explicitly asks.
 
 ## Final rankings
 

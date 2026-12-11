@@ -21,7 +21,7 @@ import { codexParent, codexSubagent } from './codex-lineage.js';
 import { captureDaemonLaunch } from '../launch-profiles.js';
 import { selectHostLaunch } from '../host-launch.js';
 import {readJsonAfterWrite} from '../../shared/file-observation.js';
-import {readJson} from '../../shared/files.js';
+import {readJson,sameDirectory} from '../../shared/files.js';
 
 export interface DaemonDomain {configHome:string;pid:number;procStart:string;address:string}
 type Connection=DaemonDomain&{rpc:RpcClient;at:number;revision:number;threads:CodexThread[]};
@@ -45,6 +45,7 @@ async function readDaemonPid(file:string,knownConnection:boolean):Promise<{pid:n
   }
 }
 interface WakeCheck {scope:string;at:number;ready?:boolean}
+interface DaemonContinuity {pairId:string;sessionId:string;configHome:string;generation:string;losses?:string[];membershipId?:string}
 export function daemonPermission(evidence:CodexPermissionEvidence):PermissionClass{
   return classifyCodexPermission(evidence);
 }
@@ -52,7 +53,7 @@ export function daemonPermission(evidence:CodexPermissionEvidence):PermissionCla
 
 export function daemonRegistration(thread:CodexThread,domain:DaemonDomain,rootSessionId?:string):RegisterInput{
   const flags=thread.status?.activeFlags??[],parentId=parent(thread);
-  return{host:'codex',sessionId:thread.id,cwd:thread.cwd,name:thread.name??'Codex',kind:codexSubagent(thread)?'subagent':thread.forkedFromId?'fork':'root',...(parentId?{parentId}:{}),
+  return{host:'codex',sessionId:thread.id,cwd:thread.cwd,name:thread.name??'Codex',kind:codexSubagent(thread)?'subagent':thread.forkedFromId?'fork':'root',parentId:parentId??thread.forkedFromId??undefined,
     model:thread.model,effort:thread.reasoningEffort,state:thread.status?.type==='notLoaded'?'offline':flags.some(value=>/approval|input/i.test(value))?'needsHuman':thread.status?.type==='active'?'busy':'ready',
     endpoint:{mode:'embedded',address:domain.address,epoch:JSON.stringify(['daemon',domain.configHome,domain.pid,domain.procStart,thread.id]),pid:domain.pid,procStart:domain.procStart,configHome:domain.configHome,processKind:'app-server',...(thread.path?{nativeSession:{transcriptPath:thread.path}}:{}),
       daemon:{address:domain.address,...(rootSessionId?{rootSessionId}:{}),...(thread.forkedFromId?{forkedFromId:thread.forkedFromId}:{})}}};
@@ -175,9 +176,10 @@ export class CodexDaemons {
     for(let index=0;index<endpoints.length;index++)if(states[index]==='dead'){
       const endpoint=endpoints[index]!,peer=this.store.getPeer(endpoint.peerId);
       if(!peer)continue;
-      const pair=this.store.pairFor(peer.id);
+      const membership=this.store.cooperationFor(peer.id),pair=this.store.pairFor(peer.id);
       this.store.transaction(()=>{
-        if(this.endPeer(peer,endpoint)&&pair)this.store.setSetting('daemonContinuity:'+peer.id,{pairId:pair.id,sessionId:peer.sessionId,configHome:normalizedHome(configHome),generation:endpoint.procStart,losses:pairMemberIds(pair).map(id=>this.store.setting<{id:string}>('pairLoss:'+id)?.id)});
+        if(this.endPeer(peer,endpoint)&&membership)this.store.setSetting('daemonContinuity:'+peer.id,{pairId:membership.id,sessionId:peer.sessionId,configHome:normalizedHome(configHome),generation:endpoint.procStart,
+          ...(pair?{losses:pairMemberIds(pair).map(id=>this.store.setting<{id:string}>('pairLoss:'+id)?.id)}:{membershipId:membership.membershipId})});
       });
     }
   }
@@ -345,11 +347,11 @@ export class CodexDaemons {
         const retained=old.find(endpoint=>this.store.peer(endpoint.peerId).sessionId===thread.id);
 
         if(retained&&this.store.bindings.current(retained.peerId)?.transitioning)return;
-        const peer=await this.register(input),key='daemonContinuity:'+peer.id,continuity=this.store.setting<{pairId:string;sessionId:string;configHome:string;generation:string;losses:string[]}>(key);
+        const peer=await this.register(input),key='daemonContinuity:'+peer.id,continuity=this.store.setting<DaemonContinuity>(key);
         try{await captureDaemonLaunch(this.home,peer,input.endpoint);}catch(error){this.store.event('launch.daemon.capture.failed',{peerId:peer.id,code:(error as BridgeError).code??'capture_failed'});}
         if(continuity&&continuity.sessionId===thread.id&&continuity.configHome===normalizedHome(domain.configHome)&&continuity.generation!==domain.procStart){
           const pair=this.store.pairById(continuity.pairId);
-          if(pair?.archived&&pairMemberIds(pair).every((id,index)=>!this.store.pairFor(id)&&this.store.setting<{id:string}>('pairLoss:'+id)?.id===continuity.losses[index]))this.store.restorePair(pair.id);
+          if(pair?.archived&&continuity.losses&&pairMemberIds(pair).every((id,index)=>!this.store.cooperationFor(id)&&this.store.setting<{id:string}>('pairLoss:'+id)?.id===continuity.losses![index]))this.store.restorePair(pair.id);
           this.store.setSetting(key,null);
         }
       }
@@ -365,42 +367,62 @@ export class CodexDaemons {
       this.store.event('daemon.context.reopened',{peerId:peer.id,sessionId:thread.id});
     }
     const metadata=new Map(threads.map(thread=>[thread.id,thread.forkedFromId]));
-    const leases=new Map(this.store.bindings.all().map(binding=>[binding.epoch,binding]));
+    const bindings=this.store.bindings.all(),leases=new Map(bindings.map(binding=>[binding.epoch,binding]));
     for(const endpoint of generationEndpoints){
       const binding=endpoint.bindingEpoch?leases.get(endpoint.bindingEpoch):undefined;
       if(binding?.peerId===endpoint.peerId&&!metadata.has(binding.sessionId))metadata.set(binding.sessionId,endpoint.daemon?.forkedFromId);
     }
     const descendant=(thread:CodexThread,id:string)=>{const seen=new Set<string>();let from=thread.forkedFromId;while(from&&!seen.has(from)){if(from===id)return true;seen.add(from);from=metadata.get(from);}return false;};
-    for(const endpoint of old){
+    const known=new Set(old.map(endpoint=>endpoint.peerId)),retained=this.store.endpoints().filter(endpoint=>{
+      if(known.has(endpoint.peerId)||!sameHome(endpoint,domain.configHome)||this.store.bindings.current(endpoint.peerId))return false;
+      const binding=endpoint.bindingEpoch&&leases.get(endpoint.bindingEpoch);
+      const peer=this.store.getPeer(endpoint.peerId),membership=peer&&this.store.cooperationFor(peer.id);
+      if(!peer||!binding||binding.active||binding.sessionId!==peer.sessionId||!membership)return false;
+      const continuity=this.store.setting<DaemonContinuity>('daemonContinuity:'+peer.id);
+      const ended=sameGeneration(endpoint,domain)||!!continuity&&continuity.pairId===membership.id&&continuity.sessionId===peer.sessionId&&
+        continuity.configHome===normalizedHome(domain.configHome)&&continuity.generation===endpoint.procStart&&
+        (membership.kind==='pair'||membership.membershipId===continuity.membershipId);
+      if(ended){
+        known.add(endpoint.peerId);
+        if(!metadata.has(binding.sessionId))metadata.set(binding.sessionId,endpoint.daemon?.forkedFromId);
+      }
+      return ended;
+    });
+    for(const endpoint of [...old,...retained]){
       this.store.faults.sync('daemon_endpoint:'+endpoint.peerId,()=>{
       if(!current())return;
-      const before=this.store.bindings.current(endpoint.peerId);
+      const active=this.store.bindings.current(endpoint.peerId);
+      const before=active??(endpoint.bindingEpoch?leases.get(endpoint.bindingEpoch):undefined);
       if(!before||before.epoch!==endpoint.bindingEpoch)return;
-      if(this.store.peer(endpoint.peerId).enabled===false)return;
       const peer=this.store.peer(endpoint.peerId);if(!peer.sessionId||loaded.has(peer.sessionId))return;
+      if(peer.enabled===false||peer.owner!=='user'||before.sessionId!==peer.sessionId)return;
       const forks=roots.filter(thread=>descendant(thread,peer.sessionId!));
-      const pair=this.store.pairFor(peer.id);
-      if(pair&&forks.length===1){
+      const membership=this.store.cooperationFor(peer.id);
+      if(membership&&forks.length===1){
         const next=forks[0]!,input=daemonRegistration(next,domain),candidates=this.store.peersForSession('codex',next.id);
-        const successor=candidates.flatMap(candidate=>{
+        const successors=candidates.flatMap(candidate=>{
           const binding=this.store.bindings.current(candidate.id);
           if(binding?.sessionId!==next.id||binding.transitioning)return [];
           return this.store.endpoints(candidate.id).filter(route=>route.active&&route.bindingEpoch===binding.epoch&&sameGeneration(route,domain));
-        })[0];
-        if(successor&&!this.store.hasPairHistory(successor.peerId)){
+        });
+        const successor=successors.length===1?successors[0]:undefined;
+        const otherHolder=this.store.endpoints(peer.id).some(route=>route.active&&(!route.daemon||!sameGeneration(route,domain))&&
+          (route.bindingEpoch===undefined||route.bindingEpoch===before.epoch));
+        if(successor&&!otherHolder&&!this.store.hasPairHistory(successor.peerId)&&sameDirectory(peer.cwd,next.cwd)){
           const observed=successor.codexPermissionObservation;
           const evidence=observed?(observed.context===codexEvidenceContext(next.id,successor)?observed.value:undefined):successor.codexPermission??successor.daemon;
           this.store.transaction(()=>{
             this.store.deactivate(peer.id);
             Object.assign(input.endpoint.daemon!,{sandbox:evidence?.sandbox,approval:evidence?.approval,autoReview:evidence?.autoReview});
             this.store.adopt(peer.id,input,successor.peerId);
-            this.store.rotateContext(peer.id,before,'fork');
+            this.store.rotateContext(peer.id,before,'fork',{continuation:true});
             this.store.updatePeer(peer.id,{permission:daemonPermission(evidence??{})});
+            this.store.setSetting('daemonContinuity:'+peer.id,null);
             this.store.event('daemon.fork.inherited',{peerId:peer.id,from:peer.sessionId,sessionId:next.id});
           });return;
         }
       }
-      this.endPeer(peer,endpoint);
+      if(active)this.endPeer(peer,endpoint);
       });
     }
   }
@@ -414,10 +436,11 @@ export class CodexDaemons {
       const {epoch}=endpoint;
       if(!binding||binding.sessionId!==peer.sessionId||binding.epoch!==endpoint.bindingEpoch||!this.store.endpoints(peer.id).some(current=>wakeRoute(current)===wakeRoute(endpoint)))return false;
 
-      if(peer.kind!=='subagent'&&!this.store.bindings.current(peer.id)?.transitioning)this.store.endContext({host:'codex',memberId:peer.id,sessionId:peer.sessionId!,callId:'daemon-end'});this.store.deactivate(peer.id,epoch);this.store.updatePeer(peer.id,{state:'offline'});
+      if(peer.kind!=='subagent'&&!binding.transitioning)this.store.endBoundContext(binding,'unknown',Date.now(),{preserveQuestions:true});
+      this.store.deactivate(peer.id,epoch);this.store.updatePeer(peer.id,{state:'offline'});
       this.store.bindings.save({...binding,active:false});
       this.store.selections.invalidate(peer.id);
-      if(this.store.pairFor(peer.id))closeHostedWindow(this.store,peer,epoch);
+      if(this.store.cooperationFor(peer.id))closeHostedWindow(this.store,peer,epoch);
       return true;
     });
   }

@@ -132,6 +132,41 @@ test('唯一 fork 继承其当前权限，旧 daemon 谱系不能覆盖原生列
   assert.equal(f.store.getPeer(successor.id),undefined);
 });
 
+test('daemon 重启后唯一后继接续多人房间与原成员资格',async t=>{
+  const f=await setup(t),old={...f.domain,procStart:'0'},parent=thread('room-parent'),fork=thread('room-fork',{forkedFromId:parent.id});
+  await f.client.applySnapshot(old,[parent]);
+  const peer=f.store.find('codex',parent.id)!,binding=f.store.bindings.current(peer.id)!;
+  const room=f.store.rooms.create([f.c.id,peer.id,f.store.placeholder('agy',peer.cwd).id]);
+  const membership=f.store.cooperationFor(peer.id)!;
+  await (f.client as any).endDead(f.domain.configHome,f.domain);
+  assert.equal(f.store.bindings.current(peer.id),undefined);
+  await f.client.applySnapshot(f.domain,[fork]);
+  assert.equal(f.store.find('codex',fork.id)?.id,peer.id);
+  assert.equal(f.store.peer(peer.id).parentId,parent.id);
+  assert.equal(f.store.cooperationFor(peer.id)?.id,room.id);
+  assert.equal(f.store.cooperationFor(peer.id)?.membershipId,membership.membershipId);
+  assert.throws(()=>f.store.resolve(actor(peer.id,parent.id,binding)),{code:'stale_context'});
+});
+
+test('daemon 原线程仍加载或有多个后继时，首次发信保留选择',async t=>{
+  const f=fixture(t,{implicit:'on-demand'}),native=await processIdentity(process.pid);
+  const domain:DaemonDomain={configHome:temporary(t),pid:process.pid,procStart:native.startedAt,address:'unix://daemon-fork-hold'};
+  const client=(f.broker as unknown as {daemons:CodexDaemons}).daemons;
+  const parent=thread('hold-parent'),first=thread('first-fork',{forkedFromId:parent.id}),second=thread('second-fork',{forkedFromId:parent.id});
+  await client.applySnapshot(domain,[parent,first]);
+  const root=f.store.find('codex',parent.id)!;f.store.pair(f.c.id,root.id);
+  const send=async(id:string)=>{
+    const peer=f.store.find('codex',id)!,binding=f.store.bindings.current(peer.id)!;
+    return f.broker.dispatch('send',{actor:actor(peer.id,id,binding),message:'等待核验应发给哪个搭档'});
+  };
+  const whileLoaded=await send(first.id) as {reason:string};
+  assert.equal(whileLoaded.reason,'lineage_choice');
+  await client.applySnapshot(domain,[first,second]);
+  const multiple=await send(second.id) as {reason:string};
+  assert.equal(multiple.reason,'lineage_choice');
+  assert.equal(f.claude.created.length,0);assert.equal(f.store.messages().length,0);
+});
+
 test('结束 hook 与卸载扫描交叠仍结束当前线程，不重复解析已切换上下文',async t=>{
   const f=await setup(t);await f.client.applySnapshot(f.domain,[thread('ending')]);
   const peer=f.store.find('codex','ending')!,binding=f.store.bindings.current(peer.id)!,pair=f.store.pair(f.c.id,peer.id),message=f.store.accept(pair,f.c,'原线程结束后保留','end-overlap');

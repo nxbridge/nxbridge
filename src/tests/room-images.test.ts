@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {readFile, writeFile} from 'node:fs/promises';
+import {appendFile, readFile, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import {crc32, deflateSync} from 'node:zlib';
@@ -199,8 +199,38 @@ test('Codex 只从已绑定会话和轮次提取用户输入中带原生编号�
   const images = await readCodexPromptImages(source);
   assert.equal(images[0]?.sourceImageId,'#1');
   assert.deepEqual(images[0]?.data,png());
+  const output = JSON.stringify({type:'response_item',payload:{type:'function_call_output',output:'x'.repeat(6*1024*1024)}})+'\n';
+  for (let index=0;index<9;index++) await appendFile(file,output);
+  assert.deepEqual((await readCodexPromptImages(source, new Set(['#1'])))[0]?.data,png());
+  const fresh = path.join(path.dirname(file),'cold-rollout.jsonl');
+  await writeFile(fresh,await readFile(file));
+  assert.deepEqual((await readCodexPromptImages({...source,transcriptPath:fresh}))[0]?.data,png());
   await assert.rejects(readCodexPromptImages({...source,turnId:'older-turn'}),{code:'image_source_unavailable'});
   await assert.rejects(readCodexPromptImages({...source,sessionId:'another-session'}),{code:'image_source_unavailable'});
+  await appendFile(file,JSON.stringify({type:'event_msg',payload:{type:'task_started',turn_id:'next-turn'}})+'\n');
+  await assert.rejects(readCodexPromptImages(source),{code:'image_source_unavailable'});
+});
+
+test('Codex 同轮图片尚未落盘时保留起点，追加完整记录后即可提取',async t=>{
+  const file=path.join(temporary(t),'rollout.jsonl'),sessionId='session',turnId='turn';
+  const source={transcriptPath:file,sessionId,turnId};
+  const row=(value:unknown)=>JSON.stringify(value)+'\n';
+  const start=row({type:'event_msg',payload:{type:'task_started',turn_id:turnId}});
+  const input=row({type:'response_item',payload:{type:'message',role:'user',content:[
+    {type:'input_text',text:'<image name=[Image #1]>'},
+    {type:'input_image',image_url:'data:image/png;base64,'+png().toString('base64')},
+    {type:'input_text',text:'</image>'},
+  ]}});
+  await writeFile(file,row({type:'session_meta',payload:{id:sessionId}})+start);
+  await assert.rejects(readCodexPromptImages(source),{code:'image_source_unavailable'});
+  await appendFile(file,input.slice(0,-1));
+  await assert.rejects(readCodexPromptImages(source),{code:'image_source_unavailable'});
+  await appendFile(file,'\n'+row({type:'event_msg',payload:{type:'turn_aborted',turn_id:'older'}}));
+  assert.deepEqual((await readCodexPromptImages(source))[0]?.data,png());
+  await appendFile(file,row({type:'event_msg',payload:{type:'thread_rolled_back'}})+input);
+  await assert.rejects(readCodexPromptImages(source),{code:'image_source_unavailable'});
+  await appendFile(file,start+input);
+  assert.deepEqual((await readCodexPromptImages(source))[0]?.data,png());
 });
 
 test('保留引用词法边界和实际模型服务的用户授权范围', () => {

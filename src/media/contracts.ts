@@ -47,6 +47,7 @@ export interface ImageSendSelection {
   selectedRefs: readonly string[];
 
   authorizedForwardRefs?: readonly string[];
+  retainedDraftRefs?: readonly string[];
 }
 
 export interface ImageSnapshotAccess {

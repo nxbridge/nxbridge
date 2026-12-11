@@ -308,6 +308,13 @@ test('超大行投影跨块核验数字、文字和深层容器的完整语法',
   assert.equal(read(open+valid+close.replace('}]','}}')),undefined);
   assert.equal(read('{"type":"response_item","payload":{"type":"reasoning","ty\\u0070e":"function_call_output"}}'),undefined);
   assert.equal(read('{"type":"response_item","payload":{"type":"function_call_output"},"metadata":{"client_authored":null}}'),undefined);
+  assert.deepEqual(read('{"timestamp":"2026-01-01T00:00:00.000Z","payload":{"call_id":"call-1",'+
+    '"internal_chat_message_metadata_passthrough":{"turn_id":"turn-1","content_item_kinds":[]}},'+
+    '"metadata":{"retained_source":{"id":{"turn_id":"turn-2"}},"sampled_through_sequence":37}}'),
+  {timestamp:'2026-01-01T00:00:00.000Z',callId:'call-1',turnId:'turn-1',hasContentItemKinds:true,retainedTurnId:'turn-2',sampledSequence:37});
+  assert.deepEqual(read('{"metadata":{"sampled_through_sequence":9007199254740993}}'),{});
+  assert.deepEqual(read('{"type":"response_item","metadata":{"retained_source":null,"sampled_through_sequence":1,"sampled_through_sequence":2}}'),
+    {type:'response_item'});
 });
 
 for(const shape of ['bad-time','oversize','oversize-broken'] as const)test('迟到采样先核对归属与完整结构再处理时间和体积：'+shape,async t=>{

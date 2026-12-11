@@ -1,5 +1,5 @@
 import { CLAUDE_RULE_CARRIER_MIN_VERSION, MEMBER_RULES_REVISION, classifyModelFamily } from './member-rules.generated.js';
-import { RULE_BLOCK, apiRows, containsRule, memberRule, recoverRuleHistory, rowsAfter, visibleRules } from './member-rule-history.js';
+import { RULE_BLOCK, advanceRuleDisk, apiRows, containsRule, memberRule, retryRuleDisk, rowsAfter, ruleDiskSearch, visibleRules } from './member-rule-history.js';
 
 const PREFIX = 'member-rule-adoption:';
 const keyFor = context => PREFIX + context.sessionId;
@@ -46,16 +46,20 @@ async function load($, context, state) {
     const saved = await $.store.get(keyFor(context));
     if (saved?.revision === MEMBER_RULES_REVISION) {
       state.proof = saved.proof;
-      state.failed = saved.failed;
-      state.retried = saved.retried === true;
-      state.retryFamily = saved.retryFamily;
-      state.retryPending = saved.retryPending === true;
+
+      if (saved.carrierState === 1) {
+        state.failed = saved.failed;
+        state.retried = saved.retried === true;
+        state.retryFamily = saved.retryFamily;
+        state.retryPending = saved.retryPending === true;
+      }
       state.setting = saved.setting;
       if (saved.observed) {
         state.family = saved.family;
         state.observed = true;
       }
-      if (saved.pending && await rowsAfter($, saved.pending.uuid)) {
+
+      if (saved.pending?.uuid) {
         const candidate = memberRule(saved.pending.family, saved.pending.kind === 'full');
         if (candidate) state.pending = { candidate, uuid: saved.pending.uuid, source: saved.pending.source };
       }
@@ -77,7 +81,7 @@ async function stateFor($, context) {
 
 function save($, context, state) {
   const { proof, pending, failed, family, setting, observed, retried, retryPending, retryFamily } = state;
-  const value = { at: Date.now(), revision: MEMBER_RULES_REVISION, proof, failed, family, setting, observed, retried, retryPending, retryFamily,
+  const value = { at: Date.now(), revision: MEMBER_RULES_REVISION, carrierState: 1, proof, failed, family, setting, observed, retried, retryPending, retryFamily,
     ...(pending?.uuid ? { pending: { uuid: pending.uuid, source: pending.source, kind: pending.candidate.kind, family: pending.candidate.family } } : {}) };
   const write = state.writes.then(async () => { try { await $.store.set(keyFor(context), value); } catch {} });
   state.writes = write;
@@ -108,8 +112,59 @@ function included(rows, candidate) {
   return rows.some(row => row.role === 'user' && containsRule(row.content, candidate));
 }
 
+function clearDisk(state) {
+  state.disk?.timer?.cancel();
+  state.disk = undefined;
+}
 
-async function refreshHistory($, context, state, force = false) {
+export function disposeMemberRules(context) {
+  const state = states.get(context);
+  if (!state) return;
+  state.episode++;
+  clearDisk(state);
+}
+
+async function diskBatch($, disk, ranges) {
+  try {
+    const result = await advanceRuleDisk($, disk.search, ranges);
+    if (!disk.restarted && (result.changed || result.grew)) {
+      const { full, latest } = disk.search;
+      disk.search = result.changed ? ruleDiskSearch(full, latest) : retryRuleDisk(disk.search);
+      disk.restarted = true;
+      return { pending: true };
+    }
+    return result;
+  } catch {
+    disk.search.parts.length = 0;
+    return {};
+  }
+}
+
+function scheduleDisk($, context, state, disk) {
+  const episode = state.episode;
+  const current = async () => state.disk === disk && state.episode === episode && await $.session.id() === context.sessionId;
+  disk.timer = $.clock.after(0, async () => {
+    try {
+      if (!await current()) return;
+      const result = await diskBatch($, disk, 4);
+      if (!await current() || state.disk !== disk || state.episode !== episode) return;
+      disk.result = result;
+      if (result.pending) scheduleDisk($, context, state, disk);
+      else {
+        await state.verifying?.promise;
+        if (!await current()) return;
+        const before = context.neutral_rules_revision, gap = context.neutral_rules_gap?.code;
+        await verifyHistory($, context, state, true);
+        if ((before !== context.neutral_rules_revision || gap !== context.neutral_rules_gap?.code) && await current()) {
+          await state.reportRecovery?.();
+        }
+      }
+    } catch {}
+  });
+}
+
+
+async function refreshHistory($, context, state, force, diskRetry) {
   const episode = state.episode;
   if (!force && state.checked) {
     if (!state.fence) return;
@@ -120,59 +175,98 @@ async function refreshHistory($, context, state, force = false) {
     state.retried = state.retryPending = false;
     state.retryFamily = undefined;
     state.firstTried = false;
+    clearDisk(state);
     state.episode++;
     state.checked = false;
     publish(context, state);
   }
   const scope = state.episode, previous = state.proof, previousFence = state.fence;
   const rows = await apiRows($);
-  let proof, uncertain = false, awaitingDisk;
+  const { full, latest } = visibleRules(rows);
+  let proof, after, uncertain = false, awaitingDisk;
   if (previous) {
-    const { full, latest } = visibleRules(rows);
-    if (full?.family === previous.fullFamily && await rowsAfter($, previous.fullRow)) {
+    const retained = full?.family === previous.fullFamily && await rowsAfter($, previous.fullRow);
+    if (retained) {
 
       if (latest === full || latest === state.pending?.candidate && state.pending.uuid) {
         proof = { ...previous, family: full.family, familyRow: previous.fullRow };
-      } else if (latest?.family === previous.family && await rowsAfter($, previous.familyRow)) proof = previous;
+        after = retained;
+      } else if (latest?.family === previous.family) {
+        after = previous.familyRow === previous.fullRow ? retained : await rowsAfter($, previous.familyRow);
+        if (after) proof = previous;
+      }
     }
   }
-  if (!proof) ({ proof, uncertain, awaitingDisk } = await recoverRuleHistory($, rows));
-  const after = proof && await rowsAfter($, proof.familyRow);
-  if (proof && !after) { proof = undefined; uncertain = true; awaitingDisk = true; }
+  if (scope !== state.episode || state.proof !== previous || state.fence !== previousFence) return;
+  let disk;
+  if (!proof && full) {
+    disk = state.disk;
+    if (disk?.search.full !== full || disk.search.latest !== latest) {
+      clearDisk(state);
+      disk = state.disk = { search: ruleDiskSearch(full, latest) };
+      disk.result = await diskBatch($, disk, 1);
+    } else if (diskRetry && !disk.result.pending) {
+      disk = state.disk = { search: retryRuleDisk(disk.search) };
+      disk.result = await diskBatch($, disk, 1);
+    }
+    proof = disk.result?.proof;
+    uncertain = awaitingDisk = !proof;
+  } else {
+    clearDisk(state);
+    uncertain = !proof && rows.length >= 4096;
+  }
+  if (proof && !after) {
+    after = await rowsAfter($, proof.familyRow);
+    if (!after || proof.fullRow !== proof.familyRow && !await rowsAfter($, proof.fullRow)) {
+      proof = after = undefined;
+      uncertain = awaitingDisk = true;
+    }
+  }
   const tail = !proof ? await $.session.messages({ last: 1 }) : undefined;
+  if (await $.session.id() !== context.sessionId) return;
   if (scope !== state.episode || state.proof !== previous || state.fence !== previousFence) return;
   state.proof = proof;
   state.uncertain = uncertain;
-  if (awaitingDisk && state.diskRetryEpisode !== scope) state.retryDiskAfterTurn = true;
+  state.retryDiskAfterTurn = awaitingDisk && state.diskRetryEpisode !== scope;
   state.hadAssistant = rows.some(row => row.role === 'assistant');
   state.checked = true;
   state.fence = after?.at(-1)?.uuid ?? proof?.familyRow ?? (Array.isArray(tail) ? tail.at(-1)?.uuid : undefined);
   if (proof) state.failed = state.failed === proof.family ? undefined : state.failed;
   publish(context, state);
+  if (disk?.result?.pending && !disk.timer && state.disk === disk) scheduleDisk($, context, state, disk);
+  if (proof && proof !== previous) await save($, context, state);
 }
 
-async function verifyHistory($, context, state, force) {
-  const { proof, fence } = state;
-  try { await refreshHistory($, context, state, force); }
-  catch {
-    if (state.proof === proof && state.fence === fence) {
-      state.checked = false;
-      state.uncertain = true;
+async function verifyHistory($, context, state, force, diskRetry) {
+  if (state.verifying?.episode === state.episode) return state.verifying.promise;
+  const check = { episode: state.episode };
+  state.verifying = check;
+  check.promise = (async () => {
+    const { proof, fence } = state;
+    try { await refreshHistory($, context, state, force, diskRetry); }
+    catch {
+      if (state.verifying === check && state.episode === check.episode && state.proof === proof && state.fence === fence) {
+        state.checked = false;
+        state.uncertain = true;
+      }
     }
-  }
-  return publish(context, state);
+    return publish(context, state);
+  })();
+  try { return await check.promise; }
+  finally { if (state.verifying === check) state.verifying = undefined; }
 }
 
 export async function checkIdleMemberRules($, context) {
   const state = await stateFor($, context);
-  if (state.supported && state.checked && state.proof && state.fence) await verifyHistory($, context, state, false);
+  if (state.supported && (!state.checked || state.proof && state.fence)) await verifyHistory($, context, state, false);
 }
 
 
-export async function observeMemberRulesModel($, context, knownModel, resolved = false) {
+export async function observeMemberRulesModel($, context, knownModel, resolved = false, reportRecovery) {
   const before = context.neutral_rules_revision, gap = context.neutral_rules_gap?.code;
   const state = await stateFor($, context);
   if (!state.supported) return publish(context, state);
+  if (reportRecovery) state.reportRecovery = reportRecovery;
   const serial = ++state.modelRead;
   let model = knownModel;
   let modelChanged = false;
@@ -228,11 +322,13 @@ async function prepareLive($, context, source, turnId) {
   await observeMemberRulesModel($, context);
   if (state.pending) return undefined;
   await verifyHistory($, context, state, state.retryPending);
-  if (state.retryPending && (state.uncertain || state.proof?.family === state.family)) {
+  if (state.retryPending && state.proof?.family === state.family) {
     state.retryPending = false;
     await save($, context, state);
   }
-  if (!state.observed || state.pending || state.uncertain || state.failed === state.family || state.proof?.family === state.family) return undefined;
+
+  if (!state.observed || !state.checked || state.pending || state.disk?.result?.pending && !state.disk.allowCarrier ||
+    state.failed === state.family || state.proof?.family === state.family) return undefined;
   const pending = reserve(state, source, turnId);
   if (pending.retry) await save($, context, state);
   return state.pending === pending ? pending : undefined;
@@ -267,7 +363,10 @@ async function settleAbsentCarrier($, context, state, pending) {
     if (included(rows, pending.candidate)) {
       state.checked = false;
       await verifyHistory($, context, state, true);
-      if (state.proof?.family !== pending.candidate.family) state.failed = pending.candidate.family;
+      if (state.proof?.family !== pending.candidate.family) {
+        if (state.retried) state.failed = pending.candidate.family;
+        else state.retryPending = true;
+      }
     } else if (state.retried) state.failed = pending.candidate.family;
     else state.retryPending = true;
     await save($, context, state);
@@ -320,12 +419,17 @@ export async function confirmMemberRulesStep($, context, event) {
           state.failed = undefined;
           state.uncertain = false;
           state.pending = undefined;
+          state.retryDiskAfterTurn = false;
+          clearDisk(state);
           await save($, context, state);
         } else if (bodyEntered) {
           state.pending = undefined;
           state.checked = false;
           await verifyHistory($, context, state, true);
-          if (state.proof?.family !== pending.candidate.family) state.failed = pending.candidate.family;
+          if (state.proof?.family !== pending.candidate.family) {
+            if (state.retried) state.failed = pending.candidate.family;
+            else state.retryPending = true;
+          }
           await save($, context, state);
         } else if (pending.source === 'first' && !pending.uuid) {
 
@@ -362,19 +466,24 @@ export async function finishMemberRulesTurn($, context, turnId) {
     if (!pending.awaitingInput) await settleAbsentCarrier($, context, state, pending);
   }
   if (pending?.uuid) try {
-    if (!await rowsAfter($, pending.uuid) && state.pending === pending &&
-      !included(await apiRows($), pending.candidate) && state.pending === pending) {
-      state.pending = undefined;
-      state.failed = undefined;
-      await save($, context, state);
+    if (!await rowsAfter($, pending.uuid) && state.pending === pending) {
+      const rows = await apiRows($);
+      if (state.pending === pending) {
+        state.pending = undefined;
+        state.failed = undefined;
+        if (included(rows, pending.candidate)) await verifyHistory($, context, state, true);
+        await save($, context, state);
+      }
     }
   } catch {}
-  if (state.retryDiskAfterTurn) {
+  if (state.disk?.result?.pending) {
+
+    state.disk.allowCarrier = true;
+  } else if (state.retryDiskAfterTurn) {
 
     state.retryDiskAfterTurn = false;
     state.diskRetryEpisode = state.episode;
-    await verifyHistory($, context, state, true);
-    if (state.proof) await save($, context, state);
+    await verifyHistory($, context, state, true, true);
   }
   publish(context, state);
   return before !== context.neutral_rules_revision || gap !== context.neutral_rules_gap?.code;
@@ -385,6 +494,7 @@ export async function compactMemberRules($, context, autoTurn) {
   if (!state.supported) return false;
   state.episode++;
   state.checked = state.firstTried = state.uncertain = false;
+  clearDisk(state);
   state.retryDiskAfterTurn = false;
   state.retried = state.retryPending = false;
   state.retryFamily = undefined;

@@ -43,6 +43,20 @@ test('房间投影按实际等待和归属排序，跳过原生表单，保留�
   assert.match(recovery.zh,/nxbridge room leave --room room-key --member c1/);
 });
 
+test('房间续接修复保留操作元数据，原生审批优先，暂停时仍列出修复提示',()=>{
+  const room={id:'room',paused:true},self={member_id:'self',name:'Claude',address:'claude',host:'claude',state:'ready',enabled:true} as const;
+  const continuation={member_id:self.member_id,owner:'user' as const,code:'continuation_pair_conflict',
+    repair_command:'nxbridge pair --claude self --codex original --replace',zh:'请换回原搭档。',en:'Switch to the original partner.'};
+  const status=projectStatus({room,selfId:self.member_id,members:[self],continuation});
+  assert.deepEqual(status.problems[0],continuation);
+  assert.match(status.status_bar.user??'',/^请换回原搭档/);
+  const codex={member_id:'codex',name:'Codex',address:'codex',host:'codex',state:'needsHuman',enabled:true,
+    delivery_wait:{host:'codex',member_id:'codex',session_id:'session',name:'Codex',state:'needs_human',pending:1,message:'等待原生审批。'}} as const;
+  const awaiting=projectStatus({room,selfId:self.member_id,members:[self,codex],continuation});
+  assert.match(awaiting.status_bar.user??'',/等待原生审批/);
+  assert.ok(awaiting.problems.includes(continuation));
+});
+
 test('原生额度暂停进入统一状态行，覆盖重复的失败说明，Gemini 保留自己的暂停行',()=>{
   const now=Date.now(),pause={kind:'quota',scope:'account',resumeAt:now+7*86400000,heldCount:3} as const;
   const member={member_id:'x',name:'Codex',address:'codex',host:'codex',owner:'nxbridge',state:'ready',enabled:true,

@@ -124,6 +124,120 @@ test('结果在父模型最后一步后到达仍唤醒，已有后续模型输�
   });
 });
 
+test('长父轮次在 Stop 的首个扫描批次后保持唤醒占用，后续观察自动结清',async t=>{
+  const f=await observedChild(t);
+  f.append({type:'response_item',payload:{type:'message',role:'user',content:[{type:'input_text',
+    text:'<subagent_notification>\n{"agent_path":"child","status":{"completed":"结果"}}\n</subagent_notification>'}],
+    internal_chat_message_metadata_passthrough:{content_item_kinds:['multi_agent.subagent_notification']}}});
+  f.append({type:'response_item',payload:{type:'message',role:'assistant',content:[{type:'output_text',text:'父轮次已读取'}]}});
+  const padding=JSON.stringify({type:'response_item',payload:{type:'function_call_output',output:'x'.repeat(9*1024*1024)}})+'\n';
+  appendFileSync(f.file,padding);
+  await f.hook('Stop',{turn_id:'parent',transcript_path:f.file});
+  f.store.updatePeer(f.x.id,{state:'ready'});
+  assert.equal(f.ledger.blocked(f.peer()),true);
+  await f.signal();
+  assert.equal(f.counts().native,0);
+  for(let attempt=0;f.ledger.status(f.peer())&&attempt<100;attempt++)await f.observe();
+  assert.equal(f.ledger.status(f.peer()),undefined);
+  assert.equal(f.ledger.blocked(f.peer()),false);
+  await f.signal();
+  assert.equal(f.counts().native,0);
+});
+
+test('Stop 补查至未写完的尾行时保留轮次与子任务唤醒边界，续写后自动结清',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,11)});
+  const f=await observedChild(t);
+  f.append({type:'response_item',payload:{type:'message',role:'user',content:[{type:'input_text',
+    text:'<subagent_notification>\n{"agent_path":"child","status":{"completed":"结果"}}\n</subagent_notification>'}],
+    internal_chat_message_metadata_passthrough:{content_item_kinds:['multi_agent.subagent_notification']}}});
+  f.append({type:'response_item',payload:{type:'function_call_output',output:'x'.repeat(9*1024*1024)}});
+  appendFileSync(f.file,JSON.stringify({type:'response_item',payload:{type:'message',role:'assistant',content:[{type:'output_text',text:'已读取'}]}}));
+  await f.hook('Stop',{turn_id:'parent',transcript_path:f.file});
+  f.store.updatePeer(f.x.id,{state:'ready'});
+  assert.equal(f.ledger.blocked(f.peer()),true);
+  assert.equal(f.ledger.status(f.peer())?.unconfirmed,1);
+  await f.signal();
+  assert.equal(f.counts().native,0);
+  for(let attempt=0;f.ledger.blocked(f.peer())&&attempt<100;attempt++){
+    await f.observe();
+    t.mock.timers.tick(HEALTH_UNVERIFIED_MS+1);
+  }
+  assert.equal(f.ledger.blocked(f.peer()),false,'长期不完整尾行不占用普通投递');
+  await f.signal();
+  assert.equal(f.counts().native,0,'不完整尾行不能否定可能已落盘的子结果读取');
+  appendFileSync(f.file,'\n');
+  await f.observe();
+  assert.equal(f.ledger.status(f.peer()),undefined,'换行后仍能使用准确 Stop 轮次结算');
+});
+
+test('首次周期观察遇到同轮未完成采样时暂缓独立唤醒，追加后自动结清',async t=>{
+  const f=await observedChild(t);
+  f.store.setSetting('codexTranscript:'+f.x.id,{sessionId:'x',file:f.file});
+  f.result();
+  appendFileSync(f.file,JSON.stringify({type:'response_item',metadata:{sampled_through_sequence:10},
+    payload:{type:'reasoning',internal_chat_message_metadata_passthrough:{turn_id:'parent'}}}));
+  await f.broker.observeCodexHistory(f.peer());
+  assert.equal(f.ledger.blocked(f.peer()),true);
+  assert.equal(f.ledger.status(f.peer())?.unconfirmed,1);
+  await f.signal();
+  assert.equal(f.counts().native,0);
+  appendFileSync(f.file,'\n');
+  await f.broker.observeCodexHistory(f.peer());
+  assert.equal(f.ledger.status(f.peer()),undefined);
+  await f.signal();
+  assert.equal(f.counts().native,0);
+});
+
+test('周期观察遇到损坏尾行时继续保留受影响结果，原生回滚后恢复首次唤醒',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,11)});
+  const f=await observedChild(t);
+  f.store.setSetting('codexTranscript:'+f.x.id,{sessionId:'x',file:f.file});
+  f.result();
+  appendFileSync(f.file,'{"type":');
+  await f.broker.observeCodexHistory(f.peer());
+  assert.equal(f.ledger.blocked(f.peer()),true);
+  appendFileSync(f.file,'\n');
+  f.end();
+  await f.broker.observeCodexHistory(f.peer());
+  assert.equal(f.ledger.status(f.peer())?.unconfirmed,1);
+  t.mock.timers.tick(HEALTH_UNVERIFIED_MS+1);
+  await f.broker.observeCodexHistory(f.peer());
+  assert.equal(f.ledger.blocked(f.peer()),false);
+  assert.equal(f.ledger.pending(f.peer()),false);
+  await f.signal();
+  assert.equal(f.counts().native,0);
+  f.append({type:'event_msg',payload:{type:'thread_rolled_back'}});
+  await f.broker.observeCodexHistory(f.peer());
+  assert.equal(f.ledger.pending(f.peer()),true);
+  await f.signal();
+  assert.equal(f.counts().native,1);
+});
+
+test('旧结果宽限期结束后，周期补证仍暂缓新增子任务的独立唤醒',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,11)});
+  const f=await observedChild(t);
+  f.store.setSetting('codexTranscript:'+f.x.id,{sessionId:'x',file:f.file});
+  appendFileSync(f.file,'{"type":');
+  await f.broker.observeCodexHistory(f.peer());
+  t.mock.timers.tick(HEALTH_UNVERIFIED_MS+1);
+  assert.equal(f.ledger.blocked(f.peer()),false);
+  appendFileSync(f.file,'\n');
+  await f.child('later','later-run',f.file);
+  f.append({type:'response_item',payload:{type:'function_call_output',output:'x'.repeat(9*1024*1024)}});
+  f.end();
+  await f.broker.observeCodexHistory(f.peer());
+  assert.equal(f.ledger.blocked(f.peer()),false,'旧宽限期结束后普通投递仍可继续');
+  assert.equal(f.ledger.status(f.peer())?.unconfirmed,2);
+  assert.deepEqual(f.ledger.forwardChildren(f.peer()).pending,[]);
+  await f.signal();
+  assert.equal(f.counts().native,0);
+  for(let attempt=0;!f.ledger.pending(f.peer())&&attempt<100;attempt++)await f.broker.observeCodexHistory(f.peer());
+  assert.deepEqual(f.ledger.forwardChildren(f.peer()).pending,['later-run']);
+  await f.signal();
+  await f.signal();
+  assert.equal(f.counts().native,1,'只有扫描完整的新结果触发一次独立唤醒');
+});
+
 test('连接失去订阅时独立核验继续工作，继续与精确已读分别结算且保留迟到的新完成项',async t=>{
   const f=setup(t),file=path.join(temporary(t),'continued.jsonl'),row=(value:unknown)=>JSON.stringify({timestamp:new Date().toISOString(),...(value as object)})+'\n';
   const append=(value:unknown)=>appendFileSync(file,row(value),'utf8');
@@ -147,7 +261,7 @@ test('连接失去订阅时独立核验继续工作，继续与精确已读分�
   await f.child('late','late-run',file);
   await observing;
   assert.equal(f.ledger.status(f.peer())?.unconfirmed,1);
-  assert.deepEqual(f.ledger.forwardChildren(f.peer()).pending,['late-run'],'异步取证不能覆盖期间新到的完成项');
+  assert.deepEqual(f.ledger.forwardChildren(f.peer()).pending,[],'期间新到的完成项也等自己的证据批次');
   append({type:'event_msg',payload:{type:'item_completed',thread_id:'x',turn_id:'parent',item:{type:'SubAgentActivity',kind:'completed',id:'subagent-completed-late-run',agent_thread_id:'late',agent_path:'/root/late'}}});
   append({type:'inter_agent_communication_metadata',payload:{trigger_turn:false}});
   append({type:'response_item',metadata:{history_sequence:10},payload:{type:'agent_message',author:'/root/late',recipient:'/root',content:[{type:'input_text',text:'Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/late\nPayload:\n迟到的任务完成'}],internal_chat_message_metadata_passthrough:{turn_id:'parent',content_item_metadata:[{provenance:{type:'tool',namespace:'collaboration'}}]}}});
@@ -196,7 +310,7 @@ test('已看到结果后的工具活动只临时抑制提醒，父轮次结束�
   await f.observe();await f.signal();assert.equal(f.counts().native,1,'已经提交的首次唤醒不能因终态重放');
 });
 
-test('临时尾行不撤销新鲜观察，十五分钟没有新进展后会恢复提醒和唤醒资格',async t=>{
+test('临时尾行保留新鲜观察，进展过期后仍等覆盖补齐再恢复唤醒',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,10,26,20)});
   const f=await observedChild(t);f.result();f.tool();await f.observe();
   appendFileSync(f.file,'{"type":','utf8');await f.observe();
@@ -204,10 +318,14 @@ test('临时尾行不撤销新鲜观察，十五分钟没有新进展后会恢�
   const actor={host:'claude' as const,sessionId:'c',callId:'partial-status'};
   assert.equal((f.broker.status(actor) as any).partner.childCompletions.hold.observing,true);
   t.mock.timers.tick(SUBAGENT_PROGRESS_STALE_MS+1);
-  assert.equal(f.ledger.running(f.peer()),false);assert.equal(f.ledger.pending(f.peer()),true);
+  assert.equal(f.ledger.running(f.peer()),false);assert.equal(f.ledger.pending(f.peer()),false);
   const status=f.broker.status(actor) as any;
   assert.equal(status.partner.childCompletions.hold.observing,undefined);
   assert.ok(status.integrationIssues.some((issue:any)=>issue.code==='subagent_completion_held'));
+  await f.signal();assert.equal(f.counts().native,0);
+  appendFileSync(f.file,'"event_msg","payload":{"type":"task_complete","turn_id":"parent"}}\n');
+  await f.observe();
+  assert.equal(f.ledger.pending(f.peer()),true);
   await f.signal();assert.equal(f.counts().native,1);
 });
 

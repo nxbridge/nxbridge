@@ -2,6 +2,13 @@ export class BridgeError extends Error {
   constructor(public code: string, message: string) { super(message); this.name = 'BridgeError'; }
 }
 
+const repairFields=['repair_command','previous_member','current_member','original_partner'] as const;
+export type RepairFields=Partial<Record<typeof repairFields[number],string>>;
+export function continuationRepairFields(error:unknown):RepairFields{
+  const detail=(error??{}) as Record<string,unknown>;
+  return Object.fromEntries(repairFields.flatMap(key=>typeof detail[key]==='string'?[[key,detail[key]]]:[]));
+}
+
 export class DeliveryError extends BridgeError {
   constructor(code: string, message: string, public uncertain = false) { super(code, message); }
 }

@@ -29,7 +29,7 @@ import {currentMemberEndpoint} from './member-facts.js';
 import {currentRoomReplyNotices,isRoomReplyOwed} from './reply-duties.js';
 import {assertClaudeSession} from '../../hosts/claude/claude-session.js';
 import {canonicalPipe} from '../../hosts/claude/claude-inbox.js';
-import {claudeReceiptCursor,readClaudeRoomEvidence,type ClaudeReceiptCursor,type ClaudeReceiptFrame} from '../../hosts/claude/claude-room-evidence.js';
+import {captureClaudeReceiptFloor,claudeReceiptCursor,readClaudeRoomEvidence,type ClaudeReceiptCursor,type ClaudeReceiptFloor,type ClaudeReceiptFrame} from '../../hosts/claude/claude-room-evidence.js';
 import {sameDirectory} from '../../shared/files.js';
 import {claudePermissionClass} from '../../hosts/claude/claude-inbound.js';
 
@@ -105,6 +105,10 @@ const sameEndpoint=(a:Endpoint,b:Endpoint)=>a.epoch===b.epoch&&a.address===b.add
 const closeClaim=()=>new DeliveryError('room_claim_changed','房间收件记录已改变，未提交原文。');
 const batchKey=(anchor:string)=>'roomBatch:'+anchor;
 const receiptIndexKey=(tokenId:string)=>'roomReceipt:'+tokenId;
+const claudeFloorKey=(peerId:string)=>'claudeReceiptFloor:'+peerId;
+const claudeReceiptScope=(route:Route,binding:{key:string;epoch:string})=>JSON.stringify([route.membershipId,route.peer.sessionId,
+  binding.key,binding.epoch,route.endpoint.epoch,route.endpoint.nativeSession?.transcriptPath,route.endpoint.configHome]);
+interface SavedClaudeReceiptFloor {scope:string;floor:ClaudeReceiptFloor}
 interface RoomReceiptIndex {anchor:string;membershipId:string}
 const matchesOrderedIds=(claims:readonly Attempt[],ids:readonly string[])=>
   ids.length===claims.length&&ids.every((id,index)=>{
@@ -477,15 +481,23 @@ export class RoomRuntime {
 
         return false;
       }
+      const transcript=endpoint.nativeSession?.transcriptPath,configHome=endpoint.configHome,sessionId=peer.sessionId!;
+      const hasOutstanding=()=>this.store.rooms.unsettledSince(membershipId)!==undefined||!!this.ports.pendingNoticeReceipts?.(roomId,peer.id)?.size;
+      const floor=transcript&&configHome&&!hasOutstanding()?await captureClaudeReceiptFloor(transcript,configHome,sessionId):undefined;
+      if(!guard())return false;
 
       const accepted=this.store.transaction(()=>{
+        const binding=this.store.bindings.current(peer.id),start=floor&&binding?.active&&!binding.transitioning&&
+          binding.sessionId===sessionId&&binding.epoch===endpoint.bindingEpoch&&!hasOutstanding()?claudeReceiptScope(route,binding):undefined;
         const offered=anchor?signals.slice(0,2):dutyId?[signal!]:[signal!,...signals.filter(value=>value.id!==signal!.id)].slice(0,2);
         const prepared=this.prepareNotices(route,offered.map(value=>value.id),this.store.peer(peer.id).state==='ready',
           dutyId?notice=>notice.id===dutyId&&isRoomReplyOwed(notice):undefined);
         if(!anchor&&prepared[0]?.id!==token.anchor||!this.hasPendingWork(peer.id)&&!prepared.some(notice=>notice.wake)){
           this.settleNotices(route,prepared,'pending');return;
         }
-        return{claims:this.claimBatch(route,copies,token,'claude',prepared.map(value=>value.id)),prepared};
+        const claims=this.claimBatch(route,copies,token,'claude',prepared.map(value=>value.id));
+        if(start&&floor)this.store.setSetting(claudeFloorKey(peer.id),{scope:start,floor} satisfies SavedClaudeReceiptFloor);
+        return{claims,prepared};
       });
       if(!accepted)return false;
       prepared=accepted.prepared;claims=accepted.claims;
@@ -666,7 +678,7 @@ export class RoomRuntime {
     }
     const {roomId,membershipId}=route,sessionId=route.peer.sessionId!;
     const notices=this.ports.pendingNoticeReceipts?.(roomId,peer.id);
-    const scope=JSON.stringify([membershipId,sessionId,binding.key,binding.epoch,endpoint.epoch,transcript,configHome]);
+    const scope=claudeReceiptScope(route,binding),key=claudeFloorKey(peer.id);
     let slot=this.claudeCursors.get(peer.id);
     if(slot?.scope!==scope){this.claudeCursors.delete(peer.id);slot=undefined;}
     if(!slot?.proofs.length&&this.store.rooms.unsettledSince(membershipId)===undefined&&!notices?.size){
@@ -698,7 +710,9 @@ export class RoomRuntime {
       if(unsettled||batch.notices?.some(id=>pendingNotices?.has(id)))return token;
     };
 
-    if(!slot.proofs.length)slot.proofs=await readClaudeRoomEvidence(slot.cursor,transcript,configHome,sessionId,frame=>!!verified(frame,notices));
+    const saved=this.store.setting<SavedClaudeReceiptFloor>(key);
+    const floor=saved?.scope===scope?saved.floor:undefined;
+    if(!slot.proofs.length)slot.proofs=await readClaudeRoomEvidence(slot.cursor,transcript,configHome,sessionId,frame=>!!verified(frame,notices),floor);
     if(!current()){this.claudeCursors.delete(peer.id);return false;}
     const freshNotices=slot.proofs.length?this.ports.pendingNoticeReceipts?.(roomId,peer.id):undefined;
     while(slot.proofs.length){
@@ -707,6 +721,14 @@ export class RoomRuntime {
       if(token)this.observed(route.peer,{messageId:token.anchor,roomReceipt:token,itemId:hit.itemId},
         {sessionId,epoch:endpoint.epoch,nativeAppend:true,wholeBatch:true,strictBatch:true,messageIds:hit.ids});
       slot.proofs.shift();
+    }
+    const next=slot.cursor.floor,latest=this.store.setting<SavedClaudeReceiptFloor>(key);
+
+    if(next&&JSON.stringify(next)!==JSON.stringify(floor)&&JSON.stringify(saved)===JSON.stringify(latest))
+      this.store.setSetting(key,{scope,floor:next} satisfies SavedClaudeReceiptFloor);
+    if(slot.cursor.recovery!==undefined||slot.cursor.offset<slot.cursor.size){
+
+      setImmediate(()=>{if(this.claudeCursors.get(peer.id)===slot)void this.reconcile(peer);});
     }
     this.store.faults.recovered('room_receipts:'+peer.id);
     return true;

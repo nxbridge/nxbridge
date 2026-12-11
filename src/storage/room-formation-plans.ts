@@ -29,6 +29,13 @@ export class RoomFormationPlans {
     return row?JSON.parse(String(row.data)) as T:undefined;
   }
 
+  draftByCall<T extends RoomFormationRow>(peerId:string,sessionId:string,epoch:string|undefined,callId:string):T|undefined{
+    const row=statement(this.db,`SELECT data FROM pair_selections WHERE peer_id=? AND ${formationRow}
+      AND json_extract(data,'$.draft.actor.sessionId')=? AND json_extract(data,'$.draft.actor.callId')=?
+      AND COALESCE(json_extract(data,'$.draft.actor.binding.epoch'),'')=? ORDER BY rowid DESC LIMIT 1`).get(peerId,sessionId,callId,epoch??'');
+    return row?JSON.parse(String(row.data)) as T:undefined;
+  }
+
   pending<T extends RoomFormationRow>(peerId:string,scope:string):T|undefined{
     const row=statement(this.db,`SELECT data FROM pair_selections WHERE peer_id=? AND status='pending' AND ${formationRow}
       AND json_extract(data,'$.scope')=? ORDER BY rowid DESC LIMIT 1`).get(peerId,scope);

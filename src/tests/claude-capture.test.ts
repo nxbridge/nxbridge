@@ -111,7 +111,7 @@ for(const entry of ['identity','discover','capture'] as const)test('原生登记
       })});
       assert.equal(result.record.sessionId,f.record.sessionId);assert.equal(result.pid,f.identity.pid);
     }else if(entry==='discover')assert.equal((await f.adapter.discover(f.record.sessionId,f.peer.id))?.endpoint.pid,f.identity.pid);
-    else assert.equal((await captureNativeProcess(f.proof,f.agent)).native?.startedAt,f.identity.startedAt);
+    else assert.equal((await captureNativeProcess(f.proof,f.agent,undefined,performance.now()+2000)).native?.startedAt,f.identity.startedAt);
     assert.ok(reads>=2);assert.equal(liveProcess(f.identity.pid),true);
     if(entry!=='discover')assert.equal(nativeOwnership(f.home,f.peer.id)?.id,f.proof.id);
   }finally{clearTimeout(timer);t.mock.restoreAll();syncBuiltinESMExports();}
@@ -165,7 +165,7 @@ test('登记补写等待期间已交给用户的后台不能再被认领',async 
     return Reflect.apply(read,fs,[file,...args]);
   }) as typeof read);syncBuiltinESMExports();
   try{
-    await assert.rejects(captureNativeProcess(f.proof,f.agent,()=>{observed=true;}),{code:'process_record_changed'});
+    await assert.rejects(captureNativeProcess(f.proof,f.agent,()=>{observed=true;},performance.now()+2000),{code:'process_record_changed'});
     assert.equal(observed,false);assert.deepEqual(nativeOwnership(f.home,f.peer.id),released);assert.equal(liveProcess(f.identity.pid),true);
   }finally{clearTimeout(timer);t.mock.restoreAll();syncBuiltinESMExports();}
 });
@@ -255,6 +255,99 @@ function stopGeneration(proof:NativeOwnership):Extract<ClaudeReleaseGeneration,{
     handle:proof.handle!,native:proof.native!,bootId:proof.bootId};
 }
 
+type RetirementTestRow={id?:string;sessionId:string;kind:string;state:string;pid?:number;status?:string};
+const retiredHistory=(f:Awaited<ReturnType<typeof fixture>>):RetirementTestRow=>
+  ({id:f.agent.id,sessionId:f.agent.sessionId,kind:'background',state:'done'});
+const registerSupervisor=(home:string,identity:Awaited<ReturnType<typeof processIdentity>>)=>
+  atomicJson(path.join(home,'daemon.status.json'),{supervisorPid:identity.pid,supervisorProcStart:identity.procStartFt??identity.procStart});
+
+test('已确认停止的历史条目只在原管理器、唯一预约和全部代次退出时结算',async t=>{
+  const f=await fixture(t),late=await fixture(t),supervisor=await processIdentity(process.pid);
+  registerSupervisor(f.home,supervisor);
+  const peer={...f.peer,sessionId:f.proof.sessionId!},generation=stopGeneration(f.proof),history=retiredHistory(f);
+  const live={...f.agent,state:'done'},expected={pid:supervisor.pid,startedAt:supervisor.startedAt};
+  let agents:RetirementTestRow[]|undefined=[live],stops=0,acknowledged=0,settled=0;
+  let successorReads:number|undefined;
+  Object.assign(f.adapter,{
+    officialNativeInventory:async(_scope:unknown,observed:unknown)=>{
+      if(successorReads!==undefined&&++successorReads===2)agents=[{...live,pid:process.ppid}];
+      return agents&&{agents,supervisor:observed,launch:{}};
+    },
+    stopOfficialNativeReservation:async(_reservation:unknown,_launch:unknown,guard:()=>void)=>{
+      assert.equal(++stops,1);guard();await releaseOwnedProcess(f.processProof);
+      agents=undefined;
+    },
+  });
+  const release=()=>f.adapter.release(peer,undefined,{generation,guard:()=>{},observeStopOnly:acknowledged>0,
+    acknowledgeStop:()=>{
+      acknowledged++;
+      assert.deepEqual(nativeOwnership(f.home,peer.id)?.stopReceipt,{
+        launchId:generation.launchId,handle:generation.handle,sessionId:generation.sessionId,configHome:generation.configHome,
+        native:generation.native,supervisor:expected,
+      });
+    },
+    settled:receipt=>{
+      settled++;f.adapter.cleanupNativeRetirement(peer.id,generation,receipt!,()=>{});
+    },
+  });
+  const pending=()=>assert.rejects(release(),{code:'claude_native_retirement_waiting'});
+  await pending();
+  assert.equal(acknowledged,1);await assertExited(f);
+  for(const rows of [[{...history,pid:f.identity.pid}],[{...history,status:'idle'}],[history,{...history,id:'另一个 handle',state:'stopped'}]]){
+    agents=rows;await pending();
+  }
+  agents=[history];
+  registerSupervisor(f.home,late.identity);
+  await pending();
+  registerSupervisor(f.home,supervisor);
+  const owned=await recordOwnedProcess(f.home,{role:'claude-native',identity:late.identity,peerId:peer.id,
+    sessionId:generation.sessionId,configHome:f.home,handle:generation.handle,proof:{kind:'native-session',launchId:generation.launchId}});
+  await pending();
+  assert.equal(settled,0);assert.equal(stops,1);
+  assert.equal(await ownedProcessState(late.identity),'alive');
+  await releaseOwnedProcess(late.processProof);
+
+  successorReads=0;
+  await pending();
+  assert.equal(successorReads,2);assert.equal(settled,0);assert.equal(stops,1);
+  successorReads=undefined;agents=[history];
+  await release();
+  assert.equal(settled,1);assert.equal(nativeOwnership(f.home,peer.id),undefined);
+  assert.ok(!ownedProcesses(f.home).records.some(record=>record.id===owned.id));
+});
+
+test('离线回收不从空 PID 的历史条目推断停止，已有精确回执时重启后可继续核验',async t=>{
+  const f=await fixture(t),supervisor=await processIdentity(process.pid),history=retiredHistory(f);
+  registerSupervisor(f.home,supervisor);
+  let agents:RetirementTestRow[]|undefined=[history],stops=0;
+  t.mock.method(ClaudeAdapter.prototype as any,'officialNativeInventory',async(_scope:unknown,observed:unknown)=>{
+    if(stops)assert.ok(nativeOwnership(f.home,f.peer.id)?.stopReceipt,'读取停止后的清单前必须保存回执');
+    return agents&&{agents,supervisor:observed,launch:{}};
+  });
+  t.mock.method(ClaudeAdapter.prototype as any,'stopOfficialNativeReservation',async(_reservation:unknown,_launch:unknown,guard:()=>void)=>{
+    assert.equal(++stops,1);guard();await releaseOwnedProcess(f.processProof);agents=undefined;
+  });
+  const release=()=>releaseOwnedOfflineStatus(f.home,{...DEFAULT_CONFIG,claudeHome:f.home});
+
+  const dead={...f.proof,native:{pid:f.identity.pid,startedAt:'原进程代次已结束'}};
+  saveNativeOwnership(dead);
+  assert.equal((await release()).pending,true);
+  assert.deepEqual(nativeOwnership(f.home,f.peer.id),dead);assert.equal(stops,0);
+  saveNativeOwnership(f.proof);
+  agents=[{...f.agent,state:'done'}];
+  assert.equal((await release()).pending,true);await assertExited(f);
+  const stopped=nativeOwnership(f.home,f.peer.id)!;
+  assert.equal(stopped.stopReceipt?.launchId,f.proof.id);
+  agents=[{...history,pid:f.identity.pid}];
+  assert.equal((await release()).pending,true);assert.equal(stops,1);
+  agents=[history];
+  saveNativeOwnership({...stopped,stopReceipt:{...stopped.stopReceipt!,handle:'不同 handle 的回执'}});
+  assert.equal((await release()).pending,true);
+  saveNativeOwnership(stopped);
+  assert.deepEqual(await release(),{notes:[],pending:false});
+  assert.equal(stops,1);assert.equal(nativeOwnership(f.home,f.peer.id),undefined);
+});
+
 test('旧版原生停止回执仅观察官方终态，核验期间出现后继归属则保留',async t=>{
   const f=await fixture(t),{adapter,sentinel,peer}=await stopFixture(t,f);
   forgetNativeOwnership(f.proof);
@@ -313,7 +406,14 @@ for(const state of ['stopped','working'] as const)test('精确退役保留异成
     else await release;
     assert.equal(settled,state==='stopped'?1:0);await assertExited(f);
     assert.equal(existsSync(sentinel),true);assert.equal(await ownedProcessState(other.identity),'alive');
-    assert.equal(existsSync(foreignChild),true);assert.deepEqual(nativeOwnership(f.home,peer.id),state==='stopped'?undefined:original);
+    assert.equal(existsSync(foreignChild),true);
+    const current=nativeOwnership(f.home,peer.id);
+    if(state==='stopped')assert.equal(current,undefined);
+    else{
+      assert.equal(current?.stopReceipt?.launchId,original.id);
+      const {stopReceipt:_,...preserved}=current!;
+      assert.deepEqual(preserved,original);
+    }
     for(const foreign of unrelated)assert.ok(ownedProcesses(f.home).records.some(record=>record.id===foreign.id));
   }finally{for(const foreign of unrelated)forgetOwnedProcess(foreign);}
 });

@@ -104,14 +104,18 @@ export class SessionBindings {
     const rows=this.related(identity.host,sessionId);
     return rows.length===1?rows[0]:undefined;
   }
-  related(host: WindowIdentity['host'], sessionId: string, except?:string):SessionBinding[]{
+  related(host: WindowIdentity['host'], sessionId: string, except?:string,options:{inactive?:boolean}={}):SessionBinding[]{
 
     const family=this.rooms?`JOIN room_members m ON m.peer_id=l.peer_id AND m.left_at IS NULL
       JOIN rooms p ON p.id=m.room_id`:'JOIN pairs p ON (p.claude=l.peer_id OR p.codex=l.peer_id)';
-    const rows = statement(this.db,`SELECT DISTINCT b.data FROM session_lineage l JOIN window_bindings b ON b.peer_id=l.peer_id AND b.active=1
+    const rows = statement(this.db,`SELECT DISTINCT b.data FROM session_lineage l JOIN window_bindings b ON b.peer_id=l.peer_id AND
+      (b.active=1 OR (?=1 AND NOT EXISTS(SELECT 1 FROM window_bindings a WHERE a.peer_id=b.peer_id AND a.active=1)
+        AND json_extract(b.data,'$.sessionId')=?))
       ${family} WHERE (p.archived=0 OR EXISTS(SELECT 1 FROM settings s WHERE s.key='pairLoss:'||l.peer_id AND s.value<>'null'))
-      AND l.host=? AND l.session_id=?`).all(host, sessionId);
-    return rows.map(row=>JSON.parse(row.data as string) as SessionBinding).filter(binding=>binding.peerId!==except);
+      AND l.host=? AND l.session_id=?`).all(Number(!!options.inactive),sessionId,host,sessionId);
+    const bindings=rows.map(row=>JSON.parse(row.data as string) as SessionBinding).filter(binding=>binding.peerId!==except)
+      .sort((a,b)=>b.observedAt-a.observedAt);
+    return bindings.filter((binding,index)=>bindings.findIndex(other=>other.peerId===binding.peerId)===index);
   }
   validate(actor: Actor): SessionBinding | undefined {
     if (!actor.binding) return undefined;

@@ -14,10 +14,14 @@ import {stateDirectory} from '../storage/state-directory.js';
 import { sameHostImage } from '../hosts/host-launch.js';
 import { hostControlResult } from '../shared/host-control-error.js';
 
+interface NativeStopReceipt {
+  launchId:string;handle:string;sessionId:string;configHome:string;bootId?:string;
+  native:{pid:number;startedAt:string};supervisor:{pid:number;startedAt:string};
+}
 export interface NativeOwnership {
   version:1;id:string;home:string;peerId:string;configHome:string;phase:'intent'|'bound'|'failed'|'unproven';createdAt:number;failure?:string;
   sessionId?:string;handle?:string;scope?:string;native?:{pid:number;startedAt:string};nativeImage?:string;supervisor?:{pid:number;startedAt:string};releasedToUser?:boolean;
-  executable?:string;profileId?:string;hostVersion?:string;bootId?:string;
+  executable?:string;profileId?:string;hostVersion?:string;bootId?:string;stopReceipt?:NativeStopReceipt;
 }
 export const NATIVE_RESUME_HANDBACK='resume-handback:';
 export const isNativeResumeObservation=(value:NativeOwnership|undefined):boolean=>
@@ -174,7 +178,7 @@ export async function captureNativeProcess(binding:NativeOwnership,agent:{id?:st
   const ownership=nativeOwnership(binding.home,binding.peerId);
   if(ownership?.id!==binding.id||ownership.releasedToUser)throw new BridgeError('process_record_changed','后台归属在核验期间已改变，未覆盖后继启动或用户接管记录。');
   guard?.();
-  const result={...binding,bootId:currentLinuxBootId(),...(linked?{supervisor:{pid:supervisor!.pid,startedAt:supervisor!.startedAt}}:{}),native:{pid:identity.pid,startedAt:identity.startedAt},nativeImage:identity.image};saveNativeOwnership(result);observe?.(current,identity);return result;
+  const result={...binding,bootId:currentLinuxBootId(),...(linked?{supervisor:{pid:supervisor!.pid,startedAt:supervisor!.startedAt}}:{}),native:{pid:identity.pid,startedAt:identity.startedAt},nativeImage:identity.image,stopReceipt:ownership.stopReceipt};saveNativeOwnership(result);observe?.(current,identity);return result;
 }
 export function forgetNativeOwnership(value:NativeOwnership):void{
   if(nativeOwnership(value.home,value.peerId,{includePreviousBoot:true})?.id!==value.id)throw new BridgeError('process_record_changed','后台归属记录已经变化，保留新记录。');

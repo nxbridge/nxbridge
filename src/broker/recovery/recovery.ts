@@ -2,7 +2,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { Store } from '../../storage/store.js';
 import {BridgeError} from '../../shared/errors.js';
-import {partnerOf,type Actor,type Host} from '../../types.js';
+import {partnerOf,type Actor,type ContextRotation,type Host} from '../../types.js';
 import { pairLoss, pairLossText } from '../pairing/pair-loss.js';
 import { recoveryDigestParts } from './recovery-digest.js';
 import {displayTimestamp} from '../../shared/time.js';
@@ -52,9 +52,14 @@ export class Recovery {
       this.store.setSetting(key,value);return value;
     });
   }
-  rotated(peerId:string):void{
-    const key='checkpoint:'+peerId,value=this.store.setting<Checkpoint>(key);
-    if(value?.path)this.store.setSetting(key,{...value,path:undefined,revision:value.revision+1});
+  rotated(rotation:ContextRotation):void{
+    const key='checkpoint:'+rotation.peerId,value=this.store.setting<Checkpoint>(key);
+    if(!value?.path)return;
+    if(rotation.continuation){
+      const peer=this.store.peer(rotation.peerId),cooperation=this.store.cooperationFor(peer.id);
+      if(cooperation&&this.checkpointMatches(value,{...peer,sessionId:rotation.oldSessionId},cooperation))
+        this.store.setSetting(key,{...value,sessionId:rotation.sessionId,epoch:rotation.epoch});
+    }else this.store.setSetting(key,{...value,path:undefined,revision:value.revision+1});
   }
   facts(actor:Actor,options:{includeMessages?:boolean;messageIds?:readonly string[]}={}):{text:string;revision:number;sessionId:string;binding?:Actor['binding']}|undefined{
     return this.store.transaction(()=>{

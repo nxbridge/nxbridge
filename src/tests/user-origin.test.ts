@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { processAncestry, processIdentity, type ProcessAncestry, type ProcessIdentity } from '../process/process.js';
 import { externalTerminalOrigin, isExternalTerminal, requireExternalTerminal } from '../hosts/user-origin.js';
 import { fixture } from './support/broker-fixture.js';
+import {isNativeHostProcess} from '../shared/host-metadata.js';
 
 const caller:ProcessIdentity={pid:101,parentPid:102,name:'node.exe',startedAt:'100'};
 const origin={pid:caller.pid,procStart:caller.startedAt,tty:true as const};
@@ -28,6 +29,8 @@ test('独立终端矩阵按实际父链和结束原因判定，不依赖 shell �
     {name:'start 另开终端且启动器已退出',evidence:ancestry(['cmd.exe'],'parent_missing'),allowed:true},
     {name:'Claude 直接工具调用',evidence:ancestry(['bash','claude','Terminal'],'root'),allowed:false},
     {name:'Codex 经自定义 shell 调用',evidence:ancestry(['xonsh','codex.exe','Code.exe'],'root'),allowed:false},
+    {name:'Gemini 经交互 shell 调用',evidence:ancestry(['bash','agy','Terminal'],'root'),allowed:false},
+    {name:'Gemini Windows 原生进程',evidence:ancestry(['pwsh.exe','AGY.exe','WindowsTerminal.exe'],'root'),allowed:false},
     {name:'start 启动器尚存且仍能观察到宿主',evidence:ancestry(['cmd.exe','cmd.exe','claude.exe'],'root'),allowed:false},
     {name:'父链权限不足',evidence:ancestry(['cmd.exe'],'access',false),allowed:false},
     {name:'父链查询失败',evidence:ancestry(['zsh'],'query',false),allowed:false},
@@ -76,7 +79,7 @@ test('打开现有会话时无效的可选终端凭据不阻断普通打开，�
 test('当前平台原生定点父链核验调用方代次，并按同一规则决定终端来源',async t=>{
   const current=await processIdentity(process.pid),evidence=await processAncestry(process.pid,32);
   assert.equal(evidence.ancestors[0]?.pid,current.pid);assert.equal(evidence.ancestors[0]?.startedAt,current.startedAt);
-  const request={pid:current.pid,procStart:current.startedAt,tty:true as const},allowed=evidence.complete&&!evidence.ancestors.some(row=>/^(?:claude|codex)(?:\.exe)?$/i.test(row.name));
+  const request={pid:current.pid,procStart:current.startedAt,tty:true as const},allowed=evidence.complete&&!evidence.ancestors.some(row=>isNativeHostProcess(row.name));
 
   if(allowed)await requireExternalTerminal(request,async()=>evidence);
   else await assert.rejects(requireExternalTerminal(request,async()=>evidence),{code:'user_terminal_required'});

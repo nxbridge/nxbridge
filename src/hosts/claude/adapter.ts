@@ -445,13 +445,26 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
       if(entries.length>1||entries.some(agent=>agent.sessionId!==expected.sessionId))throw nativeRetirementPending();
       return inventory.agents.filter(related);
     };
+    const historicalStop=(entries:NativeAgent[],binding:NativeOwnership|undefined,supervisor:ProcessIdentity)=>{
+      const [agent]=entries,receipt=binding?.stopReceipt;
+
+      return entries.length===1&&!!agent&&agent.id===expected.handle&&agent.sessionId===expected.sessionId&&
+        agent.kind==='background'&&agent.state==='done'&&!Object.hasOwn(agent,'pid')&&!Object.hasOwn(agent,'status')&&
+        !!receipt&&!!binding?.native&&receipt.launchId===expected.launchId&&receipt.handle===expected.handle&&
+        receipt.sessionId===expected.sessionId&&receipt.bootId===expected.bootId&&!predatesLinuxBoot(binding.bootId)&&
+        typeof receipt.configHome==='string'&&sameDirectory(receipt.configHome,expected.configHome)&&
+        sameGeneration(receipt.native,binding.native)&&sameGeneration(receipt.supervisor,supervisor);
+    };
+    const reservationStopped=(entries:NativeAgent[],binding:NativeOwnership|undefined,supervisor:ProcessIdentity)=>
+      entries.every(terminal)||historicalStop(entries,binding,supervisor);
     const preflight=guard(),inventory=await this.nativeRetirementInventory(expected);
     let binding=guard();
     if(!sameGeneration(generation(preflight),generation(binding)))throw nativeRetirementPending();
-    const live=reservationEntries(inventory).filter(agent=>!terminal(agent));
-    if(live.length){
+    let entries=reservationEntries(inventory);
+    if(!reservationStopped(entries,binding,inventory.supervisor)){
+      const live=entries.filter(agent=>!terminal(agent));
       const agent=live[0]!;
-      if(!binding||control.observeStopOnly||predatesLinuxBoot(binding.bootId)||live.length!==1||
+      if(!binding||binding.stopReceipt!==undefined||control.observeStopOnly||predatesLinuxBoot(binding.bootId)||live.length!==1||
         agent.id!==expected.handle||
         agent.sessionId!==expected.sessionId||agent.kind!=='background'||!agent.pid)
         throw nativeRetirementPending();
@@ -470,7 +483,8 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
       const native=await processIdentity(identity.pid).catch(()=>undefined);
       if(native?.startedAt!==identity.startedAt)throw nativeRetirementPending();
       const assertOwner=()=>{
-        if(!sameGeneration(generation(guard()),identity))throw nativeRetirementPending();
+        const current=guard();
+        if(current?.stopReceipt!==undefined||!sameGeneration(generation(current),identity))throw nativeRetirementPending();
         const records=this.reservationRecords(peerId,expected);
         if(records.some(record=>
           record.releasedToUser||record.windowsJob||record.posixGroup||record.windowsHolder))throw nativeRetirementPending();
@@ -487,10 +501,16 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
       beforeSpawn();
       const commit=await beforeStop?.(agent);
       await this.stopOfficialNativeReservation(expected,inventory.launch,()=>{beforeSpawn();commit?.();});
-      guard();
+      const stopped=guard();
+      if(!stopped||!sameGeneration(stopped.native,identity))throw nativeRetirementPending();
+      const {launchId,handle,sessionId,configHome,bootId}=expected,{pid,startedAt}=inventory.supervisor;
+
+      saveNativeOwnership({...stopped,stopReceipt:{launchId,handle,sessionId,configHome,bootId,
+        native:identity,supervisor:{pid,startedAt}}});
       control.acknowledgeStop?.();
       const after=await this.nativeRetirementInventory(expected);
-      if(!sameGeneration(after.supervisor,inventory.supervisor)||reservationEntries(after).some(agent=>!terminal(agent)))
+      entries=reservationEntries(after);
+      if(!sameGeneration(after.supervisor,inventory.supervisor)||!reservationStopped(entries,guard(),after.supervisor))
         throw nativeRetirementPending();
     }
     const known=guard(),native=generation(known);
@@ -505,8 +525,13 @@ export class ClaudeAdapter extends EventEmitter implements CommonHostOps {
     if((!previousBoot&&!identities.length&&!records.length)||
       (await Promise.all(identities.map(identity=>ownedProcessState(identity)))).some(state=>state!=='dead'))
       throw nativeRetirementPending();
-    const supervisor=await verifyNativeSupervisorIdentity(expected.configHome,performance.now()+1500);
-    if(!sameGeneration(supervisor,inventory.supervisor)||!sameGeneration(generation(guard()),native))throw nativeRetirementPending();
+
+    const refreshed=entries.some(agent=>!terminal(agent))?await this.nativeRetirementInventory(expected):undefined;
+    const supervisor=refreshed?.supervisor??await verifyNativeSupervisorIdentity(expected.configHome,performance.now()+1500);
+    const current=guard();
+    if(!sameGeneration(supervisor,inventory.supervisor)||!sameGeneration(generation(current),native)||
+      refreshed&&!historicalStop(reservationEntries(refreshed),current,refreshed.supervisor))throw nativeRetirementPending();
+    if(refreshed)assertNativeSupervisorRegistration(expected.configHome,refreshed.supervisor);
     const snapshot=(entries:OwnedProcessRecord[])=>entries.map(record=>JSON.stringify(record)).sort().join('\n');
     if(snapshot(this.reservationRecords(peerId,expected))!==snapshot(records))
       throw nativeRetirementPending();

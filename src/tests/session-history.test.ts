@@ -1,9 +1,11 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Store } from '../storage/store.js';
-import { recordSessionHistory, sessionHistoryKey, sessionHistoryPath, sessionHistoryState, sessionHistoryNeedsVerification, verifySessionHistory } from '../broker/recovery/session-history.js';
+import {ROLLOUT_HEADER_BYTES} from '../hosts/codex/codex-rollout.js';
+import { recordSessionHistory, sessionHistoryKey, sessionHistoryPath, sessionHistoryState, sessionHistoryNeedsVerification, sessionHistoryStillMissing, verifySessionHistory } from '../broker/recovery/session-history.js';
 import type { Endpoint, Host } from '../types.js';
 import { registration } from './support/registration.js';
 import { temporary } from './support/temporary.js';
@@ -190,8 +192,21 @@ test('一次异步核验跨越读取批次后仍能完成，不因总量返回�
   const bytes=read.mock.calls.reduce((sum,call)=>sum+Number(call.result),0);assert.equal(bytes,129*64*1024);
 });
 
-test('超出读取上限的 Codex 元数据保持未知，不从截断内容猜测身份',async t=>{
-  const f=fixture(t),large=JSON.stringify({type:'session_meta',payload:{id:'history',instructions:'长'.repeat(64*1024)}})+'\n';
+test('Codex 长会话头使用首条元数据核实存在或缺失，后续元数据不改变归属',async t=>{
+  const f=fixture(t),directory=path.dirname(f.file);
+  const long=(id:string)=>JSON.stringify({type:'session_meta',payload:{id,base_instructions:'x'.repeat(100*1024)}})+'\n';
+  fs.writeFileSync(f.file,long(f.peer.sessionId!),'utf8');f.record();
+  assert.equal(await f.state(),'present');
+  fs.writeFileSync(f.file,long('different-thread')+body('codex',f.peer.sessionId!),'utf8');
+  assert.equal(await f.state(),'unknown','无法用后续元数据覆盖已登记路径的真实首条身份');
+  const alternate=path.join(directory,'another.jsonl');fs.renameSync(f.file,alternate);
+  assert.equal(await f.state(),'missing','其他会话的长头及其后续元数据不阻挡删除核验');
+  fs.writeFileSync(alternate,long(f.peer.sessionId!),'utf8');
+  assert.equal(await f.state(),'present','改名后的长会话头仍可核实原会话');
+});
+
+test('超出原生读取上限的 Codex 元数据保持未知，不从截断内容猜测身份',async t=>{
+  const f=fixture(t),large=JSON.stringify({type:'session_meta',payload:{id:'history',base_instructions:'x'.repeat(ROLLOUT_HEADER_BYTES)}})+'\n';
   fs.writeFileSync(f.file,large,'utf8');f.record();assert.equal(await f.state(),'unknown');
   fs.writeFileSync(f.file,body('codex','history'),'utf8');f.record();fs.unlinkSync(f.file);
   fs.writeFileSync(path.join(f.home,'sessions','large.jsonl'),large,'utf8');assert.equal(await f.state(),'unknown');
@@ -250,6 +265,63 @@ test('Claude 项目内辅助目录不枚举，项目本身名为 memory 仍需�
   }) as typeof fs.promises.readdir);
   assert.equal(await f.state(),'missing');list.mock.restore();
   const project=path.join(f.home,'projects','memory');fs.mkdirSync(project);fs.writeFileSync(path.join(project,'renamed.jsonl'),body('claude','history'),'utf8');
+  assert.equal(await f.state(),'present');
+});
+
+test('Claude 超大快照和复制父会话之后仍能核实当前会话及删除',async t=>{
+  const f=fixture(t,'claude'),directory=path.dirname(f.file),moved=path.join(directory,'relocated.jsonl');
+  const header=JSON.stringify({type:'file-history-snapshot',snapshot:{sessionId:'嵌套字段',data:'假'.repeat(740*1024)}})+'\n';
+  const parents=body('claude','copied-parent').repeat(140);
+  const current=JSON.stringify({type:'user',message:{content:'另一个大记录💬'.repeat(128*1024)},sessionId:f.peer.sessionId})+'\n';
+  fs.writeFileSync(f.file,header+parents+current,'utf8');
+  f.record();assert.equal(await f.state(),'present');assert.ok(f.store.setting(sessionHistoryKey(f.peer.id)));
+  fs.renameSync(f.file,moved);assert.equal(await f.state(),'present');
+  assert.equal(path.basename(sessionHistoryPath(f.store,f.peer,f.endpoint)!),path.basename(moved));
+  fs.unlinkSync(moved);
+  const otherId=randomUUID(),unrelated=path.join(directory,otherId+'.jsonl');
+  fs.writeFileSync(unrelated,header+parents+body('claude',otherId),'utf8');
+  assert.equal(await f.state(),'missing');
+  fs.appendFileSync(unrelated,'{"type":"user", "sessionId":','utf8');
+  assert.equal(await f.state(),'unknown');
+});
+
+test('Claude 分叉文件不能替代已删除的父会话，改名副本须有独立归属',async t=>{
+  const f=fixture(t,'claude');f.record();fs.unlinkSync(f.file);
+  const directory=path.dirname(f.file),child=randomUUID(),fork=path.join(directory,child+'.jsonl');
+  const inherited=body('claude',f.peer.sessionId!),own=body('claude',child);
+  fs.writeFileSync(fork,inherited,'utf8');
+  assert.equal(await f.state(),'unknown','尚无分叉自己的根记录，无法判明该文件身份');
+  fs.appendFileSync(fork,own,'utf8');
+  const subagents=path.join(directory,child,'subagents');fs.mkdirSync(subagents,{recursive:true});
+  fs.writeFileSync(path.join(subagents,'agent-test.jsonl'),JSON.stringify({type:'user',sessionId:f.peer.sessionId,isSidechain:true})+'\n','utf8');
+  assert.equal(await f.state(),'missing');assert.equal(sessionHistoryPath(f.store,f.peer,f.endpoint),undefined);
+  const copy=path.join(directory,'unknown-copy.jsonl');fs.copyFileSync(fork,copy);
+  assert.equal(await f.state(),'unknown','无原文件身份的多会话改名副本归属待核验');
+  assert.equal(sessionHistoryPath(f.store,f.peer,f.endpoint),undefined);
+  fs.unlinkSync(copy);
+  fs.writeFileSync(path.join(directory,'renamed-history.jsonl'),inherited,'utf8');
+  assert.equal(await f.state(),'present','具有单一根身份的完整改名历史仍可恢复');
+});
+
+for(const host of ['claude','codex'] as const)test(host+' 最终缺失证明会复查异步扫描中已经读取的文件',async t=>{
+  const f=fixture(t,host);f.record();fs.unlinkSync(f.file);
+  const original=path.dirname(f.file),second=path.join(path.dirname(original),'second');fs.mkdirSync(second);
+  const file=path.join(second,'another.jsonl');fs.writeFileSync(file,body(host,'another-session'),'utf8');
+  const read=fs.promises.readdir;let changed=false;
+  const list=t.mock.method(fs.promises,'readdir',(async(...args:Parameters<typeof fs.promises.readdir>)=>{
+    const entries=await read(...args);
+    if(path.basename(String(args[0]))===path.basename(original)&&!changed){
+      changed=true;fs.writeFileSync(file,body(host,f.peer.sessionId!),'utf8');
+    }
+    return entries.sort((a,b)=>String(a.name).localeCompare(String(b.name)));
+  }) as typeof fs.promises.readdir);
+  assert.equal(await f.state(),'unknown');assert.ok(changed);list.mock.restore();
+  assert.equal(await f.state(),'present');
+  fs.writeFileSync(file,body(host,'another-session'),'utf8');fs.unlinkSync(file);
+  fs.writeFileSync(path.join(second,'another-copy.jsonl'),body(host,'another-session'),'utf8');
+  assert.equal(await f.state(),'missing');assert.equal(sessionHistoryStillMissing(f.store,f.peer,f.endpoint),true);
+  fs.writeFileSync(path.join(second,'another-copy.jsonl'),body(host,f.peer.sessionId!),'utf8');
+  assert.equal(sessionHistoryStillMissing(f.store,f.peer,f.endpoint),false);
   assert.equal(await f.state(),'present');
 });
 

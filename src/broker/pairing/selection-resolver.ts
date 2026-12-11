@@ -7,15 +7,22 @@ import {actorSchema,text} from '../requests/contracts.js';
 import {implicitPartnerWork} from './implicit-partner.js';
 import {RuntimeRecoveryHold,BridgeError} from '../../shared/errors.js';
 import {pairOnlyRoomError} from '../../integration/mcp/room-error.js';
+import {formationHoldText} from '../../integration/room-formation-view.js';
+
+const inventoryUnverified=()=>{
+  const zh=formationHoldText('inventory_unverified','zh'),en=formationHoldText('inventory_unverified','en');
+  return Object.assign(new BridgeError('inventory_unverified',zh),{user_text:zh,model_message:en});
+};
 
 interface SelectionPorts {
   actor(input:Actor):Peer;
   syncPendingWindows():Promise<void>;
   probeRuntime(peer:Peer,fresh?:boolean):Promise<RuntimeAvailability>;
-  sendWithHealth(input:SendIntent,selection:string,excluded:Map<string,number>):Promise<unknown>;
+  sendWithHealth(input:SendIntent,selection:string):Promise<unknown>;
   applySelection(raw:unknown):Promise<unknown>;
   reconcileCreation(peer:Peer,authorize:()=>void):Promise<void>;
   retireImplicitPartner(sender:Peer,expected?:string):void;
+  admitDraft(peer:Peer,actor:Actor,selection:string):void;
 }
 
 
@@ -26,7 +33,8 @@ export class SelectionResolver {
       const input=z.object({actor:actorSchema,selection_id:text,action:z.string().optional()}).parse(raw);
       const caller=this.store.resolve(input.actor);
       const cooperation=caller&&this.store.cooperationFor(caller.id);
-      if(cooperation?.kind==='room')throw pairOnlyRoomError(cooperation.id,caller!.id,true);
+      if(cooperation?.kind==='room'&&!this.store.selections.lineageControl(input.actor,input.selection_id,input.action))
+        throw pairOnlyRoomError(cooperation.id,caller!.id,true);
       if(input.action==='create')await this.resolvingSelections.get(input.selection_id)?.catch(()=>{});
       const provisional=this.store.selections.provisionalPartner(input.actor,input.selection_id),root=caller!;
       const result=await this.ports.applySelection(raw);
@@ -38,30 +46,55 @@ export class SelectionResolver {
       return result;
     }
   
-  candidateAvailable(peer:Peer,value:RuntimeAvailability):boolean{
-      return value.nativeState==='alive'||value.state==='reachable'||value.state==='starting'&&this.store.endpoint(peer.id)?.pendingContext===true;
+  async probeCandidate(peer:Peer):Promise<boolean>{
+    const observe=()=>{
+      const current=this.store.getPeer(peer.id),endpoint=current&&this.store.endpoint(peer.id),native=endpoint?.native??endpoint;
+      const scope=JSON.stringify([current?.sessionId,current?.owner,current?.updatedAt,endpoint?.epoch,endpoint?.address,
+        endpoint?.bindingEpoch,endpoint?.runtimeId,native?.pid,native?.procStart]);
+      return{current,endpoint,scope};
+    };
+    const before=observe();
+    if(!before.current||before.current.sessionId!==peer.sessionId||before.current.owner!==peer.owner)return false;
+    const value=await this.ports.probeRuntime(before.current,true),{endpoint,scope}=observe();
+    if(scope!==before.scope)return false;
+    if(value.nativeState==='dead'){
+      if(endpoint)this.store.updatePeer(peer.id,{state:'offline'});
+      return false;
     }
+    return value.nativeState==='alive'||value.state==='reachable'||value.state==='starting'&&endpoint?.pendingContext===true;
+  }
   
-  currentExclusions(excluded:ReadonlyMap<string,number>):Set<string>{return new Set([...excluded].filter(([id,at])=>this.store.getPeer(id)?.updatedAt===at).map(([id])=>id));}
-  
-  pairingCandidates(peer:Peer,excluded?:ReadonlyMap<string,number>,waiting?:Set<Promise<void>>):Peer[]{
-      const provisional=this.store.setting<{peerId:string;sessionId:string}>('implicitPartner:'+peer.id);
+  private provisionalId(peer:Peer):string|undefined{
+    const provisional=implicitPartnerWork(this.store,peer.id)?.reservation;
+    if(provisional?.sessionId===peer.sessionId)return provisional?.peerId;
+  }
+
+  pairingCandidates(peer:Peer,waiting?:Set<Promise<void>>):Peer[]{
+      const provisional=this.provisionalId(peer);
       const previous=this.store.selections.candidates(peer,waiting).filter(candidate=>candidate.former_partner&&candidate.restore_state==='resumable').map(candidate=>this.store.peer(candidate.member_id));
-      return[...new Map([...this.store.candidates(otherHost(peer.host),peer.cwd),...previous].map(candidate=>[candidate.id,candidate])).values()].filter(candidate=>(provisional?.sessionId!==peer.sessionId||candidate.id!==provisional.peerId)&&excluded?.get(candidate.id)!==candidate.updatedAt);
+      return[...new Map([...this.store.candidates(otherHost(peer.host),peer.cwd),...previous].map(candidate=>[candidate.id,candidate])).values()].filter(candidate=>candidate.id!==provisional);
     }
 
-  async probeCandidates(root:Peer,excluded:Map<string,number>):Promise<void>{
+  assertCandidateInventory(root:Peer):void{
+    const host=otherHost(root.host),visible=new Set(this.store.candidates(host,root.cwd).map(peer=>peer.id)),provisional=this.provisionalId(root);
+    const historical=this.store.selections.archivedPartnerInventory(root);
+    if(this.store.candidateWindows(host,root.cwd).some(peer=>peer.id!==provisional&&!visible.has(peer.id))||
+      [...historical].some(([id,value])=>id!==provisional&&value.state==='unverified'))
+      throw inventoryUnverified();
+  }
+
+  async probeCandidates(root:Peer):Promise<void>{
     const waiting=new Set<Promise<void>>();
-    let available=this.pairingCandidates(root,excluded,waiting);
+    this.pairingCandidates(root,waiting);
 
-    if(waiting.size){await Promise.all(waiting);available=this.pairingCandidates(root,excluded);}
-    const candidates=available.filter(peer=>peer.state!=='offline');
-    const states=await Promise.all(candidates.map(peer=>this.ports.probeRuntime(peer,true)));
-    for(let index=0;index<candidates.length;index++){
-      const peer=candidates[index]!,state=states[index]!;if(this.store.getPeer(peer.id)?.updatedAt!==peer.updatedAt)continue;
-      if(state.nativeState==='dead'||!state.nativeState&&state.state==='blocked')this.store.updatePeer(peer.id,{state:'offline'});
-      else if(!this.candidateAvailable(peer,state))excluded.set(peer.id,peer.updatedAt);
-    }
+    if(waiting.size)await Promise.all(waiting);
+    const provisional=this.provisionalId(root),host=otherHost(root.host);
+    const candidates=this.store.candidateWindows(host,root.cwd).filter(peer=>peer.id!==provisional);
+    const available=await Promise.all(candidates.map(peer=>this.probeCandidate(peer)));
+    const current=new Set(this.store.candidateWindows(host,root.cwd).map(peer=>peer.id));
+    if(candidates.some((peer,index)=>!available[index]&&current.has(peer.id)))
+      throw inventoryUnverified();
+    this.assertCandidateInventory(root);
   }
   
   async resolveSelection(raw:unknown):Promise<unknown>{
@@ -72,18 +105,21 @@ export class SelectionResolver {
       const provisional=implicitPartnerWork(this.store,root.id);
       if(provisional?.retiring||provisional?.awaitingIdentity&&!provisional.target)return current;
       const work=(async()=>{
+        this.ports.admitDraft(root,input.actor,input.selection_id);
         if(provisional?.awaitingIdentity&&provisional.target){
-          const authorize=()=>{if(!this.store.selections.automaticDraft(input.actor,input.selection_id,this.config))
-            throw new BridgeError('selection_expired','原发送草稿已结束。');};
+          const authorize=()=>{
+            if(!this.store.selections.automaticDraft(input.actor,input.selection_id,this.config))
+              throw new BridgeError('selection_expired','原发送草稿已结束。');
+            this.ports.admitDraft(this.ports.actor(input.actor),input.actor,input.selection_id);
+          };
           try{await this.ports.reconcileCreation(provisional.target,authorize);}
           catch(error){if(error instanceof RuntimeRecoveryHold)return this.store.selections.view(input.actor,input.selection_id,this.config);throw error;}
         }
         await this.ports.syncPendingWindows();
-        const excluded=new Map<string,number>();await this.probeCandidates(root,excluded);
-        const view=this.store.selections.refresh(input.actor,input.selection_id,this.config,this.currentExclusions(excluded)) as {candidates?:unknown[]};
+        const view=this.store.selections.refresh(input.actor,input.selection_id,this.config) as {candidates?:unknown[]};
         const draft=this.store.selections.automaticDraft(input.actor,input.selection_id,this.config);
         if(!draft||view.candidates?.length)return view;
-        const result=await this.ports.sendWithHealth(draft,input.selection_id,excluded);return this.store.selections.automaticReceipt(input.actor,input.selection_id,result);
+        const result=await this.ports.sendWithHealth(draft,input.selection_id);return this.store.selections.automaticReceipt(input.actor,input.selection_id,result);
       })();
       this.resolvingSelections.set(input.selection_id,work);try{return await work;}finally{this.resolvingSelections.delete(input.selection_id);}
     }
