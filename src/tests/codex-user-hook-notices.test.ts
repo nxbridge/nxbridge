@@ -1,7 +1,8 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import {mkdirSync,writeFileSync} from 'node:fs';
+import fs,{mkdirSync,symlinkSync,writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {CodexHooks} from '../broker/lifecycle/codex-hooks.js';
 import {hookPairIssues} from '../broker/pairing/pair-anomalies.js';
 import {CodexHookTrust,type HookTrust} from '../hosts/codex/codex-hook-trust.js';
@@ -20,8 +21,8 @@ function setup(t:TestContext,clock=()=>0){
   f.store.deactivate(user.id);f.store.updatePeer(user.id,{state:'offline'});
   const rows:CodexUserHookWindow[]=[{peerId:user.id,name:'旧用户窗口',sessionId:'old-user',configHome:f.home,cwd:f.home,pid:2147483001,procStart:'old-user',mode:'embedded',cause:'legacy',recovery:'resume_window'},
     {peerId:'other-user',name:'另一配置窗口',sessionId:'other',configHome:other,cwd:other,pid:2147483002,procStart:'other-user',mode:'daemon',cause:'legacy',recovery:'reload_backend_then_resume'}];
-  const seen:HookTrust[]=[];let value:HookTrust='required',restarts=0;
-  const trust=new CodexHookTrust(async()=>value);
+  const seen:HookTrust[]=[];let value:HookTrust='required',restarts=0,trustReads=0;
+  const trust=new CodexHookTrust(async()=>{trustReads++;return value;});
   const quarantined:string[]=[];
   const users={ledgerPath:path.join(f.home,'user-generations.db'),refresh:async()=>{},observeTrust:(_home:string,_cwd:string,state:HookTrust)=>{seen.push(state);},windows:()=>rows,liveWindows:()=>rows,quarantinedFiles:()=>quarantined};
   const controller=new CodexHooks(f.store,{...DEFAULT_CONFIG,codexHome:f.home},f.home,trust,{
@@ -29,7 +30,7 @@ function setup(t:TestContext,clock=()=>0){
     endpoint:peer=>f.store.endpoint(peer.id),evidence:peer=>f.broker.pairAnomalies.evidence(peer),progress:()=>null,readiness:async()=>({ready:true}),
     restart:async()=>{restarts++;return{restarted:true};},changed:()=>{},track:()=>{},
   },clock,users);
-  return{...f,controller,seen,users,rows,trust,quarantined,get restarts(){return restarts;},setTrust(state:HookTrust){value=state;writeFileSync(path.join(f.home,'config.toml'),state+'\n','utf8');}};
+  return{...f,controller,seen,users,rows,trust,quarantined,get restarts(){return restarts;},get trustReads(){return trustReads;},setTrust(state:HookTrust){value=state;writeFileSync(path.join(f.home,'config.toml'),state+'\n','utf8');}};
 }
 
 test('信任后仍显示离线未配对用户窗口，并按配置范围提供原项目恢复命令',async t=>{
@@ -52,6 +53,96 @@ test('用户窗口配置组只供状态展示，不覆盖原生故障或进入�
   assert.deepEqual(hookPairIssues([group]),[]);
   assert.deepEqual(hookPairIssues([{code:'hooks_restart_required',message:'原生故障'}]),[{kind:'hooks_restart_required',message:'原生故障'}]);
   assert.equal(hookPairIssues([{code:'hooks_refresh_pending',message:'停止结果待核验',state:'held'}])[0]!.tier,4);
+});
+
+test('同一轮的成员通知共用配置别名的校验，下一轮重新识别变更与读取故障',async t=>{
+  const f=setup(t),alias=path.join(temporary(t),'config-alias');
+  symlinkSync(f.home,alias,process.platform==='win32'?'junction':'dir');
+  const tracked=path.join(f.home,'plugins','cache','nxbridge-local','nxbridge','local','probe.md');
+  writeFileSync(tracked,'已安装的插件文件','utf8');
+  const nested=path.join(f.home,'project','nested');
+  mkdirSync(nested,{recursive:true});mkdirSync(path.join(f.home,'.codex'));
+  writeFileSync(path.join(f.home,'.codex','config.toml'),'# 共用上级项目配置\n','utf8');
+  const second=f.store.register(registration('codex','another-member',{cwd:f.home,
+    endpoint:{mode:'embedded',address:'',epoch:'another-member',pid:2147483003,procStart:'another-member',configHome:alias}}));
+  const third=f.store.register(registration('codex','nested-member',{cwd:nested,
+    endpoint:{mode:'embedded',address:'',epoch:'nested-member',pid:2147483004,procStart:'nested-member',configHome:alias}}));
+  await f.controller.refresh();
+  assert.equal(f.trust.snapshot(f.home,f.home).trust,'required');
+  assert.equal(f.trust.snapshot(alias,nested).trust,'required','批量校验生成的指纹通过独立完整校验');
+  const expected=hookPairIssues(f.controller.configIssues([f.x.id]));
+  assert.equal(expected.length,1);
+  assert.equal(expected[0]?.kind,'hooks_trust_required');
+  assert.equal(f.controller.configIssues([f.x.id]).some(issue=>issue.code==='hooks_restart_required'),true);
+
+  const lstat=fs.lstatSync;let reads=0,readable=true;
+  const mock=t.mock.method(fs,'lstatSync',(...args:Parameters<typeof lstat>)=>{
+    if(String(args[0]).endsWith(path.join('local','probe.md'))){reads++;
+      if(!readable)throw Object.assign(Error('插件文件暂时不可读'),{code:'EACCES'});
+    }
+    return lstat(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(()=>{mock.mock.restore();syncBuiltinESMExports();});
+  const issues=(peer:typeof f.x)=>hookPairIssues(f.controller.configNoticeIssues(peer.id));
+  f.controller.withConfigObservation(()=>{
+    assert.deepEqual(issues(f.x),expected);
+    assert.equal(issues(second)[0]?.kind,'hooks_trust_required');
+    assert.equal(issues(third)[0]?.kind,'hooks_trust_required');
+    assert.equal(f.controller.configIssues([f.x.id],false,true).some(issue=>issue.code==='hooks_trust_required'),true);
+  });
+  assert.equal(reads,1);
+
+  readable=false;
+  f.controller.withConfigObservation(()=>{
+    assert.deepEqual(issues(f.x),[]);
+    assert.deepEqual(issues(third),[],'一次配置读取失败使该目录的所有项目失去证据');
+  });
+  assert.equal(reads,2);
+  readable=true;
+  assert.deepEqual(issues(f.x),[],'读取故障撤销旧证据，直至重新核验');
+  await f.controller.refresh();
+  assert.deepEqual(issues(f.x),expected);
+
+  f.controller.withConfigObservation(()=>{
+    assert.deepEqual(issues(f.x),expected);
+  });
+  f.setTrust('trusted');
+  assert.deepEqual(issues(f.x),[],'下一次观察立即撤销已变更的配置');
+  await f.controller.refresh();
+  assert.deepEqual(issues(second),[]);
+});
+
+test('配置名仅大小写不同但无法解析时不复用另一目录的信任', {skip:process.platform!=='win32'},async t=>{
+  const f=setup(t);
+  await f.controller.refresh();
+  const missing=path.resolve(f.home).toUpperCase(),realpath=fs.realpathSync.native;
+  assert.notEqual(missing,path.resolve(f.home));
+  const mock=t.mock.method(fs.realpathSync,'native',(filename:fs.PathLike,...args:unknown[])=>{
+    if(filename===missing)throw Object.assign(Error('配置目录不存在'),{code:'ENOENT'});
+    return Reflect.apply(realpath,fs.realpathSync,[filename,...args]);
+  });
+  t.after(()=>mock.mock.restore());
+  f.trust.observe(trust=>{
+    assert.equal(trust.current(f.home,f.home),'required');
+    assert.equal(trust.current(missing,f.home),'unknown');
+  });
+});
+
+test('成员通知保留托管刷新记录与预约故障，用户窗口告警仍只进状态',async t=>{
+  const f=setup(t);
+  await f.controller.refresh();
+  const controller=f.controller as unknown as {recordErrors:string[];invalidAttemptsFile:string;invalidAttemptsKey:string};
+  controller.recordErrors=[path.join(f.home,'refresh.json')];
+  controller.invalidAttemptsFile=path.join(f.home,'nxbridge.db');
+  controller.invalidAttemptsKey='quarantine';
+  f.quarantined.push(path.join(f.home,'user-generations.db'));
+  const status=f.controller.configIssues([f.x.id]);
+  assert.equal(status.some(issue=>issue.code==='hooks_restart_required'&&issue.owner==='user'),true);
+  const expected=hookPairIssues(status);
+  assert.deepEqual(expected.map(issue=>issue.kind),['hooks_trust_required','hooks_refresh_unavailable','hooks_refresh_unavailable']);
+  assert.deepEqual(hookPairIssues(f.controller.configNoticeIssues(f.x.id)),expected);
+  assert.deepEqual(hookPairIssues(f.controller.configNoticeIssues(f.c.id)),expected.slice(1));
 });
 
 test('旧用户窗口分组不能遮住同配置其他成员的原生审批错误',async t=>{
@@ -78,14 +169,16 @@ test('只有准确对应当前原生故障的窗口组才合并用户重启提�
 });
 
 test('用户代次静态巡检限频且不因旧窗口长期启动原生信任检查',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
   let clock=0;
-  const f=setup(t,()=>clock),refresh=t.mock.method(f.users,'refresh',async()=>{}),check=f.trust.check.bind(f.trust);
-  const checks=t.mock.method(f.trust,'check',(home:string,cwd:string,options?:{refreshExpired?:boolean})=>check(home,cwd,options));
+  const f=setup(t,()=>clock),refresh=t.mock.method(f.users,'refresh',async()=>{});
   await f.controller.refresh();await f.controller.refresh();
   assert.equal(refresh.mock.callCount(),1);
+  const trustReads=f.trustReads;assert.ok(trustReads>0);
+  t.mock.timers.tick(60000);
   clock=30_000;await f.controller.refresh();
   assert.equal(refresh.mock.callCount(),2);
-  assert.ok(checks.mock.calls.every(call=>call.arguments[2]?.refreshExpired===false));
+  assert.equal(f.trustReads,trustReads);
   f.store.updatePeer(f.rows[0]!.peerId,{name:'成员名称更新'});await f.controller.refresh();
   assert.equal(refresh.mock.callCount(),3);
 });

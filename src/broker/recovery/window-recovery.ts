@@ -572,9 +572,15 @@ export class WindowRecovery {
       throw new BridgeError('lineage_choice','这个窗口之前的搭档状态无法确认，请用 nxbridge pair 选择要配对的窗口。');
   }
   async retry(send:(input:SendIntent,selectionId:string)=>unknown):Promise<void>{
-    for(const peer of this.store.peers()){
-      await this.store.faults.run('managed_conflict:'+peer.id,async()=>{
-      const key='managedSessionConflict:'+peer.id,conflict=this.store.setting<ManagedConflict>(key);if(!conflict)return;
+    const conflictFamily='managedSessionConflict',stagePrefix='managed_conflict:';
+    const conflictKeys=new Set(this.store.settingKeys(conflictFamily));
+
+    for(const {stage} of this.store.faults.status())if(stage.startsWith(stagePrefix))
+      conflictKeys.add(conflictFamily+':'+stage.slice(stagePrefix.length));
+    for(const key of conflictKeys){
+      const id=key.slice(conflictFamily.length+1);
+      await this.store.faults.run(stagePrefix+id,async()=>{
+      const conflict=this.store.setting<ManagedConflict>(key),peer=conflict&&this.store.getPeer(id);if(!conflict||!peer)return;
       if(this.store.cooperationFor(peer.id)?.id!==conflict.pairId){this.store.setSetting(key,null);return;}
       const member=this.store.getPeer(conflict.memberId);
       if(!member){if(!this.store.hasPeer(conflict.memberId)){this.store.setSetting(key,null);this.store.event('context.managed.conflict_forgotten',{peerId:peer.id,memberId:conflict.memberId,reason:'peer_missing'});}return;}

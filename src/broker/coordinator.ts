@@ -463,7 +463,7 @@ export class Broker {
     this.idleNotices=new IdleNotices(store,this.deliveryHealth);
     this.observeStartupReservationNotice=startupReservationNoticeObserver(home);
     this.pairAnomalies=new PairAnomalies(store,this.deliveryHealth,VERSION,resources,home,peer=>this.codexDelivery.hold(peer),peer=>hookPairIssues([
-      ...this.codexHooks?.configIssues([peer.id])??[],...this.codexHooks?.runtimeIssues([peer.id])??[],
+      ...this.codexHooks?.configNoticeIssues(peer.id)??[],...this.codexHooks?.runtimeIssues([peer.id])??[],
     ],()=>this.deferOutdatedServiceNotice()),this.providerPauses);
     this.hookTrust=new CodexHookTrust((configHome,cwd)=>readCodexHookTrust(this.config,this.home,configHome,cwd));
     this.references=new References(store);
@@ -840,7 +840,7 @@ export class Broker {
     for(const target of adapter.userSubscriptions())targets.set(target.endpoint.address+'|'+target.peer.sessionId,target);
     for(const {peer,endpoint} of targets.values()){
       if(!codexUserWindow(peer)||!codexUserWindow(this.store.peer(peer.id))||endpoint.mode!=='app-server'||endpoint.daemon||address&&endpoint.address!==address)continue;
-      const key=endpoint.address+'|'+peer.sessionId,fenceKey=codexForegroundEndKey(endpoint.address,peer.sessionId!),runtime=runtimeFor(this.home,{endpoint:endpoint.address})?.value;
+      const key=endpoint.address+'|'+peer.sessionId,fenceKey=codexForegroundEndKey(endpoint.address,peer.sessionId!),runtime=address?runtimeFor(this.home,{endpoint:endpoint.address})?.value:undefined;
 
       if(address&&(!legacySessionId||legacySessionId===peer.sessionId)&&(legacySessionId||adapter.hasSubscription(peer,endpoint)||this.store.pendingCount(peer.id))&&(legacySessionId||runtime?.threadUnloadDelaySecs===0))this.store.setSetting(fenceKey,{runtimeId:runtime?.id,pid:runtime?.pid,procStart:runtime?.procStart,epoch:endpoint.epoch,exact:!!legacySessionId} satisfies CodexForegroundEnd);
       const checking=this.codexSubscriptionChecks.get(key);
@@ -2807,7 +2807,7 @@ export class Broker {
         this.store.deactivate(peer.id,endpoint.epoch);this.store.updatePeer(peer.id,{state:'offline'});
       }
     })));
-    const endpoints=this.store.endpoints().filter(e=>(!peerIds||peerIds.has(e.peerId))&&this.enabled(e.peerId)&&e.active&&e.pendingContext&&e.pid&&e.procStart);
+    const endpoints=this.store.endpoints().filter(e=>e.active&&e.pendingContext&&e.pid&&e.procStart&&(!peerIds||peerIds.has(e.peerId))&&this.enabled(e.peerId));
     if(!endpoints.length)return;
     const states=await probeProcesses(endpoints.map(e=>({pid:e.pid!,procStart:e.procStart!})));
     for(let i=0;i<states.length;i++)if(states[i]==='dead')await this.pumpStage('pending_window:'+endpoints[i]!.peerId,()=>{
@@ -3051,7 +3051,7 @@ export class Broker {
     const {peer,endpoint:ownEndpoint}=this.modReadPeer(actor,receipt,endpointEpoch),pair=this.store.pairFor(peer.id);
     if(!this.enabled(peer.id))return operation==='monitor'?{...this.offResult(peer),notices:[]}:this.offResult(peer);
 
-    return this.store.transaction(()=>{
+    return this.codexHooks.withConfigObservation(()=>this.store.transaction(()=>{
     if(nativeHealth){
       const prior=ownEndpoint.nativeHealth,fresh=!prior||nativeHealth.lastEventAt>prior.lastEventAt;
       const newerMeasure=nativeHealth.claudeRateLimits&&nativeHealth.claudeRateLimits.at<=(Date.now()+1000)&&
@@ -3115,7 +3115,7 @@ export class Broker {
     return{...status,completion_guard:this.turnEnds.status(peer),notes:this.runtimeHealth.incidentNotes(partner?[partner.id]:[],peer.id),paired:!!pair,...(loss?{pair_lost:loss}:{}),...(permission?{permission_guidance:permission}:{}),...(pair?{paused:pair.paused,waiting_context:(this.store.bindings.current(partner!.id)?.transitioning===true||endpoint?.pendingContext===true)&&this.store.pendingCount(partner!.id)>0,partner:member(partner!),...this.stuckSessionResult(peer,pair)}:{}),
       ...(pair&&this.roomServices?{native_requests:this.roomServices.nativeUser.status(peer.id)}:{}),
       ...(pair?{delivery_admission:this.runtimeHealth.deliveryAdmission(peer,pair)}:{})};
-    });
+    }));
   }
   private deferOutdatedServiceNotice():boolean{
     if(this.handoffInProgress())return true;
@@ -3506,7 +3506,7 @@ export class Broker {
         if(peer.host==='codex'&&this.enabled(id))await this.pumpStage('subagent_results:'+id,()=>this.observeCodexHistory(peer));
       }
       if(!this.producersPaused&&this.roomRuntime?.pump){
-        await this.pumpStage('room_health_notices',()=>this.runtimeHealth.refreshRoomNotices());
+        await this.pumpStage('room_health_notices',()=>this.codexHooks.withConfigObservation(()=>this.runtimeHealth.refreshRoomNotices()));
         await this.pumpStage('room_delivery',()=>this.roomRuntime!.pump!());
       }
       await this.pumpStage('codex_subscriptions',()=>this.releaseIdleCodexSubscriptions(undefined,undefined,false));
@@ -3532,8 +3532,17 @@ export class Broker {
       for(const pair of this.store.pairs())if(this.enabled(pair.codex))await this.pumpStage('subagent_results:'+pair.codex,()=>{
         return this.observeCodexHistory(this.store.peer(pair.codex));
       });
-      for(const pair of this.store.pairs())await this.pumpStage('notice_conditions:'+pair.id,()=>{this.refreshSubagentHold(this.store.peer(pair.codex));this.runtimeHealth.refreshNoticeConditions(pair,'periodic_pump');});
-      for(const peer of this.store.peers())if(!this.store.cooperationFor(peer.id)&&['root','fork'].includes(peer.kind))await this.pumpStage('cooperation_unpaired:'+peer.id,()=>this.communicationTips.cooperation.observe(peer));
+      const refreshPairNotices=(pair:Pair)=>{
+        this.refreshSubagentHold(this.store.peer(pair.codex));this.runtimeHealth.refreshNoticeConditions(pair,'periodic_pump');
+      };
+      const noticePairs=this.store.pairs();
+      if(this.startupActive||this.handoffInProgress()){
+
+        for(const pair of noticePairs)await this.pumpStage('notice_conditions:'+pair.id,()=>refreshPairNotices(pair));
+      }else this.codexHooks.withConfigObservation(()=>{
+        for(const pair of noticePairs)this.store.faults.sync('notice_conditions:'+pair.id,()=>refreshPairNotices(pair));
+      });
+      for(const peer of this.store.peers())if(['root','fork'].includes(peer.kind)&&!this.store.cooperationFor(peer.id))await this.pumpStage('cooperation_unpaired:'+peer.id,()=>this.communicationTips.cooperation.observe(peer));
       await this.pumpStage('delivery_health',()=>this.runtimeHealth.checkDeliveryHealth());
       if(this.producersPaused)return;
       await this.pumpStage('turn_health',()=>this.runtimeHealth.checkTurnHealth());

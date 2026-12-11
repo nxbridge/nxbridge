@@ -42,6 +42,26 @@ test('POSIX 结束钩子识别未登记的内层 Node 版 Claude，不越到已�
     {code:'process_identity_unknown'});
 });
 
+test('POSIX 结束钩子拒绝在截止时间才返回的祖先身份和命令行',async t=>{
+  const hook:ProcessIdentity={pid:3,parentPid:2,name:'node',startedAt:'3'};
+  const claude:ProcessIdentity={pid:2,parentPid:1,name:'claude',startedAt:'2'};
+  let now=100;
+  t.mock.method(performance,'now',()=>now);
+  await assert.rejects(claudePosixHookHost(hook.pid,25,async()=>{
+    now+=25;
+    return[hook,claude];
+  }),{code:'timeout'});
+  now=100;
+  await assert.rejects(claudePosixHookHost(hook.pid,25,async()=>{
+    now+=5;
+    return[hook,{...claude,name:'node'}];
+  },async(_native,budget)=>{
+    assert.equal(budget,20);
+    now+=budget;
+    return['node','/bin/claude'];
+  }),{code:'timeout'});
+});
+
 test('Claude 薄 hook 逐次核验官方父会话；旧版可回退，身份冲突及未知结果不重放',{timeout:60000},async t=>{
   const inherited=Object.fromEntries(['NXBRIDGE_MANAGED_PEER','NXBRIDGE_OWNED_LAUNCH'].map(key=>[key,process.env[key]]));
   t.after(()=>{for(const [key,value] of Object.entries(inherited)){if(value===undefined)delete process.env[key];else process.env[key]=value;}});

@@ -12,11 +12,15 @@ import {remainingTime} from '../../shared/time-budget.js';
 export async function claudePosixHookHost(pid:number,timeout:number,
   ancestors=processAncestors,argsFor=processArguments):Promise<ProcessIdentity|undefined>{
   const deadline=performance.now()+timeout;
-  for(const native of (await ancestors(pid,11,timeout)).slice(1)){
+  const chain=await ancestors(pid,11,remainingTime(deadline,timeout));
+  remainingTime(deadline,timeout);
+  for(const native of chain.slice(1)){
     const file=path.posix.basename(native.image??'');
     if([native.name,file].some(name=>/^claude(?:\.exe)?$/i.test(name))||/\/claude\/versions\/\d+\.\d+\.\d+$/.test(native.image??''))return native;
     if(![native.name,file].some(name=>name==='node'||name==='nodejs'))continue;
-    const args=await argsFor(native,remainingTime(deadline,timeout)),index=args.findIndex((arg,i)=>i>0&&!arg.startsWith('-'));
+    const args=await argsFor(native,remainingTime(deadline,timeout));
+    remainingTime(deadline,timeout);
+    const index=args.findIndex((arg,i)=>i>0&&!arg.startsWith('-'));
     const entry=index<0?'':args[index]!,name=path.posix.basename(entry);
     if(name==='claude'||/(?:^|\/)@anthropic-ai\/claude-code\/cli\.js$/.test(entry))return native;
 
@@ -26,20 +30,32 @@ export async function claudePosixHookHost(pid:number,timeout:number,
 }
 
 export async function claudeIdentity(expected?:string,options:{pid?:number;home?:string;skipOrigin?:boolean;timeout?:number;readNative?:()=>ReturnType<typeof readWindowsHookIdentity>}={}):Promise<{record:SessionRecord;pid:number;native:ProcessIdentity}>{
-  const deadline=performance.now()+(options.timeout??10000);
+  const timeout=options.timeout??10000,deadline=performance.now()+timeout;
   const origin=options.pid??(options.skipOrigin?process.pid:process.ppid);
-  const native=process.platform==='win32'?await(options.readNative?.()??readWindowsHookIdentity(origin,undefined,'claude',options.timeout,options.skipOrigin)):undefined;
-  const ancestors:ProcessIdentity[]=native?[{pid:native.pid,parentPid:native.parentPid,name:'claude.exe',image:native.image,launchImage:native.launchImage,startedAt:native.procStart,procStart:native.procStartTicks,procStartFt:native.procStart}]:(
-    await processAncestors(origin,options.skipOrigin?11:10,options.timeout)
-  ).slice(options.skipOrigin?1:0);
+  let ancestors:ProcessIdentity[];
+  try{
+    const left=remainingTime(deadline,timeout);
+    const native=process.platform==='win32'?await(options.readNative?.()??readWindowsHookIdentity(origin,undefined,'claude',left,options.skipOrigin)):undefined;
+    ancestors=native?[{pid:native.pid,parentPid:native.parentPid,name:'claude.exe',image:native.image,launchImage:native.launchImage,startedAt:native.procStart,procStart:native.procStartTicks,procStartFt:native.procStart}]:(
+      await processAncestors(origin,options.skipOrigin?11:10,left)
+    ).slice(options.skipOrigin?1:0);
+    remainingTime(deadline,timeout);
+  }catch(error){
+    if(!(error instanceof BridgeError)||error.code!=='timeout')throw error;
+    throw new BridgeError('claude_session_unverified','Claude 原生进程身份核验超时，未采用旧上下文。');
+  }
+  const unverified=()=>new BridgeError('claude_session_unverified','Claude 原生会话登记暂时无法核验，未采用旧上下文。');
   for(const info of ancestors){
     const pid=info.pid;
     const filename=path.join(options.home??claudeHome(),'sessions',`${pid}.json`);
     let record:SessionRecord;
 
     try{record=await readJsonAfterWrite<SessionRecord>(filename,deadline);}
-    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw new BridgeError('claude_session_unverified','Claude 原生会话登记暂时无法核验，未采用旧上下文。');}
-    if(!record||typeof record.sessionId!=='string')throw new BridgeError('claude_session_unverified','Claude 原生会话登记暂时无法核验，未采用旧上下文。');
+    catch(error){
+      if((error as NodeJS.ErrnoException).code==='ENOENT'&&performance.now()<deadline)continue;
+      throw unverified();
+    }
+    if(performance.now()>=deadline||!record||typeof record.sessionId!=='string')throw unverified();
     if(!matchesProcess(record,info))throw new BridgeError('stale_session','Claude 会话登记与操作系统进程代次不符。');
     if(expected&&record.sessionId!==expected)throw new BridgeError('session_changed','Claude 会话已经切换，请使用当前会话 ID 重新登记。');
     if(record.sessionId)return{record,pid,native:info};

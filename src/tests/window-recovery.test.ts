@@ -245,6 +245,9 @@ test('单个冲突核验失败不阻止其他成员恢复，失败留下可定�
   await recovery.retry(()=>{});
   assert.ok(store.setting('managedSessionConflict:'+x.id));assert.equal(store.setting('managedSessionConflict:'+x2.id),undefined);
   assert.ok(store.events().some(event=>event.type==='pump.failed'&&(event.data as any).stage==='managed_conflict:'+x.id));
+  store.setSetting('managedSessionConflict:'+x.id,null);
+  await recovery.retry(()=>{});
+  assert.equal(store.faults.status().some(value=>value.stage==='managed_conflict:'+x.id),false);
 });
 
 test('正在启动的后台保持原生命周期，新窗口的发送等待明确的同会话归属',async t=>{

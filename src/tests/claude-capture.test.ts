@@ -138,6 +138,32 @@ test('已有零字节登记仍只等原身份预算，耗尽后保留未知且�
   assert.deepEqual(nativeOwnership(f.home,f.peer.id),f.proof);
 });
 
+test('Claude 身份查询开始前预算耗尽时保留待核验状态',async()=>{
+  await assert.rejects(claudeIdentity(undefined,{timeout:0}),{code:'claude_session_unverified'});
+});
+
+test('Claude 登记读取耗尽身份预算时，有效结果和文件缺失都只能保留待核验',async t=>{
+  const f=await fixture(t),read=fs.readFileSync,timeout=2000;
+  let now=1000,reads=0;
+  t.mock.method(performance,'now',()=>now);
+  t.mock.method(fs,'readFileSync',((file:Parameters<typeof fs.readFileSync>[0],...args:any[])=>{
+    try{return Reflect.apply(read,fs,[file,...args]);}
+    finally{if(file===f.file){now+=timeout;reads++;}}
+  }) as typeof read);syncBuiltinESMExports();
+  try{
+    const identify=()=>claudeIdentity(f.record.sessionId,{pid:f.identity.pid,home:f.home,timeout,readNative:async()=>({
+      pid:f.identity.pid,parentPid:f.identity.parentPid??process.pid,image:f.identity.image??'',launchImage:f.identity.launchImage??f.identity.image??'',
+      procStart:f.identity.startedAt,procStartTicks:f.identity.procStart??'',commandLine:'',
+    })});
+    await assert.rejects(identify(),{code:'claude_session_unverified'});
+    assert.equal(reads,1);
+    fs.unlinkSync(f.file);
+    now=1000;
+    await assert.rejects(identify(),{code:'claude_session_unverified'});
+    assert.equal(reads,2);
+  }finally{t.mock.restoreAll();syncBuiltinESMExports();}
+});
+
 test('无关托管记录损坏不阻塞发现和唤醒，自己的记录无法读取时仍阻止全部入口',async t=>{
   const f=await fixture(t),peer={...f.peer,owner:'nxbridge' as const,sessionId:f.record.sessionId};
   const foreign=claudeChildFile(f.home,'unrelated-member');writeFileSync(foreign,'{"version":','utf8');

@@ -357,16 +357,23 @@ export class PairAnomalies {
 
       const same=(row:{kind:string;message:string;factKey?:string},issue:PairIssue)=>row.kind===issue.kind&&(issue.kind==='mod_stale'?row.message===issue.message:FACT_KINDS.has(issue.kind)?row.factKey===issue.factKey:true);
       const recent=previous?.scope===scope?[...previous.issues,...(previous.gone??[]).filter(row=>now-row.goneAt<FLAP_MS)]:[];
-      for(const issue of value.issues){const old=recent.find(row=>same(row,issue));issue.firstSeenAt=old?.firstSeenAt??now;issue.asOf=integration.modObservation?.observedAt??now;}
+      for(const issue of value.issues){
+        const old=recent.find(row=>same(row,issue));issue.firstSeenAt=old?.firstSeenAt??now;
+
+        const unchanged=old&&'asOf'in old&&old.message===issue.message&&old.factKey===issue.factKey;
+        issue.asOf=integration.modObservation?.observedAt??(unchanged?old.asOf:undefined)??now;
+      }
       if(previous?.scope===scope){
         const gone=[...previous.issues.filter(row=>!value.issues.some(issue=>same(row,issue))).map(row=>({kind:row.kind,message:row.message,...(row.factKey!==undefined?{factKey:row.factKey}:{}),firstSeenAt:row.firstSeenAt??now,goneAt:now})),...(previous.gone??[]).filter(row=>now-row.goneAt<FLAP_MS&&!value.issues.some(issue=>same(row,issue)))];
         if(gone.length)value.gone=gone;
       }
 
-      const expected=eligible?this.store.expectedReplyFacts(pair.id,peer.id,binding?.activatedAt??pair.createdAt):[];
+      const expected=eligible&&value.issues.some(issue=>issue.kind==='busy_unanswered'&&!issue.tier)&&
+        this.store.expectedReplyFacts(pair.id,peer.id,binding?.activatedAt??pair.createdAt).length>0;
 
-      const dependencySince=eligible?this.store.deliveryDependencySince(pair.id,peer.id):undefined,dependent=dependencySince!==undefined;
-      const contact=Math.max(lastMessage?.createdAt??0,this.store.setting<number>('functionalDelivery:'+peer.id)??0);
+      const needsDependency=eligible&&value.issues.some(issue=>!issue.tier&&['provider_retry','turn_retrying','turn_silent','tool_wait','progress_unverified'].includes(issue.kind));
+      const dependencySince=needsDependency?this.store.deliveryDependencySince(pair.id,peer.id):undefined,dependent=dependencySince!==undefined;
+      const contact=dependent?Math.max(lastMessage?.createdAt??0,this.store.setting<number>('functionalDelivery:'+peer.id)??0):0;
       const waited=(since:number)=>dependent?now-Math.max(dependencySince!,contact,since):0;
       const tier=(issue:PairIssue):1|2|3|4=>{
         if(issue.tier)return now-(issue.firstSeenAt??now)>=(issue.settleMs??0)?issue.tier:1;
@@ -376,7 +383,7 @@ export class PairAnomalies {
           case'hooks_timeout':case'hooks_missing':case'native_denied':return 1;
           case'provider_retry':case'turn_retrying':return dependent&&waited(issue.firstSeenAt??now)>=DEPENDENCY_MS?3:1;
           case'turn_silent':case'tool_wait':case'progress_unverified':return dependent&&waited(health?.lastProgressAt??issue.firstSeenAt??now)>=QUIET_MS?3:1;
-          case'busy_unanswered':return expected.length?3:1;
+          case'busy_unanswered':return expected?3:1;
 
 
           case'turn_failed':return issue.terminal&&['ready','unknown','offline'].includes(peer.state)&&age>=TURN_FAILED_SETTLE_MS?4:1;

@@ -18,7 +18,8 @@ import {ensureHome} from '../ipc/home.js';
 import {ipcAddress} from '../shared/local-paths.js';
 import { processIdentity, probeProcesses } from '../process/process.js';
 import {DeliveryHealth} from '../broker/health/delivery.js';
-import {emptyDeliveryCounts,type RuntimeAvailability} from '../broker/health/contracts.js';
+import {GroupHealthNotices} from '../broker/health/group-health-notices.js';
+import {deliveryHealthKey,emptyDeliveryCounts,type RuntimeAvailability} from '../broker/health/contracts.js';
 import {probePeerRuntime,probeAppServer} from '../broker/health/probe.js';
 import {readHealthSnapshot,updateHealthSnapshot} from '../broker/health/snapshot.js';
 import { collectRuntimeNotices } from '../broker/health/runtime-monitor.js';
@@ -130,6 +131,27 @@ test('通知发送租约到期复用原 ID，成功或拒绝回执后不再领�
   health.enqueue(pair.id,f.c.id,{id:'denied',message:'另一通知',kind:'another',state:'pending'});const denied=health.take(pair.id,f.c.id)[0]!;health.outcome(pair.id,f.c.id,denied.id,'denied','宿主拒绝');
   t.mock.timers.tick(60000);assert.equal(health.take(pair.id,f.c.id).length,0);
   assert.equal(f.store.messages().length,1);assert.equal(f.store.message(task.id).attempts,0);
+});
+
+test('通知重复巡检不写账本或改版本，内容变更仍更新同一条通知',t=>{
+  const {store,c,x}=fixture(t),pair=store.pair(c.id,x.id),health=new DeliveryHealth(store);
+  const key=deliveryHealthKey(pair.id,c.id),notice={id:'retained',message:'等待原会话',scope:'scope',factKey:'native',tier:3 as const,state:'pending' as const};
+  health.enqueue(pair.id,c.id,notice);
+  const before=store.rawSetting(key),writes=t.mock.method(store,'setSetting');
+  health.updatePending(pair.id,c.id,notice.id,notice.message,notice.scope,notice.factKey,{tier:notice.tier});
+  assert.equal(writes.mock.callCount(),0);assert.equal(store.rawSetting(key),before);
+  health.updatePending(pair.id,c.id,notice.id,'原会话已恢复',notice.scope,notice.factKey,{tier:notice.tier});
+  assert.equal(writes.mock.callCount(),1);
+  const updated=health.get(pair.id,c.id,notice.id);
+  assert.equal(updated?.message,'原会话已恢复');assert.equal(updated?.revision,1);
+});
+
+test('旧健康记录缺少通知列表时仍能刷新空状态',t=>{
+  const {store,c,x}=fixture(t),pair=store.pair(c.id,x.id),group=new GroupHealthNotices(store,new DeliveryHealth(store));
+  const key='groupHealthFacts:'+c.id;
+  store.setSetting(key,{scope:'旧范围',issues:[]});
+  group.refresh({id:pair.id,kind:'pair',subject:c,issues:[],peers:()=>assert.fail('没有通知时不读取收件人')});
+  assert.deepEqual(store.setting<{notices:unknown[]}>(key)?.notices,[]);
 });
 
 test('健康事件与通知共用账本外元数据，暂停、换配对和身份不符均不消费通知',async t=>{

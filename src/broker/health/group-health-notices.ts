@@ -12,7 +12,7 @@ interface Destination {peer:Peer;scope:string}
 interface NoticeRef {id:string;kind:string;target:string;scope:string;fact:string}
 interface GroupFacts {groupId?:string;scope:string;issues:PairIssue[];notices:NoticeRef[]}
 interface GroupObservation {
-  id:string;kind:'pair'|'room';subject:Peer;membershipId?:string|null;peers:Destination[];issues:PairIssue[];
+  id:string;kind:'pair'|'room';subject:Peer;membershipId?:string|null;peers:()=>Destination[];issues:PairIssue[];
   health?:TurnHealth;pause?:ProviderPause;
 }
 const keyFor=(peer:Peer)=>'groupHealthFacts:'+peer.id;
@@ -45,6 +45,11 @@ export class GroupHealthNotices {
         'Pending messages stay queued. The failed turn is not replayed.'].filter(Boolean).join(' ');
       issues.push({kind:'provider_pause',message,factKey:providerPauseFact(subject,pause),tier:4,firstSeenAt:pause.observedAt});
     }
+    if(!issues.length&&!previous?.notices?.length){
+      const value={groupId:id,scope,issues,notices:[]};
+      if(JSON.stringify(value)!==JSON.stringify(previous))this.store.setSetting(key,value);
+      return;
+    }
     const notices:NoticeRef[]=[];
     this.store.transaction(()=>{
       for(const issue of issues){
@@ -53,7 +58,7 @@ export class GroupHealthNotices {
         if(tier<3)continue;
         const message=issue.kind==='turn_failed'&&subject.host!=='agy'?turnFailedText(subject,health,issue):
           'nxbridge runtime monitor (system notice). '+redactDiagnosticText(issue.message).slice(0,1400);
-        for(const target of peers){
+        for(const target of peers()){
           if(target.peer.id===subject.id&&!['mod_missing','mod_stale'].includes(issue.kind))continue;
           const fact=issueFact(issue),noticeId=idFor(scope,issue.kind,fact,target);
           const noticeTier=tier===4?4:3;
@@ -75,7 +80,7 @@ export class GroupHealthNotices {
         if(notices.some(current=>current.id===before.id))continue;
         const admitted=this.delivery.reconcileNotice(previous?.groupId??id,before.target,before.id);
         if(previous?.scope===scope&&!pause&&before.kind==='provider_pause'&&admitted&&this.heldWork(id,kind,subject,before.target)){
-          const target=peers.find(dest=>dest.peer.id===before.target&&dest.scope===before.scope);
+          const target=peers().find(dest=>dest.peer.id===before.target&&dest.scope===before.scope);
           if(target)this.delivery.enqueue(id,before.target,{id:before.id+':resumed',source:'pair_anomaly',state:'pending',tier:3,
             kind:(kind==='room'?'room:health:':'provider_health:')+subject.id+':provider_resumed',
             scope:target.scope,phase:'recovery',message:`nxbridge runtime monitor. ${subject.name} (${subject.host}) is eligible for queued delivery again.`});

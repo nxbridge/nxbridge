@@ -170,4 +170,8 @@ test('房间投递异常只从当前收件代次计算一次已读水位',t=>{
   const plan=prepare('EXPLAIN QUERY PLAN '+sql).all(member.id,member.id).map(row=>row.detail).join('\n');
   assert.match(plan,/SCALAR SUBQUERY/);
   assert.doesNotMatch(plan,/CORRELATED SCALAR SUBQUERY/);
+  assert.equal(ledger.unsettledSince(member.id),Math.min(expired.createdAt,queued.createdAt,recent.createdAt));
+  assert.equal(ledger.unsettledSince(ledger.membership(room.id,c.id)!.id),undefined);
+  const receiptQuery=queries.find(sql=>sql.includes('min(m.created_at) AS since'));assert.ok(receiptQuery);
+  assert.match(prepare('EXPLAIN QUERY PLAN '+receiptQuery).all(member.id).map(row=>row.detail).join('\n'),/SEARCH d USING (?:COVERING )?INDEX room_receipt_pending/);
 });

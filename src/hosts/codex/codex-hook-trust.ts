@@ -40,11 +40,20 @@ export async function readCodexHookTrust(config:BridgeConfig,home:string,configH
 
 const cacheLifetime=60000;
 const pathKey=(file:string)=>process.platform==='win32'?file.toLowerCase():file;
+type TrustPaths=[home:string,cwd:string];
+export interface HookTrustObservation {
+  current(configHome:string,cwd:string):HookTrust;
+  configKey(configHome:string):string;
+  check(configHome:string,cwd:string,options:{refreshExpired?:boolean}):Promise<HookTrust>;
+}
 
-function trustPaths(home:string,cwd:string):[home:string,cwd:string]|undefined{
-
-  try{return [realpathSync.native(path.resolve(home)),path.resolve(cwd)];}
+function canonicalHome(resolved:string):string|undefined{
+  try{return realpathSync.native(resolved);}
   catch{return undefined;}
+}
+function trustPaths(home:string,cwd:string):TrustPaths|undefined{
+
+  const canonical=canonicalHome(path.resolve(home));return canonical?[canonical,path.resolve(cwd)]:undefined;
 }
 
 type FileStamp=[file:string,metadata:string];
@@ -74,15 +83,25 @@ function addTreeStamps(stamps:FileStamp[],root:string):void{
 }
 
 
-function trustStamp(home:string,cwd:string):string|undefined{
-  try{
+function directoryStamp(directory:string):FileStamp{
+  const info=statSync(directory,{bigint:true});return[pathKey(directory),`${info.dev}:${info.ino}`];
+}
 
-    const stamps:FileStamp[]=[home,cwd].map(directory=>{
-      const info=statSync(directory,{bigint:true});return[pathKey(directory),`${info.dev}:${info.ino}`];
-    });
+function homeStamps(home:string):FileStamp[]|undefined{
+  try{
+    const stamps=[directoryStamp(home)];
     addConfigStamp(stamps,path.join(home,'config.toml'));
     addTreeStamps(stamps,path.join(home,'.hook-trust'));
     addTreeStamps(stamps,path.join(home,'plugins','cache','nxbridge-local','nxbridge'));
+    return stamps;
+  }catch{return undefined;}
+}
+
+function trustStamp(home:string,cwd:string,readHome=homeStamps):string|undefined{
+  try{
+    const shared=readHome(home);if(!shared)return undefined;
+
+    const [identity,...files]=shared,stamps=[identity!,directoryStamp(cwd),...files];
     addConfigStamp(stamps,path.join(cwd,'config.toml'));
     for(let directory=cwd;;){
       addConfigStamp(stamps,path.join(directory,'.codex','config.toml'));
@@ -116,13 +135,46 @@ export class CodexHookTrust {
   }
   snapshot(configHome:string,cwd:string):{trust:HookTrust;revision?:string;checkedAt?:number}{
     const paths=trustPaths(configHome,cwd);if(!paths)return{trust:'unknown'};
-    const entry=this.checks.get(JSON.stringify(paths.map(pathKey)));
-    if(!entry?.stamp||!stillCurrent(entry,trustStamp(...paths)))return{trust:'unknown'};
+    return this.snapshotAt(paths,JSON.stringify(paths.map(pathKey)));
+  }
+
+  observe<T>(work:(observation:HookTrustObservation)=>T):T{
+    const homes=new Map<string,string|undefined>(),stamps=new Map<string,FileStamp[]|undefined>(),results=new Map<string,HookTrust>();
+    const resolve=(configHome:string)=>{
+      const absolute=path.resolve(configHome);
+
+      if(!homes.has(absolute))homes.set(absolute,canonicalHome(absolute));
+      return{absolute,canonical:homes.get(absolute)};
+    };
+    const readHome=(home:string)=>{if(!stamps.has(home))stamps.set(home,homeStamps(home));return stamps.get(home);};
+    const pathsFor=(home:string,cwd:string):TrustPaths|undefined=>{
+      const {canonical}=resolve(home);return canonical?[canonical,path.resolve(cwd)]:undefined;
+    };
+    return work({
+      configKey:configHome=>{const {absolute,canonical}=resolve(configHome);return pathKey(canonical??absolute);},
+      current:(configHome,cwd)=>{
+        const paths=pathsFor(configHome,cwd);if(!paths)return'unknown';
+        const scope=JSON.stringify(paths),prior=results.get(scope);
+        if(prior!==undefined)return prior;
+        const trust=this.snapshotAt(paths,JSON.stringify(paths.map(pathKey)),readHome).trust;results.set(scope,trust);return trust;
+      },
+
+      check:(configHome,cwd,options)=>{
+        const paths=pathsFor(configHome,cwd);return paths?this.checkAt(paths,options,readHome):Promise.resolve('unknown');
+      },
+    });
+  }
+  private snapshotAt(paths:TrustPaths,key:string,readHome=homeStamps):{trust:HookTrust;revision?:string;checkedAt?:number}{
+    const entry=this.checks.get(key);
+    if(!entry?.stamp||!stillCurrent(entry,trustStamp(...paths,readHome)))return{trust:'unknown'};
     return{trust:entry.settled?.result??'unknown',revision:entry.stamp,checkedAt:entry.settled?.at};
   }
   check(configHome:string,cwd:string,options:{refreshExpired?:boolean}={}):Promise<HookTrust>{
     const paths=trustPaths(configHome,cwd);if(!paths)return Promise.resolve('unknown');
-    const key=JSON.stringify(paths.map(pathKey)),stamp=trustStamp(...paths),previous=this.checks.get(key);
+    return this.checkAt(paths,options);
+  }
+  private checkAt(paths:TrustPaths,options:{refreshExpired?:boolean},readHome=homeStamps):Promise<HookTrust>{
+    const key=JSON.stringify(paths.map(pathKey)),stamp=trustStamp(...paths,readHome),previous=this.checks.get(key);
     if(previous){
       const valid=stillCurrent(previous,stamp);
       if(!previous.settled||valid&&(options.refreshExpired===false||Date.now()-previous.settled.at<cacheLifetime))return previous.work;

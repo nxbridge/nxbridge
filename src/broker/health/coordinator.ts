@@ -297,7 +297,7 @@ export class BrokerHealthCoordinator {
         const failure=this.hooks.ownedClaudeLaunchFailure(peer);
       const pause=this.hooks.providerPauses?.effective(peer);
       this.groupNotices.refresh({id:pair.id,kind:'pair',subject:peer,issues:[],pause,
-        peers:pairMemberIds(pair).map(id=>store.peer(id)).map(peer=>({peer,scope:this.noticeScope(pair,peer)}))});
+        peers:()=>pairMemberIds(pair).map(id=>store.peer(id)).map(peer=>({peer,scope:this.noticeScope(pair,peer)}))});
       this.services.pairAnomalies.observe(pair,failure?{...peer,launchFailure:failure}:peer,health,
         this.services.communicationTips.syncReminder(peer,this.environment.config.syncTipMinutes),site);
         this.services.idleNotices.observe(pair,peer,this.environment.config.idleNoticeMinutes);
@@ -323,7 +323,7 @@ export class BrokerHealthCoordinator {
         const pause=this.hooks.providerPauses?.effective(peer);
         const issues=this.services.pairAnomalies.roomIssues(room,subject,health,this.hooks.roomPickup?.(peer));
         this.groupNotices.refresh({id:room.id,kind:'room',subject,membershipId:member.id,issues,health,
-          peers:recipients,pause});
+          peers:()=>recipients,pause});
       }
     }
   }
