@@ -2,6 +2,8 @@ import type { Peer } from '../../types.js';
 import { codexView, claudeView } from './questions.js';
 import {errors} from './model-error.js';
 import {formationStateText} from '../room-formation-view.js';
+import type {StatusProblem} from '../room-copy.js';
+import {statusProblemModelText} from '../../shared/status-visibility.js';
 import {missingClaudeInboxModelText,missingCodexSocketModelText} from '../../broker/health/runtime-incidents.js';
 import {UNREAD_TIP_LINE_PREFIX} from '../../broker/rooms/pending-projection.js';
 import { displayTimestamp } from '../../shared/time.js';
@@ -168,18 +170,39 @@ function modelQuestions(questions:any[],selfId:string,host:string){
 
 export function modelStatus(status:any):Record<string,unknown>{
   const plan=status.formation_plan??status.self?.formation_plan;
-  const formation=plan?{formation_plan:{...plan,message:formationStateText(plan,'en')}}:{};
+  const enrollment=status.agy_enrollment??status.self?.agy_enrollment;
+  const formation=plan?{formation_plan:{...plan,...(enrollment?{}:{message:formationStateText(plan,'en')})}}:{};
+  const rawRetirements:any[]=Array.isArray(status.retirements)?status.retirements:Array.isArray(status.capabilities?.retirements)?status.capabilities.retirements:[];
+  const retirements=rawRetirements.filter((r:any)=>r&&typeof r.peerId==='string').map((r:any)=>({member_id:r.peerId,exhausted:Boolean(r.exhausted),...(typeof r.action==='string'?{retire_command:r.action}:{})}));
   const agy=status.agy?{...status.agy,...(status.agy.status_text?{status_text:{en:status.agy.status_text.en}}:{})}:undefined;
-  const agyEnrollment=status.agy_enrollment?{...status.agy_enrollment,
-    ...(status.agy_enrollment.status_text?{status_text:{en:status.agy_enrollment.status_text.en}}:{})}:undefined;
+  const agyEnrollment=enrollment?{...enrollment,
+    ...(enrollment.status_text?{status_text:{en:enrollment.status_text.en}}:{})}:undefined;
+  const diagnostics={
+    ...(status.problems?{problems:status.problems.map(({zh:_zh,...problem}:StatusProblem)=>({...problem,en:statusProblemModelText(problem)}))}:{}),
+    ...(status.incidents?.length?{incidents:status.incidents.map(incidentClockView)}:{}),
+    ...(status.degraded?.length?{degraded:status.degraded.map((failure:{retryAt?:number})=>({...failure,retryAt:retryClock(failure.retryAt)}))}:{}),
+    ...(status.outageLedger?{outageLedger:status.outageLedger}:{}),
+    ...(status.integrationIssues?.length?{integrationIssues:status.integrationIssues.map(integrationIssueClockView)}:{}),
+  };
   if(status.room?.kind==='room')return{room:status.room,room_id:status.room_id,roster_revision:status.roster_revision,
-    members:status.members?.map(({claude_context_hold,...member}:any)=>({...member,...(claude_context_hold?{claude_context_hold:{en:claude_context_hold.en}}:{})})),self_member_id:status.self_member_id,capabilities:status.capabilities,
+    members:status.members?.map(({claude_context_hold,mod_reload_restart,health,recovery,delivery_wait,partner_profile,native_issue,takeoverCommand,...member}:any)=>({
+      ...member,
+      ...(claude_context_hold?{claude_context_hold:{en:claude_context_hold.en}}:{}),
+      ...(mod_reload_restart?{mod_reload_restart:{...mod_reload_restart,status_text:mod_reload_restart.status_text?{en:mod_reload_restart.status_text.en}:undefined}}:{}),
+      ...(health?{health:health.turnId?healthClockView(health.nativeIssue?.kind==='tool_failed'?{...health,nativeIssue:undefined}:health):health}:{}),
+      ...(native_issue&&native_issue.kind!=='tool_failed'?{native_issue:nativeIssueClockView(native_issue)}:{}),
+      ...(recovery?{recovery:recoveryClockView(recovery)}:{}),
+      ...(delivery_wait?{delivery_wait:deliveryWaitClockView(delivery_wait)}:{}),
+      ...(partner_profile?{partner_profile:profileClockView(partner_profile)}:{}),
+      ...(takeoverCommand?{takeover:takeoverCommand,takeoverCommand}:{}),
+    })),self_member_id:status.self_member_id,capabilities:status.capabilities,...diagnostics,
     ...(status.permission_edges?.length?{permission_edges:status.permission_edges}:{}),
     ...(status.room_notice_pending?{room_notice_pending:'Room notices are waiting for pickup via receive_messages.'}:{}),
     ...(status.lines?{lines:status.lines}:{}),...(status.native_requests?.length?{native_requests:status.native_requests}:{}),
     ...(status.outbound?{outbound:{recipients:status.outbound.recipients,recent:status.outbound.recent,
       status_text:{en:status.outbound.status_text.en}}}:{}),
     ...(agy?{agy}:{}),...(agyEnrollment?{agy_enrollment:agyEnrollment}:{}),...formation,
+    ...(retirements.length?{retirements}:{}),
     ...(status.images?{images:status.images}:{}),...(status.questions?.length?{questions:modelQuestions(status.questions,status.self_member_id,
       status.members?.find((member:any)=>member.member_id===status.self_member_id)?.host)}:{}),
     ...(status.notes?.length?{notes:status.notes}:{})};
@@ -214,6 +237,7 @@ export function modelStatus(status:any):Record<string,unknown>{
   const replacement=pairLoss?.replacement;
   return{paired:status.paired,...(status.capabilities?{capabilities:status.capabilities}:{}),...(status.notes?.length?{notes:status.notes}:{}),
     ...formation,
+    ...(retirements.length?{retirements}:{}),
     ...(status.promotion_hold?{promotion_hold:status.promotion_hold}:{}),
     ...(agyEnrollment?{agy_enrollment:agyEnrollment}:{}),
     ...(status.incidents?.length?{incidents:status.incidents.map(incidentClockView)}:{}),

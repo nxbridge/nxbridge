@@ -1,6 +1,10 @@
 import {BridgeError,DeliveryError,describeError} from '../../shared/errors.js';
 import { storageError, type StoragePhase } from '../../storage/storage-errors.js';
 import {HOSTS,type Host} from '../../shared/host-metadata.js';
+import {redactDiagnosticText} from '../../shared/diagnostic-redaction.js';
+
+import {AI_GUIDANCE_TEXT_TABLE} from '../ai-guidance-text.js';
+export {AI_GUIDANCE_TEXT_TABLE} from '../ai-guidance-text.js';
 
 
 export const errors:Record<string,string>={
@@ -16,12 +20,24 @@ export const errors:Record<string,string>={
   subagent_control_unverified:'subagent workload check unconfirmed; runtime preserved; retry after native child unload; no loop',
   storage_busy:'nxbridge storage busy; retry only when uncertain=false and phase=prepare|enqueue; otherwise check delivery before retry',
   member_disabled:'nxbridge is off for this member; nothing sent or started; pair + queued msgs kept. Human re-enables from either window: Claude /nxbridge on <host>, Codex nxbridge on <host>; independent terminal nxbridge on <host> --member <id>',
-  member_enable_human_required:'only human input can enable either side: Claude /nxbridge on [codex|claude|self], Codex nxbridge on [codex|claude|self], or independent terminal nxbridge on <host> --member <id>',
+  member_enable_human_required:'only human input can enable a member: Claude /nxbridge on [claude|codex|agy|self], Codex nxbridge on [claude|codex|agy|self], or independent terminal nxbridge on <claude|codex|agy> --member <id>',
   unregistered:'session not registered',unverified_identity:'cant verify root/fork/subagent identity; human: attach native app-server or trusted hooks',
   pair_lost:'former pair ended; no new partner started; inspect status for restore command or explicitly choose a new partner',pair_restore_unavailable:'original session history missing or changed; no new session created; inspect status/config home, or explicitly choose a new partner',
 
   subagent_denied:'root-session-only op (cfg subagent_send=deny may also apply); nothing done; if subagent -> report to parent',unverified_parent:'subagent parent chain unverified',not_current_partner:'nothing sent: several unpaired windows here; ask user which; commit only explicit choice via select_partner; never choose yourself',
-  ambiguous_partner:'nothing sent: several unpaired windows here; ask user which; commit only explicit choice via select_partner; never choose yourself',partner_missing:'no partner; implicit start disabled',unpaired:'this window not paired',
+  ambiguous_partner:'nothing sent: several unpaired windows here; ask user which; commit only explicit choice via select_partner; never choose yourself',partner_missing:'no partner; implicit start disabled',unpaired:AI_GUIDANCE_TEXT_TABLE.unpaired,
+  target_required:AI_GUIDANCE_TEXT_TABLE.target_required,
+  room_member_not_pair:'pair-only command; this member is in a room; tell user to run nxbridge room --help in an independent terminal for pause/resume/leave commands',
+  room_select_partner:'select_partner is pair-only; use choose_partner to add missing room hosts, or tell user to run nxbridge room --help in an independent terminal',
+  invalid_target:AI_GUIDANCE_TEXT_TABLE.invalid_target,
+  target_mismatch:AI_GUIDANCE_TEXT_TABLE.target_mismatch,
+  profile_change_unsupported:AI_GUIDANCE_TEXT_TABLE.profile_change_unsupported,
+  incident_changed:AI_GUIDANCE_TEXT_TABLE.incident_changed,
+  restart_in_progress:AI_GUIDANCE_TEXT_TABLE.restart_in_progress,
+  foreground_active:AI_GUIDANCE_TEXT_TABLE.foreground_active,
+  user_terminal_required:AI_GUIDANCE_TEXT_TABLE.user_terminal_required,
+  open_unsupported:AI_GUIDANCE_TEXT_TABLE.open_unsupported,
+  no_member_match:AI_GUIDANCE_TEXT_TABLE.no_member_match,
   selection_required:'nothing sent: existing unpaired window(s) require user confirmation, even a single candidate; show candidates + delivery limits; commit only explicit user choice via select_partner (selection_id + key); never choose yourself',
   selection_expired:'selection expired/changed; nothing sent; resend for fresh choices',selection_declined:'nothing sent: user declined; dont resend unless user asks',
 
@@ -43,7 +59,7 @@ export const errors:Record<string,string>={
   broker_owner_unverified:'broker ownership unverified; nothing stopped; AI may run nxbridge repair to inspect',
   broker_legacy_unverified:'old broker ownership unverified; new writer blocked; AI may run nxbridge repair; unknown processes preserved',
   broker_start_backoff:'previous broker start failed; automatic starts backing off; AI may run nxbridge repair to inspect',
-  broker_upgrade_pending:'broker upgrade not finished; no new writer started; AI may run nxbridge update to finish verified recovery',
+  broker_upgrade_pending:'broker upgrade not finished; no new writer started; tell user to rerun nxbridge update from an ordinary terminal outside Claude/Codex',
   invalid_arguments:'invalid args',token_missing:'auth token env missing',partner_starting:'partner not ready',embedded_active:'embedded session active; release before remote resume',
   inbox_unavailable:'claude inbox unavailable',unknown_tool:'unknown partner tool',invalid_inbox:'invalid claude inbox',stale_session:'stale session process',
   claude_identity_missing:'claude process identity unavailable',offline:'partner offline',stale_endpoint:'stale endpoint; re-register',peer_key_mismatch:'peer key/process mismatch',
@@ -53,6 +69,8 @@ export const errors:Record<string,string>={
   claude_background_unavailable:'claude launcher cannot control bg sessions; human: open claude normally in same cwd; queued msgs kept, delivered after registration',
   resume_identity_mismatch:'resume identity mismatch; keep pair, check duplicate session',invalid_endpoint:'endpoint must be unix:// or ws(s)://',
   agy_mcp_unverified:'Gemini room session identity is unverified',agy_route_changed:'Gemini room session changed; check current status',
+
+  recovery_unsupported:"Gemini: retry/recycle unsupported; its connection usually auto-recovers; if held, status names the user's fix; use action=preview",
   room_unavailable:'room features are unavailable in this coordinator',room_images_unavailable:'image attachments are unavailable in this coordinator',
   room_membership_changed:'room membership changed; check status',room_respondent_required:"Not asked: can't verify the task giver. Name the responsible member in to or supply a task message from this turn.",
   question_routing_unavailable:'Not asked: this coordinator does not support the requested audience. Reload the updated integration and continue independent work.',
@@ -85,8 +103,7 @@ export const errors:Record<string,string>={
   formation_program_unverified:'host launch entry is not a usable program file; nothing started; tell user (nxbridge doctor shows details)',
 
   formation_unavailable:'room forming is not available in this coordinator; nothing changed',
-
-  host_disabled:'this host is turned off in nxbridge config (hosts.<host>.enabled=false); nothing sent or started; only the user can turn it back on in config',
+  host_disabled:AI_GUIDANCE_TEXT_TABLE.host_disabled,
 
   composer_unverified:'this window could not verify the user typed this; nothing done; ask the user to retry from the input box (if it repeats: reload plugins)',
   image_ref_unavailable:'image reference is unavailable to this member',image_source_unavailable:'this native prompt has no verified image source',
@@ -128,6 +145,17 @@ export function claudeSendError(error:unknown):unknown{
   return error;
 }
 
+const clipFallbackMessage=(value:unknown):string=>{
+  const text=redactDiagnosticText(String(value??'')).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g,' ').replace(/\s+/g,' ').trim();
+  return text.length>240?text.slice(0,239)+'…':text;
+};
+
+const unmappedModelMessage=(error:unknown,code:string,rawMessage:unknown):string=>{
+  if(!(error instanceof BridgeError)||code==='tool_error'||code==='ipc_token_invalid'||code.startsWith('socket_'))return MODEL_ERROR_FALLBACK;
+  const text=typeof rawMessage==='string'?clipFallbackMessage(rawMessage):'';
+  return text?`${code}: ${text}`:MODEL_ERROR_FALLBACK;
+};
+
 export function modelError(error:unknown):{code:string;message:string;user_text?:string;host?:Host;recoverable?:true;uncertain?:boolean;phase?:StoragePhase;operation?:string;sqliteCode?:number;enable_command?:string;status_text?:{en:string;zh:string}}{
   error=storageError(error,'sqlite');
   const detail=(error??{}) as {code?:unknown;message?:unknown;model_message?:string;user_text?:string;host?:unknown;recoverable?:unknown;uncertain?:boolean;phase?:StoragePhase;operation?:string;sqliteCode?:number;enable_command?:unknown;issues?:{path:unknown[];message:string}[]};
@@ -136,9 +164,9 @@ export function modelError(error:unknown):{code:string;message:string;user_text?
   const user_text=detail?.user_text;
   const host=HOSTS.find(host=>host===detail?.host);
   const message=detail?.model_message??(detail?.issues?'invalid args: '+detail.issues.map(i=>`${i.path.join('.')||'$'}: ${i.message.replace(/\s+/g,' ')}`).join('; '):['disconnected','timeout'].includes(code)?
-    `${code==='disconnected'?'connection lost':'confirmation timeout'}; ${detail?.uncertain===true?'outcome unknown, may have applied; resend may duplicate':'no unconfirmed write; retry ok'}`:enable_command?`nxbridge is off for this member; nothing sent or started; pair + queued msgs kept; human re-enables in an independent terminal: ${enable_command}`:code==='process_identity_unknown'&&typeof detail.message==='string'?errors[code]+'; '+detail.message:errors[code]??MODEL_ERROR_FALLBACK);
+    `${code==='disconnected'?'connection lost':'confirmation timeout'}; ${detail?.uncertain===true?'outcome unknown, may have applied; resend may duplicate':'no unconfirmed write; retry ok'}`:enable_command?`nxbridge is off for this member; nothing sent or started; pair + queued msgs kept; human re-enables in an independent terminal: ${enable_command}`:code==='process_identity_unknown'&&typeof detail.message==='string'?errors[code]+'; '+detail.message:errors[code]??unmappedModelMessage(error,code,detail.message));
   const status_text=code==='broker_busy'?{en:'Broker unresponsive; AI can run nxbridge repair to inspect and repair --apply for verified targets.',zh:'协调器持续未响应；AI 可运行 nxbridge repair 查看，再用 nxbridge repair --apply 修复已核验的目标。'}:
-    code==='broker_upgrade_pending'?{en:'Broker upgrade pending; automatic broker recovery will resume with backoff. AI can run nxbridge update or nxbridge repair to inspect.',zh:'协调器升级尚未完成，将按退避策略自动续跑恢复；AI 也可运行 nxbridge update 或 nxbridge repair 查看。'}:undefined;
+    code==='broker_upgrade_pending'?{en:'Broker upgrade pending; no new writer started. Tell the user to rerun nxbridge update from an ordinary terminal outside Claude/Codex.',zh:'协调器升级尚未完成，本次没有启动或切换协调器。请在 Claude/Codex 等 AI 工具之外的普通终端窗口里重新运行 nxbridge update。'}:undefined;
   return{code,message,...(user_text?{user_text}:{}),...(host?{host}:{}),...(code==='stale_context'&&detail.recoverable===true?{recoverable:true}:{}),...(enable_command?{enable_command}:{}),...(status_text?{status_text}:{}),...(code==='storage_busy'?{uncertain:detail.uncertain!==false}:error instanceof DeliveryError||typeof detail?.uncertain==='boolean'?{uncertain:detail.uncertain===true}:{}),...(detail.phase?{phase:detail.phase}:{}),...(detail.operation?{operation:detail.operation}:{}),...(detail.sqliteCode===undefined?{}:{sqliteCode:detail.sqliteCode})};
 }
 

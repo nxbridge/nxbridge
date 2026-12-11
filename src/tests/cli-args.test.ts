@@ -155,3 +155,23 @@ test('内部入口、透传命令及已发布插件与包装脚本中的全部 C
     assert.deepEqual(guardCommandArgs(match[1],['--help']),{},`wrapper(${shell}) 不应拦截透传参数`);
   }
 });
+
+test('Phase 1: open gemini/agy 走 HOST_METADATA.backgroundOnly 友好报错，非法宿主不抛原始 ZodError',async()=>{
+  const {dispatchCommand}=await import('../app/dispatch.js');
+  for(const arg of ['gemini','agy']){
+    await assert.rejects(dispatchCommand('open',[arg]),(err:any)=>{
+      assert.equal(err?.code,'open_unsupported');
+      assert.match(err?.message,/Gemini 只在后台运行，没有可切到前台的窗口.*nxbridge status/);
+      return true;
+    });
+  }
+  await assert.rejects(dispatchCommand('open',['unknown-host']),(err:any)=>{
+    assert.equal(err?.code,'invalid_arguments');
+    assert.match(err?.message,/用法：nxbridge open claude\|codex/);
+    assert.doesNotMatch(err?.message,/invalid_enum_value/);
+    return true;
+  });
+  const {setupArguments}=await import('../install/setup-arguments.js');
+  assert.equal(setupArguments(['--dry-run','--json']).json,true);
+  assert.deepEqual(guardCommandArgs('uninstall',['--dry-run','--json']),{});
+});

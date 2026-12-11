@@ -191,8 +191,9 @@ export async function rememberOwnedDescendants(home:string,parent:OwnedIdentity,
   const known=new Set(records.map(value=>value.identity.pid+':'+value.identity.startedAt));
   for(const identity of descendants)if(!known.has(identity.pid+':'+identity.startedAt))await persistOwnedProcess(home,{role:'host-control',identity,parent,proof:{kind:'spawn',launchId}});
 }
-export function ownedProcesses(home:string):{records:OwnedProcessRecord[];notes:string[]}{
-  const directory=processRegistryDirectory(home),records:OwnedProcessRecord[]=[],notes:string[]=[];
+export interface ProcessRecordIssue {file:string;reason:string}
+export function ownedProcesses(home:string):{records:OwnedProcessRecord[];notes:string[];recordIssues?:ProcessRecordIssue[]}{
+  const directory=processRegistryDirectory(home),records:OwnedProcessRecord[]=[],recordIssues:ProcessRecordIssue[]=[];
   let names:string[]=[];
   try{names=readdirSync(directory);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
   for(const name of names.filter(value=>/^[a-f0-9-]{36}\.json$/.test(value))){
@@ -203,9 +204,9 @@ export function ownedProcesses(home:string):{records:OwnedProcessRecord[];notes:
       const value=JSON.parse(content) as OwnedProcessRecord;
       if(value.version!==1||normalize(value.home)!==normalize(home)||value.id+'.json'!==name)throw Error('记录版本或归属不符');
       records.push(value);
-    }catch(error){notes.push('无法核验进程归属记录 '+name+'：'+describeError(error));}
+    }catch(error){const file=path.join(directory,name);recordIssues.push({file,reason:'无法核验进程归属记录 '+file+'：'+describeError(error)});}
   }
-  return{records,notes};
+  return{records,notes:recordIssues.map(issue=>issue.reason),...(recordIssues.length?{recordIssues}:{})};
 }
 export function forgetOwnedProcess(record:OwnedProcessRecord,reason='record-retired'):void{
 

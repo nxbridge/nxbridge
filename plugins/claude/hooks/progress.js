@@ -1,8 +1,20 @@
 
+
+
+export function observeRateLimits(context,limits,at){
+  if(!context||!Array.isArray(limits))return;
+  context.claudeRateLimits={at,windows:limits.filter(limit=>typeof limit?.kind==='string'&&limit.kind&&Number.isFinite(limit.percentUsed)).slice(0,8).map(limit=>({
+    type:limit.kind.slice(0,64),percentUsed:limit.percentUsed,
+    ...(typeof limit.resetsAt==='string'&&Number.isFinite(Date.parse(limit.resetsAt))?{resetsAt:limit.resetsAt.slice(0,64)}:{}),
+  }))};
+  if(context.nativeHealth)context.nativeHealth.claudeRateLimits=context.claudeRateLimits;
+}
+
 export function startProgress(context,turnId,nativeStart=true){
   const now=Date.now();
   if(nativeStart&&turnId&&context.nativeHealth?.turnId===turnId)return;
   context.nativeHealth={turnId:turnId??context.sessionId+':'+now,lastProgressAt:now,lastEventAt:now,state:'running',tools:[],source:'native-mod',
+    ...(context.claudeRateLimits?{claudeRateLimits:context.claudeRateLimits}:{}),
     ...(nativeStart&&turnId?{deliveryTurn:{kind:'working',at:now}}:{})};
 
   context.nativeBackground={observedAt:now};

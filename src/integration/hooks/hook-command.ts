@@ -5,7 +5,7 @@ import {CLAUDE_END_FAILURE,codexSessionAnchor,hookTimeoutMessage} from './hook-o
 import {hookBudget,hookStartedAt} from '../../shared/time-budget.js';
 
 function hookErrorResult(rawHost:string|undefined,input:any,error:unknown):unknown{
-  const control=input?.hook_event_name==='UserPromptSubmit'&&!input.agent_id&&!input.agent_transcript_path&&typeof input.prompt==='string'&&/^\s*nxbridge\s+(?:on|off|status)(?:\s+(?:self|codex|claude))?\s*$/.test(input.prompt);
+  const control=input?.hook_event_name==='UserPromptSubmit'&&!input.agent_id&&!input.agent_transcript_path&&typeof input.prompt==='string'&&/^\s*nxbridge\s+(?:on|off|status)(?:\s+(?:self|codex|claude|agy))?\s*$/.test(input.prompt);
   const result=control?{decision:'block',reason:'nxbridge 命令结果尚未确认：'+describeError(error)}:input?.hook_event_name==='UserPromptSubmit'&&isEmbeddedWake(input.prompt)?{continue:false}:input?.hook_event_name==='PreToolUse'&&typeof input?.tool_input?.message==='string'&&input.tool_input.message.includes('nxref:')?{hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:referenceDeny(modelError(error).message)}}:{};
   return rawHost==='codex'?codexSessionAnchor(input,result):result;
 }

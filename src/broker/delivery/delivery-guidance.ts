@@ -8,6 +8,7 @@ export interface DeliveryWait {
   reason?:'native_context_changed'|'native_approval'|'native_input'|'awaiting_first_prompt'|'native_thread_state';
   open_command?:string;
   resume_command?:string;
+  since?:number;
   native_request?:{turn_id:string;item_id?:string;method:string};
 }
 

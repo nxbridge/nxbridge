@@ -186,11 +186,11 @@ export async function registerRuntimeProcess(home:string,options?:{role:'broker'
 }
 
 
-export function runtimeProcessRecords(home:string):{records:{file:string;record:RuntimeProcess}[];notes:string[]}{
-  const run=path.join(home,'run'),records:{file:string;record:RuntimeProcess}[]=[],notes:string[]=[];
+export function runtimeProcessRecords(home:string):{records:{file:string;record:RuntimeProcess}[];notes:string[];recordIssues?:{file:string;reason:string}[]}{
+  const run=path.join(home,'run'),records:{file:string;record:RuntimeProcess}[]=[],recordIssues:{file:string;reason:string}[]=[];
   let names:string[];
   try{names=readdirSync(run);}catch(error){
-    if((error as NodeJS.ErrnoException).code==='ENOENT')return{records,notes};throw error;
+    if((error as NodeJS.ErrnoException).code==='ENOENT')return{records,notes:[]};throw error;
   }
   for(const name of names.filter(value=>/^runtime-\d+-.+\.json$/.test(value))){
     const file=path.join(run,name);
@@ -203,22 +203,25 @@ export function runtimeProcessRecords(home:string):{records:{file:string;record:
         (record.lockAware!==undefined&&(record.lockAware!==1||record.role!=='broker'))||
         path.basename(runtimeProcessFile(home,record.pid,record.generation))!==name)throw new Error('字段无效');
       records.push({file,record});
-    }catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')notes.push('无法核验运行时登记 '+name+'。');}
+    }catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')recordIssues.push({file,reason:'无法核验运行时登记 '+file+'。'});}
   }
-  return{records,notes};
+  return{records,notes:recordIssues.map(issue=>issue.reason),...(recordIssues.length?{recordIssues}:{})};
 }
 
 
 export async function requireNoOtherBroker(home:string,self?:Pick<ProcessIdentity,'pid'|'startedAt'>,previous?:BrokerOwnerRecord):Promise<void>{
   const snapshot=ownedProcesses(home),identities=new Map<string,{pid:number;procStart:string}>();
-  if(snapshot.notes.length)throw new BridgeError('broker_legacy_unverified','协调器归属记录无法核验；未启动第二个协调器，请运行 nxbridge doctor。');
+  if(snapshot.notes.length)throw new BridgeError('broker_legacy_unverified','协调器归属记录无法核验；未启动第二个协调器。请运行 nxbridge repair 查看状态。');
   const add=(pid:number,startedAt:string)=>{
     if(previous?.state==='released'&&previous.pid===pid&&previous.startedAt===startedAt)return;
     if(self?.pid!==pid||self.startedAt!==startedAt)identities.set(pid+':'+startedAt,{pid,procStart:startedAt});
   };
   for(const record of snapshot.records)if(record.role==='broker'&&!ownedRecordPredatesBoot(record))add(record.identity.pid,record.identity.startedAt);
   const runtime=runtimeProcessRecords(home);
-  if(runtime.notes.length)throw new BridgeError('broker_legacy_unverified',runtime.notes.join('；'));
+  if(runtime.notes.length){
+    const joined=runtime.notes.join('；');
+    throw new BridgeError('broker_legacy_unverified',joined+(/[。！？]$/.test(joined)?'':'。')+'请运行 nxbridge repair 查看状态。');
+  }
   for(const {record:row} of runtime.records){
     if(row.role==='claude-worker')continue;
     if(!row.role){
@@ -236,7 +239,7 @@ export async function requireNoOtherBroker(home:string,self?:Pick<ProcessIdentit
   if(previous&&previous.state!=='released'&&!(previous.bootId&&currentLinuxBootId()&&previous.bootId!==currentLinuxBootId()))add(previous.pid,previous.startedAt);
   const candidates=[...identities.values()],states=await probeProcesses(candidates,1500);
   const retained=candidates.filter((_value,index)=>states[index]!=='dead');
-  if(retained.length)throw new BridgeError('broker_legacy_unverified','原协调器仍存活或身份尚未确认（PID '+retained.map(value=>value.pid).join(', ')+'）；本次未重复启动。请运行 nxbridge doctor，或使用显式修复命令。');
+  if(retained.length)throw new BridgeError('broker_legacy_unverified','原协调器仍存活或身份尚未确认（PID '+retained.map(value=>value.pid).join(', ')+'）；本次未重复启动。请运行 nxbridge repair 修复。');
 }
 
 export async function pruneRuntimes(home:string,removeAll=false):Promise<{removed:string[];protected:string[];notes:string[]}>{
@@ -271,8 +274,9 @@ export async function pruneRuntimes(home:string,removeAll=false):Promise<{remove
 }
 export function inspectRuntime(home:string):Record<string,unknown>{
   const pointer=activeRuntime(home);if(!pointer?.buildId)return{independent:false};
-  const drift:string[]=[];
-  try{verifyPublish(pointer.directory);}catch(error){drift.push(error instanceof Error?error.message:String(error));}
+  const drift:string[]=[],missingCacheFiles:string[]=[];
+  let activeDirectoryDrift:string|undefined;
+  try{verifyPublish(pointer.directory);}catch(error){activeDirectoryDrift=error instanceof Error?error.message:String(error);drift.push(activeDirectoryDrift);}
   const receiptFile=path.join(home,'install-manifest.json');
   if(existsSync(receiptFile))try{
     const receipt=readJson<InstallReceipt>(receiptFile);
@@ -282,9 +286,15 @@ export function inspectRuntime(home:string):Record<string,unknown>{
       const actual=existsSync(root.directory)?claudeCache?pluginFileHashes(root.directory,'claude'):fileHashes(root.directory):{};
       for(const file of new Set([...Object.keys(root.files),...Object.keys(actual)])){
         if(claudeCache&&file==='.orphaned_at')continue;
-        if(actual[file]!==root.files[file])drift.push(path.join(root.directory,file));
+        if(actual[file]!==root.files[file]){
+          const fullPath=path.join(root.directory,file);
+          drift.push(fullPath);
+          if(actual[file]===undefined&&root.files[file]!==undefined)missingCacheFiles.push(fullPath);
+        }
       }
     }
   }catch(error){drift.push(String(error));}
-  return{independent:true,buildId:pointer.buildId,entry:pointer.entry,source:pointer.source,previous:pointer.previous??null,drift,liveLoading:'磁盘上的文件和正在运行的 broker 分别核对版本；已打开的 MCP 连接和 Codex 会话是否已加载新版，需要各自确认。'};
+  return{independent:true,buildId:pointer.buildId,entry:pointer.entry,source:pointer.source,previous:pointer.previous??null,drift,
+    ...(activeDirectoryDrift?{activeDirectoryDrift}:{}),missingCacheFiles,
+    liveLoading:'磁盘上的文件和正在运行的 broker 分别核对版本；已打开的 MCP 连接和 Codex 会话是否已加载新版，需要各自确认。'};
 }

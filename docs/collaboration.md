@@ -68,6 +68,8 @@ To get its full strength, first make sure the user's needs, expectations and con
 
 For Gemini models use Neon with effort high by default. Documentation work can go to Gemini.
 
+Use Gemini for design, brainstorming, review, debugging and optimization. Its backend is "sharp eye, weak hands", not weak across the board: it is very strong where it is strong (review and analysis) and quite poor where it is weak (writing its own code; backend code about the same as Claude). Keep its own code to small fixes and give larger implementations to the strongest coder present.
+
 ## Final rankings
 
 These rankings take precedence over everything above.
@@ -75,7 +77,7 @@ These rankings take precedence over everything above.
 | Area | Ranking |
 |---|---|
 | Frontend | Opus 5.5 ≥ Fable 5.1 (Fable is ahead on the big picture) ≥ Gemini ≫ GPT |
-| Backend | Astra ≥ Sol > Gemini ≥ Terra > Claude |
+| Backend code (writing) | Astra ≥ Sol > Terra > Gemini ≈ Claude |
 | Macro design | Opus, Fable, Astra and Gemini each have strengths and weaknesses and are about level; Gemini is roughly half a generation ahead. Discuss it together |
 | Security | GPT ≫ others |
 | Graphics modeling | Astra is strongest |

@@ -10,8 +10,8 @@ const TARGET_FLAGS=['--member','--pair','--session'] as const;
 
 export const COMMAND_HELP_SPECS:Record<string,CommandHelpSpec>={
   uninstall:{
-    allowFlags:['--dry-run','--purge'],
-    usage:'用法：nxbridge uninstall [--dry-run] [--purge]\n  --dry-run：仅预览卸载变更，不修改文件\n  --purge：同时清理本地状态与配置\n  --help / -h：只显示帮助\n',
+    allowFlags:['--dry-run','--purge','--json'],
+    usage:'用法：nxbridge uninstall [--dry-run] [--purge] [--json]\n  --dry-run：仅预览卸载变更，不修改文件\n  --purge：同时清理本地状态与配置\n  --json：始终输出完整 JSON\n  --help / -h：只显示帮助\n',
   },
   bootstrap:{
     usage:'用法：nxbridge bootstrap\n  预检查并准备后台运行环境与协调器\n  --help / -h：只显示帮助\n',
@@ -38,7 +38,7 @@ export const COMMAND_HELP_SPECS:Record<string,CommandHelpSpec>={
     usage:'用法：nxbridge off claude|codex|agy [--member <成员 ID> | --pair <配对 ID> | --session <会话 ID>]\n  关闭指定成员的 nxbridge 通道（保留窗口、房间与排队消息）\n  --help / -h：只显示帮助\n',
   },
   doctor:{
-    usage:'用法：nxbridge doctor [--current]\n  检查本机安装、插件与后台状态\n  --current：只诊断当前原生窗口的配对\n  --help / -h：只显示帮助\n',
+    usage:'用法：nxbridge doctor [--current] [--json]\n  检查本机安装、插件与后台状态（交互终端默认输出诊断结论）\n  --current：只诊断当前原生窗口的配对或房间\n  --json：始终输出完整诊断 JSON\n  --help / -h：只显示帮助\n',
   },
   pause:{
     valueFlags:TARGET_FLAGS,
@@ -54,7 +54,7 @@ export const COMMAND_HELP_SPECS:Record<string,CommandHelpSpec>={
   },
   retire:{
     valueFlags:['--member'],
-    usage:'用法：nxbridge retire --member <已解除配对的托管成员 ID>\n  重新核验并回收该成员的自有后台进程\n  --help / -h：只显示帮助\n',
+    usage:'用法：nxbridge retire --member <已离开房间或解除配对的后台成员 ID>\n  重新核验并回收该成员的自有后台进程（不适用于仍在房间/配对中的成员或 Gemini，且该成员和宿主需处于开启状态）\n  --help / -h：只显示帮助\n',
   },
   restart:{
     valueFlags:['--result',...TARGET_FLAGS],
@@ -65,7 +65,7 @@ export const COMMAND_HELP_SPECS:Record<string,CommandHelpSpec>={
     usage:'用法：nxbridge recover codex [目标] --dry-run\n  nxbridge recover codex [目标] --turn <turn ID>\n  nxbridge recover codex [目标] --recycle [--incident <ID>] [--revision <版本>] [--reason <原因>]\n  检查或恢复卡住的 Codex 轮次\n  --help / -h：只显示帮助\n',
   },
   retry:{
-    usage:'用法：nxbridge retry <message-id>\n  重新排队投递指定消息\n  --help / -h：只显示帮助\n',
+    usage:'用法：nxbridge retry <消息 ID>\n  重新排队投递指定消息\n  --help / -h：只显示帮助\n',
   },
   connect:{
     valueFlags:['--token-env'],
@@ -92,7 +92,7 @@ export const COMMAND_HELP_SPECS:Record<string,CommandHelpSpec>={
   },
   repair:{
     valueFlags:['--member'],
-    usage:'用法：nxbridge repair [--member <托管成员 ID>] [--apply]\n  默认仅预览待修复项；加 --apply 后执行修复\n  --help / -h：只显示帮助\n',
+    usage:'用法：nxbridge repair [--member <托管成员 ID>] [--apply] [--json]\n  默认仅预览待修复项；加 --apply 后执行修复\n  --json：始终输出完整 JSON\n  --help / -h：只显示帮助\n',
   },
   'install-wrapper':{
     valueFlags:['--file','--shell'],

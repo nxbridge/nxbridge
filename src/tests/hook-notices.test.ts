@@ -45,10 +45,18 @@ test('自动刷新用完重试次数时，状态显示保留原进程和手动�
 test('全局状态说明自动回收已放弃的旧成员：还在运行的写进程号和重新核验命令，只有记录的不说进程已结束',()=>{
   const base={pairs:[],messages:[],questions:[],peers:[{id:'old',name:'旧搭档',host:'codex'}]};
   const alive=formatGlobalStatus({...base,capabilities:{retirements:[{peerId:'old',attempts:3,exhausted:true,state:'alive',processes:[{pid:4242},{pid:4243}],action:'nxbridge retire --member old'}]}});
-  assert.match(alive,/已不在配对里的后台 Codex「旧搭档」还在运行（进程 4242、4243），nxbridge 没能确认可以安全结束它，所以保留着没动。不再需要它的话，运行 nxbridge retire --member old 可以让 nxbridge 重新核验后回收，核验不通过仍会保留，不会强行结束。/);
+  assert.match(alive,/已不在协作里的后台 Codex「旧搭档」还在运行（进程 4242、4243），nxbridge 没能确认可以安全结束它，所以保留着没动。不再需要它的话，运行 nxbridge retire --member old 可以让 nxbridge 重新核验后回收，核验不通过仍会保留，不会强行结束。/);
+  assert.doesNotMatch(alive,/详情见 nxbridge doctor/);
   const unknown=formatGlobalStatus({...base,capabilities:{retirements:[{peerId:'gone',attempts:3,exhausted:true,state:'unknown',processes:[],action:'nxbridge retire --member gone'}]}});
-  assert.match(unknown,/已不在配对里的后台 Codex「gone」的回收还没核实完，nxbridge 保留着记录、没有结束任何进程。运行 nxbridge retire --member gone/);
-  assert.doesNotMatch(formatGlobalStatus({...base,capabilities:{retirements:[{peerId:'old',attempts:1,exhausted:false,processes:[{pid:4242}]}]}}),/回收|已不在配对里/);
+  assert.match(unknown,/已不在协作里的后台成员「gone」的回收还没核实完，nxbridge 保留着记录、没有结束任何进程。运行 nxbridge retire --member gone/);
+  assert.doesNotMatch(unknown,/详情见 nxbridge doctor/);
+
+  const evidence=formatGlobalStatus({...base,capabilities:{retirements:[{peerId:'old',attempts:3,exhausted:true,state:'unknown',processes:[]}]}});
+  assert.match(evidence,/已不在协作里的后台 Codex「旧搭档」的回收还没核实完，nxbridge 保留着记录、没有结束任何进程。它缺少能核验的启动证据，nxbridge 不会强行处理；原会话重新出现或确认已经退出后，这条记录会自动清掉。/);
+  assert.doesNotMatch(evidence,/nxbridge doctor/);
+  const named=formatGlobalStatus({...base,peers:[{id:'old',name:'Codex',host:'codex'}],capabilities:{retirements:[{peerId:'old',attempts:3,exhausted:true,processes:[],action:'nxbridge retire --member old'}]}});
+  assert.doesNotMatch(named,/Codex「Codex/);
+  assert.doesNotMatch(formatGlobalStatus({...base,capabilities:{retirements:[{peerId:'old',attempts:1,exhausted:false,processes:[{pid:4242}]}]}}),/回收|已不在协作里/);
 });
 
 test('意外中断留下没写完的会话记录时，配对状态说明已跳过、按最后完整记录接着跑，不承诺找回',()=>{

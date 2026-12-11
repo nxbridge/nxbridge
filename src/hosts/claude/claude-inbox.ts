@@ -1,5 +1,5 @@
 import net from 'node:net';
-import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {DeliveryError,BridgeError,describeError} from '../../shared/errors.js';
@@ -58,58 +58,6 @@ export function encodePeerMessage(message:DeliveryMessage,sender:Peer,targetSess
   const body=`${header}\n${escapeInboxBody(message.body)}${message.hint?'\n\n'+message.hint:''}`;
   const envelopeId=message.nativeUuid??message.id;
   return{msgV:1,msg_id:envelopeId,uuid:envelopeId,session_id:targetSession,type:'user',message:{role:'user',content:`<cross-session-message ${attributes.join(' ')}>\n${body}\n</cross-session-message>`},priority:'next',...(replyAddress?{from:peerAddress(replyAddress)}:{})};
-}
-
-const UUID_RE=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const TRANSCRIPT_CHUNK_BYTES=256*1024;
-const TRANSCRIPT_MAX_SCAN_BYTES=4*1024*1024;
-
-
-export function claudeTranscriptReceiptToken(transcriptPath:string|undefined,configHome:string|undefined,sessionId:string,itemId:string):string|undefined{
-  if(!transcriptPath||!configHome||!path.isAbsolute(transcriptPath)||!path.isAbsolute(configHome)||!UUID_RE.test(itemId))return;
-  let realFile:string;
-  try{
-    if(!lstatSync(transcriptPath).isFile())return;
-    const realRoot=realpathSync(path.join(configHome,'projects'));
-    realFile=realpathSync(transcriptPath);
-    const rel=path.relative(realRoot,realFile);
-    if(!rel||rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))return;
-  }catch{return;}
-  let fd:number|undefined;
-  try{
-    fd=openSync(realFile,'r');
-    const stat=fstatSync(fd);
-    if(!stat.isFile()||stat.size<=0)return;
-    const floor=Math.max(0,stat.size-TRANSCRIPT_MAX_SCAN_BYTES);
-    let pos=stat.size,carry='';
-    const parseRow=(line:string):string|undefined=>{
-      const trimmed=line.trim();
-      if(!trimmed||!trimmed.includes(itemId))return;
-      let row:any;
-      try{row=JSON.parse(trimmed);}catch{return;}
-      if(row?.type!=='user'||row.uuid!==itemId)return;
-      if(typeof row.sessionId==='string'&&row.sessionId!==sessionId)return;
-      if(!['peer','peer-send-message'].includes(row.origin?.kind))return;
-      const msgId=row.origin?.msg_id;
-      return typeof msgId==='string'&&UUID_RE.test(msgId)?msgId:undefined;
-    };
-    while(pos>floor){
-      const start=Math.max(floor,pos-TRANSCRIPT_CHUNK_BYTES),length=pos-start;
-      const buffer=Buffer.allocUnsafe(length);
-      const read=readSync(fd,buffer,0,length,start);
-      if(read<=0)break;
-      const text=buffer.subarray(0,read).toString('utf8')+carry;
-      const lines=text.split(/\r?\n/);
-      carry=start>floor?lines.shift()??'':'';
-      for(let index=lines.length-1;index>=0;index--){
-        const found=parseRow(lines[index]!);
-        if(found)return found;
-      }
-      pos=start;
-    }
-    if(carry)return parseRow(carry);
-  }catch{return;}
-  finally{if(fd!==undefined)try{closeSync(fd);}catch{}}
 }
 
 

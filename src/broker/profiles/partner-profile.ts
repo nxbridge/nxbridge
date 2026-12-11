@@ -11,11 +11,12 @@ import type { EffectiveModelProfile,RecommendedProfileField } from '../../hosts/
 export const modelProfileSchema=z.object({model:z.string().trim().min(1).optional(),effort:z.union([z.string().trim().min(1),z.number().finite().nonnegative()]).optional()});
 export const codexProfileSchema=modelProfileSchema.extend({serviceTier:z.string().min(1).optional()});
 export const partnerProfileAction=z.enum(['get','set','reset','keep','restore']).default('get');
-export const PARTNER_PROFILE_TOOL={name:'partner_profile',description:'view/change model + effort of a background member (target_member_id when several; nxbridge-owned bg only; user windows refused). set: model and/or effort, any value host accepts (no list; strengths/cost: partner skill). never interrupts: busy -> pending, applied at idle. result = effective (host-reported) + requested + status + delivery_held. host rejects -> member keeps current profile; uncertain/mismatch -> delivery held till reconciled or reset. model switch resets its prompt cache -> switch only for real reason. claude native bg: live change unsupported -> create a new member w/ profile. reset: drop member choice, live profile kept. global defaults: config propose (user confirms). '+TAKEOVER_PERMISSION_TOOL_TEXT,inputSchema:{type:'object' as const,properties:{target_member_id:{type:'string'},action:{type:'string',enum:partnerProfileAction.unwrap().options},change_id:{type:'string'},model:{type:'string'},effort:{anyOf:[{type:'string'},{type:'number',minimum:0}]}},additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}};
+export const PARTNER_PROFILE_TOOL={name:'partner_profile',description:'view/change model + effort of a background member (target_member_id when several; nxbridge-owned bg only; user windows refused). set: model and/or effort, any value host accepts (no list; strengths/cost: partner skill). never interrupts: busy -> pending, applied at idle. result = effective (host-reported) + requested + status + delivery_held. host rejects -> member keeps current profile; uncertain/mismatch -> delivery held till reconciled or reset. model switch resets its prompt cache -> switch only for real reason. claude native bg: live change unsupported -> set profile when creating a new bg member (claude child mode effort: low/medium/high/xhigh). reset: drop member choice, live profile kept. global defaults: config propose (user confirms). '+TAKEOVER_PERMISSION_TOOL_TEXT,inputSchema:{type:'object' as const,properties:{target_member_id:{type:'string'},action:{type:'string',enum:partnerProfileAction.unwrap().options},change_id:{type:'string'},model:{type:'string'},effort:{anyOf:[{type:'string'},{type:'number',minimum:0}]}},additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}};
 export interface PartnerProfileIntent {
   requested:ModelProfile;source:'defaults'|'explicit';status:'pending'|'applied'|'failed';
   at:number;sessionId?:string;capture?:boolean;captureEffort?:false;explicitFields?:ProfileField[];sources?:ProfileSources;context?:string;failedAt?:number;blocked?:boolean;resolved?:ModelProfile;error?:{code:string;message:string};warnings?:string[];
   unavailableRecommendations?:RecommendedProfileField[];
+  observedModel?:{model:string;sessionId:string;source?:ProfileSources['model']};
 }
 const key=(peer:Peer)=>'partnerProfile:'+peer.id;
 type ProfileObservation={model?:string|null;effort?:string|number|null;serviceTier?:string|null};
@@ -42,6 +43,34 @@ export class PartnerProfiles {
   }
   warnings():string[]{return this.store.peers().flatMap(peer=>(this.intent(peer)?.warnings??[]).map(warning=>`${peer.id}：${warning}`));}
   requested(peer:Peer):ModelProfile{return this.intent(peer)?.requested??{};}
+
+  effectiveModelSource(peer:Peer):ProfileSources['model']{
+    if(!peer.model||!peer.sessionId)return;
+    const intent=this.intent(peer),observed=intent?.observedModel;
+    if(observed?.sessionId===peer.sessionId&&observed.model===peer.model)return observed.source;
+
+    if(intent?.status==='applied'&&intent.sessionId===peer.sessionId&&(intent.resolved??intent.requested).model===peer.model)
+      return intent.sources?.model??(intent.source==='explicit'?'explicit':undefined);
+  }
+
+  modelSelectionProtected(peer:Peer):boolean{
+    const intent=this.intent(peer),source=intent?.sources?.model??(intent?.source==='explicit'?'explicit':undefined);
+    return !!intent?.requested.model&&!!source&&['explicit','config','frozen'].includes(source);
+  }
+  private rememberObservedModel(peer:Peer,intent:PartnerProfileIntent,model:string):boolean{
+    if(!peer.sessionId)return false;
+    const expected=intent.resolved??intent.requested,previous=intent.observedModel,unavailable=intent.unavailableRecommendations?.includes('model');
+    const source=expected.model===model&&!unavailable?(intent.sources?.model??(intent.source==='explicit'?'explicit':undefined)):
+      previous?.model===model&&previous.sessionId===peer.sessionId&&previous.source!==undefined?previous.source:
+      intent.source==='defaults'&&(intent.requested.model===undefined||unavailable)?'host':undefined;
+    if(previous?.model===model&&previous.sessionId===peer.sessionId&&previous.source===source)return false;
+    intent.observedModel={model,sessionId:peer.sessionId,...(source?{source}:{})};return true;
+  }
+
+  modelObserved(peer:Peer,model:string|null|undefined):void{
+    const intent=this.intent(peer);
+    if(intent&&peer.owner==='nxbridge'&&model&&this.rememberObservedModel(peer,intent,model))this.store.setSetting(key(peer),intent);
+  }
   launchError(peer:Peer,error:unknown):unknown{
     const intent=this.intent(peer),model=intent?.requested.model;
     if(peer.sessionId||intent?.sources?.model!=='recommended'||!model)return error;
@@ -53,7 +82,7 @@ export class PartnerProfiles {
     const reason=text.split(/\r?\n/).find(line=>line.includes(model)&&/\b(?:unknown model|invalid model|unsupported model|model(?:\s+.*?)?\s+(?:is\s+)?(?:not found|not available|not supported|unavailable|does not exist))\b/i.test(line));
     if(!explicit&&!(nativeRejected&&reason))return error;
     const detail=native?native.diagnostic(reason??text):reason??text;
-    return new BridgeError('recommended_model_unavailable',`nxbridge 推荐的模型 ${model} 在当前模型服务里用不了（${detail.slice(0,300)}）。可以让 AI 新建时指定别的模型，或在终端运行 nxbridge config set partners.${peer.host}.profile_source host 改用你自己的配置。`);
+    return new BridgeError('recommended_model_unavailable',`nxbridge 推荐的模型 ${model} 在当前模型服务里用不了（${detail.slice(0,300)}）。可以让 AI 新建时指定别的模型，或在终端运行 ${peer.host==='agy'?'nxbridge config set partners.agy.model <模型名> 改用你指定的模型':`nxbridge config set partners.${peer.host}.profile_source host 改用你自己的配置`}。`);
   }
   context(peer:Peer):string{const endpoint=this.store.endpoint(peer.id);return JSON.stringify([peer.sessionId,endpoint?.epoch,endpoint?.pid,endpoint?.procStart]);}
   clear(peer:Peer):void{this.store.setSetting(key(peer),null);}
@@ -68,9 +97,10 @@ export class PartnerProfiles {
     const defaults=!peer.sessionId&&(reset||!old)?resolveProfileDefaults(this.home,this.config,peer.host,reset?{}:profile):{profile:reset?{}:old?.requested??{},sources:reset?{}:old?.sources??{}};
     const requested={...defaults.profile,...(reset?{}:profile)},explicitFields=reset?[]:[...new Set([...(old?.explicitFields??[]),...changed])];
     const sources:ProfileSources={...defaults.sources,...Object.fromEntries(explicitFields.map(field=>[field,'explicit']))};
+    const observedModel=peer.model&&peer.sessionId?{model:peer.model,sessionId:peer.sessionId,source:this.effectiveModelSource(peer)}:old?.observedModel;
     const retained=peer.sessionId&&peer.host==='codex'&&!reset&&changed.length===1&&changed[0]==='serviceTier'&&old?.context!==undefined&&!this.blocksIntent(peer,old)
       ? {context:old.context,...(old.resolved?{resolved:{...old.resolved,...profile}}:{})}:{};
-    this.store.setSetting(key(peer),{requested,sources,explicitFields,source:reset?'defaults':'explicit',status:hasProfile(requested)?'pending':'applied',at:Math.max(Date.now(),(old?.at??0)+1),...(peer.sessionId?{sessionId:peer.sessionId}:{}),...(!peer.sessionId&&freezesProfile(this.config,peer.host)&&!explicitFields.includes('model')?{capture:true,...(explicitFields.includes('effort')?{captureEffort:false as const}:{})}:{}),...retained} satisfies PartnerProfileIntent);
+    this.store.setSetting(key(peer),{requested,sources,explicitFields,source:reset?'defaults':'explicit',status:hasProfile(requested)?'pending':'applied',at:Math.max(Date.now(),(old?.at??0)+1),...(observedModel?{observedModel}:{}),...(peer.sessionId?{sessionId:peer.sessionId}:{}),...(!peer.sessionId&&freezesProfile(this.config,peer.host)&&!explicitFields.includes('model')?{capture:true,...(explicitFields.includes('effort')?{captureEffort:false as const}:{})}:{}),...retained} satisfies PartnerProfileIntent);
   }
   syncConfiguration():void{
     for(const peer of this.store.peers()){const intent=this.intent(peer);if(intent?.capture&&!freezesProfile(this.config,peer.host))this.store.setSetting(key(peer),{...intent,capture:false});}
@@ -93,6 +123,7 @@ export class PartnerProfiles {
     if(intent.status==='applied'&&observation&&profileFields.some(field=>observation[field]!==undefined&&(observation[field]!==null||field==='serviceTier')&&required[field]!==undefined&&!profileMatches({[field]:required[field]},observation))){
       intent.status='failed';intent.blocked=true;intent.failedAt=Date.now();intent.error={code:'profile_verification_failed',message:verificationMessage(peer)};changed=true;
     }
+    if(observation?.model&&this.rememberObservedModel(peer,intent,observation.model))changed=true;
     if(changed)this.store.setSetting(key(peer),intent);
   }
   applied(peer:Peer,actual:EffectiveModelProfile,verifiedAliases=false):void{

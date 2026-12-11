@@ -144,12 +144,17 @@ export class RoomInstructions {
   }
 
 
-  codexPull(peer:Peer,status:Record<string,unknown>):MemberRulesPull|(MemberRulesFile & {reason:'tool_output_budget'})|undefined{
+  codexPull(peer:Peer,status:Record<string,unknown>):MemberRulesPull|(MemberRulesFile & {reason:'tool_output_budget'|'hookless_reference';instruction?:string})|undefined{
     const context=this.codexPullContext(peer);
     if(!context||context.adopted)return;
     const {next,state}=context,saved=state.pull?.receipt;
     const text=this.full('codex',next),file=this.ruleFile(next,text);
     const source={revision:next.revision,model_family:next.family,path:file};
+    if(state.carrierRevision!==next.revision&&saved?.revision===next.revision&&saved.family===next.family)return{
+      ...source,reason:'hookless_reference',
+      instruction:'If the full rules section starting with '+JSON.stringify(memberRulesHeader(next.revision).trim())+
+        ' is not present in your context (for example after compaction), read '+JSON.stringify(file)+' in full now before more room work.',
+    };
     const packet={...source,receipt_id:saved?.revision===next.revision&&saved.family===next.family?saved.id:randomUUID(),text};
     const output=JSON.stringify({type:'input_text',text:JSON.stringify({member_rules:packet,...status})});
     if(Buffer.byteLength(output)>CODEX_RULES_STATUS_BYTES)return{...source,reason:'tool_output_budget'};

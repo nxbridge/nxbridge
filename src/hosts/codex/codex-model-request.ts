@@ -3,6 +3,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { createRequire } from 'node:module';
 import type { TurnHealth } from '../../broker/health/turn-health.js';
 import {imageAdmissionRejection, type ImageAdmissionRejection} from '../../shared/image-admission.js';
+import {providerCause} from '../../shared/provider-cause.js';
+import {redactDiagnosticText} from '../../shared/diagnostic-redaction.js';
 
 export interface ModelRequestStatus {
   state:'retrying'|'failed'|'succeeded';kind:'http'|'auth'|'quota'|'network'|'timeout'|'request';
@@ -88,4 +90,40 @@ export function withModelRequest(health:TurnHealth,request:ModelRequestStatus|un
 export function modelRequestText(request:ModelRequestStatus):string{
   const cause=request.kind==='auth'?'模型服务拒绝了登录凭据':request.kind==='quota'?'模型服务限流或额度不足':request.statusCode&&request.statusCode>=500?`模型服务暂时不可用（返回 ${request.statusCode}）`:request.statusCode?`模型服务返回 ${request.statusCode}`:request.kind==='timeout'?'模型请求超时':request.kind==='request'?'模型请求失败':'连不上模型服务';
   return `${cause}，${request.state==='failed'?'本轮已停止':request.state==='succeeded'?'最近请求已成功':'正在等待重试'}（最近一次 ${new Date(request.at).toLocaleTimeString('zh-CN',{hour12:false})}）`;
+}
+
+type ModelHealth=Pick<TurnHealth,'state'|'modelRequest'|'error'>;
+
+
+function serviceRejection(error:string|undefined){
+  const start=error?.indexOf('{')??-1;
+  if(start<0)return;
+  try{
+    const value=JSON.parse(error!.slice(start));
+    const status=value?.status??value?.error?.status;
+    if(!Number.isInteger(status)||status<400||status>599)return;
+    const message=value?.error?.message??value?.message;
+    return{status,newerClient:typeof message==='string'&&/requires a newer version of Codex/i.test(message)};
+  }catch{return;}
+}
+
+export function providerStatusCause(health:ModelHealth|undefined):{zh:string;en:string;failed:boolean}|undefined{
+  const request=health?.modelRequest;
+  if(health?.state!=='failed'){
+    if(request?.state==='retrying'&&request.blocking===true)return{...providerCause(request),failed:false};
+    if(health?.state===undefined&&request?.state==='failed'&&request.blocking===true)return{...providerCause(request),failed:true};
+    return;
+  }
+  const rejection=serviceRejection(health.error);
+  if(rejection?.newerClient)return{
+    zh:`模型服务返回 ${rejection.status}，说当前模型要求更新版本的 Codex；持续出现就需要升级 Codex 或换用其他模型`,
+    en:`model service returned ${rejection.status}: this model requires a newer Codex version; update Codex or change models if it persists`,failed:true,
+  };
+  if(request?.state==='failed')return{...providerCause(request),failed:true};
+  if(rejection){
+    const statusCode=rejection.status,kind=statusCode===429?'quota':[401,403].includes(statusCode)?'auth':'http';
+    return{...providerCause({kind,statusCode}),failed:true};
+  }
+  const detail=health.error&&redactDiagnosticText(health.error).replace(/\s+/g,' ').trim().slice(0,240);
+  return{zh:detail||'原因未知',en:detail||'cause unknown',failed:true};
 }

@@ -48,7 +48,7 @@ export function completionGuardText(view:CompletionGuardView):string|undefined{
   const who=view.background_host?`后台 ${hostLabel(view.background_host)}`:'后台搭档';
   const at=clock(view.completed_at),stopped=`${who}${at?' '+at+' ':''}做完一轮停下了${view.reason?`（${reasonText[view.reason]}）`:''}`;
 
-  if(view.hold==='budget_unavailable')return`${stopped}；自动提醒的次数记录读不懂（可能装过别的版本），已暂停自动提醒（运行 nxbridge doctor 查看）`;
+  if(view.hold==='budget_unavailable')return`${stopped}；自动提醒次数的记录由较新版本的 nxbridge 写入，当前版本读不了，已暂停自动提醒（其他功能不受影响）。装回较新版本（nxbridge update --from <新版发布包目录>）后会自动恢复`;
   if(view.state==='limited'||view.hold==='wake_budget_exhausted'){
     if(view.budget!==undefined&&view.budget.limit<=0)return`${stopped}；自动提醒已在配置里关闭（collaboration.completion_wake_limit = 0）`;
     return`${stopped}；自动提醒已用完${view.budget?`（${view.budget.limit} 次）`:''}，在前台窗口发条消息就会恢复`;

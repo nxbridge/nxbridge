@@ -1,7 +1,8 @@
-import { questionSubmit, questionCall, questionStart, questionAppend, questionTurn, questionComplete, questionReset, turnSource, receiptIds, messageReceipt, appendedText, isRoomWire } from './questions.js';
+import { questionSubmit, questionCall, questionStart, questionAppend, questionTurn, questionComplete, questionReset, questionFailure, beginQuestionInvocation, retireQuestionInvocations, turnSource, receiptIds, messageReceipt, appendedText, isRoomWire } from './questions.js';
 import { modelMessage, userMessage, referenceDeny, debugLog } from './errors.js';
+import {invocation,committedMessageId,sendFailure,settledToolIds} from './mod-outcome.js';
 import { configurationStart, configurationCall, configurationCommand } from './configuration.js';
-import { call, read, OFF_TEXT, captureContext, recoverContextRegistration, observeImageReceiver, publishImageReceiver, markContextEnd, setModVersion, observePermission, noteReceiptFailure, observeInbound, observeProfile, beginEffortCommand, observeEffortAppend, scheduleProfileRead, ownedProfileContext, userOwnedContext, predictedHold, isOff, markContextStarted, publishFacts, observeDecision, observeInteractive, observeUserSurface, modelTime, refreshMemberRulesModel } from './mod-control.js';
+import { call, read, OFF_TEXT, captureContext, recoverContextRegistration, observeImageReceiver, publishImageReceiver, markContextEnd, setModVersion, observePermission, noteReceiptFailure, noteReadFailure, observeInbound, observeProfile, beginEffortCommand, observeEffortAppend, scheduleProfileRead, ownedProfileContext, userOwnedContext, predictedHold, isOff, markContextStarted, publishFacts, observeDecision, observeInteractive, observeUserSurface, modelTime, refreshMemberRulesModel } from './mod-control.js';
 import { observeAutoDecision, autoModeText } from './auto-mode.js';
 import { switchStart, switchCall, switchCommand, SWITCH_COMMAND } from './switch.js';
 import { pairingStart, pairingCall, partnerProfileCall, choosePartner, lostReasonText, lostPartnerName, setPairingInteractive, pickInChat, pairingModelResult, noPairOptionsText, selectionModelJson } from './pairing.js';
@@ -11,7 +12,7 @@ import { recoveryStart, recoveryCall, recoveryCompact, compactions } from './rec
 import { MOD_REVISION } from './integration-revision.js';
 import { deliverNotice, noticePrompt, noticeFailure, isMonitorRecipient, preSubmitBusy, retryable, hasHeld, takeHeld, settleHeld, noticePickup, upgradeHeld } from './notices.js';
 import { reloadStart, reloadCall, serviceReload } from './reload.js';
-import { startProgress, progress, streamProgress } from './progress.js';
+import { startProgress, progress, streamProgress, observeRateLimits } from './progress.js';
 import { hostingText, hostingModel, hostingHoldText, permissionChangeText, permissionRecheckText, LAUNCH_REASON } from './hosting.js';
 import { HumanTurns } from './human-turns.js';
 import { providerText, failedText } from './provider.js';
@@ -114,6 +115,11 @@ const resumeStep = issue => typeof issue?.resume_command === 'string' && issue.r
 const launchFailedText = issue => typeof issue?.message === 'string' && issue.message && issue.message.length <= 200 ? issue.message
   : typeof issue?.retry_command === 'string' && issue.retry_command ? `后台搭档启动失败，消息已保留：修复原因后运行 ${issue.retry_command} 重试（原因见 /nxbridge）`
   : INTEGRATION_TEXT.launch_failed;
+
+
+const roomBar = status => status?.room?.kind === 'room' ? status.status_bar : undefined;
+const roomProjection = status => status?.room?.kind === 'room' && status.problems !== undefined && Array.isArray(status.lines) ? status : undefined;
+const barText = value => typeof value === 'string' && value ? value : undefined;
 const brokerIntegrationText = issue => typeof issue?.human_message==='string'&&issue.human_message.trim()?issue.human_message:undefined;
 function ownReloadText(status){
   const self=status?.self?.id;
@@ -199,7 +205,7 @@ const humanWaitText = wait => wait?.open_command
 
 const PRECONDITION_TEXT = {
   ...LAUNCH_REASON,
-  workspace_untrusted: '项目目录还没被信任', trust_required: '项目目录还没被信任',
+  workspace_untrusted: '项目目录还没被信任', trust_required: 'Codex 里的 nxbridge hooks 需要重新信任',
   launch_proxy_unavailable: '本机代理暂时不可用', bootstrap_required: '需要运行一次 nxbridge bootstrap',
   launch_profile_missing: '找不到原来的启动配置', launch_command_missing: '原来的启动命令不可用', launch_command_invalid: '原来的启动命令不可用',
   claude_background_unavailable: '这台机器上 Claude 不能后台运行', invalid_config: '配置文件读取失败',
@@ -215,6 +221,9 @@ const AUTO_WAIT_TEXT = {
   owned_subscription_waiting_idle: who => `后台 ${who} 和 nxbridge 的连接还没接上：它正忙着原来的工作，空闲后会自动接上`,
   owned_subscription_waiting: who => `后台 ${who} 和 nxbridge 的连接还没接上，会自动重新接上`,
   takeover_unverified: who => `后台 ${who} 的会话正开在一个没法确认是 nxbridge 打开的窗口里，那个窗口关掉后会自动接回`,
+
+  session_busy: who => `后台 ${who} 正忙着原来的工作，空闲后会自动恢复`,
+  runtime_workload_active: who => `后台 ${who} 还有工作在跑，做完后会自动恢复`,
 
   restart_profile_pending_tail: who => `后台 ${who} 的会话记录正在写入，写完后会自动再核对`,
   history_read_unverified: who => `后台 ${who} 的会话记录暂时读不全，稍后会自动再核对`,
@@ -281,6 +290,8 @@ const lostModelLine = lost => `codex peer: none; former pair ${lost.pair_id ?? '
 const KNOWN_MODES = new Set(['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions']);
 const profiles = new Map();
 const profileText = peer => [peer?.model, peer?.effort !== undefined ? `effort=${peer.effort}` : undefined].filter(v => v !== undefined).join(' ');
+
+function withListing(original,listing){const {ref,...metadata}=original;return{...metadata,result:{...original.result,listing}};}
 
 async function permissionObserved($,e,next){try{const context=await captureContext($),before=context.nativePermission?.mode;await observePermission($,e);const after=context.nativePermission?.mode;if(after!==before&&after!=='unknown')await observeDecision($);await publishFacts($,context);}catch{}return next(e);}
 function currentProgress(value,turns){return value&&turns.get('root')?.context===value.context&&turns.get('root')?.turnId===value.turnId&&value.context.nativeHealth?.turnId===value.turnId&&(!value.toolId||value.context.nativeHealth.tools.includes(value.toolId));}
@@ -351,7 +362,7 @@ async function observeIds($,room,state,ids,fields){
 
 
 const OBSERVE_RETRY_LIMIT=32,OBSERVE_RETRY_MS=10*60_000;
-const transient=error=>!!error&&(error.uncertain===true||typeof error.code!=='string');
+const transient=error=>!!error&&(error.uncertain===true||['helper_start_failed','helper_generation_changed'].includes(error.code)||typeof error.code!=='string');
 function queueObserveRetry(state,payloads){
   if(!transient(state.lastError))return;
   state.observeRetries??=[];
@@ -448,6 +459,8 @@ const silentReminderLanguage = language => language ? `Use user lang as their pr
 
 
 export function register(on) {
+
+  const sendInvocations=new Map();
   const turns=new Map();
   let nativeBoundaries=0;
   const humanTurns=new HumanTurns();
@@ -547,11 +560,22 @@ export function register(on) {
         const detail=e.error_details??e.error;
         if(typeof detail==='string'&&context.nativeHealth?.turnId===turn.id)context.nativeHealth.error=detail.slice(0,1200);
 
+        if((e.error==='rate_limit'||e.error==='billing_error')&&context.nativeHealth?.turnId===turn.id)context.nativeHealth.providerFailureKind=e.error;
+
         const rejection=imageRejection(e.last_assistant_message);
         if(rejection&&context.nativeHealth?.turnId===turn.id)context.nativeHealth.imageRejection=rejection;
         await finishStoppedRoot($,context,completion,turn,receiptState,turns,turnContexts,agentProgress);
       }
     }catch{}}
+  });
+
+  on('session.measure',async($,e,next)=>{
+    if(Array.isArray(e?.changed)&&e.changed.includes('rateLimits')){
+      const at=Date.now();let context;
+      try{context=await captureContext($);}catch{}
+      observeRateLimits(context,e.rateLimits,at);
+    }
+    return next(e);
   });
 
   on('classic.PermissionRequest',async($,e,next)=>{
@@ -660,11 +684,11 @@ export function register(on) {
     }finally{nativeBoundaries--;}
   }).catch(noticeFailure);
   on('tool.call', {tool:'AskUserQuestion'}, async ($,e,next)=>{
-    const health=await healthFor($,e,turns,agentProgress);
-    if(health?.turnId)completion.action(completion.current(health.context,health.turnId),e.tool,e.tool_use_id);
+
     return nativeFormCall($,e,next);
   }).catch(nativeFormFailure);
   on('tool.call',async($,e,next)=>{
+    const questionOutcome=beginQuestionInvocation(e);
 
 
     if(e.agentId&&typeof e.tool==='string'&&e.tool.startsWith('mcp__plugin_nxbridge_codex__'))return{deny:'nxbridge fallback tools: root session only; subagent -> native SendMessage to nxbridge:<name> (subagent policy applies)'};
@@ -680,7 +704,7 @@ export function register(on) {
     if(context&&e.tool==='AskUserQuestion')progress(context,turnId,'human',undefined,false);
     if(context&&syncContext!==context){syncContext=context;syncCheckedAt=Date.now();}
     let result;
-    try{result=await questionCall($,e,next,{off:isOff,verifiedUserTurn:(context,turnId)=>userOwnedContext(context)&&humanTurns.attested(context,turnId)});}finally{if(e.tool_use_id)activeCalls.delete(e.tool_use_id);if(context&&turnId&&!e.agentId)completion.finished(completion.current(context,turnId),e.tool,bridgeSend);if(context&&(!e.agentId||currentProgress(health,turns)))progress(context,turnId,e.agentId?'progress':'tool_end',e.agentId?undefined:e.tool_use_id,work);}
+    try{result=await questionCall($,e,next,{outcome:questionOutcome,off:isOff,verifiedUserTurn:(context,turnId)=>userOwnedContext(context)&&humanTurns.attested(context,turnId)});}finally{if(e.tool_use_id)activeCalls.delete(e.tool_use_id);if(context&&turnId&&!e.agentId)completion.finished(completion.current(context,turnId),e.tool,bridgeSend);if(context&&(!e.agentId||currentProgress(health,turns)))progress(context,turnId,e.agentId?'progress':'tool_end',e.agentId?undefined:e.tool_use_id,work);}
     if(own)return result;
     if(!result?.deny){const note=receiptNote(e);if(note)result={...result,context:[...(result?.context??[]),note]};}
 
@@ -717,7 +741,7 @@ export function register(on) {
       }
     }
     return result;
-  });
+  }).catch(questionFailure);
   on('tool.call', {tool:'mcp__nxbridge__select_partner'}, async ($, e, next) => pairingCall($, e, next));
 
   on('tool.call', {tool:'mcp__nxbridge__choose_partner'}, ($, e, next) => formationOpenCall($, e, next, interactive));
@@ -894,6 +918,8 @@ export function register(on) {
         const permissionAdvisory=permission?.state==='class_mismatch'?permissionText(permission):undefined;
         const launchIssue=status?.integrationIssues?.find(issue=>(issue?.code??issue)==='launch_failed');
         const recovery=recoveryText(status?.partner?.recovery,'Codex')??selfRecoveryText(status?.self?.recovery);
+
+        const bar=roomBar(status);
         const userAction=(!status ? undefined
           : !status.paired && status.pair_lost ? lostStatusText(status.pair_lost)
           : status.partner?.enabled === false ? 'Codex 的 nxbridge 已关闭，不会向它投递或拉起它（输入 /nxbridge on codex 打开）'
@@ -904,7 +930,7 @@ export function register(on) {
           : state === 'needsHuman' && status.partner?.delivery_wait?.state === 'needs_human' ? humanWaitText(status.partner.delivery_wait)
           : launchIssue&&!recovery ? launchFailedText(launchIssue)
           : state === 'needsHuman' ? 'Codex 等待人工处理（到 Codex 窗口查看）'
-          : admissionText(status.delivery_admission,permission)??(permissionAdvisory?undefined:permissionText(permission)))??nativeRequestsText(nativeUser);
+          : admissionText(status.delivery_admission,permission)??(permissionAdvisory?undefined:permissionText(permission)))??nativeRequestsText(nativeUser)??barText(bar?.user);
         const ownFault=contextFault??status?.self?.claude_context_hold?.zh??receiptState.text??ownReloadText(status);
         const actionable=managedContextHold??(!status ? (strikes >= 2 ? '获取不到 nxbridge 状态，后台服务可能停了：持续 2 分钟会自动请一个 AI 处理（也可自己运行 nxbridge bootstrap）' : undefined)
 
@@ -934,7 +960,7 @@ export function register(on) {
           : hostingHoldText(status.partner?.hosting) ? hostingHoldText(status.partner.hosting)
           : strikes >= 8 ? 'Codex 离线超过 2 分钟（运行 nxbridge status 查看）'
 
-          : undefined);
+          : undefined)??barText(bar?.info);
         const informational=status?permissionChangeText(status.partner)||status.partner?.partner_profile?.tier_notice?.message:undefined;
 
         priorityStatus=userAction??ownFault;
@@ -996,12 +1022,24 @@ export function register(on) {
     if(isOff())return result;
     try {
 
-      const [status,roster] = await Promise.all([call($, 'status', { model_view: true }),roomEnabled(room)?currentRoster($,room).catch(()=>undefined):undefined]);
+      const context=await captureContext($);
+      const [state,rosterState] = await Promise.allSettled([call($, 'status', {context, model_view: true }),roomEnabled(room)?currentRoster($,room):undefined]);
+      const roster=rosterState.status==='fulfilled'?rosterState.value:undefined;
+      if(state.status==='rejected'){
+
+        noteReadFailure('status',state.reason,context);debugLog($,'ListAgents status',state.reason);
+        try{$.ui.toast('成员状态暂时读不到');}catch{}
+        if(result?.result&&typeof result.result.listing==='string')return withListing(result,result.result.listing+[...(roster?.lines??[]),'member status unavailable'].map(note=>'\n'+note).join(''));
+        return result;
+      }
+      const status=state.value;
       observeCapabilities(room,status);
 
 
 
-      const inRoom = !status.paired && canonicalRoom(roster);
+
+      const projection=roomProjection(status);
+      const inRoom = !status.paired && (!!projection || canonicalRoom(roster));
       const line = status.paired
         ? `codex peer: ${ADDRESS}, state ${status.partner.state}${status.partner.context_state?', '+status.partner.context_state:''}${status.partner.health ? ', native=' + status.partner.health.state : ''}${profileText(status.partner) ? ', ' + profileText(status.partner) : ''}${status.partner.delivery_mode==='daemon-direct' ? ', delivery daemon-direct (wakes while that Codex window is open; receipt still required)' : ''}${status.partner.delivery_mode==='daemon-pull' ? ', delivery daemon-pull (no wake; idle needs user input in that Codex window'+(status.partner.delivery_wait?.pending ? ', '+status.partner.delivery_wait.pending+' waiting' : '')+')' : ''}${status.paused ? ', pair paused' : ''}${status.partner.delivery_wait?.open_command ? ', needs ' + humanAskModel(status.partner.delivery_wait) + ': user runs "' + status.partner.delivery_wait.open_command + '" in project terminal' : ''}${status.partner.delivery_wait?.reason === 'awaiting_first_prompt' ? ', codex window has no conversation yet: user types once there' : ''}${(status.permission_guidance ?? status.partner.permission_guidance) ? ', permission ' + (status.permission_guidance ?? status.partner.permission_guidance).state : ''}${status.partner.native_issue ? ', last native issue ' + status.partner.native_issue.kind + ' (tool fact, not task outcome)' : ''}${status.partner.recovery?.state ? `, managed recovery ${status.partner.recovery.state}${status.partner.recovery.attempts_used !== undefined ? ' ' + status.partner.recovery.attempts_used + '/' + status.partner.recovery.attempts_max + (status.partner.recovery.extra_used ? '+1' : '') : ''}${status.partner.recovery.precondition ? ' (' + status.partner.recovery.precondition + ')' : ''}${status.partner.recovery.user_step ? ', user step `' + status.partner.recovery.user_step + '`' : ''} incident ${status.partner.recovery.incident_id}` : ''}. send via SendMessage; member ${status.self?.member_id}, conversation ${status.self?.session_id}, pair ${status.pair_id}`
         : inRoom ? undefined
@@ -1009,11 +1047,12 @@ export function register(on) {
         : formationSupport()===true ? "no room for this window yet (other windows' rooms not shown); first SendMessage to nxbridge:all forms a room w/ every enabled member host (user picks sessions in a native form)"
         : `codex peer: none for this window (pairs of other windows not shown); first SendMessage to ${ADDRESS} pairs on demand`;
 
-      const members=rosterLines(roster);
-      const enrollment=status.agy_enrollment?.status_text?.en,formation=status.formation_plan?.message,outbound=status.outbound?.status_text?.en;
+      const members=projection?projection.lines.filter(item=>typeof item==='string'&&item):rosterLines(roster);
+
+      const enrollment=projection?undefined:status.agy_enrollment?.status_text?.en,formation=projection?undefined:status.formation_plan?.message,outbound=status.outbound?.status_text?.en;
       if (result && result.result && typeof result.result.listing === 'string') {
 
-        return { result: { ...result.result, listing: result.result.listing + (line === undefined ? '' : '\n' + line + (status.paired && hostingModel(status.partner?.hosting) ? '; ' + hostingModel(status.partner.hosting) : '')) + [...members,...[enrollment,formation,outbound].filter(value=>typeof value==='string'&&value),...noteLines(status)].map(note => '\n' + note).join('') }, ...(result.context ? { context: result.context } : {}) };
+        return withListing(result,result.result.listing + (line === undefined ? '' : '\n' + line + (status.paired && hostingModel(status.partner?.hosting) ? '; ' + hostingModel(status.partner.hosting) : '')) + [...members,...[enrollment,formation,outbound].filter(value=>typeof value==='string'&&value),...noteLines(status)].map(note => '\n' + note).join(''));
       }
       return result;
     } catch { return result; }
@@ -1034,6 +1073,7 @@ export function register(on) {
     if (e.to !== ADDRESS) return next(e);
 
     if(isOff())return{result:{success:false,message:'not sent: user turned nxbridge off in this window; if needed ask user to type /nxbridge on',display:'本窗口的 nxbridge 已关闭，未发送'}};
+    const outcome=sendInvocations.get(e.tool_use_id)??invocation('send',e.tool_use_id);if(e.tool_use_id)sendInvocations.set(e.tool_use_id,outcome);
 
 
     const markers=roomEnabled(room)?parseMarkers(e.message,{room:true,images:imagesEnabled(room)}):undefined;
@@ -1055,19 +1095,14 @@ export function register(on) {
     if (!e.message&&!roomFields.resolves) return { result: { success: false, message: 'nxbridge: msg body required (idle notify unsupported); partner state -> ListAgents', display: '未发送' } };
     let acceptedMessageId;
 
-    const receiptId=value=>{
-      if(value?.persisted===false||value?.disabled===true||typeof value?.message_id!=='string'||!value.message_id.trim())return;
-      if(value.status==='selection_required'&&value.reason!=='hosting'||['formation_required','lineage_held','bootstrap_required','selection_declined'].includes(value.status))return;
-      if(value.status==='launch_precondition'&&value.persisted!==true)return;
-      return value.message_id;
-    };
+    const receiptId=committedMessageId;
     try {
       const context=await captureContext($),turnId=turns.get(e.agentId??'root')?.turnId;
       const agents = e.agentId ? await $.agent.list() : undefined;
       const links=e.agentId?undefined:linksFor(context),observed=links?.observed.length;
       const evidence=links?(observed>links.linked?links.observed[observed-1]:turnSource(undefined,context)):undefined;
 
-      const original = await call($, 'send', { context, message: e.message, via: e.agentId, agents, callId: e.tool_use_id,turnId,...(evidence?{auto_reply_to:evidence.id,auto_reply_text:evidence.text}:{}),...(replyExpected?{reply_expected:true}:{}),...roomFields,...formationClientOptions() });
+      const original = await call($, 'send', { context,invocation:outcome, message: e.message, via: e.agentId, agents, callId: e.tool_use_id,turnId,...(evidence?{auto_reply_to:evidence.id,auto_reply_text:evidence.text}:{}),...(replyExpected?{reply_expected:true}:{}),...roomFields,...formationClientOptions() });
       acceptedMessageId=receiptId(original);
       const resolved=original?.status==='resolved'&&Array.isArray(original.resolved_request_ids)&&original.resolved_request_ids.length>0;
       if(links&&acceptedMessageId)links.linked=Math.max(links.linked,observed);
@@ -1076,11 +1111,11 @@ export function register(on) {
       if(original?.disabled===true)return{result:{success:false,message:original.message??'nxbridge is off in this window; message not sent',display:'本窗口的 nxbridge 已关闭，消息未发送'}};
       if(resolved)return{result:{success:true,message:withTip(original.model_text,original),display:original.user_text}};
 
-      if(original?.status==='formation_required')return{result:await formationSend($,original,{interactive:interactive&&!e.agentId,agentId:e.agentId,requestId:e.tool_use_id})};
+      if(original?.status==='formation_required')return{result:await formationSend($,original,{interactive:interactive&&!e.agentId,agentId:e.agentId,requestId:e.tool_use_id,invocation:outcome})};
 
       if(original?.status==='sent'&&original.persisted===true&&acceptedMessageId)
         return{result:{success:true,message:withTip(roomSendText(original)??`saved for delivery; message_id=${acceptedMessageId}; do not resend`,original),display:'消息已保存，等待成员接收'}};
-      const selected = original&&await choosePartner($,original,interactive&&!e.agentId);
+      const selected = original&&await choosePartner($,original,interactive&&!e.agentId,true,true,outcome);
       acceptedMessageId??=receiptId(selected);
 
       const pairWarning = selected?.status==='paired' ? pairPermission(selected.permission_guidance) : undefined;
@@ -1094,7 +1129,7 @@ export function register(on) {
           return{result:{success:false,message:response.status==='selection_required'?selectionModelJson({...response,persisted:false}):`${response.message??'draft pending'}; selection_id=${response.selection_id}; no message receipt yet; do not resend the draft`,display:response.reason==='pair_lost'?'原配对已断开，等待选择恢复或新建':'原消息暂留草稿，等待配对或后台就绪'}};
         if(response.status==='selection_declined'||response.status==='unpaired')
           return{result:{success:false,message:response.message??'No message was sent.',display:'配对未完成，消息未发送'}};
-        return{result:{success:false,message:`send outcome unknown; no committed message receipt; check status and do not resend while the original may still commit${e.tool_use_id?'; request_id='+e.tool_use_id:''}`,display:'发送结果未确认'}};
+        return{result:{success:false,message:`send outcome unknown; no committed message receipt; check status and do not resend while the original may still commit${e.tool_use_id?'; request_id='+e.tool_use_id:''}`,display:'发送结果未确认：消息可能已经送出，不会自动重发。'}};
       }
 
 
@@ -1135,15 +1170,13 @@ export function register(on) {
 
       return { result: { success: true, message: withTip(`${response.message??'saved; queued for delivery; read not confirmed'}; message_id=${response.message_id}${pairWarning?'; '+pairWarning.model:''}`,response), display: (response.status==='observed'?'已确认原生上下文或回信':'消息已保存并排队，未确认已读')+(pairWarning?'。'+pairWarning.user:'') } };
     } catch (error) {
-      if(acceptedMessageId)return{result:{success:true,message:`saved; later confirmation unavailable; message_id=${acceptedMessageId}; do not resend`,display:'消息已保存，后续状态未确认'}};
-
-      return { result: { success: false, message: modelMessage(error)+(error?.uncertain===true&&e.tool_use_id?'; request_id='+e.tool_use_id:''), display: error?.uncertain === true ? '发送结果未确认' : typeof error?.user_text === 'string' && error.user_text.trim() ? '未发送：' + error.user_text.trim() : '未发送' } };
+      return{result:sendFailure(outcome,error)};
     }
   }).catch(($, e, next) => {
 
 
 
-    if (isMonitorRecipient(e.to) || typeof e.to === 'string' && /^nxbridge\s*:/i.test(e.to.trim())) return { result: { success: false, message: 'outcome unknown: nxbridge send hook failed/timed out; message may still arrive; check status before any retry'+(e.tool_use_id?'; request_id='+e.tool_use_id:''), display: '发送结果未确认（nxbridge 没有及时响应）' } };
+    if (isMonitorRecipient(e.to) || typeof e.to === 'string' && /^nxbridge\s*:/i.test(e.to.trim())) return{result:sendFailure(sendInvocations.get(e.tool_use_id)??invocation('send',e.tool_use_id),next.error,true)};
     if (!next.called) return next(e);
     throw next.error;
   });
@@ -1170,6 +1203,7 @@ export function register(on) {
   on('session.append', async ($, e, next) => {
     const context=await captureContext($);
     const result = await next(e);
+    const settled=settledToolIds(result);for(const id of settled)sendInvocations.delete(id);retireQuestionInvocations(settled);
     if(!isOff())try{await recordMemberRulesRow($,context,e,result);}catch{}
 
     try{
@@ -1185,7 +1219,9 @@ export function register(on) {
     }
 
     const text = appendedText(e, result), roomReceipt = messageReceipt(text), inRoom = roomEnabled(room) || (roomPending(room) && (!!roomReceipt || isRoomWire(text))), ids = receiptIds(text, inRoom && !roomReceipt);
-    if (ids.length) {
+
+    const queuedRoomAttachment = inRoom && (result?.message?.type === 'attachment' || e.message?.type === 'attachment');
+    if (ids.length && !queuedRoomAttachment) {
 
       const rootTurn = turns.get('root');
       const rowUuid = typeof e.uuid === 'string' && e.uuid ? e.uuid : undefined;

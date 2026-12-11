@@ -6,7 +6,7 @@ import {type Endpoint,type Peer} from '../../types.js';
 import {readJson} from '../../shared/files.js';
 import {removeOwnedSocket} from '../../ipc/home.js';
 import type { ProcessIdentity } from '../../process/process.js';
-import type { RpcClient } from '../../ipc/rpc.js';
+import type { RpcClient,RpcMessage } from '../../ipc/rpc.js';
 import { readCodexThread } from './codex-evidence.js';
 import { stopOwnedProcess } from '../../process/process-stop.js';
 import { retireDeadOwnedProcess, ownedProcesses, ownedRecordState, releaseOwnedProcess, type OwnedProcessRecord } from '../../process/owned-processes.js';
@@ -21,9 +21,12 @@ import {cleanInstanceEnvironment,environmentPath} from '../../process/environmen
 import type { TargetSelector } from '../../broker/pairing/admin-target.js';
 import { verifyCodexNativeGeneration, verifyDedicatedCodex } from './codex-isolation.js';
 import { codexThreadIdle } from './codex-thread-state.js';
+import {CodexNativeRpc} from './codex-native-rpc.js';
+import {custodyInvalidation} from './codex-handoff.js';
 import {assertCodexFamilyWork,assertCodexRuntimeScope,assertCodexWorkIdle as idle,assertNoPendingCodexWork,codexThreadLoaded,durable,forgetAbsentChildControls,probeCodexChildWork,type CodexChildWorkControl} from './codex-runtime-work.js';
 import { prepareRestartProfile } from './codex-restart-profile.js';
-import type {CodexThread} from './adapter.js';
+import type {ConfirmCodexTailTurn,VerifyCodexRestartDeliveries} from './adapter.js';
+import type {CodexTerminalTurn} from './codex-turn-evidence.js';
 import type { CodexServiceTierError } from './codex-service-tier.js';
 import { timeCodexRestart, traceCodexRestartMcpCleanup,traceCodexRestartReplacement } from './codex-restart-timing.js';
 import type {CodexRuntimeRoute} from './codex-lineage.js';
@@ -34,7 +37,7 @@ interface Runtime {endpoint:string;pid:number;procStart?:string}
 interface CodexStopOptions extends SessionProfileReadOptions {
   peer:Peer;endpoint:Endpoint;home:string;connect:(address:string)=>Promise<RpcClient>;connectOld?:(address:string)=>Promise<RpcClient>;guard:(stage?:'prepare')=>void;
   profileReadGuard?:()=>void;claimStop?:()=>void;
-  profile?:SessionProfile;inspect?:(address:string)=>Promise<RpcClient>;verifyDelivery?:(thread:CodexThread,children?:readonly CodexThread[])=>Promise<void>;observeThread?:(thread:any)=>void;onStopped?:()=>void;onStopSubmitted?:()=>void;
+  profile?:SessionProfile;inspect?:(address:string)=>Promise<RpcClient>;verifyDelivery?:VerifyCodexRestartDeliveries;observeThread?:(thread:any)=>void;onStopped?:()=>void;onStopSubmitted?:()=>void;
   deliveryChildren?:readonly string[];
   acquire?: (rpc:RpcClient,runtime:ManagedRuntime)=>Promise<SessionProfile>;
   borrowLostSocket?:(saved:ManagedRuntime,native:ProcessIdentity)=>Promise<RpcClient>;
@@ -70,7 +73,7 @@ export async function finishStoppedCodexMcp(onStopped:()=>void,close:()=>void,cl
 export function restartArguments(args:string[]):RestartSelector{
   if(args.length===2&&args[0]==='codex'&&args[1]==='--partner')return{partner:true};
   const flags={'--session':'session_id','--member':'peer_id','--pair':'pair_id'} as const,key=flags[args[1] as keyof typeof flags];
-  if(args[0]!=='codex'||![1,3].includes(args.length)||(args.length===3&&(!key||!args[2]||args[2].startsWith('-'))))throw new BridgeError('invalid_arguments','用法：nxbridge restart codex [--partner | --session <会话ID> | --member <成员ID> | --pair <配对ID>]；--partner 仅供当前 Claude 窗口重启自己的托管搭档。');
+  if(args[0]!=='codex'||![1,3].includes(args.length)||(args.length===3&&(!key||!args[2]||args[2].startsWith('-'))))throw new BridgeError('invalid_arguments','用法：nxbridge restart codex [--partner | --session <会话 ID> | --member <成员 ID> | --pair <配对 ID>]；--partner 仅供当前 Claude 窗口重启自己的托管搭档。');
   return args.length===3?{[key!]:args[2]}:{};
 }
 
@@ -119,6 +122,7 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
   const originalNative=await verify();
   if(!options.borrowLostSocket)await timeCodexRestart('dedicated_endpoint',()=>verifyDedicatedCodex(saved.endpoint,originalNative));
   const rpc=await timeCodexRestart('connect_old',()=>options.borrowLostSocket?options.borrowLostSocket(saved,originalNative):(options.inspect??options.connectOld??connect)(endpoint.address));
+  let removeTailObservers:(()=>void)|undefined;
   try{
   const inspectThread=(thread:any,allowUnloaded=false)=>{options.observeThread?.(thread);idle(thread,allowUnloaded);};
   if(options.acquire&&await codexThreadLoaded(rpc,id))throw new RuntimeRecoveryHold('owned_subscription_waiting','要等后台 Codex 这个会话闲下来、被 Codex 卸载后，才能完成迁移前的核对；消息已保留。');
@@ -177,11 +181,61 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
     ?await inspectRuntimeScope(prepareGuard,options.deliveryChildren):{thread:await readIdleThread(),children:[]};
   const verified=checked.thread;
   if(unloaded&&verified.status?.type!=='notLoaded')throw new BridgeError('session_busy','已卸载线程在停止核验期间重新加载，未停止运行时。');
+  const tailTurns=new Map<string,{path:string;terminal:CodexTerminalTurn}>();
+  let stopSubmitted=false,tailInterrupted=false,mcpCleanup:McpCleanupReceipt[]=[];
+  const tailChanged=()=>new RuntimeRecoveryHold('history_read_unverified','原生线程的最新终态无法与缺口前已闭合的记录对应，保留原进程和未知投递。');
+  const watchedTailThreads=new Map<string,object|true>();
+  let tailRevoked=false;
+  const readPermit=(threadId:string)=>rpc instanceof CodexNativeRpc?rpc.threadGuard?.('thread/read',threadId,{}):true;
+  const assertTailCurrent=()=>{
+    if(tailRevoked||rpc.closed)throw tailChanged();
+    for(const [threadId,permit] of watchedTailThreads)if(readPermit(threadId)!==permit)throw tailChanged();
+  };
+  const watchTailThread=(threadId:string)=>{
+    if(watchedTailThreads.has(threadId))return;
+    const permit=readPermit(threadId);
+    if(!permit)throw tailChanged();
+    watchedTailThreads.set(threadId,permit);
+  };
+  const revokeTailThread=(threadId:string)=>{if(watchedTailThreads.has(threadId))tailRevoked=true;};
+  const revokeTailRequest=(message:RpcMessage)=>revokeTailThread(message.params?.threadId);
+  const observeTailNotification=(message:RpcMessage)=>{
+    const {method,params}=message,invalidated=custodyInvalidation(message);
+    if(stopSubmitted&&method==='turn/completed'&&params?.turn?.status==='interrupted'&&watchedTailThreads.has(params.threadId))tailInterrupted=true;
+    if(invalidated)revokeTailThread(invalidated);
+    else if(method==='thread/started')revokeTailThread(params?.thread?.id);
+    else if(method==='thread/status/changed'&&!codexThreadIdle({status:params?.status})||
+      method==='turn/started'||method==='turn/completed'||method==='item/started'||method==='item/completed')revokeTailThread(params?.threadId);
+  };
+  const requireTailTurn=async(threadId:string,path:string,terminal:CodexTerminalTurn)=>{
+    assertTailCurrent();
+    const thread=await readCodexThread(rpc,threadId,{requireSummary:true,deadline:options.deadline}),last=thread.turns?.at(-1);
+    assertTailCurrent();
+    if(thread.path!==path||!codexThreadIdle(thread)||last?.id!==terminal.turnId||last.status!==terminal.status)throw tailChanged();
+  };
+  const confirmTailTurn:ConfirmCodexTailTurn=async(threadId,terminal)=>{
+    const thread=threadId===verified.id?verified:checked.children.find(child=>child.id===threadId);
+    if(!thread?.path)throw tailChanged();
+    if(!removeTailObservers){
+      rpc.prependListener('notification',observeTailNotification);
+      rpc.prependListener('threadAbsent',revokeTailThread);
+      rpc.prependListener('request',revokeTailRequest);
+      removeTailObservers=()=>{rpc.off('notification',observeTailNotification);rpc.off('threadAbsent',revokeTailThread);rpc.off('request',revokeTailRequest);};
+    }
+    watchTailThread(id);watchTailThread(threadId);
+
+    await requireTailTurn(threadId,thread.path,terminal);
+    tailTurns.set(threadId,{path:thread.path,terminal});
+  };
   if(options.verifyDelivery){
     await timeCodexRestart('terminal_proof_final',()=>durable(verified));
-    await timeCodexRestart('delivery_proof',()=>options.verifyDelivery!(verified,checked.children));
+    await timeCodexRestart('delivery_proof',()=>options.verifyDelivery!(verified,checked.children,confirmTailTurn));
   }guard();
-  let stopSubmitted=false,mcpCleanup:McpCleanupReceipt[]=[];
+  const notes:string[]=[];
+  const incompleteStop=(failure?:{error:unknown})=>Object.assign(new BridgeError('restart_incomplete',
+    `旧托管进程已收到停止请求，但原会话 ${id} 未完整恢复；已暂停目标自动投递，请检查原宿主后再恢复。`+
+    (tailInterrupted?' 停止期间收到原生轮次中断事件，未知投递仍保留。':'')+
+    (failure?' 原因：'+describeError(failure.error):'')),mcpCleanup.length?{mcpCleanup}:{});
   try{
     if(options.beforeStop||options.borrowLostSocket){
       const native=inspectWorkload?await verify():await prepareWorkload();
@@ -202,22 +256,29 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
       await inspectRuntimeScope();await assertNoPendingCodexWork(rpc,id,{allowUnloaded:unloaded});
     }
     if(options.restoring||options.beforeStop)guard();
+    if(tailTurns.size){
+      await timeCodexRestart('tail_terminal_recheck',()=>Promise.all([...tailTurns].map(([threadId,proof])=>requireTailTurn(threadId,proof.path,proof.terminal))));
+      guard();
+    }
     options.signal?.throwIfAborted();
     if(options.deadline!==undefined)remainingTime(options.deadline,Infinity);
     if(rpc.closed)throw new BridgeError('disconnected','原生连接在停止前断开，未停止原会话。');
 
-    options.claimStop?.();
-    preserve?.();
-    options.onStopSubmitted?.();
-    stopSubmitted=true;
-    await timeCodexRestart('stop_process',()=>stopOwnedProcess({pid:saved.pid!,startedAt:saved.procStart!},{timeout:15000}));
+    const submitStop=()=>{options.claimStop?.();preserve?.();options.onStopSubmitted?.();stopSubmitted=true;};
+    const beforeSignal=tailTurns.size?()=>{
+      assertTailCurrent();guard();options.signal?.throwIfAborted();
+      if(options.deadline!==undefined)remainingTime(options.deadline,Infinity);
+      submitStop();
+    }:undefined;
+    if(!beforeSignal)submitStop();
+    await timeCodexRestart('stop_process',()=>stopOwnedProcess({pid:saved.pid!,startedAt:saved.procStart!},{timeout:15000,beforeSignal}));
+    if(!stopSubmitted)throw new RuntimeRecoveryHold('history_read_unverified','发出停止信号前原运行时已退出，本次保留未知投递。');
     await finishStoppedCodexMcp(()=>timeCodexRestart('old_runtime_offline',()=>options.onStopped?.()),()=>rpc.close(),async()=>{
       mcpCleanup=await timeCodexRestart('cleanup_mcp_groups',()=>mcpWorkload?.cleanup()??Promise.resolve([]));
       traceCodexRestartMcpCleanup(mcpCleanup);
     });
     const current=readJson<Runtime>(filename);
     if(current.pid!==saved.pid||current.procStart!==saved.procStart||current.endpoint!==saved.endpoint)throw new BridgeError('runtime_changed','运行时记录已被其他操作更新，停止自动恢复；原会话 ID 保留。');
-    const notes:string[]=[];
     for(const receipt of mcpCleanup)if(receipt.note)notes.push(receipt.note);
     try{
       const note=await timeCodexRestart('cleanup_socket',()=>removeOwnedSocket(home,saved.endpoint));if(note)notes.push(note);
@@ -228,7 +289,9 @@ export async function stopCodexRuntime(options:CodexStopOptions):Promise<{oldPid
         if(await ownedRecordState(proof)==='dead')await retireDeadOwnedProcess(proof);else await releaseOwnedProcess(proof);
     });
     timeCodexRestart('cleanup_runtime_record',()=>removeManagedRuntime(record));
-    return{oldPid:saved.pid!,notes,profile,mcpCleanup};
-  }catch(error){if(!stopSubmitted)throw error;throw Object.assign(new BridgeError('restart_incomplete',`旧托管进程已收到停止请求，但原会话 ${id} 未完整恢复；已暂停目标自动投递，请检查原宿主后再恢复。原因：`+describeError(error)),mcpCleanup.length?{mcpCleanup}:{});}
-  }finally{if(options.inspect&&!rpc.closed)rpc.close();}
+  }catch(error){if(!stopSubmitted)throw error;throw incompleteStop({error});}
+
+  if(tailInterrupted)throw incompleteStop();
+  return{oldPid:saved.pid!,notes,profile,mcpCleanup};
+  }finally{removeTailObservers?.();if(options.inspect&&!rpc.closed)rpc.close();}
 }

@@ -1,4 +1,6 @@
 import { modelMessage, processError } from './errors.js';
+import { runHelper, helperCwd, helperOutcomeError, helperValue, helperOwner, assertHelperOwner } from './mod-helper.js';
+import {invocation,observeInvocation,failInvocation,questionFailureText} from './mod-outcome.js';
 import { call, captureContext, unpackContext, modelTime } from './mod-control.js';
 import { nativeForm, isNativeForm } from './native-form.js';
 import { questionForm } from './question-form.js';
@@ -105,16 +107,27 @@ export class TurnSources {
 }
 
 async function input($, operation, payload) {
-  const {context,...data}=payload;
+  const {context,invocation,...data}=payload;
   return { operation,...(context??await captureContext($)),...data };
 }
 async function control($, operation, payload = {}) {
+  if(payload.invocation)payload.invocation.phase=operation;
   const context=payload.context??await captureContext($);
-  const result = await $.process.run(['node', '--no-warnings', $.plugin.root + '/bridge.cjs', 'question-control'], { stdin: JSON.stringify(await input($, operation, {...payload,context})) });
+  try{
+  const result = await runHelper($,['node', '--no-warnings', $.plugin.root + '/bridge.cjs', 'question-control'], { stdin: JSON.stringify(await input($, operation, {...payload,context})) });
   if (result.exitCode !== 0) {
     throw processError(result.stderr, 'question control failed'             );
   }
-  return unpackContext(JSON.parse(result.stdout),context);
+  const value=questionReceipt(operation,unpackContext(helperValue(result.stdout),context));
+  observeInvocation(payload.invocation,operation,value);return value;
+  }catch(error){failInvocation(payload.invocation,operation,error);throw error;}
+}
+const QUESTION_STATUSES=new Set(['pending','awaiting_user','answered','needs_user','timed_out','cancelled','expired']);
+function questionReceipt(operation,value){
+  if(['create','user','user_submit','get','answer','answer_user','cancel','wait'].includes(operation)&&
+    !(operation==='user'&&value?.native_allowed===true)&&(!value||typeof value!=='object'||!QUESTION_STATUSES.has(value.status)))
+    throw helperOutcomeError(Error('question helper response is not a recognized receipt'));
+  return value;
 }
 
 const verifications = new WeakMap();
@@ -131,15 +144,25 @@ function verifySource($, evidence, context) {
   })());
   return verifications.get(evidence);
 }
-async function wait($, requestId,context) {
+async function wait($, requestId,context,outcome) {
   let stdout = '', stderr = '';
-  const stream = $.process.spawn({ argv: ['node', '--no-warnings', $.plugin.root + '/bridge.cjs', 'question-control'], input: JSON.stringify(await input($, 'wait', { request_id: requestId,stop_on_user_routing:true,context })) });
-  for await (const piece of stream) {
-    if (piece.stream === 'stdout') stdout += piece.text;
-    else stderr += piece.text;
-  }
-  if (!stdout.trim()) throw new Error(stderr || 'partner wait interrupted'              );
-  return unpackContext(JSON.parse(stdout),context);
+  const expected=helperOwner(),cwd=await helperCwd($,expected),data=JSON.stringify(await input($, 'wait', { request_id: requestId,stop_on_user_routing:true,context }));
+  let terminal;
+  assertHelperOwner(expected);
+  try{
+    const stream = $.process.spawn({ argv: ['node', '--no-warnings', $.plugin.root + '/bridge.cjs', 'question-control'], cwd, input:data });
+    for(;;){
+      const step=await stream.next();if(step.done){terminal=step.value;break;}
+      const piece=step.value;
+      if (piece.stream === 'stdout') stdout += piece.text;
+      else stderr += piece.text;
+    }
+  }catch(error){throw helperOutcomeError(error);}
+  if(terminal?.code!==0)throw processError(stderr,'question wait failed'             );
+  if (!stdout.trim()) throw helperOutcomeError(new Error(stderr || 'partner wait interrupted'              ));
+  const value=questionReceipt('wait',unpackContext(helperValue(stdout),context));
+
+  observeInvocation(outcome,'wait',value);return value;
 }
 async function human($, next, run,context) {
   try { await call($,'state',{state:'needsHuman',context}); } catch {}
@@ -160,36 +183,50 @@ function unansweredResult(e, receipt) {
   const status=modelJson(receipt);
   return e.tool==='AskUserQuestion'?{result:{questions:e.questions,answers:{}},context:[status]}:{result:status};
 }
-async function askUser($, next, e, context, tasks, verifiedUserTurn) {
+function retainedQuestionResult(e,outcome,error,nativeAnswers,nativeAnnotations){
+  const receipt=outcome?.questionReceipt;
+  if(!receipt)return{deny:questionFailureText(outcome,error)};
+  if(e.tool==='AskUserQuestion'&&receipt.status==='answered'&&receipt.answers)return answeredResult(e,receipt,outcome.requestId,false);
+  const terminal=['answered','cancelled','timed_out','expired'].includes(receipt.status);
+  return unansweredResult(e,{...receipt,...(terminal?{}:{confirmation_unavailable:true,next_step:questionFailureText(outcome,error)}),
+    ...(outcome.nativeAnswerReceipt?{native_answer_receipt:outcome.nativeAnswerReceipt}:{}),
+    ...(nativeAnswers?{user_answers:nativeAnswers}:{}),...(nativeAnnotations?{user_annotations:nativeAnnotations}:{})});
+}
+async function askUser($, next, e, context, tasks, verifiedUserTurn,outcome) {
   const turnId=sources.current?.turnId;
   try {
     const receipt=await control($,'user',{version:1,form_supported:true,callId:e.tool_use_id+':user',
       questions:e.questions,...(tasks?{task_message_ids:tasks}:{}),...(e.tool==='AskUserQuestion'?{local_only:true}:{}),
-      turn_id:turnId,tool_use_id:e.tool_use_id,context});
-    if(await captureContext($)!==context||sources.current?.turnId!==turnId)return{deny:'origin context changed; old native question canceled'};
+      turn_id:turnId,tool_use_id:e.tool_use_id,context,invocation:outcome});
+    if(await captureContext($)!==context||sources.current?.turnId!==turnId)return{deny:questionFailureText(outcome)};
     const claim=receipt?.inline_form;
     if(!claim){
       if(!receipt?.request_id)return{deny:'nxbridge: user question routing is unavailable in this version'};
       if(e.tool==='AskUserQuestion'&&receipt.status==='answered')return answeredResult(e,receipt,receipt.request_id,true);
       return unansweredResult(e,receipt);
     }
+    if(typeof claim.lease!=='string'||!claim.lease)return{deny:questionFailureText(outcome)};
     const form=questionForm(claim.question_items,claim.question_intro),timeout=claim.expires_at-Date.now();
-    let answer;
+
+
+    let answer,issue=form?undefined:'form_shape_unsupported';
     if(form&&timeout>0&&!next.signal.aborted)try{
       const native=await human($,next,()=>nativeForm($,form.questions,{timeoutMs:timeout}),context);
       answer=form.interpret(native.result);
-    }catch{                 }
-    if(await captureContext($)!==context||sources.current?.turnId!==turnId)return{deny:'origin context changed; old native question canceled'};
+    }catch(error){if(error?.code==='native_form_incomplete')issue='window_form_unavailable';}
+    if(await captureContext($)!==context||sources.current?.turnId!==turnId)return{deny:questionFailureText(outcome)};
+    const aborted=next.signal.aborted,supported=claim.reason_supported===true;
     const result=await control($,'user_submit',{callId:e.tool_use_id+':inline',request_id:receipt.request_id,lease:claim.lease,
-      ...(!next.signal.aborted&&answer?answer:{action:'cancel'}),turn_id:turnId,context});
-    if(!form)return unansweredResult(e,{...result,reason:'native_form_unavailable'});
+      ...(!aborted&&answer?answer:{action:'cancel',...(issue&&!aborted&&supported?{reason:issue}:{})}),turn_id:turnId,context,invocation:outcome});
+    if(issue&&!aborted)return unansweredResult(e,supported&&result?.reason?result:{...result,reason:issue});
     return e.tool==='AskUserQuestion'&&result.status==='answered'?answeredResult(e,result,receipt.request_id,true):unansweredResult(e,result);
   }catch(error){
+    if(outcome?.requestId)return retainedQuestionResult(e,outcome,error);
     if(next.signal.aborted)throw error;
     if(error.code==='stale_context')return{deny:modelMessage(error)};
     if(e.tool==='AskUserQuestion'&&error.code==='not_paired'&&await captureContext($)===context&&
       sources.current?.turnId===turnId&&verifiedUserTurn?.(context,turnId))return human($,next,()=>next(e),context);
-    return{deny:'nxbridge: user question could not be completed: '+modelMessage(error)};
+    return{deny:questionFailureText(outcome,error)};
   }
 }
 
@@ -222,26 +259,48 @@ const sources = new TurnSources();
 let answerTool;
 let askUserTool;
 let sourceSession;
+const questionInvocations=new Map();
+const questionTool=e=>e.tool==='AskUserQuestion'||!!answerTool&&e.tool===answerTool||!!askUserTool&&e.tool===askUserTool;
+
+export function beginQuestionInvocation(e){
+  if(isNativeForm(e))return;
+  if(e.tool_use_id)questionInvocations.delete(e.tool_use_id);
+  if(!questionTool(e))return;
+  const outcome=invocation('question',e.tool_use_id);
+  if(e.tool===answerTool&&typeof e.request_id==='string')outcome.requestId=e.request_id;
+  if(e.tool_use_id)questionInvocations.set(e.tool_use_id,outcome);
+  return outcome;
+}
+
+export function questionFailure($,e,next){
+  if(isNativeForm(e)||!questionTool(e))throw next.error;
+  const outcome=questionInvocations.get(e.tool_use_id);
+  if(outcome)return retainedQuestionResult(e,outcome,next.error);
+  throw next.error;
+}
+export function retireQuestionInvocations(ids){for(const id of ids)questionInvocations.delete(id);}
 async function questionContext($){const context=await captureContext($);if(sourceSession!==context){if(sourceSession)note({p:'reset'});sources.clear();sourceSession=context;}return context;}
 export async function questionSubmit($, e, next) { await questionContext($);sources.submit(e); return next(e); }
 
-export async function questionCall($, e, next, { off, verifiedUserTurn } = {}) {
+export async function questionCall($, e, next, { off, verifiedUserTurn,outcome } = {}) {
+    outcome??=beginQuestionInvocation(e);
     const context=await questionContext($);
     if (answerTool && e.tool === answerTool) {
 
       if (e.agentId) return { deny: 'nxbridge answer_question: root session only' };
       const args = Object.fromEntries(['request_id', 'annotations', 'action', 'answers', 'rationale'].filter(key => e[key] !== undefined).map(key => [key, e[key]]));
+      outcome.requestId??=args.request_id;
       let escalating = false, nativeAnswers, nativeAnnotations,formLease;
       try {
 
         const turnId=sources.current?.turnId;
-        const rawReceipt = await control($, 'answer', { callId: e.tool_use_id, input: args,context,...(turnId?{turn_id:turnId,tool_form:true}:{}) });
+        const rawReceipt = await control($, 'answer', { callId: e.tool_use_id, input: args,context,invocation:outcome,...(turnId?{turn_id:turnId,tool_form:true}:{}) });
         const {native_request_id:requestId,...receipt}=rawReceipt;
         if(requestId&&!receipt.replayed){
           const current=async()=>!next.signal.aborted&&await captureContext($)===context&&sources.current?.turnId===turnId;
           if(await current()){
-            await presentForwardedQuestion($,context,requestId,receipt.expires_at,current,open=>human($,next,open,context));
-            if(await current())return {result:modelJson(await control($,'get',{request_id:receipt.request_id,context}))};
+            await presentForwardedQuestion($,context,requestId,receipt.expires_at,current,open=>human($,next,open,context),outcome);
+            if(await current())return {result:modelJson(await control($,'get',{request_id:receipt.request_id,context,invocation:outcome}))};
           }
           return {result:modelJson(receipt)};
         }
@@ -254,16 +313,18 @@ export async function questionCall($, e, next, { off, verifiedUserTurn } = {}) {
         nativeAnswers = native.result?.answers; nativeAnnotations = native.result?.annotations;
         if (!native.result?.answers) throw Object.assign(new Error('native ask returned incomplete answers'                   ), { model_message: 'native form returned no full answers' });
 
-        const result = await control($, 'answer_user', { callId: e.tool_use_id + ':user',context,form_lease:formLease, input: { request_id: args.request_id, answers: native.result.answers, rationale: 'answered by user via claude native form', ...(native.result.annotations ? { annotations: native.result.annotations } : {}) } });
+        const result = await control($, 'answer_user', { callId: e.tool_use_id + ':user',context,invocation:outcome,form_lease:formLease, input: { request_id: args.request_id, answers: native.result.answers, rationale: 'answered by user via claude native form', ...(native.result.annotations ? { annotations: native.result.annotations } : {}) } });
         return { result: modelJson({ ...result, user_answers: nativeAnswers, ...(nativeAnnotations ? { user_annotations: nativeAnnotations } : {}) }) };
       } catch (error) {
-        if(error.code==='stale_context'&&!next.signal.aborted)return{deny:modelMessage(error)};
-        if (escalating || ['ask_user', 'needs_user'].includes(args.action) && error?.uncertain === true) try {
-          const ended = await control($, 'cancel', { request_id: args.request_id,context,...(formLease?{form_lease:formLease}:{}) });
+        if(error.code==='stale_context'&&!next.signal.aborted&&!outcome.questionReceipt)return{deny:modelMessage(error)};
+        if (escalating&&typeof formLease==='string'&&formLease) try {
+          const ended = await control($, 'cancel', { request_id: args.request_id,context,invocation:outcome,form_lease:formLease });
           if (ended.status === 'answered') return { result: modelJson({ ...ended, ...(nativeAnswers ? { user_answers: nativeAnswers } : {}), ...(nativeAnnotations ? { user_annotations: nativeAnnotations } : {}) }) };
+          if(['cancelled','timed_out'].includes(ended.status))return{result:modelJson({...ended,...(nativeAnswers?{user_answers:nativeAnswers}:{}),...(nativeAnnotations?{user_annotations:nativeAnnotations}:{})})};
         } catch {}
+        if(outcome.questionReceipt)return retainedQuestionResult(e,outcome,error,nativeAnswers,nativeAnnotations);
         if (next.signal.aborted) throw error;
-        return { deny: 'answer to member q not completed: '                    + modelMessage(error) + (nativeAnswers ? '\n' + JSON.stringify({ request_id: args.request_id, user_answers: nativeAnswers, ...(nativeAnnotations ? { user_annotations: nativeAnnotations } : {}) }) : '') };
+        return { deny: questionFailureText(outcome,error) + (nativeAnswers ? '\n' + JSON.stringify({ request_id: args.request_id, user_answers: nativeAnswers, ...(nativeAnnotations ? { user_annotations: nativeAnnotations } : {}) }) : '') };
       }
     }
     const explicitUser=!!askUserTool&&e.tool===askUserTool;
@@ -284,14 +345,14 @@ export async function questionCall($, e, next, { off, verifiedUserTurn } = {}) {
       if (!e.agentId && trace.slice(trace.findLastIndex(entry => entry.p === 'reset') + 1).some(entry => entry.id)) { note({ p:'ask', source:false }); try { await call($, 'register', { context, question_diagnostics: trace.slice() }); } catch {} }
       if(await captureContext($)!==context||sources.current!==turn)return{deny:'origin context changed; old native question canceled'};
       if(explicitUser||verifiedUserTurn?.(context,turn?.turnId))
-        return askUser($,next,e,context,tasks??(turn?.sourceUnverified?[]:undefined),verifiedUserTurn);
+        return askUser($,next,e,context,tasks??(turn?.sourceUnverified?[]:undefined),verifiedUserTurn,outcome);
     }
     let requestId;
     try {
       const created = await control($, 'create', { callId:e.tool_use_id,questions:e.questions,turn_id:turn?.turnId,
-        tool_use_id:e.tool_use_id,task_message_id:tasks?.length===1?tasks[0]:undefined,task_message_ids:tasks??(turn?.sourceUnverified?[]:undefined),peer_routing:true,context });
+        tool_use_id:e.tool_use_id,task_message_id:tasks?.length===1?tasks[0]:undefined,task_message_ids:tasks??(turn?.sourceUnverified?[]:undefined),peer_routing:true,context,invocation:outcome });
       requestId=created.request_id;
-      const result = created.status === 'pending' ? await wait($, requestId,context) : created;
+      const result = created.status === 'pending' ? await wait($, requestId,context,outcome) : created;
       if((await captureContext($))!==context)throw new Error('origin context changed');
       if (next.signal.aborted) throw new Error('user interrupted'            );
 
@@ -301,9 +362,9 @@ export async function questionCall($, e, next, { off, verifiedUserTurn } = {}) {
       if (error.code === 'question_pending') return { deny: modelMessage(error) };
       if (['unknown_turn_source','room_respondent_required'].includes(error.code)) return { deny: unknownQuestionSource };
       if (next.signal.aborted) throw error;
-      if (requestId) return { deny: 'Member question ' + requestId + ' was saved. The result could not be read. Check its status before re-asking. Keep working.' };
+      if (requestId) return retainedQuestionResult(e,outcome,error);
       if (error.code === 'stale_context') return { deny: modelMessage(error) };
-      if (error.uncertain === true) return { deny: 'Member question delivery is unconfirmed. Check status before re-asking. Keep working.' };
+      if (error.uncertain === true) return { deny: questionFailureText(outcome,error) };
       return { deny: 'Member question could not be completed. Use SendMessage with [reply] to ask the responsible member. ' + modelMessage(error) };
     }
 }

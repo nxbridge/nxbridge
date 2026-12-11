@@ -30,6 +30,13 @@ export class CodexWakeSignals {
     const saved=this.store.setting<RoomWakeReservations>('roomCodexWake:'+peerId);
     return saved?.scope===scope?saved.items:[];
   }
+  roomPickupExhausted(peerId:string,scope:string,membershipId:string|null):WakeReservation|undefined{
+    return this.roomReservations(peerId,scope).find(wake=>{
+      if(!wake.exhausted)return false;
+      const copy=this.store.rooms.deliveryFor(wake.anchor,peerId);
+      return copy?.membershipId===membershipId&&copy.eligibility==='ready'&&copy.state==='accepted';
+    });
+  }
   pendingTurnIds(peerId:string,scope:string):string[]{
     const wake=this.pending(peerId),room=this.roomReservations(peerId,scope);
     const values=wake?.scope===scope?[wake,...room]:room;

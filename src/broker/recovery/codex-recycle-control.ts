@@ -15,7 +15,7 @@ import { memberEnabled } from '../member-control.js';
 import { hostingRecord, writeHosting } from './session-hosting.js';
 import { CodexRecycle, codexRecycleCompleted, codexRecycleFenced, codexRecycleHasRequiredWork, codexRecycleNoticeKey, codexRecycleWorkKind, type CodexRecycleAcceptance, type CodexRecycleEvidence, type CodexRecycleOperation, type CodexRecycleTrigger, type CodexRecycleWork } from './codex-recycle.js';
 import { recoveryUserStep, type ManagedIncident, type ManagedRecovery } from './managed-recovery.js';
-import { RECYCLE_AMBIGUOUS_USER_STEP, RECYCLE_CLEANUP_USER_STEP, RECYCLE_OLD_UNKNOWN_USER_STEP, recycleAcceptanceLapsedNotice, recycleAcceptanceQueuedResult, recycleAuthorityLostNotice, recycleCleanupBlockedNotice, recycleDoneNotice, recycleHeldNotice, recycleLaunchUnknownNotice, recycleOldUnknownNotice, recycleStopFailedNotice, recycleStopFailedPendingNotice, recycleRefusedResult, staleRevisionResult, stuckNotice, stuckStatusText, stuckUserLine, type AuthorityLoss, type OldOutcome, type RecycleStage, type StaleChange, type StuckProgress, type StuckTrigger, type SuspendReason } from '../stuck-session-text.js';
+import { RECYCLE_AMBIGUOUS_USER_STEP, recycleAcceptanceLapsedNotice, recycleAcceptanceQueuedResult, recycleAuthorityLostNotice, recycleCleanupBlockedNotice, recycleCleanupUserStep, recycleDoneNotice, recycleHeldNotice, recycleLaunchUnknownNotice, recycleOldUnknownNotice, recycleOldUnknownUserStep, recycleStopFailedNotice, recycleStopFailedPendingNotice, recycleRefusedResult, staleRevisionResult, stuckNotice, stuckStatusText, stuckUserLine, type AuthorityLoss, type OldOutcome, type RecycleStage, type StaleChange, type StuckProgress, type StuckTrigger, type SuspendReason } from '../stuck-session-text.js';
 
 interface Candidate { pairId:string; membershipId?:string|null; sessionId:string; runtimeId:string; pid:number; procStart:string; trigger:CodexRecycleTrigger; at:number; idleSince?:number }
 interface DeliveryProgress {sessionId:string;pairId:string;membershipId?:string|null;turns:Record<string,{received?:true;completedAt?:number}>;lastCompleted?:number}
@@ -454,8 +454,8 @@ export class CodexRecycleControl {
         const message=stopFailed?stage.retryPending||!revision?recycleStopFailedPendingNotice(common):recycleStopFailedNotice({...common,recipientHost:owner.host,
           incidentId:result.incident.id,revision,...(pair.kind==='room'?{targetMemberId:peer.id}:{})}):stage.paused&&['launch_requested','verifying','retiring'].includes(stage.paused.phase)?
           recycleLaunchUnknownNotice({...common,reason:stage.reason,userStep:RECYCLE_AMBIGUOUS_USER_STEP}):stage.paused?.phase==='stopped'?
-          recycleCleanupBlockedNotice({...common,leftover:stage.leftover||undefined,userStep:RECYCLE_CLEANUP_USER_STEP}):stage.paused?.phase==='stop_requested'?
-          recycleOldUnknownNotice({...common,reason:stage.reason,userStep:RECYCLE_OLD_UNKNOWN_USER_STEP}):
+          recycleCleanupBlockedNotice({...common,leftover:stage.leftover||undefined,userStep:recycleCleanupUserStep(stage.cleanupProcesses)}):stage.paused?.phase==='stop_requested'?
+          recycleOldUnknownNotice({...common,reason:stage.reason,userStep:recycleOldUnknownUserStep(stage.paused.attempt.old.pid,stage.paused.attempt.old.procStart)}):
           recycleHeldNotice({...common,stage:copyStage(stage),reason:stage.reason,userStep:recoveryUserStep(store,peer,result.incident,false)});
         this.publish(pair,owner,{id,source:'managed_recovery',kind:'codex_recycle_held:'+peer.id,incidentId:result.incident.id,
           state:'pending',wake,tier:wake?4:3,factKey:fact,...(!wake?{wakeWhenIdle:true as const}:{}),
@@ -488,7 +488,7 @@ export class CodexRecycleControl {
       held:this.services.store.recycleDeliveryFacts(current!.pairId,peer.id).filter(message=>['held','accepted'].includes(message.state)).length}):undefined;
   }
 
-  summary(peer:Peer,incident:ManagedIncident):unknown {
+  summary(peer:Peer,incident:ManagedIncident) {
     const stage=incident.recycle;
     if(!stage)return;
     const basis=basisOf(stage);
@@ -498,11 +498,12 @@ export class CodexRecycleControl {
         leftover:stage.leftover||undefined}:{})};
     return {phase:stage.phase,trigger:stage.trigger,revision:stage.phase==='held'&&(stage.retryPending||stage.observationGap?.exhausted)?undefined:basis?.decision.revision,work:basis?.decision.work,
       since:basis?.decision.since,old_generation:basis?.old,reason:stage.phase==='held'?stage.reason:undefined,
+      ...(stage.phase==='held'&&stage.cleanupProcesses?.length?{cleanup_processes:stage.cleanupProcesses}:{}),
       original_source:basis?.profile?{lineage:basis.profile.lineage,rollout:basis.profile.file,version:basis.profile.launch?.version}:undefined,
       status_text:stage.phase==='handback'?stuckStatusText(stage.fresh?'reconnecting':'handed_to_recovery',fields):stage.phase==='held'&&stage.code==='codex_recycle_partner_unreachable'?stuckUserLine('no_partner',fields):
         stage.phase==='held'&&stage.code==='incident_changed'?stuckStatusText('suspended',fields):stage.phase==='held'&&stage.code==='codex_recycle_stop_deadline'?stuckUserLine('stop_failed',fields):
         stage.phase==='held'&&stage.paused&&['launch_requested','verifying','retiring'].includes(stage.paused.phase)?stuckUserLine('launch_unknown',fields):
-        stage.phase==='held'&&stage.paused?.phase==='stopped'?stuckStatusText('cleanup_blocked',{...fields,userStep:RECYCLE_CLEANUP_USER_STEP}):
+        stage.phase==='held'&&stage.paused?.phase==='stopped'?stuckStatusText('cleanup_blocked',{...fields,userStep:recycleCleanupUserStep(stage.cleanupProcesses)}):
         stage.phase==='held'&&stage.paused?.phase==='stop_requested'?stuckStatusText('old_unknown',fields):stuckStatusText(stage.phase,fields)};
   }
 }

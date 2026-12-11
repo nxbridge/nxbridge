@@ -9,7 +9,7 @@ import {runCli} from '../process/host-command.js';
 import {sameDirectory} from '../shared/files.js';
 import {BridgeError} from '../shared/errors.js';
 import {type BridgeConfig,type Host} from '../types.js';
-import { deterministicEntryFailure } from './launch-failure.js';
+import { deterministicEntryFailure, LAUNCH_VERSION_PROBE_TEXT } from './launch-failure.js';
 import { timeCodexRestart } from './codex/codex-restart-timing.js';
 import { redactDiagnosticText } from '../shared/diagnostic-redaction.js';
 import {HOST_METADATA} from '../shared/host-metadata.js';
@@ -49,7 +49,7 @@ export async function selectNewSessionLaunch(host:Host,config:BridgeConfig,optio
   const verified=await Promise.allSettled(candidates.map(async launch=>{const version=await probe(launch);if(!profileVersionSupported(version,version))throw new BridgeError('launch_probe_unavailable','入口没有返回可比较的原生版本。');return{...launch,version};}));
   let chosen:HostLaunch|undefined;
   for(const value of verified)if(value.status==='fulfilled'&&(!chosen||profileVersionSupported(value.value.version,chosen.version??'')&&!profileVersionSupported(chosen.version??'',value.value.version)))chosen=value.value;
-  if(!chosen)throw new BridgeError('launch_probe_unavailable','同配置目录的 Codex 入口版本均暂时无法核验，未新建后台；请运行 nxbridge doctor 检查入口。');
+  if(!chosen)throw new BridgeError('launch_probe_unavailable',LAUNCH_VERSION_PROBE_TEXT.codexNewSession);
   chosen.selectionReason='同配置目录中按启动前重新核验的版本选择较新入口：'+launchSource(chosen.executable.command,chosen.profile?.kind)+'（'+chosen.version+'）；配置目录 '+chosen.configHome+'。';
   return chosen;
 }

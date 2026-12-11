@@ -130,7 +130,7 @@ export function refreshRoster($, room) {
 const LIST_WAIT_MS = 2_000;
 export async function currentRoster($, room) {
   if (room.roster && Date.now() - room.roster.at < ROSTER_MS || room.refreshing) return room.roster?.view;
-  const own = refreshRoster($, room).catch(() => undefined), stop = new AbortController();
+  const own = refreshRoster($, room).catch(() => room.roster?.view), stop = new AbortController();
   try { return await Promise.race([own, $.clock.sleep(LIST_WAIT_MS, { signal: stop.signal }).then(() => room.roster?.view, () => room.roster?.view)]); }
   finally { stop.abort(); }
 }

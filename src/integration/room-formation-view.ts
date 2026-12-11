@@ -59,12 +59,13 @@ export function blockedFormationText(plan:Pick<RoomFormationPlan,'reason_code'|'
   return plan.reason_code?.startsWith('rules_')?`这次组不成房间：${member}换不上新规则（${reason}）。`:`组队暂缓。${reason}。`;
 }
 
-export function formationStateText(plan:FormationStatusView,language:'zh'|'en'):string|undefined{
+export function formationStateText(plan:FormationStatusView,language:'zh'|'en',enrollment?:{zh:string;en:string;owner:'auto'|'user'}):string|undefined{
   const reason=formationHoldText(plan.reason_code,language);
   if(plan.status==='queued'){
-    if(language==='en')return `Room plan saved. Waiting while ${reason}. Formation continues automatically when ready; no action is needed.${plan.draft_pending?' The original draft will be submitted when the room is formed.':''}`;
+    if(language==='en')return (enrollment?.en??`Room plan saved. Waiting while ${reason}. Formation continues automatically when ready; no action is needed.`)+
+      (plan.draft_pending?(enrollment?.owner==='user'?' The original draft is saved.':' The original draft will be submitted when the room is formed.'):'');
     const waiting=plan.reason_code==='waiting_rules'?`等${oneLine(plan.reason_member??'房间成员')}换上新规则后自动完成，无需操作`:`${reason}。条件满足后自动完成，无需操作`;
-    return `已排队：${waiting}。${plan.draft_pending?'你的消息已保存，房间组好后自动发出。':''}`;
+    return (enrollment?.zh??`已排队：${waiting}。`)+(plan.draft_pending?(enrollment?.owner==='user'?'你的消息已保存。':'你的消息已保存，房间组好后自动发出。'):'');
   }
   if(plan.status==='blocked')return language==='zh'?blockedFormationText(plan):`The room plan is blocked. ${reason}.`;
 }

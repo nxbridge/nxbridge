@@ -226,7 +226,8 @@ export function installedCacheStatus(home:string):{host:'claude'|'codex';directo
     }).map(value=>{
       const version=readJson<{version:string}>(path.join(value.directory,value.host==='codex'?'.codex-plugin':'.claude-plugin','plugin.json')).version;
       const inventory=state.cacheInventory?.find(record=>sameDirectory(record.directory,value.directory)),native=inventory?.nativeVersion??null,lag=native!==null&&native!==version;
-      return{...value,cacheVersion:version??null,nativeVersionAtUpdate:native,inventoryObservedAt:inventory?.observedAt??null,nativeInventoryLag:lag,...(lag?{notice:`上次更新时原生插件清单显示 nxbridge ${native}，插件文件实际是 ${version}（只同步了文件）；不影响使用，想对齐时再执行一次 nxbridge update（需插件已启用，且本次安装已登记的 Codex 进程均已退出）。`}:{})};
+      const condition=value.host==='codex'?'（需插件已启用，且本次安装已登记的 Codex 进程均已退出）':'';
+      return{...value,cacheVersion:version??null,nativeVersionAtUpdate:native,inventoryObservedAt:inventory?.observedAt??null,nativeInventoryLag:lag,...(lag?{notice:`上次更新时原生插件清单显示 nxbridge ${native}，插件文件实际是 ${version}（只同步了文件）；不影响使用，想对齐时再执行一次 nxbridge update${condition}。`}:{})};
     });
   }catch{return[];}
 }

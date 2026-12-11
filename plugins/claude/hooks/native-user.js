@@ -22,7 +22,9 @@ export function observeNativeRequests(state, status) {
   if (!status || typeof status !== 'object') return;
   state.requests = Array.isArray(status.native_requests) ? status.native_requests.filter(valid) : undefined;
   const memberId=status.self_member_id??status.self?.id??status.self?.member_id;
-  state.questions=memberId&&Array.isArray(status.questions)?status.questions.filter(question=>question?.user_routing?.tool_only&&question.user_routing?.member_id===memberId):undefined;
+  const mine=memberId&&Array.isArray(status.questions)?status.questions.filter(question=>question?.user_routing?.member_id===memberId):undefined;
+
+  state.questions=mine?.filter(question=>question.user_routing.tool_only&&(question.user_routing.state==='routed'||question.user_routing.same_window===true));
 }
 
 const handledElsewhere = (state, request) => request.native_form_required === true || state.suppressed.get(request.request_id) === Infinity;
@@ -59,40 +61,40 @@ export async function popNativeRequest($, state, context, idle) {
   catch (error) { debugLog($, 'native request', error); }
   finally { state.open = false; }
 }
-export function presentForwardedQuestion($, context, requestId, expiresAt, current, show) {
-  return handleRequest($, undefined, context, { request_id:requestId, expires_at:Date.parse(expiresAt) }, current, show);
+export function presentForwardedQuestion($, context, requestId, expiresAt, current, show,invocation) {
+  return handleRequest($, undefined, context, { request_id:requestId, expires_at:Date.parse(expiresAt) }, current, show,invocation);
 }
-async function handleRequest($, state, context, request, current, show) {
+async function handleRequest($, state, context, request, current, show,invocation) {
   const id = request.request_id, suppress = () => { state?.suppressed.set(id, Date.now() + SUPPRESS_MS); };
   let claim;
-  try { claim = await call($, 'native-user-claim', { context, request_id: id }); }
+  try { claim = await call($, 'native-user-claim', { context, request_id: id,invocation }); }
   catch (error) { if (QUIET.has(error?.code)) { suppress(); return; } throw error; }
   const lease = claim?.lease, member = memberName(claim?.label ? claim : request);
   if (typeof lease !== 'string' || !lease) { suppress(); return; }
-  if (claim.tool_only && !show) { await settle($, context, id, lease, undefined); return; }
+  if (claim.tool_only && !show) { await settle($, context, id, lease, undefined,undefined,invocation); return; }
   const form = buildForm(claim, member), wait = Math.min((Number(claim.expires_at) || request.expires_at) - Date.now(), WAIT_MS);
 
-  if (!form) { await settle($, context, id, lease, undefined, 'unrenderable'); state?.suppressed.set(id, Infinity); return; }
+  if (!form) { await settle($, context, id, lease, undefined, 'unrenderable',invocation); state?.suppressed.set(id, Infinity); return; }
 
-  if (!await current() || wait < MIN_WAIT_MS) { await settle($, context, id, lease, undefined); suppress(); return; }
+  if (!await current() || wait < MIN_WAIT_MS) { await settle($, context, id, lease, undefined,undefined,invocation); suppress(); return; }
   let result;
   const open=()=>nativeForm($, form.questions, { timeoutMs: wait, plainSingle: !!claim.question_items && claim.tool_only === false });
   try { result = (await (show ? show(open) : open()))?.result; }
   catch (error) {
     if (claim.question_items && error?.code === 'native_form_incomplete') {
-      await settle($, context, id, lease, undefined, 'unrenderable'); state?.suppressed.set(id, Infinity); return;
+      await settle($, context, id, lease, undefined, 'unrenderable',invocation); state?.suppressed.set(id, Infinity); return;
     }
   }
   const decision = result?.answers && (!show || await current()) ? (claim.question_items ? form.interpret(result) : form.interpret(result.answers)) : undefined;
-  await settle($, context, id, lease, decision);
+  await settle($, context, id, lease, decision,undefined,invocation);
 
   if (!decision) { suppress(); state?.dismissed.add(id); }
 }
 
-async function settle($, context, id, lease, decision, reason) {
+async function settle($, context, id, lease, decision, reason,invocation) {
   try {
-    if (decision) await call($, 'native-user-answer', { context, request_id: id, lease, ...decision });
-    else await call($, 'native-user-release', { context, request_id: id, lease, ...(reason ? { reason } : {}) });
+    if (decision) await call($, 'native-user-answer', { context, request_id: id, lease,invocation, ...decision });
+    else await call($, 'native-user-release', { context, request_id: id, lease,invocation, ...(reason ? { reason } : {}) });
   } catch (error) { if (!QUIET.has(error?.code)) throw error; }
 }
 

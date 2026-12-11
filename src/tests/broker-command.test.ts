@@ -22,6 +22,12 @@ test('协调器状态和修复预览输出单个 JSON，不创建安装目录',a
   const result=await run(['repair']);
   assert.equal(result.preview,true);
   assert.deepEqual(result.legacy,{verified:[],unverified:[]});
+  assert.equal(result.verdict?.ok,true);
+  assert.equal(result.verdict?.action_needed,false);
+  assert.match(result.verdict?.summary_zh??'',/无需修复/);
+  const explicitJson=await run(['repair','--json']);
+  assert.equal(explicitJson.preview,true);
+  assert.equal(explicitJson.verdict?.ok,true);
   await assert.rejects(execute(process.execPath,[CLI_PATH,'repair','--apply','--apply'],options),/用法为 nxbridge repair/);
   assert.equal(existsSync(home),false);
 });

@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { homedir } from 'node:os';
 import {exitWaitingStep,type RecoveryExit} from '../../shared/recovery-exit.js';
+import type {CodexServiceTierPauseDetail} from './codex-service-tier.js';
 
 export const trustRequiredAdvice='nxbridge hooks need re-trust: user opens /hooks in a Codex window using this config dir and trusts nxbridge; tell user';
 
@@ -22,6 +23,36 @@ export function codexResumeCommand(sessionId:string,configHome?:string,platform:
 }
 
 export type HookRefreshState='waiting_idle'|'restarting'|'blocked'|'held'|'bootstrap_required'|'service_outdated';
+
+const RESTART_PAUSE_TEXT={
+
+  incomplete:{zh:'后台 Codex 的重启没有完整完成，已暂停投递，消息已保留',
+    en:'Background Codex restart incomplete. Delivery is paused and messages are kept.'},
+
+  service_tier_unverified:{zh:'后台 Codex 重启后没能确认服务档位和原来一致，为免改用别的档位已暂停投递，消息已保留',
+    en:'The original service tier could not be verified after the background Codex restart. Delivery is paused to preserve the original tier. Messages are kept.'},
+
+  service_tier_mismatch:(detail:CodexServiceTierPauseDetail)=>{
+    const known=detail.saved!==undefined||detail.live!==undefined;
+    return{zh:'后台 Codex 重启后服务档位和原来对不上'+(known?`（原来 ${detail.saved??'未指定'}，现在 ${detail.live??'未指定'}）`:'')+'，为免改用别的档位已暂停投递，消息已保留',
+      en:'The service tier changed after the background Codex restart'+(known?` (was ${detail.saved??'unset'}, now ${detail.live??'unset'})`:'')+'. Delivery is paused to preserve the original tier. Messages are kept.'};
+  },
+
+  step:(command:string)=>({zh:`要接着用原会话，在独立终端运行 ${command}。`,
+    en:`To continue with the original session, run \`${command}\` in an independent terminal.`}),
+};
+
+
+export function restartPauseStatus(detail?:CodexServiceTierPauseDetail,command?:string):{zh:string;en:string}{
+  const cause=detail?.code==='service_tier_mismatch'?RESTART_PAUSE_TEXT.service_tier_mismatch(detail):
+    detail?.code==='service_tier_unverified'?RESTART_PAUSE_TEXT.service_tier_unverified:RESTART_PAUSE_TEXT.incomplete;
+  if(!command)return cause;
+  const step=RESTART_PAUSE_TEXT.step(command);
+  return{zh:cause.zh+'。'+step.zh,en:cause.en+' '+step.en};
+}
+
+export function restartPauseText(detail?:CodexServiceTierPauseDetail):string{return restartPauseStatus(detail).zh;}
+
 export interface HookRefreshBlocker {pid:number;image?:string}
 
 export interface HookRefreshWorkBlocker {kind:string;thread_id:string;child_peer?:string;child_name?:string;process_id?:string;item_id?:string;command_name?:string;first_observed_at:number;count?:{observed:number;complete:boolean;scope:'thread'};verdict:'unverified'}
@@ -142,7 +173,7 @@ export function hookRefreshUnavailableMessage(reason:HookRefreshUnavailableReaso
     ?`nxbridge 记录你自己旧 Codex 窗口的文件（${file}）被占用了较长时间，旧窗口清单暂时没法更新（可能还列着已关掉的窗口，或漏掉新的）；后台 Codex 的自动重启和消息投递不受影响。占用解除后会自动恢复；一直不恢复的话，看看是不是有别的程序一直打开着这个文件。`
     :`nxbridge records of user's pre-update codex windows locked for a long time (${file}); stale-window list not updating (may show closed windows or miss new ones); bg auto-restart + delivery unaffected; recovers by itself once released; if it persists, tell user another program may hold that file`;
   return human
-    ?`nxbridge 读不了 Codex 插件刷新记录（${file}），后台 Codex 的自动重启已停用，记录原样保留，消息投递不受影响。插件更新后要让后台 Codex 用上新插件：等它空闲后在 Codex 之外的终端运行 nxbridge restart codex --member <成员ID>（成员 ID 见 nxbridge status）。`
+    ?`nxbridge 读不了 Codex 插件刷新记录（${file}），后台 Codex 的自动重启已停用，记录原样保留，消息投递不受影响。插件更新后要让后台 Codex 用上新插件：等它空闲后在 Codex 之外的终端运行 nxbridge restart codex --member <成员 ID>（成员 ID 见 nxbridge status）。`
     :`codex hooks refresh records unreadable (${file}); auto-restart off, file kept, delivery unaffected; tell user: to load updated plugin, when bg codex idle run nxbridge restart codex --member <id> outside codex`;
 }
 

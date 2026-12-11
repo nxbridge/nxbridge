@@ -4,12 +4,12 @@ import { reloadAction, reloadOutcome, reloadStatusView, recordReloadAttempt, mod
 import { MOD_REVISION } from '../mod-revision.js';
 import { VERSION } from '../version.js';
 import type {OwnedModRefresh} from '../integration/mod/owned-mod-refresh.js';
-import {modRefreshPermissions,pendingOwnedModLaunch} from '../integration/mod/owned-mod-refresh.js';
+import {modRefreshPermissions,pendingOwnedModLaunch,pendingOwnedModStop} from '../integration/mod/owned-mod-refresh.js';
 import {markOwnedCreationAbsent} from '../hosts/owned-launch-policy.js';
 import {MOD_RESUME_IDENTITY_HOLD} from '../integration/mod/owned-mod-refresh.js';
 import {fixture,lifecycle} from './support/broker-fixture.js';
 import {registration} from './support/registration.js';
-import {nativeOwnership,saveNativeOwnership} from '../process/owned-native.js';
+import {forgetNativeOwnership,nativeOwnership,saveNativeOwnership} from '../process/owned-native.js';
 import {currentLinuxBootId} from '../process/owned-processes.js';
 import {claudeChildFile} from '../hosts/claude/claude-child.js';
 import {atomicJson} from '../shared/files.js';
@@ -37,8 +37,9 @@ const fixtureNative=await processIdentity(process.pid);
 const fixtureHandle='476ab5e1';
 const evidence=(since:number)=>({scope:'窗口代次',since});
 
-function backgroundFixture(t:Parameters<typeof fixture>[0],mode:'room'|'pair'='pair'){
+function backgroundFixture(t:Parameters<typeof fixture>[0],mode:'room'|'pair'='pair',sessionId?:string){
   const f=fixture(t),{store,broker,c,x}=f;
+  if(sessionId)store.adopt(c.id,registration('claude',sessionId,{endpoint:store.endpoint(c.id)!}));
   const peer=store.updatePeer(c.id,{owner:'nxbridge'});
   const group=mode==='room'?(broker.enableRooms(),store.rooms.create([c.id,x.id,store.register(registration('agy','第三成员')).id])):store.pair(c.id,x.id);
   const adapter=f.claude as unknown as ClaudeAdapter;
@@ -256,7 +257,8 @@ test('原生后台在停止提交前被附加时保留进程，脱离后才重�
   const f=backgroundFixture(t),endpoint=f.store.endpoint(f.peer.id)!;
   f.store.saveEndpoint({...endpoint,nativeSession:{interactive:true,userSurface:'composer'}});
   let attach=true,stopChecks=0;
-  f.adapter.release=async(target,beforeStop)=>{
+  f.adapter.release=async(target,beforeStop,control)=>{
+    if(control?.observeStopOnly){control.guard();control.settled?.({recordIds:[]});return;}
     const commit=await beforeStop?.({status:'idle',pid:endpoint.pid,id:fixtureHandle});
     stopChecks++;
     if(attach)f.publishNative(endpoint,{unwatched:undefined});
@@ -302,7 +304,7 @@ test('已知会分叉的自定义 Claude 参数暂停更新，入口改变后自
   assert.equal(f.broker.managedRecovery.get(f.peer.id)?.launchPark,undefined);
 });
 
-test('停止回执丢失后跨协调器保留围栏，只在同一原进程再次确认空闲时重试一次',async t=>{
+test('停止回执丢失后跨协调器保留围栏，过期或换代的证据不能授权重试',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const f=backgroundFixture(t),endpoint=f.store.endpoint(f.peer.id)!,identity=await processIdentity(process.pid);
   f.store.saveEndpoint({...endpoint,procStart:identity.startedAt});
@@ -340,18 +342,28 @@ test('停止回执丢失后跨协调器保留围栏，只在同一原进程再�
       await f.pump(restarted);assert.equal(f.stops.length,1,'不能为同一 PID 的另一原生执行器重试');
     }
     saveNativeOwnership(owned);
-    await f.pump(restarted);assert.equal(f.stops.length,2);
+    t.mock.timers.tick(60000);
+
+    await f.pump(restarted);assert.equal(f.stops.length,1);
+    f.beat(restarted);
+    const currentEvidence=restarted.pairAnomalies.modStale(f.store.peer(f.peer.id))?.evidence;
+    assert.ok(currentEvidence);
+    const record=f.store.setting<OwnedModRefresh>('modReloadRestart:'+f.peer.id)!;
+    assert.notEqual(currentEvidence.scope,record.scope);
+    await f.pump(restarted);assert.equal(f.stops.length,1);
+    f.publishCurrent();await f.pump(restarted);
+    assert.equal(lifecycle(restarted).deliveryActivationHold(f.peer.id),'restart_in_progress','新版已报到也不能代替首次停止的退出回执');
     t.mock.timers.tick(MOD_RELOAD_SETTLE_MS);
     await f.pump(restarted);await f.pump(restarted);
-    assert.equal(f.stops.length,2);assert.equal(f.starts.length,0);
-    assert.match(f.state(restarted)?.user_step??'',new RegExp('claude stop '+fixtureHandle));
+    assert.equal(f.stops.length,1);assert.equal(f.starts.length,0);
+    assert.equal(f.state(restarted)?.user_step,undefined,'没有提交第二次停止时继续观察首个请求');
     assert.equal(lifecycle(restarted).deliveryActivationHold(f.peer.id),'restart_in_progress');
     const clock=t.mock.method(performance,'now',(()=>{let at=0;return()=>{at+=11000;return at;};})());
     try{
       const open=()=>lifecycle(restarted).beginClaudeOpen(f.store.peer(f.peer.id),f.store.cooperationFor(f.peer.id)!);
-      await assert.rejects(open(),error=>error instanceof BridgeError&&error.message.includes('claude stop '+fixtureHandle));
+      await assert.rejects(open(),{code:'claude_open_wait_timeout'});
       saveNativeOwnership({...owned,id:randomUUID()});
-      await assert.rejects(open(),error=>error instanceof BridgeError&&/nxbridge doctor/.test(error.message)&&!/claude stop/.test(error.message));
+      await assert.rejects(open(),error=>error instanceof BridgeError&&error.code==='claude_open_wait_timeout'&&!error.message.includes('claude stop'));
     }finally{clock.mock.restore();}
   }finally{await restarted.stop(false,null);}
 });
@@ -384,6 +396,54 @@ test('旧的 inbox 探测迟到时，不能绕过后台更新已提交的停止'
   assert.equal(life.isRestarting(f.peer.id),true);
 });
 
+test('配对内的旧版原生停止回执只读结算并按原配置启动一次',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const f=backgroundFixture(t,'pair',randomUUID()),{store,peer,broker}=f,life=lifecycle(broker);
+  const original={...store.endpoint(peer.id)!,pid:2147483646,procStart:'1'},lease=store.bindings.current(peer.id)!;
+  store.saveEndpoint(original);store.bindings.save({...lease,pid:original.pid,procStart:original.procStart});
+  const proof=nativeOwnership(broker.home,peer.id)!;
+  forgetNativeOwnership(proof);
+  const key='modReloadRestart:'+peer.id;
+  const receipt:OwnedModRefresh={targetRevision:MOD_REVISION,sessionId:peer.sessionId!,roomId:f.group.id,
+    membershipId:store.cooperationFor(peer.id)!.membershipId,scope:'旧停止回执',phase:'stopping',committed:true,at:Date.now(),
+    source:{epoch:original.epoch,bindingEpoch:original.bindingEpoch,pid:original.pid,procStart:original.procStart},
+    affinity:{configHome:broker.home},permissions:modRefreshPermissions(original),stopHandle:proof.handle,
+    stopActuator:{kind:'native',launchId:proof.id,handle:proof.handle!}};
+  store.setSetting(key,receipt);
+  let observed=0,terminal=false,interleave:(()=>void)|undefined;
+  f.adapter.release=async(_target,beforeStop,control)=>{
+    assert.equal(beforeStop,undefined);assert.equal(control?.observeStopOnly,true);assert.equal(control?.legacyStopObservation,true);
+    assert.equal(control?.generation?.launchId,proof.id);control!.guard();observed++;
+    if(!terminal)throw new BridgeError('claude_native_retirement_waiting','原生预约尚未结束');
+    interleave?.();
+    control!.settled?.({native:{pid:original.pid,startedAt:original.procStart},recordIds:[]});
+  };
+  f.adapter.wake=f.seedLaunch;
+  const tick=()=>life.schedulePairedRecovery(peer.id,false);
+  await tick();assert.equal(observed,1);assert.equal(f.starts.length,0);
+  assert.deepEqual(store.endpoint(peer.id),original);
+  terminal=true;
+  interleave=()=>store.setSetting(key,{...receipt,stopActuator:{...receipt.stopActuator!,launchId:randomUUID()}});
+  await tick();assert.equal(observed,2);assert.equal(f.starts.length,0);
+  assert.notDeepEqual(pendingOwnedModStop(store,peer.id)?.stopActuator,receipt.stopActuator);
+  assert.deepEqual(store.endpoint(peer.id),original);
+  store.setSetting(key,receipt);
+  const originalLease=store.bindings.current(peer.id)!,successorLease={...originalLease,epoch:randomUUID()};
+  interleave=()=>store.bindings.save(successorLease);
+  await tick();assert.equal(observed,3);assert.equal(f.starts.length,0);
+  assert.deepEqual(store.bindings.current(peer.id),successorLease);
+  assert.deepEqual(store.endpoint(peer.id),original);
+  store.bindings.save(originalLease);
+  const successor={...original,epoch:randomUUID(),address:'后继端点'};
+  interleave=()=>store.saveEndpoint(successor);
+  await tick();assert.equal(observed,4);assert.equal(f.starts.length,0);
+  assert.deepEqual(store.endpoints(peer.id).find(ep=>ep.epoch===successor.epoch),successor);
+  store.deactivate(peer.id,successor.epoch);interleave=undefined;
+  await tick();assert.equal(observed,5);assert.equal(f.starts.length,1);
+  assert.equal(f.starts[0]?.peer.sessionId,peer.sessionId);assert.equal(f.starts[0]?.affinity?.configHome,broker.home);
+  assert.equal(store.endpoint(peer.id),undefined);assert.equal(nativeOwnership(broker.home,peer.id),undefined);
+});
+
 test('离开房间再加入时，耐久停止围栏只等原代次退出，不沿用旧资格启动',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const child=spawn(process.execPath,['-e','process.stdin.resume()'],{windowsHide:true,stdio:['pipe','ignore','ignore']});
@@ -395,12 +455,16 @@ test('离开房间再加入时，耐久停止围栏只等原代次退出，不�
   store.saveEndpoint(original);
   store.bindings.save({...store.bindings.current(peer.id)!,pid:identity.pid,procStart:identity.startedAt});
   f.bind(original);
-  f.adapter.release=async(target,beforeStop)=>{
+  f.adapter.release=async(target,beforeStop,control)=>{
+    if(control?.observeStopOnly){control.guard();control.settled?.({native:{pid:identity.pid,startedAt:identity.startedAt},recordIds:[]});return;}
     const commit=await beforeStop?.({status:'idle',pid:identity.pid,id:fixtureHandle});
     commit?.();f.stops.push(target);
     throw new DeliveryError('timeout','停止结果还未知',true);
   };
+  f.adapter.cleanupNativeRetirement=()=>{};
   await f.giveOutcome('unavailable');await f.pump();
+  const ending=store.bindings.current(peer.id)!;
+  assert.equal(store.endBoundContext(ending,'unknown',Date.now()),true);
   const membership=store.cooperationFor(peer.id)!;
   store.rooms.leave(group.id,peer.id);
   store.rooms.join(group.id,peer.id);
@@ -415,6 +479,54 @@ test('离开房间再加入时，耐久停止围栏只等原代次退出，不�
   assert.equal(f.starts.length,0,'新资格不能提交旧请求的重启');
   assert.equal(lifecycle(broker).isRestarting(peer.id),false);
   assert.equal(store.endpoint(peer.id),undefined);
+  assert.equal(store.bindings.current(peer.id),undefined);
+  assert.equal(store.bindings.get(ending.key)?.active,false);
+});
+
+for(const legacy of [false,true])test('解除配对时 Claude 预约接续原 Mod 停止观察：'+(legacy?'旧版已清理原生证明':'已经排队'),async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const child=spawn(process.execPath,['-e','process.stdin.resume()'],{windowsHide:true,stdio:['pipe','ignore','ignore']});
+  const exited=once(child,'exit');t.after(async()=>{child.stdin.end();await exited;});await once(child,'spawn');
+  const identity=await processIdentity(child.pid!),f=backgroundFixture(t,'pair',legacy?randomUUID():undefined),{store,peer,broker}=f,life=lifecycle(broker);
+  const original={...store.endpoint(peer.id)!,pid:identity.pid,procStart:identity.startedAt};
+  store.saveEndpoint(original);store.bindings.save({...store.bindings.current(peer.id)!,pid:identity.pid,procStart:identity.startedAt});f.bind(original);
+  let observed=0,terminal=false,replaceReceipt=false;
+  f.adapter.release=async(target,beforeStop,control)=>{
+    if(control?.observeStopOnly){
+      control.guard();observed++;
+      assert.equal(control.legacyStopObservation,legacy?true:undefined);
+      if(!terminal)throw new BridgeError('claude_native_retirement_waiting','原生预约尚未结束');
+      if(replaceReceipt){
+        const pending=pendingOwnedModStop(store,peer.id)!;
+        store.setSetting('modReloadRestart:'+peer.id,{...pending,stopAttempts:2});
+      }
+      control.settled?.({native:{pid:identity.pid,startedAt:identity.startedAt},recordIds:[]});return;
+    }
+    assert.ok(beforeStop,'旧请求未结算时不提交第二次停止');
+    const commit=await beforeStop({status:'idle',pid:identity.pid,id:fixtureHandle});commit?.();f.stops.push(target);
+    throw new DeliveryError('timeout','停止回执已丢失',true);
+  };
+  f.adapter.cleanupNativeRetirement=()=>{};
+  await f.giveOutcome('unavailable');await f.pump();
+  if(legacy)forgetNativeOwnership(nativeOwnership(broker.home,peer.id)!);
+  await broker.dispatch('unpair',{peer_id:peer.id});await life.waitForRelease(peer.id);
+  assert.equal(!!store.claudeRetirement(peer.id),!legacy);assert.equal(observed,0);
+  child.stdin.end();await exited;
+  t.mock.timers.tick(2500);life.scheduleDueRetirements();await life.waitForRelease(peer.id);
+  assert.equal(observed,1);assert.equal(store.claudeRetirement(peer.id)?.detachedMod,true);
+  terminal=true;
+  if(legacy){
+    const receipt=pendingOwnedModStop(store,peer.id)!;
+    replaceReceipt=true;t.mock.timers.tick(2500);life.scheduleDueRetirements();await life.waitForRelease(peer.id);
+    assert.equal(observed,2);assert.equal(pendingOwnedModStop(store,peer.id)?.stopAttempts,2);
+    assert.equal(store.bindings.current(peer.id)?.epoch,original.bindingEpoch);
+    assert.equal(store.claudeRetirement(peer.id)?.settled,undefined);
+    replaceReceipt=false;store.setSetting('modReloadRestart:'+peer.id,receipt);
+    life.resetRetirement(peer.id);
+  }
+  t.mock.timers.tick(2500);life.scheduleDueRetirements();await life.waitForRelease(peer.id);
+  assert.equal(observed,legacy?3:2);assert.equal(f.stops.length,1);assert.equal(f.starts.length,0);
+  assert.equal(store.claudeRetirement(peer.id),undefined);assert.equal(store.bindings.current(peer.id),undefined);
 });
 
 test('启动提交后回执丢失，超时移交未知事故并阻止再次启动',async t=>{
@@ -1526,6 +1638,7 @@ test('后台：旧插件窗口过期时只叫醒一次（同一事实只提交�
   t.mock.timers.enable({apis:['Date'],now:1000000});
   for(const mod of ['old','new'] as const){
     const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),health=f.broker.deliveryHealth;
+    f.store.updatePeer(f.c.id,{owner:'nxbridge'});
     f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,questionSupport:true});
     const beat=()=>f.broker.pairAnomalies.integration(f.store.peer(f.c.id),{mod:true,modVersion:VERSION,modRevision:'f'.repeat(16)});
     beat();t.mock.timers.tick(130000);beat();f.broker.pairAnomalies.observe(pair,f.store.peer(f.c.id));

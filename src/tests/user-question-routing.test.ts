@@ -285,6 +285,17 @@ test('显式前台提问只在本人原生轮次发放一次租约，旧轮次�
   assert.equal(result.status,'answered');
   assert.equal(result.source.kind,'user_via_native');
   assert.deepEqual(await f.broker.dispatch('question.user.submit',answer),result);
+  const unsupported=await f.broker.dispatch('question.user',{...input,actor:{...actor,callId:'inline-render-failed'}}) as any;
+  const cancelled=await f.broker.dispatch('question.user.submit',{actor:{...actor,callId:'inline-render-cancel'},
+    request_id:unsupported.request_id,lease:unsupported.inline_form.lease,action:'cancel',reason:'form_shape_unsupported'}) as any;
+  assert.equal(cancelled.status,'cancelled');assert.equal(cancelled.reason,'form_shape_unsupported');
+  assert.equal(f.store.question(unsupported.request_id).userRouting?.reason,'form_shape_unsupported');
+  const unavailable=await f.broker.dispatch('question.user',{...input,actor:{...actor,callId:'inline-open-failed'}}) as any;
+  const fallback=await f.broker.dispatch('question.user.submit',{actor:{...actor,callId:'inline-open-cancel'},
+    request_id:unavailable.request_id,lease:unavailable.inline_form.lease,action:'cancel',reason:'window_form_unavailable'}) as any;
+  assert.equal(fallback.status,'cancelled');assert.match(fallback.model_text,/ask the user in plain text/);
+  assert.doesNotMatch(fallback.model_text,/resumes|reload|answer arrives/);
+  assert.ok(!f.store.questions(true).some(q=>q.id===unavailable.request_id));
   const held=await f.broker.dispatch('question.user',{...input,actor:{...actor,callId:'member-woke',turnId:'unproven'}}) as any;
   assert.equal(held.reason,'user_turn_unverified');
   assert.equal(held.inline_form,undefined);
@@ -323,20 +334,204 @@ test('用户窗口处理成员来信时，显式用户问题交回已核验的�
 test('原生表单必须保留选项与自由填写；窗口不支持时返回明确原因',async t=>{
   const f=setup(t),fixed=questions.map(question=>({...question,isOther:false}));
   const request=await f.broker.dispatch('question.user',{actor:f.actor(f.x,'fixed-ask'),version:1,questions:fixed}) as any;
-  const feedback=await f.broker.dispatch('question.answer',{actor:f.actor(f.c,'fixed-forward'),input:{
-    request_id:request.request_id,action:'needs_user',rationale:'用户必须确认。'}}) as any;
-  assert.equal(feedback.reason,'native_form_unavailable');
-  assert.match(feedback.user_text,/无法完整显示/);assert.equal(f.services.nativeUser.status(f.c.id).length,0);
+  assert.equal(request.reason,'form_shape_unsupported');assert.equal(request.status,'needs_user');
+  assert.equal(request.user_routing.plain_text_relay,undefined);
+  assert.match(request.model_text,/refit the question/);assert.equal(f.services.nativeUser.status(f.c.id).length,0);
+  assert.equal(f.store.question(request.request_id).messageId,'');
 });
 
 test('缓存的旧 Mod 不领取新的完整表单快照',async t=>{
   const f=setup(t);
   f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,modRevision:'0000000000000000'});
   const ask=await f.broker.dispatch('question.user',{actor:f.actor(f.x,'old-mod'),version:1,questions}) as any;
-  const held=await f.broker.dispatch('question.answer',{actor:f.actor(f.c,'old-mod-forward'),input:{
-    request_id:ask.request_id,action:'needs_user',rationale:'需要用户决定。'}}) as any;
-  assert.equal(held.reason,'native_form_unavailable');assert.equal(held.native_request_id,undefined);
+  assert.equal(ask.reason,'window_form_unavailable');assert.equal(ask.native_request_id,undefined);
   assert.deepEqual(f.services.nativeUser.status(f.c.id),[]);
+});
+
+test('原窗口未加载 Mod 时保留转交，能力恢复后自动展示同一个问题',async t=>{
+  const f=setup(t),task_message_id=f.task(f.user,f.x),endpoint=f.store.endpoint(f.c.id)!;
+  f.store.saveEndpoint({...endpoint,questionSupport:false,modRevision:undefined});
+  const held=await f.broker.dispatch('question.user',{actor:f.actor(f.x,'missing-mod'),version:1,questions,task_message_id}) as any;
+  assert.equal(held.status,'needs_user');assert.equal(held.reason,'window_form_unavailable');
+  const saved=f.store.question(held.request_id),lease=saved.userRouting!.lease;
+  assert.equal(saved.userAudience,'forward');assert.equal(saved.userOrigin?.peerId,f.c.id);
+  assert.equal(saved.messageId,'');assert.deepEqual(f.services.nativeUser.status(f.c.id),[]);
+  f.broker.questions.sweep();f.broker.questions.sweep();
+  assert.equal(f.store.question(saved.id).userRouting?.lease,lease);
+  assert.deepEqual(f.services.nativeUser.status(f.c.id),[]);
+  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,questionSupport:true,modRevision:MOD_REVISION});
+  f.broker.questions.sweep();
+  await waitFor(()=>f.services.nativeUser.status(f.c.id).length===1);
+  const reopened=f.store.question(saved.id),pending=f.services.nativeUser.status(f.c.id)[0]!;
+  assert.equal(reopened.expiresAt,saved.expiresAt);assert.equal(reopened.userAudience,'forward');
+  assert.deepEqual(f.broker.questions.forwardedForms(observedUserOrigin(f.store,f.c.id,f.room.id)!),[{request_id:saved.id,form_id:pending.request_id}]);
+  f.broker.questions.sweep();assert.equal(f.services.nativeUser.status(f.c.id).length,1);
+  const actor=f.actor(f.c,'answer-reloaded-mod');
+  const claim=await f.broker.dispatch('native-user.claim',{actor,request_id:pending.request_id}) as any;
+  await f.broker.dispatch('native-user.answer',{actor,request_id:pending.request_id,lease:claim.lease,action:'accept',content:{choice:'乙'}});
+  const answered=await f.broker.dispatch('question.get',{actor:f.actor(f.x,'read-reloaded-answer'),request_id:saved.id}) as any;
+  assert.equal(answered.status,'answered');assert.deepEqual(answered.answers.choice.answers,['乙']);
+});
+
+test('等待表单能力期间原窗口端点改变时，不向新窗口重开旧问题',async t=>{
+  const f=setup(t),task_message_id=f.task(f.user,f.x),endpoint=f.store.endpoint(f.c.id)!;
+  f.store.saveEndpoint({...endpoint,questionSupport:false,modRevision:undefined});
+  const held=await f.broker.dispatch('question.user',{actor:f.actor(f.x,'old-window'),version:1,questions,task_message_id}) as any;
+  const saved=f.store.question(held.request_id);
+  assert.equal(saved.userOrigin?.endpointEpoch,endpoint.epoch);
+  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,epoch:endpoint.epoch+':replaced',questionSupport:true,modRevision:MOD_REVISION});
+  f.broker.questions.sweep();await setImmediate();
+  assert.equal(f.store.question(saved.id).status,'needs_user');
+  assert.deepEqual(f.services.nativeUser.status(f.c.id),[]);
+});
+
+test('表单仍在等待时仅更新插件原因，不换租约也不重复通知提问方',async t=>{
+  const f=setup(t),endpoint=f.store.endpoint(f.c.id)!;
+  f.store.saveEndpoint({...endpoint,questionSupport:false,modRevision:undefined});
+  const made=await f.broker.dispatch('question.user',{actor:f.actor(f.x,'mod-cause'),version:1,questions}) as any;
+  assert.equal(made.user_routing.mod,'missing');
+  const saved=f.store.question(made.request_id),lease=saved.userRouting!.lease,count=f.store.rooms.history(f.room.id).length;
+  f.store.saveEndpoint({...endpoint,questionSupport:true,modRevision:'0000000000000000'});
+  f.broker.questions.sweep();assert.equal(f.store.question(saved.id).userRouting?.mod,'stale');
+  const blocked=t.mock.method(f.ports.modReads,'composer',()=>false);
+  f.store.saveEndpoint({...endpoint,questionSupport:true,modRevision:MOD_REVISION});
+  f.broker.questions.sweep();f.broker.questions.sweep();
+  const held=f.store.question(saved.id);
+  assert.equal(held.userRouting?.mod,'loaded');assert.equal(held.userRouting?.lease,lease);
+  assert.equal(f.store.rooms.history(f.room.id).length,count);
+  blocked.mock.restore();f.broker.questions.sweep();
+  await waitFor(()=>f.services.nativeUser.status(f.c.id).length===1);
+});
+
+test('本人 Claude 窗口暂时缺少 Mod 时，重载后接续原来的本地问题',async t=>{
+  const f=setup(t),actor=f.actor(f.c,'local-mod-missing'),now=Date.now();
+  f.store.updatePeer(f.c.id,{state:'busy'});
+  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,questionSupport:false,modRevision:undefined,
+    nativeHealth:{state:'running',turnId:actor.turnId!,lastProgressAt:now,lastEventAt:now,tools:[]}});
+  const origin=observedUserOrigin(f.store,f.c.id,f.room.id)!;
+  f.store.setSetting('questionHumanTurn:'+f.c.id,{origin,turnId:actor.turnId,at:now});
+  const held=await f.broker.dispatch('question.user',{actor,version:1,questions:claudeQuestions,form_supported:false}) as any;
+  assert.equal(held.status,'needs_user');assert.equal(held.reason,'window_form_unavailable');
+  const saved=f.store.question(held.request_id);
+  assert.equal(saved.userOnly,true);assert.equal(saved.from,saved.to);assert.equal(saved.userAudience,'forward');
+  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,questionSupport:true,modRevision:MOD_REVISION});
+  f.broker.questions.sweep();await waitFor(()=>f.services.nativeUser.status(f.c.id).length===1);
+  assert.equal(f.broker.questions.forwardedForms(origin)[0]?.request_id,saved.id);
+  assert.equal(f.store.question(saved.id).expiresAt,saved.expiresAt);
+});
+
+test('MCP 用户窗口没有表单能力时只转交一次文字问题，并接续真实答案',async t=>{
+  const f=setup(t,'codex'),task_message_id=f.task(f.user,f.g);
+  f.store.saveEndpoint({...f.store.endpoint(f.user.id)!,mcpForm:false});
+  const freeText=[{id:'text',header:'说明',question:'你希望采用什么方式？',isOther:true}];
+  const made=await f.broker.dispatch('question.user',{actor:f.actor(f.g,'mcp-text-relay'),version:1,questions:freeText,task_message_id}) as any;
+  assert.equal(made.status,'pending');assert.equal(made.reason,'window_form_unavailable');
+  assert.equal(made.user_routing.plain_text_relay,true);
+  const saved=f.store.question(made.request_id),lease=saved.userRouting?.lease;
+  assert.equal(saved.messageId,'');
+  const relay=f.broker.deliveryHealth.get(f.room.id,f.user.id,'question-relay:'+saved.id)!;
+  assert.equal(relay.wake,false);assert.equal(relay.tier,3);
+  assert.deepEqual(JSON.parse(relay.message).questions,saved.items);
+  assert.match(JSON.parse(relay.message).model_text,/next input.*answer_question/);
+  const again=await f.broker.dispatch('question.answer',{actor:f.actor(f.user,'relay-needs-user'),input:{request_id:saved.id,
+    action:'needs_user',rationale:'仍然需要用户决定。'}}) as any;
+  assert.equal(again.status,'pending');assert.equal(f.store.question(saved.id).userRouting?.lease,lease);
+  f.broker.questions.sweep();f.broker.questions.sweep();
+  assert.equal(f.store.question(saved.id).userRouting?.lease,lease);
+  assert.deepEqual(f.services.nativeUser.status(f.user.id),[]);
+  const result=await f.broker.dispatch('question.answer',{actor:f.actor(f.user,'relay-text-answer'),input:{request_id:saved.id,
+    answers:{text:{answers:['按步骤说明']}},rationale:'用户已在这个窗口说明采用按步骤说明。'}}) as any;
+  assert.equal(result.status,'answered');assert.deepEqual(result.answers.text.answers,['按步骤说明']);
+  const roomNotices=f.broker as unknown as {roomNotices(peer:Peer):{id:string}[]};
+  assert.ok(!roomNotices.roomNotices(f.user).some(notice=>notice.id==='question-relay:'+saved.id));
+  assert.equal(f.broker.deliveryHealth.get(f.room.id,f.user.id,'question-result:'+saved.id)?.wake,false);
+});
+
+for(const self of [true,false])test(`无成员通知的普通表单中断后沿用原窗口和问题恢复：${self?'本人':'外部转交'}`,async t=>{
+  const f=setup(t),origin=observedUserOrigin(f.store,f.c.id,f.room.id)!,now=Date.now();
+  const plainOptions=choices.map(option=>({...option,description:''}));
+  const actor=f.actor(f.c,'plain-local');
+  f.store.updatePeer(f.c.id,{state:'busy'});
+  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,questionSupport:false,modRevision:undefined,
+    nativeHealth:{state:'running',turnId:actor.turnId!,lastProgressAt:now,lastEventAt:now,tools:[]}});
+  f.store.setSetting('questionHumanTurn:'+f.c.id,{origin,turnId:actor.turnId,at:now});
+  const made=await f.broker.dispatch('question.user',self?{actor,version:1,form_supported:false,
+    questions:[{header:'选择',question:'选择哪一种？',options:plainOptions,multiSelect:false}]}:
+    {actor:f.actor(f.x,'plain-external'),version:1,questions:questions.map(q=>({...q,options:plainOptions}))}) as any;
+  const saved=f.store.question(made.request_id);
+  assert.equal(saved.messageId,'');assert.equal(saved.userRouting?.toolOnly,undefined);
+  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,questionSupport:true,modRevision:MOD_REVISION});
+  f.broker.questions.sweep();await waitFor(()=>f.services.nativeUser.status(f.c.id).length===1);
+  f.broker.questions.markHandoff('test','plain-no-notice');f.broker.questions.recoverAfterStart();
+  assert.equal(f.store.question(saved.id).userRouting?.reason,'native_form_interrupted');
+  f.broker.questions.freshUserBoundary(origin,Date.now()+1);
+  await waitFor(()=>f.services.nativeUser.status(f.c.id).length===1);
+  const fresh=f.store.question(saved.id),pending=f.services.nativeUser.status(f.c.id)[0]!;
+  assert.equal(fresh.status,'awaiting_user');assert.equal(fresh.messageId,'');assert.equal(fresh.expiresAt,saved.expiresAt);
+  const answerActor=f.actor(f.c,'plain-resumed-answer');
+  const claim=await f.broker.dispatch('native-user.claim',{actor:answerActor,request_id:pending.request_id}) as any;
+  await f.broker.dispatch('native-user.answer',{actor:answerActor,request_id:pending.request_id,lease:claim.lease,
+    action:'accept',content:{[saved.items[0]!.id]:'乙'}});
+  assert.equal(f.store.question(saved.id).status,'answered');
+  assert.equal(f.store.rooms.history(f.room.id).filter(row=>row.callId==='question-result:'+saved.id).length,self?0:1);
+});
+
+test('旧配对的能力挂起问题没有原通知也会把原生答案送回提问方',async t=>{
+  const f=fixture(t,{agyRooms:true});
+  f.broker.adapters.agy=new AgyAdapter(f.broker.home,{},async()=>{throw Error('本夹具不启动原生模型');});
+  f.store.updatePeer(f.x.id,{owner:'nxbridge'});
+  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,questionSupport:false,modRevision:undefined,nativeSession:{interactive:true}});
+  t.mock.method((f.broker as unknown as {modReads:{composer():boolean}}).modReads,'composer',()=>true);
+  f.broker.installRoomSupport();const pair=f.store.pair(f.c.id,f.x.id);
+  const actor=(peer:Peer,callId:string):Actor=>{const binding=f.store.bindings.current(peer.id);
+    return{host:peer.host,sessionId:peer.sessionId!,callId,...(binding?{binding:{key:binding.key,epoch:binding.epoch}}:{})};};
+  const made=await f.broker.dispatch('question.user',{actor:actor(f.x,'pair-held'),version:1,questions}) as any;
+  const saved=f.store.question(made.request_id);assert.equal(saved.messageId,'');assert.equal(made.status,'needs_user');
+  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,questionSupport:true,modRevision:MOD_REVISION});
+  f.broker.questions.sweep();
+  const services=(f.broker as unknown as {roomServices:RoomServices}).roomServices;
+  await waitFor(()=>services.nativeUser.status(f.c.id).length===1);
+  const request_id=services.nativeUser.status(f.c.id)[0]!.request_id,answerActor=actor(f.c,'pair-native-answer');
+  const claim=await f.broker.dispatch('native-user.claim',{actor:answerActor,request_id}) as any;
+  await f.broker.dispatch('native-user.answer',{actor:answerActor,request_id,lease:claim.lease,action:'accept',content:{choice:'乙'}});
+  assert.ok(f.store.messages(100).some(row=>row.to===f.x.id&&row.callId==='question-result:'+saved.id&&
+    JSON.parse(row.body).answers.choice.answers[0]==='乙'));
+  assert.equal(f.store.question(saved.id).pairId,pair.id);
+});
+
+for(const respondentIsUser of [true,false])test(`工程问题升级时格式不兼容不能变成成员代答：${respondentIsUser?'用户窗口':'背景回答方'}`,async t=>{
+  const f=setup(t),task_message_id=f.task(f.user,f.x);
+  const made=await f.broker.dispatch('question.peer',{actor:f.actor(f.x,'peer-fixed'),to:respondentIsUser?f.c.id:f.g.id,
+    task_message_id,questions:questions.map(q=>({...q,isOther:false}))}) as any;
+  const respondent=respondentIsUser?f.c:f.g;
+  const held=await f.broker.dispatch('question.answer',{actor:f.actor(respondent,'peer-fixed-escalate'),input:{request_id:made.request_id,
+    action:'needs_user',rationale:'需要用户选择。'}}) as any;
+  assert.equal(held.status,'needs_user');assert.equal(held.reason,'form_shape_unsupported');
+  assert.equal(held.user_routing.plain_text_relay,undefined);
+  await assert.rejects(f.broker.dispatch('question.answer',{actor:f.actor(respondent,'peer-fixed-guess'),input:{request_id:made.request_id,
+    answers:respondentIsUser?{[questions[0]!.question]:'甲'}:{choice:{answers:['甲']}},rationale:'模型猜测。'}}),{code:'question_expired'});
+});
+
+test('旧格式能力挂起反复重试也只使用已保存的原窗口',async t=>{
+  const f=setup(t),origin=observedUserOrigin(f.store,f.c.id,f.room.id)!;
+  const made=await f.broker.dispatch('question.peer',{actor:f.actor(f.x,'legacy-held'),to:f.g.id,questions}) as any;
+  const saved=f.store.question(made.request_id);
+  saved.taskUser=undefined;saved.userOrigin=origin;saved.status='needs_user';
+  saved.userRouting={state:'held',lease:'legacy',origin,reason:'native_form_unavailable'};f.store.saveQuestion(saved);
+  f.store.updatePeer(f.x.id,{owner:'user'});
+  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,modRevision:undefined,questionSupport:false});
+  f.broker.questions.sweep();f.broker.questions.sweep();
+  assert.equal(f.store.question(saved.id).userRouting?.origin?.peerId,f.c.id);
+  assert.equal(f.store.question(saved.id).status,'needs_user');assert.deepEqual(f.services.nativeUser.status(f.x.id),[]);
+  const originalEndpoint=f.store.endpoint(f.c.id)!;
+  f.store.deactivate(f.c.id,originalEndpoint.epoch);
+  f.store.saveEndpoint({...originalEndpoint,epoch:originalEndpoint.epoch+':stale'});
+  f.broker.questions.sweep();f.broker.questions.sweep();
+  assert.equal(f.store.question(saved.id).userRouting?.origin?.peerId,f.c.id);
+  assert.equal(f.store.question(saved.id).status,'needs_user');assert.deepEqual(f.services.nativeUser.status(f.x.id),[]);
+  f.store.deactivate(f.c.id,originalEndpoint.epoch+':stale');
+  f.store.saveEndpoint({...originalEndpoint,modRevision:MOD_REVISION,questionSupport:true});
+  f.broker.questions.sweep();await waitFor(()=>f.services.nativeUser.status(f.c.id).length===1);
 });
 
 test('协调器接续后只在原窗口的新输入边界恢复同一个未答转交',async t=>{
@@ -507,19 +702,64 @@ test('AGY 任务标签不能覆盖失效或混合的原生来源，工程问题�
   assert.equal(f.store.question(engineering.request_id).to,f.x.id);
 });
 
-test('桌面请求先交由原窗口成员，表单无法显示时不改送另一窗口',async t=>{
+for(const rich of [true,false])test(`有 Mod 的桌面转交只在原窗口用户输入后打开原生工具：${rich?'完整题目':'普通题目'}`,async t=>{
   const f=setup(t);
-  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,nativeSession:{interactive:false,userSurface:'desktop'},mcpForm:false});
+  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,nativeSession:{interactive:false,userSurface:'desktop'},mcpForm:false,questionSupport:true});
   f.store.updatePeer(f.x.id,{owner:'user'});
   const origin=observedUserOrigin(f.store,f.c.id,f.room.id)!,taskId=f.task(f.user,f.g);
   t.mock.method(f.services.agy,'activeTaskProvenance',()=>({messageIds:[taskId],user:{kind:'unique',origin}}));
-  const routed=await f.broker.dispatch('question.user',{actor:f.actor(f.g,'desktop-fallback'),version:1,questions,task_message_id:taskId}) as any;
-  assert.equal(routed.status,'pending');assert.equal(routed.forwarding_member_id,f.c.id);
-  const held=await f.broker.dispatch('question.answer',{actor:f.actor(f.c,'desktop-forward'),input:{request_id:routed.request_id,
-    action:'needs_user',rationale:'用户需要决定。'}}) as any;
-  assert.equal(held.reason,'native_form_unavailable');assert.match(held.model_text,/compatible native form/);
+  t.mock.method(f.broker as unknown as {composerVerified():boolean},'composerVerified',()=>true);
+  const routed=await f.broker.dispatch('question.user',{actor:f.actor(f.g,'desktop-fallback'),version:1,
+    questions:rich?questions:questions.map(q=>({...q,options:choices.map(o=>({...o,description:''}))})),task_message_id:taskId}) as any;
+  assert.equal(routed.status,'needs_user');assert.equal(routed.forwarding_member_id,f.c.id);
+  assert.equal(routed.user_routing.same_window,true);assert.equal(routed.user_routing.tool_only,true);
+  assert.equal(f.store.question(routed.request_id).messageId,'');
   assert.deepEqual(f.services.nativeUser.status(f.c.id),[]);
   assert.deepEqual(f.services.nativeUser.status(f.x.id),[]);
+  assert.deepEqual(f.broker.questions.forwardedForms(origin),[{request_id:routed.request_id}]);
+  f.broker.questions.freshUserBoundary(origin,Date.now()+1);
+  await waitFor(()=>f.services.nativeUser.status(f.c.id).length===1);
+  const pending=f.services.nativeUser.status(f.c.id)[0]!;
+  assert.equal(pending.tool_only,true);
+  assert.equal(f.broker.deliveryHealth.get(f.room.id,f.c.id,pending.request_id),undefined);
+  const actor=f.actor(f.c,'desktop-human'),now=Date.now();
+  f.store.updatePeer(f.c.id,{state:'busy'});
+  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,nativeHealth:{state:'running',turnId:actor.turnId!,lastProgressAt:now,lastEventAt:now,tools:[]}});
+  f.store.setSetting('questionHumanTurn:'+f.c.id,{origin,turnId:actor.turnId,at:now});
+  const offered=await f.broker.dispatch('question.answer',{actor,tool_form:true,input:{request_id:routed.request_id,
+    action:'needs_user',rationale:'用户在当前窗口决定。'}}) as any;
+  assert.equal(offered.native_request_id,pending.request_id);
+  const claim=await f.broker.dispatch('native-user.claim',{actor,request_id:pending.request_id}) as any;
+  await f.broker.dispatch('native-user.answer',{actor,request_id:pending.request_id,lease:claim.lease,action:'accept',content:{choice:'乙'}});
+  assert.equal(f.store.question(routed.request_id).status,'answered');
+});
+
+test('Codex 向没有回答工具的 Claude 桌面转交问题时不声称已发文字问题',async t=>{
+  const f=setup(t),task_message_id=f.task(f.user,f.x);
+  f.store.saveEndpoint({...f.store.endpoint(f.c.id)!,nativeSession:{interactive:false,userSurface:'desktop'},
+    questionSupport:false,modRevision:undefined,mcpForm:false});
+  const made=await f.broker.dispatch('question.user',{actor:f.actor(f.x,'codex-to-desktop'),version:1,task_message_id,
+    questions}) as any;
+  assert.equal(made.status,'needs_user');assert.equal(made.reason,'window_form_unavailable');
+  assert.equal(made.user_routing.plain_text_relay,undefined);assert.equal(f.store.question(made.request_id).messageId,'');
+  assert.equal(f.broker.deliveryHealth.get(f.room.id,f.c.id,'question-relay:'+made.request_id),undefined);
+});
+
+test('旧配对的文字转交在取消后不能从底层通知取件或重新准入',async t=>{
+  const f=fixture(t,{agyRooms:true});
+  f.broker.adapters.agy=new AgyAdapter(f.broker.home,{},async()=>{throw Error('本夹具不启动原生模型');});
+  const x=registration('codex','x');
+  f.store.adopt(f.x.id,{...x,endpoint:{...x.endpoint,configHome:f.x.cwd,mode:'embedded',processKind:'foreground',mcpForm:false}});
+  f.store.updatePeer(f.c.id,{owner:'nxbridge'});f.broker.installRoomSupport();const pair=f.store.pair(f.c.id,f.x.id);
+  const actor=(peer:Peer,callId:string):Actor=>{const binding=f.store.bindings.current(peer.id);
+    return{host:peer.host,sessionId:peer.sessionId!,callId,...(binding?{binding:{key:binding.key,epoch:binding.epoch}}:{})};};
+  const made=await f.broker.dispatch('question.user',{actor:actor(f.c,'pair-text'),version:1,questions:claudeQuestions}) as any;
+  const id='question-relay:'+made.request_id,notice=f.broker.deliveryHealth.get(pair.id,f.x.id,id)!;
+  assert.ok(notice);assert.equal(notice.wake,false);
+  await f.broker.dispatch('question.cancel',{actor:actor(f.c,'pair-text-cancel'),request_id:made.request_id});
+  assert.equal(f.broker.deliveryHealth.get(pair.id,f.x.id,id),undefined);
+  assert.ok(!f.broker.deliveryHealth.peek(pair.id,f.x.id).some(n=>n.componentIds?.includes(id)));
+  assert.equal(f.broker.deliveryHealth.prepare(pair.id,f.x.id,id,notice.scope),undefined);
 });
 
 test('用户问题到期后旧租约不能提交答案，后续询问另存原始快照',async t=>{

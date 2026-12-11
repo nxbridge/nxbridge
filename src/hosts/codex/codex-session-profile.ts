@@ -9,6 +9,7 @@ import type { RpcClient } from '../../ipc/rpc.js';
 import {CodexServiceTierError,nativeServiceTier,observedServiceTier} from './codex-service-tier.js';
 import type {TakeoverModelSettings,TakeoverPermission} from '../takeover-permission.js';
 import { timeCodexRestart } from './codex-restart-timing.js';
+import {codexRates,mergeCodexRates,type CodexRates} from '../provider-reset-signals.js';
 import {currentRollout,matchesRolloutSeam,parseCodexRolloutRecord,readRolloutSeam,rolloutMetadata,rolloutReads,rolloutRecordPrefix,RolloutFrames,ROLLOUT_HEADER_BYTES,sameRollout,sameRolloutVersion,scanRollout,settleRollout,type RolloutFrame,type RolloutSeam} from './codex-rollout.js';
 
 export interface SessionPolicy {
@@ -29,6 +30,7 @@ export interface SessionProfile {
   turn?:{id:string;state:'running'|'ready'|'paused';at:number};
   rolloutWork?:{turnOffset:number;lastWorkOffset:number;lastWorkAt?:number};
   usage?:{inputTokens:number;at:number};
+  rateLimits?:{value:CodexRates;at:number};
   compaction?:{id:string;at:number};
 }
 interface Cache {profile:SessionProfile;stat:BigIntStats;invalid:boolean;frames:RolloutFrames;seam:RolloutSeam}
@@ -134,6 +136,11 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
         if(row.type==='event_msg'&&row.payload?.type==='token_count'&&Number.isFinite(at)){
           const inputTokens=row.payload.info?.last_token_usage?.input_tokens;
           if(Number.isSafeInteger(inputTokens)&&inputTokens>=0&&at>=(cache.compaction?.at??0))cache.usage={inputTokens,at};
+          if(row.payload.rate_limits){
+            const next=codexRates(row.payload.rate_limits),prior=cache.rateLimits;
+            cache.rateLimits={at,value:mergeCodexRates(prior&&at-prior.at<=120000&&
+              (next.limitId===undefined||next.limitId===prior.value.limitId)?prior.value:undefined,next)};
+          }
         }
         if(row.type==='event_msg'&&['task_started','task_complete','turn_complete','turn_aborted'].includes(row.payload?.type)&&typeof row.payload.turn_id==='string'){
           if(Number.isFinite(at)){

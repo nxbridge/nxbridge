@@ -24,6 +24,7 @@ import {memberEnabled} from '../member-control.js';
 import {currentMemberEndpoint} from '../rooms/member-facts.js';
 import type {CodexDeliveryHold} from '../delivery/codex-delivery-gate.js';
 import {codexRuntimeEndpoint,codexRuntimeRoute,type CodexRuntimeRoute} from '../../hosts/codex/codex-lineage.js';
+import type {ProviderPauseRuntime} from '../health/provider-pause-runtime.js';
 
 export interface IntegrationEvidence {
   nativeHookDurations?:{event:string;durationMs:number}[];
@@ -35,7 +36,7 @@ export interface IntegrationEvidence {
   modStale?:{targetVersion:string;targetRevision:string;since:number};
   hookTimeouts?:{count:number;firstAt:number;lastAt:number;limitSeconds?:number};hookTrustIssue?:HookTrustIssue;hookRuntime?:CodexRuntimeRoute;
   wakeQueueError?:string;pickup?:{exhausted?:boolean;attempts:number;error?:string;anchor?:string;scope?:string};
-  subagentHold?:{batchId:string;reason:string;
+  subagentHold?:{batchId:string;reason:string;at?:number;
 
     observing?:true};
 
@@ -69,7 +70,7 @@ export interface PairObservation {
   nativeHistory?:{status:string;reason?:string};
 
   continuation?:{anchor:string;attempts:number;uncertain?:boolean;error?:string;scope?:string};
-  pair:Pair;peer:Peer;endpoint?:Endpoint;now:number;messages:MessageFacts[];transitioning:boolean;
+  pair:Pick<Pair,'id'|'paused'|'archived'>;peer:Peer;endpoint?:Endpoint;now:number;messages:MessageFacts[];transitioning:boolean;
   questionPending:boolean;health?:TurnHealth;integration:IntegrationEvidence;version:string;
   syncReminder?:SyncReminder;unanswered?:MessageFacts[];lastMessage?:MessageFacts;
   replyContractActive?:boolean;modRevision?:string;
@@ -87,7 +88,7 @@ function modStaleIssue(integration:IntegrationEvidence,version:string,revision?:
 }
 export function pairIssues(value:PairObservation):PairIssue[]{
   const {peer,endpoint,now,health,integration}=value,issues:PairIssue[]=[],add=(kind:string,message:string,factKey?:string,terminal?:boolean)=>issues.push({kind,message,...(factKey!==undefined?{factKey}:{}),...(terminal?{terminal}:{})});
-  if(!value.pair.archived&&peer.launchFailure){add('launch_failed',`后台 ${peer.host} 启动失败：${peer.launchFailure.message}；消息已保留且未投递。修复原因后运行 nxbridge open ${peer.host} --member ${peer.id} 重试；详细诊断：nxbridge doctor`);return issues;}
+  if(!value.pair.archived&&peer.launchFailure){add('launch_failed',`后台 ${peer.host} 启动失败：${peer.launchFailure.message}；消息已保留且未投递。修复原因后运行 nxbridge open ${peer.host} --member ${peer.id} 重试`);return issues;}
 
   const failedTurn=()=>{if(health?.state==='failed'&&!value.questionPending)add('turn_failed',`${peer.host} turn ${health.turnId} failed${health.error?': '+health.error:''}`,JSON.stringify([peer.id,health.turnId]),true);};
   if(value.pair.archived||endpoint?.pendingContext)return issues;
@@ -112,7 +113,7 @@ export function pairIssues(value:PairObservation):PairIssue[]{
     else if(modIsStale(integration,value.version,value.modRevision))issues.push(modStaleIssue(integration,value.version,value.modRevision));
   }
   if(peer.host==='codex'){
-    if(value.nativeHistory?.status==='unsupported')add('history_receipt_unverified','原生持久历史格式无法核验，消息只在完整调用与结果匹配后确认进入上下文；请查看 nxbridge doctor，勿重发正文');
+    if(value.nativeHistory?.status==='unsupported')add('history_receipt_unverified','原生持久历史格式无法核验，消息只在完整调用与结果匹配后确认进入上下文；勿重发正文');
 
     const continuation=value.continuation;
     if(continuation&&(continuation.error||continuation.attempts>=3)){
@@ -199,7 +200,7 @@ function automationStoppedText(peer:Peer,endpoint:Endpoint|undefined,kind:string
   return `nxbridge runtime monitor (not partner reply or user msg): ${facts}. ${action} Meanwhile continue work that does not depend on it.`;
 }
 
-function turnFailedText(peer:Peer,health:TurnHealth|undefined,issue:PairIssue):string{
+export function turnFailedText(peer:Peer,health:TurnHealth|undefined,issue:PairIssue):string{
   const failure=failureStatus(health),persistent=failure.kind==='quota'||failure.kind==='auth';
   const decide=refusedRequest(failure)
     ? 'The provider refused the request itself (4xx, e.g. "model requires a newer Codex"); this usually repeats. Tell the user the exact error (user-owned fix, e.g. upgrade Codex or switch model; do not upgrade it yourself). If the work is still needed, at most one short resume msg (such refusals are sometimes intermittent), never loop resends; or take the work over.'
@@ -212,7 +213,31 @@ const FLAP_MS=120_000;
 
 const DEPENDENCY_MS=5*60_000,QUIET_MS=15*60_000,DELIVERY_STUCK_MS=3*60_000;
 export class PairAnomalies {
-  constructor(private store:Store,private notices:DeliveryHealth,private version:string,private resources?:ResourceHealth,private home?:string,private deliveryHold?:(peer:Peer)=>CodexDeliveryHold|undefined,private hookIssues?:(peer:Peer)=>PairIssue[]){}
+  constructor(private store:Store,private notices:DeliveryHealth,private version:string,private resources?:ResourceHealth,private home?:string,private deliveryHold?:(peer:Peer)=>CodexDeliveryHold|undefined,private hookIssues?:(peer:Peer)=>PairIssue[],private providerPauses?:ProviderPauseRuntime){}
+  private providerFacts(peer:Peer,health?:TurnHealth){
+    const pause=this.providerPauses?.effective(peer),covered=health?.state==='failed'&&
+      (this.providerPauses?.verifying(peer)||this.providerPauses?.failureCovered(peer,health.turnId));
+    return {pause,health:covered?undefined:health};
+  }
+  roomIssues(room:PairObservation['pair'],peer:Peer,observed?:TurnHealth,pickup?:IntegrationEvidence['pickup']):PairIssue[]{
+    const {pause,health}=this.providerFacts(peer,observed);
+    const endpoint=this.storedEndpoint(peer),integration=this.currentEvidence(peer,this.scope(peer,endpoint));
+    const direct=this.store.setting<{scope?:string;continuation?:PairObservation['continuation']}>('codexDirect:'+peer.id);
+    const binding=this.store.bindings.current(peer.id),messages=this.store.deliveryIssueFacts(room.id,peer.id);
+    const issues=pairIssues({pair:room,peer,endpoint,now:Date.now(),messages:pause?messages.filter(message=>message.state!=='accepted'):messages,
+      transitioning:binding?.transitioning??false,health,integration:{...integration,pickup},
+      version:this.version,modRevision:MOD_REVISION,home:this.home,
+      replyContractActive:!!this.store.setting('replyContract:'+peer.id),deliveryHold:this.deliveryHold?.(peer),
+      nativeHistory:this.store.setting('codexHistoryCompatibility:'+peer.id),
+      continuation:direct?.continuation?{...direct.continuation,scope:direct.scope}:undefined,
+      questionPending:this.store.questions(true).some(q=>q.from===peer.id||q.to===peer.id)});
+    const hooks=this.hookIssues?.(peer)??[];
+    const cleanup=peer.host==='codex'?readMcpCleanup(this.store,peer):undefined;
+    if(peer.host==='agy'&&health?.state==='failed'&&!issues.some(issue=>issue.kind==='turn_failed'))
+      issues.push({kind:'turn_failed',factKey:health.turnId,message:peer.name+' (agy) turn failed: '+(health.error??'unknown'),terminal:true});
+    return [...issues.filter(issue=>!hooks.some(extra=>extra.kind===issue.kind||extra.kind==='hooks_refresh_pending'&&issue.kind==='hooks_restart_required')),
+      ...hooks,...(cleanup?.survivors.length?[{kind:'mcp_cleanup_incomplete',message:mcpCleanupMessage(cleanup.survivors),tier:1 as const}]:[])];
+  }
   async reconcileAtStartup():Promise<void>{
     for(const pair of this.store.pairs())for(const id of pairMemberIds(pair))await this.store.faults.run('startup_integration:'+id,()=>{
       const peer=this.store.getPeer(id);
@@ -237,9 +262,9 @@ export class PairAnomalies {
   private currentEvidence(peer:Peer,scope=this.scope(peer)):IntegrationEvidence{
     return this.normalizeEvidence(peer,this.store.setting<IntegrationEvidence>('integration:'+peer.id),scope);
   }
-  evidence(peer:Peer):IntegrationEvidence{
+  evidence(peer:Peer,record=true):IntegrationEvidence{
     const key='integration:'+peer.id,previous=this.store.setting<IntegrationEvidence>(key),scope=this.scope(peer);
-    const value=this.normalizeEvidence(peer,previous,scope);if(value!==previous)this.store.setSetting(key,value);return value;
+    const value=this.normalizeEvidence(peer,previous,scope);if(record&&value!==previous)this.store.setSetting(key,value);return value;
   }
   restarted(peer:Peer):void{this.store.setSetting('integration:'+peer.id,{scope:this.scope(peer),since:Date.now(),turnsWithoutHook:0});}
   modStale(peer:Peer,now=Date.now()):{issue:PairIssue;evidence:ModReloadEvidence}|undefined{
@@ -314,13 +339,15 @@ export class PairAnomalies {
     const mod=/^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(input.modVersion??'');
     if(peer.host==='claude'&&mod&&(Number(mod[1])>0||Number(mod[2])>1||Number(mod[2])===1&&Number(mod[3])>=1))this.store.adoptReplyContract(peer.id,'mod');
   }
-  observe(pair:Pair,peer:Peer,health?:TurnHealth,syncReminder?:SyncReminder,site?:string):void{
+  observe(pair:Pair,peer:Peer,observed?:TurnHealth,syncReminder?:SyncReminder,site?:string):void{
+    const {pause,health}=this.providerFacts(peer,observed);
     this.store.transaction(()=>{
       const eligible=!pair.paused&&!['paused','needsHuman','offline','starting'].includes(peer.state);
       const binding=this.store.bindings.current(peer.id),peerScope=JSON.stringify([peer.sessionId,binding?.epoch]),scope=JSON.stringify([pair.id,peerScope]);
       const key='pairIssues:'+peer.id,previous=this.store.setting<Incidents>(key),recipient=partnerOf(pair,peer.id),partner=this.store.peer(recipient),partnerBinding=this.store.bindings.current(recipient),endpoint=this.storedEndpoint(peer),now=Date.now();
       const integration=this.currentEvidence(peer,this.scope(peer,endpoint)),direct=this.store.setting<{scope?:string;continuation?:{anchor:string;attempts:number;uncertain?:boolean;error?:string}}>('codexDirect:'+peer.id),lastMessage=this.store.lastMessageFacts(pair.id,peer.id),messages=eligible?this.store.deliveryIssueFacts(pair.id,peer.id):[];
-      const value:Incidents={scope,issues:pairIssues({deliveryHold:this.deliveryHold?.(peer),nativeHistory:this.store.setting('codexHistoryCompatibility:'+peer.id),continuation:direct?.continuation?{...direct.continuation,scope:direct.scope}:undefined,pair,peer,endpoint,partnerPermission:partner.permission,home:this.home,now,messages,transitioning:binding?.transitioning??false,questionPending:this.store.questions(true).some(q=>q.from===peer.id||q.to===peer.id),health,integration,version:this.version,modRevision:MOD_REVISION,replyContractActive:!!this.store.setting('replyContract:'+peer.id),syncReminder,unanswered:syncReminder?this.store.seenSinceLastSendFacts(pair.id,peer.id,binding?.activatedAt??pair.createdAt):undefined,lastMessage:syncReminder?lastMessage:undefined}),notices:[]};
+      const deliveryHold=this.deliveryHold?.(peer);
+      const value:Incidents={scope,issues:pairIssues({deliveryHold,nativeHistory:this.store.setting('codexHistoryCompatibility:'+peer.id),continuation:direct?.continuation?{...direct.continuation,scope:direct.scope}:undefined,pair,peer,endpoint,partnerPermission:partner.permission,home:this.home,now,messages:pause||deliveryHold?.code==='provider_paused'?messages.filter(message=>message.state!=='accepted'):messages,transitioning:binding?.transitioning??false,questionPending:this.store.questions(true).some(q=>q.from===peer.id||q.to===peer.id),health,integration,version:this.version,modRevision:MOD_REVISION,replyContractActive:!!this.store.setting('replyContract:'+peer.id),syncReminder,unanswered:syncReminder?this.store.seenSinceLastSendFacts(pair.id,peer.id,binding?.activatedAt??pair.createdAt):undefined,lastMessage:syncReminder?lastMessage:undefined}),notices:[]};
       const receipt=this.store.setting<{sessionId?:string;reportedAt?:number;diagnostic:{consecutive:number;last_error:{at:number}}}>('modReceiptDiagnostic:'+peer.id);
       const hookIssues=this.hookIssues?.(peer)??[];
       if(hookIssues.length)value.issues=[...value.issues.filter(issue=>!hookIssues.some(extra=>extra.kind===issue.kind||extra.kind==='hooks_refresh_pending'&&issue.kind==='hooks_restart_required')),...hookIssues];
@@ -384,8 +411,10 @@ export class PairAnomalies {
         const scope=noticeScope(pair,recipientPeer,other,(target===peer.id?binding:partnerBinding)?.epoch,(target===peer.id?partnerBinding:binding)?.epoch),evidence=issue.kind==='hooks_timeout'?resourceEvidence(this.resources?.snapshot().sample):'';let message=`nxbridge runtime monitor (not partner reply or user msg): ${peer.host}: ${missingHere?modMissing:issue.message}.${fallback} Facts only; inspect and decide; no task replay; AI actions limited to the explicitly scoped steps above.${evidence?' '+evidence:''}`;
         const tierFor=noticeTier(issue,target);
 
+        if(issue.kind==='launch_failed'||issue.kind==='history_receipt_unverified')message+=' '+diagnosisAdvice(this.home);
 
-        if(issue.kind==='mod_stale'&&target===peer.id&&tierFor===4)message=`nxbridge: this window's Claude Mod is outdated (loaded ${integration.modRevision??integration.modVersion??'unknown'}, current ${MOD_REVISION}; current stable since ${displayTimestamp(issue.firstSeenAt??now)}). Call reload_plugins once now: it reloads when this turn ends and does not disturb the current task. Later updates reload automatically, so this will not repeat. If the tool is unavailable, tell the user to run /reload-plugins in this window.`;
+
+        if(issue.kind==='mod_stale'&&target===peer.id&&this.notices.canWake(target,{source:'pair_anomaly',tier:tierFor}))message=`nxbridge: this window's Claude Mod is outdated (loaded ${integration.modRevision??integration.modVersion??'unknown'}, current ${MOD_REVISION}; current stable since ${displayTimestamp(issue.firstSeenAt??now)}). Call reload_plugins once now: it reloads when this turn ends and does not disturb the current task. Later updates reload automatically, so this will not repeat. If the tool is unavailable, tell the user to run /reload-plugins in this window.`;
         if(issue.kind==='mod_stale'&&target===peer.id&&reloadStatus)message=`nxbridge runtime monitor: ${reloadStatus}`;
         if(issue.kind==='turn_failed')message=turnFailedText(peer,health,issue);
         else if(tierFor===4&&(issue.kind==='continuation_failed'||issue.kind==='pickup_exhausted'))message=automationStoppedText(peer,endpoint,issue.kind,integration.pickup,direct?.continuation);

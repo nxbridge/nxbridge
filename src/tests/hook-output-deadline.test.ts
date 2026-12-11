@@ -56,6 +56,9 @@ test('加载或执行失败及总预算超时都不能放行未经核验的唤�
     const failed=await invoke(script("async()=>{throw Error('隔离加载失败');}"),{hook_event_name:'UserPromptSubmit',prompt});
     assert.equal(failed.result.continue,false);assert.match(failed.err,/隔离加载失败/);
   }
+
+  const agy=await invoke(script("async()=>{throw Error('隔离执行失败');}"),{hook_event_name:'UserPromptSubmit',prompt:'nxbridge on agy'});
+  assert.equal(agy.result.decision,'block');assert.match(agy.result.reason,/nxbridge 命令结果尚未确认/);
   const timeout=await invoke(script('async()=>new Promise(()=>{})'),{hook_event_name:'UserPromptSubmit',prompt:WAKE_NOTICE});
   assert.equal(timeout.result.continue,false);assert.ok(timeout.wall<10000,JSON.stringify(timeout));
   assert.match(timeout.result.systemMessage,/timed out after 10s/);

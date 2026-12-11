@@ -59,7 +59,12 @@ export interface RoomMemberView extends RoomMemberFacts {
   state:PeerState;
   enabled:boolean;
   host_enabled?:boolean;
-  launch_failure?:{code:string};
+  launch_failure?:{code:string;at?:number};
+  health?:{state:string;completion?:string;modelRequest?:{state:string;kind:string;statusCode?:number;blocking?:boolean;at:number}};
+  provider_pause?:{kind:string;scope:'member'|'account';windowLabel?:string;resetsAt?:number;resumeAt?:number;
+    model?:string;modelGroup?:string;alternativeGroups?:{name:string;remainingPct:number}[];heldCount:number;observedAt?:number};
+  turn_failure?:{turnId:string;at:number;error?:string};
+  health_issues?:readonly {kind:string;message:string;firstSeenAt?:number}[];
   unavailable_recommendations?:readonly ('model'|'effort')[];
   address:string;
   reply_syntax:string;

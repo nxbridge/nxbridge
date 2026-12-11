@@ -3,6 +3,7 @@ import { existsSync, realpathSync, readFileSync, readdirSync, statSync, openSync
 import {BridgeError} from '../shared/errors.js';
 import {type Host} from '../types.js';
 import { profileVersionSupported } from './host-version.js';
+import {LAUNCH_VERSION_PROBE_TEXT} from './launch-failure.js';
 
 const nativeVersion=/^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/;
 const standaloneClaude=/^(.*)\/\.local\/share\/claude\/versions\/([^/]+)$/;
@@ -109,7 +110,7 @@ export function desktopHostImages(image:string,host:Host):DesktopHostImages|unde
 
 function desktopProbeFailure(exe:string,cause:unknown):BridgeError{
   const detail=cause instanceof Error?cause.message:String(cause);
-  return Object.assign(new BridgeError('launch_probe_unavailable',`暂时没能运行 ${exe} 核验版本（${detail}），所以没有启动，稍后会自动重试。一直不行的话，运行 nxbridge doctor 查看。`),{cause});
+  return Object.assign(new BridgeError('launch_probe_unavailable',LAUNCH_VERSION_PROBE_TEXT.desktop(exe,detail)),{cause});
 }
 
 

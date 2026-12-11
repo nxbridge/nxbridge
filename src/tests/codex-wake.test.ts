@@ -32,6 +32,23 @@ test('忙碌轮次中断不认领消息；原窗口下一次取件只消费一�
   assert.deepEqual(result.messages,[]);assert.equal(f.store.message(pending.id).state,'contextObserved');assert.deepEqual(f.broker.receive(actor),result);assert.equal((f.broker.receive({...actor,callId:'next'}) as any).messages.length,0);assert.equal(f.store.message(old.id).state,'runtimeQueued');
 });
 
+test('旧配对 Codex 等待原生投递状态期间开始额度暂停，最后准入不会认领或提交',async t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),message=f.store.accept(pair,f.c,'等额度恢复','provider-race');
+  f.store.updatePeer(f.x.id,{state:'ready'});
+  const original=f.codex.injectionState.bind(f.codex);
+  const probe=t.mock.method(f.codex,'injectionState',async(...args:Parameters<typeof original>)=>{
+    const state=await original(...args);
+    f.broker.providerPauses.ledger.setMember(f.x.id,{kind:'quota',attempts:1,configFingerprint:'fixture',
+      observedAt:Date.now(),resumeAt:Date.now()+60000});
+    return state;
+  });
+  await f.broker.pump();
+  assert.ok(probe.mock.callCount()>0);
+  assert.equal(f.codex.injected.length,0);
+  assert.equal(f.store.message(message.id).state,'accepted');
+  assert.equal(f.store.message(message.id).attempts,0);
+});
+
 test('唤醒预约有轮次编号时必须核对同一轮终态；提交中的回调不能覆盖完成',async t=>{
   const {store,x}=fixture(t),signals=new CodexWakeSignals(store,()=>1000);
   await signals.signal(x.id,'scope','anchor',async accepted=>{

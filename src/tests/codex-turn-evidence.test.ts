@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {appendFileSync,renameSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {readCodexRoomHookEvidence,readCodexTurnEvidence} from '../hosts/codex/codex-turn-evidence.js';
+import {RolloutProjectionReader} from '../hosts/codex/codex-rollout-projection.js';
 import {temporary} from './support/temporary.js';
 import {codexRoomHookFingerprint,codexRoomHookFrame} from '../shared/codex-room-hook-frame.js';
 
@@ -142,6 +143,77 @@ test('全量钩子核对区分目标轮次前后的损坏，并保留独立后�
   }
 });
 
+test('缺口前已闭合的目标只能请求独立终态核验，缺口不产生采样或缺席证明',async t=>{
+  const f=fixture(t),proof=hookRows(2,'target'),tokens=new Map([[proof.token.id,'target']]);
+  const read=()=>readCodexRoomHookEvidence(f.file,session,tokens);
+  f.append(start(1,'target'),proof.hook,proof.sample(3),end(4,'target'),
+    start(5,'last'),event(6,'turn_aborted','last'));
+  appendFileSync(f.file,'{"broken":\n{"partial":','utf8');
+  const partial=await read();
+  assert.equal(partial.snapshotComplete,false);
+  assert.equal(partial.tailGap,undefined);
+  appendFileSync(f.file,'\n','utf8');
+  const gap=await read();
+  assert.equal(gap.snapshotComplete,true);
+  assert.deepEqual(gap.tailGap,{terminal:{turnId:'last',status:'interrupted'},closed:[proof.token.id]});
+  assert.deepEqual([gap.covered,gap.historical,gap.roomHooks],[[],[],[]]);
+  f.append(proof.sample(7));
+  assert.equal((await read()).tailGap,undefined,'迟到的同目标采样撤销缺口前闭合候选');
+});
+
+test('原生终态候选必须对应缺口前的完整轮次，后续同线程开始和回滚撤销候选',async t=>{
+  for(const action of ['open','bare-terminal','rollback','foreign'] as const){
+    const f=fixture(t),turn='target',token=randomUUID(),tokens=new Map([[token,turn]]);
+    const read=()=>readCodexRoomHookEvidence(f.file,session,tokens);
+    f.append(start(1,turn));
+    if(action!=='bare-terminal')f.append(end(2,turn));
+    appendFileSync(f.file,'{"broken":\n','utf8');
+    if(action==='bare-terminal')f.append(end(2,turn));
+    else if(action==='open')f.append(start(3,'pending'));
+    else if(action==='rollback')f.append(event(3,'thread_rolled_back',turn,{num_turns:1}));
+    else f.append(event(3,'task_started','other',{thread_id:'another-session'}));
+    const result=await read();
+    assert.deepEqual(result.covered,[]);
+    assert.deepEqual(result.historical,[]);
+    assert.deepEqual(result.tailGap,action==='foreign'?{terminal:{turnId:turn,status:'completed'},closed:[token]}:undefined);
+  }
+});
+
+test('迟到的原生工作条目撤销目标缺口补证，后续独立闭合不能恢复旧候选',async t=>{
+  t.mock.method(performance,'now',()=>0);
+  for(const shape of ['item_completed','item_started','agent_message','agent_reasoning','unscoped','unseen-turn','oversize','foreign','token_count'] as const){
+    const f=fixture(t),target='first',token=randomUUID(),tokens=new Map([[token,target]]);
+    const read=()=>readCodexRoomHookEvidence(f.file,session,tokens);
+    f.append(start(1,target),item(2,target,{type:'UserMessage',id:'active-item'}),end(3,target));
+    appendFileSync(f.file,'{"broken":\n','utf8');
+    const eventType=shape==='unscoped'||shape==='unseen-turn'||shape==='oversize'||shape==='foreign'?'item_completed':shape;
+    f.append(event(4,eventType,shape==='unseen-turn'?'missing-start':target,{...(shape==='unscoped'?{turn_id:undefined}:{}),
+      thread_id:shape==='foreign'?'foreign-session':session,item:{type:'UserMessage',content:shape==='oversize'?'x'.repeat(4*1024*1024):'迟到的工作'},
+    }));
+    const valid=shape==='foreign'||shape==='token_count';
+    assert.equal(!!(await read()).tailGap,valid,shape);
+    f.append(start(5,'later'),end(6,'later'));
+    appendFileSync(f.file,'{"broken":\n','utf8');
+    const result=await read();
+    assert.deepEqual(result.tailGap,valid?{terminal:{turnId:'later',status:'completed'},closed:[token]}:undefined,shape);
+    assert.deepEqual(result.covered,[]);
+  }
+});
+
+test('完整行和超大行对缺失、损坏及确切外部线程归属使用同一缺口规则',async t=>{
+  t.mock.method(performance,'now',()=>0);
+  for(const size of [16,4*1024*1024])for(const thread_id of [undefined,null,'','  ',{id:'foreign'},'another-thread']){
+    const f=fixture(t),target='target',token=randomUUID(),tokens=new Map([[token,target]]);
+    f.append(start(1,target),end(2,target));
+    appendFileSync(f.file,'{"broken":\n','utf8');
+    f.append(event(3,'item_completed',target,{thread_id,item:{type:'UserMessage',content:'x'.repeat(size)}}));
+    const result=await readCodexRoomHookEvidence(f.file,session,tokens);
+    assert.deepEqual(result.tailGap,thread_id==='another-thread'?{terminal:{turnId:target,status:'completed'},closed:[token]}:undefined,
+      JSON.stringify({size,thread_id}));
+    assert.deepEqual(result.covered,[]);
+  }
+});
+
 test('超大 UTF-8 损坏跨批消耗一行，只有后续独立轮次能恢复核验',async t=>{
   const f=fixture(t),target='target',proof=hookRows(4,target),tokens=new Map([[proof.token.id,target]]);
   const huge=Buffer.concat([Buffer.from('{"type":"event_msg","payload":{"type":"agent_reasoning","text":"'),
@@ -197,6 +269,45 @@ test('末轮的超大用户消息、已知普通条目和压缩保留轮次边�
   const ordinary=await f.read();
   assert.equal(ordinary.latestTurnEnd?.turnId,target);
   assert.deepEqual(ordinary.turns,[],'普通尾部读取仍不凭超大正文重建完整轮次');
+});
+
+test('超大无关数值和嵌套跨读取批次，仍核验真正的同轮采样和目标终态',async t=>{
+  const f=fixture(t),target='target',proof=hookRows(2,target),tokens=new Map([[proof.token.id,target]]);
+  f.append(start(1,target),proof.hook);
+  const levels=48000;
+  appendFileSync(f.file,'{"type":"response_item","payload":{"output":'+
+    '[{"unknown":'.repeat(levels)+'-12.34e+'+'5'.repeat(9*1024*1024)+'}]'.repeat(levels)+
+    ',"type":"function_call_output"},"metadata":{"client_authored":false}}\n','utf8');
+  f.append(proof.sample(3),end(4,target));
+  t.mock.method(performance,'now',()=>0);
+  const read=()=>readCodexRoomHookEvidence(f.file,session,tokens);
+  const first=await read();
+  assert.equal(first.bytesRead,8*1024*1024);
+  assert.equal(first.snapshotComplete,false);
+  const result=await read();
+  assert.equal(result.caughtUp,true);
+  assert.deepEqual(result.covered,[proof.token.id]);
+  assert.deepEqual(result.roomHooks.map(frame=>frame.token),[proof.token]);
+});
+
+test('超大行投影跨块核验数字、文字和深层容器的完整语法',()=>{
+  const open='{"type":"response_item","payload":{"other":'+ '[{"k":'.repeat(90);
+  const close='}]'.repeat(90)+',"type":"function_call_output"}}';
+  const read=(text:string)=>{
+    const reader=new RolloutProjectionReader();
+    for(const char of text)reader.push(Buffer.from(char));
+    return reader.finish();
+  };
+  const fraction='7'.repeat(500);
+  const valid='[-0,0.1,-9.'+fraction+'E-04,1e0,true,false,null,"\\u0041"]';
+  assert.deepEqual(read(open+valid+close),{type:'response_item',payloadType:'function_call_output'});
+  for(const broken of ['00','-00','-','1.','1e','1e+','+1','1e+1e+2',fraction+'x','true0','nulk','[1,]','{"a":false,}','"\\x00"']){
+    assert.equal(read(open+broken+close),undefined,broken);
+  }
+  assert.equal(read(open+valid+close.slice(0,-1)),undefined);
+  assert.equal(read(open+valid+close.replace('}]','}}')),undefined);
+  assert.equal(read('{"type":"response_item","payload":{"type":"reasoning","ty\\u0070e":"function_call_output"}}'),undefined);
+  assert.equal(read('{"type":"response_item","payload":{"type":"function_call_output"},"metadata":{"client_authored":null}}'),undefined);
 });
 
 for(const shape of ['bad-time','oversize','oversize-broken'] as const)test('迟到采样先核对归属与完整结构再处理时间和体积：'+shape,async t=>{

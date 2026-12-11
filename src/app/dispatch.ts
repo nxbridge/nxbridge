@@ -1,12 +1,25 @@
 import {BridgeError} from '../shared/errors.js';
+import {HOST_METADATA} from '../shared/host-metadata.js';
 import {VERSION} from '../version.js';
 import type {Host} from '../types.js';
 import type {WrapperShell} from '../hosts/shell.js';
 import {HELP_TEXT} from './help.js';
 import {guardCommandArgs} from './command-args.js';
 const print=(value:unknown)=>process.stdout.write(JSON.stringify(value,null,2)+'\n');
+const humanTty=(json:boolean)=>Boolean(process.stdout.isTTY)&&!json;
 const pick=(args:string[],name:string):string|undefined=>{const i=args.indexOf(name);return i<0?undefined:args[i+1];};
-async function getHost(value:unknown):Promise<Host>{const {z}=await import('zod');return z.enum(['claude','codex']).parse(value);}
+function parseCliHost(value:unknown,options:{allowAgy?:boolean;usage:string}):Host{
+  const raw=typeof value==='string'?value.trim().toLowerCase():'';
+  if(raw==='claude'||raw==='codex')return raw;
+  if(options.allowAgy&&(raw==='agy'||raw==='gemini'))return 'agy';
+  throw new BridgeError('invalid_arguments',options.usage);
+}
+function parseOpenHost(value:unknown):Host{
+  const host=parseCliHost(value,{allowAgy:true,usage:'用法：nxbridge open claude|codex [--member <成员 ID> | --pair <配对 ID> | --session <会话 ID>] [--interrupt（仅 claude）]'});
+  if(HOST_METADATA[host].backgroundOnly)
+    throw new BridgeError('open_unsupported',`${HOST_METADATA[host].label} 只在后台运行，没有可切到前台的窗口。查看它的状态和进度：nxbridge status`);
+  return host;
+}
 
 
 export async function dispatchCommand(command:string|undefined,args:string[]):Promise<void>{
@@ -42,7 +55,10 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
       const {brokerCommand,repairCommand}=await import('./commands/broker-command.js');
       const result=await(command==='broker'?brokerCommand(args):repairCommand(args));
       if(result&&typeof result==='object'&&'error' in result&&result.error)process.exitCode=1;
-      print(result);
+      if(command==='repair'&&humanTty(args.includes('--json'))){
+        const {formatRepairOutput}=await import('./cli-output.js');
+        process.stdout.write(formatRepairOutput(result));
+      }else print(result);
       break;
     }
     case 'bootstrap':{
@@ -68,18 +84,30 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
     case 'update':{
       const {setupArguments,SETUP_HELP}=await import('../install/setup-arguments.js');
       const parsed=setupArguments(args);
-      if(parsed.help)process.stdout.write(SETUP_HELP);else {const {setup}=await import('../install/setup.js');print(await setup({...parsed.options,repairLegacy:command==='update'}));}
+      if(parsed.help){process.stdout.write(SETUP_HELP);break;}
+      const {setup}=await import('../install/setup.js');
+      const ttyHuman=humanTty(parsed.json);
+      const {formatBrokerProgressLine,formatSetupOutput}=ttyHuman?await import('./cli-output.js'):{formatBrokerProgressLine:undefined,formatSetupOutput:undefined};
+      const result=await setup({...parsed.options,repairLegacy:command==='update'},ttyHuman?{
+        progress:message=>{const line=process.stderr.isTTY?formatBrokerProgressLine!(message):message;if(line)process.stderr.write(line+'\n');},
+      }:{});
+      if(ttyHuman)process.stdout.write(formatSetupOutput!(result,command));else print(result);
       break;
     }
     case 'uninstall':{
       const {uninstall}=await import('../install/setup.js');
-      print(await uninstall(undefined,{dryRun:args.includes('--dry-run'),purge:args.includes('--purge')}));
+      const {bridgeHome}=await import('../shared/local-paths.js');
+      const result=await uninstall(undefined,{dryRun:args.includes('--dry-run'),purge:args.includes('--purge')});
+      if(humanTty(args.includes('--json'))){
+        const {formatUninstallOutput}=await import('./cli-output.js');
+        process.stdout.write(formatUninstallOutput(result,bridgeHome()));
+      }else print(result);
       break;
     }
     case 'mcp':{
       const {serveMcp}=await import('../integration/mcp/server.js');
       const host=pick(args,'--host');
-      await serveMcp(host==='agy'?host:await getHost(host));
+      await serveMcp(parseCliHost(host,{allowAgy:true,usage:'用法：nxbridge mcp --host claude|codex|agy'}));
       break;
     }
     case 'mod':{
@@ -114,7 +142,7 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
       const {openTarget}=await import('./commands/open-command.js');
       const interrupt=args.includes('--interrupt');
       if(interrupt&&args[0]!=='claude')throw new BridgeError('invalid_arguments','只有 open claude 支持 --interrupt。');
-      const openHost=await getHost(args[0]);
+      const openHost=parseOpenHost(args[0]);
       const target=await openTarget(openHost,args.slice(1).filter(arg=>arg!=='--interrupt'),interrupt);
       if(target)process.exitCode=await openPartner(openHost,{...target,interrupt});
       break;
@@ -127,7 +155,7 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
     }
     case 'retire':{
       const {brokerCall}=await import('../ipc/ipc.js');
-      if(args.length!==2||args[0]!=='--member'||!args[1])throw new BridgeError('invalid_arguments','用法：nxbridge retire --member <已解除配对的托管成员 ID>；重新核验并回收该成员的自有后台。');
+      if(args.length!==2||args[0]!=='--member'||!args[1])throw new BridgeError('invalid_arguments','用法：nxbridge retire --member <已离开房间或解除配对的后台成员 ID>；重新核验并回收该成员的自有后台。');
       print(await brokerCall('runtime.retire',{peer_id:args[1]},{mutation:true,timeout:30000}));
       break;
     }
@@ -145,7 +173,7 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
       const {brokerCall}=await import('../ipc/ipc.js');
       const {externalTerminalOrigin}=await import('../hosts/user-origin.js');
       const {administrativeTarget}=await import('../broker/pairing/admin-target.js');
-      const target=args[0]==='agy'?'agy':await getHost(args[0]);
+      const target=parseCliHost(args[0],{allowAgy:true,usage:`用法：nxbridge ${command} claude|codex|agy [--member <成员 ID> | --pair <配对 ID> | --session <会话 ID>]`});
       const selector=args.length>1?await administrativeTarget(args.slice(1)):{};
       print(await brokerCall('member.switch.terminal',{...selector,host:target,enabled:command==='on',terminal_origin:await externalTerminalOrigin()},{mutation:true}));
       break;
@@ -153,8 +181,17 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
     case 'doctor':{
       const {diagnose,diagnoseCurrent}=await import('./commands/doctor.js');
       const {administrativeTarget}=await import('../broker/pairing/admin-target.js');
-      if(args.length&&!(args.length===1&&args[0]==='--current'))throw new BridgeError('invalid_arguments','用法：nxbridge doctor [--current]；--current 只诊断当前原生窗口的配对。');
-      print(args.includes('--current')?await diagnoseCurrent(await administrativeTarget([])):await diagnose());
+      let current=false,json=false;
+      for(const arg of args){
+        if(arg==='--current'&&!current)current=true;
+        else if(arg==='--json'&&!json)json=true;
+        else throw new BridgeError('invalid_arguments','用法：nxbridge doctor [--current] [--json]；--current 只诊断当前原生窗口的配对或房间。');
+      }
+      const result=current?await diagnoseCurrent(await administrativeTarget([])):await diagnose();
+      if(humanTty(json)){
+        const {formatDoctorOutput}=await import('./cli-output.js');
+        process.stdout.write(formatDoctorOutput(result,{current}));
+      }else print(result);
       break;
     }
     case 'config':{

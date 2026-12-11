@@ -259,10 +259,14 @@ test('会话暂停与配对暂停分别说明，原生冲突展示不被暂停�
   const f=await setup(t);f.lease();f.store.updatePeer(f.x.id,{state:'paused',pauseReason:'restart_incomplete'});
   f.store.setSetting('managedRuntimeConflict:'+f.x.id,{sessionId:'other-root'});
   assert.equal(f.hosting().delivery_hold.code,'restart_incomplete');assert.equal(f.hosting().phase,'blocked');assert.equal(f.hosting().reason,'session_conflict');
-  assert.equal(f.hosting().delivery_hold.model,codexDeliveryHoldText('restart_incomplete').model);
+  assert.equal(f.hosting().delivery_hold.model,codexDeliveryHoldText('restart_incomplete',{peerId:f.x.id}).model);
+  assert.match(f.hosting().delivery_hold.status,new RegExp(`在独立终端运行 nxbridge restart codex --member ${f.x.id} 按原设置重新启动，核对通过后会自动恢复投递。$`));
+  assert.doesNotMatch(f.hosting().delivery_hold.status,/doctor/);
+  assert.doesNotMatch(f.hosting().delivery_hold.model,/doctor/);
   f.store.updatePeer(f.x.id,{pauseReason:'interrupted'});assert.equal(f.hosting().delivery_hold.code,'peer_paused');
   f.store.setPaused(true,f.pair.id);
   assert.equal(f.hosting().delivery_hold.code,'pair_paused');assert.equal(f.hosting().phase,'blocked');assert.equal(f.hosting().reason,'session_conflict');
+  assert.match(f.hosting().delivery_hold.status,new RegExp(`在独立终端运行 nxbridge resume --member ${f.x.id}`));
 });
 
 test('接手期间等待生效的模型设置说明窗口关闭条件，仍不把消息交给旧配置',async t=>{

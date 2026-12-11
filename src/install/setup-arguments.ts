@@ -2,11 +2,11 @@ import {BridgeError} from '../shared/errors.js';
 import {type Host} from '../types.js';
 import type { setup } from './setup.js';
 
-export const SETUP_HELP='用法：nxbridge setup|update [--dry-run] [--prepare-only] [--from <publish 目录>] [--bin-dir <目录>]\n  --codex-command / --claude-command <可执行文件>\n  --codex-command-arg / --claude-command-arg <参数>（可重复）\n  --codex-home / --claude-home <配置目录>\n  --clear-codex-command / --clear-claude-command\n  --help / -h：只显示帮助\n';
+export const SETUP_HELP='用法：nxbridge setup|update [--dry-run] [--prepare-only] [--json] [--from <publish 目录>] [--bin-dir <目录>]\n  --from <publish 目录>：指定新版发布包目录（nxbridge 不会联网下载；传工程根目录会自动查找其中的 publish 目录）\n  不带 --from 直接运行 update：若上次记录的发布源目录仍存在，则从该源更新；否则按当前已安装版本重新同步受管文件、插件缓存与协调器\n  更新后按输出中的“下一步”完成收尾（如重新加载 Claude 插件，或 Codex 插件有变时在 /hooks 重新信任；Windows 若协调器未切换，请在普通终端重跑同一条 update）\n  --codex-command / --claude-command <可执行文件>\n  --codex-command-arg / --claude-command-arg <参数>（可重复）\n  --codex-home / --claude-home <配置目录>\n  --clear-codex-command / --clear-claude-command\n  --json：始终输出完整 JSON\n  --help / -h：只显示帮助\n';
 
 
-export function setupArguments(args:string[]):{help:boolean;options:Parameters<typeof setup>[0]}{
-  const switches=new Set(['--dry-run','--prepare-only','--help','-h','--clear-codex-command','--clear-claude-command']);
+export function setupArguments(args:string[]):{help:boolean;json:boolean;options:Parameters<typeof setup>[0]}{
+  const switches=new Set(['--dry-run','--prepare-only','--json','--help','-h','--clear-codex-command','--clear-claude-command']);
   const values=new Set(['--from','--bin-dir','--codex-command','--claude-command','--codex-command-arg','--claude-command-arg','--codex-home','--claude-home']);
   const parsed=new Map<string,string[]>();
   for(let i=0;i<args.length;i++){
@@ -28,5 +28,5 @@ export function setupArguments(args:string[]):{help:boolean;options:Parameters<t
     if(executable)commands[host]=[executable,...extra];else if(clear)commands[host]=null;
     const directory=parsed.get('--'+host+'-home')?.[0];if(directory)hostHomes[host]=directory;
   }
-  return{help:parsed.has('--help')||parsed.has('-h'),options:{dryRun:parsed.has('--dry-run'),prepareOnly:parsed.has('--prepare-only'),from:parsed.get('--from')?.[0],binDirectory:parsed.get('--bin-dir')?.[0],...(Object.keys(commands).length?{commands}:{}),...(Object.keys(hostHomes).length?{hostHomes}:{})}};
+  return{help:parsed.has('--help')||parsed.has('-h'),json:parsed.has('--json'),options:{dryRun:parsed.has('--dry-run'),prepareOnly:parsed.has('--prepare-only'),from:parsed.get('--from')?.[0],binDirectory:parsed.get('--bin-dir')?.[0],...(Object.keys(commands).length?{commands}:{}),...(Object.keys(hostHomes).length?{hostHomes}:{})}};
 }

@@ -304,6 +304,12 @@ export interface AgyTranscriptCursor {
   offset:number;
   remainder:string;
   batches:Map<string,VerifiedAgyMidturnBatch>;
+  trackTurnSteps?:boolean;
+  turnSteps?:{
+    firstSuccessStep?:number;
+    lastSuccessStep?:number;
+    lastError?:{stepIndex:number;error:string};
+  };
 
   retainBatchIds?:ReadonlySet<string>;
 
@@ -311,8 +317,8 @@ export interface AgyTranscriptCursor {
   legacyMessages?:Map<string,VerifiedAgyLegacyPromptMessage[]>;
 }
 
-export function createTranscriptCursor():AgyTranscriptCursor{
-  return{offset:0,remainder:'',batches:new Map()};
+export function createTranscriptCursor(options:{trackTurnSteps?:boolean}={}):AgyTranscriptCursor{
+  return{offset:0,remainder:'',batches:new Map(),...(options.trackTurnSteps?{trackTurnSteps:true}:{})};
 }
 
 
@@ -499,13 +505,25 @@ function parseTranscriptLine(line:string,cursor:AgyTranscriptCursor,checkComplet
   const hasMidturn=line.includes('midturn_batch');
   const hasPrompt=line.includes('prompt_batch');
   const hasLegacy=!!cursor.legacyFilter&&line.includes('"USER_INPUT"')&&line.includes(cursor.legacyFilter.roomId);
-  if(!hasMidturn&&!hasPrompt&&!hasLegacy){
+  const hasTurn=cursor.trackTurnSteps&&(line.includes('"ERROR_MESSAGE"')||line.includes('"PLANNER_RESPONSE"'));
+  if(!hasMidturn&&!hasPrompt&&!hasLegacy&&!hasTurn){
     if(!checkCompleteJson)return true;
     try{JSON.parse(line);return true;}catch{return false;}
   }
-  let row:{step_index?:unknown;type?:unknown;source?:unknown;content?:unknown};
+  let row:{step_index?:unknown;type?:unknown;source?:unknown;content?:unknown;status?:unknown;error?:unknown};
   try{row=JSON.parse(line);}catch{return false;}
-  if(typeof row.step_index!=='number'||!Number.isInteger(row.step_index)||row.step_index<0)return true;
+  if(!row||typeof row!=='object')return true;
+  if(typeof row.step_index!=='number'||!Number.isSafeInteger(row.step_index)||row.step_index<0)return true;
+  if(cursor.trackTurnSteps){
+    const steps=cursor.turnSteps??={};
+    if(row.type==='ERROR_MESSAGE'&&row.source==='SYSTEM'&&typeof row.error==='string'||
+      row.type==='PLANNER_RESPONSE'&&row.source==='MODEL'&&(row.status==='ERROR'||typeof row.error==='string')){
+      if(row.step_index>=(steps.lastError?.stepIndex??-1))steps.lastError={stepIndex:row.step_index,error:typeof row.error==='string'?row.error:''};
+    }else if(row.type==='PLANNER_RESPONSE'&&row.source==='MODEL'&&row.status==='DONE'){
+      steps.firstSuccessStep=Math.min(steps.firstSuccessStep??row.step_index,row.step_index);
+      steps.lastSuccessStep=Math.max(steps.lastSuccessStep??row.step_index,row.step_index);
+    }
+  }
   if(typeof row.content!=='string')return true;
 
   if(row.type==='SYSTEM_MESSAGE'&&(row.source==='SYSTEM_SDK'||row.source==='SYSTEM')){
@@ -589,6 +607,7 @@ export function initTranscriptCursorAtEnd(
     cursor.offset=Number(opened.stat.size);
     cursor.remainder='';
     cursor.batches.clear();
+    cursor.turnSteps=undefined;
     cursor.legacyMessages?.clear();
   }finally{
     try{closeSync(opened.fd);}catch{}
@@ -599,6 +618,7 @@ function syncCursorIdentity(cursor:AgyTranscriptCursor,file:string,stat:BigIntSt
   const size=Number(stat.size);
   if(cursor.file!==file||cursor.dev!==stat.dev||cursor.ino!==stat.ino||size<cursor.offset){
     cursor.batches.clear();
+    cursor.turnSteps=undefined;
     cursor.legacyMessages?.clear();
     cursor.file=file;
     cursor.dev=stat.dev;

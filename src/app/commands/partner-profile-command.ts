@@ -1,11 +1,13 @@
-import { z } from 'zod';
 import { administrativeTarget } from '../../broker/pairing/admin-target.js';
 import { brokerCall } from '../../ipc/ipc.js';
 import {BridgeError} from '../../shared/errors.js';
 import {hostLabel,type Host,type ModelProfile} from '../../types.js';
+import {PROFILE_SOURCE_LABELS} from '../../integration/mcp/presentation.js';
 
 export async function partnerProfileCommand(args:string[]):Promise<unknown>{
-  const host=z.enum(['codex','claude','agy']).parse(args[0]),target:string[]=[],profile:ModelProfile={};let reset=false;
+  const rawHost=typeof args[0]==='string'?args[0].trim().toLowerCase():'';
+  const host:Host=rawHost==='codex'||rawHost==='claude'?rawHost:rawHost==='agy'||rawHost==='gemini'?'agy':(()=>{throw new BridgeError('invalid_arguments','用法：nxbridge partner-profile codex|claude|agy [目标] [--model <模型>] [--effort <推理强度>] [--service-tier <档位>] [--reset] [--json]');})();
+  const target:string[]=[],profile:ModelProfile={};let reset=false;
   for(let index=1;index<args.length;index++){
     const flag=args[index]!;
     if(flag==='--json')continue;
@@ -24,10 +26,9 @@ export async function partnerProfileCommand(args:string[]):Promise<unknown>{
 
 type DisplayProfile=Omit<ModelProfile,'serviceTier'>&{serviceTier?:string|null};
 interface ProfileView {host:Host;effective:DisplayProfile;requested?:DisplayProfile;status:'pending'|'applied'|'failed'|'host';delivery_held?:boolean;source?:'defaults'|'explicit';sources?:Record<string,string>;session_id?:string|null;error?:{code:string;message:string};tier_notice?:{message:string}}
-const sourceLabels:Record<string,string>={recommended:'nxbridge 推荐',config:'nxbridge 配置',explicit:'此搭档单独指定',host:'宿主配置',frozen:'冻结'};
 const describe=(profile:DisplayProfile|undefined,sources?:Record<string,string>)=>[['model','模型'],['effort','推理强度'],['serviceTier','服务档位']].flatMap(([key,label])=>{
   const value=profile?.[key as keyof DisplayProfile];if(value===undefined)return[];
-  const source=sourceLabels[sources?.[key!]??''];return[`${label} ${value??'未指定'}${source?'（'+source+'）':''}`];
+  const source=PROFILE_SOURCE_LABELS[sources?.[key!]??''];return[`${label} ${value??'未指定'}${source?'（'+source+'）':''}`];
 }).join('，');
 const reason=(view:ProfileView)=>(view.error?.message??'原因未知').trim().replace(/[。.]+$/,'');
 

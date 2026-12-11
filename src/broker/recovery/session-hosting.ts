@@ -23,6 +23,7 @@ export interface HostingRecord {
   membershipId?:string|null;
   background:boolean;released?:boolean;phase?:'adopting'|'releasing'|'awaiting_window';
   verified?:boolean;verifying?:boolean;reason?:string;userStep?:string;policy?:SessionPolicy;at:number;
+  phaseSince?:number;
   verificationRuntimeId?:string;verificationEndpoint?:string;verificationTakeoverId?:string;verificationError?:{code:string;message:string;pauseDetail?:CodexServiceTierPauseDetail};
   attempts?:number;nextAt?:number;bootstrapProbeKey?:string;launchPark?:LaunchPark;
   historyRecovery?:{fragments:number;bytes:number};
@@ -39,12 +40,16 @@ export function hostingRecord(store:Store,peer:Peer):HostingRecord|undefined{
   return record&&room&&record.memberId===peer.id&&record.sessionId===peer.sessionId&&record.pairId===room.id&&
     (record.membershipId===undefined||record.membershipId===room.membershipId)?record:undefined;
 }
+const activeHandoff=(record:HostingRecord|undefined):boolean=>
+  record?.phase==='adopting'||record?.phase==='releasing'||record?.phase!=='awaiting_window'&&record?.verifying===true;
 export function writeHosting(store:Store,peer:Peer,patch:Partial<HostingRecord>={},home?:string):HostingRecord{
   const pair=store.cooperationFor(peer.id);if(!pair||!peer.sessionId)throw Error('托管状态必须属于当前房间及会话。');
   const prior=hostingRecord(store,peer),endpoints=store.endpoints(peer.id).sort((a,b)=>b.seenAt-a.seenAt);
   const value:HostingRecord={pairId:pair.id,memberId:peer.id,sessionId:peer.sessionId,configHome:home??prior?.configHome??endpoints.find(ep=>ep.configHome)?.configHome??'',cwd:peer.cwd,origin:prior?.origin??(peer.owner==='nxbridge'?'managed':'user'),background:prior?.background??peer.owner==='nxbridge',...prior,...patch,membershipId:pair.membershipId,at:Date.now()};
   if(patch.verified===true){delete value.launchPark;delete value.bootstrapProbeKey;delete value.verificationTakeoverId;}
   if(peer.owner==='user'){value.verifying=false;delete value.verificationRuntimeId;delete value.verificationEndpoint;delete value.verificationTakeoverId;delete value.verificationError;}
+  const since=activeHandoff(value)?activeHandoff(prior)?prior?.phaseSince:value.at:undefined;
+  if(since===undefined)delete value.phaseSince;else value.phaseSince=since;
   store.setSetting(hostingKey(peer.id),value);return value;
 }
 function verificationPending(peer:Peer,value:HostingRecord|undefined):boolean{
@@ -75,7 +80,7 @@ export function hostingStatus(store:Store,peer:Peer,deliveryHold?:CodexDeliveryH
   const phase=conflict||verificationError||peer.owner==='nxbridge'&&value?.reason==='bootstrap_policy_unsupported'||value?.reason&&['adopting','releasing'].includes(value.phase??'')?'blocked':value?.phase??(verifying?'verifying':steadyPhase);
   const counts=store.incomingDeliveryCounts(peer.id);
   const held=!!hold;
-  return{preference,phase,verifying:verifying&&!verificationError,name:peer.name,pair_id:pair.id,member_id:peer.id,session_id:peer.sessionId,config_home:value?.configHome??endpoint?.configHome??store.endpoints(peer.id).find(ep=>ep.configHome)?.configHome,cwd:peer.cwd,wake_capable:!!endpoint&&(endpoint.mode==='app-server'&&!endpoint.daemon||endpoint.mode==='embedded'&&!!endpoint.bridge),...(holder?{holder:{mode:endpoint?.daemon?'daemon':endpoint?.mode??'foreground',pid:holder.pid,generation:holder.procStart}}:{}),held_unsent:held?counts.accepted:0,uncertain:counts.unknown+counts.sending+counts.runtimeQueued,...(deliveryHold?{delivery_hold:{...deliveryHold}}:{}),...(value?.policy?{policy:value.policy}:{}),...(value?.historyRecovery?{history_recovery:value.historyRecovery}:{}),...(conflict?{reason:'session_conflict'}:verificationError?{reason:verificationError.code,user_step:verificationError.message}:value?.reason?{reason:value.reason}:{}),...(!verificationError&&value?.userStep?{user_step:value.userStep}:{})};
+  return{preference,phase,...(value?.phaseSince!==undefined?{since:value.phaseSince}:{}),verifying:verifying&&!verificationError,name:peer.name,pair_id:pair.id,member_id:peer.id,session_id:peer.sessionId,config_home:value?.configHome??endpoint?.configHome??store.endpoints(peer.id).find(ep=>ep.configHome)?.configHome,cwd:peer.cwd,wake_capable:!!endpoint&&(endpoint.mode==='app-server'&&!endpoint.daemon||endpoint.mode==='embedded'&&!!endpoint.bridge),...(holder?{holder:{mode:endpoint?.daemon?'daemon':endpoint?.mode??'foreground',pid:holder.pid,generation:holder.procStart}}:{}),held_unsent:held?counts.accepted:0,uncertain:counts.unknown+counts.sending+counts.runtimeQueued,...(deliveryHold?{delivery_hold:{...deliveryHold}}:{}),...(value?.policy?{policy:value.policy}:{}),...(value?.historyRecovery?{history_recovery:value.historyRecovery}:{}),...(conflict?{reason:'session_conflict'}:verificationError?{reason:verificationError.code,user_step:verificationError.message}:value?.reason?{reason:value.reason}:{}),...(!verificationError&&value?.userStep?{user_step:value.userStep}:{})};
 }
 export function closeHostedWindow(store:Store,peer:Peer,epoch?:string):void{
   const record=hostingRecord(store,peer);store.deactivate(peer.id,epoch);

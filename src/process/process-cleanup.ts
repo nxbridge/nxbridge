@@ -66,15 +66,19 @@ export async function releaseOwnedOfflineStatus(home:string,config:BridgeConfig,
     if(store)notes.push(...await migrateLegacyOwnership(home,store));
     const peers=store?.peers()??[];
     let bindings:ReturnType<typeof nativeOwnershipRecords>=[];
-    try{bindings=nativeOwnershipRecords(home,(_peerId,note)=>notes.push(note));}catch(error){notes.push('原生后台归属无法完整读取：'+describeError(error));}
+    try{bindings=nativeOwnershipRecords(home,(_peerId,note)=>notes.push(note),{includePreviousBoot:true})
+      .filter(binding=>binding.phase==='bound'||!predatesLinuxBoot(binding.bootId));}
+    catch(error){notes.push('原生后台归属无法完整读取：'+describeError(error));}
     for(const binding of bindings)if(!peers.some(value=>value.id===binding.peerId))peers.push({id:binding.peerId,host:'claude',sessionId:binding.sessionId??null,cwd:process.cwd(),name:'原生后台 Claude',kind:'root',parentId:null,owner:binding.releasedToUser?'user':'nxbridge',state:'offline',permission:'unknown',updatedAt:binding.createdAt});
     for(const peer of peers.filter(value=>value.owner==='user')){
       transferOwnedPeerToUser(home,peer.id);
       const binding=peer.host==='claude'?bindings.find(value=>value.peerId===peer.id):undefined;
       if(binding&&!binding.releasedToUser)saveNativeOwnership({...binding,releasedToUser:true});
     }
-    const retired=options.purge?await retireUnconfirmedContainers(home,{protectedPeers:peers.filter(peer=>peer.owner==='user').map(peer=>peer.id),protectedEndpoints:peers.filter(peer=>peer.owner==='user').flatMap(peer=>store?.endpoints(peer.id)??[])}):{notes:[],peerIds:[]};information.push(...retired.notes);
+    const protectedPeers=peers.filter(peer=>peer.owner==='user'||peer.host==='claude');
+    const retired=options.purge?await retireUnconfirmedContainers(home,{protectedPeers:protectedPeers.map(peer=>peer.id),protectedEndpoints:protectedPeers.flatMap(peer=>store?.endpoints(peer.id)??[])}):{notes:[],peerIds:[]};information.push(...retired.notes);
     if(store)store.archiveRoomsForCleanup();
+    const heldClaude=new Set<string>();
     for(const peer of peers.filter(value=>value.owner==='nxbridge'))try{
       if(retired.peerIds.includes(peer.id)){store?.deactivate(peer.id);store?.updatePeer(peer.id,{state:'offline'});continue;}
       if(peer.host==='claude'){
@@ -82,7 +86,10 @@ export async function releaseOwnedOfflineStatus(home:string,config:BridgeConfig,
         if(known)await claude.release(peer);
       }else{const endpoint=store?.endpoint(peer.id)??store?.endpoints(peer.id).filter(value=>value.mode==='app-server').sort((a,b)=>b.seenAt-a.seenAt)[0];if(endpoint)await codex.release(peer,endpoint);}
       store?.deactivate(peer.id);store?.updatePeer(peer.id,{state:'offline'});
-    }catch(error){notes.push(`${peer.name} 回收未完成：${describeError(error)}`);}
+    }catch(error){
+      if(peer.host==='claude')heldClaude.add(peer.id);
+      notes.push(`${peer.name} 回收未完成：${describeError(error)}`);
+    }
     try{
       const note=await codex.releaseRuntime(peers.filter(value=>value.owner==='user').flatMap(value=>store?.endpoints(value.id)??[]),undefined,
         peers.filter(value=>value.owner==='nxbridge'),{offlineCreation:runtime=>{
@@ -101,7 +108,13 @@ export async function releaseOwnedOfflineStatus(home:string,config:BridgeConfig,
         }});
       if(note)notes.push(note);
     }catch(error){notes.push('托管 App Server 回收未完成：'+describeError(error));}
-    for(const record of ownedProcesses(home).records.filter(value=>!value.releasedToUser&&['host-control','proxy','claude-worker','claude-child','test-daemon'].includes(value.role)&&(!value.peerId||!peers.some(peer=>peer.id===value.peerId&&peer.owner==='user'))))try{await releaseOwnedProcess(record);}catch(error){notes.push(`自有进程 ${record.identity.pid} 回收未完成：${describeError(error)}`);}
+    const nativeProofs=bindings.filter(binding=>binding.releasedToUser||heldClaude.has(binding.peerId));
+    const protectedProcess=(value:ReturnType<typeof ownedProcesses>['records'][number])=>
+      !!value.peerId&&(heldClaude.has(value.peerId)||peers.some(peer=>peer.id===value.peerId&&peer.owner==='user'))||
+      nativeProofs.some(binding=>binding.id===value.proof.launchId||!predatesLinuxBoot(binding.bootId)&&[binding.native,binding.supervisor].some(identity=>
+        identity?.pid===value.identity.pid&&identity.startedAt===value.identity.startedAt));
+    for(const record of ownedProcesses(home).records.filter(value=>!value.releasedToUser&&['host-control','proxy','claude-worker','claude-child','test-daemon'].includes(value.role)&&!protectedProcess(value)))
+      try{await releaseOwnedProcess(record);}catch(error){notes.push(`自有进程 ${record.identity.pid} 回收未完成：${describeError(error)}`);}
     const remaining=ownedProcesses(home);notes.push(...remaining.notes);
     for(const record of remaining.records)if(!record.releasedToUser&&await ownedRecordState(record)!=='dead')notes.push(`保留进程 ${record.identity.pid}/${record.identity.startedAt}：归属证据位于 ${processRegistryDirectory(home)}，请从外部终端重试卸载。`);
   }finally{codex.close();claude.close();store?.close();}
@@ -129,9 +142,14 @@ export async function pruneProcessOwnership(home:string,purge=false):Promise<{di
         else notes.push(`保留 Claude ${binding.peerId} 的恢复回执观察记录：回执未证明进程归属，也未作为停止依据。`);
         continue;
       }
+
+      if(binding.phase==='bound'&&!binding.releasedToUser){
+        notes.push(`保留 Claude ${binding.peerId} 的启动归属：尚未通过原生清单核验预约已经停止。`);
+        continue;
+      }
       if(predatesLinuxBoot(binding.bootId))continue;
       const records=ownedProcesses(home).records.filter(value=>value.peerId===binding.peerId);
-      if(!records.length&&(binding.releasedToUser&&purge||binding.phase==='bound'&&binding.native&&await ownedProcessState(binding.native)==='dead'))forgetNativeOwnership(binding);
+      if(!records.length&&binding.releasedToUser&&purge)forgetNativeOwnership(binding);
       else notes.push(`保留 Claude ${binding.peerId} 的启动归属：${binding.phase==='intent'?'启动结果尚未核验':'仍有对应进程或用户窗口'}。`);
     }catch(error){notes.push(`Claude ${binding.peerId} 的归属清理未完成：${describeError(error)}`);}
   }

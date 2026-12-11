@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
@@ -9,8 +10,13 @@ import { registration } from './support/registration.js';
 import { recordFixtureLaunch } from './support/native-launch.js';
 import { formatPairInventory, resolvePairMember } from '../app/commands/pair-command.js';
 import { pairLoss, pairLossKey } from '../broker/pairing/pair-loss.js';
-import { pairLossView, refreshRestoreObservations, restorableOwnedPartner, restoreState, partnerConfigHome } from '../broker/pairing/pair-restore.js';
-import { forgetNativeOwnership, nativeOwnership } from '../process/owned-native.js';
+import { ownedPartnerRestoreState, pairLossView, refreshRestoreObservations, restorableOwnedPartner, restoreState, partnerConfigHome } from '../broker/pairing/pair-restore.js';
+import { forgetNativeOwnership, nativeOwnership, saveNativeOwnership } from '../process/owned-native.js';
+import type {ClaudeAdapter} from '../hosts/claude/adapter.js';
+import {claudeChildFile} from '../hosts/claude/claude-child.js';
+import {currentLinuxBootId} from '../process/owned-processes.js';
+import {processIdentity} from '../process/process.js';
+import {atomicJson} from '../shared/files.js';
 import {BridgeError} from '../shared/errors.js';
 import {type PluginHost as Host,type Peer} from '../types.js';
 import { listenBroker } from '../ipc/ipc.js';
@@ -131,6 +137,133 @@ test('普通切换回收 Claude 前保存原启动来源，无删除凭据也能
   const saved=f.store.setting<any>('managedLaunchProof:'+f.c.id);assert.equal(saved.nativeLaunchId,ownership.id);assert.equal(saved.configHome,ownership.configHome);
   assert.equal(nativeOwnership(f.broker.home,f.c.id),undefined);
   await f.broker.dispatch('pair',{claude:f.c.id,codex:f.x.id,replace:true});assert.equal(f.store.peer(f.c.id).sessionId,f.c.sessionId);assert.equal(f.store.setting('managedLaunchProof:'+f.c.id),undefined);
+});
+
+for(const change of ['原后台退出后恢复','托管子进程退出后恢复','确认前接管','后继进程先登记','同进程切换会话','没有退出确认','已绑定外部窗口'] as const)
+test('Claude 退役只结算已确认退出的自有窗口租约：'+change,async t=>{
+  const f=fixture(t),{broker,store,c,x}=f,home=broker.home,life=lifecycle(broker);
+  history(f,c);
+  const source=store.bindings.current(c.id)!,receipt=nativeOwnership(home,c.id)!;
+  const identity=await processIdentity(process.pid);
+  if(change==='托管子进程退出后恢复'){
+    forgetNativeOwnership(receipt);
+    mkdirSync(path.dirname(claudeChildFile(home,c.id)),{recursive:true});
+    atomicJson(claudeChildFile(home,c.id),{version:1,peerId:c.id,sessionId:c.sessionId,cwd:c.cwd,configHome:home,address:'child-fixture',
+      phase:'active',hasSession:true,updatedAt:Date.now(),launchId:'fixture-worker',bootId:currentLinuxBootId(),worker:identity,
+      native:{...identity,pid:source.pid,startedAt:source.procStart}});
+  }else saveNativeOwnership({...receipt,handle:'fixture-native',native:{pid:source.pid,startedAt:source.procStart}});
+  store.updatePeer(c.id,{state:'ready'});
+  if(change==='已绑定外部窗口'){
+    const endpoint=store.endpoint(c.id)!;
+    store.adopt(c.id,registration('claude',c.sessionId!,{endpoint:{...endpoint,epoch:'live-foreground',procStart:identity.startedAt,
+      nativeSession:{interactive:true,userSurface:'desktop'}}}));
+    assert.equal(store.endBoundContext(store.bindings.current(c.id)!,'unknown',Date.now()),true);
+  }
+  store.pair(c.id,x.id);
+  const next=store.register(registration('claude','next-window'));
+  const adapter=f.claude as unknown as ClaudeAdapter;
+  const discover=adapter.discover.bind(adapter);
+  adapter.discover=async sid=>{
+    const input=await discover(sid);return input&&{...input,endpoint:{...input.endpoint,configHome:home,procStart:identity.startedAt,epoch:'restored-generation'}};
+  };
+  let accepted=false,released=false;
+  adapter.release=async(target,_beforeStop,control)=>{
+    released=true;
+    assert.equal(control?.generation?.peerId,c.id);
+    assert.equal(control?.generation?.native?.startedAt,source.procStart);
+    assert.equal(target.sessionId,c.sessionId);control!.guard();
+    if(control?.generation?.kind==='native'){
+      assert.equal(ownedPartnerRestoreState(store,store.peer(c.id)),'unverified','没有 SessionEnd 时也保留原生退役围栏');
+      assert.throws(()=>store.pair(c.id,x.id,true),{code:'peer_releasing'});
+      assert.throws(()=>store.adopt(c.id,registration('claude',c.sessionId!)),{code:'peer_releasing'});
+    }
+    assert.equal(store.endBoundContext(source,'unknown',Date.now()),true);
+    assert.equal(ownedPartnerRestoreState(store,store.peer(c.id)),'unverified','退出确认之前仍须保留恢复围栏');
+    if(change==='确认前接管')store.updatePeer(c.id,{owner:'user',state:'ready'});
+    if(change==='后继进程先登记'||change==='同进程切换会话'){
+      const newNative=change==='后继进程先登记';
+      const sessionId=newNative?target.sessionId!:'different-session';
+      const endpoint={...store.endpoint(c.id)!,...(newNative?{procStart:identity.startedAt}:{}),epoch:'new-route'};
+      store.adopt(c.id,registration('claude',sessionId,{state:'ready',contextStart:true,boundaryStartedAt:Date.now(),endpoint}));
+      if(newNative)assert.notEqual(store.bindings.current(c.id)?.epoch,source.epoch);
+    }
+    if(change==='没有退出确认')return;
+    control!.settled!(control?.generation?.kind==='native'?{native:control.generation.native,recordIds:[]}:undefined);accepted=true;
+  };
+  adapter.cleanupNativeRetirement=()=>{};
+  if(change==='原后台退出后恢复')store.setSetting('implicitPartner:'+x.id,{peerId:c.id,sessionId:x.sessionId,creationPending:true});
+  await broker.dispatch('pair',{claude:next.id,codex:x.id,replace:true});await life.waitForRelease(c.id);
+  const current=store.bindings.current(c.id);
+  if(change==='原后台退出后恢复'||change==='托管子进程退出后恢复'){
+    assert.equal(accepted,true);assert.equal(current,undefined);assert.equal(store.bindings.get(source.key)?.active,false);
+    assert.equal(store.endpoint(c.id),undefined);assert.equal(store.peer(c.id).state,'offline');
+    assert.equal(store.setting('implicitPartner:'+x.id),undefined);
+    assert.equal(ownedPartnerRestoreState(store,store.peer(c.id)),'resumable');
+    assert.equal(store.endBoundContext(source,'switch',Date.now()),false,'退出结算后的旧结束回调不能激活租约');
+    const inventory=await broker.dispatch('pair.inventory',{}) as Parameters<typeof resolvePairMember>[0];
+    const claude=resolvePairMember(inventory,'claude',c.sessionId!),codex=resolvePairMember(inventory,'codex',x.sessionId!);
+    const restored=await broker.dispatch('pair',{claude,codex,replace:true}) as {restored_members:{member_id:string;session_id:string}[]};
+    assert.equal(restored.restored_members[0]?.member_id,c.id);assert.equal(restored.restored_members[0]?.session_id,c.sessionId);
+    assert.equal(store.pairFor(x.id)?.claude,c.id);
+    assert.equal(store.endBoundContext(source,'switch',Date.now()),false,'旧代次不能结束恢复后的窗口');
+    assert.equal(store.bindings.current(c.id)?.transitioning,false);
+  }else{
+    assert.ok(current?.active);assert.ok(store.endpoint(c.id));assert.equal(store.peer(c.id).state,'ready');
+    if(change==='没有退出确认'){
+      assert.equal(current.transitioning,true);
+      assert.match(life.retirements()[c.id]?.error??'',/尚未确认.*退出/);
+    }
+    if(change==='已绑定外部窗口'){
+      assert.equal(released,false);assert.equal(current.procStart,identity.startedAt);
+      assert.equal(ownedPartnerRestoreState(store,store.peer(c.id)),'unverified');
+    }
+  }
+});
+
+test('Claude 退役结算后清理失败可跨调用继续，未二次提交停止或开放原会话',async t=>{
+  const f=fixture(t),{broker,store,c,x}=f,life=lifecycle(broker),source=store.bindings.current(c.id)!;
+  history(f,c);
+  const proof=nativeOwnership(broker.home,c.id)!;
+  saveNativeOwnership({...proof,handle:'2f173bb0',native:{pid:source.pid,startedAt:source.procStart}});
+  const adapter=f.claude as unknown as ClaudeAdapter;
+  let stops=0,cleanups=0;
+  adapter.release=async(_peer,_before,control)=>{
+    stops++;control?.guard();
+    control?.settled?.({native:{pid:source.pid,startedAt:source.procStart},recordIds:[]});
+  };
+  adapter.cleanupNativeRetirement=()=>{
+    if(++cleanups===1)throw Error('隔离夹具：结算后清理中断');
+    forgetNativeOwnership(proof);
+  };
+  const pair=store.pair(c.id,x.id);store.unpair(pair.id);
+  await life.releaseOwned([c.id]);
+  assert.equal(stops,1);assert.equal(store.bindings.current(c.id),undefined);
+  assert.ok(store.claudeRetirement(c.id)?.settled);
+  assert.equal(ownedPartnerRestoreState(store,store.peer(c.id)),'unverified');
+  assert.throws(()=>store.restorePair(pair.id),{code:'peer_releasing'});
+  const result=await broker.dispatch('runtime.retire',{peer_id:c.id}) as {released:boolean};
+  assert.equal(result.released,true);assert.equal(stops,1);assert.equal(cleanups,2);
+  assert.equal(store.claudeRetirement(c.id),undefined);
+});
+
+test('同一配置目录与 SID 的死亡端点不阻止 Claude 退役，仍保留它的观察记录',async t=>{
+  const f=fixture(t),{broker,store,c,x}=f,life=lifecycle(broker),source=store.bindings.current(c.id)!;
+  const proof=nativeOwnership(broker.home,c.id)??{version:1 as const,id:randomUUID(),peerId:c.id,home:broker.home,
+    configHome:broker.home,sessionId:c.sessionId!,createdAt:Date.now(),phase:'bound' as const};
+  saveNativeOwnership({...proof,handle:'2f173bb0',native:{pid:source.pid,startedAt:source.procStart}});
+  const other=store.register(registration('claude',c.sessionId!,{endpoint:{
+    mode:'claude-inbox',epoch:'旧用户窗口',address:'other',configHome:broker.home,pid:2147483646,procStart:'1',
+  }}));
+  assert.notEqual(other.id,c.id);
+  const adapter=f.claude as unknown as ClaudeAdapter;
+  adapter.release=async(_peer,_before,control)=>{
+    control!.guard();control!.settled?.({native:{pid:source.pid,startedAt:source.procStart},recordIds:[]});
+  };
+  adapter.cleanupNativeRetirement=()=>{};
+  const pair=store.pair(c.id,x.id);store.unpair(pair.id);
+  assert.deepEqual(await life.releaseOwned([c.id]),[]);
+  assert.equal(store.claudeRetirement(c.id),undefined);
+  assert.equal(store.endpoint(other.id)?.active,true);
 });
 
 for(const host of ['codex','claude'] as Host[])for(const entry of ['picker','rpc','restore'] as const)test('恢复已提交后启动失败仍返回原配对与消息回执：'+host+'/'+entry,async t=>{

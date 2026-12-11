@@ -38,6 +38,7 @@ export interface SessionBinding extends WindowIdentity {
   contextStartFloorAt?: number;
   contextEndAt?: number;
   contextRecoveryStartedAt?: number;
+  contextFirstStartedAt?: number;
 }
 
 export interface ContextRotation {
@@ -214,6 +215,7 @@ export interface BridgeConfig {
   codexBinary?: string;
   claudeBinary?: string;
   agyBinary?: string;
+  agyCommand?: string[];
   codexHome?: string;
   claudeHome?: string;
   codexCommand?: string[];

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fixture } from './support/broker-fixture.js';
 import { daemonDelivery } from '../broker/delivery/delivery-guidance.js';
-import { formatStatus } from '../integration/mcp/presentation.js';
+import { formatStatus, providerStatusText } from '../integration/mcp/presentation.js';
+import {restartPauseStatus} from '../hosts/codex/codex-hook-text.js';
+import { providerCause } from '../shared/provider-cause.js';
 import { MOD_REVISION } from '../mod-revision.js';
 
 test('用户提交旧式配对草稿后，后续配对检查失败仍返回原消息回执',async t=>{
@@ -69,6 +71,36 @@ test('status 文本：模型服务挡住 Codex 时显示原因而不是原因未
   assert.match(formatStatus({paired:true,self:{id:'c',host:'claude',name:'Claude',state:'ready'},partner:partner(false),pending:0,questions:0}),/原因未知/);
 });
 
+test('模型服务原因移到共用模块后，状态里的中文一字不变；英文逐项对应',()=>{
+
+  const before=(r:any)=>{
+    const code=r.statusCode?`返回 ${r.statusCode}`:'';
+    return r.kind==='auth'?`模型服务拒绝了登录凭据（${code||'认证失败'}）`:r.kind==='quota'?`模型服务限流或额度不足（${code||'限流'}）`:r.kind==='timeout'?'模型服务请求超时':r.kind==='network'?'连不上模型服务':r.kind==='request'?'模型请求失败':r.statusCode>=500?`模型服务暂时不可用（${code}）`:`模型服务拒绝了请求（${code||'请求失败'}）`;
+  };
+  const at=Date.parse('2026-11-09T07:28:00Z'),clock=new Date(at).toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit'});
+  for(const kind of [undefined,'auth','quota','timeout','network','request','http','other'])for(const statusCode of [undefined,0,null,401,403,404,429,499,500,503,'503']){
+    const r={kind,statusCode} as any;
+    assert.equal(providerCause(r).zh,before(r),JSON.stringify(r));
+    for(const state of ['retrying','failed']){
+      const next=kind==='auth'?'需要你检查 Codex 的登录或密钥':'等服务恢复，或到供应商那边查看';
+      assert.equal(providerStatusText({modelRequest:{...r,state,at,blocking:true}}),state==='failed'?`这一轮已停止：${before(r)}，最近一次 ${clock}；${next}`:`在等模型服务：${before(r)}，正在自动重试，最近一次 ${clock}；${next}`);
+    }
+  }
+  const table:[Parameters<typeof providerCause>[0],string,string][]=[
+    [{kind:'auth'},'模型服务拒绝了登录凭据（认证失败）','model service rejected the credentials (auth failed)'],
+    [{kind:'auth',statusCode:401},'模型服务拒绝了登录凭据（返回 401）','model service rejected the credentials (401)'],
+    [{kind:'quota'},'模型服务限流或额度不足（限流）','model service rate-limited or out of quota (rate limit)'],
+    [{kind:'quota',statusCode:429},'模型服务限流或额度不足（返回 429）','model service rate-limited or out of quota (429)'],
+    [{kind:'timeout'},'模型服务请求超时','model service request timed out'],
+    [{kind:'network'},'连不上模型服务',"can't reach the model service"],
+    [{kind:'request',statusCode:500},'模型请求失败','model request failed'],
+    [{kind:'http',statusCode:503},'模型服务暂时不可用（返回 503）','model service temporarily unavailable (503)'],
+    [{statusCode:404},'模型服务拒绝了请求（返回 404）','model service refused the request (404)'],
+    [{},'模型服务拒绝了请求（请求失败）','model service refused the request (request failed)'],
+  ];
+  for(const [input,zh,en] of table)assert.deepEqual(providerCause(input),{zh,en},JSON.stringify(input));
+});
+
 test('status 文本：子代理已做完但没法确认主线程接着处理时写出原因，不说成没处理',()=>{
   const partner=(childCompletions?:any)=>({id:'x',host:'codex',name:'Codex',state:'ready',...(childCompletions?{childCompletions}:{})});
   const text=formatStatus({paired:true,self:{id:'c',host:'claude',name:'Claude',state:'ready'},partner:partner({unconfirmed:1,needsWake:1,awaitingContext:1,batchId:'b',hold:{batchId:'b',reason:'唤醒次数已用完，自动尝试已停止'}}),pending:0,questions:0});
@@ -98,6 +130,10 @@ test('status 文本：后台 Codex 重启没完成时写明原因，服务档位
   assert.match(text({pause_detail:{code:'service_tier_mismatch',saved:'standard',live:'fast'}}),/服务档位和原来对不上（原来 standard，现在 fast），为免改用别的档位已暂停投递，消息已保留/);
   assert.match(text({pause_detail:{code:'service_tier_unverified'}}),/没能确认服务档位和原来一致/);
   assert.match(text({}),/后台 Codex 的重启没有完整完成，已暂停投递，消息已保留/);
+  const command='nxbridge open codex --member x',blocked=restartPauseStatus({code:'service_tier_mismatch',saved:'standard',live:'fast'},command);
+  assert.match(blocked.zh,/原来 standard，现在 fast.*在独立终端运行 nxbridge open codex --member x/);
+  assert.match(blocked.en,/was standard, now fast.*nxbridge open codex --member x/);
+  assert.doesNotMatch(restartPauseStatus().en,/automatically|nxbridge (?:restart|open)/);
   assert.doesNotMatch(formatStatus({paired:true,self:{id:'c',host:'claude',name:'Claude',state:'ready'},partner:{id:'x',host:'codex',name:'Codex',state:'ready'},pending:0,questions:0}),/重启/);
 });
 

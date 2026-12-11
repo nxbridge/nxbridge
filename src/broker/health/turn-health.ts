@@ -3,6 +3,7 @@ import type { RpcMessage } from '../../ipc/rpc.js';
 import {codexImageRejection, type ModelRequestStatus} from '../../hosts/codex/codex-model-request.js';
 import type {ImageAdmissionRejection} from '../../shared/image-admission.js';
 import { redactDiagnosticText } from '../../shared/diagnostic-redaction.js';
+import type {ResetEvidence} from '../../hosts/provider-reset-signals.js';
 
 const nativeError=(value:unknown,limit:number)=>typeof value==='string'?redactDiagnosticText(value).slice(0,limit):undefined;
 
@@ -35,6 +36,10 @@ export interface TurnHealth {
   progressEvidence?:boolean;
   deliveryTurn?:DeliveryTurnEvidence;
   nativeStartedAt?:number;
+  providerReset?:ResetEvidence;
+  providerResetDisqualified?:true;
+  providerFailureKind?:'rate_limit'|'billing_error';
+  claudeRateLimits?:{at:number;windows:{type:string;percentUsed:number;resetsAt?:string}[]};
 }
 export function currentHealthIssue(value:TurnHealth,now=Date.now()):TurnHealth{
   if(value.nativeIssue&&(now-value.nativeIssue.at>15*60*1000||value.nativeIssue.kind==='tool_failed'&&value.state==='ready'&&value.completion!=='failed')){const result={...value};delete result.nativeIssue;return result;}

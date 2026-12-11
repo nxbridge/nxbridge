@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {ProviderPauses} from '../broker/health/provider-pause.js';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -78,7 +79,10 @@ const cleanupAll=()=>{
 };
 process.on('exit',cleanupAll);
 const send = data => process.stdout.write(JSON.stringify({jsonrpc:'2.0', ...data})+'\n');
-const finish = stopReason => send({id:promptId,result:{stopReason}});
+const finish = stopReason => {
+  if(stopReason==='end_turn')send(update('agent_message_chunk',{content:{type:'text',text:'fixture completed'}}));
+  send({id:promptId,result:{stopReason}});
+};
 const inbound = (requestId,method,params) => send({id:requestId,method,params:{sessionId:id,...params}});
 const nativePermission=(requestId,sessionId=id)=>inbound(requestId,'session/request_permission',{
   sessionId,toolCall:{toolCallId:'startup-option',title:'打开时确认'},options:[{optionId:'once',name:'仅本次允许',kind:'allow_once'}],
@@ -190,10 +194,12 @@ createInterface({input:process.stdin}).on('close',cleanupAll).on('line', line =>
         options:[{optionId:'once',name:'仅本次允许',kind:'allow_once'},{optionId:'deny',name:'拒绝',kind:'reject_once'}],
       });
       else if (mode==='background'||mode==='background-exits'&&promptCount===1) {
+        send(update('agent_message_chunk',{content:{type:'text',text:'fixture completed'}}));
         batch({id:promptId,result:{stopReason:'end_turn'}},update('tool_call',{toolCallId:'background'}),
           update('tool_call_update',{toolCallId:'unrelated',status:'completed'}),
           update('tool_call_update',{toolCallId:'background',status:null,title:'display patch'}));
       } else if (mode==='trailing-updates') {
+        send(update('agent_message_chunk',{content:{type:'text',text:'fixture completed'}}));
         batch({id:promptId,result:{stopReason:'end_turn'}},update('agent_thought_chunk',{content:{type:'text',text:'late display'}}),
           update('tool_call',{toolCallId:'terminal',status:'completed'}),
           update('tool_call_update',{toolCallId:'terminal',status:'failed'}));
@@ -233,6 +239,7 @@ createInterface({input:process.stdin}).on('close',cleanupAll).on('line', line =>
           send(update('tool_call_update',{toolCallId:'private-tool-id',status:'completed',rawOutput:'private-log'}));
           break;
         case 'complete':
+          send(update('agent_message_chunk',chunk));
           batch({id:promptId,result:{stopReason:'end_turn'}},update('agent_message_chunk',chunk));
           break;
         case 'disconnect': process.exit(0);
@@ -402,7 +409,7 @@ test('AGY 在本轮新鲜用量达到阈值且原生命令仍可用时只请求�
   const {route}=await adapter.openOwned({...f.input,env:isolatedAgyEnv(f.input.cwd)});
   assert.equal(await adapter.compactIdle(route,()=>true),undefined);
   await adapter.sendOwned(route,prompt([]));
-  assert.deepEqual(await adapter.compactIdle(route,()=>true),{state:'observed',stopReason:'end_turn'});
+  assert.deepEqual(await adapter.compactIdle(route,()=>true),{state:'observed',stopReason:'end_turn',producedOutput:false});
   assert.equal(adapter.contextRecoveryNeeded(route),true);
   assert.equal(await adapter.compactIdle(route,()=>true),undefined);
   assert.deepEqual(f.messages().filter(value=>value.method==='session/prompt').map(value=>value.params.prompt),[
@@ -438,7 +445,7 @@ test('AGY 压缩不代发权限表单，未知结果保留同会话恢复标记�
   const permitted=await a.openOwned({...permission.input,env:isolatedAgyEnv(permission.input.cwd)});
   a.activateOwned(permitted.route);
   await a.sendOwned(permitted.route,prompt([]));
-  assert.deepEqual(await a.compactIdle(permitted.route,()=>true),{state:'observed',stopReason:'cancelled'});
+  assert.deepEqual(await a.compactIdle(permitted.route,()=>true),{state:'observed',stopReason:'cancelled',producedOutput:false});
   assert.equal(shown,0);
   assert.deepEqual(permission.messages().find(value=>value.id==='compact-permission')?.result,{outcome:{outcome:'cancelled'}});
   const f=fixture(t,['compact-unknown','normal']),adapter=f.adapter(),input={...f.input,env:isolatedAgyEnv(f.input.cwd)};
@@ -502,6 +509,27 @@ function roomFixture(t:TestContext,modes:string[],options:Partial<AgyRoomPorts>=
   };
   return{...f,store,config,adapter,runtime,pair,promote,send,held};
 }
+
+test('状态起点在 Gemini 重复放行期间保留，旧等待不补时间',t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000});
+  const f=roomFixture(t,[]),membership=f.promote(f.pair('visibility'));
+  const {peerId:memberId,id:membershipId,roomId}=membership,key='agyRoomStatus:'+memberId;
+  f.store.updatePeer(memberId,{sessionId:'现有会话'});
+  f.runtime.resumeDelivery(memberId);
+  assert.equal(f.runtime.status(roomId)?.since,1000);
+  t.mock.timers.tick(180_000);
+  f.runtime.resumeDelivery(memberId);
+  assert.equal(f.runtime.status(roomId)?.since,1000);
+  f.store.setSetting(key,{state:'held',memberId,membershipId,code:'agy_recovery_resetting'});
+  f.runtime.resumeDelivery(memberId);
+  assert.equal(f.runtime.status(roomId)?.since,undefined);
+  f.store.updatePeer(memberId,{enabled:false});
+  f.runtime.poll();
+  assert.equal(f.runtime.status(roomId)?.since,undefined);
+  f.store.updatePeer(memberId,{enabled:true});
+  f.runtime.resumeDelivery(memberId);
+  assert.equal(f.runtime.status(roomId)?.since,181_000);
+});
 
 test('AGY 房间只读取当前 ACP 轮次的进度，不唤醒成员或保存原生内容',async t=>{
   let wakes=0,route:AgyRoute|undefined;
@@ -718,14 +746,14 @@ test('协商 ACP 版本和图片能力，收窄为明确支持的内容', async 
 
 test('ACP 图片服务拒绝与已有活动的异常保守保留，只有确定的协议拒绝说明原文未处理',async t=>{
   for(const [mode,expected] of [
-    ['image-rejected',{state:'unknown',code:'agy_rpc_-32000',recoveryPossible:true,imageRejection:{status:415}}],
+    ['image-rejected',{state:'unknown',code:'agy_rpc_-32000',producedOutput:false,recoveryPossible:true,imageRejection:{status:415}}],
     ['invalid-params',{state:'not_processed',code:'agy_rpc_-32602'}],
     ['missing-method',{state:'not_processed',code:'agy_rpc_-32601'}],
-    ['invalid-with-update',{state:'unknown',code:'agy_rpc_-32602',recoveryPossible:true}],
-    ['session-absent',{state:'unknown',code:'agy_rpc_-32002',recoveryPossible:true}],
-    ['bare-server-error',{state:'unknown',code:'agy_rpc_-32000',recoveryPossible:true}],
-    ['auth-prompt',{state:'unknown',code:'agy_login_required',retryReady:true}],
-    ['quota-with-tool',{state:'unknown',code:'agy_quota'}],
+    ['invalid-with-update',{state:'unknown',code:'agy_rpc_-32602',producedOutput:true,recoveryPossible:true}],
+    ['session-absent',{state:'unknown',code:'agy_rpc_-32002',producedOutput:false,recoveryPossible:true}],
+    ['bare-server-error',{state:'unknown',code:'agy_rpc_-32000',producedOutput:false,recoveryPossible:true}],
+    ['auth-prompt',{state:'unknown',code:'agy_login_required',producedOutput:false,retryReady:true,providerError:{code:'agy_login_required',upstreamStatus:'UNAUTHENTICATED',model:'gemini-a'}}],
+    ['quota-with-tool',{state:'unknown',code:'agy_quota',producedOutput:true,providerError:{code:'agy_quota',upstreamStatus:'RESOURCE_EXHAUSTED',model:'gemini-a'}}],
   ] as const){
     const f=fixture(t,[mode]);
     const adapter=f.adapter(),{route}=await adapter.openOwned(f.input),receipts:AgyPromptReceipt[]=[];
@@ -770,8 +798,8 @@ test('同一轮独占发送，原生权限和表单保留原窗口与选项，�
   }), {code: 'agy_invalid_native_decision'});
   await a.answerNative(route, question.requestKey, {beforeSubmit, receipt,
     decision:{kind:'form',action:'accept',content:{choice:'b',count:2}}});
-  assert.deepEqual(await sending, {state:'observed',stopReason:'end_turn'});
-  assert.deepEqual(receipts, [{state:'submitted'},{state:'observed',stopReason:'end_turn'}]);
+  assert.deepEqual(await sending, {state:'observed',stopReason:'end_turn',producedOutput:true});
+  assert.deepEqual(receipts, [{state:'submitted'},{state:'observed',stopReason:'end_turn',producedOutput:true}]);
   assert.equal(f.count('session/prompt'), 1);
   assert.deepEqual(f.messages().find(message => message.method === 'session/prompt')?.params.prompt, [{type:'image',mimeType:'image/png',data:'AQ=='}]);
   await assert.rejects(a.answerNative(route, permission.requestKey, {beforeSubmit,receipt,decision:{kind:'permission',outcome:'cancelled'}}),
@@ -976,7 +1004,7 @@ test('没有可核验的终止回执时保留结果未知', async t => {
   const f = fixture(t, ['invalid-stop']);
   const a = f.adapter();
   const {route} = await a.openOwned(f.input);
-  assert.deepEqual(await a.sendOwned(route, prompt([])), {state:'unknown',code:'agy_stop_unverified',recoveryPossible:true});
+  assert.deepEqual(await a.sendOwned(route, prompt([])), {state:'unknown',code:'agy_stop_unverified',producedOutput:false,recoveryPossible:true});
   await assert.rejects(a.sendOwned(route, prompt([])), {code:'agy_not_idle'});
   await a.closeOwned(route);
 });
@@ -995,7 +1023,7 @@ test('协调器结算回执失败不抹去原生已结束的证明',async t=>{
 
 test('原生接线只有在工具完结后才能获准恢复，拒绝授权不会消耗机会',async t=>{
   const f=fixture(t,['invalid-stop-active']),a=f.adapter(),{route}=await a.openOwned(f.input);
-  assert.deepEqual(await a.sendOwned(route,prompt([])),{state:'unknown',code:'agy_stop_unverified'});
+  assert.deepEqual(await a.sendOwned(route,prompt([])),{state:'unknown',code:'agy_stop_unverified',producedOutput:true});
   assert.equal(a.heldRecovery(route),'agy_recovery_active_tools');
   assert.equal(await a.recoverHeld(route,()=>assert.fail('还有工具在运行')),false);
   assert.equal(f.count('session/close'),0);
@@ -1011,7 +1039,7 @@ test('有未结算的原生确认请求时不恢复关闭，也不代答',async 
   const request=pendingValue<AgyNativeRequest>(),f=fixture(t,['invalid-stop-private'],{nativeRequest:value=>request.resolve(value)}),a=f.adapter();
   const {route}=await a.openOwned(f.input);
   a.activateOwned(route);
-  assert.deepEqual(await a.sendOwned(route,prompt([])),{state:'unknown',code:'agy_stop_unverified'});
+  assert.deepEqual(await a.sendOwned(route,prompt([])),{state:'unknown',code:'agy_stop_unverified',producedOutput:false});
   const pending=await request.promise;
   assert.equal(await a.recoverHeld(route,()=>assert.fail('还在等用户确认')),false);
   assert.equal(f.count('session/close'),0);
@@ -1023,7 +1051,7 @@ test('有未结算的原生确认请求时不恢复关闭，也不代答',async 
 
 test('缺少原生关闭能力时保留等待，明确断开后的原生恢复仍使用旧会话',async t=>{
   const f=fixture(t,['invalid-stop-no-close','normal']),a=f.adapter(),{route}=await a.openOwned(f.input);
-  assert.deepEqual(await a.sendOwned(route,prompt([])),{state:'unknown',code:'agy_stop_unverified'});
+  assert.deepEqual(await a.sendOwned(route,prompt([])),{state:'unknown',code:'agy_stop_unverified',producedOutput:false});
   assert.equal(a.heldRecovery(route),'agy_recovery_close_unsupported');
   assert.equal(await a.recoverHeld(route,()=>assert.fail('宿主未声明关闭能力')),false);
   assert.equal(f.count('session/close'),0);
@@ -1040,7 +1068,7 @@ test('自动恢复机会由已核验的新轮次重新启用',async t=>{
   assert.equal(await a.recoverHeld(route,()=>{}),true);
   const {route:next}=await a.openOwned({...f.input,intent:'resume',expectedSessionId:route.sessionId});
   assert.equal((await a.sendOwned(next,prompt([]))).state,'observed');
-  assert.deepEqual(await a.sendOwned(next,prompt([])),{state:'unknown',code:'agy_stop_unverified',recoveryPossible:true});
+  assert.deepEqual(await a.sendOwned(next,prompt([])),{state:'unknown',code:'agy_stop_unverified',producedOutput:false,recoveryPossible:true});
   assert.equal(await a.recoverHeld(next,()=>{}),true);
   assert.equal(f.count('session/close'),2);
 });
@@ -1053,7 +1081,8 @@ for(const alreadyUsed of [false,true])test(`配额错误不改变此前的恢复
     assert.equal(await a.recoverHeld(route,()=>{}),true);
     ({route}=await a.openOwned({...f.input,intent:'resume',expectedSessionId:route.sessionId}));
   }
-  assert.deepEqual(await a.sendOwned(route,prompt([])),{state:'unknown',code:'agy_quota',retryReady:true});
+  assert.deepEqual(await a.sendOwned(route,prompt([])),{state:'unknown',code:'agy_quota',retryReady:true,producedOutput:false,
+    providerError:{code:'agy_quota',upstreamStatus:'RESOURCE_EXHAUSTED',model:'gemini-a'}});
   assert.equal((await a.sendOwned(route,prompt([]))).state,'unknown');
   assert.equal(a.heldRecovery(route),alreadyUsed?'agy_recovery_already_used':'available');
   await a.closeOwned(route);
@@ -1076,7 +1105,7 @@ test('取消与待提交的人类审批相遇时只提交取消结果', async t 
   await a.cancelOwned(route);
   claim.resolve(true);
   await assert.rejects(allow, {code:'agy_native_stale'});
-  assert.deepEqual(await sending, {state:'observed',stopReason:'cancelled'});
+  assert.deepEqual(await sending, {state:'observed',stopReason:'cancelled',producedOutput:false});
   const responses = f.messages().filter(message => message.id === 'permission');
   assert.deepEqual(responses.map(message => message.result), [{outcome:{outcome:'cancelled'}}]);
   await a.closeOwned(route);
@@ -2814,7 +2843,7 @@ for(const provider of [false,true])test(provider?'配额拒绝后同一连接按
   const began=Date.now();f.runtime.poll();
   await until(()=>!!f.runtime.status(p.pair.id)?.nextAt);
   const status=f.runtime.status(p.pair.id)!;
-  assert.equal(status.state,'ready');
+  assert.equal(status.state,provider?'held':'ready');
   assert.equal(status.code,provider?'agy_quota':'agy_rpc_-32602');
   assert.ok(status.nextAt!>=began+(provider?120000:5000));
   assert.match(status.status_text!.en,/auto-retry/);
@@ -2823,7 +2852,9 @@ for(const provider of [false,true])test(provider?'配额拒绝后同一连接按
   const work=provider?f.send(p.c,p.pair.id,'new work'):first;
   f.runtime.poll();
   assert.equal(f.count('session/prompt'),1);
-  f.store.setSetting('agyRoomStatus:'+agy.peerId,{...status,nextAt:0});
+  const {providerPause,...runtimeStatus}=status;
+  if(providerPause)new ProviderPauses(f.store).setMember(agy.peerId,{...providerPause,resumeAt:0});
+  else f.store.setSetting('agyRoomStatus:'+agy.peerId,{...runtimeStatus,nextAt:0});
   await until(()=>{
     f.runtime.poll();
     return f.store.rooms.deliveryFor(work.id,agy.peerId)?.state==='contextObserved';
@@ -3040,7 +3071,7 @@ test('PreInvocation 客户端在认领前已断连时不认领原文也不推进
   assert.equal(f.store.rooms.deliveryFor(mid.id,agy.peerId)?.error,'agy_midturn_unconfirmed');
 });
 
-test('AGY 初始提示在轮次报错或取消后，若 transcript 已落盘 USER_INPUT 则立即收敛为 contextObserved 且不发假告警；缺证据仍保留 unknown',async t=>{
+test('AGY 初始提示落盘证明与执行故障独立结算，取消不发假告警；缺证据仍保留 unknown',async t=>{
   const tmp=temporaryDirectory();
   await ensureHome(tmp.directory);
   const noticeOutcomes:{id:string;state:string}[]=[];
@@ -3093,7 +3124,8 @@ test('AGY 初始提示在轮次报错或取消后，若 transcript 已落盘 USE
   const six=Array.from({length:6},(_,i)=>f.send(p.x,p.pair.id,`incident-msg-${i+1}`));
   f.runtime.poll();
   await until(()=>six.every(m=>f.store.rooms.deliveryFor(m.id,agy.peerId)?.state==='contextObserved')&&f.runtime.status(p.pair.id)?.state==='held');
-  assert.equal(f.held.length,0,'已由 transcript 正向证明的初始提示不得发送假 deliveryHeld 告警');
+  assert.equal(f.held.length,6,'已确认进入上下文的原文仍须单独报告执行故障');
+  assert.ok(f.held.every(item=>item.delivery.state==='contextObserved'&&item.code==='agy_rpc_-32000'));
   assert.ok(noticeOutcomes.some(item=>item.id==='notice-turn-1'&&item.state==='submitted'),'随该批提交的通知同步结算为 submitted');
   assert.equal(f.runtime.status(p.pair.id)?.state,'held','传输报错仍须如实记录 held，不掩盖连接异常');
   for(const m of six){
@@ -3105,7 +3137,7 @@ test('AGY 初始提示在轮次报错或取消后，若 transcript 已落盘 USE
   const cancelledMsg=f.send(pCancel.x,pCancel.pair.id,'cancelled-but-persisted');
   f.runtime.poll();
   await until(()=>f.store.rooms.deliveryFor(cancelledMsg.id,agyCancel.peerId)?.state==='contextObserved'&&f.runtime.status(pCancel.pair.id)?.state==='ready');
-  assert.equal(f.held.length,0,'已落盘的取消轮次初始提示不得发假告警');
+  assert.equal(f.held.length,6,'已落盘的取消轮次初始提示不得新增假告警');
 
 
   writePromptToTranscript=false;
@@ -3402,7 +3434,7 @@ test('review 3f396212 回归：部分 CAS 失败副本在同次 settle 转 unkno
   await until(()=>f.runtime.status(p.pair.id)?.state==='held'&&f.store.rooms.deliveryFor(m1.id,agy.peerId)?.state==='contextObserved');
   assert.equal(f.store.rooms.deliveryFor(m2.id,agy.peerId)?.state,'unknown','未通过 CAS 的同批副本必须在同次 settle 结算为 unknown，绝不滞留 sending');
   assert.equal(f.held.some(h=>h.message.id===m2.id),true);
-  assert.equal(f.held.some(h=>h.message.id===m1.id),false);
+  assert.equal(f.held.find(h=>h.message.id===m1.id)?.delivery.state,'contextObserved','正向副本仅报告执行故障，不降级投递结论');
 
 
 
@@ -3467,6 +3499,7 @@ test('W2b 必选信封回归：post-cutoff 贴近上限首条保留完整正文�
     openOwned:async()=>({route,capabilities:{protocolVersion:1,loadSession:true,resumeSession:false,closeSession:true,images:false},state:'ready' as const,permission:'bypass' as const,transcriptRoot}),
     activateOwned:()=>{},
     ownedProcess:()=>({pid:process.pid,startedAt:'s'}),
+    turnProgress:()=>undefined,
     modelProfile:()=>({model:'gemini-4-neon',effort:'medium'}),
     roomProfile:()=>({model:'gemini-4-neon',effort:'medium'}),
     contextRecoveryNeeded:()=>false,
@@ -3479,8 +3512,8 @@ test('W2b 必选信封回归：post-cutoff 贴近上限首条保留完整正文�
         await input.receipt({state:'unknown',code:'http2_timeout'});
         return{state:'unknown' as const,code:'http2_timeout'};
       }
-      await input.receipt({state:'observed',stopReason:'end_turn'});
-      return{state:'observed' as const,stopReason:'end_turn'};
+      await input.receipt({state:'observed',stopReason:'end_turn',producedOutput:true});
+      return{state:'observed' as const,stopReason:'end_turn',producedOutput:true};
     },
     closeOwned:async()=>true,
     disconnectOwned:async()=>{},

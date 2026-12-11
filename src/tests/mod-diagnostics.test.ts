@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fixture } from './support/broker-fixture.js';
 import { registration } from './support/registration.js';
+import {mod} from '../integration/mod/mod-control.js';
+import {VERSION} from '../version.js';
+import {MOD_REVISION} from '../mod-revision.js';
+import {modDiagnosticsSchema,modReadDiagnosticsSchema} from '../broker/requests/contracts.js';
 
 test('回执与状态拒绝均记录原因；失效租约仍能带回诊断，不能执行原操作',async t=>{
   const {store,broker,x}=fixture(t),input=registration('claude','diagnostic-root',{endpoint:{mode:'claude-inbox',address:'inbox',epoch:'diag',pid:123,procStart:'generation',configHome:path.resolve('/diag')}});
@@ -25,4 +29,19 @@ test('回执与状态拒绝均记录原因；失效租约仍能带回诊断，�
   assert.equal(source.peerId,peer.id);assert.deepEqual(source.trace,trace);
   await broker.dispatch('register',{...input,question_diagnostics:[{...trace[0],body:'不得保存正文'}]});
   assert.equal(store.events(0,1000).filter(e=>e.type==='mod.question_source').length,1);
+});
+
+test('Mod 辅助程序的读取诊断经过真实入口独立存储并展示，不触发回执失败告警',async t=>{
+  const {store,broker,c,x}=fixture(t),pair=store.pair(c.id,x.id),endpoint=store.endpoint(c.id)!;
+  const diagnostic={last_error:{op:'status',code:'helper_start_failed',at:Date.now()}};
+  assert.equal(modReadDiagnosticsSchema.safeParse(diagnostic).success,true);assert.equal(modDiagnosticsSchema.safeParse({consecutive:1,...diagnostic}).success,false);
+  const native={pid:endpoint.pid!,parentPid:1,name:'claude',startedAt:endpoint.procStart!};
+  const execution={home:broker.home,configHome:broker.home,identity:{pid:native.pid,native,record:{sessionId:c.sessionId!,cwd:c.cwd,procStart:native.startedAt}},request:((method:string,params:unknown)=>broker.dispatch(method,params)) as any};
+  const input={operation:'status',sessionId:c.sessionId,inbox:endpoint.address,cwd:c.cwd,mod_version:VERSION,mod_revision:MOD_REVISION,mod_read_diagnostics:diagnostic};
+  await mod(input,execution);await mod(input,execution);
+  assert.deepEqual(store.setting<any>('modReadDiagnostic:'+c.id).diagnostic,diagnostic);assert.equal(store.setting('modReceiptDiagnostic:'+c.id),undefined);
+  assert.equal(store.events(0,1000).filter(event=>event.type==='mod.read.failure').length,1);assert.equal(store.events(0,1000).filter(event=>event.type==='mod.receipt.failure').length,0);
+  broker.pairAnomalies.observe(pair,store.peer(c.id));assert.equal(broker.deliveryHealth.hasPending(pair.id,x.id),false);
+  const status=broker.status({host:'claude',sessionId:c.sessionId!,callId:'read-diagnostic-view'}) as any;
+  assert.deepEqual(status.mod_read_diagnostics[0].diagnostic,diagnostic);assert.deepEqual(status.integrationIssues,[]);
 });

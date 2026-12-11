@@ -4,6 +4,16 @@ import path from 'node:path';
 import { mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
 import { temporaryAlias } from './support/temporary.js';
 import { isRenamedWindowsHostImage, isStandaloneClaudeImage, relaunchHostImage, updatedHostEntry } from '../hosts/host-image.js';
+import {LAUNCH_VERSION_PROBE_TEXT} from '../hosts/launch-failure.js';
+
+test('桌面版本检查提示保留带空格和单引号的完整程序路径',()=>{
+  const exe=process.platform==='win32'?String.raw`C:\Program Files\Claude's app\claude.exe`:"/opt/Claude's app/claude";
+  const command=process.platform==='win32'?String.raw`& 'C:\Program Files\Claude''s app\claude.exe' --version`:String.raw`'/opt/Claude'\''s app/claude' --version`;
+  const text=LAUNCH_VERSION_PROBE_TEXT.desktop(exe,'暂时不可读');
+  assert.ok(text.includes('运行 '+command+'，'));
+  assert.match(text,/所以没有启动/);
+  assert.doesNotMatch(text,/会自动重试/);
+});
 
 test('原安装自更新后只追随同渠道稳定入口，不借用 PATH、其他安装或越界链接',t=>{
   const root=temporaryAlias(t),old=path.join(root,'Cellar','codex','0.164.0','bin','codex'),current=path.join(root,'Cellar','codex','0.166.0'),opt=path.join(root,'opt');mkdirSync(path.join(current,'bin'),{recursive:true});mkdirSync(opt);writeFileSync(path.join(current,'bin','codex'),'原生入口','utf8');symlinkSync(current,path.join(opt,'codex'),process.platform==='win32'?'junction':'dir');

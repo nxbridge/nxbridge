@@ -64,6 +64,8 @@ export interface RoomCoordinatorPorts {
   changeRoster<T>(change:RoomRosterChange,memberIds:string[],work:()=>T):Promise<T>;
   rosterChanged?(room:Room,peerIds:string[]):void;
   memberFacts?(peer:Peer):RoomMemberFacts;
+  memberHealth?(peer:Peer):RoomMemberView['health'];
+  providerFacts?(peer:Peer):Pick<RoomMemberView,'provider_pause'|'turn_failure'|'health_issues'>;
   unavailableRecommendations?(peer:Peer):RoomMemberView['unavailable_recommendations'];
   memberFactsChanged?(room:Room,change:RoomMemberFactChange):void;
   imageAttachments?(peer:Peer,actor:Actor,refs:readonly string[],prepared?:PreparedRoomImages):RoomAttachment[];
@@ -189,7 +191,7 @@ export class RoomCoordinator {
     return{room,member,peer};
   }
 
-  status(actor:Actor){
+  status(actor:Actor,withHealth=true){
     const peer=this.store.resolve(actor);
     if(!peer)throw new BridgeError('unregistered','当前会话尚未登记。');
     if(actor.via||!['root','fork'].includes(peer.kind))throw new BridgeError('subagent_denied','此房间入口只接受当前根会话。');
@@ -197,19 +199,22 @@ export class RoomCoordinator {
     const cooperation=this.store.cooperationFor(peer.id);
     if(!cooperation)return{capabilities:this.capabilities,room:null};
     const room=this.store.rooms.room(cooperation.id)!;
-    return{capabilities:this.capabilities,room,self_member_id:peer.id,members:this.memberViews(room.id,peer.host)};
+    return{capabilities:this.capabilities,room,self_member_id:peer.id,members:this.memberViews(room.id,peer.host,withHealth)};
   }
 
-  memberViews(roomId:string,viewerHost?:Host):RoomMemberView[]{
+  memberViews(roomId:string,viewerHost?:Host,withHealth=true):RoomMemberView[]{
     return this.store.rooms.members(roomId).map(member=>{
       const current=this.store.peer(member.peerId);
       const address=roomAlias(this.store,roomId,current.id);
       const hostEnabled=this.ports.hostEnabled?.(current.host)??true;
       const unavailable=this.ports.unavailableRecommendations?.(current);
+      const health=withHealth?this.ports.memberHealth?.(current):undefined;
       return{member_id:current.id,membership_id:member.id,name:roomMemberName(current),host:current.host,state:current.state,enabled:current.enabled!==false&&hostEnabled,
         ...(unavailable?.length?{unavailable_recommendations:unavailable}:{}),
+        ...(health?{health}:{}),
+        ...this.ports.providerFacts?.(current),
         ...(this.ports.hostEnabled?{host_enabled:hostEnabled}:{}),
-        ...(current.launchFailure?{launch_failure:{code:current.launchFailure.code??'launch_failed'}}:{}),
+        ...(current.launchFailure?{launch_failure:{code:current.launchFailure.code??'launch_failed',at:current.launchFailure.at}}:{}),
         ...this.memberFacts(current),address,reply_syntax:viewerHost==='claude'?`nxbridge:${address}#<id8>`:`to=${address}, in_reply_to=<message_id>`};
     });
   }

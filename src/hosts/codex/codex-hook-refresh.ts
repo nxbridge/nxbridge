@@ -8,6 +8,7 @@ import {BridgeError} from '../../shared/errors.js';
 
 export interface CodexHookRefresh {
   version:1;id:string;configHome:string;
+  createdAt?:number;
   runtimes:{id:string;endpoint:string;peerId?:string;sessionId?:string;pid?:number;procStart?:string}[];
 }
 export interface CodexHookRefreshRecord {file:string;value:CodexHookRefresh}
@@ -22,7 +23,7 @@ export function codexHookInstallPending(home:string):boolean{
 
 export function captureCodexHookRefresh(home:string,configHome:string,id:string):CodexHookRefresh{
   const runtimes=managedRuntimes(home).map(record=>record.value).filter(runtime=>runtime.kind==='owned'&&runtime.state!=='failed'&&runtime.configHome&&sameDirectory(runtime.configHome,configHome));
-  return{version:1,id,configHome:path.resolve(configHome),runtimes:runtimes.map(runtime=>({id:runtime.id,endpoint:runtime.endpoint,...(runtime.peerId?{peerId:runtime.peerId}:{}),...(runtime.sessionId?{sessionId:runtime.sessionId}:{}),...(runtime.pid&&runtime.procStart?{pid:runtime.pid,procStart:runtime.procStart}:{})}))};
+  return{version:1,id,createdAt:Date.now(),configHome:path.resolve(configHome),runtimes:runtimes.map(runtime=>({id:runtime.id,endpoint:runtime.endpoint,...(runtime.peerId?{peerId:runtime.peerId}:{}),...(runtime.sessionId?{sessionId:runtime.sessionId}:{}),...(runtime.pid&&runtime.procStart?{pid:runtime.pid,procStart:runtime.procStart}:{})}))};
 }
 
 

@@ -84,7 +84,7 @@ export class RoomLedger {
   readonly topics:RoomTopics;
   constructor(private db:DatabaseSync,private transaction:Transaction,private media:MediaLedger,
     private legacyContext:(copy:RoomDelivery,requireRetired:boolean)=>LegacyDeliveryOrigin|undefined,
-    private onPairResponded:(messageId:string)=>void){
+    private onPairResponded:(messageId:string)=>void,private assertAcquirable:(peerId:string)=>void){
     this.topics=new RoomTopics(db,transaction);
   }
 
@@ -309,6 +309,7 @@ export class RoomLedger {
   }
   private requireAvailable(peerId:string,kind:RoomKind='room'):void{
     if(this.roomFor(peerId))throw new BridgeError(kind==='room'?'room_member_busy':'pair_exists','该成员已参加另一个活动房间。');
+    this.assertAcquirable(peerId);
   }
   private addMember(roomId:string,peerId:string,now:number):RoomMember{
     const id=randomUUID();

@@ -9,7 +9,7 @@ import {Store} from '../storage/store.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {writeConfiguration} from '../config/configuration.js';
 import {childCall,claudeChild,ensureClaudeChild,stopClaudeChild,type ClaudeChildRecord} from '../hosts/claude/claude-child.js';
-import {ClaudeAdapter} from '../hosts/claude/adapter.js';
+import {ClaudeAdapter,type ClaudeReleaseGeneration} from '../hosts/claude/adapter.js';
 import {saveClaudeBackground} from '../hosts/claude/claude-capability.js';
 import {NATIVE_RESUME_HANDBACK,nativeOwnership,saveNativeOwnership} from '../process/owned-native.js';
 import {ensureHome} from '../ipc/home.js';
@@ -232,6 +232,22 @@ test('原生关闭输入管道后控制写入只让本次请求失败，worker �
   assert.equal(status.phase,'active');assert.equal(await gone(record.native),false);
   const stopped=await stopClaudeChild(f.home,status);
   assert.equal(stopped.phase,'released');assert.equal(await gone(record.native),true);assert.equal(await gone(record.worker),true);
+});
+
+test('精确退役请求由真实 worker 核验启动与进程代次，再确认原生子进程完整退出',linux,async t=>{
+  const f=await managedWorker(t),record=await f.start(),adapter=new ClaudeAdapter(f.config,f.home);
+  t.after(()=>adapter.close());
+  const generation:ClaudeReleaseGeneration={kind:'child',peerId:f.peer.id,sessionId:record.sessionId,configHome:record.configHome!,
+    address:record.address,launchId:record.launchId!,bootId:record.bootId,worker:record.worker!,native:record.native!,wrapper:record.wrapper};
+  for(const expected of [{...generation,launchId:'obsolete-launch'},{...generation,native:{...generation.native,startedAt:'obsolete-generation'}}]){
+    await assert.rejects(childCall(f.home,record,'stop',{expected}),{code:'process_record_changed'});
+    assert.equal((await f.call('status',record)).phase,'active');
+    assert.equal(await gone(record.native),false);
+  }
+  let settled=0;
+  await adapter.release(f.peer,undefined,{generation,guard:()=>{},settled:()=>{settled++;}});
+  assert.equal(settled,1);assert.equal(claudeChild(f.home,f.peer.id)?.phase,'released');
+  assert.equal(await gone(record.native),true);assert.equal(await gone(record.worker),true);
 });
 
 test('超过上限的原生输出行只丢弃该行，同一分块里紧随的控制回执和后续流照常处理',linux,async t=>{

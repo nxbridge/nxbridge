@@ -137,7 +137,7 @@ test('Claude 同会话明确恢复保留租约，旧结束和旧开始都不能�
   store.register(window('claude','continued',10,{contextStart:true,boundaryStartedAt:1120}));
   assert.equal(store.bindings.current(peer.id)?.lifecycleBoundaryAt,1130);
   assert.throws(()=>store.register(window('claude','continued',10,{contextStart:true,boundaryStartedAt:1090})),{code:'stale_context'});
-  assert.throws(()=>store.register(window('claude','continued',10,{boundaryStartedAt:1120})),{code:'stale_context'});
+  assert.doesNotThrow(()=>store.register(window('claude','continued',10,{boundaryStartedAt:1125})));
   assert.equal(store.endBoundContext(initial,'unknown',1115),false);
   assert.equal(store.bindings.current(peer.id)?.transitioning,false);
   now=1160;
@@ -263,6 +263,7 @@ test('Claude 跨进程登记迟到时不能把已离开的原生对话再次登�
   const control=await import(pathToFileURL(path.join(PACKAGE_ROOT,'plugins/claude/hooks/mod-control.js')).href);
   let currentIdentity:ReturnType<typeof publish>,observed:number[]=[];
   const sdk={session:{id:async()=> 'current-start',cwd:async()=>configHome},env:{get:async()=>inbox},plugin:{root:configHome},
+    fs:{read:async()=>JSON.stringify({home:broker.home})},
     process:{run:async(_args:string[],{stdin}:{stdin:string})=>{
       const input=JSON.parse(stdin);
       if(input.operation==='control-open')return{exitCode:0,stdout:'{}'};

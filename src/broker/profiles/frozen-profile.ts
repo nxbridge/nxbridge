@@ -18,6 +18,8 @@ const recommendations:Record<Host,ModelProfile>={
   claude:{model:'claude-opus-5-5',effort:'xhigh'},
   agy:{model:'gemini-4-neon',effort:'high'},
 };
+
+export function recommendedProfile(host:Host):Readonly<ModelProfile>{return recommendations[host];}
 const fieldsFor=(host:Host)=>host==='codex'?profileFields:profileFields.slice(0,2);
 export const freezesProfile=(config:BridgeConfig,host:Host)=>config.partnerProfiles?.[host]?.source==='frozen';
 const filename=(home:string)=>path.join(home,'frozen-profiles.json');

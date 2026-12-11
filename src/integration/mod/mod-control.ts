@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { z } from 'zod';
 import { brokerCall } from '../../ipc/ipc.js';
 import {claudeIdentity,claudeRegistration} from '../../hosts/claude/identity.js';
@@ -31,6 +32,13 @@ function switchParams(input:any){
 }
 
 export interface ModExecution {home:string;configHome:string;identity:Awaited<ReturnType<typeof claudeIdentity>>;request:typeof brokerCall}
+
+export function claudeModConfigHome(cwd:unknown):string{
+  const override=process.env.CLAUDE_CONFIG_DIR;
+  if(!override||path.isAbsolute(override))return claudeHome();
+  if(typeof cwd!=='string'||!path.isAbsolute(cwd))throw new BridgeError('claude_session_unverified','Claude 原生会话登记暂时无法核验，未采用旧上下文。');
+  return path.resolve(cwd,override);
+}
 export async function mod(input:any,execution?:ModExecution):Promise<unknown>{
   try{return await modNow(input,execution);}
   catch(error){
@@ -42,7 +50,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   const stop=input.operation==='turn-stop-check'?claudeTurnStopSchema.parse({turn_id:input.turn_id,stop_hook_active:input.stop_hook_active,stats:input.stats,background:input.background,deadline_at:input.deadline_at}):undefined;
   const heartbeat=input.operation==='status'&&input.heartbeat===true&&input.model_view!==true;
   if(stop&&!stop.stop_hook_active&&(stop.deadline_at===undefined||stop.deadline_at<=Date.now()))return{};
-  const home=execution?.home??bridgeHome(),configHome=execution?.configHome??claudeHome(),rawRequest=execution?.request??brokerCall;
+  const home=execution?.home??bridgeHome(),configHome=execution?.configHome??claudeModConfigHome(input.cwd),rawRequest=execution?.request??brokerCall;
   if(input.operation==='context-end'){
     const sessionId=z.string().parse(input.sessionId),binding=modContextSchema.shape.binding.parse(input.binding);
     const result=await claudeSessionEndMod({session_id:sessionId,reason:input.reason,binding,
@@ -54,12 +62,12 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     if(receipt&&receipt.sessionId===input.sessionId&&disabledMember(home,{host:'claude',sessionId:receipt.sessionId,pid:receipt.native.pid,procStart:receipt.native.procStart,configHome}))return offValue('monitor');
     if(receipt&&receipt.sessionId===input.sessionId)return{notices:await collectRuntimeNotices(home,'claude',receipt.sessionId,receipt.native,undefined,input.mod_version,receipt.revision,{admit:false,...(input.binding?{binding:input.binding}:{})})};
   }
-  const identity=execution?.identity??await claudeIdentity(z.string().parse(input.sessionId));
+  const identity=execution?.identity??await claudeIdentity(z.string().parse(input.sessionId),{home:configHome});
   if(input.operation==='control-open'){
     const credential=await openModReadReceipt(home,configHome,identity,input.mod_revision);
     return{credential,...(readModReadReceipt(home,credential).composer?{composer:true}:{})};
   }
-  const registration=claudeRegistration(identity,z.string().min(1).parse(input.inbox),true,execution?{configHome}:undefined);
+  const registration=claudeRegistration(identity,z.string().min(1).parse(input.inbox),true,execution?{configHome}:undefined,configHome);
   const disabled=disabledMember(home,{host:'claude',sessionId:identity.record.sessionId,pid:identity.pid,procStart:registration.endpoint.procStart??undefined,configHome});
   if(disabled){
     if(!OFF_ALLOWED.includes(input.operation))return offValue(input.operation);
@@ -128,7 +136,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   if(['reset','switch','fork','unknown'].includes(input.contextReason))registration.contextReason=input.contextReason;
   const registered=await request<{binding?:Actor['binding'];owner?:'user'|'nxbridge'}>('register',{...registration,mod_operation:input.operation,
     ...(registration.contextStart&&!input.agentId&&!input.via&&input.context_recovery_credential?{contextRecoveryCredential:input.context_recovery_credential}:{}),
-    ...(input.mod_diagnostics?{mod_diagnostics:input.mod_diagnostics}:{}),...(input.question_diagnostics?{question_diagnostics:input.question_diagnostics}:{})});
+    ...(input.mod_diagnostics?{mod_diagnostics:input.mod_diagnostics}:{}),...(input.mod_read_diagnostics?{mod_read_diagnostics:input.mod_read_diagnostics}:{}),...(input.question_diagnostics?{question_diagnostics:input.question_diagnostics}:{})});
 
   if(!execution&&(registration.contextStart||input.operation==='register'&&!Object.hasOwn(input,'contextStart')))try{await request('launch.capture',await currentLaunchCapture('claude',identity.record.sessionId,{pid:identity.pid,procStart:identity.native.startedAt}));}catch(error){process.stderr.write('nxbridge 启动环境登记：'+describeError(error)+'\n');}
   const actor:Actor={host:'claude',sessionId:identity.record.sessionId,callId:typeof input.callId==='string'?input.callId:randomUUID(),...(registered.binding?{binding:registered.binding}:{}),...(typeof input.turnId==='string'?{turnId:input.turnId}:{})};
@@ -147,7 +155,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
         request('question.'+(operation==='create'&&input.peer_routing?'peer':operation),{...params,...(input.version===1?{version:1,form_supported:input.form_supported,local_only:input.local_only}:{})},
           {mutation:['create','user','answer','answer_user','cancel','cancel_turn'].includes(operation)});
     }
-    case'question-user_submit':return request('question.user.submit',{actor,request_id:input.request_id,lease:input.lease,action:input.action,content:input.content,annotations:input.annotations},{mutation:true});
+    case'question-user_submit':return request('question.user.submit',{actor,request_id:input.request_id,lease:input.lease,action:input.action,content:input.content,annotations:input.annotations,reason:input.reason},{mutation:true});
     case'checkpoint':return request('checkpoint',{actor,input:input.input},{mutation:true}).then(modelCheckpointResult);
     case'recovery':return request('recovery.facts',{actor},{start:false,timeout:2000});
     case'room-status':return request('room.status',{actor});
@@ -188,7 +196,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     case'status':return request('status',{actor,model_view:input.model_view===true,...(heartbeat?{heartbeat:true}:{})});
     case'status-human':return{text:formatStatus(await request('status',{actor}))};
     case'observe':return request('observe',{actor,message_id:input.message_id,message_ids:input.message_ids,room_receipt:input.room_receipt,
-      credential:input.read_credential,turn_id:input.turn_id,item_id:input.item_id,receipt_token:input.receipt_token,state:input.state,admission:input.admission});
+      credential:input.read_credential,turn_id:input.turn_id,item_id:input.item_id,receipt_token:input.receipt_token,state:input.state,admission:input.admission},{mutation:true});
     case'state':return request('peer.state',{actor,state:input.state,model:input.model,effort:input.effort});
     case'prompt':{
       const {human_origin,human_turn_id,human_input_at}=input;

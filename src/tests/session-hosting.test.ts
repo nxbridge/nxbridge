@@ -32,6 +32,26 @@ import { atomicJson } from '../shared/files.js';
 
 const row=(type:string,payload:unknown)=>JSON.stringify({type,payload})+'\n';
 
+test('状态起点跨托管交接和核验保留，稳态清除，旧记录仍未知',t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000});
+  const {store,c,x}=fixture(t);
+  store.pair(c.id,x.id);
+  const peer=store.updatePeer(x.id,{owner:'nxbridge'});
+  writeHosting(store,peer,{phase:'adopting'});
+  t.mock.timers.tick(120_000);
+  writeHosting(store,peer,{phase:undefined,verifying:true});
+  assert.equal(hostingStatus(store,peer)?.since,1000);
+  writeHosting(store,peer,{phase:undefined,verifying:false,verified:true});
+  assert.equal(hostingStatus(store,peer)?.since,undefined);
+  const old=hostingRecord(store,peer)!;
+  store.setSetting(hostingKey(peer.id),{...old,phase:'adopting'});
+  writeHosting(store,peer,{phase:undefined,verifying:true});
+  assert.equal(hostingStatus(store,peer)?.since,undefined);
+  writeHosting(store,peer,{phase:undefined,verifying:false,verified:true});
+  writeHosting(store,peer,{phase:'releasing'});
+  assert.equal(hostingStatus(store,peer)?.since,121_000);
+});
+
 test('替代进程就绪即保存实际选用的来源，旧格式证明和重复登记不漏记也不重报',async t=>{
   const f=fixture(t,{codexBinary:undefined,codexHome:undefined}),home=f.broker.home,sessionId=f.x.sessionId!;
   f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{owner:'nxbridge'});

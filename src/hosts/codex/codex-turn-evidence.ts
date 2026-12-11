@@ -28,19 +28,25 @@ export interface CodexTurnEvidence {
   memberRules?:MemberRulesPullProof[];
   reason?:string;
   completedTargets?:readonly string[];
-  hookSnapshot?:{complete:boolean;covered:readonly string[];historical:readonly string[]};
+  hookSnapshot?:{complete:boolean;covered:readonly string[];historical:readonly string[];tailGap?:HookTailGap};
 }
+
+export interface CodexTerminalTurn {turnId:string;status:'completed'|'failed'|'interrupted'}
+interface HookTailGap {terminal:CodexTerminalTurn;closed:readonly string[]}
 
 export interface CodexRoomHookEvidence {
   status:CodexTurnEvidence['status'];caughtUp:boolean;snapshotComplete:boolean;roomHooks:SampledRoomHookFrame[];
   covered:readonly string[];historical:readonly string[];bytesRead:number;reason?:string;
+  tailGap?:HookTailGap;
 }
 
-interface HookTurnCoverage {closed:boolean;damaged:boolean;boundary?:number;completion?:number}
+interface HookTurnCoverage {closed:boolean;damaged:boolean;boundary?:number;completion?:number;cleanClose?:number}
 interface HookTurnStart {turnId:string;at:number;offset:number}
 interface FullHookScan {
   requested:ReadonlyMap<string,string>;turns:Map<string,HookTurnCoverage>;retained:Map<string,number>;candidates:Map<string,number>;
   overflow:Set<string>;active?:HookTurnStart;
+  tail?:{terminal:CodexTerminalTurn;offset:number;gap:boolean};
+  tailFloor?:number;
 }
 
 interface ActiveTurn extends Omit<CodexCompletedTurn,'completedAt'> {
@@ -118,7 +124,8 @@ function damageHookTurn(cursor:Cursor,full:FullHookScan,turnId:string):void{
   const target=full.turns.get(turnId);
   if(!target)return;
   target.damaged=true;
-  target.completion=undefined;
+  target.completion=target.cleanClose=undefined;
+  if(full.tail?.terminal.turnId===turnId)full.tail=undefined;
   forgetSampledHookTurn(cursor,full,turnId);
   if(full.active?.turnId===turnId)clearHookCandidates(cursor);
 }
@@ -130,8 +137,39 @@ function lateHookTurn(cursor:Cursor,full:FullHookScan,turnId:string,offset:numbe
   target.boundary=offset;
 }
 
+function revokeTailActivity(full:FullHookScan,turnId:unknown,offset:number):void{
+  if(id(turnId)){
+    if(full.active?.turnId===turnId)return;
+    const turn=full.turns.get(turnId);
+    if(turn?.closed){
+      turn.cleanClose=undefined;
+      if(full.tail?.terminal.turnId===turnId)full.tail=undefined;
+      return;
+    }
+  }else if(full.active)return;
+
+  full.tail=undefined;
+  full.tailFloor=offset;
+}
+
+function scopeHookEvent(cursor:Cursor,full:FullHookScan,event:unknown,thread:unknown,turn:unknown,sessionId:string,offset:number){
+  const threadId=id(thread)&&thread.trim()===thread?thread:undefined;
+  if(threadId&&threadId!==sessionId)return 'skip';
+  if(typeof event==='string'&&ordinaryHookEvents.has(event)){
+    if(event!=='token_count')revokeTailActivity(full,id(turn)&&turn.trim()===turn?turn:undefined,offset);
+    return 'ordinary';
+  }
+  if(thread!==undefined&&!threadId){
+    full.tail=undefined;
+    gapInHookHistory(cursor,full);
+    return 'skip';
+  }
+  return 'other';
+}
+
 function gapInHookHistory(cursor:Cursor,full:FullHookScan):void{
 
+  if(full.tail)full.tail.gap=true;
   for(const target of full.turns.values())if(target.boundary!==undefined){
     target.damaged=true;
     target.completion=undefined;
@@ -143,6 +181,7 @@ function gapInHookHistory(cursor:Cursor,full:FullHookScan):void{
 
 function hookTurnBoundary(cursor:Cursor,full:FullHookScan,p:any,at:number,offset:number):void{
   const {type,turn_id:turnId}=p;
+  full.tail=undefined;
   if(!id(turnId))return gapInHookHistory(cursor,full);
   let target=full.turns.get(turnId);
   if(!target)full.turns.set(turnId,target={closed:false,damaged:false});
@@ -166,6 +205,16 @@ function hookTurnBoundary(cursor:Cursor,full:FullHookScan,p:any,at:number,offset
   target.closed=true;
   if(type==='turn_aborted')forgetSampledHookTurn(cursor,full,turnId);
   else if(!target.damaged&&p.error==null&&(p.status==null||p.status==='completed'))target.completion=prior.offset;
+  let status:CodexTerminalTurn['status']|undefined;
+  if(type==='turn_aborted'){
+    if(p.status==null||p.status==='interrupted')status='interrupted';
+  }else if(p.status==='failed'||p.status==='interrupted')status=p.status;
+  else if(p.status==null)status=p.error==null?'completed':'failed';
+  else if(p.status==='completed'&&p.error==null)status='completed';
+  if(!target.damaged&&status){
+    target.cleanClose=offset;
+    full.tail={terminal:{turnId,status},offset,gap:false};
+  }
   full.active=undefined;
   clearHookCandidates(cursor);
 }
@@ -420,23 +469,38 @@ function accept(cursor:Cursor,frame:Extract<RolloutFrame,{kind:'line'}>,sessionI
 
 function acceptHookRecordType(cursor:Cursor,full:FullHookScan,type:unknown,event:unknown,fullEvent?:()=>void):boolean{
   if(type==='response_item')return true;
-  if(type==='compacted')clearHookCandidates(cursor);
+  if(type==='compacted'){
+    full.tail=undefined;
+    clearHookCandidates(cursor);
+  }
   else if(type==='event_msg'){
-    if(typeof event!=='string'||event==='thread_rolled_back')gapInHookHistory(cursor,full);
+    if(event==='thread_rolled_back'){
+      full.tail=undefined;
+      for(const turn of full.turns.values())turn.cleanClose=undefined;
+      gapInHookHistory(cursor,full);
+    }else if(typeof event!=='string')gapInHookHistory(cursor,full);
     else if(startEvents.has(event)||completeEvents.has(event)||event==='turn_aborted'){
       if(fullEvent)fullEvent();
-      else gapInHookHistory(cursor,full);
-    }else if(!fullEvent&&!ordinaryHookEvents.has(event))gapInHookHistory(cursor,full);
-  }else if(!fullEvent)gapInHookHistory(cursor,full);
+      else{full.tail=undefined;gapInHookHistory(cursor,full);}
+    }else if(!ordinaryHookEvents.has(event)){
+
+      if(event!=='thread_settings_applied')full.tail=undefined;
+      if(!fullEvent)gapInHookHistory(cursor,full);
+    }
+  }else{
+    full.tail=undefined;
+    if(!fullEvent)gapInHookHistory(cursor,full);
+  }
   return false;
 }
 
 function acceptHookHistory(cursor:Cursor,full:FullHookScan,row:Record<string,any>|null,offset:number,sessionId:string):void{
   if(!row)return gapInHookHistory(cursor,full);
   const p=row.payload,at=typeof row.timestamp==='string'?Date.parse(row.timestamp):NaN;
-  if(row.type==='event_msg'&&p?.thread_id!==undefined&&p.thread_id!==sessionId)return;
+  if(row.type==='event_msg'&&scopeHookEvent(cursor,full,p?.type,p?.thread_id,p?.turn_id,sessionId,offset)==='skip')return;
   if(!acceptHookRecordType(cursor,full,row.type,p?.type,()=>hookTurnBoundary(cursor,full,p,at,offset))||row.metadata?.compaction_output)return;
   const active=full.active,turnId=p?.internal_chat_message_metadata_passthrough?.turn_id;
+  if(row.metadata?.client_authored!==true&&hookEvidenceType(p?.type,p?.role))revokeTailActivity(full,turnId,offset);
   if(id(turnId)&&turnId!==active?.turnId&&!row.metadata?.client_authored&&hookEvidenceType(p?.type,p?.role)){
 
     lateHookTurn(cursor,full,turnId,offset);
@@ -449,13 +513,15 @@ function acceptHookHistory(cursor:Cursor,full:FullHookScan,row:Record<string,any
   if(active&&at>=active.at)roomHookEvidence(cursor,p,row.metadata,offset);
 }
 
-function oversized(cursor:Cursor,frame:Extract<RolloutFrame,{kind:'oversize'}>):void{
+function oversized(cursor:Cursor,frame:Extract<RolloutFrame,{kind:'oversize'}>,sessionId:string):void{
   const full=cursor.fullHooks;
   if(full){
     const projection=frame.projection;
     if(!projection?.type)return gapInHookHistory(cursor,full);
-    const {type,payloadType,role,turnId,clientAuthored,compactionOutput}=projection;
+    const {type,payloadType,role,turnId,clientAuthored,compactionOutput,eventThreadId,eventTurnId}=projection;
+    if(type==='event_msg'&&scopeHookEvent(cursor,full,payloadType,eventThreadId,eventTurnId,sessionId,frame.start)!=='other')return;
     if(!acceptHookRecordType(cursor,full,type,payloadType)||compactionOutput||clientAuthored||!hookEvidenceType(payloadType,role))return;
+    revokeTailActivity(full,turnId,frame.start);
     if(turnId&&turnId!==full.active?.turnId)lateHookTurn(cursor,full,turnId,frame.start);
     else if(full.active)damageHookTurn(cursor,full,full.active.turnId);
     return;
@@ -484,7 +550,7 @@ export async function readCodexRoomHookEvidence(file:unknown,sessionId:string,re
   if(current?.()===false)return unavailable(evidence.bytesRead);
   const {status,caughtUp,roomHooks=[],bytesRead,reason,hookSnapshot}=evidence;
   return{status,caughtUp,snapshotComplete:hookSnapshot?.complete===true,roomHooks,covered:hookSnapshot?.covered??[],
-    historical:hookSnapshot?.historical??[],bytesRead,...(reason?{reason}:{})};
+    historical:hookSnapshot?.historical??[],bytesRead,...(reason?{reason}:{}),...(hookSnapshot?.tailGap?{tailGap:hookSnapshot.tailGap}:{})};
 }
 
 async function readEvidence(file:unknown,sessionId:string,maxBytes:number,requested?:readonly [string,string][],targets?:readonly string[]):Promise<CodexTurnEvidence>{
@@ -539,7 +605,7 @@ async function read(file:string,sessionId:string,key:string,fd:FileHandle,stat:B
       snapshotSeam??=await readRolloutSeam(read,limit);
       bytesRead=await scanRollout(read,frames,limit,frame=>{
         if(frame.kind==='line')accept(active,frame,sessionId);
-        else if(frame.kind==='oversize')oversized(active,frame);
+        else if(frame.kind==='oversize')oversized(active,frame,sessionId);
       },performance.now()+SCAN_MS);
       cursor.seam=frames.offset===snapshotSeam.end?snapshotSeam:await readRolloutSeam(read,frames.offset);
     }
@@ -547,7 +613,8 @@ async function read(file:string,sessionId:string,key:string,fd:FileHandle,stat:B
     const current=snapshotSeam?await settleRollout(file,stat,read,snapshotSeam):currentRollout(file,stat,true);
     cursor.stat=stat;
     const complete=frames.offset===size&&!frames.partial&&current.size===stat.size;
-    const full=cursor.fullHooks,covered:string[]=[],historical:string[]=[];
+    const full=cursor.fullHooks,covered:string[]=[],historical:string[]=[],closedBeforeGap:string[]=[];
+    const tail=full?.tail?.gap?full.tail:undefined;
     if(complete&&full){
       let later=-1;
       for(const turn of full.turns.values())if(turn.completion!==undefined)later=Math.max(later,turn.completion);
@@ -555,6 +622,7 @@ async function read(file:string,sessionId:string,key:string,fd:FileHandle,stat:B
         const state=full.turns.get(turnId)!;
         if(state.closed&&!state.damaged&&!full.overflow.has(token))covered.push(token);
         if(state.boundary!==undefined&&later>state.boundary)historical.push(token);
+        if(tail&&state.cleanClose!==undefined&&state.cleanClose>(full.tailFloor??-1)&&state.cleanClose<=tail.offset)closedBeforeGap.push(token);
       }
     }
     const caughtUp=complete&&(!full||covered.length===full.requested.size);
@@ -568,7 +636,7 @@ async function read(file:string,sessionId:string,key:string,fd:FileHandle,stat:B
     const memberRules=[...cursor.sampledRules.values()].map(value=>value.proof);
     return{status:'supported',caughtUp,latestTurnId:cursor.latestTurnId,latestTurnEnd:cursor.latestTurnEnd,openTurnId:cursor.active?.turnId,
       turns:[...cursor.turns],bytesRead,...(cursor.targets?{completedTargets:[...cursor.targets.completed]}:{}),
-      ...(full?{hookSnapshot:{complete,covered,historical}}:{}),
+      ...(full?{hookSnapshot:{complete,covered,historical,...(tail&&closedBeforeGap.length?{tailGap:{terminal:tail.terminal,closed:closedBeforeGap}}:{})}}:{}),
       ...(roomHooks.length?{roomHooks}:{}),...(memberRules.length?{memberRules}:{}),...(reason?{reason}:{})};
   }catch{cursors.delete(key);return empty('unavailable');}
   finally{if(fd.fd!==-1)await fd.close();}

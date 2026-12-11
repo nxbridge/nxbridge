@@ -224,14 +224,30 @@ export function recycleOldUnknownNotice(f:{peerName:string;peerHost:Host;reason:
   return`nxbridge: a stop signal may have reached ${peerLabel(f.peerHost,f.peerName)}, but whether its old process ended can't be confirmed (${f.reason}); nxbridge won't relaunch until it can. ${f.held} msg${f.held===1?'':'s'} held; nothing replayed. User action if it matters: ${f.userStep}. Don't retry yourself; tell the user only if it blocks their task.`;
 }
 
-export const RECYCLE_CLEANUP_USER_STEP='运行 nxbridge doctor 查看这些还在跑的程序；确认可以结束后自己结束它们，nxbridge 会接着按原会话重新启动';
-export const RECYCLE_OLD_UNKNOWN_USER_STEP='运行 nxbridge doctor 查看旧进程的情况；能确认它已经结束后，nxbridge 会接着按原会话重新启动';
+const RECYCLE_PROCESS_STEP={
+  cleanupUnknown:'现在拿不到能核对的完整进程信息，nxbridge 先保持原样，确认原来的进程和相关进程都退出后才继续恢复',
+  oldUnknown:'现在拿不到能核对的旧进程信息，nxbridge 先保持原样，确认旧进程退出后才继续恢复',
+  cleanup:(listed:string)=>`在等这些进程退出：${listed}；确认它们都已退出后，nxbridge 会继续恢复`,
+  old:(listed:string)=>`在等旧 Codex 进程退出：${listed}；确认它已退出后，nxbridge 会继续恢复`,
+};
+export const RECYCLE_CLEANUP_USER_STEP=RECYCLE_PROCESS_STEP.cleanupUnknown;
+export const RECYCLE_OLD_UNKNOWN_USER_STEP=RECYCLE_PROCESS_STEP.oldUnknown;
+const processEvidence=(pid:number,procStart:string)=>`PID ${pid}（启动标记 ${procStart}）`;
+export function recycleCleanupUserStep(processes?:readonly {pid:number;procStart:string}[]):string{
+  return processes?.length?RECYCLE_PROCESS_STEP.cleanup(processes.map(({pid,procStart})=>processEvidence(pid,procStart)).join('、')):RECYCLE_CLEANUP_USER_STEP;
+}
+export function recycleOldUnknownUserStep(pid?:number|null,procStart?:string|null):string{
+  return pid&&procStart?RECYCLE_PROCESS_STEP.old(processEvidence(pid,procStart)):RECYCLE_OLD_UNKNOWN_USER_STEP;
+}
 
 export function recycleLaunchUnknownNotice(f:{peerName:string;peerHost:Host;reason:string;userStep:string}):string{
   return`nxbridge: recovering ${peerLabel(f.peerHost,f.peerName)} can't confirm whether its relaunch is running (${f.reason}); nxbridge won't launch it again. User action needed: ${f.userStep}. Don't retry yourself; tell the user in the originating window.`;
 }
 
-export const RECYCLE_AMBIGUOUS_USER_STEP='运行 nxbridge doctor 查看；或者在你自己的 Codex 窗口里打开这个会话（会由你接手，这次恢复随之结束）';
+export const RECYCLE_AMBIGUOUS_USER_STEP='在你自己的 Codex 窗口里打开这个会话接手（会由你接手，这次恢复随之结束）';
+export function recycleAmbiguousUserStep(resumeCommand?:string):string{
+  return resumeCommand?`在独立终端运行 ${resumeCommand} 打开原会话接手（会由你接手，这次恢复随之结束）`:RECYCLE_AMBIGUOUS_USER_STEP;
+}
 
 export type StuckUserKind='auto_recovered'|'partner_recovered'|'user_recovered'|'held'|'no_partner'|'stop_failed'|'authority_lost'|'launch_unknown'|'cleanup_blocked'|'old_unknown';
 
@@ -298,6 +314,7 @@ export function stuckStatusText(phase:StuckPhase,f:StuckUserFields):string|undef
 }
 
 
-export const RECOVER_PARTNER_DESCRIPTION='inspect or act on a background member\'s recovery (target_member_id when several). preview/result: read-only. retry: the single extra same-session managed launch after automatic attempts exhaust. recycle: only for a stuck-session notice — ends the stuck process + restores the same session (may cut whatever it is running); needs that notice\'s incident_id + evidence_revision; stale revision -> returns current facts, nothing done. retry/recycle need a recorded reason; never touch user-opened windows, config or approvals; repeating the same incident returns its existing result.';
+
+export const RECOVER_PARTNER_DESCRIPTION='inspect or act on a background member\'s recovery (target_member_id when several). preview/result: read-only. retry: the single extra same-session managed launch after automatic attempts exhaust. recycle: only for a stuck-session notice — ends the stuck process + restores the same session (may cut whatever it is running); needs that notice\'s incident_id + evidence_revision; stale revision -> returns current facts, nothing done. retry/recycle need a recorded reason; never touch user-opened windows, config or approvals; repeating the same incident returns its existing result. (Gemini: preview only; retry/recycle unsupported.)';
 
 export const RECOVER_RECYCLE_HELP='recover codex [目标] --recycle --incident <事件ID> --revision <证据版本> --reason <原因>：结束卡住的后台 Codex 并按原会话恢复，可能中断它正在做的事（先用 recover codex --recycle --dry-run 查看事件ID和证据版本）';

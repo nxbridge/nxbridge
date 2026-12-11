@@ -21,7 +21,7 @@ import { writeMemberControls } from '../broker/member-control.js';
 test('轻量客户端复用登记、通知、控制与失败保护，旧协调器回退且未知结果不重放',{timeout:60000},async t=>{
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),configHome=path.join(root,'client-codex'),binary=path.join(root,process.platform==='win32'?'codex.exe':'codex');
   await ensureHome(home);readOnlyNodeFixture(binary);
-  const store=new Store(':memory:'),broker=new Broker(store,{...DEFAULT_CONFIG,implicit:'never'},{codex:new FakeAdapter(),claude:new FakeAdapter()} as any,home);
+  const store=new Store(':memory:'),broker=new Broker(store,{...DEFAULT_CONFIG,implicit:'never'},{codex:new FakeAdapter(),claude:new FakeAdapter(),agy:new FakeAdapter()} as any,home);
   let legacy=false,uncertain=false;const calls:string[]=[];
   const server=await listenBroker(home,async(method,params)=>{calls.push(method);if(method==='hook.client'&&legacy)throw new BridgeError('unknown_method','旧协调器');if(method==='hook.client'&&uncertain)throw new BridgeError('timeout','已提交的结果未知');return broker.dispatch(method,params);});
 
@@ -54,6 +54,15 @@ test('轻量客户端复用登记、通知、控制与失败保护，旧协调�
   const end=await invoke('SessionEnd');assert.ok(end.wallMs<3000,JSON.stringify(end));assert.equal(store.bindings.current(peer.id)?.transitioning,true);
   await invoke('SessionStart',{source:'resume'});store.updatePeer(peer.id,{enabled:false});writeMemberControls(home,store);
   const disabled=await invoke('SessionStart',{source:'resume'});assert.deepEqual(disabled.result,{});assert.deepEqual(disabled.calls,[]);
-  const source=readFileSync(entry,'utf8');assert.doesNotMatch(source,/from["']\.\/vendor-/);assert.ok(Buffer.byteLength(source)<40000,'正常入口应只包含薄客户端与输出保护');
+  const agy=store.register(registration('agy','thin-agy',{cwd:root}));
+  store.updatePeer(agy.id,{owner:'nxbridge',enabled:false});
+  store.rooms.promotePair(pair.id,agy.id,store.rooms.room(pair.id)!.revision);writeMemberControls(home,store);
+  const enableAgy=await invoke('UserPromptSubmit',{prompt:'nxbridge on agy'});
+  assert.equal(enableAgy.result.decision,'block');assert.deepEqual(enableAgy.calls,['hook.client']);
+  assert.equal(store.peer(agy.id).enabled,true);assert.equal(store.peer(peer.id).enabled,false);
+  uncertain=true;const unknownAgy=await invoke('UserPromptSubmit',{prompt:'nxbridge on agy'});uncertain=false;
+  assert.equal(unknownAgy.result.decision,'block');assert.deepEqual(unknownAgy.calls,['hook.client']);
+  assert.match(unknownAgy.result.reason,/结果尚未确认/);
+  const source=readFileSync(entry,'utf8');assert.doesNotMatch(source,/from["']\.\/vendor-/);assert.ok(Buffer.byteLength(source)<48*1024,'短入口及模型错误指引保持在 48 KiB 内');
   t.diagnostic(JSON.stringify({postMs:post.wallMs,interruptMs:interrupt.wallMs,endMs:end.wallMs,entryBytes:Buffer.byteLength(source)}));
 });

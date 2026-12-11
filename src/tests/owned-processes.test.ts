@@ -235,6 +235,9 @@ for(const selector of ['--session-id','--resume'])test('Windows 旧 Claude 端�
   t.after(async()=>{adapter.close();try{if(native)await stopOwnedProcess(native);if(parent)await stopOwnedProcess(parent);else if(launcher.exitCode===null&&launcher.signalCode===null)launcher.kill();await closed;}finally{store.close();await temp.cleanup();}});
   const pid=new Promise<number>((resolve,reject)=>{launcher.stdout!.once('data',value=>resolve(Number(value.toString().trim())));launcher.once('error',reject);});
   await rememberOwnedChild(home,launcher,'host-control');native=await processIdentity(await pid);parent=await processIdentity(launcher.pid!);
+  mkdirSync(path.join(configHome,'sessions'),{recursive:true});
+  atomicJson(path.join(configHome,'sessions',native.pid+'.json'),{pid:native.pid,sessionId,
+    procStart:native.procStartFt??native.procStart??native.startedAt,kind:'bg',unwatched:true});
   const peer=store.register({host:'claude',sessionId,cwd:temp.directory,kind:'root',endpoint:{mode:'claude-inbox',address:'fixture',epoch:'legacy',pid:native.pid,procStart:native.startedAt,configHome}});store.updatePeer(peer.id,{owner:'nxbridge'});
   assert.deepEqual(await migrateLegacyOwnership(home,store),[]);
   const migrated=ownedProcesses(home).records.filter(value=>value.peerId===peer.id);assert.equal(migrated.length,2);

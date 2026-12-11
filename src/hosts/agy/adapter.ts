@@ -11,14 +11,15 @@ import {VERSION} from '../../version.js';
 import type {
   AgyCapabilities, AgyHostOps, AgyMemberScope, AgyNativeReplyInput, AgyNativeReplyReceipt, AgyNativeRequest,
   AgyHeldRecovery,AgyOpenInput, AgyOpenResult, AgyPromptInput, AgyPromptReceipt, AgyReadyState, AgyRoute, AgyRuntimeEvents,
-  AgyStopReason, AgyTranscriptRoot, AgyTurnProgress,
+  AgyStopReason, AgyTranscriptRoot, AgyTurnProgress, AgyAcpHostIdentity,
 } from './contracts.js';
 import {pinAgyTranscriptRoot,refreshPinnedTranscriptRoot} from './hook-bundle.js';
-import {capabilitiesOf, contextUsage, decisionResult, modelProgress, offersCompact, permissionOptions, profileOptions, stopReasonOf, toolActivity,
+import {capabilitiesOf, contextUsage, decisionResult, modelProgress, offersCompact, permissionOptions, profileOptions, sessionProfileOptions, stopReasonOf, toolActivity,
   type AgyContextUsage, type AgyOption} from './protocol.js';
 import {AGY_CONTEXT_TARGET, agyContextAllowsCompaction, agyContextPreferences} from './context-policy.js';
 import {AgyRuntimeRecords, decodeTranscriptRoot, encodeTranscriptRoot, scopeKey, type AgyRuntimeRecord} from './runtime-record.js';
 import {AgyRpcError, openAgyStdio, rpcObject, type AgyInbound, type AgyRpcCall, type AgyStdio} from './stdio.js';
+import {pinAgyAcpHost} from './acp-host.js';
 
 const CONTROL_MS = 30000;
 const COMPACT_MS = 180000;
@@ -49,6 +50,9 @@ interface Runtime {
   transcriptRoot: AgyTranscriptRoot;
   capabilities?: AgyCapabilities;
   configuredBaseUrl?: string | null;
+  customLaunch?:boolean;
+  expectedNativeImage?:string;
+  pinnedAcpHost?:AgyAcpHostIdentity;
   state: AgyReadyState;
   native: Map<string, PendingNative>;
   options: AgyOption[];
@@ -60,6 +64,7 @@ interface Runtime {
   attempt?: AgyTurnInput;
   promptSent: boolean;
   promptActivity?:boolean;
+  turnProducedOutput?:boolean;
   turnProgress?:AgyTurnProgress;
   opening: boolean;
   activeRoute?:true;
@@ -111,7 +116,8 @@ export class AgyAdapter implements AgyHostOps {
 
   ownedProcess(route:AgyRoute){
     const runtime=this.find(route);
-    return runtime.record.process?{...runtime.record.process,contained:runtime.wire.contained,executable:runtime.record.executable}:undefined;
+    return runtime.record.process?{...runtime.record.process,contained:runtime.wire.contained,executable:runtime.record.executable,
+      ...(runtime.customLaunch?{customLaunch:true,expectedNativeImage:runtime.expectedNativeImage,pinnedAcpHost:runtime.pinnedAcpHost}:{})}:undefined;
   }
 
   async previousProcessState(scope:AgyMemberScope):Promise<'none'|'alive'|'dead'|'unknown'>{
@@ -208,12 +214,13 @@ export class AgyAdapter implements AgyHostOps {
   private async open(input: AgyOpenInput, key: string): Promise<AgyOpenResult> {
     if (this.closed) throw hold('agy_adapter_closed', 'AGY 适配器已关闭。');
     const {scope, expectedSessionId, cwd, executable} = input;
+    const command=[executable,...(input.prefix??[])];
     if (!path.isAbsolute(cwd) || !path.isAbsolute(executable)) throw hold('agy_launch_path', 'AGY 启动程序与工作目录须使用绝对路径。');
     input.authorize?.();
     input.signal?.throwIfAborted();
     const live = this.runtimes.get(key);
     if (live && !live.wire.closed) {
-      if (!live.capabilities || live.closing || !sameDirectory(live.record.cwd,cwd) || !sameDirectory(live.record.executable,executable)
+      if (!live.capabilities || live.closing || !sameDirectory(live.record.cwd,cwd) || JSON.stringify(live.record.command??[live.record.executable])!==JSON.stringify(command)
         || (expectedSessionId !== undefined && live.record.sessionId !== expectedSessionId)) {
         throw hold('agy_open_conflict', '当前 AGY 托管会话与所请求的启动范围不一致。');
       }
@@ -238,8 +245,8 @@ export class AgyAdapter implements AgyHostOps {
     }
     const previous = historical ?? local;
     const previousId = previous?.sessionId;
-    if (previous && (!sameDirectory(previous.cwd,cwd) || !sameDirectory(previous.executable,executable))) {
-      throw hold('agy_open_conflict', 'AGY 持久会话的启动来源或工作目录已改变。');
+    if (previous && !sameDirectory(previous.cwd,cwd)) {
+      throw hold('agy_open_conflict', 'AGY 持久会话的工作目录已改变。');
     }
     if (previousId ? input.intent !== 'resume' || (expectedSessionId !== undefined && expectedSessionId !== previousId)
       : input.intent !== 'create' || expectedSessionId !== undefined) {
@@ -261,7 +268,8 @@ export class AgyAdapter implements AgyHostOps {
     const launchTranscriptRoot=pinAgyTranscriptRoot(path.dirname(contextPreferences.settingsFile));
     if (this.closed) throw hold('agy_adapter_closed', 'AGY 适配器已关闭。');
     const nativeCwd=previous?.cwd??cwd;
-    let record: AgyRuntimeRecord = {version: 1, scope, generation: randomUUID(), cwd:nativeCwd, executable, phase: 'starting', sessionId: previousId,
+    const launchChanged=!!previous&&JSON.stringify(previous.command??[previous.executable])!==JSON.stringify(command);
+    let record: AgyRuntimeRecord = {version: 1, scope, generation: randomUUID(), cwd:nativeCwd, executable, command, phase: 'starting', sessionId: previousId,
       recoveryUsed:previous?.recoveryUsed,needsContextRecovery:previous?.needsContextRecovery,
       transcriptRoot:encodeTranscriptRoot(launchTranscriptRoot)};
     this.records.set(record);
@@ -271,11 +279,12 @@ export class AgyAdapter implements AgyHostOps {
     const abort=()=>{if(wire)void wire.close().catch(()=>this.diagnostic('AGY 取消启动后的进程回收尚未确认。'));};
     input.signal?.addEventListener('abort',abort,{once:true});
     try {
-      wire = await this.launch({executable, cwd:nativeCwd, env, home: this.home, addDirs: input.addDirs, authorize:input.authorize});
-      const process = await processIdentity(wire.child.pid!);
-      record = {...record, process: {pid: process.pid, startedAt: process.startedAt}};
+      wire = await this.launch({executable, prefix:input.prefix, cwd:nativeCwd, env, home: this.home, addDirs: input.addDirs, authorize:input.authorize});
+      const owned = await processIdentity(wire.child.pid!);
+      record = {...record, process: {pid: owned.pid, startedAt: owned.startedAt}};
       this.records.set(record);
       runtime = {record, wire, contextPreferences, transcriptRoot: launchTranscriptRoot, configuredBaseUrl: configuredBaseUrl(env), state: 'held', native: new Map(), options: [], enabled: true, closing: false, configuring: false,
+        customLaunch:input.customLaunch,expectedNativeImage:input.expectedNativeImage,
         cancelling: false, promptSent: false, opening: true, replaying: true, idleProof: false,
         backgroundTools:new Map(),completedTools:new Set()};
       const current = runtime;
@@ -319,7 +328,11 @@ export class AgyAdapter implements AgyHostOps {
       if (!response || !openedSession) {
         throw new DeliveryError('agy_open_unverified', 'AGY 打开回执无法证明目标会话。', true);
       }
-      current.options = profileOptions(response.configOptions) ?? current.options;
+      if(Array.isArray(response.configOptions)||rpcObject(response.models))current.options=sessionProfileOptions(response);
+      if(input.customLaunch&&input.expectedNativeImage&&wire.contained)
+        current.pinnedAcpHost=await pinAgyAcpHost(owned,input.expectedNativeImage,input.addDirs??[]);
+      input.authorize?.();
+      input.signal?.throwIfAborted();
       for(const [requestKey,pending] of current.native)if(pending.request.route.sessionId!==openedSession){
         current.native.delete(requestKey);
         void wire.reject(pending.id,-32602,'Unknown native session.').catch(()=>{});
@@ -332,6 +345,7 @@ export class AgyAdapter implements AgyHostOps {
       current.idleProof=true;
       current.opening=false;
       this.refreshIdle(current);
+      this.reportProfile(current);
       return this.openResult(current);
     } catch (error) {
       let stopped = !wire;
@@ -345,6 +359,8 @@ export class AgyAdapter implements AgyHostOps {
         [-32601,-32602].includes(error.rpcCode)||['agy_login_required','agy_quota'].includes(error.code))))) {
         this.records.set(local ?? {...record, phase: 'closed'});
       }
+      if(previousId&&launchChanged&&error instanceof AgyRpcError&&error.rpcCode===-32602)
+        throw hold('agy_session_not_found_after_reconfig','AGY 新启动程序找不到原会话，未另建会话。');
       throw error;
     } finally {
       input.signal?.removeEventListener('abort',abort);
@@ -375,6 +391,7 @@ export class AgyAdapter implements AgyHostOps {
     const runtime=this.find(route);
     if(runtime.activeRoute)return;
     runtime.activeRoute=true;
+    this.reportProfile(runtime);
     for(const pending of runtime.native.values())this.publishNative(runtime,pending);
   }
 
@@ -412,6 +429,7 @@ export class AgyAdapter implements AgyHostOps {
       if (!runtime.replaying) {
         const activity=toolActivity(update);
         const progress=activity?(this.advanceTool(runtime,activity)?'tool':undefined):modelProgress(update);
+        if(runtime.promptSent&&(activity||progress==='response'))runtime.turnProducedOutput=true;
         if(progress&&runtime.promptSent&&runtime.turnProgress)runtime.turnProgress={kind:progress,at:Date.now()};
       }
       return;
@@ -426,7 +444,7 @@ export class AgyAdapter implements AgyHostOps {
       return;
     }
     if(runtime.promptSent)runtime.promptActivity=true;
-    if(runtime.promptSent&&runtime.attempt&&!runtime.attempt.origin&&
+    if(runtime.promptSent&&runtime.attempt&&!runtime.attempt.origin&&!runtime.attempt.noticeOnly&&
       (message.method==='session/request_permission'||message.method==='elicitation/create')){
 
       const cancelled=message.method==='session/request_permission'?{outcome:{outcome:'cancelled'}}:{action:'cancel'};
@@ -475,7 +493,7 @@ export class AgyAdapter implements AgyHostOps {
       runtime.completedTools.add(id);
     }else{
       runtime.backgroundTools.set(id,state);
-      if(runtime.promptSent&&runtime.attempt&&!runtime.attempt.origin)this.cancelCompaction(runtime);
+      if(runtime.promptSent&&runtime.attempt&&!runtime.attempt.origin&&!runtime.attempt.noticeOnly)this.cancelCompaction(runtime);
     }
     this.refreshIdle(runtime);
     return true;
@@ -511,11 +529,11 @@ export class AgyAdapter implements AgyHostOps {
     if (!runtime.enabled || runtime.state !== 'ready' || runtime.attempt || runtime.configuring) {
       throw hold('agy_not_idle', 'AGY 当前没有已核验的空闲轮次，消息继续排队。');
     }
-    if (!input.content.length) throw hold('agy_empty_prompt', 'AGY 提示缺少内容。');
+    if (!input.content.length&&!input.noticeOnly) throw hold('agy_empty_prompt', 'AGY 提示缺少内容。');
     if (!runtime.capabilities?.images && input.content.some(block => block.type === 'image')) {
       throw hold('agy_images_unsupported', '当前 AGY 连接未协商原生图片输入。');
     }
-    const compact=!input.origin,priorContextRecovery=runtime.record.needsContextRecovery;
+    const compact=!input.origin&&!input.noticeOnly,priorContextRecovery=runtime.record.needsContextRecovery;
     runtime.attempt = input;
     runtime.turnUsage=undefined;
     runtime.compactUsage=undefined;
@@ -525,12 +543,13 @@ export class AgyAdapter implements AgyHostOps {
     let admitted=false;
     try {
       admitted=await input.beforeSubmit();
-      if (!admitted || this.find(route) !== runtime || !runtime.enabled || runtime.state !== 'ready'||compact&&!runtime.compactOffered) {
+      if (!admitted || !input.content.length || this.find(route) !== runtime || !runtime.enabled || runtime.state !== 'ready'||compact&&!runtime.compactOffered) {
         throw hold('agy_submit_fenced', 'AGY 投递认领先决条件已经改变。');
       }
       this.saveRuntime(runtime,{phase:'active',...(compact?{needsContextRecovery:true}:{})});
       runtime.idleProof = false;
       runtime.promptActivity=false;
+      runtime.turnProducedOutput=false;
       runtime.completedTools.clear();
       runtime.promptSent = true;
       if(!compact)runtime.turnProgress={kind:'submitted',at:Date.now()};
@@ -565,10 +584,10 @@ export class AgyAdapter implements AgyHostOps {
         try{this.phase(runtime,runtime.record.phase,'rearm');}
         catch{this.diagnostic('AGY 已结束轮次的恢复配额未能写入持久记录。');}
       }
-      const observed = {state: 'observed', stopReason} as const;
+      const observed = {state: 'observed', stopReason,producedOutput:Boolean(runtime.turnProducedOutput)} as const;
       this.finishNative(runtime, stopReason === 'cancelled' ? 'cancelled' : 'completed', input.origin?.messageId);
       await input.receipt(observed);
-      if(!compact&&stopReason!=='refusal'&&stopReason!=='cancelled'&&this.currentRuntime(route)===runtime){
+      if(input.origin&&stopReason!=='refusal'&&stopReason!=='cancelled'&&this.currentRuntime(route)===runtime){
         if(input.contextRecovery&&priorContextRecovery){
           try{this.saveRuntime(runtime,{needsContextRecovery:undefined});}
           catch{this.diagnostic('AGY 恢复上下文回执尚未写入持久记录。');}
@@ -582,11 +601,12 @@ export class AgyAdapter implements AgyHostOps {
         throw error;
       }
       const nativeError=error instanceof AgyRpcError?error:undefined;
+      const providerError=nativeError?.providerErrorFor(this.readObservedProfile(runtime)?.model);
       const live=this.currentRuntime(route)===runtime;
       const noActive=!runtime.backgroundTools.size&&!runtime.native.size;
 
       const notProcessed=noActive&&!runtime.promptActivity&&(nativeError?.rpcCode===-32601||nativeError?.rpcCode===-32602);
-      const providerIdle=noActive&&(nativeError?.code==='agy_quota'||nativeError?.code==='agy_login_required');
+      const providerIdle=noActive&&providerError!==undefined;
       if(live&&(notProcessed||providerIdle)){
         runtime.idleProof=true;
         runtime.recoveryPending=undefined;
@@ -596,7 +616,7 @@ export class AgyAdapter implements AgyHostOps {
         catch { this.diagnostic('AGY 未确认轮次无法写入持久记录。'); }
         this.setState(runtime, 'held');
       }
-      const code=stopCode(error);
+      const code=providerError?.code??stopCode(error);
       if(notProcessed){
         if(compact&&live){
           try{this.saveRuntime(runtime,{needsContextRecovery:priorContextRecovery});}
@@ -608,7 +628,8 @@ export class AgyAdapter implements AgyHostOps {
       }
       const imageRejection=nativeError?.imageRejection;
       const recoveryPossible=!runtime.wire.closed&&this.recoveryState(runtime)==='available';
-      const receipt = {state: 'unknown',code,...(imageRejection?{imageRejection}:{}),
+      const receipt = {state: 'unknown',code,producedOutput:Boolean(runtime.turnProducedOutput),...(imageRejection?{imageRejection}:{}),
+        ...(providerError?{providerError}:{}),
         ...(recoveryPossible?{recoveryPossible:true as const}:{}),...(live&&providerIdle?{retryReady:true as const}:{})} as const;
       await input.receipt(receipt);
       return receipt;
@@ -761,6 +782,35 @@ export class AgyAdapter implements AgyHostOps {
     }
   }
 
+  reconnectReady(route:AgyRoute):boolean{
+    const runtime=this.currentRuntime(route);
+    return !!runtime&&!runtime.promptSent&&!runtime.attempt&&!runtime.configuring&&!runtime.opening&&
+      !runtime.native.size&&!runtime.backgroundTools.size;
+  }
+
+  async rearmOwned(scope:AgyMemberScope,authorize:()=>void,expectedSessionId?:string):Promise<boolean>{
+    const record=this.records.get(scope),runtime=this.runtimes.get(scopeKey(scope));
+    if(!record)return expectedSessionId===undefined;
+    if(record.sessionId!==expectedSessionId||!record.sessionId&&record.phase!=='closed')return false;
+    const route=runtime&&this.route(runtime);
+    if(runtime&&(!route||!this.reconnectReady(route)))return false;
+    authorize();
+    if(runtime){this.phase(runtime,'held');runtime.closing=true;runtime.enabled=false;}
+    try{
+
+      if(runtime)await runtime.wire.close();
+      if(record.phase!=='closed'&&(!record.process||await ownedProcessState(record.process)!=='dead'))return false;
+      authorize();
+      const latest=this.records.get(scope);
+      if(latest?.generation!==record.generation||latest.sessionId!==record.sessionId||
+        latest.process?.pid!==record.process?.pid||latest.process?.startedAt!==record.process?.startedAt)return false;
+      this.records.set({...latest,phase:'closed',recoveryUsed:undefined});
+      return true;
+    }finally{
+      if(runtime){this.setState(runtime,'offline');this.retire(runtime);}
+    }
+  }
+
   private forPeer(peer: Peer, endpoint?: Endpoint): Runtime | undefined {
     const candidates = [...this.runtimes.values()].filter(runtime => runtime.record.scope.memberId === peer.id
       && runtime.record.sessionId === peer.sessionId && (!endpoint?.runtimeId || runtime.record.generation === endpoint.runtimeId));
@@ -790,6 +840,12 @@ export class AgyAdapter implements AgyHostOps {
     }
     runtime.options=options;
     if(options.some(option=>option.category==='model'))runtime.modelUnverified=false;
+    this.reportProfile(runtime);
+  }
+
+  private reportProfile(runtime:Runtime):void{
+    const route=this.route(runtime),profile=this.readObservedProfile(runtime);
+    if(runtime.activeRoute&&route&&profile)this.report(()=>this.events.profileObserved?.(route,profile));
   }
 
   private readObservedProfile(runtime:Runtime|undefined):ModelProfile|undefined{
@@ -832,9 +888,13 @@ export class AgyAdapter implements AgyHostOps {
         }
         let options: AgyOption[] | undefined,answered=false;
         try {
-          options = profileOptions(rpcObject(await this.control(runtime.wire, 'session/set_config_option', {
-            sessionId: runtime.record.sessionId, configId: selected.option.id, value: selected.value,
-          },()=>{answered=true;}))?.configOptions);
+          const legacy=selected.option.method==='session/set_model';
+          const response=rpcObject(await this.control(runtime.wire,legacy?'session/set_model':'session/set_config_option',legacy?
+            {sessionId:runtime.record.sessionId,modelId:selected.value}:
+            {sessionId:runtime.record.sessionId,configId:selected.option.id,value:selected.value},()=>{answered=true;}));
+          options=profileOptions(response?.configOptions);
+
+          if(legacy&&response&&!options)options=runtime.options.map(option=>option.id===selected.option.id?{...option,current:selected.value}:option);
           if (!options) throw new DeliveryError('agy_profile_unverified', 'AGY 未返回当前模型设置。', true);
         } catch (error) {
           if (error instanceof AgyRpcError && (error.rpcCode === -32601 || error.rpcCode === -32602)) {

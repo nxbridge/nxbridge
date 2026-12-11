@@ -2,14 +2,19 @@ import { prepareRead, attachRead, closeRead, smallRead } from './mod-read.js';
 import { smallWrite } from './mod-write.js';
 import { stopDeadline } from './mod-deadline.js';
 import { bindContextError, hadModelRefusal, processError } from './errors.js';
+import { runHelper, helperValue, resetHelperHome } from './mod-helper.js';
+import {observeInvocation,failInvocation} from './mod-outcome.js';
 import { checkIdleMemberRules, observeMemberRulesModel } from './member-rule-adoption.js';
 
 export const modelTime = value => { const ms = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN, date = new Date(ms); return Number.isNaN(date.getTime()) ? value : date.toISOString().replace(/\.\d{3}Z$/, 'Z'); };
 let active,activeReady,ending,modVersion,modRevision,diagnostics,carried,sessionFacts,windowInteractive,windowUserSurface,generation=0;
+const readDiagnostics=new WeakMap();
 
 export function noteReceiptFailure(op,error,consecutive){diagnostics={consecutive,last_error:{op,code:typeof error?.code==='string'?error.code:'unknown',at:Date.now()}};}
 
-export function setModVersion(version,revision){setOff(false);imageReceiver=undefined;receiverSent=undefined;modVersion=typeof version==='string'&&version?version:undefined;modRevision=revision;generation++;active=activeReady=ending=undefined;}
+export function noteReadFailure(op,error,context){readDiagnostics.set(context,{last_error:{op,code:typeof error?.code==='string'?error.code:'unknown',at:Date.now()}});}
+
+export function setModVersion(version,revision){resetHelperHome();setOff(false);imageReceiver=undefined;receiverSent=undefined;modVersion=typeof version==='string'&&version?version:undefined;modRevision=revision;generation++;active=activeReady=ending=undefined;}
 export const isCurrentContext=context=>active===context;
 export const isModAgentBlocker=blocker=>blocker==='subagent'||blocker==='teammate';
 export async function modAgentBlocker($){
@@ -253,6 +258,8 @@ export function unpackContext(value,context){
 
 const LONG_OPERATIONS=new Set(['send','selection-resolve','selection-commit','partner-profile','partner-recover','formation-prepare','formation-commit','formation-refresh']);
 const CONTEXT_RECEIPTS=new Set(['register','context-start','state','prompt','observe','turn-stop-check','turn-completed']);
+
+const READ_DIAGNOSTIC_OPERATIONS=new Set(['register','context-start','state','prompt','observe','status','room-status','send']);
 async function processCall($,operation,context,input,deadline){
   const boundary_started_at=operation==='context-start'||context.contextStart===true?contextOrigins.get(context):undefined;
   const data=JSON.stringify({operation,...context,...(modVersion?{mod_version:modVersion}:{}),...(modRevision?{mod_revision:modRevision}:{}),
@@ -260,13 +267,13 @@ async function processCall($,operation,context,input,deadline){
 
   const timeoutMs=deadline?deadline.check():LONG_OPERATIONS.has(operation)?135_000:operation==='context-end'?4_000:operation==='turn-stop-check'||operation==='turn-completed'||operation==='context-recovery-check'?6_000:operation==='image-capture'?5_000:operation==='room-status'?6_000:undefined;
 
-  const result=await $.process.run(['node','--no-warnings',$.plugin.root+'/bridge.cjs','mod','-'],{...(timeoutMs!==undefined?{timeoutMs}:{}),stdin:data});
+  const result=await runHelper($,['node','--no-warnings',$.plugin.root+'/bridge.cjs','mod','-'],{...(timeoutMs!==undefined?{timeoutMs}:{}),stdin:data},deadline);
   if(result.exitCode!==0){
 
     const error=processError(result.stderr,'nxbridge call failed');
     throw CONTEXT_RECEIPTS.has(operation)?error:bindContextError(error,context);
   }
-  return JSON.parse(result.stdout);
+  return helperValue(result.stdout);
 }
 
 let selfOff=false;
@@ -289,8 +296,9 @@ const hostOff=value=>value?.code==='host_disabled'&&value.host==='claude';
 
 function noteOff(operation,value){if(value?.disabled===true&&value.code==='member_disabled')setOff(true);else if(value?.disabled===true&&hostOff(value))setOff(true,true);else if(operation==='status'&&value&&typeof value==='object')setOff(false);}
 export async function call($,operation,payload={}){
-  try{return await callChecked($,operation,payload);}
-  catch(error){if(hostOff(error))setOff(true,true);throw error;}
+  if(payload.invocation)payload.invocation.phase=operation;
+  try{const value=await callChecked($,operation,payload);observeInvocation(payload.invocation,operation,value);return value;}
+  catch(error){failInvocation(payload.invocation,operation,error);if(hostOff(error))setOff(true,true);throw error;}
 }
 async function callChecked($,operation,payload){
   if(selfOff&&!OFF_ALLOWED.has(operation))return operation==='monitor-prepare'?{...OFF_RESULT,notices:[]}:OFF_RESULT;
@@ -367,7 +375,7 @@ async function callInner($,operation,payload,deadline){
   }
 }
 async function callOnce($,operation,payload,deadline,renewComposer=false,registrationCurrent){
-  const {context:provided,...input}=payload,context=provided??await captureContext($);
+  const {context:provided,invocation,...input}=payload,context=provided??await captureContext($);
 
   if(operation==='context-end'){
     const boundary=ending?.context===context?ending:undefined;
@@ -386,9 +394,10 @@ async function callOnce($,operation,payload,deadline,renewComposer=false,registr
 
   const credential=state.credential;
   const sent=diagnostics;
+  const readSent=READ_DIAGNOSTIC_OPERATIONS.has(operation)?readDiagnostics.get(context):undefined;
   const registration=operation==='register'||operation==='context-start';
   const {room_credential:roomObserveCredential,...cleanInput}=input;
-  const extra={...cleanInput,...(registration?{...ROOM_REGISTRATION,...(imageReceiver?{image_receiver:imageReceiver}:{})}:{}),...(sent?{mod_diagnostics:sent}:{}),...(credential&&(operation==='monitor'||operation==='context-recovery-check'||operation==='image-capture'||operation==='observe'&&(cleanInput.room_receipt||cleanInput.item_id||cleanInput.receipt_token||roomObserveCredential)||NATIVE_USER_OPERATIONS.has(operation)||!state.transport&&['register','context-start','status'].includes(operation))?{read_credential:credential}:{}),...(context.contextStart===true&&state.composer&&credential?{context_recovery_credential:credential}:{}),...(composer&&state.composer&&credential?{composer_credential:credential}:{})};
+  const extra={...cleanInput,...(registration?{...ROOM_REGISTRATION,...(imageReceiver?{image_receiver:imageReceiver}:{})}:{}),...(sent?{mod_diagnostics:sent}:{}),...(readSent?{mod_read_diagnostics:readSent}:{}),...(credential&&(operation==='monitor'||operation==='context-recovery-check'||operation==='image-capture'||operation==='observe'&&(cleanInput.room_receipt||cleanInput.item_id||cleanInput.receipt_token||roomObserveCredential)||NATIVE_USER_OPERATIONS.has(operation)||!state.transport&&['register','context-start','status'].includes(operation))?{read_credential:credential}:{}),...(context.contextStart===true&&state.composer&&credential?{context_recovery_credential:credential}:{}),...(composer&&state.composer&&credential?{composer_credential:credential}:{})};
   let sentRulesRevision=ruleReport(context);
   const fast=await smallWrite($,context,{operation,...context,...(modVersion?{mod_version:modVersion}:{}),...(modRevision?{mod_revision:modRevision}:{}),...extra},deadline);
   if(registrationCurrent&&(await $.session.id()!==context.sessionId||await modAgentBlocker($)||!registrationCurrent()))return;
@@ -397,6 +406,7 @@ async function callOnce($,operation,payload,deadline,renewComposer=false,registr
   if(sent&&diagnostics===sent)diagnostics=undefined;
   if(extra.image_receiver)receiverSent=extra.image_receiver;
   const result=unpackContext(value,context);
+  if(readSent&&result?.disabled!==true&&readDiagnostics.get(context)===readSent)readDiagnostics.delete(context);
   if(registration){
     advertisedRules.set(context,sentRulesRevision);
     publishing.set(context,{...publishing.get(context),owned:result?.owner==='nxbridge',userOwned:result?.owner==='user'});

@@ -11,6 +11,16 @@ export const MOD_STALE_NOTICE_MS=180_000;
 export const MOD_RELOAD_SETTLE_MS=120_000;
 export const MOD_RELOAD_UNKNOWN_LIMIT=3;
 
+export const CLAUDE_OLD_MOD_STEP={
+  zh:'想用上新版：在独立终端运行 nxbridge update 重新同步 Claude 插件。',
+  en:'To load the new version, run nxbridge update in an independent terminal to sync the Claude plugin again.',
+};
+
+const RELOAD_STILL_OLD={
+  zh:'插件已重载，但本窗口仍在用旧版；可能是 Claude 的插件缓存没有更新。',
+  en:'The reload ran and this window still uses the old plugin. The Claude plugin cache may be out of date.',
+};
+
 interface SettingStore {setting<T>(key:string):T|undefined;setSetting(key:string,value:unknown):void}
 export const RELOAD_RESULTS=['deferred','force_required','unavailable','executed','unknown','auto_refused','manual_required'] as const;
 export const RELOAD_TRIGGERS=['turn','status'] as const;
@@ -62,9 +72,8 @@ export function reloadOutcomeModelText(outcome:VersionReloadOutcome|undefined,ow
   if(!outcome||outcome.kind==='unknown')return;
   if(owner==='nxbridge')return;
   const resume=sessionId&&/^[a-zA-Z0-9_-]+$/.test(sessionId)?' (claude --resume '+sessionId+')':'';
-
   if(outcome.kind==='executed')
-    return 'The reload ran and this window still uses the old plugin. The Claude plugin cache may be out of date. Run nxbridge doctor to check the cache version.';
+    return RELOAD_STILL_OLD.en+' '+CLAUDE_OLD_MOD_STEP.en;
 
   if(outcome.kind==='unavailable')return outcome.policy
     ?'Claude does not allow automatic plugin reload in this session. Tell the user: type /reload-plugins when this window is idle.'
@@ -85,7 +94,7 @@ function reloadOutcomeHumanText(outcome:VersionReloadOutcome|undefined,peer:Pick
   if(kind==='unknown')return '新版插件尚未确认加载，Claude 正常结束一轮且窗口空闲后会自动重试。';
 
   if(peer.owner==='nxbridge')return;
-  if(kind==='executed')return '插件已重载，但本窗口仍在用旧版插件，可能是 Claude 的插件缓存没有更新；请运行 nxbridge doctor 查看插件缓存版本。';
+  if(kind==='executed')return RELOAD_STILL_OLD.zh+CLAUDE_OLD_MOD_STEP.zh;
   const resume=peer.sessionId&&/^[a-zA-Z0-9_-]+$/.test(peer.sessionId)?'（终端里可运行 claude --resume '+peer.sessionId+'）':'';
   if(kind==='unavailable')return outcome.policy
     ?'Claude 不允许插件在这个会话里自动重载，请在空闲时输入 /reload-plugins 加载新版插件。'

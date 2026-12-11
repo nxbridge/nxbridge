@@ -127,6 +127,7 @@ test('Mod 写入通道失败一次后，下一次状态读取带凭据重新申�
   t.after(async()=>{await server.close();await temp.cleanup();});
   const processes:any[]=[];let context:any;
   const sdk={session:{id:async()=>'rearm',cwd:async()=>'/project'},env:{get:async()=>undefined},plugin:{root:'/plugin'},
+    fs:{read:async()=>JSON.stringify({home:'/bridge-home'})},
     clock:{now:async()=>Date.now(),sleep:(ms:number,options:{signal:AbortSignal})=>sleep(ms,undefined,options)},
     process:{run:async(args:string[],options:any)=>{
       const input=JSON.parse(options?.stdin??args.at(-1)!);processes.push({operation:input.operation,credential:!!input.read_credential});

@@ -7,16 +7,19 @@ import { ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { Server } from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { ClaudeAdapter } from '../hosts/claude/adapter.js';
+import { ClaudeAdapter, type ClaudeReleaseGeneration } from '../hosts/claude/adapter.js';
 import {claudeIdentity} from '../hosts/claude/identity.js';
 import {claudeChildFile} from '../hosts/claude/claude-child.js';
 import { acquireHostControl } from '../hosts/host-control.js';
+import { selectHostLaunch } from '../hosts/host-launch.js';
+import { runCli } from '../process/host-command.js';
 import { bindNativeLaunch, captureNativeProcess, forgetNativeOwnership, nativeOwnership, saveNativeOwnership, type NativeOwnership } from '../process/owned-native.js';
 import { currentLinuxBootId, forgetOwnedProcess, ownedProcesses, processRegistryDirectory, rememberOwnedChild, releaseOwnedProcess, recordOwnedProcess, type OwnedProcessRecord } from '../process/owned-processes.js';
 import { saveClaudeBackground } from '../hosts/claude/claude-capability.js';
 import { atomicJson } from '../shared/files.js';
-import { liveProcess } from '../process/process.js';
-import { ownedProcessState } from '../process/process-stop.js';
+import { liveProcess, processIdentity } from '../process/process.js';
+import { ownedProcessState, stopOwnedProcess } from '../process/process-stop.js';
+import { releaseOwnedOfflineStatus } from '../process/process-cleanup.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import { Store } from '../storage/store.js';
 import { readOnlyNodeFixture, temporaryDirectory } from './support/temporary.js';
@@ -38,7 +41,7 @@ async function fixture(t:TestContext){
   const exited=new Promise<void>(resolve=>spawned.once('exit',()=>resolve()));
   await once(spawned,'message');
   processProof=await rememberOwnedChild(home,child,'claude-native',{peerId:peer.id,sessionId,configHome:home});assert.ok(processProof);
-  const identity=processProof.identity,record={sessionId,cwd:home,procStart:identity.procStartFt??identity.procStart??identity.startedAt,messagingSocketPath:'native-inbox'};
+  const identity=processProof.identity,record={sessionId,cwd:home,procStart:identity.procStartFt??identity.procStart??identity.startedAt,messagingSocketPath:'native-inbox',pid:identity.pid,kind:'bg',unwatched:true};
   mkdirSync(path.join(home,'sessions'));mkdirSync(path.join(home,'run'));const file=path.join(home,'sessions',identity.pid+'.json');writeFileSync(file,JSON.stringify(record),'utf8');
   const proof:NativeOwnership={version:1,id:randomUUID(),home,peerId:peer.id,configHome:home,phase:'bound',createdAt:Date.now(),sessionId,handle:'abc00001',native:{pid:identity.pid,startedAt:identity.startedAt}};
   saveNativeOwnership(proof);
@@ -227,12 +230,132 @@ async function stopFixture(t:TestContext,f:Awaited<ReturnType<typeof fixture>>,u
       for(const [filename,value] of ${JSON.stringify(updates)})fs.writeFileSync(filename,JSON.stringify(value));
     }
   `,'utf8');
-  await recordOwnedProcess(f.home,{role:'test-daemon',identity:f.identity,configHome:f.home,parent:f.processProof.parent,proof:{kind:'spawn'}});
-  atomicJson(path.join(f.home,'daemon.status.json'),{supervisorPid:f.identity.pid,supervisorProcStart:f.record.procStart});
+  const supervisor=await fixture(t);
+  await recordOwnedProcess(f.home,{role:'test-daemon',identity:supervisor.identity,configHome:f.home,parent:supervisor.processProof.parent,proof:{kind:'spawn'}});
+  atomicJson(path.join(f.home,'daemon.status.json'),{supervisorPid:supervisor.identity.pid,supervisorProcStart:supervisor.record.procStart});
   const adapter=new ClaudeAdapter({...DEFAULT_CONFIG,claudeBinary:program,claudeHome:f.home},f.home);
-  adapter.list=async()=>[f.agent];t.after(()=>adapter.close());
+  const list=async()=>{
+    if(existsSync(sentinel)&&!nativeOwnership(f.home,f.peer.id)&&await ownedProcessState(f.identity)==='alive')await stopOwnedProcess(f.identity);
+    return await ownedProcessState(f.identity)==='dead'?[{...f.agent,pid:undefined,state:'stopped'}]:[f.agent];
+  };
+  adapter.list=list;
+  Object.assign(adapter,{officialNativeInventory:async(_scope:unknown,supervisor:unknown)=>({agents:await list(),supervisor,launch:{}}),
+    stopOfficialNativeReservation:async(_reservation:unknown,_launch:unknown,guard:()=>void)=>{
+      const launch=selectHostLaunch('claude',{...DEFAULT_CONFIG,claudeBinary:program,claudeHome:f.home},{home:f.home,configHome:f.home});
+      await runCli('claude',['stop',f.proof.handle!],{home:f.home,launch,beforeSpawn:guard});
+      if(!updates.length)await stopOwnedProcess(f.identity);
+      return '';
+    }});
+  t.after(()=>adapter.close());
   return{adapter,sentinel,peer:{...f.peer,owner:'nxbridge' as const,sessionId:f.record.sessionId}};
 }
+
+function stopGeneration(proof:NativeOwnership):Extract<ClaudeReleaseGeneration,{kind:'native'}>{
+  return{kind:'native',peerId:proof.peerId,sessionId:proof.sessionId!,configHome:proof.configHome,launchId:proof.id,
+    handle:proof.handle!,native:proof.native!,bootId:proof.bootId};
+}
+
+test('旧版原生停止回执仅观察官方终态，核验期间出现后继归属则保留',async t=>{
+  const f=await fixture(t),{adapter,sentinel,peer}=await stopFixture(t,f);
+  forgetNativeOwnership(f.proof);
+  const generation=stopGeneration(f.proof),successor={...f.proof,id:randomUUID()};
+  let state='working',publishSuccessor=false,settled=0;
+  Object.assign(adapter,{officialNativeInventory:async(_scope:unknown,supervisor:unknown)=>{
+    if(publishSuccessor)saveNativeOwnership(successor);
+    return {agents:[{...f.agent,pid:undefined,state}],supervisor,launch:{}};
+  }});
+  const release=()=>adapter.release(peer,undefined,{generation,guard:()=>{},
+    observeStopOnly:true,legacyStopObservation:true,settled:receipt=>{
+      assert.deepEqual(receipt?.native,f.proof.native);settled++;
+    }});
+  await assert.rejects(release(),{code:'claude_native_retirement_waiting'});
+  state='stopped';
+  await assert.rejects(release(),{code:'claude_native_retirement_waiting'});
+  await releaseOwnedProcess(f.processProof);await assertExited(f);
+  state='working';
+  await assert.rejects(release(),{code:'claude_native_retirement_waiting'});
+  state='stopped';publishSuccessor=true;
+  await assert.rejects(release(),{code:'claude_native_retirement_waiting'});
+  assert.equal(settled,0);assert.deepEqual(nativeOwnership(f.home,peer.id),successor);
+  publishSuccessor=false;forgetNativeOwnership(successor);
+  await release();
+  assert.equal(settled,1);assert.equal(nativeOwnership(f.home,peer.id),undefined);assert.equal(existsSync(sentinel),false);
+});
+
+for(const state of ['stopped','working'] as const)test('精确退役保留异成员 worker、异会话和异配置目录的进程：'+state,async t=>{
+  const f=await fixture(t),other=await fixture(t),{adapter,sentinel,peer}=await stopFixture(t,f);
+  atomicJson(path.join(f.home,'daemon.status.json'),{supervisorPid:other.identity.pid,supervisorProcStart:other.record.procStart});
+  atomicJson(f.file,{...f.record,pid:f.identity.pid,kind:'bg',unwatched:true});
+  await recordOwnedProcess(f.home,{role:'claude-native',identity:f.identity,peerId:peer.id,sessionId:peer.sessionId,
+    configHome:f.home,handle:f.proof.handle,proof:{kind:'native-session',launchId:f.proof.id}});
+  await captureNativeProcess(f.proof,f.agent,undefined,performance.now()+5000);
+  const original=nativeOwnership(f.home,f.peer.id)!;
+
+  const foreignPeer=randomUUID(),foreignChild=claudeChildFile(f.home,foreignPeer);
+  atomicJson(foreignChild,{version:1,peerId:foreignPeer,sessionId:peer.sessionId,phase:'active',
+    worker:other.identity,native:other.identity,configHome:f.home,address:'foreign-worker'});
+  const record=(sessionId:string,configHome:string)=>recordOwnedProcess(f.home,{role:'claude-native',identity:other.identity,
+    peerId:peer.id,sessionId,configHome,handle:original.handle,proof:{kind:'native-session',launchId:original.id}});
+  const unrelated=await Promise.all([record(randomUUID(),f.home),record(peer.sessionId,other.home)]);
+  const official={supervisor:other.identity,launch:{}};
+  Object.assign(adapter,{officialNativeInventory:async()=>({...official,agents:await ownedProcessState(f.identity)==='dead'?
+    [{...f.agent,pid:undefined,state}]:[f.agent]})});
+  Object.assign(adapter,{stopOfficialNativeReservation:async(expected:ReturnType<typeof stopGeneration>,_launch:unknown,guard:()=>void)=>{
+    assert.equal(expected.handle,f.proof.handle);guard();writeFileSync(sentinel,'stop','utf8');
+    await releaseOwnedProcess(f.processProof);return '';
+  }});
+  let settled=0;
+  try{
+    const release=adapter.release(peer,undefined,{generation:stopGeneration(original),guard:()=>{},settled:receipt=>{
+      settled++;adapter.cleanupNativeRetirement(peer.id,stopGeneration(original),receipt!,()=>{});
+    }});
+    if(state==='working')await assert.rejects(release,{code:'claude_native_retirement_waiting'});
+    else await release;
+    assert.equal(settled,state==='stopped'?1:0);await assertExited(f);
+    assert.equal(existsSync(sentinel),true);assert.equal(await ownedProcessState(other.identity),'alive');
+    assert.equal(existsSync(foreignChild),true);assert.deepEqual(nativeOwnership(f.home,peer.id),state==='stopped'?undefined:original);
+    for(const foreign of unrelated)assert.ok(ownedProcesses(f.home).records.some(record=>record.id===foreign.id));
+  }finally{for(const foreign of unrelated)forgetOwnedProcess(foreign);}
+});
+
+test('同一个 handle 在退役等候时真实捕获后继 PTY，旧租约不能停止后继',{skip:process.platform!=='win32'},async t=>{
+  const f=await fixture(t),{adapter,sentinel,peer}=await stopFixture(t,f);
+  const executable=path.join(f.home,process.platform==='win32'?'claude.exe':'claude');
+  const parent=spawn(executable,['-e',`const c=require('node:child_process').spawn(process.execPath,['-e',"process.title='claude';process.send('ready');setInterval(()=>{},1000)"],{stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});c.once('message',()=>process.send(c.pid));setInterval(()=>{},1000);`,'--','--bg-pty-host'],
+    {stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});
+  const closed=once(parent,'exit'),message=once(parent,'message');
+  const parentProof=await rememberOwnedChild(f.home,parent,'claude-native',{peerId:peer.id,configHome:f.home,sessionId:peer.sessionId},f.proof.id);
+  let successor:Awaited<ReturnType<typeof processIdentity>>|undefined;
+  t.after(async()=>{
+    const owned=successor&&ownedProcesses(f.home).records.find(record=>record.identity.pid===successor!.pid);
+    if(owned)await releaseOwnedProcess(owned);
+    if(successor&&await ownedProcessState(successor)==='alive')await stopOwnedProcess(successor);
+    if(parentProof)await releaseOwnedProcess(parentProof);
+    await closed;
+  });
+  const pid=(await message)[0] as number;
+  successor=await processIdentity(pid);
+  const parentIdentity=await processIdentity(parent.pid!);
+  atomicJson(path.join(f.home,'daemon.status.json'),{supervisorPid:parentIdentity.pid,
+    supervisorProcStart:parentIdentity.procStartFt??parentIdentity.procStart??parentIdentity.startedAt});
+  atomicJson(path.join(f.home,'sessions',pid+'.json'),{...f.record,pid,procStart:successor.procStartFt??successor.procStart??successor.startedAt});
+  const scope=stopGeneration(f.proof);
+  let capturedNext=false;
+  (adapter as any).officialNativeInventory=async()=>{
+    await releaseOwnedProcess(f.processProof);
+    const next={...f.agent,pid};
+    await captureNativeProcess(f.proof,next,undefined,performance.now()+5000);
+    capturedNext=true;
+    return{agents:[next],supervisor:parentIdentity,launch:{}};
+  };
+  let settled=false;
+  await assert.rejects(adapter.release(peer,undefined,{generation:scope,guard:()=>{},settled:()=>{settled=true;}}),error=>{
+    assert.ok(capturedNext,error instanceof Error?error.stack:String(error));
+    return (error as {code:string}).code==='claude_native_retirement_waiting';
+  });
+  assert.equal(nativeOwnership(f.home,peer.id)?.native?.pid,pid);
+  assert.equal(settled,false);assert.equal(existsSync(sentinel),false);assert.equal(await ownedProcessState(successor),'alive');
+});
 
 test('无关托管记录损坏不阻塞原生后台释放的提交前核验',async t=>{
   const f=await fixture(t),{adapter,sentinel,peer}=await stopFixture(t,f),blocked=Error('隔离夹具不提交原生停止');let checks=0;
@@ -281,6 +404,56 @@ test('Windows 控制容器准备期间 Claude 被转交，不会提交停止命�
   assert.equal(changes,1);assert.equal(existsSync(sentinel),false);assert.equal(liveProcess(f.identity.pid),true);
 });
 
+test('普通官方停止在最终提交前重新核对用户接入，失败后保留进程和归属',async t=>{
+  const f=await fixture(t),{adapter,sentinel,peer}=await stopFixture(t,f);
+  let check=0,commit=0;
+  await assert.rejects(adapter.release(peer,()=>{
+    check++;atomicJson(f.file,{...f.record,unwatched:false});return()=>{commit++;};
+  }),{code:'claude_native_retirement_waiting'});
+  assert.equal(check,1);assert.equal(commit,0);assert.equal(existsSync(sentinel),false);
+  assert.equal(await ownedProcessState(f.identity),'alive');
+  assert.equal(nativeOwnership(f.home,f.peer.id)?.id,f.proof.id);
+  assert.deepEqual(nativeOwnership(f.home,f.peer.id)?.native,f.proof.native);
+});
+
+test('普通释放不能凭相同 SID 停止另一成员进程或结算无 PID 的预约',async t=>{
+  const f=await fixture(t),peer={...f.peer,owner:'nxbridge' as const,sessionId:f.record.sessionId};
+  const pidless={...f.proof,native:undefined};
+  saveNativeOwnership(pidless);
+  await assert.rejects(f.adapter.release(peer),{code:'claude_native_retirement_waiting'});
+  assert.equal(nativeOwnership(f.home,peer.id)?.id,pidless.id);
+  forgetNativeOwnership(pidless);
+  forgetOwnedProcess(f.processProof);
+  const foreignId=randomUUID(),foreign=claudeChildFile(f.home,foreignId);
+  atomicJson(foreign,{version:1,peerId:foreignId,sessionId:peer.sessionId,worker:f.identity,native:f.identity,phase:'active'});
+  try{
+    await assert.rejects(f.adapter.release(peer),{code:'claude_launch_unverified'});
+    assert.equal(await ownedProcessState(f.identity),'alive');
+  }finally{atomicJson(path.join(processRegistryDirectory(f.home),f.processProof.id+'.json'),f.processProof);}
+});
+
+for(const inventory of [true,false])test('离线卸载遇到已附加 Claude 时保留原生后台与控制进程：'+(inventory?'有清单':'无清单'),async t=>{
+  const f=await fixture(t),{sentinel}=await stopFixture(t,f);
+  const launcher=await fixture(t);
+  const owner=await recordOwnedProcess(f.home,{role:'host-control',identity:launcher.identity,parent:launcher.processProof.parent,
+    peerId:f.peer.id,configHome:f.home,proof:{kind:'spawn',launchId:f.proof.id}});
+  let reads=0;
+  t.mock.method(ClaudeAdapter.prototype as any,'officialNativeInventory',async function(_scope:unknown,supervisor:unknown){
+    reads++;return{agents:[f.agent],supervisor,launch:{}};
+  });
+  atomicJson(f.file,{...f.record,unwatched:false});
+  if(!inventory)fs.unlinkSync(path.join(f.home,'daemon.status.json'));
+  try{
+    const result=await releaseOwnedOfflineStatus(f.home,{...DEFAULT_CONFIG,claudeHome:f.home},{purge:true});
+    assert.equal(result.pending,true);assert.match(result.notes.join(' '),/尚未确认停止/);
+    assert.equal(reads,inventory?1:0);assert.equal(existsSync(sentinel),false);
+    assert.equal(await ownedProcessState(f.identity),'alive');assert.equal(await ownedProcessState(launcher.identity),'alive');
+    const proof=nativeOwnership(f.home,f.peer.id);
+    assert.equal(proof?.id,f.proof.id);assert.deepEqual(proof?.native,f.proof.native);
+    assert.ok(ownedProcesses(f.home).records.some(value=>value.id===owner.id));
+  }finally{forgetOwnedProcess(owner);}
+});
+
 for(const [source,change] of [['bound','handoff'],['bound','replacement'],['record','handoff'],['record','replacement']] as const)
   test(`等待停止前回调时 Claude 归属改变，阻止原生停止：${source==='bound'?'绑定':'进程记录'}/${change==='handoff'?'转交':'替换'}`,async t=>{
     const f=await fixture(t),{adapter,sentinel,peer}=await stopFixture(t,f);
@@ -317,20 +490,19 @@ test('原生停止返回时遇到后继绑定，不删除后继证据或按过�
   }finally{forgetOwnedProcess(newRecord);}
 });
 
-test('原生停止返回时回收同次启动新登记的进程，保留其他启动的记录',async t=>{
+test('原生停止返回时没有终态仍保留后继和其他启动进程',async t=>{
   const f=await fixture(t),late=await fixture(t),other=await fixture(t),registry=processRegistryDirectory(f.home);
   const added=(source:typeof late,launchId:string):OwnedProcessRecord=>({...source.processProof,id:randomUUID(),
     home:f.home,peerId:f.peer.id,sessionId:f.record.sessionId,configHome:f.home,proof:{kind:'native-session',launchId}});
   const sameLaunch=added(late,f.proof.id),differentLaunch=added(other,randomUUID());
   const {adapter,sentinel,peer}=await stopFixture(t,f,[sameLaunch,differentLaunch].map(record=>[path.join(registry,record.id+'.json'),record]));
   try{
-    await adapter.release(peer);
+    await assert.rejects(adapter.release(peer),{code:'claude_native_retirement_waiting'});
     assert.equal(existsSync(sentinel),true);
     const remaining=ownedProcesses(f.home).records;
-    assert.ok(!remaining.some(record=>record.id===sameLaunch.id));
-    await assertExited(late);
+    assert.ok(remaining.some(record=>record.id===sameLaunch.id));assert.equal(liveProcess(late.identity.pid),true);
     assert.ok(remaining.some(record=>record.id===differentLaunch.id));assert.equal(liveProcess(other.identity.pid),true);
-    assert.equal(nativeOwnership(f.home,f.peer.id),undefined);
+    assert.equal(nativeOwnership(f.home,f.peer.id)?.id,f.proof.id);
   }finally{forgetOwnedProcess(sameLaunch);forgetOwnedProcess(differentLaunch);}
 });
 
@@ -339,40 +511,59 @@ for(const [label,bound,hasSupervisor] of [['相同启动绑定',true,true],['仅
     const f=await fixture(t),{adapter,sentinel,peer}=await stopFixture(t,f);
     if(!bound)forgetNativeOwnership(f.proof);
     if(!hasSupervisor)fs.unlinkSync(path.join(f.home,'daemon.status.json'));
+    if(!hasSupervisor){
+      await assert.rejects(adapter.release(peer),{code:'claude_native_retirement_waiting'});
+      assert.equal(existsSync(sentinel),false);assert.equal(await ownedProcessState(f.identity),'alive');
+      assert.equal(nativeOwnership(f.home,f.peer.id)?.id,f.proof.id);return;
+    }
     await adapter.release(peer);
     assert.equal(existsSync(sentinel),hasSupervisor);assert.equal(nativeOwnership(f.home,f.peer.id),undefined);
     assert.ok(!ownedProcesses(f.home).records.some(record=>record.id===f.processProof.id));
     await assertExited(f);
   });
 
-test('原生管理器登记不完整时，普通释放仍可按已有归属清理',async t=>{
+test('原生管理器登记不完整时，普通释放保留待核验的原预约',async t=>{
   const f=await fixture(t),{adapter,sentinel,peer}=await stopFixture(t,f);
   atomicJson(path.join(f.home,'daemon.status.json'),{supervisorPid:f.identity.pid});
   const listing=new ClaudeAdapter({...DEFAULT_CONFIG,claudeHome:f.home,claudeBinary:process.execPath},f.home);
   t.after(()=>listing.close());
   assert.deepEqual(await listing.list(peer.sessionId??undefined,f.home),[]);
-  await adapter.release(peer);
+  await assert.rejects(adapter.release(peer),{code:'claude_native_retirement_waiting'});
   assert.equal(existsSync(sentinel),false);
-  assert.equal(nativeOwnership(f.home,f.peer.id),undefined);
-  await assertExited(f);
+  assert.equal(nativeOwnership(f.home,f.peer.id)?.id,f.proof.id);
+  assert.equal(await ownedProcessState(f.identity),'alive');
 });
 
-test('上次 Linux 启动的回执不能认领或停止复用同一 PID 与代次的 Claude',{skip:process.platform!=='linux'},async t=>{
+test('上次 Linux 启动的预约只读等待官方终态，复用的 PID 不被认领或停止',{skip:process.platform!=='linux'},async t=>{
   const f=await fixture(t),{adapter,sentinel,peer}=await stopFixture(t,f),previous={...f.proof,bootId:'previous-boot'};
   assert.ok(currentLinuxBootId());
   saveClaudeBackground(f.home,(adapter as any).config,{available:true,checkedAt:Date.now()});
   saveNativeOwnership(previous);
   const file=path.join(processRegistryDirectory(f.home),f.processProof.id+'.json');
-  atomicJson(file,{...f.processProof,bootId:previous.bootId});
+  const record:OwnedProcessRecord={...f.processProof,handle:previous.handle,proof:{kind:'native-session',launchId:previous.id}};
+  const oldRecord={...record,bootId:previous.bootId};
+  atomicJson(file,oldRecord);
   try{
     assert.equal(nativeOwnership(f.home,f.peer.id),undefined);
     await assert.rejects(bindNativeLaunch({...previous,phase:'intent'},f.agent),{code:'process_record_changed'});
     await assert.rejects(captureNativeProcess(previous,f.agent),{code:'claude_launch_unverified'});
     await assert.rejects(adapter.wake(peer),{code:'claude_launch_unverified'});
-    let stopChecks=0;
-    await adapter.release(peer,()=>{stopChecks++;});
+    let stopChecks=0,terminal=false;
+    const release=()=>adapter.release(peer,()=>{stopChecks++;});
+    await assert.rejects(release(),{code:'claude_native_retirement_waiting'});
+    Object.assign(adapter,{officialNativeInventory:async(_scope:unknown,supervisor:unknown)=>
+      ({agents:terminal?[{...f.agent,pid:undefined,state:'stopped'}]:[f.agent],supervisor,launch:{}})});
+    await assert.rejects(release(),{code:'claude_native_retirement_waiting'});
+    terminal=true;
+    atomicJson(file,record);
+    await assert.rejects(release(),{code:'claude_native_retirement_waiting'});
+    assert.deepEqual(nativeOwnership(f.home,f.peer.id,{includePreviousBoot:true}),previous);
+    assert.deepEqual(ownedProcesses(f.home).records.find(value=>value.id===record.id),record);
+    atomicJson(file,oldRecord);
+    await release();
     assert.equal(stopChecks,0);assert.equal(existsSync(sentinel),false);assert.equal(liveProcess(f.identity.pid),true);
     assert.equal(nativeOwnership(f.home,f.peer.id,{includePreviousBoot:true}),undefined);
+    assert.equal(ownedProcesses(f.home).records.some(value=>value.id===oldRecord.id),false);
   }finally{atomicJson(file,f.processProof);}
 });
 

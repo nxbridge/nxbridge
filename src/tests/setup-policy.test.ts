@@ -18,6 +18,27 @@ import {Store} from '../storage/store.js';
 
 import {ensureAgyHookDir} from '../hosts/agy/hook-bundle.js';
 import { fixture } from './setup-fixture.js';
+import {activeRuntime} from '../install/runtime-install.js';
+
+test('同一构建的运行文件漂移可通过完整普通卸载后重装修复，配置和账本保留',async t=>{
+  const f=fixture(t),userConfig=path.join(f.home,'config.toml');
+  mkdirSync(f.home,{recursive:true});
+  writeFileSync(userConfig,'[questions]\ntimeout_ms = 4321\n','utf8');await setup({home:f.home},f.services);
+  const before=activeRuntime(f.home)!;
+  const dbFile=path.join(f.home,'nxbridge.db'),db=new Store(dbFile);
+  db.setSetting('sameBuildRepairFixture','保留');db.close();
+  const configBefore=readFileSync(userConfig,'utf8');
+  writeFileSync(before.entry,'// 隔离测试：运行文件与构建清单不一致。\n','utf8');
+  await assert.rejects(setup({home:f.home},f.services),{code:'runtime_drift'});
+  const removed=await uninstall(f.home,{},f.services) as {removed:boolean;failures:string[];purged:boolean};
+  assert.equal(removed.removed,true,JSON.stringify(removed));assert.equal(removed.purged,false);
+  assert.equal(existsSync(before.directory),false);
+  assert.equal(readFileSync(userConfig,'utf8'),configBefore);
+  await setup({home:f.home},f.services);
+  const restored=activeRuntime(f.home)!;assert.equal(restored.buildId,before.buildId);
+  assert.notEqual(readFileSync(restored.entry,'utf8'),'// 隔离测试：运行文件与构建清单不一致。\n');
+  const retained=new Store(dbFile);try{assert.equal(retained.setting('sameBuildRepairFixture'),'保留');}finally{retained.close();}
+});
 
 test('卸载预览不写文件；正常卸载恢复配置、删除自有入口并保留账本',async t=>{
   const f=fixture(t);writeFileSync(path.join(f.codex,'config.toml'),'[features]\ncode_mode=true\n','utf8');await setup({home:f.home},f.services);
@@ -36,6 +57,7 @@ test('卸载预览不写文件；正常卸载恢复配置、删除自有入口�
 test('卸载独立处理宿主失败，保留可重试状态；缺失状态记录仍按自有标记清理',async t=>{
   const f=fixture(t);await setup({home:f.home},f.services);f.fail('codex plugin remove');
   const partial:any=await uninstall(f.home,{},f.services);assert.equal(partial.removed,false);assert.equal(f.registry.claude.installed,false);assert.equal(f.registry.codex.installed,true);assert.equal(existsSync(path.join(f.home,'bin','nxbridge.cjs')),true);
+  assert.match(partial.notice,/卸载没有全部完成.*uninstall/);assert.doesNotMatch(partial.notice,/--purge/);
   f.fail('');assert.equal((await uninstall(f.home,{},f.services) as any).removed,true);
   await setup({home:f.home},f.services);rmSync(path.join(f.home,'setup-state.json'));
   const missing:any=await uninstall(f.home,{},f.services);assert.equal(missing.removed,true);assert.equal(f.registry.claude.market,false);assert.equal(f.registry.codex.installed,false);

@@ -49,6 +49,12 @@ export function observedUserOrigin(store:Store,peerId:string,roomId:string):User
 }
 
 
+export function questionPresentationSurface(store:Store,peer:Peer,localTool=false):'claude'|'mcp'{
+  const native=currentMemberEndpoint(store,peer)?.nativeSession;
+  return peer.host==='claude'&&(localTool||!native?.userSurface||native.interactive===true)?'claude':'mcp';
+}
+
+
 export function nativeRequestOrigin(store:Store,roomId:string,canShowForm:(peer:Peer)=>boolean,preferred?:UserWindowOrigin):UserWindowOrigin|undefined{
   const original=preferred&&currentUserMembership(store,preferred,roomId)?preferred:undefined;
   if(original&&canShowForm(store.peer(original.peerId)))return original;

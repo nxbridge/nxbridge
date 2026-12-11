@@ -62,6 +62,7 @@ export interface SetupServices {
   control:typeof configClient;
   broker:typeof brokerCall;
   shutdown:typeof shutdownResponsiveBroker;
+  progress?:(message:string)=>void;
   codexDirectory:string;
   claudeDirectory:string;
   binDirectories:string[];
@@ -247,7 +248,7 @@ function codexReloadSteps(targets?:CodexUpdateTargets,trustPending=true,pluginCh
     :`你自己开的 Codex 窗口：这次更新没有改 Codex 插件的 hooks${trustPending?'':'，不需要重新信任'}；窗口里 nxbridge 的工具要等这个窗口退出再恢复原会话后才用上新版，不急的话下次重开时自然生效。已有窗口如果还在报“plugin contents changed”，按 nxbridge status 里的清单处理。`;
   const autoOwned=`nxbridge 后台的 Codex：${first?'信任 hooks 后，':''}nxbridge 会在它们空闲时自动按原会话重启，不用操作（忙着的等这一轮做完）。`;
   if(!targets)return[
-    `nxbridge 后台的 Codex：${first}等它空闲后，在 Codex 之外的终端执行 nxbridge restart codex（有多组配对时加 --member <成员ID>，成员 ID 见 nxbridge status）。`,
+    `nxbridge 后台的 Codex：${first}等它空闲后，在独立终端运行 nxbridge restart codex（有多个可选的 Codex 会话时，加 --member <成员 ID>，成员 ID 见 nxbridge status）。`,
     userLine,
   ];
   const owned=targets.owned.map(peer=>`「${peer.name}」：nxbridge restart codex --member ${peer.id}`);
@@ -583,7 +584,7 @@ async function setupInner(options:NonNullable<Parameters<typeof setup>[0]>,input
     if(shim.notice)notes.push(shim.notice);
     notes.push(...updateInstalledWrappers(home).notes);
     brokerUpdate=await updateBroker(home,candidate.manifest,services.broker,process.platform==='win32'&&!needsTokenRepair?()=>services.backgroundPreflight(home):undefined,
-      message=>process.stderr.write(message+'\n'),{repairLegacy,shutdown:services.shutdown,startup,
+      services.progress??(message=>process.stderr.write(message+'\n')),{repairLegacy,shutdown:services.shutdown,startup,
         ...(upgrading?{onLegacyCleared:()=>{
           if(activeRuntime(home)?.buildId!==upgrading.buildId)throw new BridgeError('broker_changed','已发布的协调器入口发生变化，保留启动限制。');
           clearBrokerUpgradePending(home,upgrading.buildId,upgrading.createdAt);
@@ -624,6 +625,7 @@ export async function uninstall(home=bridgeHome(),options:{dryRun?:boolean;purge
   const recoveryNotes=await recoverSetup(home,options.dryRun);
   const filename=path.join(home,'setup-state.json'),recorded=existsSync(filename);
   const selfInstalled=ownsRuntime(home,PACKAGE_ROOT),sourcePath=existsSync(PACKAGE_ROOT)?realpathSync.native(PACKAGE_ROOT):path.resolve(PACKAGE_ROOT);
+  const recordedSource=activeRuntime(home)?.source;
   const state:SetupState=recorded?readJson(filename):freshState(home),root=path.join(home,'marketplace'),notes:string[]=[...recoveryNotes],failures:string[]=[],actions:string[]=[];
   const config=loadConfig(home);if(state.hostHomes){config.codexHome=state.hostHomes.codex;config.claudeHome=state.hostHomes.claude;}
   const services=servicesFor(home,{...(state.hostHomes?{codexDirectory:state.hostHomes.codex,claudeDirectory:state.hostHomes.claude}:{}),...input},config);
@@ -737,6 +739,12 @@ export async function uninstall(home=bridgeHome(),options:{dryRun?:boolean;purge
       else if(startup)try{await purgeInstallation(target,startup);purged=true;}catch(error){failures.push('清除私有数据失败：'+describeError(error));}
     }
   }
-  return{removed:allRemoved&&failures.length===0,wrappers,files:managed.removed,processes,purged,notes,failures,notice:options.purge&&purged?'已清除 nxbridge 私有数据。停用标记和锁文件会阻止旧窗口竞争启动，两端原生会话历史仍在。':'nxbridge 的配置、配对账本和消息记录已保留；要一并清除，执行 uninstall --purge。'};
+  const purgeEntry=!selfInstalled&&existsSync(CLI_PATH)?CLI_PATH:recordedSource&&existsSync(path.join(recordedSource,'nxbridge.mjs'))?path.join(recordedSource,'nxbridge.mjs'):undefined;
+  const purgeStep=purgeEntry?`运行 node "${purgeEntry}" uninstall --purge`:'在发布包目录里运行 node nxbridge.mjs uninstall --purge';
+  const retryUninstall=options.purge?purgeStep:purgeEntry?`运行 node "${purgeEntry}" uninstall`:'在发布包目录里运行 node nxbridge.mjs uninstall';
+  const preservedNotice=allRemoved&&failures.length===0
+    ?`nxbridge 的配置、配对账本和消息记录已保留在 ${home}；nxbridge 命令已移除。如需一并清除私有数据（会保留防止旧窗口重启的停用标记和锁文件），请${purgeStep}。`
+    :`卸载没有全部完成，配置、配对账本和消息记录都还在 ${home}；处理完上面的失败项后，请${retryUninstall}。`;
+  return{removed:allRemoved&&failures.length===0,wrappers,files:managed.removed,processes,purged,notes,failures,notice:options.purge&&purged?'已清除 nxbridge 私有数据。停用标记和锁文件会阻止旧窗口竞争启动，两端原生会话历史仍在。':preservedNotice};
   }finally{await startup?.();}
 }

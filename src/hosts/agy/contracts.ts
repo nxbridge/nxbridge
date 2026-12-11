@@ -2,6 +2,7 @@ import type { Endpoint, ModelProfile, Peer, PermissionClass } from '../../types.
 import type {OwnedIdentity} from '../../process/process-stop.js';
 import type {ImageAdmissionRejection} from '../../shared/image-admission.js';
 import type {NativeFormValue,NativePermissionOption,NativeUserDecision,NativeUserRequestContent} from '../../shared/native-user.js';
+import type {AgyProviderError} from './stdio.js';
 
 export interface AgyMemberScope {
   roomId: string;
@@ -38,6 +39,10 @@ export interface AgyOpenInput {
   restoreFrom?: AgyRoute;
   cwd: string;
   executable: string;
+  prefix?:readonly string[];
+  customLaunch?:boolean;
+
+  expectedNativeImage?:string;
   env?: NodeJS.ProcessEnv;
   extraEnv?: Readonly<Record<string, string>>;
   addDirs?: readonly string[];
@@ -92,11 +97,10 @@ export type AgyPromptReceipt =
   | {state: 'submitted'}
   | {state: 'not_submitted'; code: string}
   | {state: 'not_processed'; code: string}
-  | {state: 'observed'; stopReason: AgyStopReason}
-  | {state: 'unknown'; code: string; imageRejection?: ImageAdmissionRejection; recoveryPossible?:true; retryReady?:true};
+  | {state: 'observed'; stopReason: AgyStopReason; producedOutput?:boolean}
+  | {state: 'unknown'; code: string; producedOutput?:boolean; providerError?:AgyProviderError; imageRejection?: ImageAdmissionRejection; recoveryPossible?:true; retryReady?:true};
 
-export interface AgyPromptInput {
-  origin: AgyPromptOrigin;
+interface AgyPromptWork {
   content: readonly AgyPromptContent[];
   contextRecovery?: true;
 
@@ -104,6 +108,7 @@ export interface AgyPromptInput {
 
   receipt: (receipt: AgyPromptReceipt) => void | Promise<void>;
 }
+export type AgyPromptInput=AgyPromptWork&({origin:AgyPromptOrigin;noticeOnly?:never}|{noticeOnly:true;origin?:never});
 
 export type AgyPermissionOption=NativePermissionOption;
 
@@ -129,6 +134,7 @@ export interface AgyNativeReplyInput {
 
 export interface AgyRuntimeEvents {
   stateChanged?(route: AgyRoute, state: AgyReadyState): void;
+  profileObserved?(route:AgyRoute,profile:ModelProfile):void;
   nativeRequest?(request: AgyNativeRequest): void | Promise<void>;
   nativeRequestClosed?(route: AgyRoute, requestKey: string, reason: 'completed' | 'disconnected' | 'cancelled'): void;
   diagnostic?(message: string): void;
@@ -137,7 +143,12 @@ export interface AgyRuntimeEvents {
 export interface AgyOwnedProcess extends OwnedIdentity {
   contained?: boolean;
   executable?: string;
+  customLaunch?:boolean;
+  expectedNativeImage?:string;
+  pinnedAcpHost?:AgyAcpHostIdentity;
 }
+
+export interface AgyAcpHostIdentity {readonly pid:number;readonly startedAt:string;readonly image:string}
 
 export interface AgyHostOps {
   openOwned(input: AgyOpenInput): Promise<AgyOpenResult>;
@@ -156,6 +167,10 @@ export interface AgyHostOps {
   heldRecovery(route:AgyRoute):AgyHeldRecovery|undefined;
   recoverHeld(route:AgyRoute,authorize:()=>void):Promise<boolean>;
   disconnectOwned(route: AgyRoute): Promise<void>;
+
+  reconnectReady?(route:AgyRoute):boolean;
+
+  rearmOwned?(scope:AgyMemberScope,authorize:()=>void,expectedSessionId?:string):Promise<boolean>;
   ownedSession(scope:AgyMemberScope):string|undefined;
   ownedTranscriptRoot?(scope:AgyMemberScope):AgyTranscriptRoot|undefined;
   ownedProcess(route:AgyRoute):AgyOwnedProcess|undefined;

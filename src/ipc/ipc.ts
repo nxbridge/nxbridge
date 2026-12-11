@@ -120,7 +120,7 @@ async function ensureBrokerNow(home:string,options:BrokerStartOptions):Promise<R
 
   const awaitOwner=async()=>{
     for(let attempt=0;probeBrokerOwner(home).state==='held';attempt++){
-      if(attempt===20)throw new DeliveryError('broker_busy','原协调器仍持有写入权，但当前没有完成响应；本次未重复启动。请运行 nxbridge doctor 检查。');
+      if(attempt===20)throw new DeliveryError('broker_busy','原协调器仍持有写入权，但当前没有完成响应；本次未重复启动。请运行 nxbridge repair 查看状态。');
       await delay(budget(BROKER_READY_POLL_MS));
       try{return await pingBroker(home,500,options.deadline);}catch(error){if((error as {code?:string}).code==='ipc_token_invalid')throw error;}
     }
@@ -129,7 +129,7 @@ async function ensureBrokerNow(home:string,options:BrokerStartOptions):Promise<R
   requireBrokerUpgradeComplete(home,options.deadline);
   const failed=probeBrokerOwner(home).owner?.failure;
   if(!options.bootstrap&&!options.reserved&&failed&&failed.retryAt>Date.now())
-    throw new BridgeError('broker_start_backoff','协调器上次启动失败（'+failed.code+'），正在退避；本次未重复拉起，请运行 nxbridge doctor 检查。');
+    throw new BridgeError('broker_start_backoff','协调器上次启动失败（'+failed.code+'），正在退避；本次未重复拉起，请运行 nxbridge repair 查看状态。');
 
   const awaitStarter=async():Promise<RpcClient|undefined>=>{
     const deadline=Date.now()+WINDOWS_BACKGROUND_TIMEOUT_MS+WINDOWS_BACKGROUND_EXIT_TIMEOUT_MS+BROKER_READY_ATTEMPTS*BROKER_READY_POLL_MS;

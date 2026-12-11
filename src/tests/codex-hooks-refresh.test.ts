@@ -65,6 +65,29 @@ function harness(t:TestContext){
   return{...f,trust,hooks,calls,requests,mark,add,replace,settle,sweep,get controller(){return controller;},reload(){controller=create();return controller;},advance(milliseconds:number){now+=milliseconds;},setPump(value:Promise<void>){pump=value;},ready(value:boolean){nativeReady=value;},progress(){nativeProgress++;},setTrust(value:HookTrust){trustValue=value;writeFileSync(path.join(f.home,'config.toml'),value+' '+randomUUID(),'utf8');}};
 }
 
+test('状态起点来自最早的 Codex 刷新记录，重试和重载保留旧起点',async t=>{
+  const f=harness(t);f.ready(false);
+  const first=captureCodexHookRefresh(f.home,f.home,randomUUID());
+  assert.ok(Number.isFinite(first.createdAt));
+  publishCodexHookRefresh(f.home,first);
+  publishCodexHookRefresh(f.home,{...first,id:randomUUID(),createdAt:first.createdAt!+5000});
+  await f.sweep();
+  assert.equal(f.controller.runtimeIssues([f.x.id])[0]?.since,first.createdAt);
+  f.advance(120_000);f.progress();f.reload();
+  await f.sweep();
+  assert.equal(f.controller.runtimeIssues([f.x.id])[0]?.since,first.createdAt);
+  const saved=f.store.setting<{entries:[string,{startedAt?:number}][]}>('codexHookRestarts')!;
+  for(const [,attempt] of saved.entries)delete attempt.startedAt;
+  f.store.setSetting('codexHookRestarts',saved);
+  f.advance(120_000);f.progress();f.reload();await f.sweep();
+  assert.equal(f.controller.runtimeIssues([f.x.id])[0]?.since,undefined);
+  f.store.setSetting('codexHookRestarts',{version:1,entries:[]});
+  const {createdAt:_since,...legacy}=first;
+  publishCodexHookRefresh(f.home,{...legacy,id:randomUUID()});
+  f.reload();
+  assert.equal(f.controller.runtimeIssues([f.x.id])[0]?.since,undefined);
+});
+
 test('离开配对的后台不安排刷新或显示刷新故障，保留旧进程交由回收状态说明',async t=>{
   const f=harness(t);let reads=0;const read=f.hooks.readiness;f.hooks.readiness=async(...args)=>{reads++;return read(...args);};
   const endpoint=f.store.endpoint(f.x.id)!;f.mark();f.store.unpair(f.store.pairFor(f.x.id)!.id);await f.sweep();
@@ -110,7 +133,12 @@ test('维护订阅失败按代次退避，达到上限后保留诊断并等待�
   const issue=f.controller.runtimeIssues([f.x.id])[0]!;
   assert.equal(issue.state,'held');assert.equal(issue.error_code,'hooks_refresh_retry_limit');assert.equal(issue.maintenance_attempts,3);
   assert.match(issue.retry_command!,/nxbridge restart codex --member/);assert.equal(f.controller.deliveryHold(f.x.id),undefined,'准备失败不冒充停止结果不明');
+  const saved=f.store.setting<{version:1;entries:[string,{nativeWork?:CodexNativeWorkBlocker}][]}>('codexHookRestarts')!;
+  saved.entries[0]![1].nativeWork={kind:'active',threadId:f.x.sessionId!};
+  f.store.setSetting('codexHookRestarts',saved);
   f.reload();f.advance(60*60_000);f.progress();await f.sweep();assert.equal(attempts,3,'协调器重建或普通进度不能补充同代次额度');
+  assert.equal(f.controller.formationRuleHold(f.store.peer(f.x.id)).automatic,true,'保留原有的组队决策');
+  assert.deepEqual(f.controller.formationRuleHold(f.store.peer(f.x.id),true,undefined,true),{code:'rules_refresh_unavailable'});
   f.store.updatePeer(f.x.id,{state:'paused',pauseReason:'restart_incomplete'});
   const manualFailure=f.controller.runtimeIssues([f.x.id])[0]!;
   assert.equal(manualFailure.error_code,'restart_incomplete');assert.equal(manualFailure.human_message,undefined);
@@ -218,7 +246,7 @@ for(const kind of ['active','queue'] as const)test('正常轮次和队列只等�
   assert.equal(hookPairIssues([issue])[0]!.tier,1);assert.equal(hookPairIssues([issue])[0]!.settleMs,undefined);
   assert.equal(f.controller.deliveryHold(f.x.id),undefined);assert.equal(f.calls.length,0);
   const busy=f.store.updatePeer(f.x.id,{state:'busy'});
-  assert.deepEqual(f.controller.formationRuleHold(busy),{code:'waiting_rules',automatic:true});
+  assert.deepEqual(f.controller.formationRuleHold(busy),{code:'waiting_rules',automatic:true,restart:true});
 });
 
 test('同一托管 Codex 原生忙碌可排队，普通等待空闲状态不能充当原生证据',async t=>{
@@ -227,7 +255,7 @@ test('同一托管 Codex 原生忙碌可排队，普通等待空闲状态不能�
   assert.equal(f.controller.runtimeIssues([f.x.id])[0]?.state,'waiting_idle');
   assert.deepEqual(f.controller.formationRuleHold(busy),{code:'rules_session_unverified'});
   Object.assign(f.hooks,{nativeActive:()=>true});
-  assert.deepEqual(f.controller.formationRuleHold(busy),{code:'waiting_rules',automatic:true});
+  assert.deepEqual(f.controller.formationRuleHold(busy),{code:'waiting_rules',automatic:true,restart:true});
   assert.equal(f.calls.length,0);
   f.store.updatePeer(f.x.id,{state:'ready'});await f.sweep();
   assert.equal(f.calls.length,1);
@@ -415,6 +443,23 @@ test('配置目录巡检不等 hook 失败，按目录合并告警并列出用�
   assert.ok(commands.every(command=>command.includes(f.home)&&command.includes('CODEX_HOME')));
   assert.deepEqual(commands.map(command=>command.slice(command.indexOf('codex resume '))).sort(),['codex resume manual-config-alias','codex resume manual-second','codex resume x']);
   assert.equal(f.broker.pairAnomalies.evidence(f.x).hookError,undefined);assert.equal(f.broker.pairAnomalies.evidence(second).hookError,undefined);
+
+  const pair=f.store.pair(f.c.id,f.x.id),endpoint=f.store.endpoint(f.c.id)!,revision='fixture-scope';
+  f.store.saveEndpoint({...endpoint,modRevision:revision});
+  const binding=f.store.bindings.current(f.c.id)!;
+  const actor={host:'claude' as const,memberId:f.c.id,sessionId:'c',callId:'scope',binding:{key:binding.key,epoch:binding.epoch}};
+  const read=()=> (f.broker as any).modRead(actor,'status',{
+    sessionId:'c',native:{pid:endpoint.pid,procStart:endpoint.procStart},revision,
+  },endpoint.epoch);
+  const windowSessions=(view:any)=>view.integrationIssues.flatMap((issue:any)=>issue.user_windows??[]).map((row:any)=>row.session_id);
+  const legacy=await read();
+  assert.ok(windowSessions(legacy).includes('manual-second'),'两人快速状态仍列出同一 Codex 配置目录的其他旧窗口');
+  f.broker.enableRooms();
+  const g=f.store.register(registration('agy','scope-gemini'));
+  f.store.rooms.promotePair(pair.id,g.id,f.store.rooms.room(pair.id)!.revision);
+  const room=f.broker.status(actor) as any;
+  assert.deepEqual(windowSessions(room),['x'],'房间状态只展开房间里的旧窗口');
+  assert.ok(!(await read()).integrationIssues.some((issue:any)=>issue.user_windows?.length));
 });
 
 test('缓存内容真正改变才标记原代次，安装恢复重放不追加后来创建的后台',async t=>{

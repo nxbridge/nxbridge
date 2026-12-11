@@ -8,7 +8,7 @@ import type {Actor,Endpoint,Message,Peer,PermissionClass} from '../../types.js';
 import type {RoomDelivery,RoomMessage} from '../../shared/room-model.js';
 import {BridgeError,DeliveryError,RuntimeRecoveryHold,describeError} from '../../shared/errors.js';
 import {CodexDirectDelivery,type CodexClaim,type CodexDeliveryLedger,type RoomInjectionOutput} from '../../hosts/codex/codex-direct.js';
-import type {CodexAdapter,CodexContextReceipt} from '../../hosts/codex/adapter.js';
+import type {CodexAdapter,CodexContextReceipt,ConfirmCodexTailTurn} from '../../hosts/codex/adapter.js';
 import type {ClaudeAdapter} from '../../hosts/claude/adapter.js';
 import type {CodexFunctionOutput,DeliveryMessage,RoomReceiptToken} from '../../hosts/host-contract.js';
 import {receivedRoomMessage,roomHeader,roomInboxBatchHeader,roomMemberName} from './presentation.js';
@@ -29,6 +29,7 @@ import {currentMemberEndpoint} from './member-facts.js';
 import {currentRoomReplyNotices,isRoomReplyOwed} from './reply-duties.js';
 import {assertClaudeSession} from '../../hosts/claude/claude-session.js';
 import {canonicalPipe} from '../../hosts/claude/claude-inbox.js';
+import {claudeReceiptCursor,readClaudeRoomEvidence,type ClaudeReceiptCursor,type ClaudeReceiptFrame} from '../../hosts/claude/claude-room-evidence.js';
 import {sameDirectory} from '../../shared/files.js';
 import {claudePermissionClass} from '../../hosts/claude/claude-inbound.js';
 
@@ -39,6 +40,7 @@ interface Route {roomId:string;membershipId:string;peer:Peer;endpoint:Endpoint;p
 export interface BatchReceipt {
   id:string;epoch:string;sessionId:string;transport:'codex'|'claude'|'agy';claims:Attempt[];notices?:string[];observedNotices?:string[];
   bindingEpoch?:string;
+  claudePickup?:true;
   hook?:CodexHookBatch;
   agyKind?:AgyTranscriptBatchKind;
 }
@@ -47,6 +49,7 @@ interface CodexHookBatch extends CodexHookBoundary {fingerprint:string;observed?
 interface CodexHookBoundaries {sessionId:string;turnId:string;tools:string[]}
 export interface RoomBatchTarget {
   membershipId:string;sessionId:string;epoch:string;transport:BatchReceipt['transport'];bindingEpoch?:string;agyKind?:AgyTranscriptBatchKind;
+  claudePickup?:true;
 }
 type NativeRoomReceipt=Pick<CodexContextReceipt,'messageId'|'roomReceipt'>&Partial<Pick<CodexContextReceipt,'turnId'|'itemId'>>;
 export interface NativeRoomContext {
@@ -82,6 +85,7 @@ export interface RoomRuntimePorts {
   ownChildrenPending?(peer:Peer):boolean;
   wakeOwnChildren?(peer:Peer,endpoint:Endpoint,guard:()=>boolean):Promise<void>;
   codexWakeBlocked?(peer:Peer):boolean;
+  providerPaused?(peer:Peer):boolean;
   syntheticWakeAllowed?(peer:Peer,endpoint:Endpoint):boolean;
   renderCodex?(peer:Peer,endpoint:Endpoint,text:string,messages:readonly RoomMessage[]):Promise<CodexFunctionOutput|Omit<RoomInjectionOutput,'noticeIds'>>;
   exposeImages?(peer:Peer,endpoint:Endpoint,turnId:string,scopes:readonly string[]):void;
@@ -89,6 +93,7 @@ export interface RoomRuntimePorts {
   notices?(peer:Peer,endpoint:Endpoint,draining?:true):readonly RuntimeNotice[];
   prepareNotice?(peer:Peer,id:string,readyBoundary:boolean,visible?:(notice:RuntimeNotice)=>boolean):RuntimeNotice|undefined;
   noticeOutcome?(peer:Peer,id:string,state:'pending'|'unknown'|'submitted',error?:string):void;
+  pendingNoticeReceipts?(roomId:string,peerId:string):ReadonlySet<string>;
   noticeCanContinue?(peer:Peer,id:string):boolean;
   wake():void;
   contextObserved?(peer:Peer,turnId:string|undefined,originalIds?:readonly string[]):void;
@@ -119,7 +124,8 @@ export function saveRoomBatch(store:Store,target:RoomBatchTarget,token:RoomRecei
   const previousId=saved[target.membershipId]?.id;
   if(previousId&&previousId!==token.id)store.deleteSetting(receiptIndexKey(previousId));
   saved[target.membershipId]={id:token.id,epoch:target.epoch,sessionId:target.sessionId,transport:target.transport,claims:[...claims],
-    ...(target.bindingEpoch?{bindingEpoch:target.bindingEpoch}:{}),...(target.agyKind&&target.agyKind!=='midturn'?{agyKind:target.agyKind}:{}),...(notices.length?{notices:[...notices]}:{}),...(hook?{hook}:{})};
+    ...(target.bindingEpoch?{bindingEpoch:target.bindingEpoch}:{}),...(target.claudePickup?{claudePickup:true}:{}),
+    ...(target.agyKind&&target.agyKind!=='midturn'?{agyKind:target.agyKind}:{}),...(notices.length?{notices:[...notices]}:{}),...(hook?{hook}:{})};
   store.setSetting(key,saved);
   if(target.transport==='claude')store.setSetting(receiptIndexKey(token.id),{anchor:token.anchor,membershipId:target.membershipId} satisfies RoomReceiptIndex);
 }
@@ -240,6 +246,7 @@ export class RoomRuntime {
   private stopped=false;
   private draining=false;
   private readonly receiptReads=new Map<string,Promise<boolean>>();
+  private readonly claudeCursors=new Map<string,{scope:string;cursor:ClaudeReceiptCursor;proofs:ClaudeReceiptFrame[]}>();
   private readonly agyCursors=new Map<string,{cursor:AgyTranscriptCursor;lastStateKey?:string;noCandidates?:boolean;missingPaths?:string[]}>();
 
   constructor(private store:Store,private claude:Pick<ClaudeAdapter,'deliver'>,private ports:RoomRuntimePorts){}
@@ -254,10 +261,12 @@ export class RoomRuntime {
 
   poll():void{
     if(this.stopped)return;
-    for(const peerId of this.store.activeGroupMembers()){
+    const members=this.store.activeGroupMembers();
+    for(const peerId of members){
       const peer=this.store.peer(peerId);
-      if(peer.host==='codex'||peer.host==='agy')void this.reconcile(peer);
+      if(peer.host==='codex'||peer.host==='agy'||peer.host==='claude')void this.reconcile(peer);
       if(peer.host==='agy'||this.jobs.has(peerId)||!memberEnabled(this.store,peer)||['paused','needsHuman'].includes(peer.state))continue;
+      if(this.ports.providerPaused?.(peer))continue;
       const member=this.store.cooperationFor(peerId);
       if(!member||member.paused||!member.membershipId)continue;
       const pending=this.work(peerId),endpoint=this.store.endpoint(peerId);
@@ -272,6 +281,7 @@ export class RoomRuntime {
       const job=Promise.resolve().then(()=>this.deliver(peer,wakes)).catch(error=>this.failed(peer,error)).finally(()=>this.jobs.delete(peerId));
       this.jobs.set(peerId,job);
     }
+    for(const peerId of this.claudeCursors.keys())if(!members.includes(peerId))this.claudeCursors.delete(peerId);
     for(const [peerId,entry] of this.direct)if(!this.jobs.has(peerId)&&!this.current(entry.route,false))this.direct.delete(peerId);
   }
 
@@ -323,7 +333,7 @@ export class RoomRuntime {
   }
 
   private wakeAnchors(peer:Peer,endpoint:Endpoint):string[]{
-    if(this.ports.syntheticWakeAllowed?.(peer,endpoint)===false)return[];
+    if(this.ports.providerPaused?.(peer)||this.ports.syntheticWakeAllowed?.(peer,endpoint)===false)return[];
     return [
       ...this.wakeWork(this.work(peer.id)).map(({message})=>message.id),
       ...this.notices(peer,endpoint).filter(notice=>notice.wake&&!notice.readyOnly).flatMap(notice=>notice.wakeComponentIds??[notice.id]),
@@ -353,7 +363,7 @@ export class RoomRuntime {
     const {peer,endpoint,roomId,membershipId}=route;
     if(this.ports.automaticAllowed&&!await this.ports.automaticAllowed(peer,endpoint))return;
     let includesWork=false;
-    const guard=()=>this.current(route)&&(!this.draining||!includesWork);
+    const guard=()=>this.current(route)&&!this.ports.providerPaused?.(this.store.peer(route.peer.id))&&(!this.draining||!includesWork);
     const signals=this.notices(peer,endpoint);
     if(peer.host==='codex'){
       const transport=this.ports.codexTransport(endpoint);
@@ -570,7 +580,8 @@ export class RoomRuntime {
   }
 
   private claimBatch(route:Route,copies:readonly BatchCopy[],token:RoomReceiptToken,transport:BatchReceipt['transport'],notices:readonly string[]=[],hook?:CodexHookBatch):Attempt[]{
-    return claimRoomBatch(this.store,{membershipId:route.membershipId,sessionId:route.peer.sessionId!,epoch:route.endpoint.epoch,transport,bindingEpoch:route.endpoint.bindingEpoch},
+    return claimRoomBatch(this.store,{membershipId:route.membershipId,sessionId:route.peer.sessionId!,epoch:route.endpoint.epoch,transport,bindingEpoch:route.endpoint.bindingEpoch,
+      ...(route.pickup&&transport==='claude'?{claudePickup:true}:{})},
       copies.map(copy=>copy.delivery),token,notices,()=>this.current(route),hook);
   }
 
@@ -586,7 +597,7 @@ export class RoomRuntime {
 
   codexHookOriginals(peer:Peer,boundary:CodexHookBoundary,budget:number,current:()=>boolean):string|undefined{
     const route=this.route(peer,true);
-    if(peer.host!=='codex'||!route||this.draining||!current())return;
+    if(peer.host!=='codex'||!route||this.draining||this.ports.providerPaused?.(peer)||!current())return;
     const {roomId,membershipId}=route,sessionId=route.peer.sessionId!,key='roomBatchHookBoundary:'+peer.id;
     const previous=this.store.setting<CodexHookBoundaries>(key);
     const tools=previous?.sessionId===sessionId&&previous.turnId===boundary.turnId?previous.tools:[];
@@ -627,9 +638,10 @@ export class RoomRuntime {
 
 
   reconcile(peer:Peer):Promise<boolean>{
-    if(this.stopped||!peer.sessionId||peer.host!=='codex'&&peer.host!=='agy')return Promise.resolve(false);
+    if(this.stopped||!peer.sessionId||!['codex','agy','claude'].includes(peer.host))return Promise.resolve(false);
     const pending=this.receiptReads.get(peer.id);if(pending)return pending;
-    const read=peer.host==='agy'?()=>this.reconcileAgyMember(peer):()=>this.reconcileCodexMember(peer);
+    const read=peer.host==='agy'?()=>this.reconcileAgyMember(peer):
+      peer.host==='claude'?()=>this.reconcileClaudeMember(peer):()=>this.reconcileCodexMember(peer);
     const work=Promise.resolve().then(read).catch(error=>{this.store.faults.failed('room_receipts:'+peer.id,error);return false;})
       .finally(()=>this.receiptReads.delete(peer.id));
     this.receiptReads.set(peer.id,work);
@@ -638,6 +650,66 @@ export class RoomRuntime {
 
   reconcileCodex(peer:Peer):Promise<boolean>{
     return peer.host==='codex'?this.reconcile(peer):Promise.resolve(false);
+  }
+
+  claudePickupReceipt(peer:Peer,endpoint:Endpoint,membershipId:string,token:RoomReceiptToken):boolean{
+    const batch=readVerifiedRoomBatch(this.store,{membershipId,sessionId:peer.sessionId!,epoch:endpoint.epoch,transport:'claude'},token);
+    return batch?.claudePickup===true&&batch.bindingEpoch===endpoint.bindingEpoch;
+  }
+
+  private async reconcileClaudeMember(peer:Peer):Promise<boolean>{
+    const route=this.route(peer,undefined,false),binding=this.store.bindings.current(peer.id);
+    const endpoint=route?.endpoint,transcript=endpoint?.nativeSession?.transcriptPath,configHome=endpoint?.configHome;
+    if(!route||endpoint?.mode!=='claude-inbox'||!endpoint.active||endpoint.pendingContext||!transcript||!configHome||
+      !binding?.active||binding.transitioning||binding.epoch!==endpoint.bindingEpoch||binding.sessionId!==peer.sessionId){
+      this.claudeCursors.delete(peer.id);return true;
+    }
+    const {roomId,membershipId}=route,sessionId=route.peer.sessionId!;
+    const notices=this.ports.pendingNoticeReceipts?.(roomId,peer.id);
+    const scope=JSON.stringify([membershipId,sessionId,binding.key,binding.epoch,endpoint.epoch,transcript,configHome]);
+    let slot=this.claudeCursors.get(peer.id);
+    if(slot?.scope!==scope){this.claudeCursors.delete(peer.id);slot=undefined;}
+    if(!slot?.proofs.length&&this.store.rooms.unsettledSince(membershipId)===undefined&&!notices?.size){
+
+      this.claudeCursors.delete(peer.id);return true;
+    }
+    if(!slot){slot={scope,cursor:claudeReceiptCursor(),proofs:[]};this.claudeCursors.set(peer.id,slot);}
+    const current=()=>{
+      const active=this.store.endpoint(peer.id),link=this.store.bindings.current(peer.id);
+      return this.current(route,false)&&active?.active&&!active.pendingContext&&active.nativeSession?.transcriptPath===transcript&&
+        active.configHome===configHome&&link?.active&&!link.transitioning&&link.key===binding.key&&link.epoch===binding.epoch;
+    };
+    const target={membershipId,sessionId,epoch:endpoint.epoch,transport:'claude' as const};
+    const verified=(frame:ClaudeReceiptFrame,pendingNotices:ReadonlySet<string>|undefined)=>{
+      const token=resolveRoomReceiptByToken(this.store,frame.token,membershipId);
+      if(!token)return;
+      const batch=readVerifiedRoomBatch(this.store,target,token);
+      if(!batch||batch.bindingEpoch!==binding.epoch)return;
+      if(!batch.claims.length)return frame.ids.length===1&&frame.ids[0]===token.anchor&&batch.notices?.[0]===token.anchor&&
+        pendingNotices?.has(token.anchor)?token:undefined;
+      if(!matchesOrderedIds(batch.claims,frame.ids))return;
+      let unsettled=false;
+      for(const {id,claim} of batch.claims){
+        const copy=this.store.rooms.delivery({messageId:id,membershipId});
+        if(!copy||copy.eligibility!=='ready'||copy.attempts!==claim.attempts||copy.epoch!==claim.epoch||
+          !['sending','unknown','held','runtimeQueued','responded','contextObserved'].includes(copy.state))return;
+        if(['sending','unknown','held','runtimeQueued'].includes(copy.state))unsettled=true;
+      }
+      if(unsettled||batch.notices?.some(id=>pendingNotices?.has(id)))return token;
+    };
+
+    if(!slot.proofs.length)slot.proofs=await readClaudeRoomEvidence(slot.cursor,transcript,configHome,sessionId,frame=>!!verified(frame,notices));
+    if(!current()){this.claudeCursors.delete(peer.id);return false;}
+    const freshNotices=slot.proofs.length?this.ports.pendingNoticeReceipts?.(roomId,peer.id):undefined;
+    while(slot.proofs.length){
+      const hit=slot.proofs[0]!;
+      const token=verified(hit,freshNotices);
+      if(token)this.observed(route.peer,{messageId:token.anchor,roomReceipt:token,itemId:hit.itemId},
+        {sessionId,epoch:endpoint.epoch,nativeAppend:true,wholeBatch:true,strictBatch:true,messageIds:hit.ids});
+      slot.proofs.shift();
+    }
+    this.store.faults.recovered('room_receipts:'+peer.id);
+    return true;
   }
 
   private async reconcileCodexMember(peer:Peer):Promise<boolean>{
@@ -861,7 +933,7 @@ export class RoomRuntime {
   }
 
 
-  async verifyCodexHooks(peer:Peer,file:string|undefined,guard:()=>void):Promise<Set<string>>{
+  async verifyCodexHooks(peer:Peer,file:string|undefined,guard:()=>void,confirmTailTurn?:ConfirmCodexTailTurn):Promise<Set<string>>{
     const member=this.store.cooperationFor(peer.id),sessionId=peer.sessionId;
     const verified=new Set<string>();
     if(member?.kind!=='room'||!member.membershipId||!sessionId)return verified;
@@ -887,13 +959,19 @@ export class RoomRuntime {
           this.observed(peer,{messageId:frame.token.anchor,roomReceipt:frame.token,turnId:frame.turnId,itemId:frame.itemId},
             {sessionId,durable:true,wholeBatch:true,messageIds:frame.messageIds,hookFrame:frame});
         }
-        let blocked=false;
+        const tail=evidence.tailGap,closedBeforeGap=new Set(tail?.closed),tailClaims:string[]=[];
         for(const batch of batches)for(const claim of batch.claims)if(unknown(claim)){
 
           if(covered.has(batch.id)||historical.has(batch.id))verified.add(claim.id);
-          else blocked=true;
+          else if(closedBeforeGap.has(batch.id))tailClaims.push(claim.id);
+          else throw unverified();
         }
-        if(blocked)throw unverified();
+        if(tailClaims.length){
+          if(!tail||!confirmTailTurn)throw unverified();
+          await confirmTailTurn(sessionId,tail.terminal);
+          if(!current())break;
+          for(const id of tailClaims)verified.add(id);
+        }
         return verified;
       }
       await yieldToIo();
@@ -934,7 +1012,7 @@ export class RoomRuntime {
     const key=['receive',peer.id,route.membershipId,route.endpoint.epoch,actor.callId].join(':');
     const previous=this.store.setting<RoomReceiveResult>(key);
     if(previous)return previous;
-    const copies=this.batch(this.store.rooms.pendingGroup(peer.id));
+    const copies=this.ports.providerPaused?.(peer)?[]:this.batch(this.store.rooms.pendingGroup(peer.id));
     return this.store.transaction(()=>{
       const offered=this.ports.notices?.(peer,route.endpoint).filter(notice=>!notice.readyOnly).slice(0,1)??[];
       const notices=this.prepareNotices(route,offered.map(notice=>notice.id),false),anchor=copies[0]?.message.id??notices[0]?.id;

@@ -191,6 +191,22 @@ test('问答入口复用 Mod 的完整原生观察与轮次上下文',async t=>{
   const current=store.endpoint(c.id)!;assert.deepEqual(current.nativeAutoMode,facts.nativeAutoMode);assert.deepEqual(current.nativeBackground,facts.nativeBackground);assert.deepEqual(current.nativeSession,facts.nativeSession);assert.deepEqual(current.nativeHealth,{...facts.nativeHealth,source:'native-mod'});
 });
 
+test('Mod 的表单取消入口把渲染失败原因原样交给协调器',async t=>{
+  const {broker,store,c}=fixture(t),endpoint=store.endpoint(c.id)!;
+  const record={sessionId:c.sessionId!,cwd:c.cwd,procStart:endpoint.procStart!},
+    native={pid:endpoint.pid!,parentPid:1,name:'claude',startedAt:endpoint.procStart!};
+  for(const reason of ['form_shape_unsupported','window_form_unavailable']){
+    const calls:Record<string,unknown>[]=[];
+    await mod({operation:'question-user_submit',sessionId:c.sessionId,inbox:endpoint.address,contextStart:false,
+      request_id:'inline-question',lease:'original-lease',action:'cancel',reason},
+    {home:broker.home,configHome:broker.home,identity:{pid:native.pid,record,native},request:(async(method:string,params:any)=>{
+      if(method==='question.user.submit'){calls.push(params);return{status:'cancelled',reason};}
+      return broker.dispatch(method,params);
+    }) as any});
+    assert.equal(calls.length,1);assert.equal(calls[0]!.reason,reason);assert.equal(calls[0]!.lease,'original-lease');
+  }
+});
+
 test('取消轮次只结束该轮发起的问题或持有同轮、同租约的原生表单',async t=>{
   const {broker,store,c,x}=fixture(t);store.pair(c.id,x.id);
   const created:any=await broker.dispatch('question.create',{actor:cx,questions,turn_id:'origin-turn'});

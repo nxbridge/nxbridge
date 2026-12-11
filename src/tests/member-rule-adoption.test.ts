@@ -104,13 +104,26 @@ test('状态超过默认原生输出容量时保留整份规则文件，未发�
   assert.equal(readFileSync(next.path,'utf8'),memberRulesHeader(copy.MEMBER_RULES_REVISION)+'共享规则');
 });
 
-test('无原生钩子的 Codex 可以取回全文，但保持规则未采用',t=>{
-  const f=setup(t),rules=new RoomInstructions(f.store,f.copy,()=> 'gpt',f.broker.home);
+test('无原生钩子的 Codex 首次取全文，后续保留可在压缩后重读的指引，规则仍未采用',t=>{
+  const f=setup(t);let family:ModelFamily='gpt';
+  const rules=new RoomInstructions(f.store,f.copy,()=>family,f.broker.home);
   const packet=rules.codexPull(f.x,{}) as MemberRulesPull;
   assert.equal(packet.text,memberRulesHeader(f.copy.MEMBER_RULES_REVISION)+f.copy.composeMemberRules('codex','gpt'));
   rules.confirmCodexPull(f.x,[{id:packet.receipt_id,fingerprint:memberRulesPullFingerprint(packet)}]);
   assert.equal(rules.adopted(f.x),false);
-  assert.deepEqual(rules.codexPull(f.x,{}),packet);
+  const reference=rules.codexPull(f.x,{})!;
+  assert.equal('text'in reference,false);assert.equal('receipt_id'in reference,false);
+  assert.equal('reason'in reference&&reference.reason,'hookless_reference');
+  assert.equal(reference.path,packet.path);
+  assert.match('instruction'in reference?reference.instruction!:'',new RegExp('nxbridge rules rev '+packet.revision));
+  assert.match('instruction'in reference?reference.instruction!:'',/after compaction.*in full now/);
+  assert.equal(rules.adopted(f.x),false);
+  family='claude';assert.equal((rules.codexPull(f.x,{}) as MemberRulesPull).model_family,'claude');
+  f.copy.MEMBER_RULES_REVISION='mr:fixture-2';
+  assert.ok((rules.codexPull(f.x,{}) as MemberRulesPull).text);
+  const endpoint=f.store.endpoint(f.x.id)!;
+  rules.observeCodexCarrier(f.x,`${endpoint.pid}:${endpoint.procStart}:${f.x.sessionId}`);
+  assert.ok((rules.codexPull(f.x,{}) as MemberRulesPull).text,'有真实钩子载体后继续发完整包，不能沿用仅引用模式');
 });
 
 test('没有状态取件时按原生上下文节流规则指引，超预算不消耗提示间隔',t=>{
@@ -381,7 +394,7 @@ test('独立 App Server 只凭已核验的原生身份使用规则载体，首�
   const run=async(hook_event_name:string)=>{
     const input={session_id,hook_event_name,source:'startup',model:'gpt-5.1-codex',transcript_path:transcriptPath};
     let ack:(()=>Promise<void>)|undefined;
-    const execution:HookExecution={home,configHome:home,runtime:native,
+    const execution:HookExecution={home,configHome:home,runtime:native,startedAt:Date.now(),
       call:(async(method:string,params:unknown)=>{calls.push(method);return f.broker.dispatch(method,params);}) as HookExecution['call']};
     const result=await hook('codex',input,value=>{ack=value;},execution);
     return{output:codexSessionAnchor(input,result),ack};

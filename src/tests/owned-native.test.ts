@@ -53,7 +53,7 @@ test('后台意图登记后权限关闭或提交守卫拒绝均立即结算，�
   await assert.rejects((adapter as any).submitLaunch(peer,intent,launch,[],()=>{throw new Error('提交前已解除配对');}),/提交前已解除配对/);assert.equal(nativeOwnership(home,peer.id)?.phase,'failed');
 });
 
-test('空闲停止无法核验 handle 时保留存活原生代次，确认已退出后才清理登记',async t=>{
+test('空闲停止保留未核实的原生预约，确认终态与代次退出后才清理登记',async t=>{
   const home=temporary(t),store=new Store(':memory:'),adapter=new ClaudeAdapter({...DEFAULT_CONFIG,claudeHome:home},home);
   t.after(()=>{store.close();adapter.close();});
   const peer=store.updatePeer(store.placeholder('claude',home).id,{sessionId:randomUUID()});
@@ -62,15 +62,26 @@ test('空闲停止无法核验 handle 时保留存活原生代次，确认已退
     phase:'bound' as const,createdAt:Date.now(),handle:'已登记但未在后台清单出现',native};
   const guard=()=>{assert.fail('没有原生空闲 handle 时不得提交停止');};
   saveNativeOwnership(proof);
-  await assert.rejects(adapter.release(peer,guard),{code:'claude_idle_stop_unverified'});
+  await assert.rejects(adapter.release(peer,guard),{code:'claude_native_retirement_waiting'});
   assert.equal(nativeOwnership(home,peer.id)?.id,proof.id);
-  saveNativeOwnership({...proof,native:{...native,startedAt:'已退出的进程代次'}});
-  const checking=adapter.release(peer,guard);
 
-  saveNativeOwnership(proof);
-  await assert.rejects(checking,{code:'process_record_changed'});
+  const supervisor=await processIdentity(process.ppid);
+  atomicJson(path.join(home,'daemon.status.json'),{supervisorPid:supervisor.pid,supervisorProcStart:supervisor.procStartFt??supervisor.procStart});
+  let rotate=false;
+  t.mock.method(adapter as any,'officialNativeInventory',async(scope:{sessionId:string;handle:string},observed:typeof supervisor)=>{
+    assert.equal(scope.sessionId,proof.sessionId);assert.equal(scope.handle,proof.handle);
+    assert.equal(observed.startedAt,supervisor.startedAt);
+
+    if(rotate)saveNativeOwnership(proof);
+    return{agents:[{id:proof.handle,sessionId:proof.sessionId,kind:'background',state:'stopped'}],supervisor:observed,launch:{}};
+  });
+  await assert.rejects(adapter.release(peer,guard),{code:'claude_native_retirement_waiting'});
   assert.equal(nativeOwnership(home,peer.id)?.native?.startedAt,native.startedAt);
-  saveNativeOwnership({...proof,native:{...native,startedAt:'已退出的进程代次'}});
+  const dead={...proof,native:{...native,startedAt:'已退出的进程代次'}};
+  saveNativeOwnership(dead);rotate=true;
+  await assert.rejects(adapter.release(peer,guard),{code:'claude_native_retirement_waiting'});
+  assert.equal(nativeOwnership(home,peer.id)?.native?.startedAt,native.startedAt);
+  saveNativeOwnership(dead);rotate=false;
   await adapter.release(peer,guard);
   assert.equal(nativeOwnership(home,peer.id),undefined);
 });

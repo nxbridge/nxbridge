@@ -20,7 +20,8 @@ interface CreditSummary {lastAt?:number;kinds:Record<string,KindCredit>}
 interface Admission extends CreditSummary {sequence?:number;baseline?:CreditSummary;claims?:Record<string,CreditSummary>}
 
 
-export function noticeCanWake(notice:RuntimeNotice,_recipient:string):boolean{
+export type WakeNotice=Pick<RuntimeNotice,'source'|'tier'|'wake'|'kind'|'factKey'|'phase'|'epoch'|'recovery'>;
+export function noticeCanWake(notice:WakeNotice,_recipient:string):boolean{
   if(notice.tier!==undefined)return notice.tier===4;
   if(notice.source==='claude_auto_mode')return notice.wake===true&&notice.kind?.startsWith('claude_auto_mode:')===true&&!!notice.factKey;
   if(notice.source==='broker_outage')return notice.kind==='broker_outage'&&notice.phase!=='recovery'&&notice.wake===true&&!!notice.epoch;
@@ -33,8 +34,10 @@ export const noticeSignal=(notice:RuntimeNotice)=>({id:notice.id,source:notice.s
 
 export class HealthNoticePolicy {
   private foregroundEdge?: (recipient:string)=>string;
+  private foregroundWindow?: (recipient:string)=>boolean;
   constructor(private storage:HealthStorage){}
   bindForegroundEdge(read:(recipient:string)=>string):void{this.foregroundEdge=read;}
+  bindForegroundWindow(read:(recipient:string)=>boolean):void{this.foregroundWindow=read;}
   private observedEdge(recipient:string):string|undefined{
     if(this.foregroundEdge)return this.foregroundEdge(recipient);
     const state=this.storage.setting<{scope:string;edge:string}>(noticeForegroundKey(recipient));
@@ -71,7 +74,15 @@ export class HealthNoticePolicy {
     Object.assign(state,this.merge(state.baseline!,Object.values(state.claims!)));
     this.storage.setSetting(this.key(recipient),state.lastAt===undefined?null:state);
   }
-  canWake(recipient:string,notice:RuntimeNotice):boolean{return noticeCanWake(notice,recipient);}
+  canWake(recipient:string,notice:WakeNotice):boolean{
+    if(!noticeCanWake(notice,recipient))return false;
+    if(notice.source!=='pair_anomaly')return true;
+    return this.storage.getPeer?.(recipient)?.owner==='nxbridge'&&!this.foregroundWindow?.(recipient);
+  }
+  tier(recipient:string,notice:RuntimeNotice):0|1|2|3|4{
+    const tier=noticeTier(notice);
+    return notice.source==='pair_anomaly'&&tier===4&&!this.canWake(recipient,notice)?3:tier;
+  }
   sameFact(recipient:string,notice:RuntimeNotice):boolean{return notice.factKey!==undefined&&this.state(recipient)?.kinds[notice.kind??notice.source??'runtime']?.factKey===notice.factKey;}
   eligible(recipient:string,notice:RuntimeNotice,now=Date.now()):boolean{
     return this.eligibleWithState(recipient,notice,now,this.state(recipient));

@@ -35,7 +35,7 @@ export function restorableOwnedPartner(store:Store,peer:Peer,home=partnerConfigH
 export function ownedPartnerRestoreState(store:Store,peer:Peer,home=partnerConfigHome(store,peer),fresh=false,waiting?:Set<Promise<void>>):OwnedRestoreState{
   if(peer.owner!=='nxbridge'||peer.enabled===false||!['root','fork'].includes(peer.kind)||store.cooperationFor(peer.id))return'ineligible';
   if(!peer.sessionId)return'gone';
-  if(store.bindings.current(peer.id)?.transitioning)return'unverified';
+  if(store.bindings.current(peer.id)?.transitioning||store.claudeRetirement(peer.id))return'unverified';
   const hosting=store.setting<HostingRecord>(hostingKey(peer.id)),auto=store.setting<ClaudeAutoFallback>(claudeAutoKey(peer.id));
 
   if(hosting?.memberId===peer.id&&hosting.sessionId===peer.sessionId&&hosting.released)return'ineligible';
@@ -178,6 +178,7 @@ function observeRestore(store:Store,peer:Peer,home:string|undefined,fresh:boolea
 export function pairLossView(store:Store,peer:Peer,config?:BridgeConfig,fresh=false,waiting?:Set<Promise<void>>):(PairLoss&{restore_state:RestoreState})|undefined{
   const loss=pairLoss(store,peer);if(!loss)return;
   const partner=store.getPeer(loss.partner_id);if(!partner)return{...loss,restore_state:'gone'};
+  if(store.claudeRetirement(partner.id))return{...loss,restore_state:'unverified'};
   if(loss.reason==='session_deleted'){
     const endpoint=store.endpoint(partner.id)??store.endpoints(partner.id).sort((a,b)=>b.seenAt-a.seenAt)[0];
     return{...loss,restore_state:partner.sessionId===loss.partner_session_id&&endpoint&&sessionHistoryPath(store,partner,endpoint,{fresh})?'resumable':'gone'};

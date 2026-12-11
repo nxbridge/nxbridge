@@ -29,6 +29,26 @@ test('离线清理只报告无法核验归属的旧套接字，不影响已退�
   assert.equal(readFileSync(socket,'utf8'),'原有文件');assert.equal(runtimeFor(home,{id}),undefined);
 });
 
+for(const previousBoot of [false,true])test('离线卸载和后续 purge 均保留无法核验原生终态的 Claude 预约：'+(previousBoot?'上次启动':'当前启动'),
+  {skip:previousBoot&&process.platform!=='linux'},async t=>{
+    const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),configHome=path.join(temp.directory,'claude');
+    t.after(temp.cleanup);
+    if(previousBoot)assert.ok(currentLinuxBootId());
+    const bootId=previousBoot?randomUUID():currentLinuxBootId();
+    const proof:NativeOwnership={version:1,home,configHome,id:randomUUID(),peerId:randomUUID(),
+      phase:'bound',createdAt:Date.now(),sessionId:randomUUID(),handle:'1234abcd',native:{pid:2147483646,startedAt:'1'},
+      ...(bootId?{bootId}:{})};
+    saveNativeOwnership(proof);
+    assert.equal(await ownedProcessState(proof.native!),'dead');
+    for(const purge of [false,true]){
+      const released=await releaseOwnedOfflineStatus(home,DEFAULT_CONFIG,{purge});
+      assert.equal(released.pending,true);assert.match(released.notes.join(' '),/尚未确认停止/);
+      const pruned=await pruneProcessOwnership(home,purge);
+      assert.equal(pruned.removed,false);assert.match(pruned.notes.join(' '),/尚未通过原生清单/);
+      assert.deepEqual(nativeOwnership(home,proof.peerId,{includePreviousBoot:true}),proof);
+    }
+  });
+
 test('显式 purge 只删除已无关联进程记录的恢复回执观察',async t=>{
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),peerId=randomUUID(),identity=await processIdentity(process.pid);
   t.after(temp.cleanup);

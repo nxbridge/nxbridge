@@ -71,7 +71,7 @@ export class SessionBindings {
     recovery?:{startedAt:number;endedAt?:number}): SessionBinding {
     const now=Date.now(),binding: SessionBinding = { ...identity, key: windowKey(identity), peerId, sessionId, epoch: randomUUID(), active: true, transitioning: false, observedAt:now,activatedAt:now,
       ...(identity.host==='claude'?{contextStartFloorAt}:{}),
-      ...(recovery?{contextRecoveryStartedAt:recovery.startedAt,contextEndAt:recovery.endedAt,lifecycleBoundaryAt:recovery.startedAt}:{}) };
+      ...(recovery?{contextFirstStartedAt:recovery.startedAt,contextRecoveryStartedAt:recovery.startedAt,contextEndAt:recovery.endedAt,lifecycleBoundaryAt:recovery.startedAt}:{}) };
     const previous = this.current(peerId);
     if (previous && previous.key !== binding.key) this.save({ ...previous, active: false });
     this.save(binding);
@@ -85,7 +85,10 @@ export class SessionBindings {
   acceptsBoundary(binding:SessionBinding,sessionId:string,startedAt:number,contextStart=false):boolean{
 
     if(contextStart&&binding.host==='claude'&&binding.sessionId===sessionId)return startedAt>=(binding.contextStartFloorAt??binding.lifecycleBoundaryAt??0);
-    if(binding.lifecycleBoundaryAt!==undefined&&startedAt<binding.lifecycleBoundaryAt)return false;
+    const boundary=binding.host==='claude'&&binding.sessionId===sessionId?
+      binding.contextFirstStartedAt??binding.lifecycleBoundaryAt:binding.lifecycleBoundaryAt;
+    if(boundary!==undefined&&startedAt<boundary)return false;
+    if(binding.host==='claude'&&binding.sessionId===sessionId&&binding.contextFirstStartedAt!==undefined)return true;
     if(binding.activatedAt===undefined||startedAt>=binding.activatedAt)return true;
 
     return binding.sessionId===sessionId&&!this.priorSession(binding);

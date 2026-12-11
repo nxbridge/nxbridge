@@ -219,7 +219,7 @@ test('Claude 薄 hook 逐次核验官方父会话；旧版可回退，身份冲�
   broker.installRoomSupport();
   control.setModVersion('0.1.2',MOD_REVISION);
   let liveSid=replacedSid;
-  const $={session:{id:async()=>liveSid,cwd:async()=>root},env:{get:async()=>input.inbox},plugin:{root},agent:{list:async()=>[]},process:{run:async(_args:unknown,{stdin}:{stdin:string})=>{
+  const $={session:{id:async()=>liveSid,cwd:async()=>root},env:{get:async()=>input.inbox},plugin:{root},fs:{read:async()=>JSON.stringify({home})},agent:{list:async()=>[]},process:{run:async(_args:unknown,{stdin}:{stdin:string})=>{
     const result=await invoke('SessionStart',{testMod:true,...JSON.parse(stdin)},null);
     return{exitCode:result.code,stdout:result.out,stderr:result.err};
   }}};

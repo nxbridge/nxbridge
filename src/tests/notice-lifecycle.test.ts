@@ -24,6 +24,19 @@ for(const blocker of ['startup','hosting'] as const)test('主动健康提醒按�
 
 const availability=(blocked:boolean)=>({state:blocked?'blocked' as const:'reachable' as const,reasons:blocked?['隔离故障']:[],checked_at:Date.now()});
 
+test('离线健康通知入口没有新鲜问题核验时不能领取文字转交，按编号也不能绕过',t=>{
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),offline=new DeliveryHealth(f.store),id='question-relay:offline';
+  const live=new DeliveryHealth(f.store,()=>({scope:'question-scope',visible:()=>true}));
+  live.enqueue(pair.id,f.x.id,{id,kind:'room:question_relay',scope:'question-scope',tier:3,wake:false,state:'pending',message:'完整用户问题'});
+  assert.ok(live.get(pair.id,f.x.id,id));
+  assert.equal(offline.get(pair.id,f.x.id,id),undefined);
+  assert.deepEqual(offline.take(pair.id,f.x.id,true),[]);
+  assert.equal(offline.prepare(pair.id,f.x.id,id,'question-scope',true),undefined);
+  assert.equal(offline.prepare(pair.id,f.x.id,id,'question-scope'),undefined);
+  assert.equal(live.prepare(pair.id,f.x.id,id,'question-scope',true),undefined);
+  assert.ok(live.prepare(pair.id,f.x.id,id,'question-scope'));
+});
+
 for(const change of ['hold','route','transition'] as const)test('主动通知在最终异步准备后沿用正文围栏，未发送的提醒保留：'+change,async t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),runtime=(f.broker as any).runtimeHealth,health=f.broker.deliveryHealth;
   const id='late-notice-'+change,endpoint=f.store.endpoint(f.c.id)!;

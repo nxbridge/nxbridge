@@ -41,6 +41,7 @@ createInterface({input:process.stdin}).on('line',line=>{
   }else if(request.method==='session/prompt'&&request.params.sessionId===sessionId&&
     request.params.prompt.some(item=>item.type==='text'&&item.text==='fixture text')&&
     request.params.prompt.some(item=>item.type==='image'&&item.mimeType==='image/png'&&item.data==='AQ==')){
+    process.stdout.write(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'ok'}}}})+'\n');
     reply({stopReason:'end_turn'});
   }else if(request.method==='session/close'&&request.params.sessionId===sessionId)reply({});
   else error(-32602,{});
@@ -88,10 +89,12 @@ for(const source of ['Gemini API key','ADC 环境','ADC 设置'] as const)test(`
     origin:{messageId:'draft',senderMemberId:'sender',senderSessionId:'original'},
     content:[{type:'text',text:'fixture text'},{type:'image',mimeType:'image/png',data:'AQ=='}],
     beforeSubmit:()=>true,receipt:value=>{receipts.push(value);},
-  }),{state:'observed',stopReason:'end_turn'});
-  assert.deepEqual(receipts,[{state:'submitted'},{state:'observed',stopReason:'end_turn'}]);
+  }),{state:'observed',stopReason:'end_turn',producedOutput:true});
+  assert.deepEqual(receipts,[{state:'submitted'},{state:'observed',stopReason:'end_turn',producedOutput:true}]);
   receipts.length=0;
-  const refused={state:'unknown',code:adc?'agy_quota':'agy_login_required',retryReady:true} as const;
+  const refused={state:'unknown',code:adc?'agy_quota':'agy_login_required',retryReady:true,producedOutput:false,
+    providerError:{code:adc?'agy_quota':'agy_login_required',httpStatus:adc?403:400,
+      upstreamStatus:adc?'USER_RATE_LIMIT_EXCEEDED':'API_KEY_INVALID',model:'native-api-model'}} as const;
   assert.deepEqual(await adapter.sendOwned(route,{
     origin:{messageId:'pending-receipt',senderMemberId:'sender',senderSessionId:'original'},
     content:[{type:'text',text:adc?'quota error':'auth error'}],beforeSubmit:()=>true,receipt:value=>{receipts.push(value);},
@@ -145,7 +148,7 @@ test('原生凭据和限额诊断遵循协议及上游状态，并保留结果�
     {rpc:-32000,data:{error:{code:429}},code:'agy_quota'},
     {rpc:-32000,data:{error:{status:'UNAUTHENTICATED'}},code:'agy_login_required'},
     {rpc:-32000,data:{authMethods:[{id:'native-credentials'}]},code:'agy_login_required'},
-    {rpc:-32000,data:{error:{code:403,status:'PERMISSION_DENIED',details:[{reason:'SERVICE_DISABLED'}]}},code:'agy_rpc_-32000'},
+    {rpc:-32000,data:{error:{code:403,status:'PERMISSION_DENIED',details:[{reason:'SERVICE_DISABLED'}]}},code:'agy_permission_denied'},
     {rpc:-32000,data:{error:{code:400,status:'INVALID_ARGUMENT'}},code:'agy_rpc_-32000'},
     {rpc:-32602,data:{status:401},code:'agy_rpc_-32602'},
     {rpc:-32002,data:{status:'UNAUTHENTICATED'},code:'agy_rpc_-32002'},
@@ -158,5 +161,5 @@ test('原生凭据和限额诊断遵循协议及上游状态，并保留结果�
   }
   assert.equal(new AgyRpcError(-32000,{statusCode:429}).message,'AGY 额度暂时用完了。');
   assert.equal(new AgyRpcError(-32000,{statusCode:401}).message,'AGY 需要登录或可用的凭据。');
-  assert.equal(new AgyRpcError(-32000,{statusCode:403},'Authentication required').code,'agy_rpc_-32000');
+  assert.equal(new AgyRpcError(-32000,{statusCode:403},'Authentication required').code,'agy_permission_denied');
 });

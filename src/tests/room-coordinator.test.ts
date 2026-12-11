@@ -477,7 +477,13 @@ test('活动房间成员受回收保护，配对升级旧视图只保留最初�
   store.updatePeer(x.id,{owner:'nxbridge',state:'ready'});
   assert.deepEqual(lifecycle(broker).queueRetirements([x.id]),[]);
   assert.deepEqual(await lifecycle(broker).releaseOwned([x.id]),[]);
-  await assert.rejects(broker.dispatch('runtime.retire',{peer_id:x.id}),{code:'runtime_in_use'});
+  await assert.rejects(broker.dispatch('runtime.retire',{peer_id:x.id}),err=>{
+    assert.equal((err as {code?:string}).code,'runtime_in_use');
+
+    const room=store.cooperationFor(x.id)!;assert.equal(room.kind,'room');
+    assert.equal((err as {user_text?:string}).user_text,`这个成员还在房间里，nxbridge 不会回收它。要回收的话，先在独立终端运行 nxbridge room leave --room ${room.id} --member ${x.id} 让它离开，再运行 nxbridge retire --member ${x.id}。`);
+    return true;
+  });
   assert.equal(codex.runtimeReleased,false);
   const incarnation=store.rooms.membership(pair.id,c.id)!;
   store.rooms.leave(pair.id,c.id);

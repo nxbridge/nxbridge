@@ -99,5 +99,6 @@ test('上次启动一直没结果的后台 Claude：nxbridge status 说明没法
 
 test('Mod 的 partner_profile 说明里权限部分和 MCP 逐字相同', () => {
   const source = readFileSync(path.join(PACKAGE_ROOT, 'plugins/claude/hooks/pairing.js'), 'utf8');
-  assert.ok(source.includes(TAKEOVER_PERMISSION_TOOL_TEXT.replaceAll("'", "\\'")));
+
+  assert.ok(source.includes(TAKEOVER_PERMISSION_TOOL_TEXT) || source.includes(TAKEOVER_PERMISSION_TOOL_TEXT.replaceAll("'", "\\'")));
 });

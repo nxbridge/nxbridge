@@ -19,7 +19,7 @@ type Candidate=OwnedIdentity&{runtime?:RuntimeProcess;releasedToUser?:true;resou
 type ListenerProof='historical'|'current'|'none';
 type BrokerEntry=OwnedIdentity&{entry:string;buildId:string};
 export type VerifiedLegacyBroker=BrokerEntry&{receipt:string};
-type Inspection={verified:VerifiedLegacyBroker[];unverified:{pid?:number;startedAt?:string;reason:string}[]};
+type Inspection={verified:VerifiedLegacyBroker[];unverified:{pid?:number;startedAt?:string;reason:string;record_file?:string}[]};
 const execute=promisify(execFile);
 const key=({pid,startedAt}:OwnedIdentity)=>pid+':'+startedAt;
 const receipt=(target:OwnedIdentity,runtimes:ReturnType<typeof runtimeProcessRecords>['records'],owned:OwnedProcessRecord[])=>{
@@ -100,7 +100,8 @@ export async function inspectLegacyBrokers(home:string,options:{
   exclude?:OwnedIdentity;deadline?:number;resources?:boolean;ledgerMustBeClosed?:boolean;
 }={}):Promise<Inspection>{
   const deadline=options.deadline??performance.now()+45000,runtimes=runtimeProcessRecords(home),owned=ownedProcesses(home);
-  const verified:Inspection['verified']=[],unverified:Inspection['unverified']=[...runtimes.notes,...owned.notes].map(reason=>({reason}));
+  const verified:Inspection['verified']=[],unverified:Inspection['unverified']=[...runtimes.recordIssues??[],...owned.recordIssues??[]].map(
+    issue=>({reason:issue.reason,record_file:issue.file}));
   const candidates=new Map<string,Candidate>(),ignored=new Set<string>();
   if(options.exclude)ignored.add(key(options.exclude));
   for(const {record} of runtimes.records){

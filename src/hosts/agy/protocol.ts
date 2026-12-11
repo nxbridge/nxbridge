@@ -70,6 +70,7 @@ export interface AgyOption {
   category: 'model' | 'thought_level';
   current: string;
   values: readonly {id: string; name: string}[];
+  method?:'session/set_model';
 }
 
 export function profileOptions(value: unknown): AgyOption[] | undefined {
@@ -93,6 +94,20 @@ export function profileOptions(value: unknown): AgyOption[] | undefined {
     result.push({id: option.id, category, current: option.currentValue, values});
   }
   return result;
+}
+
+
+export function sessionProfileOptions(value:unknown):AgyOption[]{
+  const response=rpcObject(value),options=profileOptions(response?.configOptions)??[];
+  const models=rpcObject(response?.models);
+  if(!options.some(option=>option.category==='model')&&typeof models?.currentModelId==='string'&&models.currentModelId){
+    const values=Array.isArray(models.availableModels)?models.availableModels.flatMap(raw=>{
+      const model=rpcObject(raw);
+      return typeof model?.modelId==='string'&&typeof model.name==='string'?[{id:model.modelId,name:model.name}]:[];
+    }):[];
+    options.push({id:'model',category:'model',current:models.currentModelId,values,method:'session/set_model'});
+  }
+  return options;
 }
 
 export function permissionOptions(value: unknown): AgyPermissionOption[] | undefined {

@@ -152,24 +152,30 @@ for(const outcome of ['无关闭证据','重试成功','命名权限重试成功
   }
 });
 
-for(const state of ['runtimeQueued','unknown','sending','held','partial'] as const)test('身份迁移只凭完整原生缺席证据保留未知，不重投旧消息：'+state,async t=>{
+for(const state of ['runtimeQueued','unknown','sending','held','partial','wrong-session'] as const)test('身份迁移只凭同一会话的原生证据保留未知，不重投旧消息：'+state,async t=>{
   const f=fixture(t),home=f.broker.home,pair=f.store.pair(f.c.id,f.x.id),endpoint=f.store.endpoint(f.x.id)!,history=path.join(home,'history.jsonl');
   f.store.updatePeer(f.x.id,{owner:'nxbridge'});
   saveManagedRuntime(home,{id:randomUUID(),peerId:f.x.id,owner:managedMarker(home),kind:'owned',state:'ready',endpoint:endpoint.address,pid:process.pid,procStart:(await processIdentity(process.pid)).startedAt,createdAt:Date.now()});
   writeFileSync(history,JSON.stringify({type:'session_meta',payload:{id:'x'}})+'\n'+(state==='partial'?'{':''),'utf8');
-  const stranded=f.store.accept(pair,f.c,'旧任务已由另一请求处理，不能重发','stranded');f.store.claim(stranded.id);if(state!=='sending')f.store.transition(stranded.id,state==='partial'?'runtimeQueued':state);
+  const oldState=state==='partial'||state==='wrong-session'?'runtimeQueued':state;
+  const stranded=f.store.accept(pair,f.c,'旧任务已由另一请求处理，不能重发','stranded');f.store.claim(stranded.id);if(oldState!=='sending')f.store.transition(stranded.id,oldState);
   const fresh=f.store.accept(pair,f.c,'新的未提交消息只投递一次','fresh');let prepared=false,migrated=false;
   f.codex.attachFailure=new BridgeError('codex_identity_conflict','旧身份');f.codex.connect=async()=>{if(!migrated)throw new BridgeError('codex_identity_conflict','旧身份');return{request:async()=>({})};};
   (f.codex as any).restart=async(peer:Peer,old:Endpoint,guard:(stage?:'prepare')=>void,options:any)=>{
     guard('prepare');prepared=true;
     assert.throws(()=>guard(),{code:'delivery_unsettled'},'完整历史核验前仍不能授权停止');
-    await options.verifyDelivery({id:'x',path:history,turns:[]});guard();migrated=true;f.codex.attachFailure=undefined;
+    await options.verifyDelivery({id:state==='wrong-session'?'other':'x',path:history,turns:[]});guard();migrated=true;f.codex.attachFailure=undefined;
     f.store.adopt(peer.id,registration('codex','x',{state:'ready',endpoint:{...old,address:'unix://migrated',epoch:'migrated'}}));return{oldPid:1,pid:2,resumed:{}};
   };
   await f.broker.pump();await f.broker.pump();
-  const allowed=state==='unknown'||state==='runtimeQueued';assert.equal(prepared,true);assert.equal(migrated,allowed);assert.equal(f.store.message(stranded.id).state,allowed?'unknown':state==='partial'?'runtimeQueued':state);assert.equal(f.store.message(stranded.id).attempts,1);
+  const allowed=state==='unknown'||state==='runtimeQueued';assert.equal(prepared,true);assert.equal(migrated,allowed);assert.equal(f.store.message(stranded.id).state,allowed?'unknown':oldState);assert.equal(f.store.message(stranded.id).attempts,1);
   assert.equal(f.codex.delivered.some(m=>m.id===stranded.id),false);assert.equal(f.store.message(fresh.id).state,allowed?'contextObserved':'accepted');assert.equal(f.codex.created.length,0);
   if(allowed)assert.equal(f.codex.delivered.filter(m=>m.id===fresh.id).length,1);
+  if(state==='runtimeQueued'){
+    const {evidence}=f.store.message(stranded.id);
+    assert.match(evidence??'',/队列已核验为空.*保留为未知.*不自动重发/);
+    assert.doesNotMatch(evidence??'',/历史.*均无/);
+  }
 });
 
 for(const polluted of [false,true])for(const legacy of [false,true])test('托管原生调用在 broker 重启后恢复同代次路由，不把后台误建为前台'+(polluted?'（已有错误 embedded 记录）':'')+(legacy?'（旧 MCP 无类型）':''),async t=>{

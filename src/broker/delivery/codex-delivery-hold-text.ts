@@ -2,15 +2,16 @@
 
 
 
-export type CodexDeliveryHoldCode='disabled'|'pair_paused'|'startup_route_pending'|'context_transition'|'hosting_transition'|'session_conflict'|'restart_in_progress'|'peer_retiring'|'profile_unverified'|'owned_subscription_waiting'|'session_busy'|'subagent_active'|'pending_user'|'runtime_unavailable'|'peer_paused'|'takeover_unverified'|'hosting_window_closed'|'hosting_awaiting_window'|'hosting_blocked'|'profile_pending_takeover'|'restart_incomplete'|'permission_restore_unverified';
+export type CodexDeliveryHoldCode='disabled'|'pair_paused'|'startup_route_pending'|'context_transition'|'hosting_transition'|'session_conflict'|'restart_in_progress'|'peer_retiring'|'profile_unverified'|'owned_subscription_waiting'|'session_busy'|'subagent_active'|'pending_user'|'runtime_unavailable'|'peer_paused'|'takeover_unverified'|'hosting_window_closed'|'hosting_awaiting_window'|'hosting_blocked'|'profile_pending_takeover'|'restart_incomplete'|'permission_restore_unverified'|'provider_paused';
 
 const texts:Record<CodexDeliveryHoldCode,{status:string;model:string}>={
+  provider_paused:{status:'等待模型供应商恢复，待投递消息仍在队列',model:'Provider pause is active. Pending messages stay queued.'},
 
   permission_restore_unverified:{status:'权限改回结果还没核对清，消息先保留，核对清再送',model:'held: permission restore submitted, result unconfirmed; nxbridge reconciles automatically from fresh evidence (no resend); delivers once reconciled'},
 
   disabled:{status:'nxbridge 在这一侧已关闭，消息先保留，重新打开后再送',model:'held: nxbridge off for this member; delivers after `nxbridge on`; no resend'},
 
-  pair_paused:{status:'配对已暂停，消息先保留，恢复后再送（nxbridge resume）',model:'held: pair paused; delivers after resume; no resend'},
+  pair_paused:{status:'协作已暂停，消息先保留，恢复后再送（两人配对用 nxbridge resume，房间用 nxbridge room resume --room <房间 ID>）',model:'held: pair/room paused; delivers after resume (pair: nxbridge resume; room: nxbridge room resume --room <room ID>); no resend'},
 
   startup_route_pending:{status:'协调器启动后正在核对这个会话的原生记录，核对完再送',model:'held: startup check of this session pending (bounded); delivers when it clears'},
 
@@ -48,10 +49,31 @@ const texts:Record<CodexDeliveryHoldCode,{status:string;model:string}>={
 
   profile_pending_takeover:{status:'有模型设置的变更要等你关掉打开查看的窗口后才能生效，之前先不送',model:'held: pending profile change cannot apply while the session is open in a window; delivers after it closes'},
 
-  restart_incomplete:{status:'上次重启没能按原设置完成（例如服务档位），为安全先暂停投递；运行 nxbridge status 查看原因',model:'held: last restart did not complete with the original settings (e.g. service tier); safety pause; do NOT run `nxbridge resume`; see `nxbridge status`'},
+
+
+  restart_incomplete:{status:'上次重启没能按原设置完成（例如服务档位），为安全先暂停投递；在独立终端运行 nxbridge restart codex 按原设置重新启动，核对通过后会自动恢复投递。',model:'held: last restart did not complete with the original settings (e.g. service tier); safety pause; do NOT run nxbridge resume. Tell the user: run nxbridge restart codex in an independent terminal to restart with the original settings; delivery resumes once verified.'},
 };
 
-export function codexDeliveryHoldText(code:CodexDeliveryHoldCode):{status:string;model:string}{return texts[code];}
+export interface CodexDeliveryHoldContext {peerId?:string;roomId?:string;kind?:'pair'|'room'}
+export function codexDeliveryHoldText(code:CodexDeliveryHoldCode,context?:CodexDeliveryHoldContext):{status:string;model:string}{
+  const peerSuffix=context?.peerId?` --member ${context.peerId}`:'';
+  if(code==='pair_paused'){
+    if(context?.kind==='room'){
+      const roomId=context.roomId??'<房间 ID>',enRoomId=context.roomId??'<room ID>';
+
+      return{status:`房间已暂停，消息先保留，恢复后再送（在独立终端运行 nxbridge room resume --room ${roomId}）`,model:`held: room paused; delivers after \`nxbridge room resume --room ${enRoomId}\`; no resend`};
+    }
+    if(context?.kind==='pair'){
+
+      return{status:`配对已暂停，消息先保留，恢复后再送（在独立终端运行 nxbridge resume${peerSuffix}）`,model:`held: pair paused; delivers after \`nxbridge resume${peerSuffix}\`; no resend`};
+    }
+  }
+  if(code==='restart_incomplete'&&peerSuffix){
+
+    return{status:`上次重启没能按原设置完成（例如服务档位），为安全先暂停投递；在独立终端运行 nxbridge restart codex${peerSuffix} 按原设置重新启动，核对通过后会自动恢复投递。`,model:`held: last restart did not complete with the original settings (e.g. service tier); safety pause; do NOT run nxbridge resume. Tell the user: run nxbridge restart codex${peerSuffix} in an independent terminal to restart with the original settings; delivery resumes once verified.`};
+  }
+  return texts[code];
+}
 
 
 

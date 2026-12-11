@@ -25,6 +25,7 @@ export const CONFIG_FIELDS:ConfigField[]=[
   ...(['claude','codex','agy'] as const).map(host=>field(`hosts.${host}.enabled`,`enabledHosts.${host}`,z.boolean(),'true 或 false（默认 true）；设为 false 后，组房间时不再拉这个宿主的成员，已有成员不会被唤醒')),
   field('hosts.agy.rooms','agyRooms',z.boolean(),'旧开关，等同 hosts.agy.enabled；两个都设了以 hosts.agy.enabled 为准'),
   field('hosts.agy.binary','agyBinary',nonempty,'AGY 原生程序完整路径'),
+  field('hosts.agy.command','agyCommand',z.tuple([nonempty]).rest(z.string()),'首项非空的字符串数组；设了则优先于 hosts.agy.binary'),
   field('partners.agy.model','partnerProfiles.agy.model',profileName,'非空的模型名称'),
   field('partners.agy.effort','partnerProfiles.agy.effort',z.union([profileName,z.number().finite()]),'推理强度名称或数值'),
   field('partners.agy.profile_source','partnerProfiles.agy.source',z.enum(['recommended','host','frozen']),'recommended、host 或 frozen'),

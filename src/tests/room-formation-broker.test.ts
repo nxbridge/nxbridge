@@ -8,6 +8,7 @@ import test,{type TestContext} from 'node:test';
 import {Broker,type Adapters} from '../broker/coordinator.js';
 import {roomAdminArgs,runRoomAdmin} from '../app/commands/room-command.js';
 import {RoomFormationHosts} from '../broker/rooms/formation-hosts.js';
+import type {CodexHooks} from '../broker/lifecycle/codex-hooks.js';
 import type {RoomCoordinatorPorts} from '../broker/rooms/coordinator.js';
 import type {RoomFormationService} from '../broker/rooms/formation-service.js';
 import type {RoomFormationInventoryRequest} from '../broker/rooms/formation.js';
@@ -36,6 +37,7 @@ import type {Actor,Host,Peer} from '../types.js';
 import * as rules from '../integration/member-rules.js';
 import {MOD_REVISION} from '../mod-revision.js';
 import {formationStateText} from '../integration/room-formation-view.js';
+import {formatGlobalStatus,formatStatus} from '../integration/mcp/presentation.js';
 import {FakeAdapter} from './support/fake-adapter.js';
 import {lifecycle} from './support/broker-fixture.js';
 import {registration} from './support/registration.js';
@@ -659,6 +661,75 @@ test(`当前 Claude Mod 的规则缺口仍明确阻断：${gap}`,async t=>{
   const plan=await f.broker.dispatch('room.formation.prepare',{actor}) as RoomFormationPlan;
   assert.equal(plan.status,'pending');assert.equal(plan.reason_code,code);
   assert.equal(f.store.rooms.list().length,0);
+});
+
+test('已确认的 Gemini 扩员只展示一条当前规则等待，区分后台自动送达与重启',async t=>{
+  const f=await setup(t,'claude',true),other=f.add('codex','现有 Codex');
+  const codex=f.store.updatePeer(other.id,{owner:'nxbridge'}),room=f.store.rooms.create([f.origin.id,codex.id]);
+  const {roomServices,codexHooks}=f.broker as unknown as {roomServices:RoomServices;codexHooks:CodexHooks};
+  t.mock.method(roomServices.instructions,'adopted',(peer:Peer)=>peer.id!==codex.id);
+  let restart=false,blocked=false,checks=0;
+  t.mock.method(codexHooks,'formationRuleHold',()=>{checks++;return blocked?{code:'rules_refresh_unavailable'}:{code:'waiting_rules',automatic:true,...(restart?{restart:true}:{})};});
+  const actor={...f.actor(f.origin,'gemini-enrollment'),formationCapability:2 as const};
+  assert.equal((await f.broker.dispatch('room.formation.prepare',{actor,mode:'grow',draft:{message:'扩员完成后发送'}}) as RoomFormationPlan).status,'queued');
+  const state=()=>{
+    const before=checks,status=f.broker.status(actor) as {agy_enrollment?:{owner:string;status_text:{zh:string;en:string}};problems:{owner:string;zh:string}[]};
+    assert.equal(checks-before,1,'完整状态与房间投影复用同一份规则等待事实');
+    return status;
+  };
+  const automatic=state().agy_enrollment?.status_text.zh??'';
+  assert.match(automatic,/现有 Codex（nxbridge 正在自动换上）.*你不用做什么/);
+  assert.match(automatic,/你的消息已保存，房间组好后自动发出/);
+  assert.doesNotMatch(automatic,/重启/);
+  for(const rendered of [formatStatus(state()),formatGlobalStatus(f.broker.status())]){
+    assert.equal(rendered.split(automatic).length,2);
+    assert.doesNotMatch(rendered,/已排队：等.*换上新规则/);
+  }
+  restart=true;
+  assert.match(state().agy_enrollment?.status_text.en??'',/restarts it at idle.*nothing to do/);
+  assert.equal(state().problems.filter(problem=>problem.zh.includes('Gemini 要等')).length,1);
+  restart=false;f.store.updatePeer(codex.id,{owner:'user'});
+  assert.match(state().agy_enrollment?.status_text.zh??'',/现有 Codex（nxbridge 正在自动换上）.*你不用做什么/);
+  blocked=true;
+  const held=state(),item=held.problems.find(problem=>problem.zh.includes('Gemini 要等'));
+  assert.equal(item?.owner,'user');
+  assert.match(item?.zh??'',/当前无法自动刷新 Codex 会话/);
+  assert.match(item?.zh??'',/你的消息已保存/);
+  assert.doesNotMatch(item?.zh??'',/你不用做什么|自动发出/);
+  assert.equal(f.store.rooms.members(room.id).length,2);
+  assert.equal((f.broker.status(f.actor(codex,'other-window')) as {agy_enrollment?:unknown}).agy_enrollment,undefined);
+});
+
+for(const evidence of ['代次改变','端点歧义'] as const)test(`Gemini 扩员所选窗口${evidence}时只显示待核实并保留草稿`,async t=>{
+  const f=await setup(t,'claude',true),selected=f.add('codex','所选窗口'),room=f.store.rooms.create([f.origin.id]);
+  const {roomServices,codexHooks}=f.broker as unknown as {roomServices:RoomServices;codexHooks:CodexHooks};
+  t.mock.method(roomServices.instructions,'adopted',(peer:Peer)=>peer.id===f.origin.id);
+  t.mock.method(codexHooks,'formationRuleHold',()=>({code:'waiting_rules',automatic:true}));
+  const actor={...f.actor(f.origin,'gemini-grow-attach'),formationCapability:2 as const},proof=f.proof(f.origin);
+  const plan=await f.broker.dispatch('room.formation.prepare',{actor,mode:'grow',draft:{message:'保留的原稿'}}) as RoomFormationPlan;
+  const form=await f.broker.dispatch('room.formation.form',{actor,plan_id:plan.plan_id,version:plan.version,...proof}) as RoomFormationForm;
+  const codex=form.plan.slots.find(slot=>slot.host==='codex')!,chosen=codex.candidates.find(candidate=>candidate.kind==='attach')!;
+  const queued=await f.broker.dispatch('room.formation.commit',{actor,plan_id:form.plan_id,version:form.version,lease_id:form.lease_id,
+    selections:{[codex.slot_id]:chosen.key},...proof}) as RoomFormationPlan;
+  assert.equal(queued.status,'queued');
+  const endpoint=f.store.endpoint(selected.id)!;
+  if(evidence==='代次改变')f.store.deactivate(selected.id,endpoint.epoch);
+  f.store.saveEndpoint({...endpoint,epoch:randomUUID()});
+  if(evidence==='端点歧义')assert.throws(()=>f.store.endpoint(selected.id),{code:'ambiguous_endpoint'});
+  else assert.notEqual(f.store.endpoint(selected.id)?.epoch,endpoint.epoch);
+
+  const status=f.broker.status(actor) as {problems:{owner:string;zh:string;en:string}[];formation_plan:{plan_id:string;status:string;draft_pending:boolean}};
+  const item=status.problems.find(problem=>problem.zh.includes('加 Gemini 的计划还在'));
+  assert.equal(item?.owner,'user');
+  assert.match(item.zh,/暂时没能核对当前的房间成员.*你的消息已保存/);
+  assert.ok(item.zh.includes(`nxbridge room grow --member ${f.origin.id}`));
+  assert.match(item.en,/members could not be verified.*original draft is saved/);
+  assert.doesNotMatch(formatStatus(status),/自动完成|无需操作|自动发出/);
+  assert.equal(status.formation_plan.plan_id,queued.plan_id);
+  assert.equal(status.formation_plan.status,'queued');
+  assert.equal(status.formation_plan.draft_pending,true);
+  assert.equal(f.store.rooms.members(room.id).length,1);
+  assert.equal(f.store.rooms.history(room.id).length,0);
 });
 
 test('已有 AGY 的当前原生房间路由可以排队，仍需实际规则回执才能扩员',async t=>{

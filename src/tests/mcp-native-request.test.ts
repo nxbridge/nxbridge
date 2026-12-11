@@ -8,10 +8,32 @@ import {BrokerSession} from '../ipc/ipc.js';
 import {RpcClient} from '../ipc/rpc.js';
 import {temporary} from './support/temporary.js';
 import {BridgeError} from '../shared/errors.js';
+import {resolveInlineQuestion} from '../integration/mcp/native-request.js';
 
 const requestId='room-native-request',meta={threadId:'root',sessionId:'root'},message='后台成员请求权限';
 const schema={type:'object',properties:{option:{type:'string',enum:['allow','reject'],enumNames:['允许','拒绝']}},required:['option']};
 type FormHandler=(request:ElicitRequest)=>Promise<ElicitResult>|ElicitResult;
+
+for(const reason of ['form_shape_unsupported','window_form_unavailable'] as const)test('内联表单不可显示时向原租约记录准确原因：'+reason,async()=>{
+  const calls:{method:string;params:Record<string,unknown>}[]=[],invalid=reason==='form_shape_unsupported';
+  const result=await resolveInlineQuestion({getClientCapabilities:()=>invalid?{elicitation:{form:{}}}:undefined,
+    elicitInput:async()=>assert.fail('不可显示的表单不能请求用户输入')},
+  {request_id:'inline-question',inline_form:{lease:'original-lease',expires_at:Date.now()+10000,message:'用户决定',reason_supported:true,requested_schema:invalid?{type:'array'}:schema}},
+  async<T>(method:string,params:Record<string,unknown>)=>{calls.push({method,params});return{status:'cancelled'} as T;},
+  {signal:new AbortController().signal});
+  assert.deepEqual(calls,[{method:'question.user.submit',params:{request_id:'inline-question',lease:'original-lease',action:'cancel',reason}}]);
+  assert.equal((result as {reason:string}).reason,reason);
+});
+
+test('新版 MCP 取消旧协调器的内联租约时省略不支持的原因字段，模型仍得到文字提问指引',async()=>{
+  let submitted:Record<string,unknown>|undefined;
+  const result=await resolveInlineQuestion({getClientCapabilities:()=>undefined,elicitInput:async()=>assert.fail('此窗口没有表单能力')},
+    {request_id:'old-inline',inline_form:{lease:'old-lease',expires_at:Date.now()+10000,message:'用户决定',requested_schema:schema}},
+    async<T>(method:string,params:Record<string,unknown>)=>{assert.equal(method,'question.user.submit');submitted=params;return{status:'cancelled'} as T;},
+    {signal:new AbortController().signal}) as {reason:string;model_text:string};
+  assert.deepEqual(submitted,{request_id:'old-inline',lease:'old-lease',action:'cancel'});
+  assert.equal(result.reason,'window_form_unavailable');assert.match(result.model_text,/plain text/);
+});
 
 async function fixture(t:TestContext,handler?:FormHandler,remaining=10000,requestedSchema:unknown=schema){
   const home=temporary(t),previous=process.env.NXBRIDGE_HOME;
@@ -104,7 +126,7 @@ test('MCP 过期的显示尝试释放租约，稍后的答复不能成为下一�
 test('不支持原生表单的 MCP 客户端不会占用请求的显示租约',async t=>{
   const f=await fixture(t);
   const pending=await f.read();
-  assert.equal(pending.status,'pending');assert.equal(pending.reason,'native_form_unavailable');
+  assert.equal(pending.status,'pending');assert.equal(pending.reason,'window_form_unavailable');
   assert.equal(f.registrations.at(-1)?.endpoint.mcpForm,false);
   assert.equal(f.calls.length,0);
 });

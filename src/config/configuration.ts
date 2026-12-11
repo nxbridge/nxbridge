@@ -93,7 +93,7 @@ export function commitConfiguration(prepared:PreparedConfiguration,origin:Config
 }
 export function configurationStatus(home:string){
   const current=readConfiguration(home),frozen=frozenProfileStatus(home,current.config),captured=Object.fromEntries(Object.entries(frozen.profiles).map(([host,profile])=>[host,{...profile,at:displayTimestamp(profile.at)}])),last=path.join(home,'config-last-change.json');let lastChange:unknown=null;
-  const partnerDefaults=Object.fromEntries((['codex','claude'] as const).map(host=>[host,frozen.warnings.length&&freezesProfile(current.config,host)?null:resolveProfileDefaults(home,current.config,host)]));
+  const partnerDefaults=Object.fromEntries((['codex','claude','agy'] as const).map(host=>[host,frozen.warnings.length&&freezesProfile(current.config,host)?null:resolveProfileDefaults(home,current.config,host)]));
   if(existsSync(last))try{
     const raw=JSON.parse(readFileSync(last,'utf8'));
     if(raw&&typeof raw==='object')lastChange={at:typeof raw.at==='number'?displayTimestamp(raw.at):null,origin:['terminal','migration','setup','claude-user','codex-user','claude-model','codex-model'].includes(raw.origin)?raw.origin:null,keys:Array.isArray(raw.keys)?raw.keys.filter((key:unknown)=>typeof key==='string'&&CONFIG_FIELDS.some(field=>field.key===key)):[],migrated:raw.migrated===true};

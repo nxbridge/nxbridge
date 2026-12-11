@@ -4,6 +4,7 @@ import {bridgeHome} from '../../shared/local-paths.js';
 import {isElevated} from '../../process/permissions.js';
 import {loadConfig} from '../../config/load.js';
 import {DEFAULT_CONFIG} from '../../config/defaults.js';
+import {hostEnabled} from '../../config/host-enabled.js';
 import {runCli} from '../../process/host-command.js';
 import { brokerCall } from '../../ipc/ipc.js';
 import { configClient } from '../../hosts/codex/stdio-codex.js';
@@ -29,11 +30,46 @@ import { inspectCodexRegistration } from '../../hosts/codex/codex-registration.j
 import { hookTrustMessage } from '../../hosts/codex/codex-hook-trust.js';
 import { configHomeKey, configHookTrustMessage, hookRefreshIssueMessage, hookRefreshUnavailableMessage, hookRefreshUnavailableReason, isStaleUserWindows, mcpCleanupMessage, staleUserWindowsMessage, userWindowReloadText } from '../../hosts/codex/codex-hook-text.js';
 import type { TargetSelector } from '../../broker/pairing/admin-target.js';
-import { brokerOutageState, brokerOutageDiagnostic } from '../../broker/broker-outage.js';
+import { inspectBrokerOutageLedger,outageLedgerDiagnosticText } from '../../broker/broker-outage.js';
+import {inspectAgyHost,type AgyHostDiagnostic} from '../../hosts/agy/launch.js';
 import { windowsHelperStatus } from '../../process/windows/windows-hook-identity.js';
 import { containedCommandStatus } from '../../process/contained-command.js';
 import { redactDiagnosticView } from '../../shared/diagnostic-redaction.js';
 import { hostLabel, type Host } from '../../types.js';
+import type {Room,RoomMemberView} from '../../shared/room-model.js';
+import { inspectLegacyBrokers, legacyBrokerView } from '../../broker/broker-legacy.js';
+import { observe } from './broker-command.js';
+import { buildDoctorVerdict } from './doctor-verdict.js';
+
+type DoctorRoomRoster=Pick<Room,'id'|'kind'|'paused'>&{members:Pick<RoomMemberView,'member_id'|'host'|'enabled'>[]};
+
+
+export function doctorRoomRoster(rooms:unknown):DoctorRoomRoster[]|undefined{
+  if(!Array.isArray(rooms))return;
+  return rooms.map(({id,kind,paused,members}:DoctorRoomRoster)=>({
+    id,kind,paused,
+    members:(members??[]).map(({member_id,host,enabled})=>({member_id,host,enabled})),
+  }));
+}
+
+
+export function doctorGeminiInUse(config:ReturnType<typeof loadConfig>,rooms:DoctorRoomRoster[]|undefined):boolean|undefined{
+  if(!hostEnabled(config,'agy'))return false;
+  const source=config.partnerProfiles?.agy?.source;
+  if(config.enabledHosts?.agy===true||config.agyBinary||config.agyCommand?.length||source&&source!=='recommended')return true;
+  return rooms?.some(room=>room.members.some(member=>member.host==='agy'&&member.enabled!==false));
+}
+export async function diagnoseGeminiHost(config:ReturnType<typeof loadConfig>,home:string,cwd:string,rooms:DoctorRoomRoster[]|undefined,
+  inspect:typeof inspectAgyHost=inspectAgyHost):Promise<AgyHostDiagnostic&{enabled:boolean}>{
+  const enabled=hostEnabled(config,'agy');
+  if(!enabled&&!rooms)return{state:'unverified',reason:'roster_unavailable',enabled};
+  const member=rooms?.some(room=>room.members.some(value=>value.host==='agy'))===true;
+  return {...(enabled||member?await inspect(config,home,cwd):{state:'disabled' as const}),enabled};
+}
+const outageLedgerReport=(home:string)=>{
+  const outageLedgerIssue=inspectBrokerOutageLedger(home);
+  return outageLedgerIssue?{outageLedger:outageLedgerDiagnosticText(outageLedgerIssue),outageLedgerIssue}:{outageLedger:null};
+};
 
 export async function diagnoseCodexCapabilities(config:ReturnType<typeof loadConfig>,home:string,cwd:string):Promise<Record<string,unknown>>{
 
@@ -69,35 +105,62 @@ export async function diagnoseCodexCapabilities(config:ReturnType<typeof loadCon
 
 export async function diagnoseCurrent(selector:TargetSelector,home=bridgeHome()):Promise<Record<string,unknown>>{
   const [context,ping]=await Promise.all([
-    brokerCall<{status:unknown;codex?:{configHome?:string;cwd:string}}>('doctor.current',selector,{home,start:false}),
+    brokerCall<{status:unknown;problems?:unknown;codex?:{configHome?:string;cwd:string};codexTargets?:{configHome?:string;cwd:string}[]}>('doctor.current',selector,{home,start:false}),
     brokerCall('ping',{}, {home,start:false}),
   ]);
-  const runtime=inspectRuntime(home),current=activeRuntime(home),result:Record<string,unknown>={status:context.status,runtime:{buildId:current?.buildId,brokerBuildId:ping.runtime?.buildId,matchesDisk:!!current?.buildId&&current.buildId===ping.runtime?.buildId,drift:runtime.drift},notice:'只读事实；只处理已核验的 nxbridge 自有原因，不改信任、用户配置或其他会话，不自动重发消息。'};
-  if(context.codex?.configHome){
+  const runtime=inspectRuntime(home),current=activeRuntime(home),result:Record<string,unknown>={status:context.status,
+    ...(Array.isArray(context.problems)?{problems:context.problems}:{}),
+    runtime:{buildId:current?.buildId,brokerBuildId:ping.runtime?.buildId,matchesDisk:!!current?.buildId&&current.buildId===ping.runtime?.buildId,
+      drift:runtime.drift,activeDirectoryDrift:runtime.activeDirectoryDrift,missingCacheFiles:runtime.missingCacheFiles},
+    notice:'只读事实；只处理已核验的 nxbridge 自有原因，不改信任、用户配置或其他会话，不自动重发消息。'};
+  const codexTargets=(context.codexTargets?.length?context.codexTargets:context.codex?[context.codex]:[]).filter(target=>Boolean(target.configHome));
+  const readCodexHooks=async(target:{configHome?:string;cwd:string})=>{
     let client;
     try{
-      const config={...loadConfig(home),codexHome:context.codex.configHome};
-      client=await configClient(config,home,selectHostLaunch('codex',config,{home,cwd:context.codex.cwd,configHome:context.codex.configHome}));
-      const hooks=await client.request('hooks/list',{cwds:[context.codex.cwd]},{timeout:5000});
-      result.hooks=(hooks.data??[]).flatMap((row:any)=>row.hooks??[]).filter((hook:any)=>hook.pluginId==='nxbridge@nxbridge-local').map((hook:any)=>({event:hook.eventName,enabled:hook.enabled,trust:hook.trustStatus}));
-    }catch(error){result.hooks={error:describeError(error)};}finally{await client?.close();}
+      const config={...loadConfig(home),codexHome:target.configHome};
+      client=await configClient(config,home,selectHostLaunch('codex',config,{home,cwd:target.cwd,configHome:target.configHome}));
+      const hooks=await client.request('hooks/list',{cwds:[target.cwd]},{timeout:5000});
+      return (hooks.data??[]).flatMap((row:any)=>row.hooks??[]).filter((hook:any)=>hook.pluginId==='nxbridge@nxbridge-local').map((hook:any)=>({event:hook.eventName,enabled:hook.enabled,trust:hook.trustStatus}));
+    }catch(error){return{error:describeError(error)};}finally{await client?.close();}
+  };
+  if(codexTargets.length===1){
+    result.hooks=await readCodexHooks(codexTargets[0]!);
+  }else if(codexTargets.length>1){
+    const checked=await Promise.all(codexTargets.map(async target=>({cwd:target.cwd,configHome:target.configHome,hooks:await readCodexHooks(target)})));
+    result.hooks=checked[0]!.hooks;
+    result.codexHooks=checked;
   }
   result.degraded=(ping.degraded??[]).map((value:{stage:string;count:number;retryAt:number})=>({stage:value.stage.split(':')[0],count:value.count,retryAt:retryClock(value.retryAt)}));
-  brokerOutageState(home);result.outageLedger=brokerOutageDiagnostic(home)??null;
-  return redactDiagnosticView(result);
+  Object.assign(result,outageLedgerReport(home));
+  const redacted=redactDiagnosticView(result) as Record<string,unknown>;
+  redacted.verdict=buildDoctorVerdict(redacted,{current:true});
+  return redacted;
 }
 
 
 const section=async(run:()=>unknown):Promise<unknown>=>{try{return await run();}catch(error){return{error:describeError(error)};}};
 
-export async function diagnose(home=bridgeHome()):Promise<Record<string,unknown>>{
+export async function probeDoctorBroker(
+  home:string,
+  deps:{observe?:typeof observe;inspectLegacy?:typeof inspectLegacyBrokers}={},
+):Promise<unknown>{
+  const observed=await (deps.observe??observe)(home);
+  if(observed.state==='serving'||observed.state==='offline')return observed;
+  const legacy=await (deps.inspectLegacy??inspectLegacyBrokers)(home,{exclude:observed.serving,deadline:performance.now()+5000,resources:false});
+  return{...observed,legacy:{verified:legacy.verified.map(legacyBrokerView),unverified:legacy.unverified}};
+}
+
+export async function diagnose(
+  home=bridgeHome(),
+  deps:{observe?:typeof observe;inspectLegacy?:typeof inspectLegacyBrokers}={},
+):Promise<Record<string,unknown>>{
   const cwd=process.cwd();
   const result:Record<string,unknown>={node:process.version,platform:process.platform,elevated:await section(isElevated),home,cwd,installation:await section(()=>inspectInstallation(home)),runtime:await section(()=>inspectRuntime(home))};
   let config=DEFAULT_CONFIG;
   try{config=loadConfig(home);}catch(error){result.configError=describeError(error)+'（以下检查按默认配置进行）';}
   if(process.platform==='win32')result.windowsHelper=await section(()=>({...windowsHelperStatus(home),repairCommand:'nxbridge update'}));
   result.controlProcesses=await section(()=>containedCommandStatus(home));
-  result.outageLedger=await section(()=>{brokerOutageState(home);return brokerOutageDiagnostic(home)??null;});
+  Object.assign(result,outageLedgerReport(home));
   const pinned=(await section(()=>activeRuntime(home)?.node)) as string|undefined,quote=(value:string)=>"'"+value.replaceAll("'",process.platform==='win32'?"''":"'\\''")+"'";
   if(typeof pinned==='string'){
     const exists=existsSync(pinned);let version:string|null=null,fallback:string|null=null,error:string|null=null;
@@ -138,6 +201,7 @@ export async function diagnose(home=bridgeHome()):Promise<Record<string,unknown>
     }],
     ['bridge',async()=>{
       const [s,identity]=await Promise.all([brokerCall('status',{}, {home,start:false}),brokerCall('ping',{}, {home,start:false})]),current=activeRuntime(home);
+      const rooms=doctorRoomRoster(s.rooms);
       result.managedRecovery=s.capabilities?.managedRecovery??[];
       result.retirements=s.capabilities?.retirements??[];const rawIssues=s.capabilities?.integrationIssues??s.integrationIssues??[],integrationIssues=rawIssues.map((issue:any)=>{
 
@@ -150,15 +214,24 @@ export async function diagnose(home=bridgeHome()):Promise<Record<string,unknown>
         const peer=s.peers.find((peer:any)=>peer.id===issue.peerId);
         return peer&&(issue.code==='hooks_trust_required'||issue.code==='hooks_restart_required')?{...issue,message:hookTrustMessage(peer,issue.code,true)}:issue;
       });
-      return{runtime:identity.runtime??null,runtimeMatchesDisk:current?.buildId&&identity.runtime?.buildId?current.buildId===identity.runtime.buildId:null,pairs:s.pairs??(s.pair?[s.pair]:[]),peers:s.peers,endpoints:s.endpoints,capabilities:s.capabilities,degraded:s.degraded??identity.degraded??[],integrationIssues,communicationTips:s.communicationTips,pending:s.messages.filter((m:any)=>['accepted','unknown','held'].includes(m.state)).map((m:any)=>({id:m.id,state:m.state,error:m.error}))};
+      return{runtime:identity.runtime??null,runtimeMatchesDisk:current?.buildId&&identity.runtime?.buildId?current.buildId===identity.runtime.buildId:null,pairs:s.pairs??(s.pair?[s.pair]:[]),
+        ...(rooms?{rooms}:{}),...(Array.isArray(s.problems)?{problems:s.problems}:{}),
+        peers:s.peers,endpoints:s.endpoints,capabilities:s.capabilities,degraded:s.degraded??identity.degraded??[],integrationIssues,mod_read_diagnostics:s.mod_read_diagnostics??[],communicationTips:s.communicationTips,pending:s.messages.filter((m:any)=>['accepted','unknown','held'].includes(m.state)).map((m:any)=>({id:m.id,state:m.state,error:m.error}))};
     }],
     ['codexCapabilities',()=>diagnoseCodexCapabilities(config,home,cwd)],
   ];
   const checks=await Promise.allSettled(probes.map(([,run])=>run()));
   checks.forEach((r,i)=>{result[probes[i]![0]]=r.status==='fulfilled'?r.value:{error:describeError(r.reason)};});
   result.claudeBackground=await section(()=>probeClaudeBackground(args=>runCli('claude',args,{config,home})));
+  result.broker=await section(()=>probeDoctorBroker(home,deps));
+  const bridge=result.bridge as {rooms?:DoctorRoomRoster[]}|undefined;
+  const geminiInUse=doctorGeminiInUse(config,bridge?.rooms);
+  if(geminiInUse!==undefined)result.geminiInUse=geminiInUse;
+  result.geminiHost=await diagnoseGeminiHost(config,home,cwd,bridge?.rooms);
   result.compatibility={platform:platformCompatibility(),hosts:Object.fromEntries((['codex','claude'] as const).map(host=>[host,compatibility[host]??{status:'unavailable'}]))};
   result.localIpc={tokenPresent:existsSync(path.join(home,'run','token')),directoryMode:existsSync(home)&&process.platform!=='win32'?(statSync(home).mode&0o777).toString(8):null};
   result.notes=[`已验证版本：${(['codex','claude'] as const).map(host=>`${hostLabel(host)} ${TESTED_VERSIONS[host].join('、')}`).join('；')}。其他版本以能力检查与实际测试为准。`,'控制面工具列表不等同于已有线程已加载新插件；首轮工具可用性由原生集成测试验证。','Claude 会话登记本身不证明 Mod 已加载；实际工具回执与上下文观察才能提供更强证据。组织限制、项目信任和原生入站审批均沿用宿主。','unknown 表示接受情况不确定，不表示发送失败；显式窗口存在性无法核实时保持未知。'];
-  return redactDiagnosticView(result);
+  const redacted=redactDiagnosticView(result) as Record<string,unknown>;
+  redacted.verdict=buildDoctorVerdict(redacted);
+  return redacted;
 }

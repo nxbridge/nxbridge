@@ -144,8 +144,15 @@ test('首次核验手动模式后用户可切换模式；超时重载先检查�
 test('解除配对时回收已启动副本；旧故障状态不影响用户窗口或新配对',async t=>{
   const f=await setup(t);(f.claude as any).manualCopyRegistration=async()=>undefined;
   await f.sweep();assert.equal(claudeAutoStatus(f.store,f.c)?.phase,'binding');
-  const released:string[]=[];(f.claude as any).release=async(peer:any)=>released.push(peer.sessionId);
-  f.store.unpair(f.pair.id);await lifecycle(f.broker).releaseOwned([f.c.id]);assert.deepEqual(released,[f.target.sessionId]);assert.equal(claudeAutoHolds(f.store,f.c),false);
+  const released:string[]=[];
+  (f.claude as any).release=async(peer:any,_before:unknown,control:any)=>{
+    control.guard();released.push(peer.sessionId);control.settled({native:control.generation.native,recordIds:[]});
+  };
+  (f.claude as any).cleanupNativeRetirement=()=>{};
+  f.store.unpair(f.pair.id);
+  const notes=await lifecycle(f.broker).releaseOwned([f.c.id]);
+  assert.deepEqual(notes,[]);
+  assert.deepEqual(released,[f.target.sessionId]);assert.equal(claudeAutoHolds(f.store,f.c),false);
   f.store.pair(f.c.id,f.x.id);assert.equal(claudeAutoStatus(f.store,f.c),undefined);
   f.store.updatePeer(f.c.id,{owner:'user'});assert.equal(claudeAutoHolds(f.store,f.store.peer(f.c.id)),false);
 });

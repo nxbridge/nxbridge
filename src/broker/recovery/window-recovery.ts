@@ -53,7 +53,7 @@ export class WindowRecovery {
   private blockedSource(peer:Peer):boolean{
     const incident=this.store.setting<ManagedIncident>(managedRecoveryKey(peer.id)),lease=this.store.setting<{adopted?:unknown}>('takeover:'+peer.id);
     const phase=hostingRecord(this.store,peer)?.phase;
-    return phase==='adopting'||phase==='releasing'||codexRecycleFenced(incident)||incident?.state==='recovering'||incident?.state==='unknown'||!!lease&&!lease.adopted;
+    return !!this.store.claudeRetirement(peer.id)||phase==='adopting'||phase==='releasing'||codexRecycleFenced(incident)||incident?.state==='recovering'||incident?.state==='unknown'||!!lease&&!lease.adopted;
   }
   async reconcileBindingsAtStartup():Promise<void>{
     const {store}=this;
@@ -210,6 +210,9 @@ export class WindowRecovery {
         if(now?.active&&now.peerId===old.peerId&&now.sessionId===input.sessionId)return this.store.register(input);
         checkDestination();
         const current=this.checkSource(sources[0]!);
+        if(this.store.claudeRetirement(current.id)){
+          const peer=this.store.register(input);this.remember(peer,input,'unverified');return peer;
+        }
         if(this.blockedSource(current)||pairLoss(this.store,current)?.id!==losses[0])throw new BridgeError('context_changed','恢复核验期间会话或配对已改变，未迁移成员。');
         this.store.updatePeer(old.peerId,{state:'offline'});
 

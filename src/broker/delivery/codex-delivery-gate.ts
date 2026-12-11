@@ -5,6 +5,7 @@ import {codexDeliveryHoldText,type CodexDeliveryHoldCode} from './codex-delivery
 
 export interface CodexDeliveryHold {code:CodexDeliveryHoldCode;status:string;model:string;reason?:string}
 interface DeliveryHooks {
+  providerPaused?(peer:Peer):boolean;
   paused():boolean;
   enabled(id:string):boolean;
   activationHold(id:string):CodexDeliveryHoldCode|undefined;
@@ -21,12 +22,13 @@ export class CodexDeliveryGate {
   constructor(private store:Store,private hooks:DeliveryHooks){}
   hold(peer:Peer,expectedEndpoint?:Endpoint,expectedPairId?:string):CodexDeliveryHold|undefined {
     if(peer.host!=='codex')return;
-    const held=(code:CodexDeliveryHoldCode):CodexDeliveryHold=>({code,...codexDeliveryHoldText(code)});
+    const current=this.store.peer(peer.id),membership=this.store.cooperationFor(peer.id),endpoint=this.store.endpoint(peer.id);
+    const held=(code:CodexDeliveryHoldCode):CodexDeliveryHold=>({code,...codexDeliveryHoldText(code,{peerId:peer.id,roomId:membership?.id,kind:membership?.kind})});
     const subscription=()=>{const hold=this.hooks.subscriptionHold(peer.id);return hold&&{...held(hold.code),...(hold.reason?{reason:hold.reason}:{})};};
     if(this.hooks.paused())return held('runtime_unavailable');
-    const current=this.store.peer(peer.id),membership=this.store.cooperationFor(peer.id),endpoint=this.store.endpoint(peer.id);
     if(!membership)return held('runtime_unavailable');
     if(membership.paused)return held('pair_paused');
+    if(this.hooks.providerPaused?.(current))return held('provider_paused');
     if(current.state==='paused')return held(current.pauseReason==='restart_incomplete'?'restart_incomplete':'peer_paused');
     const legacy=membership.kind==='pair'?this.store.pairFor(peer.id):undefined;
     if(!this.hooks.enabled(peer.id)||legacy&&!this.hooks.enabled(legacy.claude))return held('disabled');

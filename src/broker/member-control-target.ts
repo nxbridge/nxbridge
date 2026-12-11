@@ -49,6 +49,7 @@ export function roomControlMember(store:Store,caller:Peer,selector:Pick<Selector
   const target=selector.target_member_id?matches.find(peer=>peer.id===selector.target_member_id):unique(matches,{command,ambiguousHeader});
   if(target)return target;
   if(selector.target_member_id||host&&membership)throw new BridgeError('invalid_target','目标与当前房间或成员选择不一致。');
+  if(membership)throw new BridgeError('no_member_match','当前房间里没有符合条件的可操作成员。');
   throw new BridgeError('unpaired','当前窗口没有可操作的房间成员。');
 }
 

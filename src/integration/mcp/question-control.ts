@@ -14,7 +14,7 @@ async function main():Promise<void>{
     version:z.literal(1).optional(),form_supported:z.boolean().optional(),stop_on_user_routing:z.literal(true).optional(),
     local_only:z.literal(true).optional(),
     lease:z.string().optional(),action:z.enum(['accept','decline','cancel']).optional(),content:z.record(z.string(),z.unknown()).optional(),
-    annotations:z.record(z.string(),z.unknown()).optional(),
+    annotations:z.record(z.string(),z.unknown()).optional(),reason:z.enum(['form_shape_unsupported','window_form_unavailable']).optional(),
     input:z.unknown().optional()}).strict().parse(await modInput('-'));
   const value=await mod({...p,operation:'question-'+p.operation,turnId:p.turn_id,contextStart:p.contextStart??false});
   process.stdout.write(JSON.stringify(value)+'\n');

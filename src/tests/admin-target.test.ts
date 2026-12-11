@@ -37,11 +37,12 @@ test('多组管理拒绝默认及未知目标，原生窗口和显式选择只�
   assert.ok(formatGlobalStatus(broker.status()).includes('配对 1'));assert.equal(store.pairById(p2.id)?.archived,true);
   const status:any=broker.status();
   status.capabilities.startupRoutes=[{memberId:x.id,reason:'核对会话记录超时，仍在后台继续。'}];
-  assert.ok(formatGlobalStatus(status).includes('会话核对：「'+x.name+'」核对会话记录超时，仍在后台继续。'));
+  assert.match(formatGlobalStatus(status),new RegExp(`会话核对：「${x.name}（[^）]*${x.id.slice(0,8)}）」核对会话记录超时，仍在后台继续。`));
 });
 
 test('帮助说明写明 open 为后台转前台、仅一个后台成员时可省目标，且成员 ID 空格统一',()=>{
   assert.match(HELP_TEXT,/后台转前台：nxbridge open claude\|codex/);
+  assert.match(HELP_TEXT,/后台搭档设置：nxbridge partner-profile codex\|claude\|agy \[目标\]/);
   assert.match(HELP_TEXT,/只有一个对应的后台成员时不用写目标/);
   assert.match(HELP_TEXT,/成员 ID 见 nxbridge status/);
   assert.doesNotMatch(HELP_TEXT,/<成员ID>|<配对ID>|<会话ID>|<请求ID>/);
@@ -240,8 +241,8 @@ test('nxbridge status 显示成员 ID 和统一的转前台命令，且不泄漏
     rooms:[
       {id:'room-1',kind:'room',paused:false,members:[
         {member_id:'c1',name:'Claude',host:'claude',state:'ready',enabled:true,user_window:'here'},
-        {member_id:'x1',name:'Codex',host:'codex',state:'busy',enabled:true},
-        {member_id:'c2',name:'bg-claude',host:'claude',state:'busy',enabled:true},
+        {member_id:'x1',name:'Codex',host:'codex',state:'busy',enabled:true,user_window:'background'},
+        {member_id:'c2',name:'bg-claude',host:'claude',state:'busy',enabled:true,user_window:'background'},
         {member_id:'x2',name:'taken-codex',host:'codex',state:'ready',enabled:true,user_window:'here'},
         {member_id:'x3',name:'off-codex',host:'codex',state:'ready',enabled:false},
         {member_id:'x4',name:'failed-codex',host:'codex',state:'offline',enabled:true,launch_failure:{code:'session_unverified'}},
@@ -264,9 +265,9 @@ test('nxbridge status 显示成员 ID 和统一的转前台命令，且不泄漏
     messages:[],questions:[],capabilities:{},
   });
   assert.ok(roomText.includes('房间 1（room-1） · C:\\work\\p'));
-  assert.ok(roomText.includes('成员：Claude · 就绪 · ID c1\n'));
-  assert.ok(roomText.includes('成员：Codex · 工作中 · ID x1 · 转前台：nxbridge open codex --member x1\n'));
-  assert.ok(roomText.includes('成员：bg-claude（Claude） · 工作中 · ID c2 · 转前台：nxbridge open claude --member c2 --interrupt\n'));
+  assert.ok(roomText.includes('成员（窗口）：Claude · 就绪 · ID c1\n'));
+  assert.ok(roomText.includes('成员（后台）：Codex · 工作中 · ID x1 · 转前台：nxbridge open codex --member x1\n'));
+  assert.ok(roomText.includes('成员（后台）：bg-claude（Claude） · 工作中 · ID c2 · 转前台：nxbridge open claude --member c2 --interrupt\n'));
   assert.ok(!roomText.includes('nxbridge open codex --member x2'));
   assert.ok(!roomText.includes('nxbridge open codex --member x3'));
   assert.ok(!roomText.includes('nxbridge open codex --member x4'));
@@ -367,4 +368,61 @@ test('无可用后台成员时，open 对关闭、前台、混合与零后台情
     return true;
   });
   assert.equal((broker as any).takeovers.get(x.id),undefined,'无租约的前台窗口不得落入打开流程');
+});
+
+test('Phase 1: CLI-5 全局状态不用本窗口/搭档标签，CLI-17 同名成员带目录与短 ID，P0-3 房间成员 pause/resume 给出 room 命令',async t=>{
+  const {store,broker,c,x}=fixture(t);
+  store.updatePeer(x.id,{owner:'nxbridge'});
+  store.pair(c.id,x.id);
+  const globalText=formatGlobalStatus(broker.status());
+  assert.doesNotMatch(globalText,/本窗口：|搭档：/);
+  assert.match(globalText,/Claude（窗口）：/);
+  assert.match(globalText,/Codex（后台）：/);
+
+  const inWindow=formatStatus(broker.status({host:'claude',sessionId:'c',callId:'s-win'}));
+  assert.match(inWindow,/本窗口：/);
+  assert.match(inWindow,/搭档：/);
+
+
+  const dupGlobal=formatGlobalStatus({
+    pairs:[],
+    peers:[
+      {id:'aaaaaaaa-1111',name:'Codex',host:'codex',cwd:'C:\\work\\proj-alpha',owner:'nxbridge',state:'ready'},
+      {id:'bbbbbbbb-2222',name:'Codex',host:'codex',cwd:'C:\\work\\proj-beta',owner:'nxbridge',state:'ready'},
+    ],
+    messages:[],questions:[],
+    capabilities:{
+      integrationIssues:[
+        {scope:'runtime',code:'hooks_refresh_pending',peerId:'aaaaaaaa-1111',state:'waiting_idle',retry_command:'nxbridge restart codex --member aaaaaaaa-1111'},
+        {scope:'runtime',code:'hooks_refresh_pending',peerId:'bbbbbbbb-2222',state:'waiting_idle',retry_command:'nxbridge restart codex --member bbbbbbbb-2222'},
+      ],
+    },
+  });
+  assert.ok(dupGlobal.includes('后台 Codex「Codex（proj-alpha · aaaaaaaa）」：'));
+  assert.ok(dupGlobal.includes('后台 Codex「Codex（proj-beta · bbbbbbbb）」：'));
+
+
+  const cRoom=store.register(registration('claude','cr',{name:'Claude',cwd:path.resolve('/r')}));
+  const xRoom=store.register(registration('codex','xr',{name:'Codex',cwd:path.resolve('/r')}));
+  const gRoom=store.register(registration('agy','gr',{name:'Gemini',cwd:path.resolve('/r')}));
+  store.updatePeer(xRoom.id,{owner:'nxbridge',state:'ready'});
+  store.updatePeer(gRoom.id,{owner:'nxbridge',state:'ready'});
+
+  store.saveEndpoint({...store.endpoint(xRoom.id)!,managedSessionId:xRoom.sessionId!});
+  const room=store.rooms.create([cRoom.id,xRoom.id,gRoom.id]);
+  broker.enableRooms();
+  const liveRoomStatus=formatStatus(broker.status({host:'claude',sessionId:'cr',callId:'s-room'}));
+  assert.ok(liveRoomStatus.startsWith(`房间（3 人 · ${room.id}）\n`),liveRoomStatus);
+  assert.ok(liveRoomStatus.includes(`本窗口：Claude · 就绪 · ID ${cRoom.id}\n`),liveRoomStatus);
+  assert.ok(liveRoomStatus.includes(`成员（后台）：Codex · 就绪 · ID ${xRoom.id} · 转前台：nxbridge open codex --member ${xRoom.id}\n`),liveRoomStatus);
+  assert.ok(liveRoomStatus.includes(`成员（后台）：Gemini · 就绪 · ID ${gRoom.id}`),liveRoomStatus);
+  assert.doesNotMatch(liveRoomStatus,/nxbridge open agy/);
+  await assert.rejects(broker.dispatch('resume',{peer_id:cRoom.id}),(err:any)=>{
+    assert.equal(err?.code,'room_member_not_pair');
+    assert.ok(err.message.includes(`nxbridge room resume --room ${room.id}`));
+    assert.ok(err.message.includes(`nxbridge room leave --room ${room.id} --member ${cRoom.id}`));
+    assert.match(err.message,/独立终端/);
+    assert.ok(err.model_message.includes(room.id));assert.ok(err.model_message.includes(cRoom.id));
+    return true;
+  });
 });

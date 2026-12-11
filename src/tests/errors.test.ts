@@ -66,7 +66,8 @@ test('RPC 断连、同步写失败和超时保留写入不确定性，已关闭�
     assert.match(modelError(new DeliveryError(code,'原文',false)).message,/no unconfirmed write; retry ok/);
   }
   assert.equal(modelError(new Error('原始错误')).message,MODEL_ERROR_FALLBACK);
-  assert.equal(modelError(new BridgeError('unmapped','原始错误')).message,MODEL_ERROR_FALLBACK);
+  assert.equal(modelError(new BridgeError('unmapped','原始错误')).message,'unmapped: 原始错误');
+  assert.doesNotMatch(modelError(new BridgeError('unmapped','Authorization: Bearer sk-secret-token-9999')).message,/sk-secret-token-9999/);
 });
 
 test('成功回执的同步观察早于后续通知和 Promise 续体，失败与迟到回执不冒充成功',async t=>{
@@ -123,4 +124,158 @@ test('房间的报错语境和中文原因跨 RPC 保留，原配对仍用配对
       assert.doesNotMatch(result.user_text!,/^未发送/);return true;
     });
   }finally{client.close();await server.close();}
+});
+
+test('W2c 错误映射覆盖 recovery_unsupported、agy 开关提示与 broker_upgrade_pending 普通终端提示',()=>{
+  const rec=modelError(new BridgeError('recovery_unsupported','Gemini 的连接由 nxbridge 自动恢复'));
+  assert.match(rec.message,/retry\/recycle unsupported.*usually auto-recovers.*status names the user's fix.*action=preview/);
+  assert.doesNotMatch(rec.message,/unmapped nxbridge error/);
+  const enable=modelError(new BridgeError('member_enable_human_required','需人工开启'));
+  assert.match(enable.message,/\[claude\|codex\|agy\|self\]/);
+  const upgrade=modelError(new BridgeError('broker_upgrade_pending','升级尚未完成'));
+  assert.doesNotMatch(upgrade.message,/AI may run nxbridge update|repair/);
+  assert.match(upgrade.message,/ordinary terminal outside Claude\/Codex/);
+  assert.match(upgrade.status_text?.zh??'',/普通终端窗口里重新运行 nxbridge update。$/);
+  assert.doesNotMatch(upgrade.status_text?.zh??'',/repair/);
+  assert.doesNotMatch(upgrade.status_text?.en??'',/repair/);
+});
+
+test('Phase 1: ZodError 转为单行中文参数提示（兼容 Zod 4 values），config 事故内联原因',async()=>{
+  const {z}=await import('zod');
+  const {describeError}=await import('../shared/errors.js');
+  const {faultCause}=await import('../broker/health/runtime-incidents.js');
+  let zodErr:unknown;
+  try{z.enum(['claude','codex']).parse('gemini');}catch(err){zodErr=err;}
+  const text=describeError(zodErr);
+  assert.equal(text,'参数无效：只能是 claude / codex。');
+
+  const zodText=(schema:z.ZodType,value:unknown)=>{try{schema.parse(value);}catch(err){return describeError(err);}return '';};
+  assert.equal(zodText(z.object({target:z.string()}).strict(),{}),'参数无效：target 必须填写。');
+  assert.equal(zodText(z.object({target:z.string()}).strict(),{target:1}),'参数无效：target 类型不对。');
+  assert.equal(zodText(z.object({reason:z.string().min(1)}).strict(),{reason:''}),'参数无效：reason 不能为空。');
+  assert.equal(zodText(z.object({reason:z.string().max(5)}).strict(),{reason:'123456'}),'参数无效：reason 最多 5 个字符。');
+  assert.equal(zodText(z.object({id:z.string().uuid()}).strict(),{id:'x'}),'参数无效：id 格式不对。');
+  assert.equal(zodText(z.object({}).strict(),{extra:1}),'参数无效：不认识的参数 extra。');
+  assert.equal(zodText(z.string().refine(()=>false,'需要完整的确认行。'),'x'),'参数无效：需要完整的确认行。');
+  assert.doesNotMatch(zodText(z.object({n:z.number().int().max(3)}).strict(),{n:9}),/[A-Za-z]{4,}/);
+  assert.ok(!text.includes('\n'),`ZodError 不应输出多行 JSON：${text}`);
+  const cfg=faultCause(new BridgeError('invalid_config','hosts.codex.binary 指向的文件不存在'));
+  assert.match(cfg.action.text,/按这个原因处理：hosts\.codex\.binary 指向的文件不存在；处理好后 nxbridge 会自动再试/);
+  assert.doesNotMatch(cfg.action.text,/nxbridge doctor/);
+});
+
+test('AI-guidance part 1: 可达错误码映射、仅 BridgeError 保原文、真实 status 透出 retire_command、房间拒绝 select_partner 与文案一致',async t=>{
+  const {AI_GUIDANCE_TEXT_TABLE}=await import('../integration/mcp/model-error.js');
+  const {PARTNER_PROFILE_TOOL}=await import('../broker/profiles/partner-profile.js');
+  const {SETUP_HELP}=await import('../install/setup-arguments.js');
+  const {HELP_BODY}=await import('../app/help.js');
+  const {roomControlMember}=await import('../broker/member-control-target.js');
+  const {Store}=await import('../storage/store.js');
+  const {fixture}=await import('./support/broker-fixture.js');
+  const {registration}=await import('./support/registration.js');
+  const {readFileSync}=await import('node:fs');
+  const modErrorsUrl=new URL('../../plugins/claude/hooks/errors.js',import.meta.url).href;
+  const modErrors=await import(modErrorsUrl) as {modelMessage:(error:unknown)=>string;MODEL_ERROR_FALLBACK:string};
+
+
+  for(const code of ['target_required','invalid_target','target_mismatch','profile_change_unsupported','incident_changed','restart_in_progress','foreground_active','user_terminal_required','open_unsupported','no_member_match','recovery_unsupported']){
+    const mapped=modelError(new BridgeError(code,'中文详情'));
+    assert.doesNotMatch(mapped.message,/unmapped nxbridge error/,code);
+    assert.doesNotMatch(mapped.message,/[\u4e00-\u9fff]/,code);
+  }
+  assert.match(modelError(new BridgeError('target_required','多个成员')).message,/target_member_id/);
+  assert.match(modelError(new BridgeError('profile_change_unsupported','不支持')).message,/low\/medium\/high\/xhigh/);
+  assert.doesNotMatch(modelError(new BridgeError('profile_change_unsupported','不支持')).message,/open claude/);
+  assert.match(modelError(new BridgeError('user_terminal_required','独立终端')).message,/independent terminal/);
+
+  const osErr=Object.assign(new Error("ENOENT: no such file or directory, open 'C:\\Users\\example1\\file.txt'"),{code:'ENOENT'});
+  assert.equal(modelError(osErr).message,MODEL_ERROR_FALLBACK);
+  assert.equal(modelError(new BridgeError('socket_address_occupied','/tmp/secret.sock occupied')).message,MODEL_ERROR_FALLBACK);
+  assert.equal(modelError(new BridgeError('ipc_token_invalid',"C:\\Users\\example1\\token invalid")).message,MODEL_ERROR_FALLBACK);
+
+  assert.equal(modErrors.modelMessage(Object.assign(new Error("open /Users/example1/sock failed"),{code:'ENOENT'})),'call failed (ENOENT); tell user (originating window)');
+  assert.equal(modErrors.modelMessage(new Error('无代码异常')),modErrors.MODEL_ERROR_FALLBACK);
+
+
+  const store=new Store(':memory:');
+  try{
+    const c=store.register(registration('claude','c-only'));
+    const x=store.register(registration('codex','x-only'));
+    const room=store.rooms.create([c.id,x.id]);
+    store.rooms.leave(room.id,x.id);
+    let caught:unknown;
+    try{roomControlMember(store,c,{},{otherOnly:true});}catch(error){caught=error;}
+    assert.equal((caught as BridgeError)?.code,'no_member_match');
+    const detail=modelRoomError(caught,()=>true);
+    assert.doesNotMatch(detail.message,/pair-only command/);
+    assert.match(detail.message,/no matching operable member/);
+  }finally{store.close();}
+
+
+  const disabled=modelError(new BridgeError('host_disabled','已关闭'));
+  assert.match(disabled.message,/Claude\/Codex can propose.*\/nxbridge config pending.*confirm <code>/);
+  assert.match(disabled.message,/nxbridge config set hosts\.<host>\.enabled true.*outside Claude\/Codex/);
+
+
+  for(const [key,val] of Object.entries(AI_GUIDANCE_TEXT_TABLE)){
+    const text=typeof val==='function'?(key==='agyNoProgressStalled'?(val as any)('Gemini',15):(val as any)('Gemini','agy')):val;
+    assert.doesNotMatch(text,/[\u4e00-\u9fff]/,`AI_GUIDANCE_TEXT_TABLE.${key} 必须为英文`);
+  }
+  assert.match(AI_GUIDANCE_TEXT_TABLE.mcpChoosePartnerFallback,/nxbridge room form\|grow --member <id>/);
+  assert.doesNotMatch(AI_GUIDANCE_TEXT_TABLE.mcpChoosePartnerFallback,/room invite/);
+  assert.doesNotMatch(PARTNER_PROFILE_TOOL.description,/open claude/);
+  assert.match(PARTNER_PROFILE_TOOL.description,/claude native bg: live change unsupported -> set profile when creating a new bg member \(claude child mode effort: low\/medium\/high\/xhigh\)/);
+  const pairingSrc=readFileSync(new URL('../../plugins/claude/hooks/pairing.js',import.meta.url),'utf8');
+  assert.ok(pairingSrc.includes(AI_GUIDANCE_TEXT_TABLE.modChoosePartner),'pairing.js OPEN_SPEC 应与 AI_GUIDANCE_TEXT_TABLE.modChoosePartner 一致');
+  assert.ok(pairingSrc.includes(AI_GUIDANCE_TEXT_TABLE.modSelectPartner),'pairing.js SPEC 应与 AI_GUIDANCE_TEXT_TABLE.modSelectPartner 一致');
+  assert.ok(pairingSrc.includes(AI_GUIDANCE_TEXT_TABLE.modPartnerProfile),'pairing.js PROFILE_SPEC 应与 AI_GUIDANCE_TEXT_TABLE.modPartnerProfile 一致');
+
+
+  const f=fixture(t);
+  f.broker.enableRooms();
+  const c1=f.store.register(registration('claude','c-r1'));
+  const x1=f.store.register(registration('codex','x-r1'));
+  const g1=f.store.register(registration('agy','g-r1'));
+  const c2=f.store.register(registration('claude','c-r2'));
+  const x2=f.store.register(registration('codex','x-r2'));
+  f.store.updatePeer(x1.id,{owner:'nxbridge'});
+  f.store.updatePeer(x2.id,{owner:'nxbridge'});
+  const room1=f.store.rooms.create([c1.id,x1.id,g1.id]);
+  const room2=f.store.rooms.create([c2.id,x2.id]);
+  f.store.rooms.leave(room1.id,x1.id);
+  f.store.rooms.leave(room2.id,x2.id);
+  f.store.setSetting('processRetirements',{
+    [x1.id]:{attempts:3,nextAt:Number.MAX_SAFE_INTEGER},
+    [x2.id]:{attempts:3,nextAt:Number.MAX_SAFE_INTEGER},
+  });
+  const actorC1={host:'claude' as const,sessionId:'c-r1',memberId:c1.id,callId:'call-status'};
+  const realModelStatus=await f.broker.dispatch('status',{actor:actorC1,model_view:true}) as any;
+  assert.deepEqual(realModelStatus.retirements,[{member_id:x1.id,exhausted:true,retire_command:`nxbridge retire --member ${x1.id}`}]);
+
+  await assert.rejects(f.broker.dispatch('pair.selection.commit',{actor:{...actorC1,callId:'call-sel'},selection_id:'sel-1',action:'cancel'}),error=>{
+    assert.equal((error as BridgeError).code,'room_select_partner');
+    assert.match((error as {model_message?:string}).model_message??'',/select_partner is pair-only/);
+    assert.ok(((error as {model_message?:string}).model_message??'').includes(room1.id));
+    assert.match((error as {user_text?:string}).user_text??'',/choose_partner.*独立终端/);
+    return true;
+  });
+
+  f.store.updatePeer(c1.id,{owner:'nxbridge'});
+  const profileOrigin=f.store.register(registration('codex','profile-origin'));
+  f.store.rooms.join(room1.id,profileOrigin.id);
+  await assert.rejects(f.broker.dispatch('partner.profile',{host:'claude',peer_id:c1.id,action:'set',model:'next'}),error=>{
+    assert.equal((error as BridgeError).code,'profile_change_unsupported');
+    assert.ok(((error as {model_message?:string}).model_message??'').includes(c1.id));
+    assert.doesNotMatch((error as {model_message?:string}).model_message??'',/open claude/);
+    const text=(error as {model_message?:string}).model_message??'';
+    assert.ok(text.includes(`room leave --room ${room1.id} --member ${c1.id}`));
+    assert.ok(text.includes(`retire --member ${c1.id}`));assert.ok(text.includes(`room grow --member ${profileOrigin.id} --model claude=<model>`));
+    assert.match(text,/NEW session without the old context/);
+    return true;
+  });
+
+
+  assert.match(HELP_BODY,/已离开房间或解除配对的后台成员 ID/);
+  assert.match(SETUP_HELP,/--from <publish 目录>.*不会联网下载/);
+  assert.match(SETUP_HELP,/不带 --from 直接运行 update/);
 });

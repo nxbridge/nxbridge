@@ -89,10 +89,13 @@ function sameRecycleProfile(source:RecycleLaunchProof,current:LaunchProfileAffin
   if(source.profileSource&&current.profileSource&&current.profileSourceDecision!=='fallback')return false;
   return source.profileId===current.profileId||current.profileSource?.kind==='managed'&&current.profileSource.sessionId===sessionId;
 }
+export type ConfirmCodexTailTurn=(threadId:string,terminal:import('./codex-turn-evidence.js').CodexTerminalTurn)=>Promise<void>;
+export type VerifyCodexRestartDeliveries=(thread:CodexThread,children?:readonly CodexThread[],confirmTailTurn?:ConfirmCodexTailTurn)=>Promise<void>;
+
 export interface CodexRestartOptions {
   identityMigration?:boolean;verificationRecovery?:boolean;lostSocketRecovery?:boolean;requesterSession?:string;
   profileReadGuard?:()=>void;claimStop?:()=>void;
-  deliveryChildren?:readonly string[];verifyDelivery?:(thread:CodexThread,children?:readonly CodexThread[])=>Promise<void>;
+  deliveryChildren?:readonly string[];verifyDelivery?:VerifyCodexRestartDeliveries;
   beforeStop?:()=>void|Promise<void>;beforeLaunch?:()=>void|Promise<void>;beforeCommit?:()=>Promise<void>;onStopSubmitted?:()=>void;
 }
 interface AppServerConnectionProof {runtimeId:string;image:string;socket:UnixSocketProof}

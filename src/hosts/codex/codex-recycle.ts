@@ -314,7 +314,12 @@ export async function retireCodexRecycleOld(home:string,old:CodexRecycleGenerati
       &&(owner.posixGroup&&owner.posixControl||owner.windowsJob&&owner.windowsHolder);
     if(draining&&(deadline=await drain.next())!==undefined)continue;
     throw Object.assign(new BridgeError('codex_recycle_old_holder','原后台还有未核验结束的监督进程或后代，暂停恢复同一会话。'),{
-      leftover,oldHolderEvidence:{
+      leftover,cleanupProcesses:[...new Map([
+        ...remaining.map(owner=>({pid:owner.identity.pid,procStart:owner.identity.startedAt})),
+        ...(work?.unattested??[]).filter((_,index)=>unattested[index]!=='dead').map(({pid,procStart})=>({pid,procStart})),
+        ...(runtimeState&&runtimeState!=='dead'&&record?.value.wrapperPid&&record.value.wrapperProcStart
+          ?[{pid:record.value.wrapperPid,procStart:record.value.wrapperProcStart}]:[]),
+      ].map(process=>[JSON.stringify([process.pid,process.procStart]),process])).values()].sort((a,b)=>a.pid-b.pid||a.procStart.localeCompare(b.procStart)),oldHolderEvidence:{
         owners:scope.map((owner,index)=>({role:owner.role,pid:owner.identity.pid,procStart:owner.identity.startedAt,
           container:owner.posixGroup?'posix_group':owner.windowsJob?'windows_job':undefined,state:ownersState[index]})),
         unattested:work?.unattested?.map(({pid,procStart,role,parentPid},index)=>({pid,procStart,role,parentPid,state:unattested[index]})),

@@ -24,14 +24,16 @@ import { ForegroundHealth } from '../broker/health/foreground-health.js';
 import type http from 'node:http';
 import {claudeChildFile} from '../hosts/claude/claude-child.js';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
+import {processIdentity,type ProcessIdentity} from '../process/process.js';
 
-async function window(home:string,configHome:string,pid:number,revision?:string){
+async function window(home:string,configHome:string,native:number|ProcessIdentity,revision?:string){
+  const pid=typeof native==='number'?native:native.pid;
   mkdirSync(path.join(configHome,'sessions'),{recursive:true});
-  const record={sessionId:'same-conversation',cwd:configHome,procStart:'generation-'+pid};
+  const record={sessionId:'same-conversation',cwd:configHome,procStart:typeof native==='number'?'generation-'+pid:native.startedAt};
   writeFileSync(path.join(configHome,'sessions',pid+'.json'),JSON.stringify(record),'utf8');
   const credential=await openModReadReceipt(home,configHome,{pid,record,native:{pid,parentPid:1,name:'claude',startedAt:record.procStart,procStart:record.procStart}},revision);
   const actor:Actor={host:'claude',sessionId:record.sessionId,callId:randomUUID(),binding:{key:windowKey({host:'claude',configHome,pid,procStart:record.procStart}),epoch:'binding-'+pid}};
-  return{credential,actor,record,receipt:bindModReadReceipt(home,credential,record.sessionId,actor.binding)};
+  return{pid,credential,actor,record,receipt:bindModReadReceipt(home,credential,record.sessionId,actor.binding)};
 }
 function request(transport:ModReadTransport,operation:'status'|'monitor',change:Record<string,unknown>={}){
   return{body:JSON.stringify({operation,...change}),headers:{'Content-Type':'application/json','X-Nxbridge-Id':transport.id,Authorization:'Bearer '+transport.secret}};
@@ -112,6 +114,7 @@ test('Mod 等待读取凭据时切换对话会取消旧发送，长正文证据�
   let sessionId='before',entered!:()=>void,release!:()=>void;
   const started=new Promise<void>(resolve=>entered=resolve),gate=new Promise<void>(resolve=>release=resolve),calls:{operation:string;args:string[];options:any;input:any}[]=[];
   const sdk={session:{id:async()=>sessionId,cwd:async()=>'/project'},env:{get:async(key:string)=>key==='CLAUDE_CODE_MESSAGING_SOCKET'?'/inbox':undefined},plugin:{root:'/plugin'},
+    fs:{read:async()=>JSON.stringify({home:'/bridge-home'})},
     http:{fetch:async()=>{}},clock:{now:async()=>Date.now(),sleep:async()=>{}},process:{run:async(args:string[],options:any)=>{
       const input=JSON.parse(options?.stdin??args.at(-1)!);calls.push({operation:input.operation,args,options,input});
       if(input.operation==='control-open'){entered();await gate;}
@@ -130,6 +133,7 @@ test('Stop 建议的总截止时间涵盖凭据准备；准备晚到后不会再
   const native=await import(pathToFileURL(path.join(PACKAGE_ROOT,'plugins/claude/hooks/mod-control.js')).href);native.setModVersion(undefined);
   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;}),calls:{operation:string;timeout?:number}[]=[];
   const sdk={session:{id:async()=>'deadline-session',cwd:async()=>'/project'},env:{get:async()=>undefined},plugin:{root:'/plugin'},
+    fs:{read:async()=>JSON.stringify({home:'/bridge-home'})},
     clock:{sleep:(ms:number,options:{signal:AbortSignal})=>sleep(ms,undefined,options)},process:{run:async(args:string[],options:any)=>{
       const input=JSON.parse(options?.stdin??args.at(-1)!);calls.push({operation:input.operation,timeout:options?.timeoutMs});
       if(input.operation==='control-open')await gate;
@@ -147,6 +151,7 @@ test('Stop 已报告超时后即使墙钟仍在截止前，迟到凭据也不能
   let entered!:()=>void,release!:()=>void,expire!:()=>void;
   const started=new Promise<void>(resolve=>entered=resolve),credentials=new Promise<void>(resolve=>release=resolve),timer=new Promise<void>(resolve=>expire=resolve),calls:string[]=[];
   const sdk={session:{id:async()=>'cancelled-stop',cwd:async()=>'/project'},env:{get:async()=>undefined},plugin:{root:'/plugin'},
+    fs:{read:async()=>JSON.stringify({home:'/bridge-home'})},
     clock:{sleep:()=>timer},process:{run:async(args:string[],options:any)=>{
       const operation=JSON.parse(options?.stdin??args.at(-1)!).operation;calls.push(operation);
       if(operation==='control-open'){entered();await credentials;}
@@ -167,7 +172,7 @@ test('去重与事务合并保持同序列状态和通知等价，每次响应�
     const file=path.join(home,'equivalence.sqlite'),store=new Store(file),broker=new Broker(store,DEFAULT_CONFIG,{codex:new FakeAdapter(),claude:new FakeAdapter()} as unknown as Adapters,home);
     let stopped=false;
     try{
-      const a=await window(home,configHome,104),c=store.register(registration('claude',a.record.sessionId,{cwd:configHome,endpoint:{mode:'claude-inbox',address:'isolated',epoch:'native',pid:104,procStart:a.record.procStart,configHome,questionSupport:true}})),x=store.register(registration('codex','partner',{cwd:configHome}));store.pair(c.id,x.id);
+      const a=await window(home,configHome,await processIdentity(process.pid)),c=store.register(registration('claude',a.record.sessionId,{cwd:configHome,endpoint:{mode:'claude-inbox',address:'isolated',epoch:'native',pid:a.pid,procStart:a.record.procStart,configHome,questionSupport:true}})),x=store.register(registration('codex','partner',{cwd:configHome}));store.pair(c.id,x.id);
       const binding=store.bindings.current(c.id)!,actor={...a.actor,binding:{key:binding.key,epoch:binding.epoch}},transport=await broker.dispatch('mod.read.open',{actor,credential:a.credential}) as ModReadTransport;
       if(legacy){
 
@@ -277,8 +282,9 @@ test('Mod 只读投影不读取正文，绑定、端点及加载版本变化撤�
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),configHome=path.join(temp.directory,'claude');await ensureHome(home);
   const store=new Store(path.join(home,'nxbridge.db')),codex=new FakeAdapter(),claude=new FakeAdapter(),broker=new Broker(store,DEFAULT_CONFIG,{codex,claude} as unknown as Adapters,home);
   t.after(async()=>{await broker.stop();store.close();await temp.cleanup();});
-  const a=await window(home,configHome,104);
-  const c=store.register(registration('claude',a.record.sessionId,{cwd:configHome,endpoint:{mode:'claude-inbox',address:'isolated-inbox',epoch:'endpoint-104',pid:104,procStart:a.record.procStart,configHome,questionSupport:true}}));
+
+  const a=await window(home,configHome,await processIdentity(process.pid));
+  const c=store.register(registration('claude',a.record.sessionId,{cwd:configHome,endpoint:{mode:'claude-inbox',address:'isolated-inbox',epoch:'endpoint-104',pid:a.pid,procStart:a.record.procStart,configHome,questionSupport:true}}));
   const x=store.register(registration('codex','other',{cwd:configHome})),pair=store.pair(c.id,x.id),binding=store.bindings.current(c.id)!;
   const actor={...a.actor,binding:{key:binding.key,epoch:binding.epoch}};
   store.accept(pair,x,'私有正文不得进入快通道','private-body');
@@ -296,11 +302,11 @@ test('Mod 只读投影不读取正文，绑定、端点及加载版本变化撤�
   assert.equal(broker.deliveryHealth.get(pair.id,c.id,'pending-read')?.state,'pending','HTTP 响应丢失不能令原有回退路径丢失通知信号');
   assert.deepEqual(await (await send(transport,request(transport,'monitor'))).json(),{notices:[{id:'pending-read',tier:3,wake:false}]});
   assert.equal(store.endpoint(c.id)?.nativeHealth?.lastProgressAt,nativeHealth.lastProgressAt,'只读时钟和心跳不能重置原生进展');
-  const official=path.join(configHome,'sessions','104.json');
+  const official=path.join(configHome,'sessions',a.pid+'.json');
   writeFileSync(official,JSON.stringify({...a.record,sessionId:'same-pid-new-session'}),'utf8');
   await assert.rejects(broker.dispatch('health.monitor',{actor,notice_id:'pending-read',admit:true}),{code:'session_changed'});
   assert.equal(broker.deliveryHealth.get(pair.id,c.id,'pending-read')?.admitted,undefined,'同 PID 切换会话后，旧 actor 的下一次领取必须重新核验官方记录');
-  await assert.rejects(acknowledgeRuntimeNotice(home,'claude',a.actor.sessionId,{pid:104,procStart:a.record.procStart},'pending-read','submitted'),{code:'session_changed'});
+  await assert.rejects(acknowledgeRuntimeNotice(home,'claude',a.actor.sessionId,{pid:a.pid,procStart:a.record.procStart},'pending-read','submitted'),{code:'session_changed'});
   assert.equal(broker.deliveryHealth.get(pair.id,c.id,'pending-read')?.state,'pending','旧会话的迟到确认不能消费当前窗口的通知');
   writeFileSync(official,JSON.stringify(a.record),'utf8');
   const endpoint=store.endpoint(c.id)!;store.deactivate(c.id,endpoint.epoch);store.saveEndpoint({...endpoint,epoch:'replacement-endpoint'});
@@ -430,8 +436,8 @@ test('Mod 快速读取与完整 status 的成员事实同源，状态栏读取�
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),configHome=path.join(temp.directory,'claude');await ensureHome(home);
   const store=new Store(path.join(home,'nxbridge.db')),codex=new FakeAdapter(),claude=new FakeAdapter(),broker=new Broker(store,DEFAULT_CONFIG,{codex,claude} as unknown as Adapters,home);
   t.after(async()=>{await broker.stop();store.close();await temp.cleanup();});
-  const a=await window(home,configHome,105);
-  const c=store.register(registration('claude',a.record.sessionId,{cwd:configHome,endpoint:{mode:'claude-inbox',address:'isolated-inbox',epoch:'endpoint-105',pid:105,procStart:a.record.procStart,configHome,questionSupport:true}}));
+  const a=await window(home,configHome,await processIdentity(process.pid));
+  const c=store.register(registration('claude',a.record.sessionId,{cwd:configHome,endpoint:{mode:'claude-inbox',address:'isolated-inbox',epoch:'endpoint-105',pid:a.pid,procStart:a.record.procStart,configHome,questionSupport:true}}));
   const x=store.register(registration('codex','other',{cwd:configHome})),pair=store.pair(c.id,x.id),binding=store.bindings.current(c.id)!;
   const actor={...a.actor,binding:{key:binding.key,epoch:binding.epoch}};
   store.setSetting('codexRecycleUserLine:'+c.id,{pairId:pair.id,incidentId:'stuck-1',line:'卡住会话的处理结果'});

@@ -282,6 +282,7 @@ test('Claude 状态心跳走备用进程时跳过发件积压查询，主动状�
     }};
   const statusCalls:{heartbeat?:boolean;model_view?:boolean;read_credential?:unknown}[]=[];
   const sdk={session:{id:async()=>sessionId,cwd:async()=>f.home},env:{get:async()=>endpoint.address},plugin:{root:'/plugin'},
+    fs:{read:async()=>JSON.stringify({home:f.home})},
     process:{run:async(_args:string[],options:{stdin:string})=>{
       const input=JSON.parse(options.stdin);
       if(input.operation==='status')statusCalls.push(input);
@@ -407,7 +408,7 @@ test('房间状态显示成员启动失败的原因代码，模型结果不带�
     {members:{member_id:string;address:string;launch_failure?:{code:string}}[];lines:string[]};
   const failed=result.members.find(member=>member.member_id===f.x.id)!;
   assert.equal(failed.launch_failure!.code,'formation_origin_disabled');
-  assert.match(result.lines.find(line=>line.startsWith('nxbridge:'+failed.address+' '))!,/waiting: nxbridge is off for the window that formed the room/);
+  assert.ok(result.lines.some(line=>line.startsWith('nxbridge:'+failed.address+': ')&&line.includes('waiting: nxbridge is off for the window that formed the room')),result.lines.join('\n'));
   assert.equal(f.store.rooms.members(room.id).length,3);
   assert.equal(JSON.stringify(result).includes('内部原生详情'),false);
 });

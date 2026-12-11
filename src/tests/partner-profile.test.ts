@@ -9,7 +9,8 @@ import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {DeliveryError} from '../shared/errors.js';
 import {type Endpoint,type ModelProfile,type Peer} from '../types.js';
 import { Store } from '../storage/store.js';
-import { frozenProfileStatus } from '../broker/profiles/frozen-profile.js';
+import { frozenProfileStatus, recommendedProfile } from '../broker/profiles/frozen-profile.js';
+import { PROFILE_SOURCE_LABELS, formatStatus } from '../integration/mcp/presentation.js';
 import { ownedCodexPolicy, startOwnedCodex } from '../hosts/owned-launch-policy.js';
 import type { RpcClient } from '../ipc/rpc.js';
 import { CodexAdapter } from '../hosts/codex/adapter.js';
@@ -40,6 +41,44 @@ function owned(t:Parameters<typeof fixture>[0]){
   (f.codex as unknown as {setProfile:(peer:Peer,endpoint:Endpoint,profile:ModelProfile,guard:()=>void)=>Promise<ModelProfile>}).setProfile=async(peer,_endpoint,profile,guard)=>{guard();calls.push(profile);return{model:peer.model,effort:peer.effort,...profile};};
   return{...f,calls};
 }
+
+test('实际模型来源跨排队和拒绝保留，旧模型观测不借用新选择的来源',t=>{
+  const f=owned(t),peer=f.store.peer(f.x.id),profiles=f.broker.profiles,key='partnerProfile:'+peer.id;
+  f.store.setSetting(key,{requested:{model:'old',effort:'low'},sources:{model:'recommended',effort:'recommended'},source:'defaults',status:'applied',at:1,sessionId:peer.sessionId});
+  assert.equal(profiles.intent(peer)?.observedModel,undefined);assert.equal(profiles.effectiveModelSource(f.store.peer(peer.id)),'recommended');
+  profiles.set(f.store.peer(peer.id),{model:'next'});profiles.modelObserved(f.store.peer(peer.id),'old');
+  assert.equal(profiles.intent(peer)?.status,'pending');assert.equal(profiles.effectiveModelSource(f.store.peer(peer.id)),'recommended');
+  assert.equal(profiles.modelSelectionProtected(peer),true);assert.equal(profiles.requested(peer).model,'next');
+  profiles.failed(peer,new DeliveryError('profile_change_unsupported','隔离模型拒绝',false));
+  const reloaded=new PartnerProfiles(f.store,f.broker.home,f.broker.config);
+  assert.equal(reloaded.effectiveModelSource(f.store.peer(peer.id)),'recommended');assert.equal(reloaded.modelSelectionProtected(peer),true);
+  assert.equal(reloaded.requested(peer).model,'next');
+  const drifted=f.store.updatePeer(peer.id,{model:'unselected-model'});
+  assert.equal(reloaded.effectiveModelSource(drifted),undefined,'同一会话的模型变化也不能继承旧值的来源');
+  reloaded.modelObserved(drifted,'unselected-model');assert.equal(reloaded.effectiveModelSource(drifted),undefined);
+  f.store.updatePeer(peer.id,{model:'old'});
+  const moved=f.store.updatePeer(peer.id,{sessionId:'replacement-session'});
+  assert.equal(reloaded.effectiveModelSource(moved),undefined,'来源不能跨原生会话继承');
+  f.store.setSetting(key,{requested:{model:'next'},sources:{model:'explicit'},source:'explicit',status:'pending',at:2});
+  reloaded.modelObserved(moved,'old');assert.equal(reloaded.effectiveModelSource(moved),undefined,'缺少旧模型来源证据时不能猜测 host 或 explicit');
+  f.store.setSetting(key,{requested:{model:'old'},sources:{model:'recommended'},source:'defaults',status:'applied',at:3,sessionId:moved.sessionId});
+  reloaded.set(moved,{},true);assert.equal(reloaded.effectiveModelSource(moved),'recommended','reset 先保留旧版已核验的模型来源');
+  reloaded.modelObserved(moved,'old');assert.equal(reloaded.effectiveModelSource(moved),'recommended','宿主默认值的观测不覆盖同一已证明来源');
+});
+
+test('模型选择保护只读当前模型意图，显式配置和冻结选择在排队或拒绝后仍保护',t=>{
+  const f=owned(t),peer=f.store.peer(f.x.id),profiles=f.broker.profiles,key='partnerProfile:'+peer.id;
+  for(const source of ['explicit','config','frozen'] as const)for(const status of ['pending','failed','applied'] as const){
+    f.store.setSetting(key,{requested:{model:'next'},sources:{model:source},source:'defaults',status,at:1});
+    assert.equal(profiles.modelSelectionProtected(peer),true,source+':'+status);
+  }
+  for(const source of ['host','recommended'] as const){
+    f.store.setSetting(key,{requested:{model:'next'},sources:{model:source},source:'defaults',status:'pending',at:1});
+    assert.equal(profiles.modelSelectionProtected(peer),false);
+  }
+  f.store.setSetting(key,{requested:{effort:'high'},sources:{effort:'explicit'},source:'explicit',status:'pending',at:1});
+  assert.equal(profiles.modelSelectionProtected(peer),false);
+});
 
 test('原有 flex 持久选择保留请求及字段来源，并按原值提交',async t=>{
   const f=owned(t);f.store.updatePeer(f.x.id,{serviceTier:'flex'});const peer=f.store.peer(f.x.id);
@@ -385,6 +424,23 @@ test('只给原生明确拒绝的新搭档推荐模型附上换模型提示',t=>
   assert.equal(classified.code,'recommended_model_unavailable');assert.doesNotMatch(classified.message,/fixture-model-credential/);
   assert.equal(profiles.launchError({...peer,sessionId:'existing'},rejection),rejection);
   profiles.set(peer,{model:'gpt-6.2-sol'});assert.equal(profiles.launchError(peer,rejection),rejection);
+
+  const agy=store.placeholder('agy',home);profiles.initialize(agy);
+  const message=(profiles.launchError(agy,Object.assign(Error(`model ${recommendedProfile('agy').model} is not available`),{code:-32602})) as Error).message;
+  assert.match(message,/在终端运行 nxbridge config set partners\.agy\.model <模型名> 改用你指定的模型。$/);assert.doesNotMatch(message,/profile_source/);
+  const claude=store.placeholder('claude',home);profiles.initialize(claude);
+  assert.match((profiles.launchError(claude,Object.assign(Error(`model ${recommendedProfile('claude').model} is not available`),{code:-32602})) as Error).message,
+    /在终端运行 nxbridge config set partners\.claude\.profile_source host 改用你自己的配置。$/);
+});
+
+test('模型来源标签只有一处：partner-profile 和 status 用同一张表，宿主决定的写成“宿主自己定的”',()=>{
+  assert.equal(PROFILE_SOURCE_LABELS.host,'宿主自己定的');
+  assert.deepEqual({...PROFILE_SOURCE_LABELS,host:undefined},{recommended:'nxbridge 推荐',config:'nxbridge 配置',explicit:'此搭档单独指定',host:undefined,frozen:'冻结'});
+  assert.equal(formatPartnerProfile({host:'agy',effective:{model:'gemini-x',effort:'high'},status:'applied',sources:{model:'host',effort:'recommended'}}),
+    '后台 Gemini：模型 gemini-x（宿主自己定的），推理强度 high（nxbridge 推荐）。\n没有单独指定；当前会话保持上面的设置。\n');
+  const partner={id:'x',host:'codex',name:'Codex',state:'ready',model:'gpt-x',partner_profile:{status:'host',effective:{model:'gpt-x'},sources:{model:'host'}}};
+  assert.ok(formatStatus({paired:true,self:{id:'c',host:'claude',name:'Claude',state:'ready'},partner,pending:0,questions:0}).includes('模型来自'+PROFILE_SOURCE_LABELS.host));
+  assert.deepEqual(recommendedProfile('agy'),{model:'gemini-4-neon',effort:'high'});
 });
 
 test('提交边界区分读取失败与提交后回读失败，不让 RPC 缺省 uncertain=false 丢掉不确定性',()=>{

@@ -6,6 +6,7 @@ import {selectionMessageId,type SendIntent} from './pair-selection.js';
 import {actorSchema,text} from '../requests/contracts.js';
 import {implicitPartnerWork} from './implicit-partner.js';
 import {RuntimeRecoveryHold,BridgeError} from '../../shared/errors.js';
+import {pairOnlyRoomError} from '../../integration/mcp/room-error.js';
 
 interface SelectionPorts {
   actor(input:Actor):Peer;
@@ -23,8 +24,11 @@ export class SelectionResolver {
   constructor(private readonly store:Store,private readonly config:BridgeConfig,private readonly ports:SelectionPorts){}
   async commitSelection(raw:unknown):Promise<unknown>{
       const input=z.object({actor:actorSchema,selection_id:text,action:z.string().optional()}).parse(raw);
+      const caller=this.store.resolve(input.actor);
+      const cooperation=caller&&this.store.cooperationFor(caller.id);
+      if(cooperation?.kind==='room')throw pairOnlyRoomError(cooperation.id,caller!.id,true);
       if(input.action==='create')await this.resolvingSelections.get(input.selection_id)?.catch(()=>{});
-      const provisional=this.store.selections.provisionalPartner(input.actor,input.selection_id),root=this.store.resolve(input.actor)!;
+      const provisional=this.store.selections.provisionalPartner(input.actor,input.selection_id),root=caller!;
       const result=await this.ports.applySelection(raw);
       if(provisional)try{this.ports.retireImplicitPartner(root,provisional.id);}
       catch(error){

@@ -32,6 +32,46 @@ function ledgerVersion(home:string):string|undefined{
 }
 export function brokerOutageDiagnostic(home:string):string|undefined{return failures.get(home);}
 
+export interface OutageLedgerIssue {kind:'busy'|'access'|'invalid'|'unreadable';file:string;code?:string}
+function ledgerIssue(home:string,error:unknown):OutageLedgerIssue{
+  const {code,errcode}=error as {errcode?:number;code?:string};
+  const sqliteCode=typeof errcode==='number'?errcode&255:undefined;
+  const kind=sqliteCode===5||sqliteCode===6?'busy':
+    code==='EACCES'||code==='EPERM'?'access':
+      sqliteCode===11||sqliteCode===26||error instanceof SyntaxError?'invalid':'unreadable';
+  return{kind,file:file(home),...(code?{code}:{})};
+}
+export function outageLedgerDiagnosticText(issue:OutageLedgerIssue):string{
+  return issue.kind==='busy'?'broker outage ledger busy; automatic recovery claim unknown':
+    'broker outage ledger unavailable; automatic recovery claim unknown'+(issue.code?': '+issue.code:'');
+}
+function outageRow(data:unknown):Outage {
+  const value=JSON.parse(String(data)) as Outage|null;
+  if(typeof value?.epoch!=='string'||!Number.isFinite(value.since)||!Number.isFinite(value.lastAt))
+    throw new SyntaxError('invalid outage record');
+  const claim=value.claim;
+
+  if(claim!==undefined&&(!claim||!['reserved','enqueued','admitted'].includes(claim.state)||
+    !['claude','codex','agy'].includes(claim.host)||![claim.peerId,claim.sessionId,claim.procStart].every(field=>typeof field==='string'&&field.length>0)||
+    !Number.isSafeInteger(claim.pid)||claim.pid<=0||!Number.isFinite(claim.at)))
+    throw new SyntaxError('invalid outage claim');
+  return value;
+}
+
+
+export function inspectBrokerOutageLedger(home:string):OutageLedgerIssue|undefined{
+  let db:DatabaseSync|undefined;
+  try{
+    if(!statSync(file(home)).isFile())return{kind:'unreadable',file:file(home)};
+    const {DatabaseSync:Database}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+    db=new Database(file(home),{readOnly:true,timeout:0});
+    const row=db.prepare(                          embeddedSource("sql", `SELECT data FROM outage WHERE slot=1`)).get();
+    if(row)outageRow(row.data);
+  }catch(error){
+    if((error as NodeJS.ErrnoException).code!=='ENOENT')return ledgerIssue(home,error);
+  }finally{db?.close();}
+}
+
 
 function transaction<T>(home:string,work:(value:Outage|undefined)=>{value?:Outage;result:T}):T|undefined{
   if(!existsSync(path.join(home,'run')))return;
@@ -41,7 +81,7 @@ function transaction<T>(home:string,work:(value:Outage|undefined)=>{value?:Outag
     db=new Database(file(home),{timeout:0});
     db.exec(                          embeddedSource("sql", `CREATE TABLE IF NOT EXISTS outage(slot INTEGER PRIMARY KEY CHECK(slot=1),data TEXT NOT NULL); BEGIN IMMEDIATE`));
     const row=db.prepare(                          embeddedSource("sql", `SELECT data FROM outage WHERE slot=1`)).get();
-    const original=row?JSON.parse(String(row.data)) as Outage:undefined;
+    const original=row?outageRow(row.data):undefined;
     if(original?.claim?.state==='admitted'&&original.lastWakeAt===undefined)original.lastWakeAt=original.claim.at;
     const before=row?String(row.data):undefined,{value,result}=work(original);
     const after=value?JSON.stringify(value):undefined;
@@ -49,9 +89,8 @@ function transaction<T>(home:string,work:(value:Outage|undefined)=>{value?:Outag
     else db.exec(                          embeddedSource("sql", `ROLLBACK`));
     failures.delete(home);return result;
   }catch(error){
-    const code=(error as {errcode?:number;code?:string}).errcode;
-    if(code!==undefined&&[5,6].includes(code&255)){failures.set(home,'broker outage ledger busy; automatic recovery claim unknown');return;}
-    const detail='broker outage ledger unavailable; automatic recovery claim unknown: '+String((error as {code?:string}).code??(error as Error).message);
+    const issue=ledgerIssue(home,error),detail=outageLedgerDiagnosticText(issue);
+    if(issue.kind==='busy'){failures.set(home,detail);return;}
     if(failures.get(home)!==detail){failures.set(home,detail);try{process.stderr.write(detail+'\n');}catch{                 }}
     return;
   }finally{

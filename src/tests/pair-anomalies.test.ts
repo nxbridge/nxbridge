@@ -62,6 +62,7 @@ test('逐类异常有故障与正常对照：投递、上下文、Mod、hooks、
 test('原生 hooks 证据按成员和上下文计数，恢复清除问题；旧 Mod 每种状态只通知一次',async t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);
+  f.store.updatePeer(f.c.id,{owner:'nxbridge'});
   f.broker.pairAnomalies.integration(f.x,{turn:true});f.broker.pairAnomalies.integration(f.x,{turn:true});
   f.broker.pairAnomalies.observe(pair,f.x);assert.ok(f.broker.pairAnomalies.issues(f.x.id).some(issue=>issue.kind==='hooks_missing'));
   f.broker.pairAnomalies.observe(pair,f.x);assert.equal(f.store.events(0,1000).filter(event=>event.type==='health.pair.alert').length,0,'hooks 缺失只进状态栏');assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false);
@@ -72,7 +73,7 @@ test('原生 hooks 证据按成员和上下文计数，恢复清除问题；旧 
   t.mock.timers.tick(MOD_STALE_NOTICE_MS);f.broker.pairAnomalies.integration(f.c,{mod:true});f.broker.pairAnomalies.observe(pair,f.store.peer(f.c.id));
   assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),true,'旧 Mod 的原窗口也能通过 monitor 收到自身异常');
   assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.x.id),false,'原窗口的 Mod 可用时只在该窗口处理，避免对端重复转述');
-  f.broker.pairAnomalies.observe(pair,f.c);assert.equal(f.store.events(0,1000).filter(event=>event.type==='health.pair.alert'&&(event.data as any).kind==='mod_stale').length,1,'受影响窗口只通知一次');
+  f.broker.pairAnomalies.observe(pair,f.store.peer(f.c.id));assert.equal(f.store.events(0,1000).filter(event=>event.type==='health.pair.alert'&&(event.data as any).kind==='mod_stale').length,1,'受影响窗口只通知一次');
   const monitored:any=await f.broker.dispatch('health.monitor',{actor:{host:'claude',sessionId:'c',callId:'old-mod-monitor'}});
 
   const ownNotice=monitored.notices.find((notice:any)=>/Claude Mod is outdated \(loaded 0\.1\.0[\s\S]*Call reload_plugins once now/.test(notice.message));assert.ok(ownNotice,'旧 Mod 已有的 monitor 入口实际返回自身异常');
@@ -141,6 +142,7 @@ test('服务拒绝请求本身（4xx，如模型要求更新版本的 Codex）�
 
   for(const parsed of [false,true]){
     const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{state:'ready'});
+    f.store.updatePeer(f.c.id,{owner:'nxbridge'});
     const modelRequest=parsed?{state:'failed' as const,kind:'http' as const,statusCode:400,at:Date.now(),source:'native-log' as const}:{state:'succeeded' as const,kind:'http' as const,statusCode:200,at:Date.now()-180000,source:'native-log' as const};
     const address=f.store.endpoint(f.x.id)!.address;
     f.broker.health.observe(address,{method:'turn/completed',params:{threadId:f.x.sessionId,turn:{id:'t400',status:'failed',error:{message:error}}}});
@@ -273,6 +275,7 @@ test('拿不到最新一步的进度证据时只说无法观测，不当作没�
 test('搭档这一轮失败（原生重试用尽）：停下 30 秒后叫醒对方一次，不要求本方在等回复；短暂离线不撤回，同一轮不重复，新的失败轮次限频后再提醒',t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{state:'ready'});
+  f.store.updatePeer(f.c.id,{owner:'nxbridge'});
   const failed=(turnId:string)=>({turnId,lastProgressAt:Date.now()-60000,lastEventAt:Date.now(),state:'failed' as const,tools:[],completion:'failed',error:'exceeded retry limit, last status: 429 Too Many Requests',modelRequest:{state:'failed' as const,kind:'quota' as const,statusCode:429,at:Date.now(),source:'native-log' as const}});
   let health:any=failed('t1');const detect=()=>f.broker.pairAnomalies.observe(pair,f.store.peer(f.x.id),health);
   const alerts=()=>f.store.events(0,1000).filter(event=>event.type==='health.pair.alert'&&(event.data as any).kind==='turn_failed').length;
@@ -302,6 +305,7 @@ test('搭档这一轮失败（原生重试用尽）：停下 30 秒后叫醒对�
 test('失败方又忙起来、有待答问题或被用户暂停时不叫醒；Claude 这一轮失败同样叫醒 Codex',t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);
+  f.store.updatePeer(f.x.id,{owner:'nxbridge'});
   const failed={turnId:'t',lastProgressAt:Date.now(),lastEventAt:Date.now(),state:'failed' as const,tools:[],error:'API Error: 529 overloaded'};
   for(const state of ['busy','paused','needsHuman','starting'] as const){
     f.store.updatePeer(f.x.id,{state});f.broker.pairAnomalies.observe(pair,f.store.peer(f.x.id),failed);t.mock.timers.tick(31000);f.broker.pairAnomalies.observe(pair,f.store.peer(f.x.id),failed);
@@ -318,6 +322,7 @@ test('失败方又忙起来、有待答问题或被用户暂停时不叫醒；Cl
 test('续跑或唤醒次数用完才叫醒发信方一次；仍在重试或结果不明只进状态；后台搭档与用户窗口给不同的下一步',t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{state:'ready'});
+  f.store.updatePeer(f.c.id,{owner:'nxbridge'});
   const detect=()=>f.broker.pairAnomalies.observe(pair,f.store.peer(f.x.id));
   const direct=(continuation:object)=>f.store.setSetting('codexDirect:'+f.x.id,{scope:'direct-scope',attempts:[],continuation:{anchor:'nxbridge-m1',at:Date.now(),...continuation}});
   direct({attempts:1,error:'启动超时'});detect();
@@ -340,10 +345,34 @@ test('续跑或唤醒次数用完才叫醒发信方一次；仍在重试或结�
 test('传输断开期间才首次看到的失败轮次：端点仍存活时照常 30 秒后叫醒；端点已注销（进程退出）时不拿旧记录提醒',t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);f.store.updatePeer(f.x.id,{state:'offline'});
+  f.store.updatePeer(f.c.id,{owner:'nxbridge'});
   const failed={turnId:'t-offline',lastProgressAt:Date.now(),lastEventAt:Date.now(),state:'failed' as const,tools:[],error:'stream disconnected'};
   const detect=()=>f.broker.pairAnomalies.observe(pair,f.store.peer(f.x.id),failed);
   detect();t.mock.timers.tick(30000);detect();
   const [notice]=f.broker.deliveryHealth.peek(pair.id,f.c.id);assert.equal(notice?.wake,true,'端点仍存活：失败是同一会话的原生终态');
   f.store.deactivate(f.x.id);detect();
   assert.equal(f.broker.pairAnomalies.issues(f.x.id).some(issue=>issue.kind==='turn_failed'),false);assert.equal(f.broker.deliveryHealth.hasPending(pair.id,f.c.id),false,'端点已注销：撤回，不按旧记录提醒');
+});
+
+test('旧配对异常在原生提交边界按当前窗口归属降档，MCP 登记不重报已记录暂停的轮次',t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000000});
+  const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id);
+  f.store.updatePeer(f.c.id,{owner:'nxbridge'});
+  const subject=f.store.updatePeer(f.x.id,{state:'ready'});
+  const failed={turnId:'ordinary-failure',lastProgressAt:Date.now(),lastEventAt:Date.now(),state:'failed' as const,tools:[]};
+  const detect=()=>f.broker.pairAnomalies.observe(pair,subject,failed,undefined,'mcp_register');
+  detect();t.mock.timers.tick(30000);detect();
+  const queued=f.broker.deliveryHealth.peek(pair.id,f.c.id)[0]!;
+  assert.equal(queued.wake,true);
+  f.store.updatePeer(f.c.id,{owner:'user'});
+  const passive=f.broker.deliveryHealth.get(pair.id,f.c.id,queued.id)!;
+  assert.equal(passive.tier,3);
+  assert.equal(passive.wake,false);
+  assert.equal(f.broker.deliveryHealth.prepare(pair.id,f.c.id,queued.id,queued.scope,false,true),undefined);
+  assert.ok(f.broker.deliveryHealth.prepare(pair.id,f.c.id,queued.id,queued.scope));
+  f.broker.deliveryHealth.outcome(pair.id,f.c.id,queued.id,'submitted');
+  f.broker.providerPauses.ledger.setMember(subject.id,{kind:'quota',attempts:1,configFingerprint:'fixture',
+    observedAt:Date.now(),resumeAt:Date.now()+60000,failureTurnId:'paused-failure'});
+  f.broker.pairAnomalies.observe(pair,subject,{...failed,turnId:'paused-failure'},undefined,'mcp_register');
+  assert.ok(!f.broker.pairAnomalies.issues(subject.id).some(issue=>issue.kind==='turn_failed'));
 });

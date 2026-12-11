@@ -44,6 +44,7 @@ export interface AgyRuntimeRecord {
   generation: string;
   cwd: string;
   executable: string;
+  command?:readonly string[];
   phase: RuntimePhase;
   sessionId?: string;
   process?: OwnedIdentity;

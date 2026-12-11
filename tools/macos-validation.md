@@ -148,7 +148,7 @@ nxbridge 核验三件事，才把它当作自己的后台：
 
 请在真机上验证：
 
-1. 运行 `nxbridge doctor`，看 `retirements`：
+1. 运行 `nxbridge doctor --json`，看 `retirements`（交互终端直接运行 `nxbridge doctor` 会先输出中文结论）：
    - 进程还在的条目，运行 `nxbridge retire --member <ID>`。应当返回 `"released": true`，进程退出，`~/.nxbridge/run/` 里对应的链接被删掉。
    - 进程早已不在的条目，应当按当前情况显示“进程已退出”，或“没有已登记的可核验进程，仅剩未结算记录”。
 2. 新配一个后台 Codex 搭档，来回一条消息后解除配对。后台进程应当自动退出，链接被删掉，也不出现在 `retirements` 里。

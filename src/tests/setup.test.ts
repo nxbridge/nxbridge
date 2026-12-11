@@ -162,7 +162,7 @@ test('插件更新按当前存活的 Codex 根会话给出确切重启或恢复�
   f.services.broker=async(method,params,options)=>method==='status'?status as any:broker(method,params,options);
   writeFileSync(path.join(f.cache('codex'),'bridge.cjs'),'待更新的原插件','utf8');
   const updated=await setup({home:f.home},f.services) as any,text=updated.next.join('\n');
-  assert.match(text,/nxbridge restart codex --member owned/);assert.match(text,/你自己开的 Codex 窗口：/);assert.doesNotMatch(text,/「已结束窗口」|codex resume/);assert.doesNotMatch(text,/gone-session|child-session|off-session|<成员ID>|下一轮会自动恢复/);
+  assert.match(text,/nxbridge restart codex --member owned/);assert.match(text,/你自己开的 Codex 窗口：/);assert.doesNotMatch(text,/「已结束窗口」|codex resume/);assert.doesNotMatch(text,/gone-session|child-session|off-session|<成员 ?ID>|下一轮会自动恢复/);
 
   assert.match(text,/你自己开的 Codex 窗口：(先信任 hooks，再)?逐个退出再恢复原会话，在那之前可能一直报“plugin contents changed; hook approval required”；哪些窗口受影响、各自怎么恢复，以 nxbridge status 里的清单为准/);
   status={peers:[],endpoints:[]};writeFileSync(path.join(f.cache('codex'),'bridge.cjs'),'再次更新的原插件','utf8');

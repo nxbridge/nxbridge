@@ -6,6 +6,7 @@ import type { LaunchProfileAffinity } from '../../hosts/launch-profiles.js';
 
 export type CodexRecycleTrigger = 'native_thread_wedged' | 'cold_exhausted' | 'loaded_unleased' | 'loaded_unleased_expired';
 export interface CodexRecycleGeneration { runtimeId:string; endpoint:string; pid:number; procStart:string; bootId?:string }
+export type CodexRecycleProcess=Pick<CodexRecycleGeneration,'pid'|'procStart'>;
 export interface CodexRecycleProfileRef { sourceId:string; sessionId:string; file:string; settingsKey:string; lineage?:'native_catalog'|'saved_rollout';
   launch?:LaunchProfileAffinity&{executable:string;version:string;configHome:string;method:string;commandKey?:string};
 }
@@ -58,7 +59,7 @@ export type CodexRecycleOperation = Stage & (
   | { phase:'preflight'; basis:Basis; stopRetry?:StopRetry }
   | Consumed
  | { phase:'handback'; attempt:Attempt; fresh?:CodexRecycleGeneration }
-  | { phase:'held'; code:string; reason:string; basis?:Basis; paused?:Consumed|Retiring; suspend?:SuspendReason; leftover?:number; retrySample?:string; retryPending?:true }
+  | { phase:'held'; code:string; reason:string; basis?:Basis; paused?:Consumed|Retiring; suspend?:SuspendReason; leftover?:number; cleanupProcesses?:CodexRecycleProcess[]; retrySample?:string; retryPending?:true }
   | { phase:'ready'; attempt:Attempt; fresh:CodexRecycleGeneration; finalized:boolean }
 );
 type NextOperation = CodexRecycleOperation extends infer T ? T extends Stage ? Omit<T,keyof Stage> : never : never;
@@ -199,15 +200,17 @@ export class CodexRecycle {
       const last=this.recovery.lastRecycle(incident.peerId);
       return last===undefined||ports.deliveredTurnCompletedSince(last);
     };
-    const hold=(code:string,reason:string,paused?:Consumed|Retiring,basis?:Basis,suspend?:SuspendReason,leftover?:number)=>{
+    const hold=(code:string,reason:string,paused?:Consumed|Retiring,basis?:Basis,detail?:{suspend?:SuspendReason;leftover?:number;cleanupProcesses?:CodexRecycleProcess[]})=>{
+      const {suspend,leftover,cleanupProcesses}=detail??{};
       if(operation?.phase==='held'&&operation.code===code&&operation.reason===reason&&operation.paused===paused
-        &&operation.basis?.decision.revision===basis?.decision.revision)return;
-      commit({phase:'held',code,reason,paused,basis,suspend,leftover});
+        &&operation.basis?.decision.revision===basis?.decision.revision&&operation.leftover===leftover
+        &&JSON.stringify(operation.cleanupProcesses)===JSON.stringify(cleanupProcesses))return;
+      commit({phase:'held',code,reason,paused,basis,suspend,leftover,cleanupProcesses});
     };
     const fail=(error:unknown,paused?:Consumed|Retiring)=>{
       const {code,reason}=heldError(error);if(code==='codex_recycle_authority_lost')throw error;
-      const detail=error as {suspend?:SuspendReason;leftover?:number}|undefined;
-      hold(code,reason,paused,undefined,detail?.suspend,detail?.leftover);
+      const detail=error as {suspend?:SuspendReason;leftover?:number;cleanupProcesses?:CodexRecycleProcess[]}|undefined;
+      hold(code,reason,paused,undefined,detail);
     };
     const awaitPartner=(basis:Basis)=>{
       const posted=basis.decision.noticePosted;

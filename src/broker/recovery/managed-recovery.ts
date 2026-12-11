@@ -5,10 +5,11 @@ import type { Endpoint, Host, Pair, Peer } from '../../types.js';
 import {BridgeError,DeliveryError,describeError,sessionObservationPending} from '../../shared/errors.js';
 import { normalizedHome } from '../../integration/hooks/session-bindings.js';
 import { deterministicLaunchFailure, type LaunchPark } from '../../hosts/launch-park.js';
-import { retryableRestartConfigFailure } from '../../hosts/launch-failure.js';
+import { retryableRestartConfigFailure,LAUNCH_VERSION_PROBE_TEXT } from '../../hosts/launch-failure.js';
 import {CLAUDE_RESUME_FLAG_HOLD,claudeResumeFlagStep} from '../../hosts/claude/claude-resume.js';
 import { codexRecycleCompleted, codexRecycleFenced, type CodexRecycleOperation, type CodexRecycleDecision } from './codex-recycle.js';
-import { RECOVER_PARTNER_DESCRIPTION, RECYCLE_CLEANUP_USER_STEP, RECYCLE_OLD_UNKNOWN_USER_STEP } from '../stuck-session-text.js';
+import { codexResumeCommand } from '../../hosts/codex/codex-hook-text.js';
+import { RECOVER_PARTNER_DESCRIPTION, recycleCleanupUserStep, recycleAmbiguousUserStep, recycleOldUnknownUserStep } from '../stuck-session-text.js';
 import { exitWaitingStep, recoveryExit, type RecoveryExit } from '../../shared/recovery-exit.js';
 import type { LaunchProfileAffinity } from '../../hosts/launch-profiles.js';
 import type { Store } from '../../storage/store.js';
@@ -80,7 +81,7 @@ export function recoveryUserStep(store:RecoveryExitStore&Pick<Store,'setting'>,p
   const sid=incident.sessionId,home=incident.configHome?'配置目录 '+incident.configHome:'原来的配置目录',
     entry=incident.proof.executable?`原来的 ${peer.host} 入口（${incident.proof.executable}）`:`原来的 ${peer.host} 启动方式`;
 
-  if(incident.state==='unknown'){
+  if(incident.state==='unknown'&&incident.preconditionCode!=='claude_release_unresolved'){
     return unknownRecoveryUserStep(sid,recoveryExitFor(store,incident.peerId,incident),human);
   }
   if(sessionObservationPending(incident.preconditionCode))return;
@@ -90,9 +91,12 @@ export function recoveryUserStep(store:RecoveryExitStore&Pick<Store,'setting'>,p
       return claudeResumeFlagStep(raw?.id===incident.id?raw.precondition??'':incident.precondition??'',human);
     }
     case 'codex_recycle_old_holder':
-      return RECYCLE_CLEANUP_USER_STEP;
-    case 'codex_recycle_old_unknown':
-      return RECYCLE_OLD_UNKNOWN_USER_STEP;
+      return recycleCleanupUserStep(incident.recycle?.phase==='held'?incident.recycle.cleanupProcesses:undefined);
+    case 'codex_recycle_old_unknown':{
+      const stage=incident.recycle;
+      const old=stage?.phase==='held'&&stage.paused?.phase==='stop_requested'?stage.paused.attempt.old:incident.proof;
+      return recycleOldUnknownUserStep(old.pid,old.procStart);
+    }
     case 'codex_recycle_stop_cancelled':
       return `如需继续，在独立终端运行 nxbridge open codex --member ${incident.peerId} 打开原会话`;
     case 'codex_recycle_stop_deadline':{
@@ -100,7 +104,7 @@ export function recoveryUserStep(store:RecoveryExitStore&Pick<Store,'setting'>,p
       return revision?`nxbridge recover codex --member ${incident.peerId} --recycle --incident ${incident.id} --revision ${revision} --reason "填写原因"`:undefined;
     }
     case 'codex_recycle_launch_unknown':case 'codex_recycle_verify_unknown':case 'codex_recycle_ack_missing':
-      return `运行 nxbridge doctor 核对后台。需要人工接手时，用原来的 Codex 入口打开会话 ${sid}`;
+      return recycleAmbiguousUserStep(sid?codexResumeCommand(sid,incident.configHome,undefined,peer.cwd):undefined);
     case 'codex_recycle_partner_unreachable':{
       const stage=incident.recycle,revision=stage?.phase==='held'?stage.basis?.decision.revision:undefined;
       return revision?`在独立终端运行 nxbridge recover codex --member ${incident.peerId} --recycle --incident ${incident.id} --revision ${revision} --reason "填写原因"`:'运行 nxbridge recover codex --dry-run 核对当前回收证据';
@@ -118,23 +122,27 @@ export function recoveryUserStep(store:RecoveryExitStore&Pick<Store,'setting'>,p
     }
 
     case 'bootstrap_required':
-      return(peer.host==='codex'?'Claude 会先试着运行一次；不行的话，':'')+'在 Claude/Codex 之外的普通 PowerShell 里运行 nxbridge bootstrap';
+      return(peer.host==='codex'?'Claude 会先试着运行一次；不行的话，':'')+'在独立终端（PowerShell）里运行 nxbridge bootstrap';
     case 'bootstrap_policy_unsupported':
       return `更新${entry}，或用 nxbridge setup --codex-command 指定支持严格启动的 Codex`;
-    case 'workspace_untrusted':case 'trust_required':
+    case 'workspace_untrusted':
       return `用${entry}在 ${peer.cwd} 打开一次 ${peer.host}（${home}），接受目录信任提示`;
+    case 'trust_required':
+
+      return `在使用${home}的 Codex 窗口里运行 /hooks，信任 nxbridge 的 hooks`;
     case 'launch_proxy_unavailable':
       return '恢复原会话启动时用的本机代理';
     case 'launch_profile_missing':
-      return `重新安装或更新${entry}后会自动重试；要换用别的程序，在系统终端运行 nxbridge config set hosts.${peer.host}.binary <程序完整路径>`;
+      return `重新安装或更新${entry}后会自动重试；要换用别的程序，在独立终端运行 nxbridge config set hosts.${peer.host}.binary <程序完整路径>`;
     case 'launch_command_missing':case 'launch_command_invalid':
       return `改正你设置的 hosts.${peer.host}.command（运行 nxbridge config get hosts.${peer.host}.command 查看）`;
     case 'launch_probe_unavailable':
-      return `暂时没能核验${entry}的版本，会自动重试；一直不行的话运行 nxbridge doctor 查看`;
+      return (!incident.launchPark&&!blocksOrdinary(incident)&&Number.isFinite(incident.nextAt)&&incident.nextAt>0&&incident.nextAt<Number.MAX_SAFE_INTEGER?
+        LAUNCH_VERSION_PROBE_TEXT.retrying:LAUNCH_VERSION_PROBE_TEXT.unavailable)[human?'zh':'en'];
     case 'launch_provenance_missing':
-      return `在系统终端运行 nxbridge config set hosts.${peer.host}.binary <程序完整路径>，指定原安装渠道的程序；或在 ${peer.cwd} 里按会话 ID ${sid} 打开一次，让 nxbridge 记下程序`;
+      return `在独立终端运行 nxbridge config set hosts.${peer.host}.binary <程序完整路径>，指定原安装渠道的程序；或在 ${peer.cwd} 里按会话 ID ${sid} 打开一次，让 nxbridge 记下程序`;
     case 'launch_image_ambiguous':
-      return `等 Claude 桌面端更新完成（必要时完全退出再打开一次），会自动重试；或在系统终端运行 nxbridge config set hosts.${peer.host}.binary <程序完整路径>，指定要用的那一份`;
+      return `等 Claude 桌面端更新完成（必要时完全退出再打开一次），会自动重试；或在独立终端运行 nxbridge config set hosts.${peer.host}.binary <程序完整路径>，指定要用的那一份`;
     case 'profile_version_unsupported':case 'dedicated_mode_unsupported':
       return `把${entry}更新到支持这个会话的版本，再重新打开会话 ${sid}`;
     case 'original_home_changed':case 'cwd_mismatch':
@@ -151,7 +159,12 @@ export function recoveryUserStep(store:RecoveryExitStore&Pick<Store,'setting'>,p
       return `在 ${peer.host} 里确认后台运行、审批和收信设置（${home}）`;
     case 'claude_native_recovery_waiting':
       return `后台 Claude 的原会话卡在 Claude 的后台列表里，超过一分钟没有恢复。请用平时启动 Claude 的方式（${home}）在终端运行 claude agents，找到会话 ${sid} 那一行，再运行 claude stop <那一行的 ID>。这只是停掉卡住的后台进程，对话不会删除；nxbridge 随后会自动接着原会话运行，消息都还在`;
-    case 'claude_release_unresolved':
+    case 'claude_release_unresolved':{
+      const exit=recoveryExitFor(store,incident.peerId,incident);
+      if(!exit)return human?'要继续协作，加一个新的 Claude 成员。':'To continue collaboration, add a new Claude member.';
+      return(human?'要继续协作，':'To continue collaboration, ')+exitWaitingStep(exit,human)+(exit.kind==='room'?(human?'之后再加一个新的 Claude 成员。':'. Then add a new Claude member.'):'');
+    }
+    case 'process_identity_unknown':case 'claude_start_pending':case 'claude_launch_unverified':
       return unknownRecoveryUserStep(sid,recoveryExitFor(store,incident.peerId,incident),human);
     case 'claude_inbox_idle_unverified':
       return '无法证明当前后台可以安全重启，已保留原会话；下一次正常恢复会改用持久目录中的消息连接。运行 nxbridge status 查看';
@@ -163,15 +176,29 @@ export function recoveryUserStep(store:RecoveryExitStore&Pick<Store,'setting'>,p
     case 'owned_subscription_waiting':case 'owned_subscription_waiting_idle':case 'takeover_unverified':
       return;
     case 'owned_cold_resume_unconfirmed':
-      return incident.precondition??'运行 nxbridge doctor 查看详情';
-    case 'codex_socket_idle_unverified':case 'runtime_workload_unverified':
-      return peer.host==='codex'&&process.platform!=='win32'&&incident.proof.pid?`等后台 Codex 手上的工作做完、它启动的程序也都结束后，在终端运行 \`kill ${incident.proof.pid}\` 结束原来的后台 Codex。nxbridge 确认它退出后会自动接着原会话继续，消息都还在。旧进程还在时不要另开这个会话`:'运行 nxbridge doctor 查看原运行时的进程核验结果';
+      return incident.precondition;
+    case 'codex_socket_idle_unverified':case 'runtime_workload_unverified':{
+      const exit=recoveryExitFor(store,incident.peerId,incident);
+      const checking=!incident.launchPark&&!blocksOrdinary(incident)&&Number.isFinite(incident.nextAt)&&incident.nextAt>0&&incident.nextAt<Number.MAX_SAFE_INTEGER,
+        host=peer.host==='claude'?'Claude':'Codex';
+      return human
+        ?`还没能确认原来的后台 ${host} 已经空闲、而且是 nxbridge 启动的那一个；`+
+          (checking?'nxbridge 会继续核对，确认后自动接着原会话，消息都在。确认之前先不要另开这个会话。':
+            'nxbridge 暂时不会自动接着恢复，原会话和消息都保留着，先不要另开这个会话。'+(exit?'要结束等待，'+exitWaitingStep(exit):''))
+        :`The original background ${host} session’s idle state and process ownership remain unverified. `+
+          (checking?'nxbridge keeps checking and resumes the same session once verified. Messages are kept. Wait for verification before opening the original session.':
+            'nxbridge is not automatically resuming it for now. Session and messages are kept. Do not open another copy of this session.'+(exit?' To end the wait, '+exitWaitingStep(exit,false)+'.':''));
+    }
     case 'owner_unverified':
-      return 'nxbridge 无法确认这个后台 Codex 是自己启动的，不会替你结束它。运行 nxbridge doctor 查看';
+      return incident.proof.pid
+
+        ?`nxbridge 无法确认后台 Codex（PID ${incident.proof.pid}）是它单独启动的（可能是共用的后台或你自己的窗口），所以不会结束它；消息都还在。确定这个进程不再需要的话，等它空闲后自己关掉或结束它`
+        :'nxbridge 无法确认这个后台 Codex 是它单独启动的（可能是共用的后台或你自己的窗口），所以不会结束它；消息都还在';
     case 'delivery_unsettled':
       return '运行 nxbridge status 核对原消息的接收情况；结果不明的发送不会自动重放';
+
     default:
-      return '运行 nxbridge doctor 查看详情';
+      return;
   }
 }
 export const recoverPartnerSchema=z.object({target_member_id:z.string().min(1).optional(),action:z.enum(['preview','retry','result','recycle']).default('preview'),incident_id:z.string().min(1).max(128).optional(),evidence_revision:z.string().min(1).max(128).optional(),reason:z.string().trim().min(1).max(800).optional()}).strict();

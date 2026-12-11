@@ -221,7 +221,7 @@ export async function commitCache(home:string,host:'codex'|'claude',hostHome:str
 
 export async function repairCodexCache(home:string,hostHome:string,target:string,source?:string,checkpoint?:Checkpoint):Promise<boolean>{
   const writer=source?await owner():undefined;
-  const fail=(reason:string):never=>{throw new BridgeError('cache_conflict',`${target} 的插件缓存不完整，${reason}，未覆盖无法核验的内容。请先等使用该配置目录的 Codex 会话退出，保存并将这个目录移到插件缓存目录之外，再用原 Codex 命令和配置目录执行 plugin add nxbridge@nxbridge-local --json；该命令会启用插件，如果原先禁用，请随后再次禁用。最后运行 nxbridge update。`);};
+  const fail=(reason:string):never=>{throw new BridgeError('cache_conflict',`${target} 的插件缓存不完整，${reason}，未覆盖无法核验的内容。请先等使用该配置目录的 Codex 会话退出，保存并将这个目录移到插件缓存目录之外，再用原 Codex 命令和配置目录执行 codex plugin add nxbridge@nxbridge-local --json；该命令会启用插件，如果原先禁用，请随后再次禁用。最后运行 nxbridge update。`);};
   try{safeTree(hostHome,target);}catch{fail('目录实际位置或链接无法核验');}
   if(cacheBelongsTo(target,'codex',home))return false;
   const currentContents=new Map<string,Buffer>();

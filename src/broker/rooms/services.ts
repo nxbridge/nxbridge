@@ -30,18 +30,28 @@ import type {RoomInjectionOutput} from '../../hosts/codex/codex-direct.js';
 import type {TurnHealth} from '../health/turn-health.js';
 import {neutralRuleCapability} from '../../shared/member-rule-capability.js';
 import {AGY_PROMPT_BATCH_CUTOFF_KEY} from '../../storage/settings.js';
+import type {AgyTurnFailure} from './agy-provider-state.js';
+import type {ProviderPauses} from '../health/provider-pause.js';
+import {readAgyUsage} from '../../hosts/agy/launch.js';
 
 export interface RoomServicePorts extends Omit<RoomRuntimePorts,'renderCodex'> {
+  profileSource?(peer:Peer):AgyTurnFailure['profileSource'];
+  modelObserved?(peer:Peer,model:string|undefined):void;
+  modelSelectionProtected?(peer:Peer):boolean;
+  profilePending?(peer:Peer):boolean;
   wakeWork(work:readonly RoomPendingActivity[]):readonly RoomPendingActivity[];
   prepareProfile?(peer:Peer):Promise<boolean>;
   profileHeld?(peer:Peer):boolean;
   authorizeOrigin(message:RoomMessage,actor:Actor):AgyUserOrigin|undefined;
   userRequest(origin:AgyUserOrigin,id:string):void;
   userRequestEnded(origin:AgyUserOrigin,id:string,roomId:string):void;
-  deliveryHeld(message:RoomMessage,delivery:import('../../shared/room-model.js').RoomDelivery,code:string,recoveryPossible?:true):void;
+  deliveryHeld(message:RoomMessage,delivery:import('../../shared/room-model.js').RoomDelivery,code:string,recoveryPossible?:true,failure?:AgyTurnFailure):void;
   recoveryBlocked?(senderId:string,route:AgyRoute,code:AgyRecoveryBlock):void;
   notices?(peer:Peer,endpoint:Endpoint,draining?:true):readonly RuntimeNotice[];
   prepareWorkNotice?(peer:Peer,maxBytes:number):RuntimeNotice|undefined;
+  wakeNotice?(peer:Peer,maxBytes:number,admit:boolean):RuntimeNotice|undefined;
+  pauses?:ProviderPauses;
+  pauseChanged?():void;
   memberViews?(roomId:string):readonly RoomMemberView[];
   replyOwed?(waitingMemberId:string,id:string,message:string):void;
   recoveryFacts?(route:AgyRoute):string|undefined;
@@ -93,8 +103,12 @@ export class RoomServices {
     pruneStaleAgyHookBundles(home);
     this.agy=new AgyRoomRuntime(store,config,adapters.agy,{
       wakeWork:ports.wakeWork,wake:ports.wake,
-      prepareWorkNotice:ports.prepareWorkNotice,workNoticeOutcome:ports.noticeOutcome,
+      prepareWorkNotice:ports.prepareWorkNotice,workNoticeOutcome:ports.noticeOutcome,wakeNotice:ports.wakeNotice,
+      pauses:ports.pauses,pauseChanged:ports.pauseChanged,quotaUsage:peer=>readAgyUsage(config,home,peer.cwd),
       prepareProfile:ports.prepareProfile,profileHeld:ports.profileHeld,
+      profileSource:ports.profileSource,
+      modelObserved:ports.modelObserved,modelSelectionProtected:ports.modelSelectionProtected,
+      profilePending:ports.profilePending,
       authorizeOrigin:ports.authorizeOrigin,deliveryHeld:ports.deliveryHeld,recoveryBlocked:ports.recoveryBlocked,nativeUser:this.nativeUser,
       mcpServers:(scope:AgyMemberScope,token:string)=>[agyMcpServer(CLI_PATH,home,scope,token)],
       hookConfig:()=>({entry:CLI_PATH,home,node:resolveHookNode(home)}),

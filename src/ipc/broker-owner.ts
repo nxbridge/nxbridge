@@ -32,7 +32,7 @@ export const brokerOwnerFile=(home:string)=>path.join(home,'run','broker-owner.d
 const metadataFile=(home:string)=>path.join(home,'run','broker-owner.json');
 const busy=(error:unknown)=>[5,6].includes(((error as {errcode?:number})?.errcode??0)&255);
 const sameFile=(a:BigIntStats|undefined,b:BigIntStats)=>!!a&&a.isFile()&&a.dev===b.dev&&a.ino===b.ino&&a.uid===b.uid;
-const changed=()=>new BridgeError('broker_owner_changed','协调器的写入权文件已经改变，已停止业务；请运行 nxbridge doctor 检查。');
+const changed=()=>new BridgeError('broker_owner_changed','协调器的写入权文件已经改变，已停止业务；请运行 nxbridge repair 查看状态。');
 
 export function readBrokerOwner(home:string):BrokerOwnerRecord|undefined{
   if(!lstatSync(metadataFile(home),{throwIfNoEntry:false}))return;

@@ -3,6 +3,7 @@ import type {Endpoint,ModelProfile,Peer} from '../../types.js';
 import {MOD_REVISION} from '../../mod-revision.js';
 import {approvalDuration,claudePermissionClass} from '../../hosts/claude/claude-inbound.js';
 import {CLAUDE_RESUME_FLAG_HOLD,claudeResumeFlagCopy} from '../../hosts/claude/claude-resume.js';
+import {CLAUDE_OLD_MOD_STEP} from './mod-reload.js';
 
 type SourceGeneration=Pick<Endpoint,'epoch'|'bindingEpoch'>&{pid:number;procStart:string};
 export type ModStopActuator=
@@ -40,6 +41,7 @@ export interface OwnedModRefresh {
   retryAt?:number;
   retries?:number;
   at:number;
+  startedAt?:number;
   code?:string;
   failureSource?:'not_stopped'|'running'|'exit_unverified'|'exited';
   failureCause?:string;
@@ -215,18 +217,18 @@ export function modResumeIdentityText(configuredCommand:boolean,executableStampe
   };
 }
 
-export function modRefreshStatusView(value:OwnedModRefresh,memberName?:string,launchHandle?:string):{state:OwnedModRefresh['phase'];target_revision:string;hold_code?:string;reason?:string;user_step?:string;status_text?:Copy}{
+export function modRefreshStatusView(value:OwnedModRefresh,memberName?:string,launchHandle?:string):{state:OwnedModRefresh['phase'];target_revision:string;since?:number;hold_code?:string;reason?:string;user_step?:string;status_text?:Copy}{
   const {phase,code,targetRevision,failureCause}=value;
-  const progress={state:phase,target_revision:targetRevision};
+  const progress={state:phase,target_revision:targetRevision,...(value.startedAt!==undefined?{since:value.startedAt}:{})};
   if(phase==='ready')return progress;
   if(code===CLAUDE_RESUME_FLAG_HOLD){
     const status_text=claudeResumeFlagCopy(value.reason??'',phase==='waiting'&&!value.committed);
     return{...progress,hold_code:code,reason:status_text.zh,status_text};
   }
   if(code==='claude_mod_update_not_loaded'&&value.servingPriorMod)return{...progress,hold_code:code,
-    reason:'后台 Claude 重启后仍加载了旧版插件',user_step:'请运行 nxbridge doctor 查看插件缓存版本。',status_text:{
-      zh:'后台 Claude 已按原会话重启，但仍加载了旧版插件，可能是 Claude 的插件缓存没有更新；它会继续用旧版插件正常工作。请运行 nxbridge doctor 查看插件缓存版本。',
-      en:'Background Claude restarted in the same session but still loaded the old plugin; the Claude plugin cache may be out of date. It keeps working with the old plugin. Run nxbridge doctor to check the plugin cache version.',
+    reason:'后台 Claude 重启后仍加载了旧版插件',user_step:CLAUDE_OLD_MOD_STEP.zh,status_text:{
+      zh:'后台 Claude 已按原会话重启，但仍加载了旧版插件，可能是 Claude 的插件缓存没有更新；它会继续用旧版插件正常工作。'+CLAUDE_OLD_MOD_STEP.zh,
+      en:'Background Claude restarted in the same session but still loaded the old plugin; the Claude plugin cache may be out of date. It keeps working with the old plugin. '+CLAUDE_OLD_MOD_STEP.en,
     }};
   if(modStopUnsettled(value)){
     const step=failedStopStep(value);

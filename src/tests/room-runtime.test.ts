@@ -10,7 +10,7 @@ import type {RoomServices} from '../broker/rooms/services.js';
 import {roomWakeWork} from '../broker/rooms/wake-policy.js';
 import {deliveryHealthKey,type RuntimeNotice} from '../broker/health/contracts.js';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
-import {CodexAdapter,codexContextReceipts} from '../hosts/codex/adapter.js';
+import {CodexAdapter,codexContextReceipts,type ConfirmCodexTailTurn} from '../hosts/codex/adapter.js';
 import {CodexDirectDelivery} from '../hosts/codex/codex-direct.js';
 import {codexToolOutputReceipts,readCodexHistory,type HistoryReceipt} from '../hosts/codex/codex-history.js';
 import type {CodexFunctionOutput,DeliveryMessage} from '../hosts/host-contract.js';
@@ -87,6 +87,10 @@ test('房间 Codex 沿用生命周期投递保护，冲突解除后原文只投�
   const runtime=brokerRuntime(f),message=f.send(f.c,'held-session');
   f.store.setSetting('managedSessionConflict:'+f.x.id,{sessionId:f.x.sessionId});
   assert.equal(lifecycle(f.broker).deliveryActivationHold(f.x.id),'session_conflict');
+  const conflict=lifecycle(f.broker).recoveryStatus(f.store.peer(f.x.id));
+  assert.match(conflict?.user_step??'',/如果不想继续等待/);
+  assert.ok(conflict?.user_step?.includes(`nxbridge room leave --room ${f.room.id} --member ${f.x.id}`));
+  assert.doesNotMatch(conflict?.user_step??'',/nxbridge pair/);
   runtime.poll();await settle(runtime);
   assert.equal(f.wires.length,0);assert.equal(f.delivery(message.id).attempts,0);
   assert.equal(f.delivery(message.id).state,'accepted');
@@ -94,6 +98,44 @@ test('房间 Codex 沿用生命周期投递保护，冲突解除后原文只投�
   runtime.nativeReady(f.store.peer(f.x.id),f.endpoint(f.x.id));runtime.poll();await settle(runtime);
   assert.equal(f.wires.length,1);assert.equal(f.delivery(message.id).attempts,1);
   assert.equal(f.delivery(message.id).state,'contextObserved');
+});
+
+test('Claude 可证周额度暂停保留新原文与旧回执，到期前也接受同会话真实成功',async t=>{
+  const f=setup(t),runtime=brokerRuntime(f),now=Date.now();
+  const earlier=f.send(f.x,'previous-attempt',f.c);
+  f.store.rooms.transition(f.delivery(earlier.id,f.c),'unknown');
+  const transcript=path.join(f.broker.home,'claude-quota.jsonl'),reset=Math.floor((now+7*86400000)/1000);
+  writeFileSync(transcript,JSON.stringify({type:'assistant',isApiErrorMessage:true,error:'rate_limit',apiErrorStatus:429,
+    quotaLimits:{status:'rejected',rateLimitType:'seven_day',resetsAt:reset},sessionId:f.c.sessionId,timestamp:new Date(now).toISOString()})+'\n','utf8');
+  const parked={turnId:'quota-turn',state:'failed' as const,completion:'failed',source:'native-mod' as const,
+    tools:[],lastProgressAt:now,lastEventAt:now,providerFailureKind:'rate_limit' as const};
+  const route={...f.endpoint(f.c.id),nativeSession:{transcriptPath:transcript},nativeHealth:parked};
+  f.store.saveEndpoint(route);
+  await f.broker.pump();
+  while(f.broker.providerPauses.pending)await delay(5);
+  const hold=f.broker.providerPauses.project(f.c);
+  assert.equal(hold?.resetsAt,reset*1000);
+  assert.equal(hold?.windowLabel,'weekly');
+  const accepted=f.send(f.x,'after-quota',f.c);
+  runtime.poll();await settle(runtime);
+  assert.equal(f.delivery(accepted.id,f.c).state,'accepted');
+  assert.equal(f.delivery(accepted.id,f.c).attempts,0);
+  assert.equal(f.broker.providerPauses.project(f.c)?.heldCount,1);
+  await f.broker.pump();
+  for(const target of [f.x,f.y]){
+    const notices=f.store.setting<{notices:RuntimeNotice[]}>(deliveryHealthKey(f.room.id,target.id))?.notices??[];
+    const hits=notices.filter(notice=>notice.kind==='room:health:'+f.c.id+':provider_pause');
+    assert.equal(hits.length,1);
+    const delivery=f.broker.deliveryHealth.get(f.room.id,target.id,hits[0]!.id);
+    assert.equal(delivery?.tier,3);
+    assert.equal(delivery?.wake,false);
+  }
+  f.store.saveEndpoint({...route,nativeHealth:{...parked,state:'ready',completion:'completed',lastEventAt:now+1}});
+  await f.broker.pump();await settle(runtime);
+  assert.equal(f.broker.providerPauses.project(f.c),undefined);
+  assert.equal(f.delivery(accepted.id,f.c).state,'runtimeQueued');
+  assert.equal(f.delivery(accepted.id,f.c).attempts,1);
+  assert.equal(f.delivery(earlier.id,f.c).state,'unknown');
 });
 
 test('Codex 工具边界先取用户转达的 FIFO 前缀，超限原文保留给取件，重复边界不领取新信',t=>{
@@ -249,7 +291,7 @@ test('历史钩子补证只结算副本，当前原生回调才提供同轮原�
   assert.equal(seen.length,2,'重绑后的回调不能借用上一端点的任务来源');
 });
 
-for(const scenario of ['prefix-gap','historical-gap','latest-gap','latest-offered','historical-offered','mixed-ordinary'] as const)test('停止前只按原生轮次核验未知钩子原文：'+scenario,async t=>{
+for(const scenario of ['prefix-gap','historical-gap','latest-gap','tail-gap','tail-unverified','latest-offered','historical-offered','mixed-ordinary'] as const)test('停止前只按原生轮次核验未知钩子原文：'+scenario,async t=>{
   const f=setup(t),runtime=brokerRuntime(f),turnId='target-native-turn',message=f.send(f.c,'hook-copy');
   const context=runtime.codexHookOriginals(f.x,{turnId,toolUseId:'native-tool',carrier:'mcp'},2500,()=>true);
   assert.ok(context);
@@ -268,12 +310,20 @@ for(const scenario of ['prefix-gap','historical-gap','latest-gap','latest-offere
     (scenario==='prefix-gap'||scenario==='mixed-ordinary'?broken:'')+event('task_started',turnId)+
     (scenario.endsWith('-offered')?offered+JSON.stringify({type:'compacted',timestamp:at,payload:{}})+'\n':'')+
     (scenario==='historical-gap'||scenario==='latest-gap'?broken:'')+event('task_complete',turnId)+
+    (scenario.startsWith('tail-')?broken:'')+
     (scenario.startsWith('historical-')?event('task_started','later')+event('task_complete','later'):''),'utf8');
-  const verifier=f.broker as unknown as {verifyCodexRestartHistory(peer:Peer,thread:{id:string;cwd:string;path:string},guard:()=>void):Promise<Set<string>>};
-  const verify=()=>verifier.verifyCodexRestartHistory(f.x,{id:f.x.sessionId!,cwd:f.x.cwd,path:file},()=>{});
-  if(scenario==='latest-gap')await assert.rejects(verify(),{code:'history_read_unverified'});
+  const verifier=f.broker as unknown as {verifyCodexRestartHistory(peer:Peer,thread:{id:string;cwd:string;path:string},guard:()=>void,confirm?:ConfirmCodexTailTurn):Promise<Set<string>>};
+  let confirmations=0;
+  const confirm:ConfirmCodexTailTurn=async(id,terminal)=>{
+    confirmations++;
+    assert.equal(id,f.x.sessionId);
+    assert.deepEqual(terminal,{turnId,status:'completed'});
+  };
+  const verify=()=>verifier.verifyCodexRestartHistory(f.x,{id:f.x.sessionId!,cwd:f.x.cwd,path:file},()=>{},scenario==='tail-unverified'?undefined:confirm);
+  if(scenario==='latest-gap'||scenario==='tail-unverified')await assert.rejects(verify(),{code:'history_read_unverified'});
   else if(scenario==='mixed-ordinary')await assert.rejects(verify(),{code:'delivery_unsettled'});
   else assert.deepEqual(await verify(),new Set([message.id]));
+  assert.equal(confirmations,scenario==='tail-gap'?1:0);
   assert.equal(f.delivery(message.id).state,'unknown');
   assert.equal(f.delivery(message.id).attempts,1);
   assert.deepEqual(f.wires,[]);

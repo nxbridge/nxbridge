@@ -36,7 +36,11 @@ export function faultCause(error:unknown):{code:string;layer:IncidentLayer;cause
   if(/payload|response_too_large|WS_ERR_UNSUPPORTED_MESSAGE_LENGTH|1009/.test(code)||/max(?:imum)?.*(?:payload|message).*size|unsupported.*message.*length/i.test(message))return{code,layer:'protocol',causeClass:'payload',userText:'原生响应超过大小保护，已停止重复读取。',action:{owner:'model',text:'Report the protocol size fault once; continue independent work.'}};
   if(/auth|token_missing|unauthori[sz]ed|401|403/.test(code))return{code,layer:'protocol',causeClass:'auth',userText:'原生连接认证失败，需要检查登录或认证配置。',action:{owner:'user',text:'检查原生宿主的登录和认证配置。'}};
   if(['trust_required','workspace_untrusted','claude_bypass_consent_required','permission_denied','consent_required'].includes(code))return{code,layer:'integration',causeClass:'human',userText:'原生宿主需要用户确认信任或权限。',action:{owner:'user',text:'在原生窗口完成当前信任或权限提示。'}};
-  if(/config|invalid_endpoint|bootstrap|profile_missing|command_missing/.test(code))return{code,layer:'integration',causeClass:'configuration',userText:'运行配置无法使用，已停止重复尝试。',action:{owner:'user',text:'检查 nxbridge doctor 给出的配置原因。'}};
+  if(/config|invalid_endpoint|bootstrap|profile_missing|command_missing/.test(code)){
+    const brief=message.replace(/\s+/g,' ').trim().slice(0,140);
+
+    return{code,layer:'integration',causeClass:'configuration',userText:'运行配置无法使用，先不重复尝试。',action:{owner:'user',text:brief?`按这个原因处理：${brief}；处理好后 nxbridge 会自动再试`:'检查 nxbridge 和宿主的启动配置；改好后 nxbridge 会自动再试'}};
+  }
   if(/invalid_json|protocol|invalid_response|-3260[012]|schema/.test(code))return{code,layer:'protocol',causeClass:'protocol',userText:'原生协议无法兼容，已停止相同请求。',action:{owner:'model',text:'Report the protocol compatibility fault once; do not repeat the same request.'}};
   if(/timeout|disconnect|ECONN|EPIPE|ETIMEDOUT|unreachable|offline|attach_failed/.test(code))return{code,layer:'transport',causeClass:'transient',userText:'搭档连接暂时中断，消息已保留，后台正在退避重连。',action:{owner:'runtime',text:'后台自动重连；结果不明的发送不重放。'}};
   return{code,layer:'delivery',causeClass:'unknown',userText:'搭档投递尚未确认，消息已保留，正在核验。',action:{owner:'runtime',text:'核验原编号的投递结果。'}};

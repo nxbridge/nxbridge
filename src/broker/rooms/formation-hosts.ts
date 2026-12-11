@@ -97,7 +97,7 @@ export class RoomFormationHosts {
     const record=await settled(scope);
     if(!peer.sessionId)return record==='unverified'?'formation_launch_pending':undefined;
     if(!record||record==='unverified'||record.sessionId!==peer.sessionId||
-      !sameDirectory(record.cwd,peer.cwd)||!sameDirectory(record.executable,agyExecutable(this.ports.config)))return'unverified';
+      !sameDirectory(record.cwd,peer.cwd))return'unverified';
     return{...scope,generation:record.generation,sessionId:record.sessionId,sourceState:record.phase==='closed'?'closed':'dead'};
   }
 

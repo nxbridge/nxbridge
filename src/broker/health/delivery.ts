@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {type Pair,type Peer} from '../../types.js';
 import type {Store} from '../../storage/store.js';
 import type {OutstandingDeliveryFact} from '../../storage/rooms.js';
-import {HealthNoticePolicy,noticeCanWake,noticeTier} from './notice-policy.js';
+import {HealthNoticePolicy,noticeTier,type WakeNotice} from './notice-policy.js';
 import {type RuntimeAvailability,type DeliveryCounts,unsettledCount,type RuntimeNotice,type HealthStorage,deliveryHealthKey,runtimeNoticeText} from './contracts.js';
 import {missingClaudeInboxModelText,missingCodexSocketModelText} from './runtime-incidents.js';
 interface DeliveryIncident {id:string;active:boolean;reasons:string[];notices:RuntimeNotice[];checkedAt:number;scope?:string;revision?:number;alertAdmitted?:boolean;restartSignature?:string;since?:number;dependencySince?:number;unverified?:{since:number;lastAt:number;count:number}}
@@ -14,9 +14,10 @@ export const STALE_DELIVERY_NOTICE_PREFIX='stale-delivery:';
 export const isStaleDeliveryNotice=(notice:RuntimeNotice)=>notice.kind==='stale_delivery';
 export const isRoomHealthNotice=(notice:RuntimeNotice)=>isStaleDeliveryNotice(notice)||notice.kind?.startsWith('room:')===true;
 interface NativeUserNoticeView {scope?:string;visible(notice:RuntimeNotice):boolean}
-const runtimeOnlyNotice=(notice:RuntimeNotice)=>!notice.source&&!isStaleDeliveryNotice(notice)&&notice.kind!=='room:native_user';
+const runtimeOnlyNotice=(notice:RuntimeNotice)=>!notice.source&&!isStaleDeliveryNotice(notice)&&!['room:native_user','room:question_relay'].includes(notice.kind??'');
 const nativeUserVisible=(notice:RuntimeNotice,view:NativeUserNoticeView|undefined)=>
-  notice.kind!=='room:native_user'||!view||notice.scope===view.scope&&view.visible(notice);
+  notice.kind==='room:question_relay'?!!view&&notice.scope===view.scope&&view.visible(notice):
+    notice.kind!=='room:native_user'||!view||notice.scope===view.scope&&view.visible(notice);
 export function staleDeliveryText(fact:OutstandingDeliveryFact):string{
   const state=fact.state==='unknown'?'Delivery is still unconfirmed for at least one recipient.':'Delivery is still pending for at least one recipient.';
   return `Your message ${fact.id} was saved at least 5 minutes ago. ${state} Do not resend this message.`;
@@ -27,10 +28,12 @@ export class DeliveryHealth {
   private policy:HealthNoticePolicy;
   constructor(private storage:HealthStorage,private readNativeUserView?:(recipient:string)=>NativeUserNoticeView){this.policy=new HealthNoticePolicy(storage);}
   private nativeUserView(recipient:string,value:DeliveryIncident|undefined,matches?:(notice:RuntimeNotice)=>boolean):NativeUserNoticeView|undefined{
-    return value?.notices.some(notice=>notice.kind==='room:native_user'&&(matches?matches(notice):!notice.admitted&&(notice.state==='pending'||notice.state==='sending')))
+    return value?.notices.some(notice=>['room:native_user','room:question_relay'].includes(notice.kind??'')&&(matches?matches(notice):!notice.admitted&&(notice.state==='pending'||notice.state==='sending')))
       ?this.readNativeUserView?.(recipient):undefined;
   }
   bindForegroundEdge(read:(recipient:string)=>string):void{this.policy.bindForegroundEdge(read);}
+  bindForegroundWindow(read:(recipient:string)=>boolean):void{this.policy.bindForegroundWindow(read);}
+  canWake(recipient:string,notice:WakeNotice):boolean{return this.policy.canWake(recipient,notice);}
   private retain(recipient:string,notices:RuntimeNotice[],keep:(notice:RuntimeNotice)=>boolean):RuntimeNotice[]{
     return notices.filter(notice=>{
       if(keep(notice))return true;
@@ -285,15 +288,19 @@ export class DeliveryHealth {
   noticeState(pairId:string,recipient:string,id:string):RuntimeNotice['state']|undefined{
     return this.recordedNotice(pairId,recipient,id)?.state;
   }
+  pendingNoticeReceipts(roomId:string,recipient:string):ReadonlySet<string>{
+    const incident=this.storage.setting<DeliveryIncident>(deliveryHealthKey(roomId,recipient));
+    return new Set(incident?.notices.filter(notice=>notice.admitted&&notice.state==='unknown').map(notice=>notice.id));
+  }
   get(pairId:string,senderId:string,id:string):RuntimeNotice|undefined{
     const value=this.storage.setting<DeliveryIncident>(deliveryHealthKey(pairId,senderId)),notice=value?.notices.find(notice=>notice.id===id);
     if(notice&&!notice.admitted&&(notice.state==='pending'||notice.state==='sending')&&nativeUserVisible(notice,this.nativeUserView(senderId,value)))
-      return {...notice,tier:noticeTier(notice),wake:this.policy.canWake(senderId,notice)};
+      return {...notice,tier:this.policy.tier(senderId,notice),wake:this.policy.canWake(senderId,notice)};
   }
   acknowledgePassiveRoomNotice(roomId:string,senderId:string,scope:string,id:string,state:RuntimeNotice['state'],error?:string):boolean{
     return this.storage.transaction(()=>{
       const notice=this.recordedNotice(roomId,senderId,id);
-      if(!notice?.admitted||notice.batchId!==id||notice.scope!==scope||!isRoomHealthNotice(notice)||noticeCanWake(notice,senderId))return false;
+      if(!notice?.admitted||notice.batchId!==id||notice.scope!==scope||!isRoomHealthNotice(notice)||this.policy.canWake(senderId,notice))return false;
       this.outcome(roomId,senderId,id,state,error);
       return true;
     });
@@ -302,14 +309,14 @@ export class DeliveryHealth {
     const value=this.storage.setting<DeliveryIncident>(deliveryHealthKey(pairId,recipient)),matches=(notice:RuntimeNotice)=>notice.id===id||notice.batchId===id;
 
     const view=this.nativeUserView(recipient,value,matches);
-    return value?.notices.some(n=>matches(n)&&nativeUserVisible(n,view)&&(!visible||visible(n))&&(n.admitted?noticeCanWake(n,recipient):this.policy.canWake(recipient,n)))===true;
+    return value?.notices.some(n=>matches(n)&&nativeUserVisible(n,view)&&(!visible||visible(n))&&this.policy.canWake(recipient,n))===true;
   }
   eligible(pairId:string,recipient:string,id:string):boolean{const notice=this.get(pairId,recipient,id);return !!notice&&this.policy.eligible(recipient,notice);}
   retryHold(pairId:string,recipient:string,id:string):'notice_retry_held'|undefined{const notice=this.get(pairId,recipient,id);return notice?this.policy.retryHold(recipient,notice):undefined;}
   private combined(notices:RuntimeNotice[],recipient:string):RuntimeNotice{
     const interventionIds=notices.flatMap(notice=>notice.interventionIds??(notice.interventionId?[notice.interventionId]:[]));
     const wakeComponentIds=notices.filter(notice=>this.policy.canWake(recipient,notice)).map(notice=>notice.id);
-    return{...notices[0]!,tier:Math.max(...notices.map(noticeTier)) as 3|4,wake:wakeComponentIds.length>0,wakeComponentIds,...(notices.some(n=>n.readyOnly)?{readyOnly:true}:{}),message:[...new Set(notices.map(n=>n.message))].join('\n'),componentIds:notices.map(n=>n.id),...(interventionIds.length?{interventionIds:[...new Set(interventionIds)]}:{})};
+    return{...notices[0]!,tier:Math.max(...notices.map(notice=>this.policy.tier(recipient,notice))) as 3|4,wake:wakeComponentIds.length>0,wakeComponentIds,...(notices.some(n=>n.readyOnly)?{readyOnly:true}:{}),message:[...new Set(notices.map(n=>n.message))].join('\n'),componentIds:notices.map(n=>n.id),...(interventionIds.length?{interventionIds:[...new Set(interventionIds)]}:{})};
   }
   due(pairId:string,senderId:string):boolean{
     const value=this.storage.setting<DeliveryIncident>(deliveryHealthKey(pairId,senderId));

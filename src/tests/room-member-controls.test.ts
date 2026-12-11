@@ -54,12 +54,26 @@ test('目标宿主相同仍按成员 ID 区分，旧事件及托管记录受成�
   const hosted=await broker.dispatch('hosting.status',{target_member_id:other.id});
   assert.equal((hosted as {hosting:{member_id:string}}).hosting.member_id,other.id);
   assert.equal((await broker.dispatch('partner.recover',selector) as {incident:{id:string}}).incident.id,incident.id);
-  const switched=await broker.dispatch('member.switch',{...selector,enabled:false,user_requested:true});
-  assert.equal((switched as {member_id:string}).member_id,other.id);
+  const switched=await broker.dispatch('member.switch',{...selector,enabled:false,user_requested:true}) as {member_id:string;message:string};
+  assert.equal(switched.member_id,other.id);
+  assert.match(switched.message,/^Codex「.*」的 nxbridge 已关闭/);
   assert.equal(store.peer(other.id).enabled,false);
   assert.equal(store.peer(x.id).enabled,true);
-  await assert.rejects(broker.dispatch('member.switch',{...selector,enabled:true,user_requested:true}),{code:'member_enable_human_required'});
+  await assert.rejects(broker.dispatch('member.switch',{...selector,enabled:true,user_requested:true}),err=>{
+    assert.equal((err as {code?:string}).code,'member_enable_human_required');
+    assert.match(String(err),/agy/);
+    return true;
+  });
   store.updatePeer(other.id,{enabled:true});
+  store.rooms.setPaused(room.id,true);
+  await assert.rejects(broker.dispatch('partner.recover',selector),err=>{
+    assert.equal((err as {code?:string}).code,'paused');
+    assert.match(String(err),new RegExp(`nxbridge room resume --room ${room.id}`));
+
+    assert.equal((err as {user_text?:string}).user_text,`房间已暂停，消息已保留。在独立终端运行 nxbridge room resume --room ${room.id} 恢复。`);
+    return true;
+  });
+  store.rooms.setPaused(room.id,false);
   store.rooms.leave(room.id,other.id);
   store.rooms.join(room.id,other.id);
   assert.equal(hostingRecord(store,other),undefined);

@@ -14,7 +14,7 @@ import {type Actor,type Host,type Peer,type RegisterInput} from '../../types.js'
 import {bridgeHome,codexHome} from '../../shared/local-paths.js';
 import { currentLaunchCapture } from '../../hosts/launch-profiles.js';
 import { ASK_TOOL, ANSWER_TOOL, codexAskSchema } from './questions.js';
-import { modelError } from './model-error.js';
+import { AI_GUIDANCE_TEXT_TABLE, modelError } from './model-error.js';
 import { modelToolResult } from './model-output.js';
 import {committedSendId,sendOutcome} from './send-outcome.js';
 import { CONFIGURATION_TOOL } from '../../config/config-in-host.js';
@@ -74,9 +74,8 @@ export const MESSAGE_TOOLS=[
   {name:'status',description:'members + link state + needs-human flags; doesnt wake anyone',inputSchema:{type:'object' as const,properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}},
 
   {name:'receive_messages',description:'fetch pending member msgs; call when an nxbridge notice says msgs await pickup; otherwise msgs arrive on their own, no polling',inputSchema:{type:'object' as const,properties:{},additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
-  {name:'choose_partner',description:'open native partner picker when user wants to pair, switch, or unpair; user chooses; does not commit a choice automatically',inputSchema:{type:'object' as const,properties:{},additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
-
-  {name:'select_partner',description:'commit user\'s explicit partner choice only; never choose yourself. pass selection_id + key (choose), or action: create/adopt/wait/unpair/cancel. create may include model + effort for new owned partner',inputSchema:{type:'object' as const,properties:{selection_id:{type:'string'},key:{type:'string'},action:{type:'string',enum:['choose','create','adopt','wait','unpair','cancel']},model:{type:'string'},effort:{anyOf:[{type:'string'},{type:'number',minimum:0}]}},required:['selection_id'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
+  {name:'choose_partner',description:AI_GUIDANCE_TEXT_TABLE.mcpChoosePartnerFallback,inputSchema:{type:'object' as const,properties:{},additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
+  {name:'select_partner',description:AI_GUIDANCE_TEXT_TABLE.mcpSelectPartnerFallback,inputSchema:{type:'object' as const,properties:{selection_id:{type:'string'},key:{type:'string'},action:{type:'string',enum:['choose','create','adopt','wait','unpair','cancel']},model:{type:'string'},effort:{anyOf:[{type:'string'},{type:'number',minimum:0}]}},required:['selection_id'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
 ];
 const agyTools=[...MESSAGE_TOOLS.filter(tool=>['send_message','status','receive_messages','read_messages'].includes(tool.name)).map(tool=>({
   ...tool,description:AGY_TOOL_DESCRIPTIONS[tool.name as keyof typeof AGY_TOOL_DESCRIPTIONS]??tool.description,
@@ -154,9 +153,9 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
   const tools=host==='agy'?agyTools:host==='codex'?[...MESSAGE_TOOLS,askTool,ANSWER_TOOL,CONFIGURATION_TOOL,CHECKPOINT_TOOL]:[...MESSAGE_TOOLS,CONFIGURATION_TOOL,CHECKPOINT_TOOL].map(tool=>['select_partner','partner_profile'].includes(tool.name)?{...tool,inputSchema:{...tool.inputSchema,properties:{...tool.inputSchema.properties,service_tier:{type:'string'}}}}:tool);
   const profileFields={...modelProfileSchema.shape,...(host!=='codex'?{service_tier:z.string().min(1).optional()}:{})};
   server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:host==='codex'?
-    tools.map(tool=>tool.name==='choose_partner'?{...tool,description:"open the native room form on user request: per enabled member host, an existing/restorable session (user picks) or a new background member; you never pick. profiles: only from user's words, per host, for a new background member",
+    tools.map(tool=>tool.name==='choose_partner'?{...tool,description:AI_GUIDANCE_TEXT_TABLE.mcpChoosePartnerCodex,
       inputSchema:{...tool.inputSchema,properties:formationChooseProperties}}:tool.name==='select_partner'?{...tool,
-      description:'legacy pair picker only (room plans: reopen the native form via choose_partner; only the user confirms them there): commit user\'s explicit partner choice only; never choose yourself. pass selection_id + key (choose), or action: create/adopt/wait/unpair/cancel. create may include model + effort for new owned partner'}:tool):tools}));
+      description:AI_GUIDANCE_TEXT_TABLE.mcpSelectPartnerCodex}:tool):tools}));
   server.setRequestHandler(CallToolRequestSchema,async(request,extra)=>{
     const sending=request.params.name==='send_message';
     let sendRequestId:string|undefined;

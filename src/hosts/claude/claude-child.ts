@@ -48,6 +48,29 @@ export interface ClaudeChildRecord {
   idleStop?:true;
   launchId?:string;bootId?:string;
 }
+type ChildProcessGeneration=Pick<ProcessIdentity,'pid'|'startedAt'>;
+export interface ClaudeChildStopGeneration {
+  readonly peerId:string;readonly sessionId:string;readonly configHome:string;readonly address:string;
+  readonly launchId:string;readonly bootId?:string;
+  readonly worker:Readonly<ChildProcessGeneration>;readonly native:Readonly<ChildProcessGeneration>;
+  readonly wrapper?:Readonly<ChildProcessGeneration>;
+}
+export function assertClaudeChildStopGeneration(record:ClaudeChildRecord|undefined,expected:ClaudeChildStopGeneration):void{
+  const same=(a?:ChildProcessGeneration,b?:ChildProcessGeneration)=>a?.pid===b?.pid&&a?.startedAt===b?.startedAt;
+  if(!record||record.peerId!==expected.peerId||record.sessionId!==expected.sessionId||record.address!==expected.address||
+    record.launchId!==expected.launchId||record.bootId!==expected.bootId||!record.configHome||!sameDirectory(record.configHome,expected.configHome)||
+    !same(record.worker,expected.worker)||!same(record.native,expected.native)||!same(record.wrapper,expected.wrapper)||
+    record.foreground||record.phase==='handoff'||record.phase==='user')
+    throw new BridgeError('process_record_changed','托管 Claude 的停止归属已经变化，已保留当前进程。');
+}
+export function assertClaudeChildRelease(home:string,expected:ClaudeChildRecord):void{
+  const current=claudeChild(home,expected.peerId);
+  const generation=(record:ClaudeChildRecord)=>[record.peerId,record.sessionId,record.configHome,record.address,
+    record.launchId,record.bootId,...[record.native,record.worker,record.wrapper].map(identity=>identity&&[identity.pid,identity.startedAt])];
+  if(!current||current.foreground||['handoff','user'].includes(current.phase)||current.handoffId!==expected.handoffId||
+    JSON.stringify(generation(current))!==JSON.stringify(generation(expected)))
+    throw new BridgeError('process_record_changed','托管 Claude 的停止归属已经变化，已保留当前进程。');
+}
 export type ClaudeChildLaunchCause='foreground-handback';
 export function claudeChildLaunchCause(record?:ClaudeChildRecord):ClaudeChildLaunchCause|undefined{
 
@@ -226,11 +249,12 @@ export async function ensureClaudeChild(home:string,config:BridgeConfig,peer:Pee
   throw new BridgeError('claude_child_pending','托管 Claude 尚未发布原生 inbox；消息仍保留，请运行 doctor 检查启动命令或打开前台 Claude。');
 }
 interface IdleStop {native:Pick<ProcessIdentity,'pid'|'startedAt'>;lastEventAt:number}
-export async function stopClaudeChild(home:string,record:ClaudeChildRecord,handoffId?:string,idle?:IdleStop,guard?:()=>void,commit?:()=>void):Promise<ClaudeChildRecord>{
+export async function stopClaudeChild(home:string,record:ClaudeChildRecord,handoffId?:string,idle?:IdleStop,guard?:()=>void,commit?:()=>void,expected?:ClaudeChildStopGeneration):Promise<ClaudeChildRecord>{
   record=currentChildState(record);
   if(idle&&!record.idleStop)throw new BridgeError('claude_idle_stop_unsupported','当前 Claude worker 不支持核验空闲边界后停止，已保留原会话。');
   if(await alive(record.worker)){
-    try{const result=await childCall<ClaudeChildRecord>(home,record,'stop',{...(handoffId?{handoffId}:{}),...(idle?{idle}:{})},12000,commit??guard);
+    try{const result=await childCall<ClaudeChildRecord>(home,record,'stop',{...(handoffId?{handoffId}:{}),...(idle?{idle}:{}),...(expected?{expected}:{})},12000,commit??guard);
+      if(expected)assertClaudeChildStopGeneration(result,expected);
       if(!await waitDead([result.worker,result.wrapper,result.native]))throw new BridgeError('claude_child_stopping','Claude 托管进程尚未完全退出，未启动前台副本。');await stopProcess(home,result,result.worker,guard);return result;
     }catch(error){if(record.phase!=='failed'||!await waitDead([record.worker,record.wrapper,record.native]))throw error;}
   }
@@ -276,7 +300,8 @@ export async function runClaudeWorker(peerId:string):Promise<void>{
     const profile=modelProfileSchema.strict().parse(params);
 
     const current=health.get();if(current&&!['ready','failed'].includes(current.state)||health.human)throw new BridgeError('session_busy','搭档仍在工作，设置将在安全空闲点应用。');
-    if(profile.effort!==undefined&&!['low','medium','high','xhigh'].includes(String(profile.effort)))throw new BridgeError('profile_change_unsupported','此 Claude 控制接口不支持这档推理强度；请在新建后台时指定。');
+    if(profile.effort!==undefined&&!['low','medium','high','xhigh'].includes(String(profile.effort)))
+    throw Object.assign(new BridgeError('profile_change_unsupported',`此 Claude 控制接口只支持 low、medium、high、xhigh 四档推理强度（成员 ${peerId}）；请改用其中一档，或在新建后台时指定。`),{model_message:`Claude child control interface (${peerId}) supports effort low, medium, high, or xhigh only; pass one of those values or set it when creating a new bg member`});
     let accepted=false;try{
       await controlRequest({subtype:'apply_flag_settings',settings:{...(profile.model?{model:profile.model}:{}),...(profile.effort!==undefined?{effortLevel:profile.effort,ultracode:false}:{})}});
       accepted=true;
@@ -303,7 +328,10 @@ export async function runClaudeWorker(peerId:string):Promise<void>{
   const finish=async()=>{if(finished)return;finished=true;stopping=true;if(state.phase==='failed')process.exitCode=1;clearInterval(timer);for(const p of pending.values()){clearTimeout(p.timer);p.reject(new BridgeError('claude_child_offline','托管 Claude 已退出。'));}pending.clear();try{await server?.close();if(runtime)try{unlinkSync(runtime.file);}catch{}}finally{supervisor.stop();}};
   const supervisor=await supervisePosixGroup(async()=>{try{await stop();}catch(error){state.error=describeError(error);save();}finally{await finish();}});
   try{
-    server=await listenWorkerSocket(home,async(method,params:any)=>{if(method==='ping')return{pid:process.pid};if(method==='status'){snapshot();return state;}if(method==='profile.get')return readProfile();if(method==='profile')return setProfile(params);if(method==='interrupt'){await interrupt();save();return state;}if(method==='stop')return stop(typeof params?.handoffId==='string'?params.handoffId:undefined,params?.idle);throw new BridgeError('unknown_method','不支持的托管 Claude 控制命令。');},state.address);
+    server=await listenWorkerSocket(home,async(method,params:any)=>{if(method==='ping')return{pid:process.pid};if(method==='status'){snapshot();return state;}if(method==='profile.get')return readProfile();if(method==='profile')return setProfile(params);if(method==='interrupt'){await interrupt();save();return state;}if(method==='stop'){
+      if(params?.expected!==undefined)assertClaudeChildStopGeneration(state,params.expected);
+      return stop(typeof params?.handoffId==='string'?params.handoffId:undefined,params?.idle);
+    }throw new BridgeError('unknown_method','不支持的托管 Claude 控制命令。');},state.address);
     state.worker=await processIdentity(process.pid);state.idleStop=true;runtime=await registerRuntimeProcess(home,{role:'claude-worker'});ownership=await registerCurrentProcess(home,'claude-worker',{peerId,sessionId:state.sessionId,configHome:state.configHome,posixGroup:true});save();
     const resuming=state.hasSession;
     const launch=await prepareOwnedLaunch(await selectSessionLaunch('claude',loadConfig(home),{cwd:state.cwd,home,sessionId:resuming?state.sessionId:undefined,configHome:state.configHome,executable:state.executable,profileId:state.profileId}));
