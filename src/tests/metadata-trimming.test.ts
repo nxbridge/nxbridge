@@ -12,7 +12,7 @@ import {RoomServices} from '../broker/rooms/services.js';
 import {IMAGE_LIMITS} from '../media/contracts.js';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
 import type {AgyOpenResult,AgyPromptInput,AgyRoute,AgyRuntimeEvents} from '../hosts/agy/contracts.js';
-import {appendFileSync,mkdirSync,writeFileSync} from 'node:fs';
+import {appendFileSync,mkdirSync,renameSync,symlinkSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {encodePeerMessage} from '../hosts/claude/claude-inbox.js';
@@ -420,8 +420,9 @@ test('Claude 2.1.332 与 2.1.337 普通入站记录只从受信同会话完整�
 });
 
 test('Claude 冷启动补扫旧轮附件并核实超大工具结果中的原生采样',async t=>{
-  const f=createRoomSetup(t),home=f.broker.home,project=path.join(home,'projects','proj-a');
+  const f=createRoomSetup(t),home=f.broker.home,backing=path.join(home,'shared-projects'),project=path.join(backing,'proj-a');
   mkdirSync(project,{recursive:true});
+  symlinkSync(backing,path.join(home,'projects'),process.platform==='win32'?'junction':'dir');
   const file=path.join(project,'c.jsonl'),token=randomUUID(),itemId=randomUUID(),id=randomUUID(),deliveryId=randomUUID(),sourceId=randomUUID();
   const prompt='<cross-session-message>\n[nxbridge message_id='+id+' from "Codex"]\n带转义的🧪和\\文本\n</cross-session-message>';
   const rendered='<system-reminder>\n'+prompt+'\n</system-reminder>',origin={kind:'peer',msg_id:token},hash='a'.repeat(64);
@@ -450,11 +451,61 @@ test('Claude 冷启动补扫旧轮附件并核实超大工具结果中的原生�
   }
 });
 
+test('Claude 链接的日志库换目标时舍弃在途证明，外部目录与文件链接也不能代替原生记录',async t=>{
+  const f=createRoomSetup(t),home=f.broker.home,root=path.join(home,'projects');
+  const original=path.join(home,'first-projects'),replacement=path.join(home,'second-projects');
+  const linkType=process.platform==='win32'?'junction':'dir';
+  for(const directory of [original,replacement])mkdirSync(path.join(directory,'proj-a'),{recursive:true});
+  symlinkSync(original,root,linkType);
+  const file=(directory:string)=>path.join(directory,'proj-a','c.jsonl');
+  const cursor=claudeReceiptCursor(),token=randomUUID(),id=randomUUID(),itemId=randomUUID();
+  const content='<cross-session-message>\n[nxbridge message_id='+id+' from "Codex"]\n正文\n</cross-session-message>';
+  const direct={type:'user',sessionId:'c',isSidechain:false,uuid:itemId,origin:{kind:'peer',msg_id:token},message:{role:'user',content}};
+  const line=(value:object)=>JSON.stringify({sessionId:'c',...value})+'\n';
+  writeFileSync(file(original),line(direct),'utf8');writeFileSync(file(replacement),line(direct),'utf8');
+  assert.equal(await captureClaudeReceiptFloor(file(replacement),home,'c'),undefined);
+  symlinkSync(replacement,path.join(root,'borrowed-project'),linkType);
+  assert.deepEqual(await readClaudeRoomEvidence(cursor,path.join(root,'borrowed-project','proj-a','c.jsonl'),home,'c',()=>true),[]);
+  if(process.platform!=='win32'){
+    mkdirSync(path.join(original,'file-alias'));
+    const alias=path.join(original,'file-alias','c.jsonl');symlinkSync(file(original),alias,'file');
+    assert.deepEqual(await readClaudeRoomEvidence(cursor,alias,home,'c',()=>true),[]);
+  }
+  assert.deepEqual(await readClaudeRoomEvidence(cursor,file(original),home,'different',()=>true),[]);
+
+  const floor=await captureClaudeReceiptFloor(file(root),home,'c');assert.ok(floor);
+  let observedCandidate=false;
+  const swap=(next:string)=>{renameSync(root,root+'-previous-'+randomUUID());symlinkSync(next,root,linkType);};
+
+  assert.deepEqual(await readClaudeRoomEvidence(cursor,file(original),home,'c',()=>{
+    observedCandidate=true;swap(replacement);return true;
+  }),[]);
+  assert.ok(observedCandidate);assert.equal(cursor.identity,undefined);
+  assert.equal(await captureClaudeReceiptFloor(file(original),home,'c'),undefined);
+
+  const deliveryId=randomUUID(),sourceId=randomUUID(),rendered='<system-reminder>\n'+content+'\n</system-reminder>',hash='a'.repeat(64);
+  const queued={type:'attachment',uuid:itemId,isSidechain:false,renderedRole:'system',rendered:[{content:rendered}],
+    attachment:{type:'queued_command',commandMode:'prompt',isMeta:true,origin:direct.origin,delivery_id:deliveryId,source_uuid:sourceId,prompt:content}};
+  const removed={type:'queue-operation',operation:'remove',deliveryId,reason:'absorbed_mid_turn',commandUuid:sourceId,content};
+  const sample=line({type:'api-request-blob',hash,message:{role:'user',content:rendered}})+
+    line({type:'api-request',querySource:'repl_main_thread',id:randomUUID(),tail:[hash]});
+  writeFileSync(file(replacement),line(queued)+line(removed),'utf8');
+  const read=()=>readClaudeRoomEvidence(cursor,file(root),home,'c',frame=>frame.token===token,floor);
+  assert.deepEqual(await read(),[]);assert.equal(cursor.pending.size,1);
+  const previous=cursor.identity;
+  writeFileSync(file(original),sample,'utf8');swap(original);
+  assert.deepEqual(await read(),[],'新的日志库不能和原先的附件链拼接');
+  assert.notEqual(cursor.identity,previous);assert.equal(cursor.pending.size,0);
+  appendFileSync(file(original),line(queued)+line(removed)+sample,'utf8');
+  assert.deepEqual(await read(),[{token,ids:[id],itemId}]);
+});
+
 test('Claude 房间回执快路径只处理直接令牌，其余由落盘核对结算',async t=>{
   const f=createRoomSetup(t);
-  const configHome=f.broker.home,projectsDir=path.join(configHome,'projects','proj-a');
-  mkdirSync(projectsDir,{recursive:true});
-  const transcriptPath=path.join(projectsDir,'c.jsonl');
+  const configHome=f.broker.home,backing=path.join(configHome,'shared-projects'),projects=path.join(configHome,'projects');
+  mkdirSync(path.join(backing,'proj-a'),{recursive:true});
+  symlinkSync(backing,projects,process.platform==='win32'?'junction':'dir');
+  const transcriptPath=path.join(projects,'proj-a','c.jsonl');writeFileSync(transcriptPath,'','utf8');
   const ep=f.store.endpoint(f.c.id)!;
   f.store.saveEndpoint({...ep,modRevision:MOD_REVISION,configHome,nativeSession:{transcriptPath,interactive:true,userSurface:'composer'}});
   const cred=await openModReadReceipt(f.broker.home,configHome,{record:{sessionId:'c',cwd:f.c.cwd,procStart:ep.procStart!},pid:ep.pid!,native:{pid:ep.pid!,parentPid:1,name:'claude',startedAt:ep.procStart!}},MOD_REVISION);
@@ -472,6 +523,7 @@ test('Claude 房间回执快路径只处理直接令牌，其余由落盘核对�
   };
   await pumpToSubmission();
   assert.ok(wire?.nativeUuid);
+  assert.ok(f.store.setting('claudeReceiptFloor:'+f.c.id));
   const encoded=encodePeerMessage(wire,f.x,'c') as {msg_id:string;uuid:string;message:{role:string;content:string}};
   assert.equal(encoded.msg_id,wire.nativeUuid);
   const item=randomUUID(),ids=originals.map(m=>m.id.slice(0,8));

@@ -99,3 +99,75 @@ test('多种查询与维护交错后继续复用热语句',t=>{
   store.maintain();
   assert.equal(statement(db,sql),hot);
 });
+
+test('欠答及发件状态按原文精确定位关闭记录，保留关闭人和话题边界',t=>{
+  const {store,c,x}=fixture(t),ledger=store.rooms,room=ledger.create([c.id,x.id]),db=(store as any).db as DatabaseSync;
+  const member=ledger.membership(room.id,c.id)!;
+  const task=(callId:string)=>{
+    const message=ledger.accept({roomId:room.id,expectedRevision:room.revision,senderId:c.id,callId,body:'任务',
+      addressees:[{peerId:x.id,replyRequired:true}]}).message;
+    ledger.transition(ledger.deliveryFor(message.id,x.id)!,'contextObserved');
+    return message;
+  };
+  const closed=task('closed'),other=task('open');
+  ledger.accept({roomId:room.id,expectedRevision:room.revision,senderId:c.id,callId:'close-own',body:'结束',
+    inReplyTo:closed.id,intent:'close',topic:{id:'closed-topic',close:true},addressees:[{peerId:x.id,replyRequired:false}]});
+  ledger.accept({roomId:room.id,expectedRevision:room.revision,senderId:x.id,callId:'close-foreign',body:'结束',
+    inReplyTo:other.id,intent:'close',resolves:[],topic:{id:'other-topic',close:true},addressees:[{peerId:c.id,replyRequired:false}]});
+  const prepare=db.prepare.bind(db),queries:string[]=[];
+  t.mock.method(db,'prepare',(sql:string)=>{queries.push(sql);return prepare(sql);});
+  assert.deepEqual(ledger.replyDuties({owingMemberId:x.id}).map(duty=>duty.messageId),[other.id]);
+  assert.deepEqual(ledger.replyDuties({waitingMemberId:c.id}).map(duty=>duty.messageId),[other.id]);
+  const outbound=ledger.outboundFacts(room.id,member.id);
+  assert.deepEqual(outbound.totals.filter(entry=>entry.bucket==='awaiting_reply'),[{peerId:x.id,bucket:'awaiting_reply',count:1}]);
+  const closureQueries=queries.filter(sql=>sql.includes('FROM room_messages closure'));
+  assert.equal(closureQueries.length,3);
+  for(const sql of closureQueries){
+    const bindings=Array.from(sql.matchAll(/\?/g),()=>null);
+    const plan=prepare('EXPLAIN QUERY PLAN '+sql).all(...bindings).map(row=>row.detail).join('\n');
+    assert.match(plan,/SEARCH closure USING COVERING INDEX room_reply_closure \(room_id=\? AND in_reply_to=\? AND sender_membership_id=\?\)/);
+  }
+});
+
+for(const legacy of [false,true])test(`第 ${legacy?5:6} 版审批巡检先找键范围，再读对应消息`,t=>{
+  const {store,c,x}=fixture(t,{},undefined,legacy),pair=store.pair(c.id,x.id),db=(store as any).db as DatabaseSync;
+  const body='需要批准\0的正文',message=store.accept(pair,x,body,'approval'),other=store.accept(pair,x,'其他消息','null-approval');
+  const approval={receivedAt:Date.now(),durationVerified:true,scope:'fixture',noticeIds:[]};
+  store.setSetting('unrelatedApproval:'+message.id,approval);
+  store.setSetting('claudeApproval:missing-message',approval);
+  store.setSetting('claudeApproval:'+other.id,null);
+  const prepare=db.prepare.bind(db),queries:string[]=[];
+  t.mock.method(db,'prepare',(sql:string)=>{queries.push(sql);return prepare(sql);});
+  assert.deepEqual(store.inboundApprovals(),[]);
+  const sql=queries.find(sql=>sql.includes('s.value AS approval'));assert.ok(sql);
+  const plan=prepare('EXPLAIN QUERY PLAN '+sql).all('claudeApproval:'.length+1,'claudeApproval:','claudeApproval;')
+    .map(row=>row.detail).join('\n');
+  assert.match(plan,/^SEARCH s USING INDEX .*\(key>\? AND key<\?\)/);
+  assert.doesNotMatch(plan,/\bSCAN (?:m|d|room_messages|message_recipients)\b/);
+  store.setSetting('claudeApproval:'+message.id,approval);
+  assert.deepEqual(store.inboundApprovals(),[{message,approval}]);
+});
+
+test('房间投递异常只从当前收件代次计算一次已读水位',t=>{
+  const {store,c,x}=fixture(t),ledger=store.rooms,room=ledger.create([c.id,x.id]),db=(store as any).db as DatabaseSync;
+  const member=ledger.membership(room.id,x.id)!;
+  const send=(senderId:string,recipient:string,callId:string,state:'unknown'|'runtimeQueued'|'contextObserved')=>{
+    const message=ledger.accept({roomId:room.id,expectedRevision:room.revision,senderId,callId,body:'投递',
+      addressees:[{peerId:recipient,replyRequired:false}]}).message;
+    ledger.transition(ledger.deliveryFor(message.id,recipient)!,state);
+    return message;
+  };
+  const expired=send(c.id,x.id,'old-unknown','unknown');
+  const queued=send(c.id,x.id,'still-queued','runtimeQueued');
+  send(c.id,x.id,'seen','contextObserved');
+  const recent=send(c.id,x.id,'recent-unknown','unknown');
+  send(x.id,c.id,'reverse','contextObserved');
+  const prepare=db.prepare.bind(db),queries:string[]=[];
+  t.mock.method(db,'prepare',(sql:string)=>{queries.push(sql);return prepare(sql);});
+  assert.deepEqual(store.deliveryIssueFacts(room.id,x.id).map(message=>message.id),[queued.id,recent.id]);
+  assert.equal(ledger.deliveryFor(expired.id,x.id)?.state,'unknown');
+  const sql=queries.find(sql=>sql.includes('SELECT MAX(history.accepted_order)'));assert.ok(sql);
+  const plan=prepare('EXPLAIN QUERY PLAN '+sql).all(member.id,member.id).map(row=>row.detail).join('\n');
+  assert.match(plan,/SCALAR SUBQUERY/);
+  assert.doesNotMatch(plan,/CORRELATED SCALAR SUBQUERY/);
+});

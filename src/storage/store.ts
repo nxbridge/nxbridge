@@ -837,11 +837,12 @@ export class Store {
   }
   deliveryIssueFacts(pairId:string,recipient:string):MessageFacts[]{
     const member=this.cooperationFor(recipient);
+
     if(member?.id===pairId&&member.kind==='room'&&member.membershipId)return statement(this.db,
       'SELECT '+pairRoomMessageColumns+roomDeliverySource+
       " WHERE d.membership_id=? AND (d.eligibility='ready' AND d.state IN ('accepted','sending','runtimeQueued','held') OR "+
-      "d.state IN ('unknown','refused','expired') AND m.accepted_order>COALESCE((SELECT MAX(history.accepted_order) FROM message_recipients seen JOIN room_messages history ON history.id=seen.message_id WHERE seen.membership_id=d.membership_id AND seen.state IN ('contextObserved','responded')),0))"+
-      ' ORDER BY m.accepted_order').all(member.membershipId).map(factsFrom);
+      "d.state IN ('unknown','refused','expired') AND m.accepted_order>COALESCE((SELECT MAX(history.accepted_order) FROM message_recipients seen JOIN room_messages history ON history.id=seen.message_id WHERE seen.membership_id=? AND seen.state IN ('contextObserved','responded')),0))"+
+      ' ORDER BY m.accepted_order').all(member.membershipId,member.membershipId).map(factsFrom);
     return deliveryIssueRows(this.db,pairId,recipient).map(factsFrom);
   }
   recycleDeliveryFacts(pairId:string,recipient:string):MessageFacts[]{
@@ -1003,7 +1004,16 @@ export class Store {
   firstPendingId(peerId:string):string|undefined{return statement(this.db,'SELECT m.id'+this.pendingPairSource+' AND m.recipient=? ORDER BY m.rowid LIMIT 1').get(peerId)?.id as string|undefined;}
 
   pendingMessage(facts:PendingMessageFacts):Message|undefined{const row=statement(this.db,'SELECT '+joinedMessageFields+this.pendingPairSource+' AND m.id=? AND m.pair_id=? AND m.recipient=? AND m.attempts=?').get(facts.id,facts.pairId,facts.to,facts.attempts);return row?messageFrom(row):undefined;}
-  inboundApprovals():{message:Message;approval:NativeApproval}[]{return statement(this.db,'SELECT '+joinedMessageFields+",s.value AS approval FROM settings s JOIN messages m ON s.key='claudeApproval:'||m.id WHERE s.value<>'null'").all().flatMap(row=>{const approval=this.decode<NativeApproval>('inbound_approval',String(row.id),String(row.approval));return approval?[{message:messageFrom(row),approval}]:[];});}
+  inboundApprovals():{message:Message;approval:NativeApproval}[]{
+    const family='claudeApproval',[lower,upper]=familyRange(family);
+
+    return statement(this.db,'SELECT '+joinedMessageFields+`,s.value AS approval FROM settings s
+      CROSS JOIN messages m ON m.id=substr(s.key,?) WHERE s.key>=? AND s.key<? AND s.value<>'null'`)
+      .all(lower.length+1,lower,upper).flatMap(row=>{
+        const approval=this.decode<NativeApproval>('inbound_approval',String(row.id),String(row.approval));
+        return approval?[{message:messageFrom(row),approval}]:[];
+      });
+  }
   pendingCount(peerId?:string):number{return Number(statement(this.db,'SELECT count(*) AS n'+this.pendingPairSource+(peerId?' AND m.recipient=?':'')).get(...(peerId?[peerId]:[]))!.n);}
   unsettledDeliveryFacts(pairId:string,senderId:string):{id:string;state:string}[]{return statement(this.db,"SELECT id,state FROM messages WHERE pair_id=? AND sender=? AND state IN ('accepted','sending','runtimeQueued','held','unknown') ORDER BY id").all(pairId,senderId).map(row=>({id:row.id as string,state:row.state as string}));}
   claim(id:string):boolean{

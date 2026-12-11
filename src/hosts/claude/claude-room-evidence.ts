@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {lstat,open,realpath,type FileHandle} from 'node:fs/promises';
+import {lstat,open,realpath,stat as pathStat,type FileHandle} from 'node:fs/promises';
 import type {BigIntStats} from 'node:fs';
 import path from 'node:path';
 import {ProjectedJsonLines} from '../../shared/projected-json-lines.js';
@@ -195,24 +195,42 @@ function framing(cursor:ClaudeReceiptCursor,offset:number,skipPrefix:boolean):vo
 }
 
 interface NativeTranscript {handle:FileHandle;stat:BigIntStats;identity:string;size:number;current:()=>Promise<boolean>}
+const pathKey=(file:string)=>process.platform==='win32'?file.toLowerCase():file;
+const generation=(stat:BigIntStats)=>[stat.dev,stat.ino,stat.birthtimeNs].join(':');
+
+async function receiptDirectory(location:string):Promise<{file:string;identity:string}|undefined>{
+  const file=await realpath(location),stat=await pathStat(file,{bigint:true});
+  if(stat.isDirectory())return{file,identity:[pathKey(file),generation(stat)].join('\0')};
+}
+
+
+async function receiptSource(configHome:string):Promise<{root:string;identity:string}|undefined>{
+  const home=await receiptDirectory(configHome);
+  if(!home)return;
+  const projects=await receiptDirectory(path.join(home.file,'projects'));
+  if(projects)return{root:projects.file,identity:[home.identity,projects.identity].join('\0')};
+}
+
 async function withTranscript<T>(transcript:string,configHome:string,sessionId:string,read:(native:NativeTranscript)=>Promise<T>):Promise<T|undefined>{
     if(!path.isAbsolute(transcript)||!path.isAbsolute(configHome)||path.basename(transcript)!==sessionId+'.jsonl')return;
-    const home=await realpath(configHome),projects=path.join(home,'projects');
-    const root=await realpath(projects);
-    if(path.relative(projects,root))return;
-    const file=await realpath(transcript),relative=path.relative(root,file);
+    const source=await receiptSource(configHome);
+    if(!source)return;
+    const file=await realpath(transcript),relative=path.relative(source.root,file);
     if(!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))return;
     const site=await lstat(transcript,{bigint:true});
     if(!site.isFile())return;
     const handle=await open(file,'r');
     try{
       const stat=await handle.stat({bigint:true});
-      if(!stat.isFile()||stat.ino!==site.ino||stat.dev!==site.dev||stat.birthtimeNs!==site.birthtimeNs||stat.size>BigInt(Number.MAX_SAFE_INTEGER))return;
-      const identity=[file,stat.dev,stat.ino,stat.birthtimeNs].join('\0'),size=Number(stat.size);
+      const version=generation(stat);
+      if(!stat.isFile()||version!==generation(site)||stat.size>BigInt(Number.MAX_SAFE_INTEGER))return;
+      const identity=[source.identity,pathKey(file),version].join('\0'),size=Number(stat.size);
       return await read({handle,stat,identity,size,current:async()=>{
         const last=await lstat(transcript,{bigint:true});
-        return last.isFile()&&last.ino===stat.ino&&last.dev===stat.dev&&last.birthtimeNs===stat.birthtimeNs&&last.size>=stat.size&&
-          (last.size!==stat.size||last.mtimeNs===stat.mtimeNs)&&await realpath(transcript)===file;
+        if(!last.isFile()||generation(last)!==version||last.size<stat.size||last.size===stat.size&&last.mtimeNs!==stat.mtimeNs||
+          pathKey(await realpath(transcript))!==pathKey(file))return false;
+
+        return (await receiptSource(configHome))?.identity===source.identity;
       }});
     }finally{await handle.close();}
 }

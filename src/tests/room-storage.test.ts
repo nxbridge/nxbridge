@@ -69,6 +69,7 @@ test('只有协调器升级现有账本，配对历史、原始字节、回执�
   assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='rooms'").get(),undefined);
   const store=current=Store.openBroker(file);
   assert.equal(version(),6);assert.equal(bytes(),before);
+  assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='room_reply_closure'").get());
   assert.deepEqual(store.pairById(old.id),{...old,archived:true});
   assert.deepEqual(store.pairFor(x.id),pair);
   assert.equal(store.message(archivedMessage.id).body,archivedMessage.body);
@@ -102,12 +103,15 @@ test('写入升级标记失败时回滚整个第 6 版变更，可继续使用�
   const after=resumed.accept(pair,x,'旧协调器仍可写入','two');resumed.close();
   db.exec('DROP TRIGGER interrupt_room_migration');
   Store.openBroker(file).close();
-  db.exec('DROP INDEX room_recipient_state');
+  db.exec('DROP INDEX room_recipient_state; DROP INDEX room_reply_closure');
   const cleanupOnly=Store.openMaintenance(file);
   assert.deepEqual(cleanupOnly.messagesFor(pair.id).map(m=>m.id),[before.id,after.id]);cleanupOnly.close();
   assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='room_recipient_state'").get(),undefined);
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='room_reply_closure'").get(),undefined);
   const reopened=current=Store.openBroker(file);
   assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='room_recipient_state'").get());
+  assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='room_reply_closure'").get());
+  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version,6);
   assert.equal(reopened.setting('roomSchemaMigrated'),true);
   assert.deepEqual(reopened.messagesFor(pair.id).map(m=>m.id),[before.id,after.id]);
 });
