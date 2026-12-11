@@ -33,7 +33,7 @@ import {requireExternalTerminal,terminalOriginSchema} from '../hosts/user-origin
 import type {RpcClient} from '../ipc/rpc.js';
 import {processIdentity} from '../process/process.js';
 import {atomicJson} from '../shared/files.js';
-import {DeliveryError} from '../shared/errors.js';
+import {BridgeError,DeliveryError} from '../shared/errors.js';
 import type {RoomFormationChoice,RoomFormationForm,RoomFormationPlan,RoomFormationReceipt} from '../shared/room-formation.js';
 import type {RoomDelivery} from '../shared/room-model.js';
 import {Store} from '../storage/store.js';
@@ -203,6 +203,85 @@ test('核验前可选择无关的现有窗口，旧调用重试和取消只结�
   assert.deepEqual(f.store.rooms.history(receipt.room_id),[]);
 });
 
+for(const implicit of ['never','on-demand'] as const)test('核验到期后按当前策略另选组队，取消和确认各自结算新调用：'+implicit,async t=>{
+  const f=await setup(t,'claude'),lineage=lineageFixture(f),target=f.foregroundCodex('明确选择的 Codex');
+  f.config.implicit=implicit;
+  if(implicit==='on-demand')f.config.agyRooms=false;
+  const live=await f.broker.dispatch('register',lineage.next) as Peer;
+  const old={actor:f.actor(live,'先等待原关系'),message:'原草稿'};
+  const held=await f.broker.dispatch('send',old) as {status:string;proof_deadline:number};
+  assert.equal(held.status,'lineage_held');
+  t.mock.timers.enable({apis:['Date'],now:held.proof_deadline+1});
+  const service=(f.broker as unknown as {roomFormation:RoomFormationService}).roomFormation;
+  const formation=service.formation as unknown as {ports:{authorizeNative(...args:unknown[]):void}};
+  t.mock.method(formation.ports,'authorizeNative',()=>{});
+  const prepare=async(callId:string)=>{
+    const request={actor:{...f.actor(live,callId),formationCapability:2 as const},message:callId};
+    const result=await f.broker.dispatch('send',request) as {status:string;plan:RoomFormationPlan};
+    assert.equal(result.status,'formation_required');
+    assert.equal(result.plan.status,'pending');
+    const slot=result.plan.slots.find(slot=>slot.host==='codex')!;
+    assert.equal(slot.mode,'choose');
+    assert.deepEqual(slot.candidates.map(candidate=>candidate.kind),implicit==='never'?['attach']:['attach','new']);
+    if(implicit==='never')assert.ok(result.plan.slots.every(item=>item.candidates.every(candidate=>candidate.kind!=='new')));
+    const form=await f.broker.dispatch('room.formation.form',{actor:request.actor,plan_id:result.plan.plan_id,version:result.plan.version,source:'mod'}) as RoomFormationForm;
+    return{request,slot,ref:{actor:request.actor,plan_id:result.plan.plan_id,version:result.plan.version,lease_id:form.lease_id,source:'mod'}};
+  };
+  const cancelled=await prepare('另选后取消');
+  const {version:_cancelledVersion,...cancelRef}=cancelled.ref;
+  assert.equal((await f.broker.dispatch('room.formation.cancel',cancelRef) as RoomFormationPlan).status,'cancelled');
+  assert.equal((await f.broker.dispatch('send',cancelled.request) as {plan:RoomFormationPlan}).plan.status,'cancelled');
+  assert.equal(f.store.messages().length,0);
+  assert.equal(lineage.recovery.status(live.id)?.state,'needs_choice');
+  const picked=await prepare('另选后发送');
+  const choice={...picked.ref,selections:{codex:picked.slot.candidates.find(candidate=>candidate.kind==='attach')!.key}};
+  const receipt=await f.broker.dispatch('room.formation.commit',choice) as RoomFormationReceipt;
+  assert.equal(f.store.cooperationFor(target.id)?.id,receipt.room_id);
+  assert.equal(f.store.rooms.message(receipt.draft_message_id!)?.body,picked.request.message);
+  assert.equal((await f.broker.dispatch('send',picked.request) as {message_id:string}).message_id,receipt.draft_message_id);
+  await assert.rejects(f.broker.dispatch('send',old),{code:'selection_expired'});
+  assert.equal(f.store.cooperationFor(lineage.previous.id)?.id,lineage.pair.id);
+  assert.equal(f.store.rooms.history(receipt.room_id).length,1);
+  assert.equal(f.codex.created.length,0);
+});
+
+for(const phase of ['confirm','queued'] as const)test('关闭隐式创建后续接方案停止新建后台：'+phase,async t=>{
+  const f=await setup(t,'claude'),lineage=lineageFixture(f);
+  f.config.implicit='on-demand';f.config.agyRooms=false;
+  const live=await f.broker.dispatch('register',lineage.next) as Peer;
+  const held=await f.broker.dispatch('send',{actor:f.actor(live,'核验之前'),message:'等待原搭档'}) as {proof_deadline:number};
+  t.mock.timers.enable({apis:['Date'],now:held.proof_deadline+1});
+  const actor={...f.actor(live,'等待新后台'),formationCapability:2 as const};
+  const service=(f.broker as unknown as {roomFormation:RoomFormationService}).roomFormation;
+  const formation=service.formation as unknown as {ports:{authorizeNative(...args:unknown[]):void;rulesAdopted(peer:Peer):boolean;rulesHold(peer:Peer):{code:string;automatic:true}}};
+  t.mock.method(formation.ports,'authorizeNative',async(_actor:unknown,_proof:unknown,operation:string)=>{
+    if(phase==='confirm'&&operation==='commit')f.config.implicit='never';
+  });
+  let adopted=phase!=='queued';
+  if(!adopted){
+    t.mock.method(formation.ports,'rulesAdopted',()=>adopted);
+    t.mock.method(formation.ports,'rulesHold',()=>({code:'waiting_rules',automatic:true}));
+  }
+  const {plan}=await f.broker.dispatch('send',{actor,message:'等待明确选择的新后台'}) as {plan:RoomFormationPlan};
+  const slot=plan.slots.find(item=>item.host==='codex')!;
+  assert.equal(slot.mode,'choose');
+  const choice=slot.candidates.find(candidate=>candidate.kind==='new')!;
+  const {lease_id}=await f.broker.dispatch('room.formation.form',{actor,plan_id:plan.plan_id,version:plan.version,source:'mod'}) as RoomFormationForm;
+  const commit={actor,plan_id:plan.plan_id,version:plan.version,lease_id,selections:{codex:choice.key},source:'mod'};
+  if(phase==='confirm')await assert.rejects(f.broker.dispatch('room.formation.commit',commit),{code:'formation_changed'});
+  else{
+    assert.equal((await f.broker.dispatch('room.formation.commit',commit) as RoomFormationPlan).status,'queued');
+    f.config.implicit='never';adopted=true;
+    await service.formation.advance(()=>true);
+    const result=await f.broker.dispatch('room.formation.commit',commit) as RoomFormationPlan;
+    assert.equal(result.status,'blocked');assert.equal(result.reason_code,'formation_changed');
+  }
+  assert.equal(f.store.cooperationFor(live.id),undefined);
+  assert.equal(f.store.rooms.activeGroups().length,0);
+  assert.equal(f.store.messages().length,0);
+  assert.equal(f.codex.created.length,0);
+});
+
 test('续接核验在五分钟内仅给模型事实，之后原生状态栏给出待选择提示',async t=>{
   const f=await setup(t,'claude'),lineage=lineageFixture(f);
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
@@ -285,6 +364,100 @@ for(const replace of [false,true])test('待核验时可直接指定两个活窗�
   assert.equal(f.store.pairFor(lineage.previous.id)?.id,lineage.pair.id);
   await assert.rejects(f.broker.dispatch('send',request),{code:'selection_expired'});
   assert.deepEqual(f.store.messages(),[]);
+});
+
+for(const paired of [false,true])test('待核验时可明确指定原有托管成员：已有配对='+paired,async t=>{
+  const f=await setup(t,'claude'),lineage=lineageFixture(f);
+  const target=f.store.register(registration('codex','managed-original',{cwd:f.home}));
+  f.store.updatePeer(target.id,{owner:'nxbridge'});
+  f.store.saveEndpoint({...f.store.endpoint(target.id)!,configHome:f.home});
+  f.store.pair(lineage.previous.id,target.id,true);
+  const originalPair=f.store.pairFor(target.id)!;
+  if(!paired){
+    f.store.unpair(originalPair.id,{reason:'broker_shutdown'});
+    f.store.updatePeer(target.id,{state:'offline'});
+    f.store.deactivate(target.id);
+    const sessions=path.join(f.home,'sessions');
+    mkdirSync(sessions,{recursive:true});
+    atomicJson(path.join(sessions,target.sessionId+'.jsonl'),{type:'session_meta',payload:{id:target.sessionId,cwd:f.home}});
+    t.mock.method(lifecycle(f.broker),'prepare',async (peer:Peer)=>f.store.peer(peer.id));
+  }
+  const live=await f.broker.dispatch('register',lineage.next) as Peer;
+  const old={actor:f.actor(live,'早先草稿'),message:'原草稿'};
+  const held=await f.broker.dispatch('send',old) as {status:string};
+  assert.equal(held.status,'lineage_held');
+  const args={claude:live.id,codex:target.id};
+  if(paired)await assert.rejects(f.broker.dispatch('pair',args),{code:'pair_exists'});
+  const result=await f.broker.dispatch('pair',{...args,replace:paired}) as {id:string;codex:string};
+  assert.equal(result.codex,target.id);
+  assert.notEqual(result.id,originalPair.id);
+  assert.equal(f.store.pairFor(live.id)?.id,result.id);
+  assert.equal(f.store.peer(target.id).sessionId,target.sessionId);
+  await assert.rejects(f.broker.dispatch('send',old),{code:'selection_expired'});
+  assert.equal(f.store.messages().length,0);
+  assert.equal(f.codex.created.length,0);
+});
+
+test('替换离线托管成员时先核验原历史和持有者，失败保留双方配对',async t=>{
+  const f=await setup(t,'claude'),target=f.add('codex','offline-managed'),prior=f.add('codex','当前搭档');
+  const other=f.store.register(registration('claude','另一端',{cwd:f.home}));
+  f.store.updatePeer(target.id,{owner:'nxbridge',state:'offline'});
+  f.store.deactivate(target.id);
+  const a=f.store.pair(f.origin.id,prior.id),b=f.store.pair(other.id,target.id);
+  const old=f.store.accept(b,other,'原消息','offline-before-replace');
+  const args={claude:f.origin.id,codex:target.id,replace:true};
+  await assert.rejects(f.broker.dispatch('pair',args),{code:'pair_restore_unavailable'});
+  const sessions=path.join(f.home,'sessions');
+  mkdirSync(sessions,{recursive:true});
+  atomicJson(path.join(sessions,target.sessionId+'.jsonl'),{type:'session_meta',payload:{id:target.sessionId,cwd:f.home}});
+  let verdict:'occupied'|'changed'|'verified'='occupied';
+  t.mock.method(lifecycle(f.broker),'assertNoLiveSessionHolder',async()=>{
+    if(verdict==='occupied')throw new BridgeError('foreground_active','会话仍受占用');
+    if(verdict==='changed')f.store.updatePeer(target.id,{sessionId:'changed-during-check'});
+  });
+  const restore=t.mock.method(lifecycle(f.broker),'prepare',async(peer:Peer)=>f.store.peer(peer.id));
+  await assert.rejects(f.broker.dispatch('pair',args),{code:'foreground_active'});
+  verdict='changed';
+  await assert.rejects(f.broker.dispatch('pair',args),{code:'context_changed'});
+  assert.equal(f.store.pairFor(f.origin.id)?.id,a.id);
+  assert.equal(f.store.pairFor(target.id)?.id,b.id);
+  assert.equal(f.store.message(old.id).state,'accepted');
+  assert.equal(restore.mock.callCount(),0);
+  f.store.updatePeer(target.id,{sessionId:target.sessionId});
+  verdict='verified';
+  const result=await f.broker.dispatch('pair',args) as {id:string;restored_members:{member_id:string}[]};
+  assert.equal(f.store.pairFor(target.id)?.id,result.id);
+  assert.deepEqual(result.restored_members.map(member=>member.member_id),[target.id]);
+  assert.equal(restore.mock.calls[0]?.arguments[0].id,target.id);
+});
+
+for(const entry of ['form','ids'] as const)test('显式选择的后台配对跨续接退出和恢复扫描保留：'+entry,async t=>{
+  const f=await setup(t,'claude'),lineage=lineageFixture(f);
+  f.config.implicit='on-demand';
+  const live=await f.broker.dispatch('register',lineage.next) as Peer;
+  const frozen={actor:f.actor(live,'冻结旧稿',false),message:'只随原配对恢复'};
+  const held=await f.broker.dispatch('send',frozen) as {proof_deadline:number};
+  t.mock.timers.enable({apis:['Date'],now:held.proof_deadline+1});
+  if(entry==='form'){
+    const actor=f.actor(live,'人工新建',false);
+    const choice=await f.broker.dispatch('send',{actor,message:'发给明确选择的后台'}) as {selection_id:string};
+    await f.broker.dispatch('pair.selection.commit',{actor,selection_id:choice.selection_id,action:'create'});
+  }else{
+    const target=f.add('codex','explicit-managed');
+    f.store.updatePeer(target.id,{owner:'nxbridge'});
+    await f.broker.dispatch('pair',{claude:live.id,codex:target.id});
+  }
+  const chosen=f.store.pairFor(live.id)!;
+  assert.equal(f.store.peer(chosen.codex).owner,'nxbridge');
+  lineage.changeState('dead');t.mock.timers.tick(5001);
+  await lineage.recovery.retry(()=>assert.fail('选择已结算，冻结草稿不得改投'));
+  await lineage.recovery.reconcileBindingsAtStartup();
+  await f.broker.dispatch('register',lineage.next);
+  assert.equal(lineage.recovery.continuationRepair(live.id),undefined);
+  assert.equal(lineage.recovery.status(live.id),undefined);
+  assert.equal(f.store.pairFor(live.id)?.id,chosen.id);
+  assert.equal(f.store.pairFor(lineage.previous.id)?.id,lineage.pair.id);
+  await assert.rejects(f.broker.dispatch('send',frozen),{code:'selection_expired'});
 });
 
 test('待核验时明确指定 replace 可改配已核验的窗口，保留被换下的成员和消息',async t=>{
@@ -397,10 +570,24 @@ for(const timing of ['confirm','queued'] as const)test('已有首信草稿时不
   assert.equal(f.store.cooperationFor(target.id),undefined);
   assert.equal(f.store.rooms.list().length,1);
   assert.deepEqual(f.store.messages(),[]);
+  const status=lineage.recovery.status(live.id)!;
+  assert.equal(status.state,'verifying');
+  t.mock.timers.enable({apis:['Date'],now:status.proofDeadline!+1});
+  if(timing==='queued'){
+    const fresh={actor:{...actor,callId:'从待核验进入新选择'},message:'只属于新选择'};
+    const next=await f.broker.dispatch('send',fresh) as {plan:RoomFormationPlan};
+    assert.notEqual(next.plan.plan_id,plan.plan_id);
+    const old=await f.broker.dispatch('room.formation.get',{actor,plan_id:plan.plan_id}) as RoomFormationPlan;
+    assert.equal(old.status,'blocked');
+    const nextForm=await f.broker.dispatch('room.formation.form',{actor:fresh.actor,plan_id:next.plan.plan_id,version:next.plan.version,source:'mod'}) as RoomFormationForm;
+    await f.broker.dispatch('room.formation.cancel',{actor:fresh.actor,plan_id:next.plan.plan_id,lease_id:nextForm.lease_id,source:'mod'});
+  }
+  const pair=await f.broker.dispatch('pair',{claude:live.id,codex:target.id}) as {id:string};
+  assert.equal((await f.broker.dispatch('room.formation.get',{actor,plan_id:plan.plan_id}) as RoomFormationPlan).status,current.status);
+  assert.deepEqual(f.store.rooms.history(pair.id),[]);
   const cancel=timing==='queued'?await f.broker.dispatch('room.formation.form',{actor,plan_id:plan.plan_id,version:plan.version,source:'mod'}) as RoomFormationForm:form;
   assert.equal((await f.broker.dispatch('room.formation.cancel',{actor,plan_id:plan.plan_id,lease_id:cancel.lease_id,source:'mod'}) as RoomFormationPlan).status,'cancelled');
-  const pair=await f.broker.dispatch('pair',{claude:live.id,codex:target.id}) as {id:string};
-  t.mock.timers.enable({apis:['Date'],now:Date.now()+21*60000});
+  t.mock.timers.tick(21*60000);
   f.store.selections.maintain();
   await assert.rejects(f.broker.dispatch('send',request),{code:'formation_changed'});
   await f.broker.dispatch('send',{actor:{...actor,callId:'新调用'},message:'新发给这个搭档'});
@@ -1125,8 +1312,8 @@ test('待确认的原生组房间计划阻止旧选择、配对码、命令行�
 test('尚未组成协作关系时，点名提问也不能创建或配对后台',async t=>{
   const f=await setup(t);
   const actor=f.actor(f.origin,'首次提问',false);
-  for(const method of ['question.peer','question.create'])
-    await assert.rejects(f.broker.dispatch(method,{actor,to:'claude',questions:[]}),{code:'not_paired'});
+  for(const [method,code] of [['question.peer','room_respondent_required'],['question.create','not_paired']] as const)
+    await assert.rejects(f.broker.dispatch(method,{actor,to:'claude',questions:[]}),{code});
   assert.deepEqual(f.store.rooms.list(),[]);
   assert.deepEqual(f.store.messages(),[]);
   assert.equal(f.store.peers().length,1);

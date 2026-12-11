@@ -19,6 +19,7 @@ import { hostingRecord, hostingStatus, writeHosting } from '../recovery/session-
 import {pairLoss,type PairLoss} from './pair-loss.js';
 import {requireMemberEnabled} from '../member-control.js';
 import {formationLaunchPending} from '../rooms/formation-activation.js';
+import {explicitPairChoiceKey} from '../../storage/settings.js';
 
 export interface SendIntent {actor:Actor;message:string;to?:string|string[];in_reply_to?:string;auto_reply_to?:string;auto_reply_text?:string;reply_expected?:boolean;close_topic?:boolean;image_refs?:string[];intent?:'progress';roomRequestKey?:string;resolves?:string[];required_responders?:string[]}
 
@@ -46,14 +47,16 @@ interface Selection {
   launchPrecondition?:{code:string;message:string};
   lineageRouteRejection?:{code:string;message:string};
   attachOnly?:true;
+  recoveryChoice?:string;
 }
 export interface SelectionChoice {selection_id:string;key?:string;action?:'choose'|'create'|'cancel'|'unpair'|'adopt'|'wait';model?:string;effort?:string|number;serviceTier?:string}
 
 const lineage=(reason:Selection['reason'])=>reason==='lineage_unverified'||reason==='lineage_choice';
+const recoverySelection="(COALESCE(json_extract(data,'$.reason'),'') IN ('lineage_unverified','lineage_choice') OR COALESCE(json_type(data,'$.recoveryChoice'),'')='text')";
 export const LINEAGE_DRAFT_HELD='这个窗口之前的搭档状态正在核验，消息已保存，核验完成后自动接着发送，不用重发。';
 
 const codeEligible=(epoch:Selection['epoch'],reason:Selection['reason'])=>!!epoch&&(!reason||reason==='bootstrap_required');
-const publicCode=(selection:Selection)=>selection.status==='pending'&&codeEligible(selection.epoch,selection.reason)?selection.code:null;
+const publicCode=(selection:Selection)=>selection.status==='pending'&&!selection.recoveryChoice&&codeEligible(selection.epoch,selection.reason)?selection.code:null;
 const invalidCode=()=>new BridgeError('pairing_code_invalid','配对码无效或已过期。回到发起配对的窗口重新发送消息，可以拿到新的配对码。');
 
 
@@ -78,21 +81,27 @@ export class PairSelections {
   private validate(s:Selection,actor:Actor):Peer{
     const peer=this.store.resolve(actor),epoch=peer&&this.store.bindings.current(peer.id)?.epoch;
     if(!peer||peer.id!==s.peerId||peer.sessionId!==s.sessionId||epoch!==s.epoch)throw new BridgeError('selection_expired','发起窗口的对话已改变，原选择失效。');
-    if((s.status==='expired'||s.expiresAt<=Date.now())&&!lineage(s.reason))throw new BridgeError('selection_expired','选择已过期，请重新发送消息。');
+    if((s.status==='expired'||s.expiresAt<=Date.now())&&!lineage(s.reason)&&!(s.recoveryChoice&&s.receipt))throw new BridgeError('selection_expired','选择已过期，请重新发送消息。');
     if(s.status==='pending'&&!lineage(s.reason)&&this.store.cooperationFor(peer.id)?.id!==s.currentPairId)throw new BridgeError('selection_expired','当前搭档已经改变，请重新打开选择。');
     if(s.status==='pending'&&s.reason==='pair_lost'&&pairLoss(this.store,peer)?.id!==s.lossId)throw new BridgeError('selection_expired','配对解除记录已经改变，请重新选择。');
     return peer;
   }
   maintain():void{this.sweep();}
   pending(peerId:string,sessionId:string):boolean{return!!statement(this.db,"SELECT 1 FROM pair_selections WHERE peer_id=? AND status='pending' AND expires_at>? AND json_extract(data,'$.sessionId')=? AND "+legacySelectionRow+' LIMIT 1').get(peerId,Date.now(),sessionId);}
+  hasDraft(peer:Peer,actor:Actor):boolean{
+    const epoch=this.store.bindings.current(peer.id)?.epoch,callKey=JSON.stringify([peer.id,epoch??actor.sessionId,actor.callId]);
+    return !!statement(this.db,"SELECT 1 FROM pair_selections WHERE call_key=? AND json_type(data,'$.draft')='object' AND "+legacySelectionRow).get(callKey);
+  }
   committed(actor:Actor,id:string):boolean{const selection=this.get(id);this.validate(selection,actor);return selection.status==='committed';}
   lineageControl(actor:Actor,id:string,action?:string):boolean{
     const row=statement(this.db,`SELECT data FROM pair_selections WHERE id=? AND ${legacySelectionRow}
-      AND json_extract(data,'$.reason') IN ('lineage_unverified','lineage_choice')`).get(id);
+      AND ${recoverySelection}`).get(id);
     if(!row)return false;
     const selection=JSON.parse(row.data as string) as Selection;
     this.validate(selection,actor);
-    return action==='cancel'||selection.receipt!==undefined;
+    if(action==='cancel'||selection.status==='cancelled')return true;
+    const receipt=selection.receipt as {pair_id?:string}|undefined;
+    return !!receipt&&(!selection.recoveryChoice||receipt.pair_id!==this.store.pairFor(selection.peerId)?.id);
   }
   private sweep():void{
     statement(this.db,"UPDATE pair_selections SET status='expired',data=json_set(data,'$.status','expired') WHERE status='pending' AND expires_at<=? AND "+legacySelectionRow).run(Date.now());
@@ -100,7 +109,7 @@ export class PairSelections {
     statement(this.db,`DELETE FROM pair_selections WHERE expires_at<? AND ((NOT (${legacySelectionRow})
       AND (status NOT IN ('queued','blocked') OR (status='blocked' AND json_extract(data,'$.reasonCode') IN ('formation_origin_changed','stale_context'))))
       OR (${legacySelectionRow} AND status!='pending'
-      AND NOT (COALESCE(json_extract(data,'$.reason'),'') IN ('lineage_unverified','lineage_choice') AND COALESCE(json_type(data,'$.draft'),'')='object'
+      AND NOT (${recoverySelection} AND COALESCE(json_type(data,'$.draft'),'')='object'
         AND EXISTS (SELECT 1 FROM window_bindings b WHERE b.peer_id=pair_selections.peer_id AND b.active=1
           AND json_extract(b.data,'$.sessionId')=json_extract(pair_selections.data,'$.sessionId')
           AND json_extract(b.data,'$.epoch')=json_extract(pair_selections.data,'$.epoch')))))
@@ -154,14 +163,14 @@ export class PairSelections {
     });
   }
   refresh(actor:Actor,id:string,config:BridgeConfig):unknown{
-    return this.store.transaction(()=>{const s=this.get(id),peer=this.validate(s,actor);if(s.status!=='pending')throw new BridgeError('selection_expired','原选择已经结束。');s.candidates=this.candidates(peer).filter(candidate=>!s.attachOnly||this.liveAttachCandidate(candidate));this.save(s);return this.view(actor,id,config);});
+    return this.store.transaction(()=>{const s=this.get(id),peer=this.validate(s,actor);if(s.status!=='pending')throw new BridgeError('selection_expired','原选择已经结束。');s.candidates=this.candidates(peer).filter(candidate=>!(s.attachOnly||s.recoveryChoice)||this.liveAttachCandidate(candidate));this.save(s);return this.view(actor,id,config);});
   }
   automaticDraft(actor:Actor,id:string,config:BridgeConfig):SendIntent|undefined{
     const selection=this.get(id),peer=this.validate(selection,actor);
     return this.liveAutomaticDraft(selection,peer,config);
   }
   private liveAutomaticDraft(selection:Selection,peer:Peer,config:BridgeConfig):SendIntent|undefined{
-    if(config.implicit==='never'||selection.status!=='pending'||!selection.draft||selection.currentPairId||selection.reason&&!['bootstrap_required','launch_precondition'].includes(selection.reason)||pairLoss(this.store,peer))return;
+    if(config.implicit==='never'||selection.status!=='pending'||!selection.draft||selection.currentPairId||selection.recoveryChoice||selection.reason&&!['bootstrap_required','launch_precondition'].includes(selection.reason)||pairLoss(this.store,peer))return;
     return selection.draft;
   }
   retryLaunchDraft(peer:Peer,actor:Actor,draft:SendIntent,config:BridgeConfig):unknown{
@@ -176,11 +185,11 @@ export class PairSelections {
   }
   replayLineageDraft(peer:Peer,input:SendIntent,config:BridgeConfig,requestKey:()=>string):unknown{
     const epoch=this.store.bindings.current(peer.id)?.epoch;
-    const row=statement(this.db,"SELECT data FROM pair_selections WHERE peer_id=? AND json_extract(data,'$.sessionId')=? AND COALESCE(json_extract(data,'$.epoch'),'')=? AND json_extract(data,'$.draft.actor.callId')=? AND json_extract(data,'$.reason') IN ('lineage_unverified','lineage_choice') AND "+legacySelectionRow)
+    const row=statement(this.db,"SELECT data FROM pair_selections WHERE peer_id=? AND json_extract(data,'$.sessionId')=? AND COALESCE(json_extract(data,'$.epoch'),'')=? AND json_extract(data,'$.draft.actor.callId')=? AND "+recoverySelection+" AND "+legacySelectionRow)
       .get(peer.id,peer.sessionId!,epoch??'',input.actor.callId);
     if(!row)return;
     const selection=JSON.parse(row.data as string) as Selection;
-    if(!lineage(selection.reason)||!selection.draft)return;
+    if(!selection.draft)return;
     if(selection.draft.roomRequestKey?selection.draft.roomRequestKey!==requestKey():
       selection.draft.message!==input.message||selection.draft.in_reply_to!==input.in_reply_to)
       throw new BridgeError('idempotency_conflict','同一次发送不能修改待选消息。');
@@ -191,6 +200,7 @@ export class PairSelections {
     return this.view(input.actor,selection.id,config);
   }
   private provisional(selection:Selection):Peer|undefined{
+    if(selection.recoveryChoice)return;
     const intent=implicitPartner(this.store,selection.peerId);
     if(!intent||intent.sessionId!==selection.sessionId||intent.callId&&selection.draft&&intent.callId!==selection.draft.actor.callId)return;
     const target=this.store.getPeer(intent.peerId);return target?.owner==='nxbridge'&&!this.store.cooperationFor(target.id)?target:undefined;
@@ -326,7 +336,7 @@ export class PairSelections {
     }
     throw new BridgeError('selection_unavailable','有效配对码已满，请稍后重试。');
   }
-  create(peer:Peer,actor:Actor,config:BridgeConfig,draft?:SendIntent,reason?:Selection['reason'],proofDeadline?:number,lineagePairId?:string,lineageMembershipId?:string):unknown{
+  create(peer:Peer,actor:Actor,config:BridgeConfig,draft?:SendIntent,reason?:Selection['reason'],proofDeadline?:number,lineagePairId?:string,lineageMembershipId?:string,recoveryChoice?:string):unknown{
     return this.store.transaction(()=>{
       this.sweep();
       if(draft)validateMessageText(draft.message,!!draft.image_refs?.length);
@@ -337,15 +347,20 @@ export class PairSelections {
         if(s.draft?.message!==draft?.message||s.draft?.in_reply_to!==draft?.in_reply_to||
           (lineage(reason)&&JSON.stringify(s.draft?.image_refs??[])!==JSON.stringify(draft?.image_refs??[])))
           throw new BridgeError('idempotency_conflict','同一次发送不能修改待选消息。');
-        if(draft&&s.draft&&lineage(reason)&&!lineage(s.reason)&&s.status==='pending'){
+        if(draft&&s.draft&&lineage(reason)&&!lineage(s.reason)&&!s.recoveryChoice&&s.status==='pending'){
           s.reason=reason;s.proofDeadline=proofDeadline;s.lineagePairId=lineagePairId;s.lineageMembershipId=lineageMembershipId;this.save(s);
         }
         return this.view(actor,s.id,config);
       }
-      if(!reason?.startsWith('lineage_'))statement(this.db,"UPDATE pair_selections SET status='cancelled',data=json_set(data,'$.status','cancelled') WHERE peer_id=? AND status='pending' AND COALESCE(json_extract(data,'$.reason'),'') NOT LIKE 'lineage_%' AND "+legacySelectionRow).run(peer.id);
-      const id=randomUUID(),code=codeEligible(epoch,reason)?this.allocateCode():id;
-      const current=!draft&&(!reason||reason==='hosting')?this.store.pairFor(peer.id):undefined,loss=pairLossView(this.store,peer),now=Date.now(),s:Selection={id,peerId:peer.id,callKey,sessionId:actor.sessionId,epoch,code,createdAt:now,expiresAt:now+600000,status:'pending',candidates:this.candidates(peer),...(current?{currentPairId:current.id}:{}),...(draft?{draft}:{}),...(reason?{reason}:{}),...(proofDeadline?{proofDeadline}:{}),...(lineagePairId?{lineagePairId}:{}),...(loss?{lossId:loss.id}:{})};
-      if(lineageMembershipId)s.lineageMembershipId=lineageMembershipId;
+      if(!recoveryChoice&&!lineage(reason))statement(this.db,"UPDATE pair_selections SET status='cancelled',data=json_set(data,'$.status','cancelled') WHERE peer_id=? AND status='pending' AND NOT "+recoverySelection+" AND "+legacySelectionRow).run(peer.id);
+      const id=randomUUID(),code=!recoveryChoice&&codeEligible(epoch,reason)?this.allocateCode():id;
+      const current=!draft&&(!reason||reason==='hosting')?this.store.pairFor(peer.id):undefined,now=Date.now();
+      const s:Selection={id,peerId:peer.id,callKey,sessionId:actor.sessionId,epoch,code,createdAt:now,expiresAt:now+600000,status:'pending',
+        candidates:this.candidates(peer),currentPairId:current?.id,draft};
+      if(recoveryChoice){
+        s.recoveryChoice=recoveryChoice;
+        s.candidates=s.candidates.filter(candidate=>this.liveAttachCandidate(candidate));
+      }else Object.assign(s,{reason,proofDeadline,lineagePairId,lineageMembershipId,lossId:pairLossView(this.store,peer)?.id});
       if(reason==='hosting'&&current){const target=this.store.peer(current.codex),hosting=this.hostingView(target);s.hostingTarget={memberId:target.id,sessionId:target.sessionId,home:hosting?.config_home,cwd:target.cwd};}
       this.save(s);return this.view(actor,s.id,config);
     });
@@ -404,6 +419,10 @@ export class PairSelections {
     this.validate(selection,actor);
     return !selection.draft;
   }
+  recoveryChoice(actor:Actor,id:string):string|undefined{
+    const selection=this.get(id);this.validate(selection,actor);
+    return selection.recoveryChoice;
+  }
   inspectForAttach(peer:Peer,actor:Actor,config:BridgeConfig):unknown{
     return this.store.transaction(()=>{
       const view=this.create(peer,actor,config) as {selection_id:string};
@@ -415,7 +434,7 @@ export class PairSelections {
       return this.view(actor,selection.id,config);
     });
   }
-  commit(actor:Actor,choice:SelectionChoice,config:BridgeConfig,send:(intent:SendIntent)=>unknown,admitContinuation?:(members:Peer[])=>void):unknown{
+  commit(actor:Actor,choice:SelectionChoice,config:BridgeConfig,send:(intent:SendIntent)=>unknown,admitContinuation?:(members:Peer[])=>void,admitRecoveryChoice?:(members:Peer[])=>void):unknown{
     return this.store.transaction(()=>{
       const s=this.get(choice.selection_id),peer=this.validate(s,actor);
       if(s.receipt){
@@ -438,6 +457,7 @@ export class PairSelections {
       }
       if(s.reason==='lineage_unverified'&&Date.now()<(s.proofDeadline??0))throw new BridgeError('lineage_unverified',LINEAGE_DRAFT_HELD);
       if(lineage(s.reason))throw new BridgeError('lineage_choice','这个窗口之前的搭档状态无法确认，请用 nxbridge pair 选择要配对的窗口。');
+      if(s.recoveryChoice&&!admitRecoveryChoice)throw new BridgeError('selection_expired','需要重新核验续接选择。');
       if(s.attachOnly&&action!=='choose')throw new BridgeError('lineage_choice','这个窗口之前的搭档状态无法确认，请用 nxbridge pair 选择要配对的窗口。');
       if(this.store.cooperationFor(peer.id)&&!s.currentPairId)throw new BridgeError('selection_expired','当前窗口已有搭档，原选择失效。');
       let target:Peer;
@@ -477,9 +497,10 @@ export class PairSelections {
         if(!current||current.sessionId!==candidate.session_id)throw new BridgeError('selection_expired','候选窗口已经改变，请重新选择。');
         if(candidate.former_partner&&current.owner==='nxbridge'&&!restorableOwnedPartner(this.store,current,partnerConfigHome(this.store,current,loss?.partner_id===current.id?loss.partner_config_home:undefined),true))throw new BridgeError('pair_restore_unavailable','无法核验原会话历史，未新建搭档。请确认原配置目录和会话文件。');
         const fresh=this.candidates(peer).find(c=>c.member_id===current.id);
-        if(!fresh||fresh.binding_epoch!==candidate.binding_epoch||fresh.endpoint_epoch!==candidate.endpoint_epoch||fresh.pid!==candidate.pid||fresh.generation!==candidate.generation)throw new BridgeError('selection_expired','候选窗口或对话代次已经改变，请重新选择。');
+        if(!fresh||s.recoveryChoice&&!this.liveAttachCandidate(fresh)||fresh.binding_epoch!==candidate.binding_epoch||fresh.endpoint_epoch!==candidate.endpoint_epoch||fresh.pid!==candidate.pid||fresh.generation!==candidate.generation)throw new BridgeError('selection_expired','候选窗口或对话代次已经改变，请重新选择。');
         target=current;
       }
+      if(s.recoveryChoice)admitRecoveryChoice!([peer,...(action==='create'?[]:[target])]);
       return this.complete(s,peer,target,send,'user choice');
     });
   }
@@ -492,6 +513,7 @@ export class PairSelections {
     const loss=pairLossView(this.store,peer),former=loss?.id===s.lossId&&loss?.partner_id===target.id;
     const old=s.currentPairId?this.store.pairFor(peer.id):undefined,changes=old?settleChangedPair(this.store,old,peer.id):undefined;
     const pair=former?this.store.restorePair(loss!.pair_id):this.store.pair(peer.host==='claude'?peer.id:target.id,peer.host==='codex'?peer.id:target.id,!!old);
+    if(s.recoveryChoice)this.store.setSetting(explicitPairChoiceKey(pair.id),true);
     const reservation=implicitPartner(this.store,peer.id);
     if(target.sessionId&&reservation?.peerId===target.id&&reservation.sessionId===peer.sessionId)clearImplicitPartner(this.store,peer.id,reservation);
     authorizeDaemonWake(this.store,pair,source==='code in target window'?'code':'selection');

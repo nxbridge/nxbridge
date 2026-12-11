@@ -587,6 +587,11 @@ export class BrokerLifecycleCoordinator {
         const permission=formation?formationCreationPermission(store,formation,source!,targetHost):source?.permission??'unknown';
         const beforeCreate=(scope?:CodexCreationScope)=>{
 
+          if(paired&&!provisional&&!formation){
+            guard();
+            const requester=store.getPeer(partnerOf(paired,peer.id));
+            if(!requester||!this.enabled(requester.id))throw new BridgeError('member_disabled','发起成员或宿主已停用，未继续创建后台。');
+          }
           provisional?.authorizeCreation?.();
           if(provisional?.beforeCreate){
             store.transaction(()=>{

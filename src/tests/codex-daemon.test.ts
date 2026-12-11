@@ -155,15 +155,22 @@ test('daemon 原线程仍加载或有多个后继时，首次发信保留选择'
   const parent=thread('hold-parent'),first=thread('first-fork',{forkedFromId:parent.id}),second=thread('second-fork',{forkedFromId:parent.id});
   await client.applySnapshot(domain,[parent,first]);
   const root=f.store.find('codex',parent.id)!;f.store.pair(f.c.id,root.id);
-  const send=async(id:string)=>{
+  const choose=async(id:string)=>{
     const peer=f.store.find('codex',id)!,binding=f.store.bindings.current(peer.id)!;
-    return f.broker.dispatch('send',{actor:actor(peer.id,id,binding),message:'等待核验应发给哪个搭档'});
+    const request={actor:actor(peer.id,id,binding),message:'由用户明确选择搭档'};
+    const status=f.broker.status(request.actor) as {window_recovery?:{state:string;proofDeadline?:number}};
+    assert.equal(status.window_recovery?.state,'needs_choice');
+    assert.equal(status.window_recovery?.proofDeadline,undefined);
+    const choice=await f.broker.dispatch('send',request) as {status:string;selection_id:string;allowed_actions:string[]};
+    assert.equal(choice.status,'selection_required');
+    assert.deepEqual(choice.allowed_actions,['choose','create','cancel']);
+    assert.equal(f.store.selections.automaticDraft(request.actor,choice.selection_id,f.broker.config),undefined);
+    assert.deepEqual(await f.broker.dispatch('pair.selection.resolve',{actor:request.actor,selection_id:choice.selection_id}),choice);
+    assert.deepEqual(await f.broker.dispatch('send',request),choice);
   };
-  const whileLoaded=await send(first.id) as {reason:string};
-  assert.equal(whileLoaded.reason,'lineage_choice');
+  await choose(first.id);
   await client.applySnapshot(domain,[first,second]);
-  const multiple=await send(second.id) as {reason:string};
-  assert.equal(multiple.reason,'lineage_choice');
+  await choose(second.id);
   assert.equal(f.claude.created.length,0);assert.equal(f.store.messages().length,0);
 });
 

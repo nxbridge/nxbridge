@@ -11,6 +11,7 @@ import { historyStores } from '../../hosts/history-layout.js';
 import { claudeAutoKey, claudeAutoPhaseHolds, type ClaudeAutoFallback } from '../../hosts/claude/claude-auto-mode.js';
 import { hostingKey, type HostingRecord } from '../recovery/session-hosting.js';
 import type {Takeover} from '../recovery/takeover.js';
+import type {CooperationMembership} from '../../shared/room-model.js';
 export { partnerConfigHome } from './partner-home.js';
 
 export type RestoreState='resumable'|'gone'|'unverified';
@@ -28,12 +29,14 @@ export function refreshRestoreObservations(store:Store,unavailableOnly=false):vo
   for(const current of caches.get(store)?.observations.values()??[])if(!current.pending&&(!unavailableOnly||current.state!=='resumable'))current.stale=true;
 }
 
-export function restorableOwnedPartner(store:Store,peer:Peer,home=partnerConfigHome(store,peer),fresh=false,waiting?:Set<Promise<void>>):boolean{
-  return ownedPartnerRestoreState(store,peer,home,fresh,waiting)==='resumable';
+export function restorableOwnedPartner(store:Store,peer:Peer,home=partnerConfigHome(store,peer),fresh=false,waiting?:Set<Promise<void>>,replacement?:CooperationMembership):boolean{
+  return ownedPartnerRestoreState(store,peer,home,fresh,waiting,replacement)==='resumable';
 }
 
-export function ownedPartnerRestoreState(store:Store,peer:Peer,home=partnerConfigHome(store,peer),fresh=false,waiting?:Set<Promise<void>>):OwnedRestoreState{
-  if(peer.owner!=='nxbridge'||peer.enabled===false||!['root','fork'].includes(peer.kind)||store.cooperationFor(peer.id))return'ineligible';
+export function ownedPartnerRestoreState(store:Store,peer:Peer,home=partnerConfigHome(store,peer),fresh=false,waiting?:Set<Promise<void>>,replacement?:CooperationMembership):OwnedRestoreState{
+  const current=store.cooperationFor(peer.id);
+  if(peer.owner!=='nxbridge'||peer.enabled===false||!['root','fork'].includes(peer.kind)||
+    current&&!(replacement?.kind==='pair'&&store.membershipMatches(peer.id,replacement)))return'ineligible';
   if(!peer.sessionId)return'gone';
   if(store.bindings.current(peer.id)?.transitioning||store.claudeRetirement(peer.id))return'unverified';
   const hosting=store.setting<HostingRecord>(hostingKey(peer.id)),auto=store.setting<ClaudeAutoFallback>(claudeAutoKey(peer.id));
@@ -60,9 +63,9 @@ export function ownedPartnerRestoreState(store:Store,peer:Peer,home=partnerConfi
   return observeRestore(store,peer,home,fresh,waiting);
 }
 
-export async function verifyOwnedPartnerHistories(store:Store,peers:Peer[],homes?:ReadonlyMap<string,string>):Promise<void>{
+export async function verifyOwnedPartnerHistories(store:Store,peers:Peer[],homes?:ReadonlyMap<string,string>,replacing?:ReadonlyMap<string,CooperationMembership>):Promise<void>{
   const waiting=new Set<Promise<void>>();
-  for(const peer of peers)if(peer.owner==='nxbridge')restorableOwnedPartner(store,peer,partnerConfigHome(store,peer,homes?.get(peer.id)),true,waiting);
+  for(const peer of peers)if(peer.owner==='nxbridge')restorableOwnedPartner(store,peer,partnerConfigHome(store,peer,homes?.get(peer.id)),true,waiting,replacing?.get(peer.id));
   await Promise.all(waiting);
 }
 

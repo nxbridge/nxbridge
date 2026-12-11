@@ -78,7 +78,7 @@ export class SubagentCompletions {
 
     value.seen=[];
   }
-  record(peer:Peer,agentId:string,childTurnId:unknown,agentPath:unknown,file:unknown):void{
+  record(peer:Peer,agentId:string,childTurnId:unknown,agentPath:unknown,file:unknown,rememberParent?:()=>void):void{
     const scope=this.scope(peer);if(!scope||typeof childTurnId!=='string'||!childTurnId)return;
     const {value,previous}=this.draft(peer.id,scope),identity=JSON.stringify([agentId,childTurnId]),seen=seenKey(peer.id,scope,identity);
     if(value.seen?.includes(identity)||this.store.setting(seen))return;
@@ -92,6 +92,7 @@ export class SubagentCompletions {
       this.migrateSeen(peer.id,value);
       this.store.setSetting(seen,true);
       this.store.setSetting(key(peer.id),value);
+      if(floor)rememberParent?.();
       this.store.event('subagent.completed',{peerId:peer.id,agentId,childTurnId,batchId:value.batchId});
     });
   }

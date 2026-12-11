@@ -14,6 +14,7 @@ import {memberEnabled} from '../member-control.js';
 import path from 'node:path';
 import {ClaudeLineage} from '../../hosts/claude/claude-lineage.js';
 import {codexRolloutForkParent} from '../../hosts/codex/codex-lineage.js';
+import {explicitPairChoiceKey} from '../../storage/settings.js';
 
 interface PendingWindow {peerId:string;input:RegisterInput;state:'unverified'|'choice';deadline:number;nextAt:number;continuation?:true}
 interface WindowSource {peer:Peer;membership?:ReturnType<Store['cooperationFor']>;endpoints:Endpoint[];binding?:string;hostingHome?:string}
@@ -23,6 +24,8 @@ export interface ContinuationRepair {repair_command:string;previous_member:strin
 export type RelationshipOperation=
   | {kind:'inspect'|'establish'|'restore'}
   | {kind:'attach';windows:ReadonlyMap<string,string>}
+  | {kind:'recovery-choice';origin:string;windows:ReadonlyMap<string,string>}
+  | {kind:'explicit-pair';sources:ReadonlySet<string>;windows:ReadonlyMap<string,string>}
   | {kind:'repair';repair:ContinuationRepair};
 export function continuationRepairText(repair:ContinuationRepair){
   const zh='这个窗口接着原来的会话，但现在配着的是后来新建的 Codex；原来的 Codex 搭档还在。要换回原来的搭档，可以直接让 AI 帮你换，或者自己运行 '+repair.repair_command+'。换回后，后来新建的那个 Codex 会解除配对，随后停止后台运行，会话和消息记录都保留；和它之间确认还没送到的消息、还没答复的提问会取消。';
@@ -129,6 +132,8 @@ export class WindowRecovery {
     return [...sources.values()];
   }
   private continuationSources(peer:Peer):Peer[]{
+    const chosen=this.store.pairFor(peer.id);
+    if(chosen&&this.store.setting(explicitPairChoiceKey(chosen.id))===true)return[];
     const home=this.store.bindings.current(peer.id)?.configHome;
     if(!home)return[];
     const link=this.continuation(peer,home);
@@ -180,14 +185,12 @@ export class WindowRecovery {
       const peer=this.store.getPeer(id);return peer&&this.attachWindow(peer)===stamp;
     });
   }
-  async attachment(sources:readonly Peer[],targets:readonly Peer[],options:{existingPairTarget?:true}={}):Promise<RelationshipOperation>{
+  async attachment(sources:readonly Peer[],targets:readonly Peer[]):Promise<RelationshipOperation>{
     if(!sources.some(peer=>this.blocksAutomaticRelationship(peer)))return{kind:'establish'};
     for(const target of targets){
       this.assertCurrentRelationship(target);
-      const membership=this.store.cooperationFor(target.id);
-      if(membership){
-        if(membership.kind!=='pair'||!options.existingPairTarget)return{kind:'establish'};
-      }else this.assertUnbound(target);
+      if(this.store.cooperationFor(target.id))return{kind:'establish'};
+      this.assertUnbound(target);
     }
     const windows=new Map<string,string>();
     for(const peer of [...sources,...targets]){
@@ -197,11 +200,53 @@ export class WindowRecovery {
     }
     return await this.verifyAttach(windows)?{kind:'attach',windows}:{kind:'establish'};
   }
+  async explicitPair(peers:readonly Peer[]):Promise<RelationshipOperation>{
+    const sources=new Set(peers.filter(peer=>this.blocksAutomaticRelationship(peer)).map(peer=>peer.id));
+    if(!sources.size)return{kind:'restore'};
+    const windows=new Map<string,string>();
+    for(const peer of peers)if(peer.owner==='user'||sources.has(peer.id)){
+      const stamp=this.attachWindow(peer);
+      if(!stamp)return{kind:'restore'};
+      windows.set(peer.id,stamp);
+    }
+    return await this.verifyAttach(windows)?{kind:'explicit-pair',sources,windows}:{kind:'restore'};
+  }
+  recoveryChoice(peer:Peer):string|undefined{
+    if(!this.store.cooperationFor(peer.id)&&this.status(peer.id)?.state==='needs_choice')return this.attachWindow(peer);
+  }
+  async confirmRecoveryChoice(peer:Peer,stamp:string,targets:readonly Peer[]):Promise<RelationshipOperation>{
+    const changed=()=>new BridgeError('context_changed','原生窗口或续接状态已改变，请重新选择。');
+    if(this.recoveryChoice(peer)!==stamp)throw changed();
+    const windows=new Map([[peer.id,stamp]]);
+    for(const target of targets){
+      this.assertCurrentRelationship(target);
+      this.assertUnbound(target);
+      const current=this.attachWindow(target);
+      if(!current||this.store.cooperationFor(target.id))throw changed();
+      windows.set(target.id,current);
+    }
+    if(!await this.verifyAttach(windows))throw changed();
+    return{kind:'recovery-choice',origin:peer.id,windows};
+  }
   assertRelationship(peer:Peer,operation:RelationshipOperation={kind:'establish'}):void{
     if(operation.kind==='repair'&&this.continuationRepair(peer.id)?.repair_command===operation.repair.repair_command)return;
     this.assertNoContinuationConflict(peer.id);
     if(operation.kind==='inspect')return;
     if(operation.kind==='restore')this.assertCurrentRelationship(peer);
+    if(operation.kind==='explicit-pair'){
+      const stamp=operation.windows.get(peer.id);
+      if(stamp!==undefined&&this.attachWindow(peer)!==stamp)
+        throw new BridgeError('context_changed','原生窗口或当前协作关系已改变，请重新选择。');
+      if(operation.sources.has(peer.id))return;
+      this.assertCurrentRelationship(peer);
+    }
+    if(operation.kind==='recovery-choice'&&operation.windows.has(peer.id)){
+      const source=operation.origin===peer.id;
+      if((source?this.recoveryChoice(peer):this.attachWindow(peer))!==operation.windows.get(peer.id))
+        throw new BridgeError('context_changed','原生窗口或续接状态已改变，请重新选择。');
+      if(!source){this.assertCurrentRelationship(peer);this.assertUnbound(peer);}
+      return;
+    }
     if(operation.kind==='attach'&&operation.windows.has(peer.id)){
       if(this.attachWindow(peer)!==operation.windows.get(peer.id))
         throw new BridgeError('context_changed','原生窗口或当前协作关系已改变，请重新选择。');
@@ -255,6 +300,13 @@ export class WindowRecovery {
       return peer;
     }
     const provisional=parents.length===1?{...input,kind:'fork' as const,parentId:parents[0]}:input;
+    const chosen=before&&this.store.pairFor(before.id);
+    if(chosen&&store.setting(explicitPairChoiceKey(chosen.id))===true){
+      return store.transaction(()=>{
+        const peer=store.register(provisional);this.forget(peer.id);
+        return peer;
+      });
+    }
     const defer=(state:PendingWindow['state'])=>store.transaction(()=>{
       const peer=store.register(provisional);
       if(parents.length)store.setSetting(continuationKey(peer.id),{sessionId:input.sessionId,home,parents});
@@ -495,14 +547,15 @@ export class WindowRecovery {
     if(old.sessionId===peer.sessionId)this.store.rotateContext(peer.id,old,'unknown',{continuation:true});
     else this.store.rotateContext(peer.id,old,'switch');
   }
-  hold(input:SendIntent,config:BridgeConfig):unknown|undefined{
+  hold(input:SendIntent,config:BridgeConfig,allowChoice=false):unknown|undefined{
     const peer=this.store.resolve(input.actor);if(!peer||this.store.cooperationFor(peer.id))return;
     const managed=this.unresolvedManaged(peer),pending=this.pending()[peer.id];
     const reason=pending?.input.sessionId===peer.sessionId&&verifying(pending)?'lineage_unverified':'lineage_choice';
+    const recoveryChoice=allowChoice&&input.actor.binding&&!input.actor.via?this.recoveryChoice(peer):undefined;
     const hold=(predecessor?:Peer)=>{
       const cooperation=predecessor?this.store.cooperationFor(predecessor.id):undefined;
       const id=cooperation?.id??(predecessor?pairLoss(this.store,predecessor)?.pair_id:undefined);
-      return this.store.selections.create(peer,input.actor,config,input,reason,pending?.deadline,id,cooperation?.membershipId??undefined);
+      return this.store.selections.create(peer,input.actor,config,input,reason,pending?.deadline,id,cooperation?.membershipId??undefined,recoveryChoice);
     };
     const lineage=this.continuationSources(peer);
     if(lineage.length||pending?.continuation&&pending.input.sessionId===peer.sessionId)return hold(lineage.length===1?lineage[0]:undefined);

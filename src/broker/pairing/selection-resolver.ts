@@ -116,6 +116,9 @@ export class SelectionResolver {
           catch(error){if(error instanceof RuntimeRecoveryHold)return this.store.selections.view(input.actor,input.selection_id,this.config);throw error;}
         }
         await this.ports.syncPendingWindows();
+
+        if(this.store.selections.automaticDraft(input.actor,input.selection_id,this.config))
+          await this.probeCandidates(this.ports.actor(input.actor));
         const view=this.store.selections.refresh(input.actor,input.selection_id,this.config) as {candidates?:unknown[]};
         const draft=this.store.selections.automaticDraft(input.actor,input.selection_id,this.config);
         if(!draft||view.candidates?.length)return view;

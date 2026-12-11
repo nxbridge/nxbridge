@@ -112,6 +112,62 @@ test('草稿表单过期后仍保留；后续已核验登记可恢复原配对�
   await broker.dispatch('register',input);assert.equal(store.messages().length,1);
 });
 
+for(const implicit of ['never','on-demand'] as const)test('续接选择取消后只结算该调用，后台须显式确认：'+implicit,async t=>{
+  const {store,broker,codex}=fixture(t,{implicit}),old=store.register(window('claude','续开会话',10));
+  const original=store.register(window('codex','原搭档',11)),pair=store.pair(old.id,original.id);
+  const recovery=new WindowRecovery(store,async identities=>identities.map(()=>'alive'));
+  (broker as unknown as {windowRecovery:WindowRecovery}).windowRecovery=recovery;
+  const live=await recovery.register(window('claude','续开会话',20,'new-home'));
+  const request={actor:actor(store,live.id,'首次新发信'),message:'只结算本次选择'};
+  const selection=await broker.dispatch('send',request) as {selection_id:string;allowed_actions:string[]};
+  assert.deepEqual(selection.allowed_actions,implicit==='never'?['choose','cancel']:['choose','create','cancel']);
+  const cancel={actor:request.actor,selection_id:selection.selection_id,action:'cancel'};
+  const cancelled=await broker.dispatch('pair.selection.commit',cancel);
+  assert.deepEqual(await broker.dispatch('send',request),cancelled);
+  assert.equal(recovery.status(live.id)?.state,'needs_choice');
+  const next={actor:actor(store,live.id,'再次发送'),message:'由用户确认后才发送'};
+  const chosen=await broker.dispatch('send',next) as {selection_id:string};
+  assert.notEqual(chosen.selection_id,selection.selection_id);
+  assert.deepEqual(await broker.dispatch('pair.selection.resolve',{actor:next.actor,selection_id:chosen.selection_id}),chosen);
+  assert.equal(codex.created.length,0);
+  assert.equal(store.messages().length,0);
+  const create={actor:next.actor,selection_id:chosen.selection_id,action:'create'};
+  if(implicit==='never')await assert.rejects(broker.dispatch('pair.selection.commit',create),{code:'partner_missing'});
+  else{
+    const result=await broker.dispatch('pair.selection.commit',create) as {message_id:string};
+    assert.ok(result.message_id);
+    assert.equal((await broker.dispatch('pair.selection.commit',create) as {message_id:string}).message_id,result.message_id);
+    assert.equal((await broker.dispatch('send',next) as {message_id:string}).message_id,result.message_id);
+    assert.equal(store.messages().length,1);
+    assert.equal(codex.created.length,1);
+  }
+  assert.equal(store.pairFor(old.id)?.id,pair.id);
+});
+
+for(const phase of ['first','fallback'] as const)test('明确选择后台后停用发起成员，阻止下一次原生创建：'+phase,async t=>{
+  const {store,broker,codex}=fixture(t,{implicit:'on-demand'}),old=store.register(window('claude','原会话',10));
+  const original=store.register(window('codex','原成员',11));
+  store.pair(old.id,original.id);
+  const recovery=new WindowRecovery(store,async identities=>identities.map(()=>'alive'));
+  (broker as unknown as {windowRecovery:WindowRecovery}).windowRecovery=recovery;
+  const live=await recovery.register(window('claude','原会话',20,'new-home'));
+  const request={actor:actor(store,live.id,'选择后台'),message:'原稿仅保存一次'};
+  const selection=await broker.dispatch('send',request) as {selection_id:string};
+  let attempts=0;
+  t.mock.method(codex,'create',async(...args:Parameters<typeof codex.create>)=>{
+    const beforeCreate=args[4]!;
+    if(phase==='fallback'){await beforeCreate();attempts++;}
+    await broker.dispatch('member.switch',{actor:request.actor,target:'self',enabled:false,user_requested:true});
+    await assert.rejects(async()=>beforeCreate(),{code:'member_disabled'});
+    throw new Error('创建已被发起成员停用阻止');
+  });
+  const choice={actor:request.actor,selection_id:selection.selection_id,action:'create'};
+  await broker.dispatch('pair.selection.commit',choice);
+  assert.equal(attempts,phase==='fallback'?1:0);
+  assert.ok(store.pairFor(live.id));
+  assert.equal(store.messages().length,1);
+});
+
 test('用户另选搭档后，旧沿袭草稿不能被后续登记误发给新搭档',async t=>{
   const {store,broker}=fixture(t),c=store.register(window('claude','resumed',10)),x=store.register(window('codex','old-partner',11));store.pair(c.id,x.id);
   const recovery=new WindowRecovery(store,async()=>['alive','unknown']);(broker as any).windowRecovery=recovery;

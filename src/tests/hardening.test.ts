@@ -186,11 +186,12 @@ for(const failure of ['intent','corroboration','read'] as const)test(`后台归�
   store.updatePeer(c.id,{owner:'nxbridge'});
   const old={...store.endpoint(c.id)!,configHome:home};store.saveEndpoint(old);
   const pending=store.accept(pair,x,'原配对的未发送消息','original-pending');
-  const next=store.register(registration('codex','new-partner'));
+  const next=store.register(registration('codex','new-partner',{endpoint:{mode:'embedded',processKind:'foreground',address:'',
+    epoch:'new-partner',pid:12346,procStart:'candidate-generation',configHome:home}}));
   const input=registration('claude',c.sessionId!,{endpoint:{mode:'claude-inbox',address:'user-inbox',epoch:'user',pid:12345,procStart:'user-generation',configHome:home}});
   const proof:NativeOwnership={version:1,id:'pending-launch',peerId:c.id,home,configHome:home,phase:'intent',sessionId:c.sessionId!,createdAt:0,...(failure==='corroboration'?{handle:'handle'}:{})};
   const read=()=>{if(failure==='read')throw Error('归属记录无法读取');return proof;};
-  const recovery=new WindowRecovery(store,async()=>['alive','dead'],undefined,undefined,value=>managedRegistration(store,home,value,read,async()=>{throw Error('原生进程核验失败');}));
+  const recovery=new WindowRecovery(store,async windows=>windows.map(window=>window.pid===12345||window.pid===12346?'alive':'dead'),undefined,undefined,value=>managedRegistration(store,home,value,read,async()=>{throw Error('原生进程核验失败');}));
   (broker as any).windowRecovery=recovery;
   const user=await broker.dispatch('register',input) as Peer&{binding:Actor['binding']};
   assert.notEqual(user.id,c.id);assert.equal(user.owner,'user');assert.equal(store.peer(c.id).owner,'nxbridge');assert.equal(store.pairFor(c.id)?.id,pair.id);assert.equal(store.setting('takeover:'+c.id),undefined);

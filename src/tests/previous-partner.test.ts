@@ -427,3 +427,27 @@ test('两种 CLI 恢复入口均展示已保留的配对和启动前置条件',a
   }
   assert.ok(methods.includes('pair.restore'));assert.ok(methods.includes('pair'));
 });
+
+test('真实配对命令可用完整成员 ID 恢复只在旧房间出现过的离线后台',async t=>{
+  const f=fixture(t);await ensureHome(f.broker.home);
+  const room=f.store.rooms.create([f.c.id,f.x.id]);
+  f.store.rooms.archive(room.id);
+  history(f,f.x);
+  f.store.deactivate(f.x.id);
+  const inventory=await f.broker.dispatch('pair.inventory',{}) as Parameters<typeof resolvePairMember>[0];
+  assert.throws(()=>resolvePairMember(inventory,'codex',f.x.id),{code:'ambiguous_context'});
+  const prepare=t.mock.method(lifecycle(f.broker),'prepare',async(peer:Peer)=>f.store.peer(peer.id));
+  const methods:string[]=[];
+  const server=await listenBroker(f.broker.home,async(method,params)=>{
+    methods.push(method);
+    return f.broker.dispatch(method,params);
+  });
+  t.after(()=>server.close());
+  const args=['--claude',f.c.id,'--codex',f.x.id];
+  const script=`import{dispatchCommand}from${JSON.stringify(new URL('../app/dispatch.js',import.meta.url).href)};await dispatchCommand('pair',${JSON.stringify(args)});`;
+  const result=await promisify(execFile)(process.execPath,['--input-type=module','-e',script],{env:{...process.env,NXBRIDGE_HOME:f.broker.home},windowsHide:true,timeout:15000});
+  assert.match(result.stdout,/配对已完成/);
+  assert.ok(methods.includes('pair'));assert.ok(!methods.includes('pair.inventory'));
+  assert.equal(f.store.pairFor(f.c.id)?.codex,f.x.id);
+  assert.equal(prepare.mock.calls[0]?.arguments[0].id,f.x.id);
+});

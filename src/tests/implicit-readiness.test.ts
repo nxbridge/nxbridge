@@ -96,14 +96,16 @@ test('候选消失后的启动前置失败保留具体原因，手动新建复�
   assert.equal(store.pairFor(source.id)!.codex,provisional);assert.equal(codex.created.length,1);assert.equal(store.messages().length,1);assert.ok(committed.message_id);
 });
 
-test('候选核验临时失败只影响本次操作，启动受阻后原窗口恢复仍可再次选择',async t=>{
+test('候选核验暂时失败时保留原草稿，核验恢复后同一次选择可继续',async t=>{
   const home=temporary(t),store=new Store(':memory:'),codex=new FakeAdapter(),claude=new FakeAdapter(),broker=new Broker(store,{...DEFAULT_CONFIG,implicit:'on-demand',codexBinary:process.execPath,codexHome:home},{codex,claude} as any,home);
   t.after(async()=>{await broker.stop();store.close();});const source=store.register(registration('claude','transient-source',{cwd:home})),window=store.register(registration('codex','transient-window',{cwd:home})),actor={host:'claude' as const,sessionId:source.sessionId!,callId:'transient'};
   const selection=await broker.dispatch('send',{actor,message:'等待原窗口恢复'}) as any;let available=false;
   codex.probe=async peer=>peer.id===window.id&&!available?{state:'unknown',nativeState:'unknown',reasons:['临时无法核验'],checked_at:Date.now()}:{state:'reachable',reasons:[],checked_at:Date.now()};
-  codex.create=async()=>{throw new BridgeError('workspace_untrusted','原生条件未满足');};
-  const failed=await broker.dispatch('pair.selection.resolve',{actor,selection_id:selection.selection_id}) as any;
-  assert.equal(failed.status,'launch_precondition');assert.equal(failed.candidates.length,0);assert.equal(store.peer(window.id).state,'ready');available=true;
+  codex.create=async()=>assert.fail('候选尚未核验时不允许新建');
+  await assert.rejects(broker.dispatch('pair.selection.resolve',{actor,selection_id:selection.selection_id}),{code:'inventory_unverified'});
+  assert.equal(store.peer(window.id).state,'ready');
+  assert.equal(store.selections.automaticDraft(actor,selection.selection_id,broker.config)?.message,'等待原窗口恢复');
+  available=true;
   const retry=await broker.dispatch('pair.selection.resolve',{actor,selection_id:selection.selection_id}) as any;
   assert.equal(retry.status,'selection_required');assert.equal(retry.candidates[0].member_id,window.id);assert.equal(store.pairs().length,0);assert.equal(store.messages().length,0);
 });

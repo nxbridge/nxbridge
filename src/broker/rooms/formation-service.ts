@@ -64,7 +64,8 @@ export class RoomFormationService {
   async prepare(actor:Actor,request:RoomFormationRequest={},draftRequestKey?:string):Promise<Prepared|Current>{
     const replay=this.formation.replay(actor,request);if(replay)return this.finishAutomatic(actor,replay);
     const peer=this.peer(actor);
-    this.ports.assertRelationship?.(peer,{kind:request.draft?'establish':'inspect'});
+    const recoveryChoice=actor.binding&&this.ports.recoveryChoice?.(peer);
+    this.ports.assertRelationship?.(peer,{kind:request.draft&&!recoveryChoice?'establish':'inspect'});
     const waiting=this.formation.waiting(actor);
     if(waiting){const {plan,...prior}=waiting;return{...plan,...prior};}
     await this.ports.syncInventory(peer);

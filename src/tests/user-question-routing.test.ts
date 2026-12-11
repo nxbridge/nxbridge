@@ -141,10 +141,11 @@ test('AGY 只有通知时可问唯一启用成员，工程回执不继承通知�
 });
 
 test('旧配对成员提问可使用现有搭档，未组队时不隐式创建',async t=>{
-  const f=fixture(t),actor={host:'claude',sessionId:f.c.sessionId,callId:'ask-legacy'};
+  const f=fixture(t,{implicit:'on-demand'}),actor={host:'claude',sessionId:f.c.sessionId,callId:'ask-legacy'};
   const ask=()=>f.broker.dispatch('question.peer',{actor,questions:claudeQuestions}) as Promise<{request_id:string}>;
   await assert.rejects(ask(),{code:'room_respondent_required'});
   assert.equal(f.store.pairFor(f.c.id),undefined);
+  assert.equal(f.codex.created.length,0);assert.equal(f.claude.created.length,0);
   f.store.pair(f.c.id,f.x.id);
   const saved=f.store.question((await ask()).request_id);
   assert.equal(saved.to,f.x.id);assert.equal(saved.taskMessageId,undefined);

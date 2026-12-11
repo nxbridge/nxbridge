@@ -300,18 +300,25 @@ test('旧配对 Hook 在健康通知探测期间落后时保留通知租约',asy
   assert.match((await f.prompt(HEALTH_WAKE_NOTICE)).hookSpecificOutput!.additionalContext,/待领取的健康通知/);
 });
 
-test('App Server 房间只提交一轮子结果唤醒，父轮次原生读取后结算',async t=>{
+for(const source of ['hook','legacy'] as const)test('App Server 房间只提交一轮子结果唤醒，父轮次原生读取后结算 '+source,async t=>{
   const f=setup(t),sent:string[]=[],pump=f.broker.pump.bind(f.broker);
   const endpoint={...f.endpoint,mode:'app-server' as const,address:'unix://room-children'};
   f.store.saveEndpoint(endpoint);
-  const file=path.join(f.broker.home,'room-parent.jsonl'),row=(type:string,payload:unknown)=>JSON.stringify({type,payload})+'\n';
+  const file=source==='legacy'?path.join(f.broker.home,'sessions',f.x.sessionId+'.jsonl'):path.join(f.broker.home,'room-parent.jsonl');
+  const row=(type:string,payload:unknown)=>JSON.stringify({type,payload})+'\n';
   writeFileSync(file,row('session_meta',{id:f.x.sessionId})+row('event_msg',{type:'task_started',turn_id:'parent-native'}),'utf8');
   Object.assign(f.broker,{pump:async()=>{}});
   Object.assign(f.codex,{wakeSubagents:async(_p:unknown,_e:unknown,_signal:unknown,authorize:()=>Promise<boolean>,message:()=>string)=>{
     if(await authorize()){sent.push(message());return 'parent-native';}
   }});
   const hook=(hook_event_name:string,fields:Record<string,unknown>)=>f.broker.dispatch('hook',{session_id:f.x.sessionId,actor:f.actor,hook_event_name,transcript_path:file,...fields});
-  await hook('SubagentStop',{agent_id:'native-child',turn_id:'native-child-turn'});
+  if(source==='legacy'){
+    f.broker.subagentCompletions.record(f.x,'native-child','native-child-turn',undefined,file);
+    assert.equal(f.store.setting('codexTranscript:'+f.x.id),undefined);
+  }else{
+    await hook('SubagentStop',{agent_id:'native-child',turn_id:'native-child-turn'});
+    assert.deepEqual(f.store.setting('codexTranscript:'+f.x.id),{sessionId:f.x.sessionId,file});
+  }
   for(let i=0;i<2;i++){
     await pump();
     const runtime=(f.broker as any).roomServices.runtime,deadline=performance.now()+3000;
@@ -327,8 +334,49 @@ test('App Server 房间只提交一轮子结果唤醒，父轮次原生读取后
     JSON.stringify({agent_path:'native-child',status:{completed:'子结果'}})+'\n</subagent_notification>'}],
     internal_chat_message_metadata_passthrough:{content_item_kinds:['multi_agent.subagent_notification']}})+row('response_item',{
     type:'message',role:'assistant',content:[{type:'output_text',text:'读取后的父轮次'}]}),'utf8');
-  await hook('Stop',{turn_id:'parent-native'});
+  await hook('Stop',{turn_id:'parent-native',transcript_path:undefined});
   assert.equal(ledger.status(peer),undefined);
+});
+
+test('异会话子任务日志不能登记为父房间的历史来源',async t=>{
+  const f=setup(t),file=path.join(f.broker.home,'different-room-parent.jsonl');
+  Object.assign(f.broker,{pump:async()=>{}});
+  writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:'different-parent-session'}})+'\n');
+  await f.broker.dispatch('hook',{session_id:f.x.sessionId,actor:f.actor,hook_event_name:'SubagentStop',
+    transcript_path:file,agent_id:'native-child',turn_id:'native-child-turn'});
+  assert.equal(f.store.setting('codexTranscript:'+f.x.id),undefined);
+  assert.equal(f.broker.subagentCompletions.status(f.store.peer(f.x.id))?.unconfirmed,1);
+});
+
+test('原生目录候选存疑时，Stop 仍释放对应预约并保留子结果待核验',async t=>{
+  const f=setup(t),file=path.join(f.broker.home,'sessions',f.x.sessionId+'.jsonl'),ledger=f.broker.subagentCompletions;
+  Object.assign(f.broker,{pump:async()=>{}});
+  const session=JSON.stringify({type:'session_meta',payload:{id:f.x.sessionId}})+'\n';
+  writeFileSync(file,session,'utf8');
+  ledger.record(f.x,'native-child','native-child-turn',undefined,file);
+  const reservation=ledger.reserve(f.x,'native');assert.ok(reservation);
+  const scope=ledger.context(f.x);assert.ok(scope);
+  const turn=f.turn();
+  ledger.outcome(f.x,reservation,'submitted',turn.turn_id);
+  writeFileSync(path.join(f.broker.home,'sessions','rollout-duplicate-'+f.x.sessionId+'.jsonl'),session,'utf8');
+  await f.broker.dispatch('hook',{session_id:f.x.sessionId,actor:f.actor,hook_event_name:'Stop',...turn});
+  assert.equal(ledger.wakeTurn(f.x,scope),undefined);
+  assert.equal(ledger.status(f.x)?.unconfirmed,1);
+  assert.equal(f.store.setting('codexTranscript:'+f.x.id),undefined);
+  assert.equal(f.broker.foregroundHealth.get(f.x)?.state,'ready');
+});
+
+test('没有待办时，Stop 仍释放同一轮次的子任务唤醒预约',async t=>{
+  const f=setup(t),ledger=f.broker.subagentCompletions;
+  Object.assign(f.broker,{pump:async()=>{}});
+  const scope=ledger.context(f.x);assert.ok(scope);
+  const turn=f.turn();
+  f.store.setSetting('subagentCompletions:'+f.x.id,{scope,seen:[],pending:[],
+    wake:{id:'read-before-terminal',channel:'native',state:'submitted',at:Date.now(),own:true,keys:[],turnId:turn.turn_id}});
+  assert.equal(ledger.status(f.x),undefined);
+  assert.equal(ledger.wakeTurn(f.x,scope),turn.turn_id);
+  await f.broker.dispatch('hook',{session_id:f.x.sessionId,actor:f.actor,hook_event_name:'Stop',...turn});
+  assert.equal(ledger.wakeTurn(f.x,scope),undefined);
 });
 
 test('房间原生队列使用中立取件通知，排队本身不领取原文',async t=>{

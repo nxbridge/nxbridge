@@ -127,7 +127,8 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
 
       if(!cache.verified){
         const m=rolloutMetadata(row,sessionId);if(!m){invalid=true;return;}
-        cache.meta={id:m.id,cwd:m.cwd,model_provider:m.model_provider,cli_version:m.cli_version,history_mode:m.history_mode,forked_from_id:m.forked_from_id,
+        cache.meta={id:m.id,cwd:m.cwd,model_provider:m.model_provider,cli_version:m.cli_version,history_mode:m.history_mode,
+          ...(m.forked_from_id===undefined?{}:{forked_from_id:m.forked_from_id}),
           ...(trackWork?{session_id:m.session_id,parent_thread_id:m.parent_thread_id,attached_thread:m.attached_thread,thread_source:m.thread_source,source:m.source}:{})};cache.verified=true;
       }else if(row.type==='session_meta')return;
       else{

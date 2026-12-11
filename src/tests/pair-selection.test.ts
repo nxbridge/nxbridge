@@ -211,17 +211,27 @@ test('窗口清单报告自身权限事实，具体配对选择才计算跨宿�
   assert.equal(store.selections.candidates(x).find(candidate=>candidate.member_id===c.id)?.permission_guidance?.state,'held');
 });
 
-test('谱系选择过期后清理已发送与已取消草稿，保留仍待恢复的原文',t=>{
+test('谱系草稿在原绑定下保留结算回执，绑定结束后清理',t=>{
   const {store,broker,x}=fixture(t),create=(name:string)=>{
     const peer=foreground(store,'claude',name,111+name.length),a=actor(store,peer.id,name);
-    const view=store.selections.create(peer,a,broker.config,{actor:a,message:'原稿 '+name},'lineage_choice') as {selection_id:string;candidates:{key:string;member_id:string}[]};
-    return{view,a};
+    const draft={actor:a,message:'原稿 '+name};
+    const pair=name==='sent'?store.pair(peer.id,x.id):undefined;
+    const view=store.selections.create(peer,a,broker.config,draft,'lineage_choice',undefined,pair?.id) as {selection_id:string};
+    return{view,a,peer,draft};
   };
   const sent=create('sent'),cancelled=create('cancelled'),waiting=create('waiting');
-  store.selections.commit(sent.a,{selection_id:sent.view.selection_id,key:sent.view.candidates.find(candidate=>candidate.member_id===x.id)!.key},broker.config,intent=>broker.send(intent));
-  store.selections.commit(cancelled.a,{selection_id:cancelled.view.selection_id,action:'cancel'},broker.config,()=>assert.fail('不应发信'));
+  store.selections.resumeHeld(sent.peer.id,intent=>broker.send(intent,false));
+  const sentReceipt=store.selections.view(sent.a,sent.view.selection_id,broker.config);
+  assert.equal(store.messages().length,1);assert.equal(store.messages()[0]!.to,x.id);
+  const cancelledReceipt=store.selections.commit(cancelled.a,{selection_id:cancelled.view.selection_id,action:'cancel'},broker.config,()=>assert.fail('不应发信'));
   const db=database(store);
   db.prepare("UPDATE pair_selections SET expires_at=0,data=json_set(data,'$.expiresAt',0)").run();
+  store.selections.maintain();
+  for(const [item,receipt] of [[sent,sentReceipt],[cancelled,cancelledReceipt]] as const){
+    assert.deepEqual(store.selections.replayLineageDraft(item.peer,item.draft,broker.config,()=>assert.fail('该旧草稿未保存指纹')),receipt);
+    const binding=store.bindings.current(item.peer.id)!;
+    store.bindings.save({...binding,active:false});
+  }
   store.selections.maintain();
   const saved=db.prepare("SELECT id,status,json_extract(data,'$.draft.message') AS message FROM pair_selections").all().map(row=>({...row}));
   assert.deepEqual(saved,[{id:waiting.view.selection_id,status:'expired',message:'原稿 waiting'}]);

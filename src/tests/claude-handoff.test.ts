@@ -33,7 +33,9 @@ test('接管原生后代登记复用原租约，外国代次和配置目录不�
 
 test('远程附着不接纳前台窗口，后台重登记与子进程同窗口心跳不查询祖先',async t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
-  const {store,broker,x:other,codex}=fixture(t,{implicit:'on-demand',compatibilityWake:'strict'}),home=temporary(t);
+  const {store,broker,codex}=fixture(t,{implicit:'on-demand',compatibilityWake:'strict'}),home=temporary(t);
+  const other=store.register(registration('codex','other-window',{endpoint:{mode:'embedded',processKind:'foreground',address:'',
+    epoch:'other-window',pid:50,procStart:'other-generation',configHome:home}}));
   const input=registration('claude','remote',{endpoint:{mode:'claude-inbox',address:'background',epoch:'background',pid:10,procStart:'background',configHome:home}}),c=store.register(input),x=store.register(registration('codex','sender'));
   const pair=store.pair(c.id,x.id),saved=store.accept(pair,x,'原配对的待发消息','saved');store.updatePeer(c.id,{owner:'nxbridge'});
   let lookups=0;const takeovers=new Takeovers(store,undefined,undefined,undefined,undefined,async()=>{lookups++;return[];}),windows=new WindowRecovery(store,async values=>values.map(()=>'alive'));
@@ -45,14 +47,14 @@ test('远程附着不接纳前台窗口，后台重登记与子进程同窗口�
   assert.equal(store.bindings.current(c.id)?.pid,10);assert.equal(store.endpoint(c.id)?.epoch,'background');assert.equal(takeovers.get(c.id)?.id,remote.id);
   store.setSetting('takeover:'+c.id,null);const child=takeovers.begin(store.peer(c.id),store.endpoint(c.id),'handoff',{pid:20,procStart:'wrapper'});
   assert.equal(await takeovers.registration(input),undefined);assert.equal(lookups,0);assert.equal(takeovers.get(c.id)?.id,child.id);
-  const stoppedBackground=new WindowRecovery(store,async values=>values.map((_,index)=>index===0?'alive':'dead'));
+  const stoppedBackground=new WindowRecovery(store,async values=>values.map(value=>value.pid===10?'dead':'alive'));
   const resumed={...attach,endpoint:{...attach.endpoint,pid:40,procStart:'foreign-resume',epoch:'foreign-resume',address:'foreign-resume'}};
   Object.assign(broker,{takeovers,windowRecovery:stoppedBackground});
   const fresh=await broker.dispatch('register',resumed) as {id:string;binding:{key:string;epoch:string}};
   assert.notEqual(fresh.id,c.id);assert.equal(lookups,1);
   assert.equal((stoppedBackground.status(fresh.id) as {state:string}).state,'verifying');
   const actor={host:'claude' as const,memberId:fresh.id,sessionId:resumed.sessionId,binding:fresh.binding,callId:'initial-send'};
-  const held=await broker.dispatch('send',{actor,message:'待核验的消息'}) as {status:string;persisted:boolean;proof_deadline:number;allowed_actions:string[]};
+  const held=await broker.dispatch('send',{actor,message:'待核验的消息'}) as {status:string;selection_id:string;persisted:boolean;proof_deadline:number;allowed_actions:string[]};
   assert.equal(held.status,'lineage_held');assert.equal(held.persisted,true);assert.deepEqual(held.allowed_actions,['cancel']);
 
   t.mock.timers.tick(held.proof_deadline-Date.now());
@@ -64,8 +66,12 @@ test('远程附着不接纳前台窗口，后台重登记与子进程同窗口�
   const choice=await broker.dispatch('send',{actor:sendActor,message:'只按用户选择投递的消息'}) as {status:string;selection_id:string;allowed_actions:string[];candidates:{member_id:string;key:string}[]};
   assert.equal(choice.status,'selection_required');assert.deepEqual(choice.allowed_actions,['choose','create','cancel']);
   assert.deepEqual(choice.candidates.map(candidate=>candidate.member_id),[other.id]);
+  assert.deepEqual(await broker.dispatch('pair.selection.resolve',{actor:sendActor,selection_id:choice.selection_id}),choice);
+  await assert.rejects(broker.dispatch('pair.selection.commit',{actor,selection_id:held.selection_id,action:'create'}),{code:'lineage_choice'});
   const selected=await broker.dispatch('pair.selection.commit',{actor:sendActor,selection_id:choice.selection_id,key:choice.candidates[0]!.key}) as {message_id:string};
   assert.equal(store.pairFor(fresh.id)?.codex,other.id);assert.equal(store.message(selected.message_id).to,other.id);
+  assert.equal((await broker.dispatch('send',{actor:sendActor,message:'只按用户选择投递的消息'}) as {message_id:string}).message_id,selected.message_id);
+  await assert.rejects(broker.dispatch('send',{actor,message:'待核验的消息'}),{code:'selection_expired'});
   assert.equal(takeovers.get(c.id)?.id,child.id);assert.equal(store.peer(c.id).owner,'nxbridge');assert.equal(store.pairFor(c.id)?.id,pair.id);
   assert.equal(store.endpoint(c.id)?.epoch,'background');assert.equal(store.setting('managedSessionConflict:'+c.id),undefined);
   assert.deepEqual(store.message(saved.id),saved);assert.equal(store.messages().length,2);assert.equal(codex.created.length,0);

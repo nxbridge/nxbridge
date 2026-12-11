@@ -90,10 +90,12 @@ test('Claude 多代续接保留房间及草稿，只有一个后继存活才发�
   const middle=await recovery.register(f.input(second,20));assert.notEqual(middle.id,old.id);
   const next=await recovery.register(f.input(third,30));assert.notEqual(next.id,old.id);
   const held=recovery.hold({actor:actor(f.store,next.id),message:'续接后只发送到原房间'},DEFAULT_CONFIG) as any;
-  assert.equal(held.status,'lineage_held');assert.equal(recovery.status(next.id),undefined);
+  assert.equal(held.status,'lineage_held');
+  assert.deepEqual(recovery.status(next.id),{state:'verifying',continuation:true,proofDeadline:held.proof_deadline});
   assert.throws(()=>recovery.assertUnbound(next),{code:'lineage_unverified'});
   f.states.set(10,'dead');t.mock.timers.tick(5000);
   await recovery.retry(()=>assert.fail('两个后继窗口仍存活'));
+  assert.equal(recovery.status(next.id)?.state,'verifying');
   f.states.set(20,'dead');t.mock.timers.tick(5000);
   let sends=0;
   const send=(message:any)=>{
@@ -105,6 +107,7 @@ test('Claude 多代续接保留房间及草稿，只有一个后继存活才发�
   const restarted=f.recover();await restarted.retry(send);await restarted.retry(send);
   assert.equal(sends,1);assert.equal(f.store.peer(old.id).sessionId,third);
   assert.equal(f.store.cooperationFor(old.id)?.id,room.id);
+  assert.equal(restarted.status(old.id),undefined);
   assert.equal(f.codex.created.length,0);assert.equal(f.store.getPeer(next.id),undefined);
   const messages=f.store.rooms.history(room.id);
   assert.equal(messages.filter(message=>message.body==='续接后只发送到原房间').length,1);
