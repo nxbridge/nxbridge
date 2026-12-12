@@ -72,7 +72,7 @@ test('首次采样后点名工程成员提问也保留真实任务的用户来�
   const original=f.store.rooms.accept({roomId:f.room.id,expectedRevision:f.room.revision,senderId:f.user.id,callId:'sampled-task',
     body:'用户交办的原始工作',addressees:[{peerId:f.x.id,replyRequired:true}]}).message;
   f.services.remember(original,f.actor(f.user,'sampled-task'));
-  const context=f.services.runtime.codexHookOriginals(f.x,{turnId,toolUseId:'first-tool',carrier:'mcp'},2500,()=>true)!;
+  const context=f.services.runtime.codexHookOriginals(f.x,{turnId,toolUseId:'first-tool',carrier:'mcp'},2500,()=>true,true)!;
   assert.ok([...codexRoomHookIdentities(context)].length);
   const file=path.join(f.broker.home,'explicit-task.jsonl'),timestamp=new Date().toISOString();
   writeFileSync(file,[

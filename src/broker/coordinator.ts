@@ -528,6 +528,7 @@ export class Broker {
       paused:()=>this.producersPaused||this.startupActive,enabled:id=>this.enabled(id),afterPump:()=>this.pumping,
       inFlight:requestId=>this.restartRequests.has(requestId),
       endpoint:peer=>this.runtimeEndpoint(peer.id),evidence:(peer,record)=>this.pairAnomalies.evidence(peer,record),
+      rulesSessionStartNeeded:(peer,endpoint)=>this.roomServices?.instructions.codexNeedsSessionStart(peer,endpoint)===true,
       nativeActive:(peer,endpoint)=>{
         const health=peer.sessionId&&this.health.get(endpoint.address,peer.sessionId);
         return !!health&&!['ready','failed','needsHuman'].includes(health.state)&&health.progressEvidence!==false;
@@ -536,9 +537,9 @@ export class Broker {
         const evidence=this.pairAnomalies.evidence(peer),health=this.runtimeHealth.peerHealth(peer);
         return[this.codexHookConditions(peer),adapters.codex.hookRestartProgress?.(peer,endpoint),
           evidence.lastHookAt,evidence.hookError,health?.turnId,health?.state,health?.lastProgressAt,
-          store.peers().filter(child=>child.kind==='subagent'&&store.endpoints(child.id).some(value=>value.active&&codexRuntimeEndpoint(value,endpoint))).map(child=>[child.id,child.state,child.activityAt])];
+          store.peers().filter(child=>child.kind==='subagent'&&store.activeEndpoints(child.id).some(value=>codexRuntimeEndpoint(value,endpoint))).map(child=>[child.id,child.state,child.activityAt])];
       },
-      workProgress:(peer,endpoint)=>[this.codexHookConditions(peer),store.peers().filter(member=>member.id===peer.id||member.kind==='subagent'&&store.endpoints(member.id).some(value=>value.active&&codexRuntimeEndpoint(value,endpoint)))
+      workProgress:(peer,endpoint)=>[this.codexHookConditions(peer),store.peers().filter(member=>member.id===peer.id||member.kind==='subagent'&&store.activeEndpoints(member.id).some(value=>codexRuntimeEndpoint(value,endpoint)))
         .sort((left,right)=>left.id.localeCompare(right.id)).map(member=>{const health=this.runtimeHealth.peerHealth(member);return[member.id,member.state,member.model,member.effort,member.serviceTier,member.permission,health?.turnId,health?.state,health?.tools.length];})],
       readiness:(peer,endpoint)=>adapters.codex.hookRestartReadiness(peer,endpoint),
       restart:(peer,endpoint,onRequest,membership)=>restartCodexClient({peer_id:peer.id,session_id:peer.sessionId!,pair_id:membership.id,
@@ -992,14 +993,12 @@ export class Broker {
   }
   private queuedDelivery(id:string,accepted?:boolean):boolean{
     const target=this.store.getPeer(id);
-    if(target&&this.providerPauses.waiting(target))return false;
-    if(accepted===true)return true;
+    if(accepted===true)return !target||!this.providerPauses.waiting(target);
     let queued=false;
     this.store.faults.sync('delivery_queued:'+id,()=>{
-      if(accepted===undefined&&this.store.pendingCount(id)>0){queued=true;return;}
-      const peer=this.store.getPeer(id);
-      queued=peer?.host==='codex'&&!!peer.sessionId&&(this.codexDirect.pending(id)||this.subagentCompletions.pending(peer))
-        &&this.store.pairFor(id)?.paused===false;
+      const pending=accepted===undefined&&this.store.pendingCount(id)>0||
+        target?.host==='codex'&&!!target.sessionId&&(this.codexDirect.pending(id)||this.subagentCompletions.pending(target))&&this.store.pairFor(id)?.paused===false;
+      queued=pending&&(!target||!this.providerPauses.waiting(target));
     });
     return queued;
   }
@@ -1343,10 +1342,12 @@ export class Broker {
     this.roomFormation=new RoomFormationService(this.store,{
       hosts,rulesAdopted:peer=>hostEnabled(this.config,peer.host)&&(!rules||services.instructions.adopted(peer)),
       rulesHold:(peer,queued,readOnly)=>{
-        const rulesGap=currentMemberEndpoint(this.store,peer)?.neutralRulesGap;
+        const endpoint=currentMemberEndpoint(this.store,peer),rulesGap=endpoint?.neutralRulesGap;
         if(rulesGap?.code==='unsupported_engine')return{code:'rules_carrier_unsupported',rulesGap};
         if(rulesGap?.code==='delivery_unverified')return{code:'rules_delivery_unverified',rulesGap};
         if(services.instructions.ruleReceiptPending(peer))return{code:'waiting_rules',automatic:true};
+        const sessionStartHold=services.instructions.codexSessionStartHold(peer,endpoint);
+        if(sessionStartHold)return sessionStartHold;
         const carrier=services.instructions.naturalRuleCarrier(peer);
         if(peer.host==='codex')return this.codexHooks.formationRuleHold(peer,queued,carrier,readOnly);
         if(carrier&&(peer.host==='claude'||services.agyRuleCarrier(peer,carrier)))return{code:'waiting_rules',automatic:true};
@@ -1820,8 +1821,10 @@ export class Broker {
       }
     }finally{rollback();}
   }
-  async stop(releaseOwned=false,cause:PairLossCause|null={reason:'broker_shutdown'}):Promise<string[]>{
+  async stop(releaseOwned=false,cause:PairLossCause|null={reason:'broker_shutdown'},nativeRetirementNotes?:import('../storage/process-retirements.js').NativeRetirementNote[]):Promise<string[]>{
     if(this.handoff==='sealed')return [];
+
+    const retirementDeadline=nativeRetirementNotes===undefined?undefined:performance.now()+45000;
     this.hookIdentity?.close();for(const receipt of this.hookReceipts.values())clearTimeout(receipt.timer);this.hookReceipts.clear();
     this.resources?.stop();
     const notes:string[]=[];
@@ -1830,7 +1833,12 @@ export class Broker {
     while(this.workPending)await delay(20);
     this.questions.recover();
     if(releaseOwned){
-      for(const pair of this.store.pairs())this.store.unpair(pair.id,cause??undefined);notes.push(...await this.memberLifecycle.releaseOwned(this.store.peers().filter(p=>p.owner==='nxbridge').map(p=>p.id)));
+      for(const pair of this.store.pairs())this.store.unpair(pair.id,cause??undefined);
+      const released=await this.memberLifecycle.releaseOwnedByMember(this.store.peers().filter(p=>p.owner==='nxbridge').map(p=>p.id),retirementDeadline);
+      for(const {notes:memberNotes,nativeRetirement} of released){
+        if(nativeRetirement&&memberNotes.length===1)nativeRetirementNotes?.push({...nativeRetirement,index:notes.length});
+        notes.push(...memberNotes);
+      }
       try{const note=await this.adapters.codex.releaseRuntime(this.store.peers().filter(peer=>(peer.owner==='user'||!!this.store.cooperationFor(peer.id))&&!(peer.host==='codex'&&peer.kind==='subagent')).flatMap(peer=>this.store.endpoints(peer.id)),undefined,[],{unassignedOnly:true});if(note)notes.push(note);}catch(error){notes.push('托管 App Server 回收未完成：'+describeError(error));}
     }
     this.daemons.close();this.adapters.codex.close();this.adapters.claude.close();this.adapters.agy?.close();return notes;
@@ -2807,7 +2815,7 @@ export class Broker {
         this.store.deactivate(peer.id,endpoint.epoch);this.store.updatePeer(peer.id,{state:'offline'});
       }
     })));
-    const endpoints=this.store.endpoints().filter(e=>e.active&&e.pendingContext&&e.pid&&e.procStart&&(!peerIds||peerIds.has(e.peerId))&&this.enabled(e.peerId));
+    const endpoints=this.store.activeEndpoints().filter(e=>e.pendingContext&&e.pid&&e.procStart&&(!peerIds||peerIds.has(e.peerId))&&this.enabled(e.peerId));
     if(!endpoints.length)return;
     const states=await probeProcesses(endpoints.map(e=>({pid:e.pid!,procStart:e.procStart!})));
     for(let i=0;i<states.length;i++)if(states[i]==='dead')await this.pumpStage('pending_window:'+endpoints[i]!.peerId,()=>{
@@ -5791,7 +5799,7 @@ export class Broker {
       if(peers.length!==1)return;
       const peer=peers[0]!;
       if(!['root','fork'].includes(peer.kind)||!this.enabled(peer.id)||this.store.bindings.current(peer.id))return;
-      const endpoints=this.store.endpoints(peer.id).filter(endpoint=>endpoint.active);
+      const endpoints=this.store.activeEndpoints(peer.id);
       const endpoint=endpoints.length===1?endpoints[0]:undefined;
       if(endpoint?.mode==='app-server'&&endpoint.address===address&&!endpoint.daemon&&!endpoint.runtimeId&&!endpoint.pendingContext&&!endpoint.pid&&!endpoint.procStart)return endpoint;
     };
@@ -5809,19 +5817,22 @@ export class Broker {
     }catch(error){if((error as {code?:string}).code!=='timeout')throw error;}
   }
 
-  private roomHookScopes(sessionId:string,configHome:string,startedAt:number){
+  private codexRootHookScopes(sessionId:string,configHome:string,startedAt:number){
     return this.store.peersForSession('codex',sessionId).flatMap(peer=>{
       if(!['root','fork'].includes(peer.kind))return[];
-      const member=this.store.cooperationFor(peer.id);
-      if(member?.kind!=='room'||member.paused||!member.membershipId)return[];
-      const joined=this.store.rooms.membership(member.id,peer.id);
-      if(!joined||joined.joinedAt>startedAt)return[];
       const endpoint=this.roomHookEndpoint(peer.id),binding=this.store.bindings.current(peer.id);
       if(!endpoint?.active||endpoint.pendingContext||!endpoint.configHome||!sameDirectory(endpoint.configHome,configHome)||
         binding&&(!binding.active||binding.transitioning||binding.epoch!==endpoint.bindingEpoch||
           !this.store.bindings.acceptsBoundary(binding,sessionId,startedAt)))return[];
-      return[{peer,member,endpoint,binding}];
+      return[{peer,endpoint,binding}];
     });
+  }
+
+  private roomHookScope(scope:ReturnType<Broker['codexRootHookScopes']>[number],startedAt:number){
+    const member=this.store.cooperationFor(scope.peer.id);
+    if(member?.kind!=='room'||member.paused||!member.membershipId)return;
+    const joined=this.store.rooms.membership(member.id,scope.peer.id);
+    if(joined&&joined.joinedAt<=startedAt)return{...scope,member};
   }
 
   private roomHookEndpoint(peerId:string):Endpoint|undefined{
@@ -5829,14 +5840,15 @@ export class Broker {
     catch(error){if(!(error instanceof BridgeError&&error.code==='ambiguous_endpoint'))throw error;}
   }
 
-  private codexRoomBoundaryCurrent(scope:ReturnType<Broker['roomHookScopes']>[number],turnId:string,startedAt:number,deadline:number,
+  private codexHookBoundaryCurrent(scope:ReturnType<Broker['codexRootHookScopes']>[number],turnId:string,startedAt:number,deadline:number,
     connected?:()=>boolean,contextKey?:string):()=>boolean{
-    const {peer,member,endpoint,binding}=scope,sessionId=peer.sessionId!;
+    const {peer,endpoint,binding}=scope,sessionId=peer.sessionId!;
     return()=>{
       if(this.producersPaused||connected?.()===false||performance.now()>=deadline||!this.enabled(peer.id)||
-        !this.store.membershipMatches(peer.id,member)||this.store.getPeer(peer.id)?.sessionId!==sessionId)return false;
+        this.store.getPeer(peer.id)?.sessionId!==sessionId)return false;
       const active=this.roomHookEndpoint(peer.id),lease=this.store.bindings.current(peer.id);
-      if(!active?.active||active.pendingContext||!codexRuntimeEndpoint(active,endpoint,'route')||active.bindingEpoch!==endpoint.bindingEpoch||
+      if(!active?.active||active.pendingContext||!codexRuntimeEndpoint(active,endpoint,'route')||active.configHome!==endpoint.configHome||
+        active.bindingEpoch!==endpoint.bindingEpoch||
         (active.native??active).pid!==(endpoint.native??endpoint).pid||(active.native??active).procStart!==(endpoint.native??endpoint).procStart||
         lease?.transitioning||lease?.key!==binding?.key||lease?.epoch!==binding?.epoch||
         contextKey!==undefined&&this.store.setting('hookContext:'+contextKey)!==sessionId)return false;
@@ -5846,12 +5858,19 @@ export class Broker {
     };
   }
 
+  private codexRoomBoundaryCurrent(scope:NonNullable<ReturnType<Broker['roomHookScope']>>,turnId:string,startedAt:number,deadline:number,
+    connected?:()=>boolean,contextKey?:string):()=>boolean{
+    const current=this.codexHookBoundaryCurrent(scope,turnId,startedAt,deadline,connected,contextKey);
+    return()=>current()&&this.store.membershipMatches(scope.peer.id,scope.member);
+  }
+
 
   private async catchUpCodexQuestionContext(peer:Peer,actor:Actor):Promise<void>{
     if(peer.host!=='codex'||!actor.turnId||actor.via||actor.sessionId!==peer.sessionId||!this.roomServices)return;
     const endpoint=this.roomHookEndpoint(peer.id),startedAt=Date.now();
     if(!endpoint?.configHome)return;
-    const scope=this.roomHookScopes(peer.sessionId!,endpoint.configHome,startedAt).find(candidate=>candidate.peer.id===peer.id);
+    const root=this.codexRootHookScopes(peer.sessionId!,endpoint.configHome,startedAt).find(candidate=>candidate.peer.id===peer.id);
+    const scope=root&&this.roomHookScope(root,startedAt);
     if(!scope)return;
     const current=this.codexRoomBoundaryCurrent(scope,actor.turnId,startedAt,performance.now()+1500);
     if(!current())return;
@@ -5886,9 +5905,10 @@ export class Broker {
       typeof input.tool_use_id==='string'&&input.tool_use_id&&p.started_at<=Date.now()&&
       {turnId:input.turn_id as string,toolUseId:input.tool_use_id as string,carrier:mcp?'mcp' as const:'command' as const};
 
-    const scopes=boundary&&this.roomServices?this.roomHookScopes(sessionId,p.config_home,p.started_at):[];
-    let postToolScope:typeof scopes[number]|undefined;
-    const execution:HookExecution={home,configHome:p.config_home,startedAt:p.started_at,deadline,elapsedMs:p.elapsed_ms,call:async<T>(method:string,params:unknown)=>{remainingTime(deadline,2000);return await this.dispatchAdmitted(method,params,method==='hook'&&!!postToolScope) as T;}};
+    const scopes=boundary&&this.roomServices?this.codexRootHookScopes(sessionId,p.config_home,p.started_at)
+      .map(root=>({root,room:this.roomHookScope(root,p.started_at)})):[];
+    let postTool:typeof scopes[number]|undefined;
+    const execution:HookExecution={home,configHome:p.config_home,startedAt:p.started_at,deadline,elapsedMs:p.elapsed_ms,call:async<T>(method:string,params:unknown)=>{remainingTime(deadline,2000);return await this.dispatchAdmitted(method,params,method==='hook'&&!!postTool?.room) as T;}};
     const nativeIdentity=async(pid:number,timeout=2000)=>{
       if(host==='agy')throw new BridgeError('invalid_hook_host','AGY 不使用插件 hook 身份。');
       this.hookIdentity??=new WindowsIdentitySession(home);return this.hookIdentity.read(pid,timeout,true,host);
@@ -5901,21 +5921,21 @@ export class Broker {
     if(mcpInput){
       execution.mcpForm=mcpInput.mcp_form;
       const native=execution.runtime!;
-      const known=this.store.peers().filter(peer=>peer.host==='codex'&&peer.sessionId===sessionId&&['root','fork'].includes(peer.kind)&&this.store.endpoints(peer.id).some(endpoint=>{const identity=endpoint.native??endpoint;return endpoint.active&&identity.pid===native.pid&&identity.procStart===native.procStart&&endpoint.configHome&&sameDirectory(endpoint.configHome,p.config_home);}));
+      const known=this.store.peersForSession('codex',sessionId).filter(peer=>['root','fork'].includes(peer.kind)&&this.store.activeEndpoints(peer.id).some(endpoint=>{const identity=endpoint.native??endpoint;return identity.pid===native.pid&&identity.procStart===native.procStart&&endpoint.configHome&&sameDirectory(endpoint.configHome,p.config_home);}));
       input=await codexHookContext(input,mcpInput.thread_id,known.length===1,deadline);
 
       if(input.agent_id)return{output:{}};
     }
     if(boundary&&scopes.length&&!input.agent_id&&!input.agent_transcript_path&&(!mcpInput||mcpInput.thread_id===sessionId)){
-      const matches=scopes.filter(({endpoint})=>{
+      const matches=scopes.filter(({root:{endpoint}})=>{
         const original=endpoint.native??endpoint;
         return original.pid===execution.runtime?.pid&&original.procStart===execution.runtime?.procStart;
       });
       if(matches.length===1){
-        if(mcpInput)postToolScope=matches[0];
+        if(mcpInput)postTool=matches[0];
         else if(typeof input.transcript_path==='string'&&input.transcript_path){
 
-          try{if(!(await codexHookContext(input,sessionId,false,deadline)).agent_id)postToolScope=matches[0];}
+          try{if(!(await codexHookContext(input,sessionId,false,deadline)).agent_id)postTool=matches[0];}
           catch(error){if(!(error instanceof BridgeError&&error.code==='unverified_identity'))throw error;}
         }
       }
@@ -5925,23 +5945,28 @@ export class Broker {
     let output:unknown;
     try{output=await executeHook(host,input,ack=>{acknowledge=ack;},execution);}
     catch(error){throw new DeliveryError('hook_execution_failed',describeError(error),(error as {uncertain?:boolean}).uncertain===true);}
-    if(boundary&&postToolScope&&!input.nxbridge_disabled){
-      const {peer,endpoint}=postToolScope;
-      const current=this.codexRoomBoundaryCurrent(postToolScope,boundary.turnId,p.started_at,deadline,connected,input.context_key);
-      if(current()){
+    if(boundary&&postTool&&!input.nxbridge_disabled&&typeof input.context_key==='string'){
+      const {root,room}=postTool,{peer,endpoint}=root;
+      const current=this.codexHookBoundaryCurrent(root,boundary.turnId,p.started_at,deadline,connected,input.context_key);
+      const currentRoom=room?()=>current()&&this.store.membershipMatches(peer.id,room.member):undefined;
+      const instructions=this.roomServices?.instructions;
+      if(current()&&(currentRoom?.()||instructions?.needsCodexSampling(peer))){
         const file=typeof input.transcript_path==='string'&&input.transcript_path||this.codexTranscript(peer);
         const evidence=await catchUpCodexTurnEvidence(file,sessionId,current);
-        this.roomServices?.runtime.reconcileCodexHooks(peer);
+        if(currentRoom?.())this.roomServices?.runtime.reconcileCodexHooks(peer);
         if(evidence.caughtUp&&evidence.openTurnId===boundary.turnId&&current()){
-          this.roomServices?.runtime.observedCurrentCodexHooks(peer,endpoint,boundary.turnId,evidence.roomHooks??[]);
-          if(codexMessageReadTool(input.tool_name,input.tool_namespace))for(const receipt of codexToolOutputReceipts(input.tool_response))
-            this.roomServices?.runtime.observed(peer,{...receipt,turnId:boundary.turnId,itemId:boundary.toolUseId},
-              {sessionId,epoch:endpoint.epoch,currentTask:true});
-          const result=output as {hookSpecificOutput?:{additionalContext?:string}}|undefined;
-          const context=result?.hookSpecificOutput?.additionalContext??'';
-          const extra=this.roomServices?.runtime.codexHookOriginals(peer,boundary,
-            codexHookContextBudget(event)-Buffer.byteLength(context)-(context?2:0),current);
-          if(extra)output={...result,hookSpecificOutput:{...result?.hookSpecificOutput,hookEventName:event,additionalContext:context?context+'\n\n'+extra:extra}};
+          if(evidence.modelSampling)instructions?.observeCodexSampling(peer,endpoint,evidence.modelSampling);
+          if(currentRoom&&currentRoom()){
+            this.roomServices?.runtime.observedCurrentCodexHooks(peer,endpoint,boundary.turnId,evidence.roomHooks??[]);
+            if(codexMessageReadTool(input.tool_name,input.tool_namespace))for(const receipt of codexToolOutputReceipts(input.tool_response))
+              this.roomServices?.runtime.observed(peer,{...receipt,turnId:boundary.turnId,itemId:boundary.toolUseId},
+                {sessionId,epoch:endpoint.epoch,currentTask:true});
+            const result=output as {hookSpecificOutput?:{additionalContext?:string}}|undefined;
+            const context=result?.hookSpecificOutput?.additionalContext??'';
+            const extra=this.roomServices?.runtime.codexHookOriginals(peer,boundary,
+              codexHookContextBudget(event)-Buffer.byteLength(context)-(context?2:0),currentRoom,evidence.modelSampling==='present');
+            if(extra)output={...result,hookSpecificOutput:{...result?.hookSpecificOutput,hookEventName:event,additionalContext:context?context+'\n\n'+extra:extra}};
+          }
         }
       }
     }
@@ -5958,8 +5983,8 @@ export class Broker {
       z.number().finite().optional().parse(p.nxbridge_rule_output_started_at):undefined;
 
     if(!actor.memberId&&!actor.binding&&typeof p.context_key==='string'){
-      const key=p.context_key,candidates=this.store.peers().filter(peer=>peer.host===actor.host&&peer.sessionId===id&&this.store.endpoints(peer.id).some(endpoint=>{
-        const native=endpoint.native??endpoint;return endpoint.active&&!!native.pid&&!!native.procStart&&hookContextMatches(key,id,{pid:native.pid,procStart:native.procStart});
+      const key=p.context_key,candidates=this.store.peersForSession(actor.host,id).filter(peer=>this.store.activeEndpoints(peer.id).some(endpoint=>{
+        const native=endpoint.native??endpoint;return !!native.pid&&!!native.procStart&&hookContextMatches(key,id,{pid:native.pid,procStart:native.procStart});
       }));
       if(candidates.length>1)throw new BridgeError('ambiguous_context','同一原生代次对应多个活动会话，hook 未执行。');
       if(candidates.length===1)actor.memberId=candidates[0]!.id;

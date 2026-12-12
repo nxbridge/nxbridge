@@ -18,12 +18,31 @@ import { fileHashes, verifyPublish } from '../install/runtime-install.js';
 import { installedCacheDirectories, installedCacheStatus } from '../install/installation.js';
 import { delay } from '../shared/time.js';
 import { temporaryDirectory } from '../tests/support/temporary.js';
+import { windowsIndependentAvailable } from '../tests/support/windows-job.js';
 import { cacheSnapshot, publishEnvironment, seedHistoricalHostConfig } from './publish-fixture.js';
 
 const execute=promisify(execFile),previousPublish=process.env.NXBRIDGE_TEST_PREVIOUS_PUBLISH;
 const delivery=process.env.NXBRIDGE_TEST_CACHE_UPGRADE_PUBLISH??path.join(PACKAGE_ROOT,'publish');
 const pluginId='nxbridge@nxbridge-local',manifestPath=path.join('.codex-plugin','plugin.json');
 const autonomousNext=process.platform==='linux'&&process.getuid?.()===0?['Claude 原生禁止 root/sudo 使用无人审批模式。请以普通 Linux 用户运行 nxbridge；原草稿已保留。']:[];
+async function assertNoReloadSteps(result:{next:string[];notice:string;brokerUpdateFailure?:{code?:string;phase?:string}},needsTrust:boolean){
+  const {next,notice,brokerUpdateFailure}=result,diagnostic=JSON.stringify({next,notice,code:brokerUpdateFailure?.code});
+  let index=0;
+  if(brokerUpdateFailure){
+    assert.equal(process.platform,'win32',diagnostic);
+    assert.equal(brokerUpdateFailure.phase,'preflight',diagnostic);
+    assert.equal(brokerUpdateFailure.code,'bootstrap_context_unavailable',diagnostic);
+
+    assert.equal(await windowsIndependentAvailable(),false,diagnostic);
+    assert.match(notice,/^更新没有全部完成/,diagnostic);
+    assert.ok(next[index]?.length,diagnostic);
+    assert.doesNotMatch(next[index++]!,/\/hooks/,diagnostic);
+  }else{
+    assert.match(notice,needsTrust?/还没有重新信任/:/不需要已打开的 Claude 和 Codex 窗口额外操作/,diagnostic);
+  }
+  if(needsTrust)assert.match(next[index++]!,brokerUpdateFailure?/^另外，.*重新信任.*\/hooks/:/^先做这一步：.*重新信任.*\/hooks/,diagnostic);
+  assert.deepEqual(next.slice(index),autonomousNext,diagnostic);
+}
 test('实际旧版更新保留禁用状态与信任记录，两种更新路径均由原生宿主要求重新信任',{skip:!previousPublish,timeout:170000},async t=>{
   const temp=temporaryDirectory(),root=temp.directory,home=path.join(root,'bridge'),codexhome=path.join(root,'codex'),claudehome=path.join(root,'claude'),bin=path.join(root,'bin'),old=path.join(root,'old');
   for(const directory of [home,codexhome,claudehome,bin,old])mkdirSync(directory,{recursive:true});
@@ -97,11 +116,11 @@ test('实际旧版更新保留禁用状态与信任记录，两种更新路径�
   }
   assert.deepEqual((parse(readFileSync(filename,'utf8')) as any).hooks.state,before);
   for(const result of [disabled,enabled])assert.ok(result.next.some((value:string)=>value.includes('/hooks')&&value.includes('重新信任')));
-  const pending=await update();assert.deepEqual(pending.reloadRequired,{claude:false,codex:false});assert.equal(pending.hookTrustRequired,true);assert.match(pending.next[0],/\/hooks/);assert.deepEqual(pending.next.slice(1),autonomousNext);assert.match(pending.notice,/还没有重新信任/);
+  const pending=await update();assert.deepEqual(pending.reloadRequired,{claude:false,codex:false});assert.equal(pending.hookTrustRequired,true);await assertNoReloadSteps(pending,true);
   assert.deepEqual((parse(readFileSync(filename,'utf8')) as any).hooks.state,before);
   await edit('hooks.state',Object.fromEntries(upgraded.map((hook:any,index:number)=>[hook.key,{enabled:index!==0,trusted_hash:hook.currentHash}])));
   const accepted=(parse(readFileSync(filename,'utf8')) as any).hooks.state,unchanged=await update();
-  assert.deepEqual(unchanged.reloadRequired,{claude:false,codex:false});assert.equal(unchanged.hookTrustRequired,false);assert.deepEqual(unchanged.next,autonomousNext);assert.match(unchanged.notice,/不需要任何操作/);assert.deepEqual((parse(readFileSync(filename,'utf8')) as any).hooks.state,accepted);
+  assert.deepEqual(unchanged.reloadRequired,{claude:false,codex:false});assert.equal(unchanged.hookTrustRequired,false);await assertNoReloadSteps(unchanged,false);assert.deepEqual((parse(readFileSync(filename,'utf8')) as any).hooks.state,accepted);
   await edit('plugins."nxbridge@nxbridge-local".enabled',false);
   const currentCache=path.join(path.dirname(active),targetVersion),currentFiles=fileHashes(currentCache),configBeforeMissing=readFileSync(filename);
   assert.deepEqual(readdirSync(path.dirname(currentCache)),[targetVersion]);
@@ -149,11 +168,13 @@ test('同版本只补钩子名称：原生显示九个名称，保留禁用和�
     assert.equal(hook.trustStatus,'modified');assert.notEqual(hook.currentHash,original.find((value:any)=>value.key===hook.key)?.currentHash);
   }
   assert.deepEqual((parse(readFileSync(filename,'utf8')) as any).hooks.state,before);
-  assert.equal(updated.hookTrustRequired,true);assert.ok(updated.next.some((value:string)=>value.includes('/hooks')&&value.includes('重新信任')));
-  const pending=await update();assert.deepEqual(pending.reloadRequired,{claude:false,codex:false});assert.equal(pending.hookTrustRequired,true);assert.equal(pending.next.length,1+autonomousNext.length);assert.match(pending.next[0],/\/hooks/);assert.deepEqual(pending.next.slice(1),autonomousNext);
+  assert.equal(updated.hookTrustRequired,true);
+  if(updated.brokerUpdateFailure)await assertNoReloadSteps(updated,true);
+  else assert.ok(updated.next.some((value:string)=>value.includes('/hooks')&&value.includes('重新信任')),JSON.stringify({next:updated.next,notice:updated.notice}));
+  const pending=await update();assert.deepEqual(pending.reloadRequired,{claude:false,codex:false});assert.equal(pending.hookTrustRequired,true);await assertNoReloadSteps(pending,true);
   assert.deepEqual((parse(readFileSync(filename,'utf8')) as any).hooks.state,before);
   await approve(named);const accepted=(parse(readFileSync(filename,'utf8')) as any).hooks.state,unchanged=await update();
-  assert.equal(unchanged.hookTrustRequired,false);assert.deepEqual(unchanged.next,autonomousNext);assert.deepEqual((parse(readFileSync(filename,'utf8')) as any).hooks.state,accepted);
+  assert.equal(unchanged.hookTrustRequired,false);await assertNoReloadSteps(unchanged,false);assert.deepEqual((parse(readFileSync(filename,'utf8')) as any).hooks.state,accepted);
   t.diagnostic(JSON.stringify({sameVersion:true,names:9,nameOnlyTrust:'modified',disabledPreserved:true,trustRecordsPreserved:true,pendingNoopRequiresTrust:true,approvedNoopRequiresTrust:false,realModelCalls:0}));
 });
 

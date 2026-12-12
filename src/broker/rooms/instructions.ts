@@ -4,11 +4,14 @@ import path from 'node:path';
 import type {Store} from '../../storage/store.js';
 import type {Endpoint,Host,Peer} from '../../types.js';
 import type {AgyRoute} from '../../hosts/agy/contracts.js';
+import type {CodexModelSampling} from '../../hosts/codex/codex-turn-evidence.js';
+import {codexResumeCommand} from '../../hosts/codex/codex-hook-text.js';
 import {AGY_ROOM_INSTRUCTIONS,CODEX_ROOM_INSTRUCTIONS} from '../../integration/room-instructions.js';
 import type {ModelFamily} from '../../shared/model-family.js';
 import {neutralRuleCapability,type MemberRulesComposer} from '../../shared/member-rule-capability.js';
 import {memberFamilyReplacementNotice,memberRulesHeader} from '../../shared/member-rule-text.js';
 import {memberRulesPullFingerprint,type MemberRulesFile,type MemberRulesPull,type MemberRulesPullProof} from '../../shared/member-rule-pull.js';
+import {codexRuleSessionStartText} from '../../shared/room-formation.js';
 import {atomicWriteText} from '../../storage/atomic-file.js';
 import {stateDirectory} from '../../storage/state-directory.js';
 import {currentMemberEndpoint,observedMemberFacts} from './member-facts.js';
@@ -33,13 +36,17 @@ interface RuleState {
   uncertain?:true;
 }
 const stateKey=(id:string)=>'memberRuleDelivery:'+id;
+const ruleContext=(peer:Peer,endpoint:Endpoint)=>peer.host==='agy'?endpoint.runtimeId:JSON.stringify([endpoint.bindingEpoch??null,
+  endpoint.native?.pid??endpoint.pid,endpoint.native?.procStart??endpoint.procStart,endpoint.runtimeId??null]);
 
 const CODEX_RULES_STATUS_BYTES=36000;
 const CODEX_RULES_HINT_MS=10000;
-type CodexRulePacket=MemberRulesPull|(MemberRulesFile & {reason:'tool_output_budget'|'hookless_reference';instruction?:string});
+type CodexRulePacket=MemberRulesPull|(MemberRulesFile & {reason:'tool_output_budget'|'hookless_reference'|'sampling_unavailable';instruction?:string;
+  reason_code?:'rules_codex_session_start_required';owner?:'user';status_text?:{zh:string;en:string}});
 
 
 export class RoomInstructions {
+  private codexSampling=new Map<string,{scope:string;value:CodexModelSampling}>();
   constructor(private store:Store,private rules?:MemberRulesComposer,
     private family:(peer:Peer)=>ModelFamily=peer=>observedMemberFacts(store,peer).model_family,
     private home?:string){}
@@ -49,8 +56,7 @@ export class RoomInstructions {
   private snapshot(peer:Peer,endpoint=currentMemberEndpoint(this.store,peer)):MemberRuleAdoption|undefined{
     if(!this.rules||!peer.sessionId||peer.enabled===false)return;
     if(!endpoint)return;
-    const context=peer.host==='agy'?endpoint.runtimeId:JSON.stringify([endpoint.bindingEpoch??null,
-      endpoint.native?.pid??endpoint.pid,endpoint.native?.procStart??endpoint.procStart,endpoint.runtimeId??null]);
+    const context=ruleContext(peer,endpoint);
     if(context)return{memberId:peer.id,sessionId:peer.sessionId,context,revision:this.rules.MEMBER_RULES_REVISION,
       family:this.family(peer),producerEpoch:endpoint.neutralRulesEpoch};
   }
@@ -88,7 +94,42 @@ export class RoomInstructions {
     if(state.uncertain)return;
     const current=endpoint.neutralRulesCapability===1&&endpoint.neutralRulesRevision===next.revision;
     if(peer.host==='agy')return current&&endpoint.mode==='agy-acp'?endpoint:undefined;
-    return current||state.carrierRevision===next.revision?endpoint:undefined;
+    return !this.codexNeedsSessionStart(peer,endpoint)&&(current||state.carrierRevision===next.revision)?endpoint:undefined;
+  }
+
+  private samplingScope(peer:Peer,endpoint:Endpoint):string{
+    const native=endpoint.native??endpoint;
+    return JSON.stringify([peer.sessionId,endpoint.epoch,endpoint.bindingEpoch,endpoint.address,
+      endpoint.configHome,endpoint.runtimeId,native.pid,native.procStart,endpoint.neutralRulesEpoch]);
+  }
+
+  observeCodexSampling(peer:Peer,endpoint:Endpoint,value:CodexModelSampling):void{
+    const current=this.store.getPeer(peer.id),active=current&&currentMemberEndpoint(this.store,current),native=endpoint.native??endpoint;
+    if(!current||current.host!=='codex'||!active||!native.pid||!native.procStart)return;
+    const scope=this.samplingScope(peer,endpoint);
+    if(this.samplingScope(current,active)!==scope)return;
+    this.codexSampling.set(peer.id,{scope,value});
+  }
+
+  private codexSamplingAbsent(peer:Peer,endpoint:Endpoint):boolean{
+    const witness=this.codexSampling.get(peer.id);
+    return witness?.value==='absent'&&witness.scope===this.samplingScope(peer,endpoint);
+  }
+
+  needsCodexSampling(peer:Peer):boolean{
+    const context=this.codexPullContext(peer);
+    if(!context||context.adopted||context.state.carrierRevision!==context.next.revision)return false;
+    return this.codexSampling.get(peer.id)?.scope!==this.samplingScope(peer,context.endpoint);
+  }
+
+  codexNeedsSessionStart(peer:Peer,endpoint=currentMemberEndpoint(this.store,peer)):boolean{
+    return !!this.rules&&!!endpoint&&this.codexSamplingAbsent(peer,endpoint)&&!this.adopted(peer);
+  }
+
+  codexSessionStartHold(peer:Peer,endpoint=currentMemberEndpoint(this.store,peer)){
+    if(peer.host!=='codex'||peer.owner!=='user'||!this.codexNeedsSessionStart(peer,endpoint))return;
+    const command=peer.sessionId?codexResumeCommand(peer.sessionId,endpoint?.configHome,process.platform,peer.cwd):undefined;
+    return{code:'rules_codex_session_start_required' as const,status_text:codexRuleSessionStartText(command)};
   }
 
   observeCodexCarrier(peer:Peer,contextKey:string):void{
@@ -157,9 +198,14 @@ export class RoomInstructions {
   private codexPullResult(peer:Peer,status:Record<string,unknown>,shorten:boolean):{rules?:CodexRulePacket;status:Record<string,unknown>}{
     const context=this.codexPullContext(peer);
     if(!context||context.adopted)return{status};
-    const {next,state}=context,saved=state.pull?.receipt;
+    const {next,state,endpoint}=context,saved=state.pull?.receipt;
     const text=this.full('codex',next),file=this.ruleFile(next,text);
     const source={revision:next.revision,model_family:next.family,path:file};
+    if(this.codexSamplingAbsent(peer,endpoint)){
+      const hold=this.codexSessionStartHold(peer,endpoint);
+      return{status,rules:{...source,reason:'sampling_unavailable',...(hold?{reason_code:hold.code,owner:'user',status_text:hold.status_text}:{}),
+        instruction:'Read '+JSON.stringify(file)+' in full before more room work. The full SessionStart hook is needed to confirm rule adoption.'}};
+    }
     if(state.carrierRevision!==next.revision&&saved?.revision===next.revision&&saved.family===next.family)return{status,rules:{
       ...source,reason:'hookless_reference',
       instruction:'If the full rules section starting with '+JSON.stringify(memberRulesHeader(next.revision).trim())+
@@ -188,7 +234,7 @@ export class RoomInstructions {
   codexPullHint(peer:Peer,event:string,byteBudget:number):string|undefined{
     if(byteBudget<=0||!['PostToolUse','UserPromptSubmit'].includes(event))return;
     const context=this.codexPullContext(peer);
-    if(!context||context.adopted)return;
+    if(!context||context.adopted||this.codexSamplingAbsent(peer,context.endpoint))return;
     const {next,state}=context,now=Date.now(),cutoff=now-CODEX_RULES_HINT_MS;
     const {revision,family}=next;
     const matches=(value:Pick<MemberRuleAdoption,'revision'|'family'>|undefined)=>value?.revision===revision&&value.family===family;
@@ -204,14 +250,17 @@ export class RoomInstructions {
 
   hasCodexPull(peer:Peer):boolean{
     const state=this.store.setting<RuleState>(stateKey(peer.id));
-    return !!state?.pull&&state.sessionId===peer.sessionId&&state.carrierRevision===this.revision;
+    if(!state?.pull||state.sessionId!==peer.sessionId||state.carrierRevision!==this.revision)return false;
+    const endpoint=currentMemberEndpoint(this.store,peer);
+    return !!endpoint&&state.context===ruleContext(peer,endpoint)&&state.producerEpoch===endpoint.neutralRulesEpoch&&
+      !this.codexSamplingAbsent(peer,endpoint);
   }
 
   confirmCodexPull(peer:Peer,proofs:readonly MemberRulesPullProof[]):void{
     const context=this.codexPullContext(peer);
     const receipt=context?.state.pull?.receipt;
 
-    if(!context||!receipt||context.state.carrierRevision!==receipt.revision||
+    if(!context||!receipt||this.codexSamplingAbsent(peer,context.endpoint)||context.state.carrierRevision!==receipt.revision||
       receipt.revision!==context.next.revision||receipt.family!==context.next.family||
       !proofs.some(proof=>proof.id===receipt.id&&proof.fingerprint===receipt.fingerprint))return;
     const {pending,uncertain,suspendedFamily,pull,...stable}=context.state;

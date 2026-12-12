@@ -24,8 +24,9 @@ import {DEFAULT_CONFIG} from '../config/defaults.js';
 import { Store } from '../storage/store.js';
 import { readOnlyNodeFixture, temporaryDirectory } from './support/temporary.js';
 
-async function fixture(t:TestContext){
-  const temp=temporaryDirectory(),home=temp.directory,store=new Store(':memory:'),peer=store.placeholder('claude',home),sessionId=randomUUID(),executable=path.join(home,process.platform==='win32'?'claude.exe':'claude');
+async function fixture(t:TestContext,persistent=false){
+  const temp=temporaryDirectory(),home=temp.directory,store=new Store(persistent?path.join(home,'nxbridge.db'):':memory:'),
+    peer=store.placeholder('claude',home),sessionId=randomUUID(),executable=path.join(home,process.platform==='win32'?'claude.exe':'claude');
   let child:ChildProcess|undefined,processProof:OwnedProcessRecord|undefined,adapter:ClaudeAdapter|undefined;
   t.after(async()=>{
     adapter?.close();
@@ -47,7 +48,7 @@ async function fixture(t:TestContext){
   saveNativeOwnership(proof);
   adapter=new ClaudeAdapter({...DEFAULT_CONFIG,claudeBinary:executable,claudeHome:home},home);const agent={id:proof.handle,sessionId,pid:identity.pid,kind:'background',status:'idle'};
   adapter.list=async()=>[agent];
-  return{home,peer,record,file,proof,identity,agent,adapter,processProof,exited};
+  return{home,store,peer,record,file,proof,identity,agent,adapter,processProof,exited};
 }
 
 async function assertExited(f:Awaited<ReturnType<typeof fixture>>){
@@ -342,16 +343,49 @@ test('已确认停止的历史条目只在原管理器、唯一预约和全部�
   assert.ok(!ownedProcesses(f.home).records.some(record=>record.id===owned.id));
 });
 
-test('离线回收不从空 PID 的历史条目推断停止，已有精确回执时重启后可继续核验',async t=>{
-  const f=await fixture(t),supervisor=await processIdentity(process.pid),history=retiredHistory(f);
+test('官方停止回执先于原代次退出，短暂收尾后可在同一次退役中结算',async t=>{
+  const f=await fixture(t),supervisor=await processIdentity(process.pid),generation=stopGeneration(f.proof);
   registerSupervisor(f.home,supervisor);
+  let stops=0,observations=0;
+  Object.assign(f.adapter,{
+    officialNativeInventory:async(_scope:unknown,observed:unknown)=>{
+      if(stops){
+        assert.equal(nativeOwnership(f.home,f.peer.id)?.stopReceipt?.launchId,generation.launchId);
+        if(++observations===2)await releaseOwnedProcess(f.processProof);
+      }
+      return{agents:[observations>=2?retiredHistory(f):{...f.agent,state:'done'}],supervisor:observed,launch:{}};
+    },
+    stopOfficialNativeReservation:async(_reservation:unknown,_launch:unknown,guard:()=>void)=>{
+      guard();assert.equal(++stops,1);
+    },
+  });
+  let settlements=0;
+  await f.adapter.release({...f.peer,sessionId:generation.sessionId},undefined,{generation,guard:()=>{},
+    settled:receipt=>{assert.ok(receipt);settlements++;f.adapter.cleanupNativeRetirement(f.peer.id,generation,receipt,()=>{});}});
+  assert.equal(stops,1);assert.equal(observations,3);assert.equal(settlements,1);
+  assert.equal(nativeOwnership(f.home,f.peer.id),undefined);await assertExited(f);
+});
+
+test('离线回收不从空 PID 的历史条目推断停止，已有精确回执时重启后可继续核验',async t=>{
+  const f=await fixture(t,true),supervisor=await processIdentity(process.pid),history=retiredHistory(f);
+  registerSupervisor(f.home,supervisor);
+  const {kind:_kind,peerId,...reservation}=stopGeneration(f.proof),lease={key:'隔离原窗口',epoch:'原窗口代次',
+    host:'claude' as const,peerId,sessionId:reservation.sessionId,configHome:f.home,pid:f.identity.pid,
+    procStart:f.identity.startedAt,active:true,transitioning:false,observedAt:Date.now()};
+  f.store.updatePeer(peerId,{sessionId:reservation.sessionId});
+  f.store.bindings.save(lease);
+  f.store.saveEndpoint({peerId,mode:'claude-inbox',address:f.record.messagingSocketPath,configHome:f.home,epoch:'原端点',
+    bindingEpoch:lease.epoch,pid:lease.pid,procStart:lease.procStart,active:true,seenAt:Date.now()});
+  assert.equal(f.store.claudeRetirement(peerId),undefined);
   let agents:RetirementTestRow[]|undefined=[history],stops=0;
   t.mock.method(ClaudeAdapter.prototype as any,'officialNativeInventory',async(_scope:unknown,observed:unknown)=>{
     if(stops)assert.ok(nativeOwnership(f.home,f.peer.id)?.stopReceipt,'读取停止后的清单前必须保存回执');
     return agents&&{agents,supervisor:observed,launch:{}};
   });
   t.mock.method(ClaudeAdapter.prototype as any,'stopOfficialNativeReservation',async(_reservation:unknown,_launch:unknown,guard:()=>void)=>{
-    assert.equal(++stops,1);guard();await releaseOwnedProcess(f.processProof);agents=undefined;
+    assert.equal(++stops,1);guard();
+    assert.equal(f.store.claudeRetirement(peerId)?.lease?.key,lease.key,'停止前写入旧协调器留下的准确窗口租约');
+    await releaseOwnedProcess(f.processProof);agents=undefined;
   });
   const release=()=>releaseOwnedOfflineStatus(f.home,{...DEFAULT_CONFIG,claudeHome:f.home});
 
@@ -364,14 +398,64 @@ test('离线回收不从空 PID 的历史条目推断停止，已有精确回执
   assert.equal((await release()).pending,true);await assertExited(f);
   const stopped=nativeOwnership(f.home,f.peer.id)!;
   assert.equal(stopped.stopReceipt?.launchId,f.proof.id);
+  assert.equal(f.store.claudeRetirement(peerId)?.stopAcknowledged,true);
   agents=[{...history,pid:f.identity.pid}];
   assert.equal((await release()).pending,true);assert.equal(stops,1);
   agents=[history];
   saveNativeOwnership({...stopped,stopReceipt:{...stopped.stopReceipt!,handle:'不同 handle 的回执'}});
   assert.equal((await release()).pending,true);
   saveNativeOwnership(stopped);
-  assert.deepEqual(await release(),{notes:[],pending:false});
-  assert.equal(stops,1);assert.equal(nativeOwnership(f.home,f.peer.id),undefined);
+  assert.equal(f.store.claudeRetirement(peerId)?.settled,undefined);
+  const wrapping=await fixture(t);
+  await recordOwnedProcess(f.home,{role:'claude-native',identity:wrapping.identity,peerId,sessionId:reservation.sessionId,
+    configHome:f.home,handle:reservation.handle,proof:{kind:'native-session',launchId:reservation.launchId}});
+  let observedAfterReceipt=0;
+  t.mock.method(ClaudeAdapter.prototype as any,'officialNativeInventory',async(_scope:unknown,observed:unknown)=>{
+    if(++observedAfterReceipt===2)await releaseOwnedProcess(wrapping.processProof);
+    return{agents:[history],supervisor:observed,launch:{}};
+  });
+  const cleanup=ClaudeAdapter.prototype.cleanupNativeRetirement;
+  let cleanupAttempts=0;
+  t.mock.method(ClaudeAdapter.prototype,'cleanupNativeRetirement',function(this:ClaudeAdapter,...args:Parameters<typeof cleanup>){
+    assert.ok(f.store.claudeRetirement(peerId)?.settled,'先提交原预约的结算，再删除外部凭证');
+    if(++cleanupAttempts===1)throw Error('隔离夹具：结算后清理中断');
+    return cleanup.apply(this,args);
+  });
+  assert.equal((await release()).pending,true);
+  assert.ok(nativeOwnership(f.home,peerId));
+  assert.equal(observedAfterReceipt,3,'在同一回收里先确认旧包装进程退出，再复读官方清单');
+  assert.equal(f.store.bindings.current(peerId),undefined);assert.equal(f.store.endpoint(peerId),undefined);
+  assert.deepEqual(await release(),{notes:[],pending:false,settledClaude:[{peerId,launchId:reservation.launchId,sessionId:reservation.sessionId}]});
+  assert.equal(f.store.claudeRetirement(peerId),undefined);
+  assert.equal(stops,1);assert.equal(cleanupAttempts,2);assert.equal(nativeOwnership(f.home,f.peer.id),undefined);
+});
+
+for(const initial of ['空清单','终态条目'])test('结算前复读清单并保留后发的原生代次：'+initial,async t=>{
+  const f=await fixture(t),supervisor=await processIdentity(process.pid),generation=stopGeneration(f.proof);
+  registerSupervisor(f.home,supervisor);await releaseOwnedProcess(f.processProof);
+  let reads=0;
+  Object.assign(f.adapter,{
+    officialNativeInventory:async(_scope:unknown,observed:unknown)=>({
+      agents:++reads===1?(initial==='空清单'?[]:[{...retiredHistory(f),state:'stopped'}]):[{...f.agent,pid:supervisor.pid}],
+      supervisor:observed,launch:{},
+    }),
+    stopOfficialNativeReservation:()=>assert.fail('仅核验原预约，无权停止后继进程'),
+  });
+  await assert.rejects(f.adapter.release({...f.peer,sessionId:generation.sessionId},undefined,
+    {generation,guard:()=>{},settled:()=>assert.fail('后继代次已发布，不可结算')}),{code:'claude_native_retirement_waiting'});
+  assert.equal(reads,2);assert.deepEqual(nativeOwnership(f.home,f.peer.id),f.proof);
+});
+
+test('原生控制排队超时后，后续命令仍等待当前进程退出',async()=>{
+  const command=path.join(process.cwd(),'隔离控制队列'),unlock=await acquireHostControl(command);
+  try{
+    const timedOut=acquireHostControl(command,performance.now()+40);
+    let entered=false;
+    const following=acquireHostControl(command).then(release=>{entered=true;release();});
+    await assert.rejects(timedOut,{code:'timeout'});
+    assert.equal(entered,false);
+    unlock();await following;assert.equal(entered,true);
+  }finally{unlock();}
 });
 
 test('旧版原生停止回执仅观察官方终态，核验期间出现后继归属则保留',async t=>{
@@ -559,7 +643,8 @@ test('普通释放不能凭相同 SID 停止另一成员进程或结算无 PID �
 });
 
 for(const inventory of [true,false])test('离线卸载遇到已附加 Claude 时保留原生后台与控制进程：'+(inventory?'有清单':'无清单'),async t=>{
-  const f=await fixture(t),{sentinel}=await stopFixture(t,f);
+  const f=await fixture(t,true),{sentinel}=await stopFixture(t,f);
+  f.store.updatePeer(f.peer.id,{sessionId:f.proof.sessionId!});
   const launcher=await fixture(t);
   const owner=await recordOwnedProcess(f.home,{role:'host-control',identity:launcher.identity,parent:launcher.processProof.parent,
     peerId:f.peer.id,configHome:f.home,proof:{kind:'spawn',launchId:f.proof.id}});

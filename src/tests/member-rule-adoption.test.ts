@@ -87,6 +87,31 @@ test('无启动回执的 Codex 从状态首项取规则，整份结果经同轮�
   assert.equal(readFileSync(changed.path,'utf8'),changed.text);
 });
 
+test('同一会话换代后，旧未结束轮次和旧规则取件不能阻止新代次首次取全文',async t=>{
+  const f=setup(t),home=f.broker.home,actor={host:'codex',memberId:f.x.id,sessionId:f.x.sessionId,callId:'rules-after-restart'};
+  Object.assign(f.broker.adapters,{agy:new AgyAdapter(home,{},async()=>{throw Error('此夹具不启动原生后台。');})});
+  f.broker.installRoomSupport(MEMBER_RULES);
+  const endpoint=f.store.endpoint(f.x.id)!;
+  await f.broker.dispatch('hook',{hook_event_name:'PostToolUse',session_id:f.x.sessionId,actor,
+    context_key:endpoint.pid+':'+endpoint.procStart+':'+f.x.sessionId,nxbridge_rule_output_started_at:Date.now()});
+  const status=()=>f.broker.dispatch('status',{actor,model_view:true}) as Promise<{member_rules?:MemberRulesPull}>;
+  const previous=(await status()).member_rules!;assert.ok(previous.receipt_id);
+  const file=path.join(home,'old-open-rules.jsonl'),turnId='old-native-turn',timestamp=new Date().toISOString();
+  writeFileSync(file,[
+    {type:'session_meta',payload:{id:f.x.sessionId}},
+    {type:'event_msg',timestamp,payload:{type:'task_started',turn_id:turnId}},
+    {type:'response_item',timestamp,metadata:{client_authored:false},payload:{type:'function_call',call_id:'old-status',name:'status',
+      internal_chat_message_metadata_passthrough:{turn_id:turnId}}},
+  ].map(value=>JSON.stringify(value)).join('\n')+'\n','utf8');
+  f.store.setSetting('codexTranscript:'+f.x.id,{sessionId:f.x.sessionId,file});
+  f.store.deactivate(f.x.id,endpoint.epoch);
+  f.store.saveEndpoint({...endpoint,epoch:'新端点代次',native:undefined,pid:endpoint.pid!+1,procStart:'后继进程',
+    neutralRulesCapability:undefined,neutralRulesRevision:undefined});
+  const fresh=(await status()).member_rules!;
+  assert.equal(fresh.text,previous.text);assert.ok(fresh.receipt_id);assert.notEqual(fresh.receipt_id,previous.receipt_id);
+  assert.equal(f.store.endpoint(f.x.id)?.neutralRulesRevision,undefined);
+});
+
 test('状态超过默认原生输出容量时保留整份规则文件，未发出的包不登记回执',t=>{
   const f=setup(t),copy=composer(),home=f.broker.home,rules=new RoomInstructions(f.store,copy,()=> 'gpt',home);
   copy.composeMemberRules=()=> '界'.repeat(12000);
@@ -147,6 +172,7 @@ test('当前所有模型系列的完整规则和待办均能放进一次原生�
 
 test('用户待办也超出预算时保留原状态，不能声称已经附上全文',t=>{
   const f=setup(t),rules=new RoomInstructions(f.store,MEMBER_RULES,()=> 'gpt',f.broker.home);
+  const endpoint=f.store.endpoint(f.x.id)!;
   const original={room_id:f.pair.id,members:[{member_id:f.x.id}],notice:'Original status.',
     problems:[{owner:'user',en:'x'.repeat(40000)}],pair_lost:{restore_command:'nxbridge pair --restore original'}};
   const result=rules.codexStatus(f.x,original),packet=result.member_rules as {reason:string};
@@ -154,6 +180,12 @@ test('用户待办也超出预算时保留原状态，不能声称已经附上�
   const {member_rules:_rules,...status}=result;
   assert.deepEqual(status,original);
   assert.equal(rules.hasCodexPull(f.x),false);
+  assert.equal(rules.needsCodexSampling(f.x),false);
+  rules.observeCodexCarrier(f.x,`${endpoint.pid}:${endpoint.procStart}:${f.x.sessionId}`);
+  assert.equal(rules.needsCodexSampling(f.x),true);
+  rules.observeCodexSampling(f.x,endpoint,'absent');
+  assert.equal(rules.needsCodexSampling(f.x),false);
+  assert.equal(rules.codexNeedsSessionStart(f.x),true);
 });
 
 test('无原生钩子的 Codex 首次取全文，后续保留可在压缩后重读的指引，规则仍未采用',t=>{
@@ -190,6 +222,39 @@ test('没有状态取件时按原生上下文节流规则指引，超预算不�
   assert.equal(hint(),undefined);
   copy.MEMBER_RULES_REVISION='mr:fixture-2';
   assert.match(hint()!,/fixture-2-gpt\.md/);
+});
+
+test('无采样水位时保留全文文件，规则采用仍依赖启动回执，后继运行时代次可重新取全文',t=>{
+  const f=setup(t),rules=new RoomInstructions(f.store,f.copy,()=> 'gpt',f.broker.home);
+  const endpoint=f.store.endpoint(f.x.id)!;
+  rules.observeCodexCarrier(f.x,`${endpoint.pid}:${endpoint.procStart}:${f.x.sessionId}`);
+  const packet=rules.codexPull(f.x,{}) as MemberRulesPull;
+  assert.ok(packet.receipt_id);assert.equal(rules.hasCodexPull(f.x),true);
+  rules.observeCodexSampling(f.x,endpoint,'absent');
+  assert.equal(rules.hasCodexPull(f.x),false);
+  assert.equal(rules.codexPullHint(f.x,'PostToolUse',2500),undefined);
+  assert.equal(rules.naturalRuleCarrier(f.x),undefined);
+  assert.equal(rules.codexNeedsSessionStart(f.x),true);
+  const reference=rules.codexPull(f.x,{})!;
+  assert.equal('reason'in reference&&reference.reason,'sampling_unavailable');
+  assert.equal('receipt_id'in reference,false);assert.equal(reference.path,packet.path);
+  assert.equal('owner'in reference&&reference.owner,'user');
+  assert.equal('reason_code'in reference&&reference.reason_code,'rules_codex_session_start_required');
+  assert.match('status_text'in reference&&reference.status_text?.en||'',/codex --cd .* resume x to resume the same session \(history kept\)/);
+  rules.confirmCodexPull(f.x,[{id:packet.receipt_id,fingerprint:memberRulesPullFingerprint(packet)}]);
+  assert.equal(rules.adopted(f.x),false);
+  rules.confirmCodex(full(rules,f.x).delivery);
+  assert.equal(rules.adopted(f.x),true);
+  assert.equal(rules.codexNeedsSessionStart(f.x),false);
+  f.store.deactivate(f.x.id,endpoint.epoch);
+  const next={...endpoint,epoch:'后继端点',pid:endpoint.pid!+1,procStart:'后继进程代次',
+    neutralRulesCapability:undefined,neutralRulesRevision:undefined};
+  f.store.saveEndpoint(next);
+  rules.observeCodexSampling(f.x,endpoint,'absent');
+  rules.observeCodexSampling(f.x,next,'present');
+  assert.equal(rules.codexNeedsSessionStart(f.x),false);
+  const nextPacket=rules.codexPull(f.x,{}) as MemberRulesPull;
+  assert.equal(nextPacket.text,packet.text);assert.ok(nextPacket.receipt_id);
 });
 
 test('Codex 当前代次的自然规则载体与全文回执分开核验',t=>{

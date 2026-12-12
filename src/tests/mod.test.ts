@@ -22,6 +22,7 @@ import {formatGlobalStatus,formatStatus} from '../integration/mcp/presentation.j
 import {reloadAction, reloadStatusView, MOD_RELOAD_STABLE_MS} from '../integration/mod/mod-reload.js';
 import {MOD_REVISION} from '../mod-revision.js';
 import {temporaryAlias} from './support/temporary.js';
+import {assertRegisteredToolSchemas} from './support/tool-schemas.js';
 
 async function harness(options:{deferPrompts?:boolean;noticeTurnId?:string;noticeBody?:string;startNoticeBeforeReceipt?:boolean;store?:Map<string,unknown>}={}){
   const store=options.store??new Map<string,unknown>();
@@ -94,6 +95,12 @@ async function harness(options:{deferPrompts?:boolean;noticeTurnId?:string;notic
 }
 
 const stopEvent=(prompt_id:string,stop_hook_active=false)=>({session_id:'session',prompt_id,stop_hook_active,background_tasks:[],session_crons:[]});
+
+test('Claude Mod 实际注册的工具参数声明完整类型和数组元素',async()=>{
+  const h=await harness();
+  await h.run('session.start',{});
+  assertRegisteredToolSchemas(h.tools,'Claude Mod');
+});
 
 test('Mod 同轮 Stop 拦截保留忙碌，退款按继续片段的动作判定',async()=>{
   for(const continuation of ['静默','发送','服务端工具']){

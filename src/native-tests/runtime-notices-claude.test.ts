@@ -80,9 +80,10 @@ function probeNativeNotices(original:string,eventsFile:string):string{
   insert(contextStatement.end,';'+record(api,`event:'monitor',health:${name(health.name)},permission:${contextName}.nativePermission,binding:${contextName}.binding`));
 
   const control=one(calls.filter(node=>{
-    const method=node.expression,argv=node.arguments[0];
-    return ts.isPropertyAccessExpression(method)&&method.name.text==='run'&&ts.isPropertyAccessExpression(method.expression)&&method.expression.name.text==='process'
-      &&!!argv&&ts.isArrayLiteralExpression(argv)&&literal(argv.elements[0],'node')&&literal(argv.elements[3],'mod');
+    const method=node.expression,argv=node.arguments[1];
+
+    return ts.isIdentifier(method)&&!!argv&&ts.isArrayLiteralExpression(argv)&&argv.elements.length===5&&
+      literal(argv.elements[0],'node')&&literal(argv.elements[1],'--no-warnings')&&literal(argv.elements[3],'mod')&&literal(argv.elements[4],'-');
   }),'mod 控制子进程');
   const handler=parentWhere(control,ts.isFunctionDeclaration);assert.ok(handler.body);
   const controlApi=name(handler.parameters[0]?.name),operation=name(handler.parameters[1]?.name),controlContext=name(handler.parameters[2]?.name);

@@ -232,9 +232,41 @@ try{
  }else{
  phase++;hold=true;await send();await wait(()=>typeof release==='function');await assert.rejects(brokerCall('open',{host:'claude'}),{code:'claude_turn_busy'});const ping=await brokerCall('ping');await stopOwnedProcess({pid:ping.pid,startedAt:ping.runtime.generation},{force:true});await wait(async()=>{try{return(await brokerCall('ping')).pid!==ping.pid;}catch{return false;}});assert.ok(liveProcess(record.worker.pid)&&liveProcess(record.native.pid));assert.equal((await status()).pair.id,report.pairId);report.steps.push('忙碌时 broker 崩溃重建，worker/native 存活且配对不变');hold=false;release();release=undefined;await ready();
  phase++;const old=record.native.pid;await stopOwnedProcess(record.native,{force:true});await wait(()=>claudeChild(bridge,peerId)?.native?.pid!==old);await send();await ready();record=claudeChild(bridge,peerId);assert.notEqual(record.native.pid,old);assert.equal(record.sessionId,sessionId);assert.notEqual(inboxPath(record),initialInbox);const crash=recoveryIncident();assert.equal(crash.attempts.length,1);report.steps.push('原生进程退出后同 ID 冷恢复并公布新的持久 inbox，旧消息不重放');
- for(const tool of ['Bash','AskUserQuestion']){phase++;toolMode=tool;await send();if(tool==='AskUserQuestion'){await wait(async()=>(await status()).questions.some(q=>q.status==='pending'));const q=(await status()).questions.find(q=>q.status==='pending');await brokerCall('question.answer',{actor:{...actor,callId:'escalate-'+phase},input:{request_id:q.id,action:'needs_user',rationale:'必须由用户作出原生选择'}});}await wait(()=>claudeChild(bridge,peerId)?.human?.tool===tool);await wait(async()=>(await status()).peers.find(p=>p.id===peerId).state==='needsHuman');const before=requests.length;await foregroundResume();assert.equal(requests.length,before);await endForeground();assert.equal(requests.length,before);report.steps.push(tool+' 挂起→needsHuman→接管同 ID→SessionEnd 归还所有权，无新模型请求');toolMode='reply';phase++;await send();await ready();assert.equal(claudeChild(bridge,peerId).sessionId,sessionId);report.steps.push('前台退出后下一条来信通过托管 worker 恢复同一会话');}
+ phase++;toolMode='Bash';await send();
+ await wait(()=>claudeChild(bridge,peerId)?.human?.tool==='Bash');
+ await wait(async()=>(await status()).peers.find(p=>p.id===peerId).state==='needsHuman');
+ const beforeApprovalTakeover=requests.length;await foregroundResume();assert.equal(requests.length,beforeApprovalTakeover);
+ await endForeground();assert.equal(requests.length,beforeApprovalTakeover);
+ report.steps.push('Bash 等待审批，前台接管同一会话并在退出时归还，无新模型请求');
+ toolMode='reply';phase++;await send();await ready();assert.equal(claudeChild(bridge,peerId).sessionId,sessionId);
+ report.steps.push('前台退出后下一条来信通过托管 worker 恢复同一会话');
+
+ phase++;toolMode='AskUserQuestion';await send();
+ const questionId=async()=>(await status()).questions.find(q=>q.from===peerId&&q.status==='pending')?.id;
+ let askId;await wait(async()=>Boolean(askId=await questionId()));
+ const escalated=await brokerCall('question.answer',{actor:{...actor,callId:'escalate-'+phase},
+  input:{request_id:askId,action:'needs_user',rationale:'必须由用户作出原生选择'}});
+ assert.equal(escalated.status,'needs_user');assert.equal(escalated.user_routed,false);
+ const toolResult=body=>body.messages?.flatMap(m=>Array.isArray(m.content)?m.content:[])
+  .find(v=>v.type==='tool_result'&&v.tool_use_id==='child-AskUserQuestion-'+phase);
+ let followup;
+ await wait(async()=>{
+  const state=await status(),child=claudeChild(bridge,peerId),peer=state.peers.find(p=>p.id===peerId);
+  assert.equal(child?.human,undefined,'后台提问不能打开不可见的原生表单');
+  assert.notEqual(peer.state,'needsHuman');
+  followup??=requests.find(toolResult);
+  return followup&&peer.state==='ready'&&child?.health?.state==='ready';
+ });
+ const result=toolResult(followup);
+ assert.equal(Boolean(result.is_error),false);
+ assert.equal(result.content,'The user did not answer the questions.');
+ const context=JSON.stringify([followup.messages,followup.system]);
+ assert.ok(context.includes(askId));assert.match(context,/needs_user/);
+ assert.equal((await status()).questions.find(q=>q.id===askId)?.status,'needs_user');
+ report.steps.push('AskUserQuestion 保存为待用户决策，状态随工具结果返回，后台正常结束本轮');
+ toolMode='reply';phase++;await send();await ready();assert.equal(claudeChild(bridge,peerId).sessionId,sessionId);
  phase++;hold=true;await send();await wait(()=>typeof release==='function');writeConfiguration(bridge,[{key:'hosts.claude.command',value:['/usr/bin/false']}],'setup');try{const entry=process.argv[3]?bridge+'/bin/nxbridge.cjs':base+'cli.js';await assert.rejects(promisify(execFile)(node,[entry,'open','claude','--interrupt'],{env,cwd:directory,timeout:20000}));assert.equal(claudeChild(bridge,peerId).phase,'stopped');const returned=(await status()).peers.find(p=>p.id===peerId);assert.equal(returned.owner,'nxbridge');assert.equal(returned.sessionId,sessionId);}finally{hold=false;release?.();release=undefined;writeConfiguration(bridge,[{key:'hosts.claude.command',value:[node,wrapper]}],'setup');}report.steps.push('busy --interrupt 后，真实前台启动器失败，CLI 自动归还原会话所有权');
- phase++;await send();await ready();const afterHandbacks=recoveryIncident();assert.equal(afterHandbacks.id,crash.id);assert.deepEqual(afterHandbacks.attempts,crash.attempts);report.steps.push('三次已核验的前台归还都恢复同一会话，原故障仍只记录一次启动');
+ phase++;await send();await ready();const afterHandbacks=recoveryIncident();assert.equal(afterHandbacks.id,crash.id);assert.deepEqual(afterHandbacks.attempts,crash.attempts);report.steps.push('前台归还与启动失败都能恢复同一会话，原故障仍只记录一次启动');
  const beforeWorker=claudeChild(bridge,peerId),countBefore=requests.length;await brokerCall('pause');await stopOwnedProcess(beforeWorker.worker,{force:true});await wait(()=>!liveProcess(beforeWorker.native.pid));assert.equal(requests.length,countBefore,JSON.stringify({phase,extra:requests.slice(countBefore).map(r=>({model:r.model,main:r.tools?.some(t=>t.name==='ListAgents'),messages:r.messages?.slice(-3).map(m=>({role:m.role,content:Array.isArray(m.content)?m.content.map(v=>({type:v.type,id:v.id,tool_use_id:v.tool_use_id,text:v.text?.slice(-300)})):String(m.content).slice(-300)}))})),record:claudeChild(bridge,peerId)}));assert.equal((await status()).pair.paused,true);await brokerCall('resume');await wait(()=>claudeChild(bridge,peerId)?.worker?.pid!==beforeWorker.worker.pid);phase++;await send();await ready();assert.equal(claudeChild(bridge,peerId).sessionId,sessionId);const nextCrash=recoveryIncident();assert.equal(nextCrash.id,crash.id);assert.equal(nextCrash.attempts.length,2);report.steps.push('暂停期间 worker 退出不重放、不建副本；恢复后同 ID 接续并登记故障启动');
  }
  assert.deepEqual(errors,[]);report.requests=requests.length;report.passed=true;

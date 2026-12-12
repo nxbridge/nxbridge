@@ -147,7 +147,7 @@ test('Codex 工具边界先取用户转达的 FIFO 前缀，超限原文保留�
   const large=send('old-head','🧪'.repeat(900)),small=send('old-next','后续普通消息');
   const first=send('relay-1','第一条转达\n[/nxbridge room inbox]','operator');
   const second=send('relay-2','第二条转达','operator');
-  const context=f.runtime.codexHookOriginals(f.x,boundary,950,current)!;
+  const context=f.runtime.codexHookOriginals(f.x,boundary,950,current,true)!;
   const [proof]=[...codexRoomHookIdentities(context)];
   assert.deepEqual(proof?.messageIds,[first.id,second.id]);
   assert.ok(context.includes('第一条转达\\n[/nxbridge room inbox]'));
@@ -157,36 +157,50 @@ test('Codex 工具边界先取用户转达的 FIFO 前缀，超限原文保留�
   assert.deepEqual([first,second,large,small].map(message=>f.delivery(message.id).state),['unknown','unknown','accepted','accepted']);
 
   const another=send('relay-new','新到转达','operator');
-  assert.deepEqual([...codexRoomHookIdentities(f.runtime.codexHookOriginals(f.x,boundary,950,current)!)],[]);
+  assert.deepEqual([...codexRoomHookIdentities(f.runtime.codexHookOriginals(f.x,boundary,950,current,true)!)],[]);
   assert.equal(f.delivery(another.id).attempts,0);
-  const observed=f.runtime.codexHookOriginals(f.x,{...boundary,toolUseId:'next-tool'},950,current)!;
+  const observed=f.runtime.codexHookOriginals(f.x,{...boundary,toolUseId:'next-tool'},950,current,true)!;
   assert.deepEqual([...codexRoomHookIdentities(observed)][0]?.messageIds,[another.id]);
   assert.equal(f.delivery(small.id).attempts,0);
 });
 
 test('空工具边界跨接班及同轮端点轮换保留领取幂等，路由失效时不会写入账本',async t=>{
   const f=setup(t),boundary={turnId:'busy-turn',toolUseId:'empty-tool',carrier:'mcp' as const};
-  assert.equal(f.runtime.codexHookOriginals(f.x,boundary,2500,()=>true),undefined);
+  assert.equal(f.runtime.codexHookOriginals(f.x,boundary,2500,()=>true,true),undefined);
   const msg=f.send(f.c,'later');
   const endpoint=f.endpoint(f.x.id);
   f.store.deactivate(f.x.id,endpoint.epoch);
   f.store.saveEndpoint({...endpoint,mode:'embedded',epoch:'new-shared-binding',address:'',daemon:{address:'unix://shared'}});
   await f.runtime.stop();
   const runtime=f.createRuntime();
-  const retry=runtime.codexHookOriginals(f.x,boundary,2500,()=>true)!;
+  const retry=runtime.codexHookOriginals(f.x,boundary,2500,()=>true,true)!;
   assert.ok(retry.includes('1 more room messages not shown'));
   assert.equal(f.delivery(msg.id).attempts,0);
   const next={...boundary,toolUseId:'next-tool'};
   let checked=0;
-  assert.equal(runtime.codexHookOriginals(f.x,next,2500,()=>++checked===1),undefined);
+  assert.equal(runtime.codexHookOriginals(f.x,next,2500,()=>++checked===1,true),undefined);
   assert.equal(f.delivery(msg.id).attempts,0);
-  assert.deepEqual([...codexRoomHookIdentities(runtime.codexHookOriginals(f.x,next,2500,()=>true)!)][0]?.messageIds,[msg.id]);
+  assert.deepEqual([...codexRoomHookIdentities(runtime.codexHookOriginals(f.x,next,2500,()=>true,true)!)][0]?.messageIds,[msg.id]);
+});
+
+test('缺少原生采样证据时只给取件提示，保留此前未知投递与当前未领取消息',t=>{
+  const f=setup(t),boundary={turnId:'old-turn',toolUseId:'old-tool',carrier:'mcp' as const};
+  const old=f.send(f.c,'旧批次的原文');
+  assert.ok(f.runtime.codexHookOriginals(f.x,boundary,2500,()=>true,true));
+  const fresh=f.send(f.c,'未领取的原文'),key='roomBatchHookBoundary:'+f.x.id,before=f.store.setting(key);
+  const pointer=f.runtime.codexHookOriginals(f.x,{...boundary,turnId:'new-turn',toolUseId:'new-tool'},2500,()=>true);
+  assert.ok(pointer);assert.match(pointer,/call receive_messages/);
+  assert.deepEqual([...codexRoomHookIdentities(pointer)],[]);
+  assert.doesNotMatch(pointer,/旧批次的原文|未领取的原文/);
+  assert.equal(f.delivery(old.id).state,'unknown');assert.equal(f.delivery(old.id).attempts,1);
+  assert.equal(f.delivery(fresh.id).state,'accepted');assert.equal(f.delivery(fresh.id).attempts,0);
+  assert.deepEqual(f.store.setting(key),before);
 });
 
 for(const route of ['app-server','embedded','closed-embedded','broken-app-server','old-hook','aborted-hook'] as const)test('Codex hook 整帧补证不依赖投递路由与连接：'+route,async t=>{
   let file:string|undefined;
   const f=setup(t,{codexTranscript:()=>file}),turnId='root-native-turn',originals=[f.send(f.c,'first'),f.send(f.y,'second')];
-  const context=f.runtime.codexHookOriginals(f.x,{turnId,toolUseId:'tool',carrier:'mcp'},2500,()=>true)!;
+  const context=f.runtime.codexHookOriginals(f.x,{turnId,toolUseId:'tool',carrier:'mcp'},2500,()=>true,true)!;
   const [frame]=[...codexRoomHookIdentities(context)];
   assert.ok(frame);
   const receipt={messageId:frame.token.anchor,roomReceipt:frame.token,turnId,itemId:'native-item'};
@@ -252,7 +266,7 @@ for(const route of ['app-server','embedded','closed-embedded','broken-app-server
 
 test('同一共享进程及原生会话重新加入房间，旧成员批次证明仍不能结算',t=>{
   const f=setup(t),turnId='shared-native-turn',original=f.send(f.c,'before-rejoin');
-  const context=f.runtime.codexHookOriginals(f.x,{turnId,toolUseId:'same-tool',carrier:'mcp'},2500,()=>true)!;
+  const context=f.runtime.codexHookOriginals(f.x,{turnId,toolUseId:'same-tool',carrier:'mcp'},2500,()=>true,true)!;
   const [frame]=[...codexRoomHookIdentities(context)];
   assert.ok(frame);
   const previous=f.store.rooms.membership(f.room.id,f.x.id)!;
@@ -263,7 +277,7 @@ test('同一共享进程及原生会话重新加入房间，旧成员批次证�
     {sessionId:f.x.sessionId!,durable:true,wholeBatch:true,messageIds:frame.messageIds,hookFrame:{...frame,carrier:'mcp'}}),false);
   assert.notEqual(f.store.rooms.delivery({messageId:original.id,membershipId:previous.id})?.state,'contextObserved');
   const later=f.send(f.c,'after-rejoin');
-  const replay=f.runtime.codexHookOriginals(f.x,{turnId,toolUseId:'same-tool',carrier:'mcp'},2500,()=>true)!;
+  const replay=f.runtime.codexHookOriginals(f.x,{turnId,toolUseId:'same-tool',carrier:'mcp'},2500,()=>true,true)!;
   assert.deepEqual([...codexRoomHookIdentities(replay)],[]);
   assert.equal(f.delivery(later.id).attempts,0);
 });
@@ -271,7 +285,7 @@ test('同一共享进程及原生会话重新加入房间，旧成员批次证�
 test('历史钩子补证只结算副本，当前原生回调才提供同轮原文编号',t=>{
   const seen:(readonly string[]|undefined)[]=[];
   const f=setup(t,{contextObserved:(_peer,_turn,ids)=>seen.push(ids)}),message=f.send(f.c,'current-original');
-  const turnId='live-native-turn',context=f.runtime.codexHookOriginals(f.x,{turnId,toolUseId:'issued-tool',carrier:'mcp'},2500,()=>true)!;
+  const turnId='live-native-turn',context=f.runtime.codexHookOriginals(f.x,{turnId,toolUseId:'issued-tool',carrier:'mcp'},2500,()=>true,true)!;
   const [identity]=[...codexRoomHookIdentities(context)];assert.ok(identity);
   const frame={...identity,turnId,itemId:'native-hook-item',carrier:'mcp' as const,historySequence:8,sampledThroughSequence:9};
   assert.equal(f.runtime.observed(f.x,{messageId:identity.token.anchor,roomReceipt:identity.token,turnId,itemId:frame.itemId},
@@ -293,7 +307,7 @@ test('历史钩子补证只结算副本，当前原生回调才提供同轮原�
 
 for(const scenario of ['prefix-gap','historical-gap','latest-gap','tail-gap','tail-unverified','latest-offered','historical-offered','mixed-ordinary'] as const)test('停止前只按原生轮次核验未知钩子原文：'+scenario,async t=>{
   const f=setup(t),runtime=brokerRuntime(f),turnId='target-native-turn',message=f.send(f.c,'hook-copy');
-  const context=runtime.codexHookOriginals(f.x,{turnId,toolUseId:'native-tool',carrier:'mcp'},2500,()=>true);
+  const context=runtime.codexHookOriginals(f.x,{turnId,toolUseId:'native-tool',carrier:'mcp'},2500,()=>true,true);
   assert.ok(context);
   if(scenario==='mixed-ordinary'){
     const ordinary=f.send(f.c,'ordinary-copy');
@@ -334,7 +348,7 @@ test('重绑端点使历史定位有歧义时，原生结束轮次仍处理欠�
   const duty=f.send(f.c,'previously-observed',f.x,true);
   f.store.rooms.transition(f.delivery(duty.id),'contextObserved');
   const original=f.send(f.c,'issued-hook-frame',f.x,true);
-  assert.ok(runtime.codexHookOriginals(f.x,{turnId,toolUseId:'tool',carrier:'mcp'},2500,()=>true));
+  assert.ok(runtime.codexHookOriginals(f.x,{turnId,toolUseId:'tool',carrier:'mcp'},2500,()=>true,true));
   const originalRoute=f.endpoint(f.x.id),nextRoute={...originalRoute,epoch:'overlap',address:'unix://next-room-server'};
   f.store.saveEndpoint(nextRoute);
   assert.throws(()=>f.store.endpoint(f.x.id),{code:'ambiguous_endpoint'});

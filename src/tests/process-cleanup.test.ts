@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { existsSync,mkdirSync,readFileSync,writeFileSync } from 'node:fs';
+import { existsSync,mkdirSync,readFileSync,unlinkSync,writeFileSync } from 'node:fs';
 import { pruneProcessOwnership,releaseOwnedOfflineStatus,retireUnconfirmedContainers } from '../process/process-cleanup.js';
 import { managedRuntimes,saveManagedRuntime,runtimeFor,removeManagedRuntime } from '../hosts/managed-runtimes.js';
 import { currentLinuxBootId,forgetOwnedProcess,ownedProcesses,ownedRecordState,processRegistryDirectory,processRegistryRoot,recordOwnedProcess } from '../process/owned-processes.js';
@@ -19,6 +19,31 @@ import {Store} from '../storage/store.js';
 import {unregisteredCodex} from './support/unregistered-codex.js';
 import {requireIndependentWindows} from './support/windows-job.js';
 import {ownedProcessState} from '../process/process-stop.js';
+
+test('离线卸载账本不可读时保留原文件与原提示',async t=>{
+  const temp=temporaryDirectory(),home=temp.directory,filename=path.join(home,'nxbridge.db');
+  t.after(temp.cleanup);writeFileSync(filename,'不可读取的账本','utf8');
+  const result=await releaseOwnedOfflineStatus(home,DEFAULT_CONFIG);
+  assert.equal(result.pending,true);assert.equal(result.settledClaude,undefined);
+  assert.match(result.notes.join(' '),/配对账本无法读取/);
+  assert.equal(readFileSync(filename,'utf8'),'不可读取的账本');
+});
+
+test('原生归属文件损坏时保留对应后台已退出的进程凭证',async t=>{
+  const temp=temporaryDirectory(),home=temp.directory,peerId=randomUUID(),launchId=randomUUID();
+  t.after(temp.cleanup);
+  const identity={pid:2147483646,parentPid:0,startedAt:'1',name:'claude'};
+  assert.equal(await ownedProcessState(identity),'dead');
+  const record=await recordOwnedProcess(home,{role:'claude-native',identity,peerId,proof:{kind:'native-session',launchId}});
+  const filename=path.join(processRegistryDirectory(home),'native-'+peerId+'.json');
+  writeFileSync(filename,'{','utf8');
+  try{
+    const cleanup=await pruneProcessOwnership(home,true);
+    assert.equal(cleanup.removed,false);assert.match(cleanup.notes.join(' '),/原生后台归属无法读取/);
+    assert.ok(ownedProcesses(home).records.some(value=>value.id===record.id));
+    assert.equal(readFileSync(filename,'utf8'),'{');
+  }finally{unlinkSync(filename);forgetOwnedProcess(record);}
+});
 
 test('离线清理只报告无法核验归属的旧套接字，不影响已退出运行时的回收',async t=>{
   const temp=temporaryDirectory(),home=path.join(temp.directory,'bridge'),other=path.join(temp.directory,'other'),socket=path.join(other,'old.sock');

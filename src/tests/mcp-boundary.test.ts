@@ -14,9 +14,10 @@ import {atomicJson} from '../shared/files.js';
 import {BridgeError,DeliveryError} from '../shared/errors.js';
 import {processIdentity} from '../process/process.js';
 import {CLI_PATH, PACKAGE_ROOT} from '../shared/package-location.js';
-import type { Peer } from '../types.js';
+import type { Host, Peer } from '../types.js';
 import {CLAUDE_PARTNER_INSTRUCTIONS,CODEX_MCP_INSTRUCTIONS} from '../integration/instructions.js';
 import { temporary } from './support/temporary.js';
+import { assertRegisteredToolSchemas } from './support/tool-schemas.js';
 
 async function mcp(t:TestContext,kind:Peer['kind'],options:{host?:'claude'|'codex';disabled?:boolean;enabled?:boolean;hookReceipt?:boolean;room?:boolean;toolError?:BridgeError;sendResult?:unknown;selectionError?:BridgeError;foreground?:boolean;form?:boolean;questionReceipt?:unknown}={}){
   const home=temporary(t),before={NXBRIDGE_HOME:process.env.NXBRIDGE_HOME,CODEX_HOME:process.env.CODEX_HOME};
@@ -375,17 +376,20 @@ test('隐藏 hook 不出现在模型清单，输出写出后才确认回执且�
   assert.deepEqual(calls.map(call=>call.method),['hook.client.mcp','hook.client.ack']);
 });
 
-test('Claude 备用 MCP 的选择搭档和搭档模型设置都接受 service_tier，Codex 端不暴露',async t=>{
-  const schemaOf=async(host:'claude'|'codex')=>{
+test('各宿主实际 MCP 工具清单声明完整类型，只有 Claude 备用 MCP 的两项搭档工具都支持档位',async t=>{
+  const schemaOf=async(host:Host)=>{
     const connection=new BrokerSession(temporary(t)),rpc=new RpcClient(()=>{},()=>{});
     t.mock.method(connection,'connect',async()=>rpc);t.mock.method(connection,'request',async()=>({ok:true}));
     const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
     const server=await serveMcp(host,{connection,transport:serverTransport,codexRuntime:Promise.resolve({pid:process.pid,procStart:'schema',appServer:true,managedDaemon:false})}),client=new Client({name:'schema-test',version:'1'});
     t.after(async()=>{await client.close();await server.close();rpc.close();});
     await client.connect(clientTransport);
-    return Object.fromEntries((await client.listTools()).tools.map(tool=>[tool.name,Object.keys(tool.inputSchema.properties??{})]));
+    const {tools}=await client.listTools();
+    assertRegisteredToolSchemas(tools,host+' MCP',host==='agy');
+    return Object.fromEntries(tools.map(tool=>[tool.name,Object.keys(tool.inputSchema.properties??{})]));
   };
   const claude=await schemaOf('claude'),codex=await schemaOf('codex');
+  await schemaOf('agy');
   assert.ok(claude.partner_profile!.includes('service_tier'));assert.ok(claude.select_partner!.includes('service_tier'));
   assert.equal(codex.partner_profile?.includes('service_tier')??false,false);
   assert.equal(codex.select_partner?.includes('service_tier')??false,false);

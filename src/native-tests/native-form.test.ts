@@ -86,9 +86,14 @@ test('实际 Claude 提问：本轮用户表单、成员交办及原生转交',{
   const pending=await brokerCall<any>('question.user',{actor:actor('multi-form'),version:1,questions:forwardQuestions},{home});
   requestId=pending.request_id;
   assert.equal(pending.status,'pending');assert.equal(pending.forwarding_member_id,c.id);
-  await wait(()=>rendered(offset,'原生转交第一题？')&&rendered(offset,'TypeSomething.')||
-    rendered(offset,'原生转交第一题？')&&rendered(offset,'Typesomething.'),'未绘制完整原生第一题及自由选项');
-  assert.ok(rendered(offset,'补充：NATIVE_FORWARD_CONTEXT'));
+  await wait(async()=>rendered(offset,'NATIVE_FORM_DONE_forward')&&rendered(offset,'有问题需要你决定，已保存。')&&
+    (await status()).questions.some((q:any)=>q.id===requestId&&q.status==='awaiting_user'),'成员唤醒轮次未保存待用户决策的问题');
+  assert.equal(rendered(offset,'原生转交第一题？'),false,'成员唤醒轮次提前弹出了表单');
+  const userOffset=terminal.output.length;
+  await terminal.prompt('继续');
+  await wait(()=>rendered(userOffset,'原生转交第一题？')&&
+    (rendered(userOffset,'TypeSomething.')||rendered(userOffset,'Typesomething.')),'未绘制完整原生第一题及自由选项');
+  assert.ok(rendered(userOffset,'补充：NATIVE_FORWARD_CONTEXT'));
 
   const first=terminal.output.length;await terminal.prompt('');await wait(()=>rendered(first,'确认'),'未绘制原生第二题');
   await terminal.prompt('');await terminal.prompt('');

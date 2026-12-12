@@ -77,7 +77,7 @@ export interface RoomFormationActivationRecord {
   sourcePermission?:PermissionClass;
 }
 
-export interface FormationHold {code:string;automatic?:true;member?:string;restart?:true;rulesGap?:MemberRulesGap}
+export interface FormationHold {code:string;automatic?:true;member?:string;restart?:true;rulesGap?:MemberRulesGap;status_text?:RoomFormationPlan['status_text']}
 export interface RoomFormationPorts {
   policies(peer:Peer):readonly RoomFormationHostPolicy[];
   observe(input:RoomFormationInventoryRequest):Promise<RoomFormationInventory>;
@@ -127,6 +127,7 @@ interface Plan extends RoomFormationRow {
   choiceHosts?:Host[];
   reasonCode?:string;
   reasonMember?:string;
+  statusText?:RoomFormationPlan['status_text'];
   leaseId?:string;
   leaseUntil?:number;
   cancelledLeaseId?:string;
@@ -336,6 +337,7 @@ export class RoomFormation {
     plan.reasonCode=plan.slots.length===1?'formation_unavailable':hold&&!hold.automatic?hold.code:
       slotHold(plan.slots)==='lineage_choice'?'lineage_choice':undefined;
     plan.reasonMember=plan.reasonCode===hold?.code?hold?.member:undefined;
+    plan.statusText=plan.reasonCode===hold?.code?hold?.status_text:undefined;
   }
 
   private load(origin:Origin,id:string):Plan{
@@ -359,6 +361,7 @@ export class RoomFormation {
       status:legacy?'pending':plan.status==='pending'&&plan.expiresAt<=Date.now()?'expired':plan.status,
       room_revision:plan.room?.revision,reason_code:plan.reasonCode,slots:plan.slots.map(slot=>({...slot.view,candidates:slot.candidates.map(item=>item.view)})),
       ...(defer&&plan.reasonMember?{reason_member:plan.reasonMember}:{}),
+      ...(defer&&plan.statusText?{status_text:plan.statusText}:{}),
       ...(defer&&plan.intent&&plan.draft&&plan.status!=='cancelled'&&!plan.receipt?{draft_pending:true as const}:{}),
       ...(plan.receipt?{receipt:plan.receipt}:{})};
   }
@@ -518,7 +521,7 @@ export class RoomFormation {
       const waiting=members.flatMap(member=>{
         const hold=this.ruleHold(member,true,{queued:true,readOnly:true});
         return hold?[{name:roomMemberName(member),host:member.host,owner:member.owner,rules_automatic:hold.automatic,rules_restart:hold.restart,
-          rules_gap:hold.rulesGap,...(!hold.automatic?{rules_hold:{zh:formationHoldText(hold.code,'zh'),en:formationHoldText(hold.code,'en')}}:{})}]:[];
+          rules_gap:hold.rulesGap,...(!hold.automatic?{rules_hold:hold.status_text??{zh:formationHoldText(hold.code,'zh'),en:formationHoldText(hold.code,'en')}}:{})}]:[];
       });
       if(!waiting.length)return;
       return{owner:waiting.some(member=>!member.rules_automatic)?'user':'auto',status_text:agyEnrollmentStatusText(waiting)};
@@ -533,6 +536,7 @@ export class RoomFormation {
     const plan=this.store.roomFormationPlans.latestOutcome<Plan>(peer.id);
     if(!plan)return;
     const view={plan_id:plan.id,status:plan.status,reason_code:plan.reasonCode,reason_member:plan.reasonMember,draft_pending:!!plan.draft&&!plan.receipt&&plan.status!=='cancelled',
+      ...(plan.statusText?{status_text:plan.statusText}:{}),
       ...(plan.queuedAt!==undefined?{since:plan.queuedAt}:{}),
       hosts:plan.slots.filter(slot=>slot.view.mode!=='self').map(slot=>slot.view.host)};
     const enrollment=this.agyEnrollment(plan,peer);
@@ -564,7 +568,7 @@ export class RoomFormation {
       try{this.validateDraft(fresh.draft,current.peer,target,slots);}
       catch(error){
         if(!(error instanceof BridgeError)||!invalidDraftRoutes.has(error.code))throw error;
-        fresh.status='expired';fresh.retiredAt=Date.now();fresh.reasonCode=error.code;delete fresh.leaseId;
+        fresh.status='expired';fresh.retiredAt=Date.now();fresh.reasonCode=error.code;delete fresh.statusText;delete fresh.leaseId;
       }
       this.store.roomFormationPlans.save(fresh);return this.view(fresh,defer);
     });
@@ -581,7 +585,7 @@ export class RoomFormation {
     if(initial.status==='pending'){
       this.ports.assertRelationship?.(this.origin(actor).peer,{kind:'inspect'});
       const held=initial.reasonCode??slotHold(initial.slots);
-      if(held)throw new BridgeError(held,'组队条件尚未满足，请刷新方案。');
+      if(held)throw initial.statusText?this.holdError({code:held,status_text:initial.statusText}):new BridgeError(held,'组队条件尚未满足，请刷新方案。');
       if(!initial.slots.some(slot=>slot.view.mode==='choose'))
         throw new BridgeError('formation_choice_not_required','当前方案没有需要用户选择的成员。');
     }
@@ -758,6 +762,7 @@ export class RoomFormation {
       if(resumeAutomatic&&fresh.expiresAt<=Date.now())throw expired();
       if(blocked){
         fresh.status='queued';fresh.reasonCode=blocked.code;fresh.reasonMember=blocked.member;fresh.commitKey=key;
+        fresh.statusText=blocked.status_text;
 
         if(!resumeAutomatic||fresh.createdAt!==undefined)fresh.queuedAt=Date.now();
 
@@ -771,6 +776,10 @@ export class RoomFormation {
   }
 
   private holdError(hold:FormationHold,room?:Room):BridgeError{
+    if(hold.status_text){
+      const {zh,en}=hold.status_text;
+      return Object.assign(new BridgeError(hold.code,zh),{user_text:zh,model_message:en});
+    }
     if(hold.code==='formation_launch_pending')return pendingLaunch(room);
     if(hold.code==='inventory_unverified'){
       const zh=formationHoldText(hold.code,'zh'),en=formationHoldText(hold.code,'en');
@@ -866,13 +875,14 @@ export class RoomFormation {
   }
 
   private recordHold(plan:Plan,hold:FormationHold):void{
-    if(plan.status===(hold.automatic?'queued':'blocked')&&plan.reasonCode===hold.code&&plan.reasonMember===hold.member)return;
+    if(plan.status===(hold.automatic?'queued':'blocked')&&plan.reasonCode===hold.code&&plan.reasonMember===hold.member&&
+      plan.statusText?.zh===hold.status_text?.zh&&plan.statusText?.en===hold.status_text?.en)return;
     this.store.transaction(()=>{
       const current=this.store.roomFormationPlans.get<Plan>(plan.id);
       if(current?.status!==plan.status||current.version!==plan.version)return;
       if(!hold.automatic){current.status='blocked';current.retiredAt=Date.now();}
       else if(current.status==='blocked'){current.status='queued';delete current.retiredAt;}
-      current.reasonCode=hold.code;current.reasonMember=hold.member;this.store.roomFormationPlans.save(current);
+      current.reasonCode=hold.code;current.reasonMember=hold.member;current.statusText=hold.status_text;this.store.roomFormationPlans.save(current);
     });
   }
 
@@ -941,7 +951,7 @@ export class RoomFormation {
       const receipt:RoomFormationReceipt={plan_id:fresh.id,version:fresh.version,status:'committed',room_id:formed.id,members,
         draft_sent:!!submitted,...(submitted?{draft_message_id:submitted.message_id}:{})};
       fresh.status='committed';fresh.retiredAt=Date.now();fresh.receipt=receipt;fresh.commitKey=key;
-      delete fresh.reasonCode;delete fresh.reasonMember;delete fresh.leaseId;delete fresh.leaseUntil;
+      delete fresh.reasonCode;delete fresh.reasonMember;delete fresh.statusText;delete fresh.leaseId;delete fresh.leaseUntil;
       this.store.roomFormationPlans.save(fresh);
       this.store.event('room.formation.committed',{planId:fresh.id,roomId:formed.id},this.store.cooperationMembers(formed.id));
       this.store.afterCommit('room_formation',()=>this.ports.committed(receipt,activations));

@@ -50,7 +50,9 @@ async function localFixture(t:TestContext,close:()=>Promise<void>,options?:{exec
   }catch(error){providerError=error;res.writeHead(500);res.end(String(error));}});
   t.after(async()=>{try{await close();await temp.cleanup();}finally{model.closeAllConnections();await new Promise<void>(resolve=>model.close(()=>resolve()));restore();}});
   await new Promise<void>(resolve=>model.listen(0,'127.0.0.1',resolve));
-  writeFileSync(path.join(codexHome,'config.toml'),stringify({model:'gpt-5.1-codex',model_provider:'origin_local',web_search:'disabled',approval_policy:options?'on-request':'never',sandbox_mode:'read-only',check_for_update_on_startup:false,suppress_unstable_features_warning:true,features:{apps:false,remote_plugin:false},model_providers:{origin_local:{name:'本地来源验收',base_url:`http://127.0.0.1:${(model.address() as any).port}/v1`,wire_api:'responses',requires_openai_auth:false}},projects:{[root]:{trust_level:'trusted'}}}),'utf8');
+  writeFileSync(path.join(codexHome,'config.toml'),stringify({model:'gpt-5.1-codex',model_provider:'origin_local',web_search:'disabled',approval_policy:options?'on-request':'never',sandbox_mode:'read-only',check_for_update_on_startup:false,suppress_unstable_features_warning:true,
+    features:{apps:false,remote_plugin:false,code_mode:{enabled:false,direct_only_tool_namespaces:['claude']}},
+    model_providers:{origin_local:{name:'本地来源验收',base_url:`http://127.0.0.1:${(model.address() as any).port}/v1`,wire_api:'responses',requires_openai_auth:false}},projects:{[root]:{trust_level:'trusted'}}}),'utf8');
   const wait=async(check:()=>boolean|Promise<boolean>,why:string)=>{
     const end=Date.now()+30000;while(!await check()){if(providerError)throw providerError;assert.ok(Date.now()<end,why);await delay(50);}
   };
@@ -94,7 +96,7 @@ test('真实 Codex MCP 用户问题按本轮来源和宿主表单能力处理',{
     if(phase!=='init'&&!already){
       const namespace=body.tools?.find((entry:any)=>entry.type==='namespace'&&entry.tools.some((tool:any)=>tool.name==='ask'));
       const flat=body.tools?.find((entry:any)=>/^mcp__claude__ask$/.test(entry.name??''));
-      assert.ok(namespace||flat,'缺少原生 Codex MCP ask 工具');
+      assert.ok(namespace||flat,'缺少原生 Codex MCP ask 工具 '+JSON.stringify(body.tools?.map((tool:any)=>[tool.type,tool.name,tool.tools?.map((entry:any)=>entry.name)])));
       if(phase==='typed'&&home){
         const store=Store.openMaintenance(path.join(home,'nxbridge.db'));
         try{typedHook=store.setting<typeof typedHook>('lastHook');}finally{store.close();}
@@ -109,7 +111,12 @@ test('真实 Codex MCP 用户问题按本轮来源和宿主表单能力处理',{
   const marketplace=await preparePlugins(home);
   await runCli('codex',['plugin','marketplace','add',marketplace,'--json'],{config:f.config});
   await runCli('codex',['plugin','add','nxbridge@nxbridge-local','--json'],{config:f.config});
-  (await ensureBroker(home)).close();
+  try{(await ensureBroker(home)).close();}
+  catch(error){
+    const log=path.join(home,'run','broker.log');
+    if(existsSync(log))t.diagnostic('隔离协调器启动日志：'+readFileSync(log,'utf8').slice(-4000));
+    throw error;
+  }
   terminal=await startTerminal(f.root,home,binary,['--no-daemon','--no-alt-screen','--dangerously-bypass-hook-trust'],f.root,
     {...process.env,...f.env,TERM:'xterm-256color',COLORTERM:'truecolor'});
   const status=()=>brokerCall<any>('status',{}, {home});

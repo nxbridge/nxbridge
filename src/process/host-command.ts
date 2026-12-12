@@ -11,6 +11,7 @@ import {executeContainedCommand} from './contained-command.js';
 import {claudeLaunchArgs} from '../broker/profiles/profile-arguments.js';
 import {bridgeHome} from '../shared/local-paths.js';
 import {loadConfig} from '../config/load.js';
+import {remainingTime} from '../shared/time-budget.js';
 const execute=promisify(execFile);
 export interface Executable { command: string; prefix: string[] }
 
@@ -35,7 +36,7 @@ export function resolveCli(host: Host, configured?: string,pathValue=process.env
   throw new BridgeError('cli_missing', `未找到 ${host}，请安装官方 CLI 或配置 ${host}Binary。`);
 }
 
-export async function runCli(host: Host, args: string[], options: { cwd?: string; timeout?: number; env?: NodeJS.ProcessEnv; config?: BridgeConfig;sessionId?:string;home?:string;launch?:import('../hosts/host-launch.js').HostLaunch;beforeSpawn?:()=>void|Promise<void>;onSpawn?:()=>void } = {}): Promise<string> {
+export async function runCli(host: Host, args: string[], options: { cwd?: string; timeout?: number; deadline?:number; env?: NodeJS.ProcessEnv; config?: BridgeConfig;sessionId?:string;home?:string;launch?:import('../hosts/host-launch.js').HostLaunch;beforeSpawn?:()=>void|Promise<void>;onSpawn?:()=>void } = {}): Promise<string> {
   const config = options.config ?? loadConfig();
   const source=options.launch??selectHostLaunch(host,config,{cwd:options.cwd,sessionId:options.sessionId,home:options.home});
   const selection={...source,env:options.env??source.env,cwd:options.cwd??source.cwd};
@@ -46,20 +47,20 @@ export async function runCli(host: Host, args: string[], options: { cwd?: string
 
 async function runSelectedCli(host:Host,args:string[],selection:HostLaunch,options:NonNullable<Parameters<typeof runCli>[2]>):Promise<string>{
   const exe=selection.executable;
-  const release=await acquireHostControl(exe.command);
+  const release=await acquireHostControl(exe.command,options.deadline);
   let control:Awaited<ReturnType<typeof beginTestControl>>;
   try{
     control=host==='claude'?await beginTestControl(options.home??bridgeHome(),selection.configHome):undefined;
     const guard=options.beforeSpawn,background=args.includes('--bg');
 
     if(background)await guard?.();
-    const settings={cwd:options.cwd??selection.cwd,env:options.env??selection.env,timeout:options.timeout??15000,maxBuffer:8*1024*1024};
+    const settings={cwd:options.cwd??selection.cwd,env:options.env??selection.env,timeout:remainingTime(options.deadline,options.timeout??15000),maxBuffer:8*1024*1024};
     const argv=host==='claude'?claudeLaunchArgs(exe.prefix,args,settings.cwd):[...exe.prefix,...args];
     let refusal:{error:unknown}|undefined;
     const refuse=(error:unknown):never=>{refusal={error};throw error;};
     try{
 
-      if(!background)return(await executeContainedCommand(exe.command,argv,{...settings,home:options.home??bridgeHome(),onSpawn:options.onSpawn,
+      if(!background)return(await executeContainedCommand(exe.command,argv,{...settings,deadline:options.deadline,home:options.home??bridgeHome(),onSpawn:options.onSpawn,
         beforeSpawn:guard&&(()=>{try{return guard()?.catch(refuse);}catch(error){return refuse(error);}})})).stdout;
       const pending=execute(exe.command,argv,{...settings,windowsHide:true,encoding:'utf8'});
       pending.child.once('spawn',()=>options.onSpawn?.());pending.child.stdin?.end();

@@ -3,6 +3,7 @@ import { VERSION } from '../version.js';
 import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmdirSync, rmSync, writeFileSync, renameSync, statSync, utimesSync } from 'node:fs';
 import path from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {parse} from 'smol-toml';
 import { preparePlugins, setup, uninstall, updateGuidance, type SetupServices } from '../install/setup.js';
 import { installedCacheDirectories, managedMarker } from '../install/installation.js';
@@ -14,16 +15,84 @@ import { CUSTODY_PROTOCOL } from '../broker/custody-protocol.js';
 import {brokerUpdateFailure} from '../install/broker-update-diagnostics.js';
 import { processIdentity } from '../process/process.js';
 import { ownedProcessState } from '../process/process-stop.js';
+import {forgetNativeOwnership,saveNativeOwnership,type NativeOwnership} from '../process/owned-native.js';
+import {forgetOwnedProcess,ownedProcesses,recordOwnedProcess} from '../process/owned-processes.js';
 import { BrokerSession, brokerCall, listenBroker } from '../ipc/ipc.js';
 import { readBrokerUpgradePending } from '../ipc/broker-upgrade.js';
 import { ownedSocketDirectory, ownedSocketSelection, socketDirectoryRecordFile } from '../shared/local-paths.js';
 import { Store } from '../storage/store.js';
+import {unresolvedShutdownNotes} from '../storage/process-retirements.js';
 import { delay } from '../shared/time.js';
 import { codexHookRefreshRecords } from '../hosts/codex/codex-hook-refresh.js';
 import { requireIndependentWindows } from './support/windows-job.js';
 import { untilUpgrade } from './support/broker-upgrade-fixture.js';
 
 import { fixture, autonomousNext, publishRevision } from './setup-fixture.js';
+
+test('卸载只撤下同一成员和原生预约已结算的关闭提示',()=>{
+  const notes=['房间收尾','两个成员的同样提示','两个成员的同样提示','其他协作者'];
+  const first={peerId:'甲',launchId:'原启动',sessionId:'原会话'},second={...first,peerId:'乙'};
+  const metadata=[{...first,index:1},{...second,index:2},{...first,index:-1},{...first,index:4},{...first,index:3,sessionId:undefined}];
+  assert.deepEqual(unresolvedShutdownNotes(notes,undefined,[first]),notes,'旧协调器没有可对应的下标');
+  assert.deepEqual(unresolvedShutdownNotes(notes,metadata,undefined),notes,'离线账本不可核验时没有结算记录');
+  assert.deepEqual(unresolvedShutdownNotes(notes,metadata,[{...first,launchId:'后继启动'}]),notes);
+  assert.deepEqual(unresolvedShutdownNotes(notes,metadata,[first]),[notes[0],notes[2],notes[3]]);
+  assert.deepEqual(unresolvedShutdownNotes(notes,metadata,[first,second]),[notes[0],notes[3]]);
+  assert.deepEqual(unresolvedShutdownNotes(notes,[...metadata,{...second,index:1}],[first]),notes,'同一下标指向两个不同预约时保留原提示');
+});
+
+test('后台回收待处理时保留运行时入口，卸载重试可直接调用该版本',async t=>{
+  const f=fixture(t);await setup({home:f.home},f.services);
+  const runtime=activeRuntime(f.home);assert.ok(runtime);
+  f.services.broker=async()=>{throw Object.assign(Error('原协调器状态暂不可核验'),{code:'timeout'});};
+  const result=await uninstall(f.home,{},f.services) as {removed:boolean;cleanupPending?:boolean;retryCommand?:string;notice:string};
+  assert.equal(result.removed,false);assert.equal(result.cleanupPending,true);
+  assert.equal(existsSync(path.join(f.home,'bin','runtime.json')),false);
+  assert.equal(existsSync(runtime.entry),true);
+  assert.ok(result.retryCommand);
+  assert.ok(result.retryCommand.includes(runtime.entry));
+  assert.ok(result.retryCommand.includes(f.home));assert.match(result.retryCommand,/ uninstall$/);
+  assert.ok(result.notice.includes(result.retryCommand));
+});
+
+test('归属清理阶段才发现尚待核验的预约时保留卸载入口',async t=>{
+  const f=fixture(t);await setup({home:f.home},f.services);
+  const runtime=activeRuntime(f.home);assert.ok(runtime);
+  const proof:NativeOwnership={version:1,home:f.home,configHome:f.home,id:randomUUID(),peerId:randomUUID(),
+    phase:'bound',createdAt:Date.now(),sessionId:randomUUID(),handle:'1234abcd'};
+  let published=false;
+  const run=f.services.run!;
+  f.services.run=async(host,args)=>{
+    if(host==='claude'&&args[0]==='plugin'&&args[1]==='uninstall'){saveNativeOwnership(proof);published=true;}
+    return run(host,args);
+  };
+  try{
+    const result=await uninstall(f.home,{},f.services) as {removed:boolean;cleanupPending?:boolean;retryCommand?:string;notes:string[]};
+    assert.equal(published,true);
+    assert.equal(result.removed,false);assert.equal(result.cleanupPending,true);
+    assert.match(result.notes.join(' '),/尚未通过原生清单核验预约已经停止/);
+    assert.ok(result.retryCommand?.includes(runtime.entry));assert.equal(existsSync(runtime.entry),true);
+  }finally{if(published)forgetNativeOwnership(proof);}
+});
+
+test('普通卸载保留已交给用户的窗口和归属说明，并清理运行时',async t=>{
+  const f=fixture(t);await setup({home:f.home},f.services);
+  const runtime=activeRuntime(f.home);assert.ok(runtime);
+  const identity=await processIdentity(process.pid);
+  const proof:NativeOwnership={version:1,home:f.home,configHome:f.home,id:randomUUID(),peerId:randomUUID(),
+    phase:'bound',createdAt:Date.now(),sessionId:randomUUID(),handle:'1234abcd',native:identity,releasedToUser:true};
+  const record=await recordOwnedProcess(f.home,{role:'claude-native',identity,peerId:proof.peerId,sessionId:proof.sessionId,
+    configHome:proof.configHome,handle:proof.handle,releasedToUser:true,proof:{kind:'native-session',launchId:proof.id}});
+  try{
+    saveNativeOwnership(proof);
+    const result=await uninstall(f.home,{},f.services) as {removed:boolean;cleanupPending?:boolean;retryCommand?:string;notes:string[]};
+    assert.equal(result.removed,true);assert.equal(result.cleanupPending,undefined);assert.equal(result.retryCommand,undefined);
+    assert.match(result.notes.join(' '),/已交给用户窗口/);
+    assert.match(result.notes.join(' '),/仍有对应进程或用户窗口/);
+    assert.equal(existsSync(runtime.entry),false);assert.equal(await ownedProcessState(identity),'alive');
+    assert.ok(ownedProcesses(f.home).records.some(value=>value.id===record.id&&value.releasedToUser));
+  }finally{forgetNativeOwnership(proof);forgetOwnedProcess(record);}
+});
 
 test('升级保留有效的 IPC 令牌，旧令牌为空且没有监听时重新生成并启动协调器',async t=>{
   const f=fixture(t),file=path.join(f.home,'run','token');
@@ -231,7 +300,7 @@ test('正常更新且插件有变化时，操作说明保持原字节',()=>{
   ],notice:'更新完成，运行文件已复制到 nxbridge 私有目录，原工程目录可以移走或删除。插件内容有变化，已打开的窗口按下面的步骤操作后才会用上新版本。'}));
 });
 
-test('交接失败只提示继续 update，成功重试仍给出已写入插件的信任和加载步骤',{skip:process.platform!=='win32'},async t=>{
+test('交接失败保留切换重试与已装钩子的信任步骤，成功重试再给出加载步骤',{skip:process.platform!=='win32'},async t=>{
   const f=fixture(t);await setup({home:f.home},f.services);f.trust('modified');
   const previous=f.cache('codex');f.registry.codex.version='0.1.0';renameSync(previous,f.cache('codex'));
   const native=await processIdentity(process.pid);f.services.nativeProcesses=async()=>[native];
@@ -249,12 +318,13 @@ test('交接失败只提示继续 update，成功重试仍给出已写入插件�
   };
   const first=await setup({home:f.home},f.services) as any;
   assert.deepEqual(first.reloadRequired,{claude:true,codex:true});
-  assert.equal(first.next.length,1);assert.match(first.next[0],/nxbridge update/);
+  assert.equal(first.hookTrustRequired,true);
+  assert.equal(first.next.length,2);assert.match(first.next[1],/^另外，.*重新信任.*\/hooks/);
   assert.equal((JSON.stringify(first).match(/nxbridge update/g)??[]).length,1);
   assert.doesNotMatch(first.notice,/。{2}|下面的步骤|可以移走或删除/);
   assert.equal(first.next[0],'请在 Claude/Codex 等 AI 工具之外的普通 PowerShell 窗口里重新运行 nxbridge update。');
   assert.doesNotMatch(JSON.stringify(first),/nxbridge bootstrap/);
-  assert.doesNotMatch(first.next.join('\n'),/\/reload-plugins|\/hooks|逐个退出/);
+  assert.doesNotMatch(first.next.join('\n'),/\/reload-plugins|逐个退出/);
   const stateFile=path.join(f.home,'setup-state.json');assert.ok(readJson<any>(stateFile).pendingReloadGuidance);
   f.services.backgroundPreflight=async()=>{};status.capabilities.codexHookAutoRefresh=true;
   f.services.broker=async(method,params,options)=>method==='status'?status as any:normalBroker(method,params,options);
@@ -274,7 +344,7 @@ test('确定的协调器更新阻塞给出对应操作，不重复相同更新�
   ] as const){
     const failure=brokerUpdateFailure('prepare',Object.assign(Error(raw),{code}));
     const view=updateGuidance({claude:true,codex:true},true,undefined,true,{reason:failure.message,nextStep:failure.nextStep,serving:'old'});
-    assert.deepEqual(view.next,[step]);assert.ok(!view.notice.includes(raw));
+    assert.deepEqual(view.next,[step,'另外，Codex 里 nxbridge 的 hook 需要重新信任才会生效：在使用同一配置目录的任意一个 Codex 窗口里打开 /hooks 确认一次即可；用了别的配置目录的 Codex 要分别确认。']);assert.ok(!view.notice.includes(raw));
     assert.doesNotMatch(view.next[0]!,/协调器切换结果还没确认/);
     assert.equal((JSON.stringify(view).match(/nxbridge update/g)??[]).length,code==='handoff_descriptor_invalid'?0:1);
   }

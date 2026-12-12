@@ -45,13 +45,18 @@ test('原生 Codex 采样房间原文与普通取件后，向当前任务交办�
   broker.installRoomSupport(MEMBER_RULES);
   await ensureHome(home);
   const brokerCalls:{method:string;params:any;result?:any;error?:unknown}[]=[];
+  let failedAskRollout:unknown,observeRollout:(()=>unknown)|undefined;
   const server=await listenBroker(home,async(method,params,socket)=>{
     const context={connected:()=>!socket.destroyed};
     if(!['hook.client.mcp','receive','question.peer'].includes(method))return broker.dispatch(method,params,context);
     const request:typeof brokerCalls[number]={method,params};
     brokerCalls.push(request);
     try{return request.result=await broker.dispatch(method,params,context);}
-    catch(error){request.error={code:(error as {code?:string}).code,message:String(error)};throw error;}
+    catch(error){
+      request.error={code:(error as {code?:string}).code,message:String(error)};
+      if(method==='question.peer'&&request.params?.actor?.callId==='ask-after-frame')failedAskRollout=observeRollout?.();
+      throw error;
+    }
   });
   let peer:Peer|undefined,originals:RoomMessage[]=[],pickedUp:RoomMessage[]=[],issued:MemberRulesPull|undefined;
   let queuePickup:()=>RoomMessage[];
@@ -83,6 +88,7 @@ process.stdin.once('end',()=>void server.close());
     ['ask','ask-without-current-task'], undefined,
   ] as const;
   const requests:any[][]=[],events:RpcMessage[]=[],errors:string[]=[];
+  let explicitTarget:string|undefined,preformationRequest:number|undefined,samplingMetadata=false,statesOnFirstSample:(string|undefined)[]=[];
   const model=http.createServer(async(req,res)=>{
     try{
       const raw=await readModelBody(req);
@@ -92,7 +98,7 @@ process.stdin.once('end',()=>void server.close());
       if(requests.length===4)pickedUp=queuePickup();
 
       if(requests.length===2){
-        assert.ok(originals.every(original=>store.rooms.deliveryFor(original.id,peer!.id)?.state==='unknown'));
+        statesOnFirstSample=originals.map(original=>store.rooms.deliveryFor(original.id,peer!.id)?.state);
         assert.equal(store.endpoint(peer!.id)?.neutralRulesCapability,undefined);
         const output=body.input.find((item:any)=>item.type==='function_call_output'&&item.call_id==='probe-call')?.output;
         const proof=memberRulesPullProof(output);
@@ -109,12 +115,13 @@ process.stdin.once('end',()=>void server.close());
       const id='post-tool-probe-'+requests.length;
       const tools=(body.tools??[]).flatMap((tool:any)=>tool.type==='namespace'?
         (tool.tools??[]).map((inner:any)=>({...inner,namespace:tool.name})):[tool]);
-      const call=modelCalls[requests.length-1];
+      const call=preformationRequest!==undefined?(requests.length===preformationRequest?['status','before-formation-status'] as const:undefined):
+        modelCalls[requests.length-1]??(explicitTarget&&requests.length===modelCalls.length+1?['ask','ask-explicit'] as const:undefined);
       const item=call?(()=>{
         const [name,callId]=call,tool=tools.find((tool:any)=>tool.name===name||tool.name===`mcp__claude__${name}`);
         assert.ok(tool,`模型目录缺少 MCP 工具 ${name}：`+JSON.stringify(tools.map((candidate:any)=>[candidate.type,candidate.namespace,candidate.name])));
         return{type:'function_call',id:'fc-'+id,call_id:callId,name:tool.name,
-          ...(tool.namespace?{namespace:tool.namespace}:{}),arguments:JSON.stringify(name==='ask'?{questions}:{})};
+          ...(tool.namespace?{namespace:tool.namespace}:{}),arguments:JSON.stringify(name==='ask'?{questions,...(callId==='ask-explicit'?{to:explicitTarget}:{})}:{})};
       })():{type:'message',id:'msg-'+id,role:'assistant',phase:'final_answer',status:'completed',content:[{type:'output_text',text:'隔离探针完成'}]};
       res.writeHead(200,{'content-type':'text/event-stream'});
       for(const event of [{type:'response.created',response:{id,status:'in_progress',output:[]}},
@@ -166,11 +173,12 @@ process.stdin.once('end',()=>void server.close());
     {home,cwd:root,env,timeout:5000,maxBuffer:8192})).stdout.trim();
   const {child,record}=await startNativeTestHost(launch,['--no-daemon','--dangerously-bypass-hook-trust','app-server','--listen',address],{home,stdio:['ignore','ignore','pipe']});
   child.stderr!.setEncoding('utf8').on('data',chunk=>errors.push(chunk));
+  let connectionError:string|undefined;
   for(let index=0;index<60;index++){
     try{rpc=await connectAppServer(address,config,undefined,home);break;}
-    catch{await delay(100);}
+    catch(error){connectionError=String(error);await delay(100);}
   }
-  assert.ok(rpc,errors.join('\n'));
+  assert.ok(rpc,JSON.stringify({version,connectionError,exitCode:child.exitCode,errors}));
   const listed=(await rpc.request('hooks/list',{cwds:[root]})).data.flatMap((entry:any)=>entry.hooks??[]);
   assert.equal(listed.length,1,JSON.stringify(listed));
   await rpc.request('config/batchWrite',{edits:[{keyPath:'hooks.state',value:Object.fromEntries(listed.map((hook:any)=>[hook.key,{enabled:true,trusted_hash:hook.currentHash}])),
@@ -178,6 +186,19 @@ process.stdin.once('end',()=>void server.close());
   const trusted=(await rpc.request('hooks/list',{cwds:[root]})).data.flatMap((entry:any)=>entry.hooks??[]);
   rpc.on('notification',event=>{events.push(event);codex.emit('native',{address,message:event});});
   const {thread}=await rpc.request('thread/start',{cwd:root,approvalPolicy:'never',sandbox:'read-only',config:{bypass_hook_trust:true}});
+  observeRollout=()=>{
+    try{
+
+      return readCompleteJsonl(thread.path).filter(row=>row.type==='response_item').map(({payload:p,metadata:m})=>{
+        const native=p?.internal_chat_message_metadata_passthrough;
+        return{type:p?.type,role:p?.role,itemIdPresent:typeof p?.id==='string',callId:p?.call_id,
+          turnId:native?.turn_id,historySequence:m?.history_sequence,sampledThroughSequence:m?.sampled_through_sequence,
+          clientAuthored:m?.client_authored,kinds:native?.content_item_kinds,
+          sources:native?.content_item_metadata?.map(({provenance}:any)=>({type:provenance?.type,hook:provenance?.hook})),
+          hasRoomFrame:p?.role==='developer'&&p.content?.some((part:any)=>typeof part.text==='string'&&[...codexRoomHookIdentities(part.text)].length>0)};
+      });
+    }catch(error){return{readError:(error as Error).name};}
+  };
   const mcp=await rpc.request('mcpServerStatus/list',{threadId:thread.id,limit:100});
   const tools=mcp.data.find((server:any)=>server.name==='claude')?.tools;
   assert.ok(tools?.status&&tools?.ask&&tools?.receive_messages,JSON.stringify({version,errors,mcp:mcp.data}));
@@ -192,9 +213,10 @@ process.stdin.once('end',()=>void server.close());
     expectedRevision:room.revision,callId,body,addressees:[{peerId:peer!.id,replyRequired}]}).message;
   originals=[accept(sender,'frame-task',bodies[0]!,true),accept(other,'frame-fyi',bodies[1]!,false)];
 
-  queuePickup=()=>[accept(other,'receive-task','普通取件的工程任务',true),accept(sender,'receive-fyi','普通取件的知会',false)];
-  const runTurn=async(text:string)=>{
-    const {turn}=await rpc!.request('turn/start',{threadId:thread.id,input:[{type:'text',text}]});
+  queuePickup=()=>samplingMetadata?
+    [accept(other,'receive-task','普通取件的工程任务',true),accept(sender,'receive-fyi','普通取件的知会',false)]:originals;
+  const runTurn=async(text:string,threadId=thread.id)=>{
+    const {turn}=await rpc!.request('turn/start',{threadId,input:[{type:'text',text}]});
     const deadline=Date.now()+15000;
     for(;;){
       const completed=events.find(event=>event.method==='turn/completed'&&event.params?.turn?.id===turn.id);
@@ -204,13 +226,32 @@ process.stdin.once('end',()=>void server.close());
     }
   };
   const frameTurn=await runTurn('隔离的原生工具边界验收');
+  const frameRows=readCompleteJsonl(thread.path);
+
+  samplingMetadata=frameRows.some(row=>row.type==='response_item'&&
+    (row.metadata?.history_sequence!==undefined||row.metadata?.sampled_through_sequence!==undefined));
+  assert.deepEqual(statesOnFirstSample,originals.map(()=>samplingMetadata?'unknown':'accepted'));
 
   const firstAsk=brokerCalls.find(call=>call.method==='question.peer');
   const request_id=firstAsk?.result?.request_id;
-  assert.equal(typeof request_id,'string',JSON.stringify({version,firstAsk}));
-  const answered=await broker.dispatch('question.answer',{actor:{host:sender.host,memberId:sender.id,sessionId:sender.sessionId,callId:'answer-frame'},
-    input:{request_id,answers:{[questions[0]!.question]:'全文'},rationale:'保留原文。'}}) as {status:string};
-  assert.equal(answered.status,'answered');
+  if(samplingMetadata&&typeof request_id!=='string'){
+    const evidence=await readCodexTurnEvidence(thread.path,thread.id);
+    assert.fail(JSON.stringify({version,error:firstAsk?.error,failedAskRollout,completedRollout:observeRollout(),
+      evidence:{status:evidence.status,caughtUp:evidence.caughtUp,latestTurnId:evidence.latestTurnId,
+        openTurnId:evidence.openTurnId,bytesRead:evidence.bytesRead,roomHookCount:evidence.roomHooks?.length,reason:evidence.reason}}));
+  }
+  const answer=async(respondent:Peer,requestId:string,callId:string)=>{
+    const result=await broker.dispatch('question.answer',{actor:{host:respondent.host,memberId:respondent.id,sessionId:respondent.sessionId,callId},
+      input:{request_id:requestId,answers:{[questions[0]!.question]:'全文'},rationale:'保留原文。'}}) as {status:string};
+    assert.equal(result.status,'answered');
+  };
+  if(samplingMetadata)await answer(sender,request_id,'answer-frame');
+  else{
+    assert.equal((firstAsk?.error as {code?:string}|undefined)?.code,'room_respondent_required',JSON.stringify({version,failedAskRollout,completedRollout:observeRollout()}));
+    assert.equal(request_id,undefined);
+    assert.equal(store.questions().length,0);
+    assert.ok(originals.every(original=>store.rooms.deliveryFor(original.id,peer!.id)?.state==='accepted'));
+  }
   const receiveTurn=await runTurn('读取本轮新的房间任务');
   const emptyTurn=await runTurn('检查后续轮次的提问对象');
   const inputs=readCompleteJsonl(callsFile);
@@ -227,14 +268,21 @@ process.stdin.once('end',()=>void server.close());
   assert.equal(requests.length,modelCalls.length,diagnostic);
   assert.ok(issued,JSON.stringify({condition:'状态规则未完整到达模型请求',errors}));
   assert.ok(!requests[0]?.some(item=>JSON.stringify(item).includes(originals[0]!.id)),diagnostic);
-  const frame=requests[1]?.filter(item=>item.type==='message'&&item.role==='developer')
-    .flatMap(item=>item.content??[]).find(part=>part.type==='input_text'&&[...codexRoomHookIdentities(part.text)].length)?.text;
-  assert.ok(frame,diagnostic);
-  const [identity]=[...codexRoomHookIdentities(frame)];
-  assert.deepEqual(identity?.messageIds,originals.map(original=>original.id));
-  assert.ok(bodies.every(body=>frame.includes(JSON.stringify(body))));
+  const developerText=requests[1]?.filter(item=>item.type==='message'&&item.role==='developer')
+    .flatMap(item=>item.content??[]).filter(part=>part.type==='input_text').map(part=>String(part.text))??[];
+  const frame=developerText.find(value=>[...codexRoomHookIdentities(value)].length);
+  const pointer=developerText.find(value=>value.includes('2 more room messages not shown')&&value.includes('call receive_messages.'));
+  const [identity]=frame?[...codexRoomHookIdentities(frame)]:[];
+  if(samplingMetadata){
+    assert.ok(frame,diagnostic);
+    assert.deepEqual(identity?.messageIds,originals.map(original=>original.id));
+    assert.ok(bodies.every(body=>frame.includes(JSON.stringify(body))));
+  }else{
+    assert.equal(frame,undefined,diagnostic);assert.ok(pointer,diagnostic);
+    assert.ok(bodies.every(body=>developerText.every(value=>!value.includes(JSON.stringify(body)))));
+  }
   assert.ok(runs.some(run=>run?.eventName==='postToolUse'&&run.status==='completed'&&
-    run.id?.endsWith(':probe-call')&&run.entries?.some((entry:any)=>entry.kind==='context'&&entry.text===frame)),diagnostic);
+    run.id?.endsWith(':probe-call')&&run.entries?.some((entry:any)=>entry.kind==='context'&&entry.text===(samplingMetadata?frame:pointer))),diagnostic);
   const outputOf=(index:number,callId:string)=>requests[index]?.find(item=>item.type==='function_call_output'&&item.call_id===callId)?.output;
   const memberAsks=inputs.filter(input=>input.name==='ask');
   const questionsOnWire=brokerCalls.filter(call=>call.method==='question.peer');
@@ -245,7 +293,7 @@ process.stdin.once('end',()=>void server.close());
     return JSON.parse(text);
   };
   const routedQuestion=(index:number,callId:string)=>{
-    const result=askResult(index,callId),brokerCall=questionsOnWire.find(call=>call.params.actor.callId===callId);
+    const result=askResult(index,callId),brokerCall=brokerCalls.find(call=>call.method==='question.peer'&&call.params.actor.callId===callId);
     assert.equal(typeof result.request_id,'string',JSON.stringify({callId,result,brokerError:brokerCall?.error}));
     assert.equal(result.request_id,brokerCall?.result?.request_id);
     return store.question(result.request_id);
@@ -262,9 +310,11 @@ process.stdin.once('end',()=>void server.close());
   const postStatus=brokerCalls.findIndex(call=>call.method==='hook.client.mcp'&&call.params.input?.tool_use_id==='probe-call');
   assert.ok(postStatus>=0,diagnostic);
   assert.equal(brokerCalls[postStatus+1],questionsOnWire[0],'采样后的第一次原生回调就是成员提问');
-  const frameQuestion=routedQuestion(2,'ask-after-frame');
-  assert.equal(frameQuestion.to,sender.id);
-  assert.equal(frameQuestion.taskMessageId,originals[0]!.id);
+  const frameQuestion=samplingMetadata?routedQuestion(2,'ask-after-frame'):undefined;
+  if(frameQuestion){
+    assert.equal(frameQuestion.to,sender.id);
+    assert.equal(frameQuestion.taskMessageId,originals[0]!.id);
+  }else assert.equal(askResult(2,'ask-after-frame').code,'room_respondent_required',diagnostic);
   const receiveHook=hookInputs.find(input=>input.arguments?.tool_use_id==='ordinary-receive');
   assert.equal(receiveHook?._meta?.threadId,thread.id,diagnostic);
   assert.equal(receiveHook?.arguments?.turn_id,receiveTurn,diagnostic);
@@ -283,10 +333,11 @@ process.stdin.once('end',()=>void server.close());
     receipt.roomReceipt?.id===callbackReceipts[0]!.roomReceipt!.id&&receipt.roomReceipt?.anchor===callbackReceipts[0]!.messageId),diagnostic);
   assert.deepEqual(callbackReceipts,codexToolOutputReceipts(outputOf(4,'ordinary-receive')),diagnostic);
   const receiveQuestion=routedQuestion(5,'ask-after-receive');
-  assert.equal(receiveQuestion.to,other.id);
+  const pickupGiver=samplingMetadata?other:sender;
+  assert.equal(receiveQuestion.to,pickupGiver.id);
   assert.equal(receiveQuestion.taskMessageId,pickedUp[0]!.id);
   assert.equal(askResult(7,'ask-without-current-task').code,'room_respondent_required',diagnostic);
-  assert.equal(store.questions().length,2);
+  assert.equal(store.questions().length,samplingMetadata?2:1);
   const deadline=Date.now()+5000;
   let rows=readCompleteJsonl(thread.path);
   while(!rows.some(row=>row.type==='response_item'&&row.payload?.role==='assistant'&&row.payload.phase==='final_answer')){
@@ -295,13 +346,68 @@ process.stdin.once('end',()=>void server.close());
     rows=readCompleteJsonl(thread.path);
   }
   const index=rows.findIndex(row=>row.type==='response_item'&&row.payload?.role==='developer'&&
-    row.payload.content?.some((part:any)=>part.type==='input_text'&&part.text===frame));
+    row.payload.content?.some((part:any)=>part.type==='input_text'&&part.text===(samplingMetadata?frame:pointer)));
   assert.ok(index>=0,diagnostic);
   const row=rows[index]!,native=row.payload.internal_chat_message_metadata_passthrough;
-  const part=row.payload.content.findIndex((value:any)=>value.text===frame);
+  const part=row.payload.content.findIndex((value:any)=>value.text===(samplingMetadata?frame:pointer));
   assert.equal(native?.turn_id,frameTurn);
   assert.equal(native?.content_item_kinds?.[part],'hooks.additional_context');
   const provenance=native?.content_item_metadata?.[part]?.provenance;
+  assert.deepEqual(provenance,{type:'tool'});
+  if(!samplingMetadata){
+    assert.ok(!rows.some(value=>value.type==='response_item'&&
+      (value.metadata?.history_sequence!==undefined||value.metadata?.sampled_through_sequence!==undefined)),diagnostic);
+    const evidence=await readCodexTurnEvidence(thread.path,thread.id);
+    assert.deepEqual(evidence.roomHooks??[],[]);
+    assert.ok(pickedUp.every(original=>{const delivery=store.rooms.deliveryFor(original.id,peer!.id);return delivery?.state==='contextObserved'&&delivery.attempts===1;}),diagnostic);
+    assert.equal(store.endpoint(peer.id)?.neutralRulesRevision,undefined);
+    const ruleStatus=await broker.dispatch('status',{actor:{host:'codex',memberId:peer.id,sessionId:thread.id,callId:'check-file-rules'},model_view:true}) as
+      {member_rules?:{reason?:string;receipt_id?:string;path?:string}};
+    assert.equal(ruleStatus.member_rules?.reason,'sampling_unavailable',diagnostic);
+    assert.equal(ruleStatus.member_rules?.receipt_id,undefined);
+    assert.ok(ruleStatus.member_rules?.path);assert.equal(readFileSync(ruleStatus.member_rules.path,'utf8'),issued.text);
+    await answer(pickupGiver,receiveQuestion.id,'answer-receive');
+    explicitTarget=sender.id;
+    const explicitTurn=await runTurn('没有原生采样凭证时明确指定问题对象');
+    const explicit=routedQuestion(modelCalls.length+1,'ask-explicit');
+    assert.equal(explicit.to,sender.id);
+    assert.equal(explicit.taskMessageId,undefined);
+    const explicitCall=brokerCalls.find(call=>call.params.actor?.callId==='ask-explicit');
+    assert.equal(explicitCall?.params.actor.turnId,explicitTurn);
+    assert.equal(requests.length,modelCalls.length+2);
+    assert.ok(originals.every(original=>store.rooms.deliveryFor(original.id,peer!.id)?.state==='contextObserved'));
+
+    const {thread:unpairedThread}=await rpc.request('thread/start',{cwd:root,approvalPolicy:'never',sandbox:'read-only',config:{bypass_hook_trust:true}});
+    const unpaired=store.register(registration('codex',unpairedThread.id,{cwd:root,endpoint:{mode:'app-server',address,epoch:'native-before-formation',
+      pid:nativeProcess.pid,procStart:nativeProcess.startedAt,configHome:codexHome,processKind:'app-server',nativeSession:{transcriptPath:unpairedThread.path}}}));
+    assert.equal(store.cooperationFor(unpaired.id),undefined);
+    const unpairedMcp=await rpc.request('mcpServerStatus/list',{threadId:unpairedThread.id,limit:100});
+    assert.ok(unpairedMcp.data.find((server:any)=>server.name==='claude')?.tools?.status);
+    const statusSnapshot=broker.status.bind(broker);
+    let fillStatusBudget=true;
+    t.mock.method(broker,'status',(actor?:Parameters<Broker['status']>[0],options?:Parameters<Broker['status']>[1])=>{
+      const status=statusSnapshot(actor,options) as Record<string,unknown>;
+      return fillStatusBudget&&actor?.sessionId===unpairedThread.id
+        ?{...status,problems:[{owner:'user',zh:'需要用户处理。',en:'x'.repeat(40000)}]}:status;
+    });
+    preformationRequest=requests.length+1;
+    await runTurn('核验组队前的规则载体',unpairedThread.id);
+    const coldStatus=requests[preformationRequest]?.find(item=>item.type==='function_call_output'&&item.call_id==='before-formation-status');
+    assert.match(JSON.stringify(coldStatus?.output??null),/tool_output_budget/);
+    assert.equal(memberRulesPullProof(coldStatus?.output),undefined);
+    fillStatusBudget=false;
+    const nextStatus=await broker.dispatch('status',{actor:{host:'codex',memberId:unpaired.id,sessionId:unpairedThread.id,callId:'check-preformation-rules'},
+      model_view:true}) as {member_rules?:{reason?:string;reason_code?:string;owner?:string;status_text?:{zh:string;en:string}}};
+    assert.equal(nextStatus.member_rules?.reason,'sampling_unavailable');
+    assert.equal(nextStatus.member_rules?.reason_code,'rules_codex_session_start_required');
+    assert.equal(nextStatus.member_rules?.owner,'user');
+    assert.ok(nextStatus.member_rules?.status_text?.en.includes(`resume ${unpairedThread.id}`));
+    assert.equal(store.cooperationFor(unpaired.id),undefined);
+    t.diagnostic(JSON.stringify({version,samplingMetadata:false,implicitAsk:'room_respondent_required',explicitRespondent:explicit.to,
+      ordinaryReceipt:true,preformationFileOnlyRuleCarrier:true,realModelCalls:0,modelRequests:requests.length}));
+    return;
+  }
+  assert.ok(frameQuestion);
   assert.ok(Number.isSafeInteger(row.metadata?.history_sequence));
   const samples=rows.slice(index+1).filter(next=>next.type==='response_item'&&next.payload?.role==='assistant');
   const fact={version,modelRequests:requests.length,realModelCalls:0,rulesBytes:Buffer.byteLength(issued.text),
@@ -314,7 +420,6 @@ process.stdin.once('end',()=>void server.close());
   assert.ok(samples.some(next=>next.payload.internal_chat_message_metadata_passthrough?.turn_id===frameTurn&&
     next.metadata?.sampled_through_sequence>=row.metadata.history_sequence),JSON.stringify(fact));
 
-  assert.deepEqual(provenance,{type:'tool'});
   const evidence=await readCodexTurnEvidence(thread.path,thread.id);
   assert.deepEqual(evidence.roomHooks?.map(hook=>[hook.turnId,hook.fingerprint]),[[frameTurn,identity?.fingerprint]]);
   const status=await broker.dispatch('status',{actor:{host:'codex',memberId:peer.id,sessionId:thread.id,callId:'check-rule-adoption'},

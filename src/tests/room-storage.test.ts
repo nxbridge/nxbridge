@@ -67,7 +67,11 @@ test('只有协调器升级现有账本，配对历史、原始字节、回执�
   maintenance.close();
   assert.equal(version(),5);
   assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='rooms'").get(),undefined);
+  const defaultCache=db.prepare('PRAGMA cache_size').get()!.cache_size;
   const store=current=Store.openBroker(file);
+  const brokerDb=(store as unknown as {db:DatabaseSync}).db;
+  assert.equal(brokerDb.prepare('PRAGMA cache_size').get()!.cache_size,-8192);
+  assert.equal(db.prepare('PRAGMA cache_size').get()!.cache_size,defaultCache);
   assert.equal(version(),6);assert.equal(bytes(),before);
   assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='room_reply_closure'").get());
   assert.deepEqual(store.pairById(old.id),{...old,archived:true});

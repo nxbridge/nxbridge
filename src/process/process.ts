@@ -172,10 +172,10 @@ export function selectNativeHost(candidates:ProcessIdentity[],rows:ProcessIdenti
   return roots[0]!;
 }
 
-export async function claudeBackgroundHost(native:ProcessIdentity,sessionId?:string):Promise<ProcessIdentity|undefined>{
+export async function claudeBackgroundHost(native:ProcessIdentity,sessionId?:string,deadline?:number):Promise<ProcessIdentity|undefined>{
   if(sessionId&&!/^[a-f0-9-]{36}$/i.test(sessionId))return;
-  const parent=(await processAncestors(native.pid,2))[1];if(!parent||!/^claude(?:\.exe)?$/i.test(parent.name))return;
-  const args=await codexArguments(parent);
+  const parent=(await processAncestors(native.pid,2,remainingTime(deadline,10000)))[1];if(!parent||!/^claude(?:\.exe)?$/i.test(parent.name))return;
+  const args=await codexArguments(parent,remainingTime(deadline,10000));
 
 
   if(args.includes('--bg-pty-host')&&(!sessionId||args.some((arg,index)=>['--session-id','--resume'].includes(arg)&&args[index+1]===sessionId||['--session-id=','--resume='].some(flag=>arg===flag+sessionId))))return parent;

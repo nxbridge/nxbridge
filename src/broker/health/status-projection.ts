@@ -206,8 +206,9 @@ export function projectStatus(input:Projection,now=Date.now()):{problems:StatusP
   }
   const plan=input.formation;
   if(plan){
-    const zh=formationStateText(plan,'zh'),en=formationStateText(plan,'en'),blocked=plan.status==='blocked';
-    if(zh&&en)add(blocked?'user':'auto',blocked?90:170,{zh,en},undefined,plan.status==='queued'?{since:plan.since}:undefined);
+    const zh=formationStateText(plan,'zh'),en=formationStateText(plan,'en');
+    const user=plan.status==='blocked'||plan.reason_code==='rules_codex_session_start_required';
+    if(zh&&en)add(user?'user':'auto',user?90:170,{zh,en},undefined,plan.status==='queued'?{since:plan.since}:undefined);
   }
   for(const {owner,status_text,since} of input.agy_enrollments??[])add(owner,owner==='user'?90:170,status_text,undefined,owner==='auto'?{since}:undefined);
   const clocks=input.quietClock?.observe(input.room?.id??'unpaired',ranked.flatMap(row=>row.timing?.clockKey?[row.timing.clockKey]:[]),now);

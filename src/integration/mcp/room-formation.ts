@@ -3,7 +3,7 @@ import type {RequestOptions} from '@modelcontextprotocol/sdk/shared/protocol.js'
 import {ElicitRequestFormParamsSchema} from '@modelcontextprotocol/sdk/types.js';
 import {z} from 'zod';
 import type {RoomFormationPlan} from '../../shared/room-formation.js';
-import {modelProfileSchema} from '../../broker/profiles/partner-profile.js';
+import {modelProfileEffortJson,modelProfileSchema} from '../../broker/profiles/partner-profile.js';
 import {blockedFormation,formationHoldText,formationQuestions,formationReceiptModel,formationStateText,priorFormationPrompt} from '../room-formation-view.js';
 import {confirmFormation,formationCode,type FormationDisplay,type FormationOutcome,type FormationRequired,type FormationRpc} from '../room-formation-confirm.js';
 import {errors} from './model-error.js';
@@ -13,7 +13,7 @@ const profiles=z.object({claude:modelProfileSchema.strict().optional(),
   agy:modelProfileSchema.strict().optional()}).strict();
 export const formationChooseInput=z.object({mode:z.enum(['form','grow']).optional(),plan_id:z.string().min(1).optional(),
   profiles:profiles.optional()}).strict();
-const profileFields={type:'object',properties:{model:{type:'string'},effort:{anyOf:[{type:'string'},{type:'number',minimum:0}]}},
+const profileFields={type:'object',properties:{model:{type:'string'},effort:modelProfileEffortJson},
   additionalProperties:false};
 export const formationChooseProperties={
   mode:{type:'string',enum:['form','grow'],description:'form a room or explicitly add currently eligible hosts to the existing room'},
@@ -86,13 +86,13 @@ export async function elicitRoomFormation(server:Pick<Server,'getClientCapabilit
     {...receipt,message:formationReceiptModel(receipt,pendingDraft)};
   const skipped=earlier?' Your latest message was neither sent nor queued.':'';
   const state=formationStateText(plan,'en');
-  if(state)return{status:plan.status,plan,message:state+skipped,...(earlier?{new_message_sent:false,new_message_queued:false}:{})};
+  if(state&&plan.status!=='pending')return{status:plan.status,plan,message:state+skipped,...(earlier?{new_message_sent:false,new_message_queued:false}:{})};
   if(plan.status==='cancelled')return{status:'formation_cancelled',plan,message:'The user declined room formation.'+
     (earlier&&pendingDraft?' The earlier draft was cancelled.':fromSend&&!earlier?' The draft was not sent.':'')+skipped};
   if(plan.status==='expired')return{status:'formation_expired',plan,message:'The room plan expired. A fresh send creates a new plan.'+skipped};
   const terminal=memberId?`nxbridge room form --member ${memberId} --plan ${plan.plan_id}`:'nxbridge room form --member <member_id>';
   const message=reason==='unavailable'?`This window cannot show the native form. The user can confirm the same plan in an independent terminal with \`${terminal}\`.`:
-    reason==='blocked'?`Room formation is pending. ${formationHoldText(plan.reason_code??plan.slots.find(slot=>slot.reason_code)?.reason_code,'en')}.`:
+    reason==='blocked'?state??`Room formation is pending. ${formationHoldText(plan.reason_code??plan.slots.find(slot=>slot.reason_code)?.reason_code,'en')}.`:
     reason==='candidate_not_ready'?errors.formation_candidate_not_ready:
     reason==='held'?'A native form is already open for this plan.':
     reason==='changed'?'The plan changed while the form was open. Use choose_partner with this plan ID to review the current choices.':

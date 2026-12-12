@@ -2,6 +2,7 @@ import {BridgeError,DeliveryError,continuationRepairFields,describeError,type Re
 import { storageError, type StoragePhase } from '../../storage/storage-errors.js';
 import {HOSTS,type Host} from '../../shared/host-metadata.js';
 import {redactDiagnosticText} from '../../shared/diagnostic-redaction.js';
+import {formationRuleReasons} from '../../shared/room-formation.js';
 
 import {AI_GUIDANCE_TEXT_TABLE} from '../ai-guidance-text.js';
 export {AI_GUIDANCE_TEXT_TABLE} from '../ai-guidance-text.js';
@@ -82,6 +83,7 @@ export const errors:Record<string,string>={
   rules_carrier_unsupported:'the current Claude version cannot receive the collaboration rules; the user can upgrade Claude',
   rules_delivery_unverified:'delivery of the rules has not been verified in the native session',
   rules_session_unverified:'rule adoption has no verified automatic completion path; room plan pending',
+  rules_codex_session_start_required:formationRuleReasons.rules_codex_session_start_required!.en,
   rules_restart_incomplete:'the original Codex session restart is unverified; room plan pending',
   rules_refresh_unavailable:'automatic Codex refresh is currently unavailable; room plan pending',
   rules_hook_trust_required:'the user needs to trust the nxbridge rules hook in Codex',

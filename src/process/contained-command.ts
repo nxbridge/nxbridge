@@ -9,6 +9,7 @@ import {BridgeError} from '../shared/errors.js';
 import { bridgeHome } from '../shared/local-paths.js';
 import { rotateLog } from '../storage/logs.js';
 import { posixSupervisorSource, type NativeProcessExit } from './posix/posix-supervisor.js';
+import {remainingTime} from '../shared/time-budget.js';
 
 const failures=new WeakMap<ChildProcess,Error>();
 const exits=new WeakMap<ChildProcess,NativeProcessExit>();
@@ -66,14 +67,15 @@ child.once('exit',async(code,signal)=>{
 `);
 
 
-export async function spawnContainedCommand(command:string,args:string[],options:SpawnOptions&{home?:string;beforeSpawn?:()=>void|Promise<void>}={}):Promise<ChildProcess>{
-  const {home,beforeSpawn,...settings}=options;
+export async function spawnContainedCommand(command:string,args:string[],options:SpawnOptions&{home?:string;beforeSpawn?:()=>void|Promise<void>;deadline?:number}={}):Promise<ChildProcess>{
+  const {home,beforeSpawn,deadline,...settings}=options;
   const launch=async(executable:string,argv:string[],spawnOptions:SpawnOptions)=>{
     const checked=beforeSpawn?.();if(checked)await checked;
+    if(deadline!==undefined)remainingTime(deadline,Infinity);
     return spawn(executable,argv,spawnOptions);
   };
   if(process.platform==='win32'){
-    const helper=await windowsHookIdentityHelper(home);
+    const helper=await windowsHookIdentityHelper(home,deadline===undefined?undefined:remainingTime(deadline,10000));
     const pipe='nxbridge-command-'+process.pid+'-'+randomUUID(),connections=new Set<net.Socket>();let child:ChildProcess|undefined;
     const server=net.createServer(socket=>{
       if(!child){socket.destroy();return;}
@@ -101,9 +103,9 @@ export async function closeContainedCommand(child:ChildProcess,grace=1000+CONTAI
   });
 }
 
-export async function executeContainedCommand(command:string,args:string[],options:{cwd?:string;env?:NodeJS.ProcessEnv;home?:string;timeout:number;maxBuffer:number;beforeSpawn?:()=>void|Promise<void>;onSpawn?:()=>void}):Promise<{stdout:string;stderr:string}>{
+export async function executeContainedCommand(command:string,args:string[],options:{cwd?:string;env?:NodeJS.ProcessEnv;home?:string;timeout:number;deadline?:number;maxBuffer:number;beforeSpawn?:()=>void|Promise<void>;onSpawn?:()=>void}):Promise<{stdout:string;stderr:string}>{
   let child:ChildProcess;
-  try{child=await spawnContainedCommand(command,args,{cwd:options.cwd,env:options.env,home:options.home,beforeSpawn:options.beforeSpawn,stdio:['pipe','pipe','pipe']});}catch(error){throw Object.assign(Error('控制进程容器准备失败'),{ownershipError:error});}
+  try{child=await spawnContainedCommand(command,args,{cwd:options.cwd,env:options.env,home:options.home,beforeSpawn:options.beforeSpawn,deadline:options.deadline,stdio:['pipe','pipe','pipe']});}catch(error){throw Object.assign(Error('控制进程容器准备失败'),{ownershipError:error});}
   let stdout=Buffer.alloc(0),stderr=Buffer.alloc(0),failure:Error|undefined,killed=false;
   const collect=(kind:'stdout'|'stderr',chunk:Buffer)=>{
     const previous=kind==='stdout'?stdout:stderr;
@@ -123,6 +125,7 @@ export async function executeContainedCommand(command:string,args:string[],optio
     });
   });
   void ended.catch(()=>{});
-  const timer=setTimeout(()=>{killed=true;failure??=Object.assign(Error('控制命令超时'),{code:'ETIMEDOUT'});child.kill();},options.timeout);
+  const timeout=options.deadline===undefined?options.timeout:Math.max(1,Math.min(options.timeout,Math.floor(options.deadline-performance.now())));
+  const timer=setTimeout(()=>{killed=true;failure??=Object.assign(Error('控制命令超时'),{code:'ETIMEDOUT'});child.kill();},timeout);
   try{return await ended;}finally{clearTimeout(timer);}
 }

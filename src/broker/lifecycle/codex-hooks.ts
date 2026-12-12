@@ -30,6 +30,7 @@ interface Hooks {
   servingBuildId():string|undefined;
   inFlight(requestId:string):boolean;
   endpoint(peer:Peer):Endpoint|undefined;evidence(peer:Peer,record?:boolean):IntegrationEvidence;
+  rulesSessionStartNeeded?(peer:Peer,endpoint:Endpoint):boolean;
   nativeActive?(peer:Peer,endpoint:Endpoint):boolean;
   progress(peer:Peer,endpoint:Endpoint):unknown;
   workProgress?(peer:Peer,endpoint:Endpoint):unknown;
@@ -112,7 +113,7 @@ export class CodexHooks {
   private serviceOutdated():boolean{return activeRuntime(this.home)?.buildId!==this.hooks.servingBuildId();}
   private configTargets(peer:Peer):Target[]{
     if(peer.host!=='codex'||!this.hooks.enabled(peer.id))return[];
-    return this.store.endpoints(peer.id).filter(endpoint=>endpoint.active).flatMap(endpoint=>{
+    return this.store.activeEndpoints(peer.id).flatMap(endpoint=>{
       const configHome=endpoint.configHome??this.config.codexHome;return configHome?[{peer,endpoint,configHome}]:[];
     });
   }
@@ -344,9 +345,9 @@ export class CodexHooks {
     if(!this.stale(peer,endpoint,configHome))throw new BridgeError('hooks_refresh_changed','原 Codex 代次已没有待刷新的插件或 hook 故障，未停止它。');
   }
   private refreshMatches(record:CodexHookRefreshRecord,peer:Peer,endpoint:Endpoint,configHome:string):boolean{
-    return sameDirectory(record.value.configHome,configHome)&&record.value.runtimes.some(runtime=>
+    return record.value.runtimes.some(runtime=>
       runtime.id===endpoint.runtimeId&&runtime.endpoint===endpoint.address&&(!runtime.peerId||runtime.peerId===peer.id)&&(!runtime.sessionId||runtime.sessionId===peer.sessionId)&&
-      (!runtime.pid||runtime.pid===endpoint.pid&&runtime.procStart===endpoint.procStart));
+      (!runtime.pid||runtime.pid===endpoint.pid&&runtime.procStart===endpoint.procStart))&&sameDirectory(record.value.configHome,configHome);
   }
   private marked(peer:Peer,endpoint:Endpoint,configHome:string):boolean{
     return this.records.some(record=>this.refreshMatches(record,peer,endpoint,configHome));
@@ -399,7 +400,7 @@ export class CodexHooks {
     const configHome=endpoint?.configHome??this.config.codexHome,membership=this.store.cooperationFor(peer.id);
     if(peer.owner!=='nxbridge'||peer.host!=='codex'||!this.hooks.enabled(peer.id)||!membership||
       !automaticRoute(endpoint)||!configHome||
-      this.store.endpoints(peer.id).some(value=>value.active&&value.mode==='embedded'))return;
+      this.store.activeEndpoints(peer.id).some(value=>value.mode==='embedded'))return;
     return{endpoint,configHome,membership};
   }
 
@@ -443,7 +444,8 @@ export class CodexHooks {
     return{code:'waiting_rules',automatic:true,restart:true};
   }
   private stale(peer:Peer,endpoint:Endpoint,configHome:string,evidence=this.hooks.evidence(peer)):boolean{
-    return this.marked(peer,endpoint,configHome)||evidence.hookTrustIssue==='hooks_restart_required'&&!!evidence.hookRuntime&&codexRuntimeEndpoint(endpoint,evidence.hookRuntime,'route');
+    return this.marked(peer,endpoint,configHome)||peer.owner==='nxbridge'&&this.hooks.rulesSessionStartNeeded?.(peer,endpoint)===true||
+      evidence.hookTrustIssue==='hooks_restart_required'&&!!evidence.hookRuntime&&codexRuntimeEndpoint(endpoint,evidence.hookRuntime,'route');
   }
   refresh():Promise<void>{
     if(this.checking)return this.checking;
@@ -519,12 +521,13 @@ export class CodexHooks {
         const peer=this.store.getPeer(candidate.id),target=peer&&codexOpenRestartEligible(peer)&&this.automaticTarget(peer,this.hooks.endpoint(peer));
         if(!peer||!target)continue;
         const {endpoint,configHome,membership}=target;
-        if(this.trust.current(configHome,peer.cwd)!=='trusted'||!this.stale(peer,endpoint,configHome))continue;
+        if(!this.stale(peer,endpoint,configHome))continue;
         if([...this.attempts.values()].some(attempt=>attempt.held&&attempt.peerId===peer.id&&attempt.sessionId===peer.sessionId))continue;
+        const trust=this.trust.snapshot(configHome,peer.cwd);if(trust.trust!=='trusted')continue;
         const key=JSON.stringify(codexRuntimeRoute(endpoint)),previous=this.attempts.get(key);
         const startedAt=previous?previous.startedAt:this.markedSince(peer,endpoint,configHome);
         if(this.maintenanceExhausted(previous))continue;
-        const trustRevision=this.trust.snapshot(configHome,peer.cwd).revision;
+        const trustRevision=trust.revision;
         const readinessProgress=JSON.stringify([this.hooks.progress(peer,endpoint),trustRevision]);
         const workProgress=this.stableProgress(peer,endpoint,trustRevision),stableRetry=!!(previous?.nativeWork||previous?.retryProgress!==undefined);
         const sameReadiness=previous?.readiness===readinessProgress;

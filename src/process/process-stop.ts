@@ -74,7 +74,7 @@ export async function stopOwnedProcess(identity:OwnedIdentity,options:{timeout?:
   for(;;){
     const current=await ownedProcessState(identity);if(current==='dead')return;
     if(current==='unknown')throw new BridgeError('process_identity_unknown','停止后无法核验进程状态，保留归属记录。');
-    if(Date.now()>=end)throw new BridgeError('process_stop_pending','自有进程尚未退出，保留归属记录，稍后可重试。');
+    if(Date.now()>=end)throw new BridgeError('process_stop_pending','自有进程尚未退出，保留归属记录。');
     await delay(50);
   }
 }

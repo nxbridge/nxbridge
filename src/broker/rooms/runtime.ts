@@ -607,7 +607,7 @@ export class RoomRuntime {
   }
 
 
-  codexHookOriginals(peer:Peer,boundary:CodexHookBoundary,budget:number,current:()=>boolean):string|undefined{
+  codexHookOriginals(peer:Peer,boundary:CodexHookBoundary,budget:number,current:()=>boolean,inlineEligible=false):string|undefined{
     const route=this.route(peer,true);
     if(peer.host!=='codex'||!route||this.draining||this.ports.providerPaused?.(peer)||!current())return;
     const {roomId,membershipId}=route,sessionId=route.peer.sessionId!,key='roomBatchHookBoundary:'+peer.id;
@@ -615,11 +615,11 @@ export class RoomRuntime {
     const tools=previous?.sessionId===sessionId&&previous.turnId===boundary.turnId?previous.tools:[];
 
     const minimum=JSON.stringify({message_id:'',from:'',to:[],message:''}).length;
-    const page=this.store.rooms.pendingGroupProjection(peer.id,membershipId,Math.floor(Math.max(0,budget)/minimum)+5,'operator-first');
+    const page=this.store.rooms.pendingGroupProjection(peer.id,membershipId,inlineEligible?Math.floor(Math.max(0,budget)/minimum)+5:5,'operator-first');
     const pointer=(taken:number,available:number)=>codexRoomHookPointer(this.store,roomId,page,taken,available);
     const notice=()=>this.ports.notices?.(route.peer,route.endpoint).some(value=>!value.readyOnly)&&Buffer.byteLength(ROOM_WAKE_NOTICE)<=budget?
       ROOM_WAKE_NOTICE:undefined;
-    if(tools.includes(boundary.toolUseId))return pointer(0,budget)??(!page.total?notice():undefined);
+    if(!inlineEligible||tools.includes(boundary.toolUseId))return pointer(0,budget)??(!page.total?notice():undefined);
     const selected:BatchCopy[]=[];
     const anchor=page.items[0]?.message.id,token=anchor?{id:randomUUID(),anchor}:undefined;
     let frame:string|undefined,output=pointer(0,budget)??(!page.total?notice():undefined);

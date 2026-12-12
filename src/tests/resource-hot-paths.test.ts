@@ -7,7 +7,60 @@ import { IdleNotices } from '../broker/health/idle-notices.js';
 import { PairAnomalies } from '../broker/pairing/pair-anomalies.js';
 import {DeliveryHealth} from '../broker/health/delivery.js';
 import {emptyDeliveryCounts} from '../broker/health/contracts.js';
+import {endpointMayBeActive,repairRoomSchema} from '../storage/schema-rooms.js';
 import { VERSION } from '../version.js';
+
+test('活动端点索引忽略旧停用代次并保留历史、绑定优先级和兼容行',t=>{
+  const {store,c,x}=fixture(t),db=(store as unknown as {db:DatabaseSync}).db;
+  const prepare=db.prepare.bind(db);
+  let allActiveQuery:string|undefined;
+  t.mock.method(db,'prepare',(sql:string)=>{
+    if(sql.includes(endpointMayBeActive)&&!sql.includes('peer_id=?'))allActiveQuery=sql;
+    return prepare(sql);
+  });
+  const codex=store.endpoint(x.id)!,claude=store.endpoint(c.id)!;
+  const insert=db.prepare('INSERT INTO endpoints(peer_id,epoch,data) VALUES(?,?,?)');
+  for(let n=0;n<22;n++){
+    const epoch='旧代次-'+n;insert.run(x.id,epoch,JSON.stringify({...codex,epoch,active:false}));
+  }
+  const samples=[undefined,null,0,false,'',1,'旧版真值'];
+  for(const [n,active] of samples.entries()){
+    const epoch='兼容代次-'+n;insert.run(x.id,epoch,JSON.stringify({...codex,epoch,mode:'embedded',active}));
+  }
+  insert.run(x.id,'坏端点','{损坏');
+  const active=store.activeEndpoints(x.id),expected=store.endpoints(x.id).filter(endpoint=>endpoint.active);
+  assert.deepEqual(active,expected);
+  assert.deepEqual(active.map(endpoint=>endpoint.epoch).sort(),[codex.epoch,'兼容代次-5','兼容代次-6'].sort());
+  assert.deepEqual(store.activeEndpoints(),store.endpoints().filter(endpoint=>endpoint.active));
+  assert.ok(store.faults.status().some(row=>row.stage.includes('坏端点')));
+  assert.equal(store.endpoint(x.id)?.epoch,codex.epoch,'直接端点优先于旧兼容端点');
+  store.saveEndpoint({...codex,epoch:'第二个直接端点'});
+  assert.throws(()=>store.endpoint(x.id),{code:'ambiguous_endpoint'});
+  store.deactivate(x.id,'第二个直接端点');
+  assert.equal(store.endpoint(x.id)?.epoch,codex.epoch);
+  assert.ok(store.bindings.current(c.id));
+  store.saveEndpoint({...claude,epoch:'同窗口后台',mode:'app-server'});
+  assert.equal(store.endpoint(c.id)?.epoch,claude.epoch,'原生用户绑定保留前台端点');
+
+  const allActive=store.endpoints().filter(endpoint=>endpoint.active);
+  assert.deepEqual(store.activeEndpoints(),allActive,'跨成员端点按全局登记顺序返回');
+  const peerQuery='SELECT * FROM endpoints WHERE '+endpointMayBeActive+' AND peer_id=? ORDER BY epoch';
+  const plan=(sql:string,...bindings:string[])=>prepare('EXPLAIN QUERY PLAN '+sql).all(...bindings).map(row=>row.detail).join('\n');
+  const assertIndexed=()=>{
+    assert.ok(allActiveQuery);
+    assert.match(plan(peerQuery,x.id),/SEARCH endpoints USING INDEX endpoint_active/);
+    assert.match(plan(allActiveQuery),/SCAN endpoints USING INDEX endpoint_active/);
+  };
+  assertIndexed();
+  db.exec('DROP INDEX endpoint_active');
+  assert.deepEqual(store.activeEndpoints(x.id),active,'旧账本未修复索引时仍返回相同端点');
+  assert.deepEqual(store.activeEndpoints(),allActive);
+  repairRoomSchema(db);repairRoomSchema(db);
+  assertIndexed();
+  store.deactivate(x.id);
+  assert.deepEqual(store.activeEndpoints(x.id),[]);
+  assert.equal(store.endpoints(x.id).length,31,'停用保留旧代次及其完整信息');
+});
 
 test('代表性长历史的空闲监控只读取元数据，保留未回复和正文边界',t=>{
   t.mock.timers.enable({apis:['Date'],now:1000000});
@@ -118,14 +171,17 @@ test('欠答及发件状态按原文精确定位关闭记录，保留关闭人�
   t.mock.method(db,'prepare',(sql:string)=>{queries.push(sql);return prepare(sql);});
   assert.deepEqual(ledger.replyDuties({owingMemberId:x.id}).map(duty=>duty.messageId),[other.id]);
   assert.deepEqual(ledger.replyDuties({waitingMemberId:c.id}).map(duty=>duty.messageId),[other.id]);
+  assert.deepEqual(ledger.replyDuties({}).map(duty=>duty.messageId),[other.id]);
   const outbound=ledger.outboundFacts(room.id,member.id);
   assert.deepEqual(outbound.totals.filter(entry=>entry.bucket==='awaiting_reply'),[{peerId:x.id,bucket:'awaiting_reply',count:1}]);
   const closureQueries=queries.filter(sql=>sql.includes('FROM room_messages closure'));
-  assert.equal(closureQueries.length,3);
+  assert.equal(closureQueries.length,4);
   for(const sql of closureQueries){
     const bindings=Array.from(sql.matchAll(/\?/g),()=>null);
     const plan=prepare('EXPLAIN QUERY PLAN '+sql).all(...bindings).map(row=>row.detail).join('\n');
     assert.match(plan,/SEARCH closure USING COVERING INDEX room_reply_closure \(room_id=\? AND in_reply_to=\? AND sender_membership_id=\?\)/);
+    if(sql.includes("AND r.kind='room' AND d.state='contextObserved'")&&!sql.includes('d.peer_id=?'))
+      assert.match(plan,/SEARCH d USING (?:COVERING )?INDEX room_reply_duty/);
   }
 });
 

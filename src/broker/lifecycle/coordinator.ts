@@ -51,7 +51,7 @@ import {codexSocketAlias} from '../../ipc/unix-socket.js';
 import {codexDeliveryHoldText} from '../delivery/codex-delivery-hold-text.js';
 import type {SessionProfile} from '../../hosts/codex/codex-session-profile.js';
 import {codexRestartPending,exitedRestartProfileSource,pendingCodexRestartSource} from '../../hosts/codex/codex-restart-profile.js';
-import {processRetirementsKey,retirementRoute,type ClaudeNativeReservation,type ClaudeNativeRetirement,type RetirementRecord} from '../../storage/process-retirements.js';
+import {processRetirementsKey,retirementRoute,type ClaudeNativeReservation,type ClaudeNativeRetirement,type NativeRetirementRef,type RetirementRecord} from '../../storage/process-retirements.js';
 import {detachedFormationLaunch,finishDetachedFormationLaunch,finishFormationActivation,formationActivation,formationCreationPermission,holdRejectedFormationCreation,updateFormationActivation,
   verifyFormationActivationOrigin,verifyFormationActivationTarget,type FormationActivation} from '../rooms/formation-activation.js';
 import {bindImplicitPartnerCreation,clearImplicitPartner,implicitPartner,implicitPartnerOrigins,implicitPartnerPending,implicitPartnerWork,markImplicitPartnerCreation,resetImplicitPartnerCreation} from '../pairing/implicit-partner.js';
@@ -103,6 +103,7 @@ const MOD_REFRESH_WORKLOAD_PROOF_MS=5000;
 
 export function codexRequester(store:Store,peer:Peer):string|undefined{const pair=store.pairFor(peer.id);return pair?store.peer(pair.claude).sessionId??undefined:undefined;}
 function legacyRetirementHost(peer:Peer):boolean{return peer.host==='claude'||peer.host==='codex';}
+interface OwnedReleaseResult {notes:string[];nativeRetirement?:NativeRetirementRef}
 function matchesClaudeLease(binding:SessionBinding|undefined,sessionId:string|null,source:Pick<Endpoint,'bindingEpoch'|'pid'|'procStart'>):binding is SessionBinding{
   return !!binding&&binding.host==='claude'&&binding.sessionId===sessionId&&
     binding.epoch===source.bindingEpoch&&binding.pid===source.pid&&binding.procStart===source.procStart;
@@ -118,7 +119,7 @@ export class BrokerLifecycleCoordinator {
   private preparing=new Map<string,Promise<ClaudeChildLaunchCause|void>>();
   private creationChecks=new Map<string,Promise<void>>();
   private retiring=new Set<string>();
-  private releases=new Map<string,Promise<string[]>>();
+  private releases=new Map<string,Promise<OwnedReleaseResult>>();
   private retryAt=new Map<string,number>();
   private recoveryFailures=new Map<string,number>();
   private recoveryAt=new Map<string,number>();
@@ -1963,11 +1964,11 @@ export class BrokerLifecycleCoordinator {
         const work=Promise.resolve().then(async()=>{
           try{
             await this.releaseClaudeNative(member,retirement,()=>{},true,membership);
-            return [];
-          }catch(error){return [describeError(error)];}
+            return {notes:[]};
+          }catch(error){return {notes:[describeError(error)]};}
         }).finally(()=>{if(this.releases.get(id)===work)this.releases.delete(id);});
         this.releases.set(id,work);
-        return (await work).length>0;
+        return (await work).notes.length>0;
       }
       return false;
     }
@@ -2545,15 +2546,18 @@ export class BrokerLifecycleCoordinator {
     this.saveRetirements(pending);return release;
   }
   async releaseOwned(ids:string[]):Promise<string[]>{
-    return(await Promise.all([...new Set(ids)].map(id=>{
+    return(await this.releaseOwnedByMember(ids)).flatMap(({notes})=>notes);
+  }
+  async releaseOwnedByMember(ids:string[],deadline?:number):Promise<OwnedReleaseResult[]>{
+    return Promise.all([...new Set(ids)].map(id=>{
       const peer=this.environment.store.getPeer(id);
-      if(!peer||!legacyRetirementHost(peer))return [];
+      if(!peer||!legacyRetirementHost(peer))return {notes:[]};
       const active=this.releases.get(id);if(active)return active;
       if(peer.host==='claude'&&peer.owner==='nxbridge'&&!this.environment.store.cooperationFor(id)&&!this.preparing.has(id)&&!this.restarting.has(id))
         this.fenceClaudeReservation(peer);
       this.retiring.add(id);
-      const work=this.releaseMember(id).finally(()=>{this.retiring.delete(id);this.releases.delete(id);});this.releases.set(id,work);return work;
-    }))).flat();
+      const work=this.releaseMember(id,deadline).finally(()=>{this.retiring.delete(id);this.releases.delete(id);});this.releases.set(id,work);return work;
+    }));
   }
   private fenceClaudeReservation(peer:Peer):void{
     const {store,home}=this.environment;
@@ -2595,7 +2599,7 @@ export class BrokerLifecycleCoordinator {
     };
   }
   private async releaseClaudeNative(peer:Peer,retirement:ClaudeNativeRetirement,finishReservations:()=>void,
-    observeStopOnly=false,membership?:CooperationMembership):Promise<void>{
+    observeStopOnly=false,membership?:CooperationMembership,deadline?:number):Promise<void>{
     const {store,adapters}=this.environment,id=peer.id,{reservation,lease,routes}=retirement;
     const pending=retirement.detachedMod?this.pendingClaudeStop(id):undefined;
     const observation=pending&&!retirement.settled?this.modStopReservation(peer,pending):undefined;
@@ -2632,7 +2636,7 @@ export class BrokerLifecycleCoordinator {
     if(!retirement.settled){
       const known=competitors().filter((ep):ep is Endpoint&{pid:number;procStart:string}=>!!ep.pid&&!!ep.procStart);
       if(known.length){
-        const states=await probeProcesses(known);
+        const states=await probeProcesses(known,undefined,deadline);
         for(const [index,ep] of known.entries())if(states[index]==='dead')dead.add(key(ep));
       }
     }
@@ -2640,7 +2644,7 @@ export class BrokerLifecycleCoordinator {
     if(!retirement.settled){
       const target={...peer,sessionId:reservation.sessionId};
       await adapters.claude.release(target,undefined,{generation:{kind:'native',peerId:id,...reservation},guard,
-        observeStopOnly:observeStopOnly||retirement.stopAcknowledged===true,
+        observeStopOnly:observeStopOnly||retirement.stopAcknowledged===true,deadline,
         legacyStopObservation:observation?.legacy,
         acknowledgeStop:()=>{
           guard();retirement.stopAcknowledged=true;this.updateRetirement(id,{claudeNative:retirement});
@@ -2670,7 +2674,8 @@ export class BrokerLifecycleCoordinator {
       }
     });
   }
-  private async releaseClaudeMember(peer:Peer,submitted:boolean,finishReservations:()=>void):Promise<void>{
+  private async releaseClaudeMember(peer:Peer,submitted:boolean,finishReservations:()=>void,
+    onNativeAttempt:(value:NativeRetirementRef)=>void,deadline?:number):Promise<void>{
     const {store,home,adapters}=this.environment,id=peer.id,initial=store.bindings.current(id);
     const auto=store.setting<ClaudeAutoFallback>(claudeAutoKey(id));
     let native=nativeOwnership(home,id,{includePreviousBoot:true});
@@ -2679,10 +2684,12 @@ export class BrokerLifecycleCoordinator {
       if(auto)store.setSetting(claudeAutoKey(id),{...auto,phase:'resolved'});
       finishReservations();
     };
-    if(saved){
-      await this.releaseClaudeNative(peer,saved,finish,saved.detachedMod===true);
-      return;
-    }
+    const retire=(retirement:ClaudeNativeRetirement)=>{
+      const {launchId,sessionId}=retirement.reservation;
+      onNativeAttempt({peerId:id,launchId,sessionId});
+      return this.releaseClaudeNative(peer,retirement,finish,retirement.detachedMod===true,undefined,deadline);
+    };
+    if(saved)return retire(saved);
     const authorityChanged=()=>new BridgeError('retirement_authority_changed','成员归属已变化，保留后台。');
 
     const routeId=(ep:Endpoint)=>JSON.stringify([ep.epoch,ep.bindingEpoch,ep.pid,ep.procStart,ep.address,ep.mode,ep.configHome]);
@@ -2703,7 +2710,7 @@ export class BrokerLifecycleCoordinator {
     const nativeRetirement=target.sessionId===native?.sessionId&&this.newClaudeRetirement(peer,native,replacement?auto?.source:undefined);
     if(nativeRetirement){
       this.updateRetirement(id,{claudeNative:nativeRetirement});
-      return this.releaseClaudeNative(peer,nativeRetirement,finish);
+      return retire(nativeRetirement);
     }
     const ownership=child?(child.peerId===id&&!child.foreground&&!['handoff','user'].includes(child.phase)?child:undefined):
       native?.phase==='bound'&&!native.releasedToUser&&native.peerId===id?native:undefined;
@@ -2743,18 +2750,18 @@ export class BrokerLifecycleCoordinator {
     if(generation&&!confirmed)throw new BridgeError('claude_release_pending','尚未确认 Claude 后台代次已经退出，已保留原窗口租约。');
     settle();
   }
-  private async releaseMember(id:string):Promise<string[]>{
+  private async releaseMember(id:string,deadline?:number):Promise<OwnedReleaseResult>{
     const {store,adapters}=this.environment;
-      if(!this.enabled(id))return[];
+      if(!this.enabled(id))return{notes:[]};
       await this.preparing.get(id)?.catch(()=>{});
       await this.creationChecks.get(id)?.catch(()=>{});
       while(this.restarting.has(id))await delay(20);
       const cooperation=store.cooperationFor(id),peer=store.peer(id);
-      if(!store.membershipMatches(id,cooperation))return[];
+      if(!store.membershipMatches(id,cooperation))return{notes:[]};
       const implicit=implicitPartnerOrigins(store,id);
       const detached=detachedFormationLaunch(store,id);
       const submitted=!!detached||implicit.some(({reservation})=>implicitPartnerMayHaveStarted(reservation));
-      let failure:unknown,completed=false;
+      let failure:unknown,completed=false,nativeRetirement:NativeRetirementRef|undefined;
       const guard=()=>{
         const current=store.getPeer(id);
         if(!current||current.owner!=='nxbridge'||current.sessionId!==peer.sessionId||!this.enabled(id)||store.cooperationFor(id)||
@@ -2762,10 +2769,10 @@ export class BrokerLifecycleCoordinator {
           throw new BridgeError('retirement_authority_changed','成员归属已变化，保留后台。');
       };
       try{
-        if(peer.owner!=='nxbridge'||cooperation||!memberEnabled(store,peer))return[];
+        if(peer.owner!=='nxbridge'||cooperation||!memberEnabled(store,peer))return{notes:[]};
         if(this.services.takeovers.get(id))throw new BridgeError('foreground_active','接管窗口仍存活，未回收后台。');
         if(this.pendingClaudeLaunch(id)||this.pendingClaudeStop(id)&&await this.reconcileDetachedClaudeStop(peer))
-          throw new BridgeError('claude_native_retirement_waiting','Claude 原生启动或停止结果仍待核验，退役将在核验后继续。');
+          throw new BridgeError('claude_native_retirement_waiting','Claude 原生启动或停止结果仍待核验，已保留退役记录。');
         if(submitted&&peer.host!=='claude')guard();
         const ep=store.endpoint(id)??store.endpoints(id).filter(value=>value.mode==='app-server').sort((a,b)=>b.seenAt-a.seenAt)[0];
         const sourceRuntime=peer.host==='codex'&&(!peer.sessionId||!ep?.address)?
@@ -2773,7 +2780,7 @@ export class BrokerLifecycleCoordinator {
         if(!peer.sessionId&&(submitted||sourceRuntime?.unregisteredCreation||sourceRuntime?.sessionId)){
           await this.reconcileUnregisteredCreation(peer,'retire');
           completed=true;
-          return[];
+          return{notes:[]};
         }
         if(submitted&&
           !(peer.host==='codex'?sourceRuntime||peer.sessionId&&ep:peer.sessionId||nativeOwnership(this.environment.home,id,{includePreviousBoot:true})||claudeChild(this.environment.home,id)))
@@ -2783,9 +2790,9 @@ export class BrokerLifecycleCoordinator {
           await this.releaseClaudeMember(peer,submitted,()=>{
             for(const {sourceId,reservation} of implicit)clearImplicitPartner(store,sourceId,reservation);
             if(detached)finishDetachedFormationLaunch(store,id,detached);
-          });
+          },attempt=>{nativeRetirement=attempt;},deadline);
           completed=true;
-          return[];
+          return{notes:[]};
         }
         guard();if(ep&&(!submitted||peer.sessionId))await adapters.codex.release(peer,ep,guard);guard();
         store.deactivate(id);store.updatePeer(id,{state:'offline'});
@@ -2845,6 +2852,8 @@ export class BrokerLifecycleCoordinator {
           this.saveRetirements(pending);
         }
       }
-      return failure?[`${peer.name} 回收未完成：${describeError(failure)}`]:[];
+      if(!failure)return{notes:[]};
+      const pending=failure instanceof BridgeError&&failure.code==='claude_native_retirement_waiting';
+      return{notes:[`${peer.name} 回收未完成：${describeError(failure)}`],...(pending&&nativeRetirement?{nativeRetirement}:{})};
   }
 }

@@ -171,8 +171,9 @@ async function serveOwnedBroker(home:string,writer:BrokerOwner,origin:ServiceOri
       holder?.close();
       const actor=options.reason+(options.requester?' (requester pid '+options.requester.pid+', '+options.requester.command+')':'');
       const {startupToken:_token,...recordedOptions}=options;store!.event('shutdown.requested',recordedOptions);
-      stopping=broker.stop(options.releaseOwned,options.reason==='uninstall'?null:{reason:options.reason==='external_release'?'external_release':'broker_shutdown',actor});
-      try{return{stopping:true,notes:await stopping};}
+      const nativeRetirementNotes:import('../storage/process-retirements.js').NativeRetirementNote[]|undefined=options.reason==='uninstall'?[]:undefined;
+      stopping=broker.stop(options.releaseOwned,options.reason==='uninstall'?null:{reason:options.reason==='external_release'?'external_release':'broker_shutdown',actor},nativeRetirementNotes);
+      try{return{stopping:true,notes:await stopping,...(nativeRetirementNotes?.length?{nativeRetirementNotes}:{})};}
       finally{setTimeout(()=>void close().catch(reportClose),20);}
     }
     const result=await broker.dispatch(method,params,{connected:()=>!socket.destroyed&&socket.writable});

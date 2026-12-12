@@ -37,6 +37,19 @@ test('只将原生管理器登记缺失或有效旧代次消失视为没有管�
   assert.equal(await verifyNativeSupervisorIdentity(home),undefined);
 });
 
+test('退役核验只使用原截止点，迟到的原生管理器代次保持待核验',async t=>{
+  const home=temporary(t),identity=await processIdentity(process.pid);
+  atomicJson(path.join(home,'daemon.status.json'),{supervisorPid:identity.pid,supervisorProcStart:identity.procStartFt??identity.procStart});
+  let now=1000,seen:{pid:number;deadline?:number}|undefined;
+  t.mock.method(performance,'now',()=>now);
+  const deadline=1300;
+  await assert.rejects(verifyNativeSupervisorIdentity(home,1250,deadline,async(pid:number,options?:{deadline?:number})=>{
+    seen={pid,deadline:options?.deadline};
+    now=deadline+1;return identity;
+  }),{code:'claude_session_unverified'});
+  assert.deepEqual(seen,{pid:identity.pid,deadline});
+});
+
 test('后台意图登记后权限关闭或提交守卫拒绝均立即结算，不留下每分钟重试的无身份意图',async t=>{
   const home=temporary(t),store=new Store(':memory:'),peer=store.placeholder('claude',home),adapter=new ClaudeAdapter(DEFAULT_CONFIG,home);t.after(()=>{adapter.close();store.close();});
   const program=path.join(home,'claude.cjs');

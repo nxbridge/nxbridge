@@ -15,7 +15,9 @@ export const modelConfigurationSchema=z.discriminatedUnion('action',[
   z.object({action:z.literal('propose'),edits:z.array(edit).min(1).max(50)}).strict(),
 ]);
 
-export const CONFIGURATION_TOOL={name:'config',description:'read nxbridge config; set/unset safe keys; sensitive change -> exact proposal; user types native config pending cmd (shows hidden confirm code), confirms in same window. never confirm via model/tool/message. cannot change Codex approval or sandbox settings',inputSchema:{type:'object' as const,properties:{action:{type:'string',enum:['list','get','set','unset','propose']},key:{type:'string'},value:{},edits:{type:'array',minItems:1,maxItems:50,items:{type:'object',properties:{key:{type:'string'},value:{}},required:['key'],additionalProperties:false}}},required:['action'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}};
+const configurationValueJson={type:['string','number','boolean','array'],items:{type:['string','number']}};
+
+export const CONFIGURATION_TOOL={name:'config',description:'read nxbridge config; set/unset safe keys; sensitive change -> exact proposal; user types native config pending cmd (shows hidden confirm code), confirms in same window. never confirm via model/tool/message. cannot change Codex approval or sandbox settings',inputSchema:{type:'object' as const,properties:{action:{type:'string',enum:['list','get','set','unset','propose']},key:{type:'string'},value:configurationValueJson,edits:{type:'array',minItems:1,maxItems:50,items:{type:'object',properties:{key:{type:'string'},value:configurationValueJson},required:['key'],additionalProperties:false}}},required:['action'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}};
 
 export interface ConfigurationSession {host:Host;sessionId:string;memberId:string;window:string;name?:string;cwd?:string}
 interface Proposal {id:string;token:string;session:ConfigurationSession;expiresAt:number;prepared:PreparedConfiguration;diff:unknown[]}

@@ -27,6 +27,31 @@ function fixture(t:TestContext,sessionId=session){
   return{file,meta,append,read};
 }
 
+test('只以本轮原生模型输出判定采样能力，残缺水位和生命周期边界保持未核验',async t=>{
+  const f=fixture(t),turn='sampling-turn';
+  const response=(n:number,metadata:unknown,turnId=turn,type='function_call')=>row(n,{
+    type,name:'lookup',call_id:'call-'+n,internal_chat_message_metadata_passthrough:{turn_id:turnId},
+  },'response_item',metadata);
+  f.append(start(1,turn),response(2,{client_authored:false},turn,'function_call_output'),response(3,{client_authored:true}),
+    response(4,{client_authored:false,history_sequence:4}),response(5,{client_authored:false,history_sequence:5,sampled_through_sequence:'4'}),
+    response(6,{client_authored:false,history_sequence:6,sampled_through_sequence:6}),response(7,{client_authored:false},'unrelated'),
+    response(8,null),response(9,[]),response(10,undefined),response(11,{}),response(12,{client_authored:'true'}),
+    response(13,{client_authored:'false',history_sequence:13,sampled_through_sequence:12}));
+  assert.equal((await f.read()).modelSampling,undefined);
+  f.append(response(14,{client_authored:false}));
+  assert.equal((await f.read()).modelSampling,'absent');
+  f.append(response(15,{history_sequence:15,sampled_through_sequence:14}));
+  assert.equal((await f.read()).modelSampling,'present');
+  f.append(row(16,{},'compacted'));
+  assert.equal((await f.read()).modelSampling,undefined);
+  f.append(response(17,{history_sequence:17,sampled_through_sequence:16,client_authored:false}),end(18,turn),start(19,'next'));
+  assert.equal((await f.read()).modelSampling,undefined);
+  f.append(response(20,{client_authored:false},'next'));
+  assert.equal((await f.read()).modelSampling,'absent');
+  f.append(event(21,'thread_rolled_back','next',{num_turns:1}));
+  assert.equal((await f.read()).modelSampling,undefined);
+});
+
 test('PostToolUse 原文只由后续同轮采样证明，普通工具正文、压缩及回滚不能冒充',async t=>{
   const f=fixture(t),turn='hook-native-turn',anchor=randomUUID(),token={id:randomUUID(),anchor};
   const frame=codexRoomHookFrame({room_id:randomUUID(),room_receipt:token,

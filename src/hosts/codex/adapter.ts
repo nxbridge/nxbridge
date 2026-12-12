@@ -1904,12 +1904,19 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
           pid:runtime?.pid??null,procStart:runtime?.procStart??null,...(runtime?{runtimeId:runtime.id}:{}),active:true,seenAt:Date.now()}},rpc);
       }
     },allowBypassFallback).catch(error=>{if(ownedCreationWasAbsent(error))settle();throw error;}),thread=result.thread;
+    let serviceTier=result.serviceTier;
     try{
       await guard();
       await rpc.request('thread/name/set',{threadId:thread.id,name:peer.name},{mutation:true});
 
+      const offset=serviceTier===null&&thread.path?(await readSessionProfile(thread.path,thread.id)).offset:undefined;
       await guard();
       await rpc.request('thread/settings/update',{threadId:thread.id,approvalPolicy:result.approvalPolicy},{mutation:true});
+      if(offset!==undefined){
+        const saved=await waitForSessionProfile(thread.path,thread.id,offset,{missing:true});
+        const tier=saved.appliedServiceTier;
+        if(saved.verified&&saved.complete&&tier?.present&&tier.offset>offset)serviceTier=tier.value??null;
+      }
       if(runtime?.peerId===peer.id){
 
         const saved=runtimeFor(this.home,{id:runtime.id,endpoint});
@@ -1925,7 +1932,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     }
     const key=endpoint+'|'+thread.id,current=!rpc.closed&&this.clients.get(endpoint)===rpc&&!this.invalidated.has(key);
     if(current)this.attached.add(key);
-    const registration={...threadRegistration({...thread,name:peer.name},endpoint,result)!,permission:codexPermission(result)};registration.endpoint.configHome=this.configHomes.get(endpoint);if(runtime){recordManagedSessionLaunch(this.home,thread.id,thread.cwd,runtime);registration.endpoint.runtimeId=runtime.id;registration.endpoint.pid=runtime.pid??null;registration.endpoint.procStart=runtime.procStart??null;
+    const registration={...threadRegistration({...thread,name:peer.name},endpoint,{...result,serviceTier})!,permission:codexPermission(result)};registration.endpoint.configHome=this.configHomes.get(endpoint);if(runtime){recordManagedSessionLaunch(this.home,thread.id,thread.cwd,runtime);registration.endpoint.runtimeId=runtime.id;registration.endpoint.pid=runtime.pid??null;registration.endpoint.procStart=runtime.procStart??null;
     }
     if(current){
       this.ownedRoutes.creationReady({peer:{...peer,sessionId:thread.id},endpoint:{...registration.endpoint,peerId:peer.id,active:true,seenAt:Date.now()}},rpc);

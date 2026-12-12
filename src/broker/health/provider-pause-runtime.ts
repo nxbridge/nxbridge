@@ -66,12 +66,13 @@ export class ProviderPauseRuntime {
     return !!actual&&!!active?.active&&endpointScope(actual,active)===endpointScope(peer,endpoint)&&!!this.store.cooperationFor(peer.id);
   }
 
-  private lastProof(peer:Peer,endpoint=this.endpoint(peer.id)):AccountProof|undefined{
-    if(!endpoint?.active||endpoint.mode!=='app-server')return;
+  private lastProof(peer:Peer,endpoint?:Endpoint):AccountProof|undefined{
     const proof=this.accountForPeer.get(peer.id)??this.store.setting<AccountProof>(accountProofKey(peer.id));
-    if(proof?.route===endpointScope(peer,endpoint))return proof;
+    if(!proof)return;
+    const route=endpoint??this.endpoint(peer.id);
+    if(route?.active&&route.mode==='app-server'&&proof.route===endpointScope(peer,route))return proof;
   }
-  private proof(peer:Peer,endpoint=this.endpoint(peer.id)):AccountProof|undefined{
+  private proof(peer:Peer,endpoint?:Endpoint):AccountProof|undefined{
     const value=this.lastProof(peer,endpoint);
     if(!value?.unverified)return value;
   }

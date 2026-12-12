@@ -19,6 +19,7 @@ import {formationActivation} from '../broker/rooms/formation-activation.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {WindowRecovery} from '../broker/recovery/window-recovery.js';
 import {ClaudeLineage} from '../hosts/claude/claude-lineage.js';
+import {codexResumeCommand} from '../hosts/codex/codex-hook-text.js';
 import {configurationStatus,writeConfiguration} from '../config/configuration.js';
 import {normalizedHome} from '../integration/hooks/session-bindings.js';
 import {mod,type ModExecution} from '../integration/mod/mod-control.js';
@@ -101,6 +102,21 @@ async function setup(t:TestContext,originHost:'claude'|'codex'='codex',requireRu
   t.after(async()=>{await closeBroker();await scratch.cleanup();});
   return{home,db,store,broker,config,origin,hosts,add,foregroundCodex,actor,proof,native,codex,agy,closeBroker};
 }
+
+test('无采样水位的 Codex 组队结果给出精确的原会话恢复命令',async t=>{
+  const f=await setup(t,'codex',true),{roomServices}=f.broker as unknown as {roomServices:RoomServices};
+  const endpoint=f.store.endpoint(f.origin.id)!;
+  roomServices.instructions.observeCodexSampling(f.origin,endpoint,'absent');
+  const actor={...f.actor(f.origin,'旧版 Codex 组队'),formationCapability:2 as const};
+  const {plan}=await f.broker.dispatch('send',{actor,message:'待组房间首信'}) as {plan:RoomFormationPlan};
+  const command=codexResumeCommand(f.origin.sessionId!,endpoint.configHome,process.platform,f.origin.cwd);
+  assert.equal(plan.status,'pending');
+  assert.equal(plan.reason_code,'rules_codex_session_start_required');
+  assert.ok(plan.status_text?.zh.includes(command));
+  assert.ok(plan.status_text?.en.includes(command));
+  assert.equal(formationStateText(plan,'en'),plan.status_text?.en);
+  assert.equal(f.store.cooperationFor(f.origin.id),undefined);
+});
 
 async function legacyLaunchTimeout(t:TestContext,f:Awaited<ReturnType<typeof setup>>){
   const actor=f.actor(f.origin,'旧发送',false),message='原发送草稿必须保留',launched:string[]=[];

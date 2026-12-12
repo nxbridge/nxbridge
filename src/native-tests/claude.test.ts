@@ -362,7 +362,8 @@ test('官方 Claude：消息、搭档问答、来源路由与可取消等待', {
   try{
     const removed=await uninstall() as any;
     step('uninstall:return',{removed:removed.removed,notes:removed.notes?.length,failures:removed.failures?.length,...uninstallState()});
-    assert.equal(removed.removed,true);assert.deepEqual(removed.notes,[]);
+    const uninstallDiagnostic=JSON.stringify({removed:removed.removed,notes:removed.notes,failures:removed.failures});
+    assert.equal(removed.removed,true,uninstallDiagnostic);assert.deepEqual(removed.notes,[]);
   }catch(error){
     step('uninstall:failed',{...evidenceError(error),...uninstallState()});
     const supervisor='binding' in before.files?before.files.binding?.supervisor:undefined;
@@ -371,6 +372,11 @@ test('官方 Claude：消息、搭档问答、来源路由与可取消等待', {
     const deadline=performance.now()+1500;
     const ownedStates=await Promise.all(known.map(async identity=>({...identity,state:await ownedProcessState(identity,{deadline})})));
     report({stage:'uninstall-generations',ownedStates});
+    try{
+      const agents=JSON.parse(await runCli('claude',['agents','--json','--all'],{timeout:3500})) as Record<string,unknown>[];
+      report({stage:'uninstall-native-inventory',agents:agents.filter(agent=>agent.id===lastAgent?.id||agent.sessionId===sessionId)
+        .map(agent=>({id:agent.id,sessionId:agent.sessionId,kind:agent.kind,state:agent.state,pid:agent.pid,status:agent.status,keys:Object.keys(agent)}))});
+    }catch(inventoryError){report({stage:'uninstall-native-inventory',...evidenceError(inventoryError)});}
     throw error;
   }finally{clearInterval(uninstallTrace);}
   await assert.rejects(brokerCall('ping'),/已卸载/);

@@ -57,13 +57,16 @@ export function formationHoldText(code:string|undefined,language:'zh'|'en'):stri
   return code?holdText[code]?.[language]??code:language==='zh'?'组队条件尚未满足':'formation prerequisites are pending';
 }
 
-type FormationStatusView={status:RoomFormationPlan['status'];reason_code?:string;reason_member?:string;draft_pending?:boolean;since?:number};
-export function blockedFormationText(plan:Pick<RoomFormationPlan,'reason_code'|'reason_member'>):string{
+type FormationStatusView=Pick<RoomFormationPlan,'status'|'reason_code'|'reason_member'|'status_text'>&{draft_pending?:boolean;since?:number};
+export function blockedFormationText(plan:Pick<RoomFormationPlan,'reason_code'|'reason_member'|'status_text'>):string{
+  if(plan.reason_code==='rules_codex_session_start_required')return plan.status_text?.zh??formationHoldText(plan.reason_code,'zh');
   const reason=formationHoldText(plan.reason_code,'zh'),member=oneLine(plan.reason_member??'房间成员');
   return plan.reason_code?.startsWith('rules_')?`这次组不成房间：${member}换不上新规则（${reason}）。`:`组队暂缓。${reason}。`;
 }
 
 export function formationStateText(plan:FormationStatusView,language:'zh'|'en',enrollment?:{zh:string;en:string;owner:'auto'|'user'}):string|undefined{
+  if((plan.status==='pending'||plan.status==='blocked')&&plan.reason_code==='rules_codex_session_start_required')
+    return plan.status_text?.[language]??formationHoldText(plan.reason_code,language);
   const reason=formationHoldText(plan.reason_code,language);
   if(plan.status==='queued'){
     if(language==='en')return (enrollment?.en??`Room plan saved. Waiting while ${reason}. Formation continues automatically when ready; no action is needed.`)+
@@ -79,7 +82,7 @@ export function formationStatusProblem(plan:FormationStatusView|undefined,enroll
   const zh=enrollment?.status_text?.zh??(plan&&formationStateText(plan,'zh'));
   const en=enrollment?.status_text?.en??(plan&&formationStateText(plan,'en'));
   if(!zh||!en)return;
-  const owner=enrollment?.owner??(plan?.status==='blocked'?'user':'auto');
+  const owner=enrollment?.owner??(plan?.status==='blocked'||plan?.reason_code==='rules_codex_session_start_required'?'user':'auto');
   const problem={owner,zh,en};
   const since=enrollment?enrollment.since:plan?.status==='queued'?plan.since:undefined;
   return owner==='auto'?applyStatusVisibility(problem,{since},now):problem;

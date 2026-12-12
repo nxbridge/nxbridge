@@ -13,6 +13,7 @@ import {CLAUDE_LAUNCH_DIAGNOSTICS} from '../shared/claude-launch-text.js';
 import {stateDirectory} from '../storage/state-directory.js';
 import { sameHostImage } from '../hosts/host-launch.js';
 import { hostControlResult } from '../shared/host-control-error.js';
+import {remainingTime} from '../shared/time-budget.js';
 
 interface NativeStopReceipt {
   launchId:string;handle:string;sessionId:string;configHome:string;bootId?:string;
@@ -33,14 +34,14 @@ export function nativeSupervisorIdentity(configHome:string,deadline=performance.
   return readNativeSupervisorIdentity(configHome,deadline,false);
 }
 
-export function verifyNativeSupervisorIdentity(configHome:string,deadline=performance.now()+250):Promise<ProcessIdentity|undefined>{
-  return readNativeSupervisorIdentity(configHome,deadline,true);
+export function verifyNativeSupervisorIdentity(configHome:string,deadline=performance.now()+250,processDeadline?:number,readProcess=processIdentity):Promise<ProcessIdentity|undefined>{
+  return readNativeSupervisorIdentity(configHome,deadline,true,processDeadline,readProcess);
 }
 type SupervisorRegistration={supervisorPid?:number;supervisorProcStart?:string;pid?:number;procStart?:string};
 const supervisorFile=(configHome:string)=>path.join(configHome,'daemon.status.json');
 
 export function assertNativeSupervisorRegistration(configHome:string,expected:ProcessIdentity):void{
-  const changed=()=>new BridgeError('claude_native_retirement_waiting','Claude 原生管理器的登记已变化，稍后重新核验。');
+  const changed=()=>new BridgeError('claude_native_retirement_waiting','Claude 原生管理器的登记已变化，已保留启动归属。');
   let value:SupervisorRegistration;
   try{value=readJson<SupervisorRegistration>(supervisorFile(configHome));}catch{throw changed();}
   if(!value||typeof value!=='object')throw changed();
@@ -48,11 +49,14 @@ export function assertNativeSupervisorRegistration(configHome:string,expected:Pr
   const pid=dedicated?value.supervisorPid:value.pid,procStart=dedicated?value.supervisorProcStart:value.procStart;
   if(pid!==expected.pid||!procStart||!matchesProcess({procStart},expected))throw changed();
 }
-async function readNativeSupervisorIdentity(configHome:string,deadline:number,requireAbsenceProof:boolean):Promise<ProcessIdentity|undefined>{
+async function readNativeSupervisorIdentity(configHome:string,deadline:number,requireAbsenceProof:boolean,processDeadline?:number,readProcess=processIdentity):Promise<ProcessIdentity|undefined>{
   const filename=supervisorFile(configHome);
   const unverified=()=>new BridgeError('claude_session_unverified','Claude 原生管理器登记暂时无法核验，保留当前后台。');
+  const checkBudget=()=>{if(processDeadline!==undefined&&performance.now()>=processDeadline)throw unverified();};
   let value:SupervisorRegistration;
-  try{value=await readJsonAfterWrite(filename,deadline);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw unverified();}
+  checkBudget();
+  try{value=await readJsonAfterWrite(filename,deadline);}catch(error){checkBudget();if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw unverified();}
+  checkBudget();
   if(!value||typeof value!=='object')throw unverified();
   const supervisorFields='supervisorPid' in value||'supervisorProcStart' in value;
   const pid=requireAbsenceProof&&supervisorFields?value.supervisorPid:value.supervisorPid??value.pid;
@@ -66,13 +70,14 @@ async function readNativeSupervisorIdentity(configHome:string,deadline:number,re
   }
   if(!pid||!generation)return;
   try{
-    const identity=await processIdentity(pid);
+    const identity=await readProcess(pid,{deadline:processDeadline});
+    checkBudget();
     if(requireAbsenceProof){
       if(['Z','X'].includes(identity.state??''))return;
       if(!identity.procStart&&!identity.procStartFt)throw unverified();
     }
     return matchesProcess({procStart:generation},identity)?identity:undefined;
-  }catch(error){if((error as BridgeError).code==='process_missing')return;throw requireAbsenceProof?unverified():error;}
+  }catch(error){checkBudget();if((error as BridgeError).code==='process_missing')return;throw requireAbsenceProof?unverified():error;}
 }
 const file=(home:string,peerId:string)=>path.join(processRegistryDirectory(home),'native-'+peerId+'.json');
 export function nativeOwnership(home:string,peerId:string,options:{includePreviousBoot?:boolean}={}):NativeOwnership|undefined{
@@ -140,34 +145,38 @@ export async function bindNativeLaunch(intent:NativeOwnership,agent:{id?:string;
   const bound={...intent,phase:'bound' as const,handle:agent.id,sessionId:agent.sessionId};saveNativeOwnership(bound);
   return captureNativeProcess(bound,agent,observe,deadline);
 }
-export async function captureNativeProcess(binding:NativeOwnership,agent:{id?:string;sessionId?:string;pid?:number;kind?:string},observe?:NativeSessionObserver,deadline=performance.now()+250,guard?:()=>void):Promise<NativeOwnership>{
+export async function captureNativeProcess(binding:NativeOwnership,agent:{id?:string;sessionId?:string;pid?:number;kind?:string},observe?:NativeSessionObserver,deadline=performance.now()+250,guard?:()=>void,processDeadline?:number):Promise<NativeOwnership>{
   const initial=nativeOwnership(binding.home,binding.peerId);
   if(agent.kind!=='background'||binding.phase!=='bound'||binding.handle!==agent.id||binding.sessionId!==agent.sessionId||predatesLinuxBoot(binding.bootId)||binding.releasedToUser||initial?.id!==binding.id||initial.releasedToUser)throw new BridgeError('claude_launch_unverified','当前后台进程不是本次启动的，或已交给用户窗口；未认领或停止。');
   if(!agent.pid)return binding;
-  const identity=await processIdentity(agent.pid),sessionFile=path.join(binding.configHome,'sessions',agent.pid+'.json');
+  const identity=await processIdentity(agent.pid,{deadline:processDeadline}),sessionFile=path.join(binding.configHome,'sessions',agent.pid+'.json');
   const readOfficial=async()=>{
-    try{return await readJsonAfterWrite<SessionRecord>(sessionFile,deadline,{missing:true});}
+    try{
+      remainingTime(processDeadline,Infinity);
+      const record=await readJsonAfterWrite<SessionRecord>(sessionFile,deadline,{missing:true});
+      remainingTime(processDeadline,Infinity);return record;
+    }
     catch{throw new BridgeError('claude_session_unverified','Claude 原生会话登记暂时无法核验，原启动记录和进程已保留。');}
   };
   const official=await readOfficial();
   if(!official||typeof official.sessionId!=='string')throw new BridgeError('claude_session_unverified','Claude 原生会话登记暂时无法核验，原启动记录和进程已保留。');
   if(!/^claude(?:\.exe)?$/i.test(identity.name)||official.sessionId!==binding.sessionId||!matchesProcess(official,identity))throw new BridgeError('claude_launch_unverified','Claude 会话登记与启动结果或进程代次不符。');
-  const host=await claudeBackgroundHost(identity);
+  const host=await claudeBackgroundHost(identity,undefined,processDeadline);
   const replaced=!!binding.native&&(binding.native.pid!==identity.pid||binding.native.startedAt!==identity.startedAt);
-  const supervisor=!binding.supervisor||replaced?await nativeSupervisorIdentity(binding.configHome,deadline):undefined;
+  const supervisor=!binding.supervisor||replaced?await readNativeSupervisorIdentity(binding.configHome,deadline,false,processDeadline):undefined;
 
-  const ancestry=host&&supervisor?await processAncestors(host.pid,2):[];
+  const ancestry=host&&supervisor?await processAncestors(host.pid,2,remainingTime(processDeadline,10000)):[];
   const linked=!!host&&!!supervisor&&ancestry[0]?.startedAt===host.startedAt&&ancestry[1]?.pid===supervisor.pid&&ancestry[1].startedAt===supervisor.startedAt;
   if(replaced){
 
     const ownedHost=host&&ownedProcesses(binding.home).records.some(value=>!value.releasedToUser&&value.proof.launchId===binding.id&&ownedRecordMatchesGeneration(value,host));
     const ownedSupervisor=linked&&/^claude(?:\.exe)?$/i.test(supervisor!.name)&&supervisor!.image&&identity.image&&sameHostImage(supervisor!.image,identity.image,'claude')&&(!binding.nativeImage||sameHostImage(binding.nativeImage,identity.image,'claude'));
-    if(await ownedProcessState(binding.native!)!=='dead'||!ownedHost&&!ownedSupervisor)throw new BridgeError('process_record_changed','同一 Claude 会话已换成未登记的新进程，未认领用户窗口。');
+    if(await ownedProcessState(binding.native!,{deadline:processDeadline})!=='dead'||!ownedHost&&!ownedSupervisor)throw new BridgeError('process_record_changed','同一 Claude 会话已换成未登记的新进程，未认领用户窗口。');
   }
   const captured=(candidate:ProcessIdentity)=>ownedProcesses(binding.home).records.some(value=>value.peerId===binding.peerId&&ownedRecordMatchesGeneration(value,candidate));
   const beforeCapture=nativeOwnership(binding.home,binding.peerId);
   if(beforeCapture?.id!==binding.id||beforeCapture.releasedToUser)throw new BridgeError('process_record_changed','后台归属在登记等待期间已改变，未认领后继或用户窗口。');
-  guard?.();
+  remainingTime(processDeadline,Infinity);guard?.();
   const remember=(candidate:ProcessIdentity)=>recordOwnedProcess(binding.home,{role:'claude-native',identity:candidate,peerId:binding.peerId,sessionId:binding.sessionId,configHome:binding.configHome,handle:binding.handle,proof:{kind:'native-session',launchId:binding.id}});
   if(!captured(identity))await remember(identity);
   if(host&&!captured(host))await remember(host);
@@ -177,7 +186,7 @@ export async function captureNativeProcess(binding:NativeOwnership,agent:{id?:st
   if(current.sessionId!==binding.sessionId||!matchesProcess(current,identity))throw new BridgeError('claude_launch_unverified','Claude 会话在归属核验期间已切换或换代。');
   const ownership=nativeOwnership(binding.home,binding.peerId);
   if(ownership?.id!==binding.id||ownership.releasedToUser)throw new BridgeError('process_record_changed','后台归属在核验期间已改变，未覆盖后继启动或用户接管记录。');
-  guard?.();
+  remainingTime(processDeadline,Infinity);guard?.();
   const result={...binding,bootId:currentLinuxBootId(),...(linked?{supervisor:{pid:supervisor!.pid,startedAt:supervisor!.startedAt}}:{}),native:{pid:identity.pid,startedAt:identity.startedAt},nativeImage:identity.image,stopReceipt:ownership.stopReceipt};saveNativeOwnership(result);observe?.(current,identity);return result;
 }
 export function forgetNativeOwnership(value:NativeOwnership):void{

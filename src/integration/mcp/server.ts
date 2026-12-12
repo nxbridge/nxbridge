@@ -26,7 +26,7 @@ import { disabledMember, memberOffResultFor, MEMBER_CONTROL_TOOL, type MemberCon
 import { memberControlFields } from '../../broker/member-control-target.js';
 import { classifyCodexPermission, codexMetadataEvidence } from '../../hosts/codex/codex-permission.js';
 import { RECOVER_PARTNER_TOOL, recoverPartnerSchema } from '../../broker/recovery/managed-recovery.js';
-import { PARTNER_PROFILE_TOOL, modelProfileSchema, partnerProfileAction } from '../../broker/profiles/partner-profile.js';
+import { PARTNER_PROFILE_TOOL, modelProfileEffortJson, modelProfileSchema, partnerProfileAction } from '../../broker/profiles/partner-profile.js';
 import { CODEX_HOOK_TOOL, McpHook } from '../hooks/mcp-hook.js';
 import {claudeRootTool} from '../../hosts/claude/mcp-authority.js';
 import {agyMcpLaunch, requireAgyMcpIdentity} from './agy-session.js';
@@ -38,7 +38,9 @@ import {PendingProjectionGate} from '../../broker/rooms/pending-projection.js';
 
 const imageRefsSchema=z.array(z.string().min(1).max(128)).max(IMAGE_LIMITS.count).optional();
 const imageRefsJson=(description:string)=>({type:'array',description,maxItems:IMAGE_LIMITS.count,items:{type:'string',minLength:1,maxLength:128}});
-const roomToField={anyOf:[{type:'string'},{type:'array',minItems:1,items:{type:'string'}}],description:ROOM_FIELD_DESCRIPTIONS.to};
+const roomToArray={type:'array',minItems:1,items:{type:'string'}};
+const roomToField={...roomToArray,type:['string','array'],description:ROOM_FIELD_DESCRIPTIONS.to};
+const sendAlternatives=[{required:['message']},{required:['resolves']}];
 const sendSchema=z.object({message:z.string().default(''),in_reply_to:z.string().optional(),reply_expected:z.boolean().optional(),
   to:z.union([z.string().min(1),z.array(z.string().min(1)).min(1)]).optional(),close_topic:z.boolean().optional(),image_refs:imageRefsSchema,
   resolves:z.array(z.string().trim().min(1).max(512)).min(1).max(32).optional(),
@@ -69,19 +71,21 @@ export const MESSAGE_TOOLS=[
   readTool,
   NATIVE_REQUEST_TOOL,
 
-  {name:'send_message',description:'msg member(s); returns once saved, doesnt wait read/reply; saved msgs need no resend/polling, replies/alerts come via nxbridge delivery',inputSchema:{type:'object' as const,properties:{message:{type:'string'},reply_expected:{type:'boolean',description:'true when one addressee must reply; omitted/false for reports or FYI'},in_reply_to:{type:'string',description:ROOM_FIELD_DESCRIPTIONS.in_reply_to},to:roomToField,close_topic:{type:'boolean',description:ROOM_FIELD_DESCRIPTIONS.close_topic},image_refs:imageRefsJson(ROOM_FIELD_DESCRIPTIONS.image_refs),...replyRequestFields},anyOf:[{required:['message']},{required:['resolves']}],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
+  {name:'send_message',description:'msg member(s); returns once saved, doesnt wait read/reply; saved msgs need no resend/polling, replies/alerts come via nxbridge delivery',inputSchema:{type:'object' as const,properties:{message:{type:'string'},reply_expected:{type:'boolean',description:'true when one addressee must reply; omitted/false for reports or FYI'},in_reply_to:{type:'string',description:ROOM_FIELD_DESCRIPTIONS.in_reply_to},to:roomToField,close_topic:{type:'boolean',description:ROOM_FIELD_DESCRIPTIONS.close_topic},image_refs:imageRefsJson(ROOM_FIELD_DESCRIPTIONS.image_refs),...replyRequestFields},anyOf:sendAlternatives.map(alternative=>({type:'object',...alternative})),additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
 
   {name:'status',description:'members + link state + needs-human flags; doesnt wake anyone',inputSchema:{type:'object' as const,properties:{},additionalProperties:false},annotations:{readOnlyHint:true,openWorldHint:false}},
 
   {name:'receive_messages',description:'fetch pending member msgs; call when an nxbridge notice says msgs await pickup; otherwise msgs arrive on their own, no polling',inputSchema:{type:'object' as const,properties:{},additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
   {name:'choose_partner',description:AI_GUIDANCE_TEXT_TABLE.mcpChoosePartnerFallback,inputSchema:{type:'object' as const,properties:{},additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
-  {name:'select_partner',description:AI_GUIDANCE_TEXT_TABLE.mcpSelectPartnerFallback,inputSchema:{type:'object' as const,properties:{selection_id:{type:'string'},key:{type:'string'},action:{type:'string',enum:['choose','create','adopt','wait','unpair','cancel']},model:{type:'string'},effort:{anyOf:[{type:'string'},{type:'number',minimum:0}]}},required:['selection_id'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
+  {name:'select_partner',description:AI_GUIDANCE_TEXT_TABLE.mcpSelectPartnerFallback,inputSchema:{type:'object' as const,properties:{selection_id:{type:'string'},key:{type:'string'},action:{type:'string',enum:['choose','create','adopt','wait','unpair','cancel']},model:{type:'string'},effort:modelProfileEffortJson},required:['selection_id'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
 ];
 const agyTools=[...MESSAGE_TOOLS.filter(tool=>['send_message','status','receive_messages','read_messages'].includes(tool.name)).map(tool=>({
   ...tool,description:AGY_TOOL_DESCRIPTIONS[tool.name as keyof typeof AGY_TOOL_DESCRIPTIONS]??tool.description,
   ...(tool.name==='receive_messages'?{annotations:{...tool.annotations,readOnlyHint:true}}:{}),
-  ...(tool.name==='send_message'?{inputSchema:{...tool.inputSchema,properties:{...tool.inputSchema.properties,to:{...roomToField,description:AGY_FIELD_DESCRIPTIONS.to},image_refs:imageRefsJson(AGY_FIELD_DESCRIPTIONS.image_refs)}}}:{}),
-})),{...PARTNER_PROFILE_TOOL,inputSchema:{...PARTNER_PROFILE_TOOL.inputSchema,properties:{...PARTNER_PROFILE_TOOL.inputSchema.properties,service_tier:{type:'string'}}}},
+
+  ...(tool.name==='send_message'?{inputSchema:{...tool.inputSchema,anyOf:sendAlternatives,properties:{...tool.inputSchema.properties,to:{anyOf:[{type:'string'},roomToArray],description:AGY_FIELD_DESCRIPTIONS.to},image_refs:imageRefsJson(AGY_FIELD_DESCRIPTIONS.image_refs)}}}:{}),
+})),{...PARTNER_PROFILE_TOOL,inputSchema:{...PARTNER_PROFILE_TOOL.inputSchema,properties:{...PARTNER_PROFILE_TOOL.inputSchema.properties,
+    effort:{anyOf:[{type:'string'},{type:'number',minimum:modelProfileEffortJson.minimum}]},service_tier:{type:'string'}}}},
   RECOVER_PARTNER_TOOL,MEMBER_CONTROL_TOOL,agyAskTool,agyAnswerTool,CHECKPOINT_TOOL];
 const agyToolNames=new Set(agyTools.map(tool=>tool.name));
 

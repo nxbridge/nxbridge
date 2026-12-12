@@ -21,7 +21,7 @@ import type { PartnerQuestion } from '../integration/mcp/questions.js';
 import { runtimeProfile } from '../broker/profiles/runtime-profile.js';
 import {emptyDeliveryCounts,type DeliveryCounts} from '../broker/health/contracts.js';
 import { initializeSchema, RECONCILABLE_MESSAGE_STATES } from './schema.js';
-import {initializeRoomSchema,ledgerVersion,pairRoomMessageColumns,repairRoomSchema} from './schema-rooms.js';
+import {endpointMayBeActive,initializeRoomSchema,ledgerVersion,pairRoomMessageColumns,repairRoomSchema} from './schema-rooms.js';
 import {ROOM_SCHEMA_VERSION} from '../shared/room-schema-version.js';
 import {canTransitionDelivery,RoomLedger,type OutstandingDeliveryFact} from './rooms.js';
 import {MediaLedger} from './media.js';
@@ -85,7 +85,11 @@ export class Store {
 
   static openBroker(filename:string):Store{
     const db=openDatabase(filename);
-    try{initializeRoomSchema(db);return new Store(db);}
+    try{
+
+      db.exec('PRAGMA cache_size=-8192');
+      initializeRoomSchema(db);return new Store(db);
+    }
     catch(error){if(db.isOpen)db.close();throw error;}
   }
   static openMaintenance(filename:string):Store{return new Store(openDatabase(filename),false);}
@@ -565,9 +569,20 @@ export class Store {
     this.saveEndpoint({...endpoint,modelObservation:{sessionId:peer.sessionId,model:model||null,observedAt:observedAt??Date.now()}});
     return true;
   }
-  endpoints(peerId?: string): Endpoint[] { return (peerId?statement(this.db,'SELECT * FROM endpoints WHERE peer_id=?').all(peerId):statement(this.db,'SELECT * FROM endpoints').all()).flatMap(row=>{const endpoint=this.decode<Endpoint>('endpoint',row.peer_id+':'+row.epoch,String(row.data));return endpoint?[endpoint]:[];}); }
+  private readEndpoints(rows:Row[]):Endpoint[]{return rows.flatMap(row=>{
+    const endpoint=this.decode<Endpoint>('endpoint',row.peer_id+':'+row.epoch,String(row.data));return endpoint?[endpoint]:[];
+  });}
+  endpoints(peerId?: string): Endpoint[] {
+    return this.readEndpoints(peerId?statement(this.db,'SELECT * FROM endpoints WHERE peer_id=?').all(peerId):statement(this.db,'SELECT * FROM endpoints').all());
+  }
+  activeEndpoints(peerId?:string):Endpoint[]{
+    const sql='SELECT * FROM endpoints WHERE '+endpointMayBeActive;
+
+    const rows=peerId?statement(this.db,sql+' AND peer_id=? ORDER BY epoch').all(peerId):statement(this.db,sql+' ORDER BY +rowid').all();
+    return this.readEndpoints(rows).filter(endpoint=>endpoint.active);
+  }
   endpoint(peerId: string): Endpoint | undefined {
-    const active=this.endpoints(peerId).filter(e=>e.active);
+    const active=this.activeEndpoints(peerId);
     if(this.bindings.current(peerId)&&this.peer(peerId).owner==='user'){
       const foreground=active.filter(e=>e.mode!=='app-server');
       if(foreground.length>1)throw new BridgeError('ambiguous_endpoint','同一窗口有多个存活端点，请重新加载插件。');
@@ -579,7 +594,7 @@ export class Store {
     if(candidates.length>1)throw new BridgeError('ambiguous_endpoint','同一会话有多个存活端点，请先明确选择。');
     return candidates[0];
   }
-  deactivate(peerId: string, epoch?: string): void { for(const ep of this.endpoints(peerId))if(!epoch||ep.epoch===epoch)this.saveEndpoint({...ep,active:false}); }
+  deactivate(peerId: string, epoch?: string): void { for(const ep of this.activeEndpoints(peerId))if(!epoch||ep.epoch===epoch)this.saveEndpoint({...ep,active:false}); }
   placeholder(host: Host, cwd: string, name=legacyManagedPeerName(host)): Peer { return this.savePeer({id:randomUUID(),host,sessionId:null,cwd,name,kind:'root',parentId:null,owner:'nxbridge',state:'starting',permission:'unknown',updatedAt:Date.now()}); }
   adopt(id: string, input: RegisterInput, provisionalId?:string,options:{continuation?:true}={}): Peer {
     return this.transaction(()=>{
