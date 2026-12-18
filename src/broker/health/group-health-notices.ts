@@ -21,7 +21,8 @@ interface Destination {peer:Peer;scope:string}
 interface NoticeRef {id:string;kind:string;target:string;scope:string;fact:string;held?:true}
 interface GroupFacts {groupId?:string;scope:string;issues:PairIssue[];notices:NoticeRef[];gone?:(PairIssue&{goneAt:number})[]}
 interface GroupObservation {
-  id:string;kind:'pair'|'room';subject:Peer;membershipId?:string|null;peers:()=>Destination[];issues:PairIssue[];
+  id:string;kind:'pair'|'room';subject:Peer;membershipId?:string|null;peers:(include?:(id:string)=>boolean)=>Destination[];issues:PairIssue[];
+  invalidatePeers?:()=>void;
   health?:TurnHealth;pause?:ProviderPause;messages?:MessageFacts[];
   recovery?:ManagedIncident;incident?:Pick<IncidentStatus,'code'|'message'|'retryAt'|'affectedMessageIds'|'state'>;
 }
@@ -67,7 +68,7 @@ export class GroupHealthNotices {
 
   issues(peer:Peer):PairIssue[]{
     const saved=this.store.setting<GroupFacts>(keyFor(peer));
-    if(!saved)return[];
+    if(!saved||saved.issues?.length===0)return[];
     const scope=currentMemberStamp(this.store,peer,this.store.cooperationFor(peer.id),this.store.bindings.current(peer.id));
     return scope!==null&&saved.scope===scope?saved.issues.filter(issue=>issue.kind!=='hooks_idle_hint'):[];
   }
@@ -155,7 +156,13 @@ export class GroupHealthNotices {
   }
 
   refresh(input:GroupObservation,now=Date.now()):void{
-    refreshHealth(this.store,apply=>this.project(input,now,apply));
+
+    let changed=false;
+    refreshHealth(this.store,apply=>this.project(input,now,write=>{
+      if(!changed){changed=true;input.invalidatePeers?.();}
+      apply(write);
+    }));
+    if(changed)input.invalidatePeers?.();
   }
   private project(input:GroupObservation,now:number,apply:ApplyChange):void{
     const {id,kind,subject,health,pause}=input;
@@ -198,9 +205,14 @@ export class GroupHealthNotices {
           ' No substitute profile was applied. Check the original launch settings'+(recovery.configHome?' in '+recovery.configHome.slice(0,400):'')+'.'});
     }
     if(!candidates.length&&!previous?.notices?.length){save();return;}
-    const targets=input.peers(),prefix=(kind==='room'?'room:health:':'provider_health:')+subject.id+':';
+    const prefix=(kind==='room'?'room:health:':'provider_health:')+subject.id+':';
     const subjectSession=subject.sessionId?{id:subject.id,sessionId:subject.sessionId}:undefined;
-    const work=this.work(input,targets,candidates);
+
+    const pair=kind==='pair'?input.peers():undefined;
+    const own=candidates.some(isOwn);
+    const work=candidates.some(issue=>!isOwn(issue))||!pause&&prior?.notices?.some(n=>n.held)?
+      this.work(input,pair??[],candidates):new Map<string,Work>();
+    const targets=pair??(own||work.size?input.peers(member=>member===subject.id?own:work.has(member)):[]);
     for(const issue of candidates)for(const target of targets){
       const member=target.peer.id;
       if((member===subject.id)!==isOwn(issue))continue;

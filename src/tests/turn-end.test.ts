@@ -185,6 +185,9 @@ for(const unavailable of [false,true])for(const failed of [false,true])test('切
     row({type:'task_complete',turn_id:turnId,...(failed?{status:'failed',error:'原生轮次失败'}:{})},at+2),'utf8');
   let folded=false;for(let read=0;read<32&&!folded;read++)folded=await f.guard.scan(f.bg());
   assert.equal(folded,true);f.guard.refresh(f.pair);
+  const writes=t.mock.method(f.store,'setSetting');
+  assert.equal(await f.guard.scan(f.bg()),true);
+  assert.equal(writes.mock.calls.some(call=>call.arguments[0]==='turnEndFact:'+f.x.id),false,'重复核对同一终态不重写完成事实');
   const fact=f.store.setting<{state:string;terminal?:string;stats?:TurnEndStats}>('turnEndFact:'+f.x.id)!;
   assert.equal(fact.stats,undefined);assert.equal(f.guard.status(f.bg()).turn_id,turnId);
   if(failed){

@@ -124,6 +124,27 @@ test('房间发件人分别起算权限核验，先到期者可见，核验后�
   store.rooms.join(group.id,y.id);assert.equal(sender()[0]?.since,Date.now());
 });
 
+test('Claude 不需要核对发件人权限时跳过名册，当前端点权限改变后照常起算和清除',t=>{
+  t.mock.timers.enable({apis:['Date'],now:start});
+  const {store,c,x}=fixture(t);
+  store.updatePeer(x.id,{permission:'unknown'});
+  store.rooms.create([c.id,x.id]);
+  const conditions=new MemberConditions(store,()=>true),endpoint=store.endpoint(c.id)!;
+  const members=t.mock.method(store,'cooperationMembers'),slot=`sender:${x.id}` as const;
+  const check=()=>{
+    const peer=store.peer(c.id);
+    conditions.observe(peer);
+    return conditions.view(peer)[slot];
+  };
+  assert.equal(check(),undefined);assert.equal(members.mock.callCount(),0);
+  const nativeInbound={policy:'default' as const,permission:'bypass' as const,observedAt:start};
+  store.saveEndpoint({...endpoint,nativeInbound});
+  assert.equal(check(),start);
+  store.saveEndpoint({...endpoint,nativeInbound,nativePermission:{permission:'prompting',observedAt:start}});
+  const previous=members.mock.callCount();
+  assert.equal(check(),undefined);assert.equal(members.mock.callCount(),previous);
+});
+
 test('空闲巡检不写入，墙钟回拨后交接仅继承已确认的下界，同轮工具缺证时起点仍保留',t=>{
   const file=path.join(temporary(t),'clock.db');
   let store=new Store(file),wall=start,mono=0;

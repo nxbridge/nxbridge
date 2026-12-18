@@ -1,4 +1,4 @@
-import type {RoomDelivery,RoomMessage} from '../../shared/room-model.js';
+import type {RoomDelivery,RoomMember,RoomMessage} from '../../shared/room-model.js';
 import type {Store} from '../../storage/store.js';
 import type {RoomReceiptToken} from '../../hosts/host-contract.js';
 import {roomReplyHint} from '../../integration/room-copy.js';
@@ -22,11 +22,15 @@ export function roomAddressRank(member:RoomRouteMember,alias:string):number{
 }
 
 
-export function roomAlias(store:Store,roomId:string,peerId:string):string{
-  const peer=store.peer(peerId),name=roomMemberName(peer),alias=name.toLowerCase(),rank=roomAddressRank(peer,alias);
+export function roomMemberAddress(peer:Peer,members:()=>readonly RoomMember[],lookup:(id:string)=>Peer):string{
+  const name=roomMemberName(peer),alias=name.toLowerCase(),rank=roomAddressRank(peer,alias);
   return /^[\p{L}\p{N}_-]+$/u.test(name)&&!['all','op'].includes(alias)&&
-    !store.rooms.members(roomId).some(member=>member.peerId!==peerId&&roomAddressRank(store.peer(member.peerId),alias)>=rank)?
+    !members().some(member=>member.peerId!==peer.id&&roomAddressRank(lookup(member.peerId),alias)>=rank)?
     name:peer.id;
+}
+
+export function roomAlias(store:Store,roomId:string,peerId:string):string{
+  return roomMemberAddress(store.peer(peerId),()=>store.rooms.members(roomId),id=>store.peer(id));
 }
 
 export function roomHeader(store:Store,message:RoomMessage,delivery:RoomDelivery,receipt?:RoomReceiptToken,options:RoomHeaderOptions={}):string{

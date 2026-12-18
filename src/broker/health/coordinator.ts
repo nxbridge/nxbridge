@@ -482,26 +482,38 @@ export class BrokerHealthCoordinator {
         this.services.deliveryHealth.resolveRetainedWhere(room.id,recheck.recipient.id,obsolete);
         this.services.deliveryHealth.cancelWhere(room.id,recheck.recipient.id,obsolete);
       }
-      const recipients=members.map(member=>{
+
+      for(const member of members)store.endpoint(member.peerId);
+      const destinations=new Map<string,{peer:Peer;scope:string}>();
+      const invalidatePeers=()=>destinations.clear();
+      const peers=(include?:(id:string)=>boolean)=>members.filter(member=>!include||include(member.peerId)).map(member=>{
+        const known=destinations.get(member.peerId);
+        if(known)return known;
         const peer=store.peer(member.peerId);
-        return {peer,scope:roomNoticeScope(room.id,member.id,peer,store.endpoint(peer.id)?.epoch,store.bindings.current(peer.id)?.epoch)};
+        const destination={peer,scope:roomNoticeScope(room.id,member.id,peer,store.endpoint(peer.id)?.epoch,store.bindings.current(peer.id)?.epoch)};
+        destinations.set(peer.id,destination);
+        return destination;
       });
+      const readChild=recheck?undefined:(id:string)=>this.observedClaudeChild(id);
       for(const member of members){
         if(recheck&&!recheck.subjects.has(member.peerId))continue;
         const peer=store.peer(member.peerId);
         if(this.hooks.startupPending?.(peer.id))continue;
         if(!recheck&&peer.host==='codex'){this.hooks.refreshHookTrust(peer);this.checkMcpCleanup(peer);}
-        const endpoint=store.endpoint(peer.id),health=peer.host==='agy'?this.hooks.agyHealth?.(peer):this.peerHealth(peer,'notice');
+        const endpoint=store.endpoint(peer.id),health=peer.host==='agy'?this.hooks.agyHealth?.(peer):
+          this.peerHealth(peer,'notice',undefined,readChild,{endpoint});
         if(!recheck){this.commitConditions(peer,health);this.workChanged(peer.id);}
         if(!recheck&&peer.host==='claude')this.hooks.providerPauses?.observeClaude(peer,endpoint,health);
         const failure=this.hooks.ownedClaudeLaunchFailure(peer),subject=failure?{...peer,launchFailure:failure}:peer;
         const pause=this.hooks.providerPauses?.effective(peer);
-        const messages=store.deliveryIssueFacts(room.id,peer.id);
-        const issues=this.services.pairAnomalies.roomIssues(room,subject,health,this.hooks.roomPickup?.(peer),messages,()=>this.queuedBehindTurn(peer,Date.now()));
+
+        const messages=subject.launchFailure||['offline','starting','paused','needsHuman'].includes(subject.state)?
+          undefined:store.deliveryIssueFacts(room.id,peer.id);
+        const issues=this.services.pairAnomalies.roomIssues(room,subject,health,this.hooks.roomPickup?.(peer),messages??[],()=>this.queuedBehindTurn(peer,Date.now()));
         this.groupNotices.refresh({id:room.id,kind:'room',subject,membershipId:member.id,issues,health,messages,
           recovery:this.services.managedRecovery.get(peer.id),
           incident:this.services.incidents.current(peer,endpoint),
-          peers:()=>recipients,pause});
+          peers,invalidatePeers,pause});
       }
   }
 
@@ -640,14 +652,16 @@ export class BrokerHealthCoordinator {
     }
     return record;
   }
-  peerHealth(peer:Peer,mode:boolean|'compact'|'notice'=false,loginAttempts?:Map<string,LoginAttempt>,readChild?:(id:string)=>ClaudeChildRecord|undefined):TurnHealth|undefined{
+  peerHealth(peer:Peer,mode:boolean|'compact'|'notice'=false,loginAttempts?:Map<string,LoginAttempt>,
+    readChild?:(id:string)=>ClaudeChildRecord|undefined,observed?:{endpoint:Endpoint|undefined}):TurnHealth|undefined{
       if(!this.hooks.enabled(peer.id))return;
       const child=peer.host==='claude'?(readChild?readChild(peer.id):peer.state==='offline'?this.observedClaudeChild(peer.id):claudeChild(this.environment.home,peer.id)):undefined;
       const worker=child&&this.claudeHealth(peer,child);
       let health=worker;
       if(!health){
-        const endpoint=this.environment.store.endpoint(peer.id);
-        const current=endpoint?.mode==='app-server'&&peer.sessionId?this.services.health.get(endpoint.address,peer.sessionId):this.services.foregroundHealth.get(peer);
+        const endpoint=observed?observed.endpoint:this.environment.store.endpoint(peer.id);
+        const current=endpoint?.mode==='app-server'&&peer.sessionId?this.services.health.get(endpoint.address,peer.sessionId):
+          endpoint&&this.services.foregroundHealth.get(peer,endpoint);
         health=this.modelRequestHealth(peer,endpoint,current,mode);
       }
       if(peer.host==='claude'&&health)health=this.claudeTurns.view(peer,health,worker?child:undefined);

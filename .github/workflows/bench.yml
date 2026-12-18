@@ -1,0 +1,66 @@
+name: Bench
+
+on:
+  push:
+    branches: ['ci/bench-**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DISABLE_AUTOUPDATER: '1'
+  BENCH_BASE_REF: ci/bench-base
+
+jobs:
+  patrol:
+    name: bench / paired patrol (${{ matrix.offline }} offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        offline: [50, 500, 2000]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: perf
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BENCH_BASE_REF }}
+          path: base
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.24.0
+      - name: Build both trees
+        run: |
+          for tree in base perf; do (cd "$tree" && npm ci --no-fund --no-audit && npm run build); done
+      - name: Paired runs on one runner, order alternating per pair
+        env:
+          NXBRIDGE_BENCH: plain
+          NXBRIDGE_BENCH_OFFLINE: ${{ matrix.offline }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/bench.jsonl"; : > "$out"
+          for pair in 1 2 3; do
+            if [ $((pair % 2)) -eq 1 ]; then order="base perf"; else order="perf base"; fi
+            for tree in $order; do
+              log="$RUNNER_TEMP/$tree-$pair.log"
+              (cd "$tree" && node tools/run-tests.mjs --test --test-timeout=155000 dist/benchmarks/patrol-regression.test.js) > "$log" 2>&1 || { cat "$log"; exit 1; }
+              line=$(grep -o '{.*"patrolRegression".*}' "$log" | tail -1)
+              echo "{\"tree\":\"$tree\",\"pair\":$pair,\"result\":$line}" >> "$out"
+            done
+          done
+          cat "$out"
+          node -e '
+            const rows=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse);
+            const get=r=>r.result.patrolRegression??r.result;
+            for(const pair of [1,2,3]){
+              const b=get(rows.find(r=>r.pair===pair&&r.tree==="base")),p=get(rows.find(r=>r.pair===pair&&r.tree==="perf"));
+              console.log(`pair ${pair}: cpuMs/patrol base ${b.cpuMsPerPatrol.toFixed(1)} perf ${p.cpuMsPerPatrol.toFixed(1)} delta ${((p.cpuMsPerPatrol/b.cpuMsPerPatrol-1)*100).toFixed(1)}% | modP95 ${b.modP95Ms.toFixed(1)} -> ${p.modP95Ms.toFixed(1)}`);
+            }' "$out"

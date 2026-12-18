@@ -232,6 +232,34 @@ test('旧配对编号已有多个不同话题时，须引用要结案话题中�
   assert.equal(store.rooms.topic(two.topicId!)?.closedAt,null);
 });
 
+test('名册投影只读一次名单，停用成员仍占用地址，缺少记录时只给出编号',t=>{
+  const {broker,store,c}=fixture(t),rooms=broker.enableRooms();
+  const create=(name:string)=>store.placeholder('codex',c.cwd,name);
+  const first=create('审阅_A'),disabled=create('审阅_a'),all=create('ALL'),operator=create('oP'),named=create('Codex');
+  const outside=create('CODEX'),ids=[first.id,disabled.id,all.id,operator.id,named.id],room=store.rooms.create(ids);
+  store.updatePeer(disabled.id,{enabled:false});
+  const global=new Map(store.peers().map(peer=>[peer.id,peer]));
+  const rosters=t.mock.method(store.rooms,'members'),peers=t.mock.method(store,'peer');
+  const read=(snapshot?:ReadonlyMap<string,Peer>)=>rooms.memberViews(room.id,'claude',()=>({}),snapshot);
+  const local=read();
+  assert.deepEqual(local.map(row=>row.address),[first.id,disabled.id,all.id,operator.id,'Codex']);
+  assert.equal(local[1]?.enabled,false);
+  assert.equal(local.at(-1)?.reply_syntax,'nxbridge:Codex#<id8>');
+  assert.equal(rosters.mock.callCount(),1);
+  assert.deepEqual(peers.mock.calls.map(call=>call.arguments[0]),ids);
+
+  assert.deepEqual(read(global),local,'房间外的同名成员不参与地址判定');
+  global.delete(disabled.id);
+  assert.deepEqual(read(global).map(row=>row.address),[first.id,all.id,operator.id,named.id]);
+  assert.equal(rosters.mock.callCount(),3);
+  assert.equal(peers.mock.callCount(),ids.length,'全局名册直接复用本次已读记录，不重读缺失成员');
+
+  store.rooms.leave(room.id,disabled.id);
+  const joined=store.rooms.join(room.id,outside.id),next=read();
+  assert.deepEqual(next.map(row=>row.address),['审阅_A',all.id,operator.id,named.id,outside.id]);
+  assert.equal(next.at(-1)?.membership_id,joined.id);
+});
+
 test('相同宿主的两个自动默认名都回退到稳定地址，旧成员编号始终可解析',t=>{
   const {broker,store,c}=fixture(t),rooms=broker.enableRooms();
   const first=store.placeholder('agy',c.cwd),second=store.placeholder('agy',c.cwd);

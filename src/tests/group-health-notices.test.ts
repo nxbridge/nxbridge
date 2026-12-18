@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test,{type TestContext} from 'node:test';
 import {GroupHealthNotices} from '../broker/health/group-health-notices.js';
 import {DeliveryHealth} from '../broker/health/delivery.js';
+import {roomNoticeScope} from '../broker/health/contracts.js';
 import type {ProviderPause} from '../broker/health/provider-pause.js';
 import type {BrokerHealthCoordinator} from '../broker/health/coordinator.js';
 import type {PairIssue} from '../broker/pairing/pair-anomalies.js';
@@ -20,7 +21,8 @@ function setup(t:TestContext){
       callId,body:'原文 '+callId,inReplyTo,addressees:[{peerId:target.id,replyRequired}]}).message;
     return store.rooms.deliveryFor(message.id,target.id)!;
   };
-  const peers=()=>store.rooms.members(room.id).map(m=>({peer:store.peer(m.peerId),scope:m.id}));
+  const peers=(include?:(id:string)=>boolean)=>store.rooms.members(room.id).filter(m=>!include||include(m.peerId))
+    .map(m=>({peer:store.peer(m.peerId),scope:m.id}));
   const refresh=(issues:PairIssue[],pause?:ProviderPause)=>group.refresh({id:room.id,kind:'room',subject:store.peer(x.id),
     membershipId:store.rooms.membership(room.id,x.id)!.id,peers,issues,pause});
   const pending=(member:Peer)=>delivery.peek(room.id,member.id);
@@ -201,12 +203,18 @@ test('插件刷新只提醒当前后台本人，在安全点结束轮次，旧�
   refresh([]);t.mock.timers.tick(610000);check();assert.deepEqual(pending(x),[]);
 });
 
-test('原投递未结算时只有相应发件人收到自己的未确认编号，恢复后撤销',t=>{
+for(const state of ['ready','offline'] as const)test(state+' 成员的原投递未结算时只有相应发件人收到自己的未确认编号，恢复后撤销',t=>{
   const {broker,store,room,c,x,y,send}=setup(t);
   const runtime=(broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth;
   const notice=(who:Peer)=>broker.deliveryHealth.peek(room.id,who.id,false,n=>n.kind?.endsWith(':delivery_unsettled')===true)[0];
   const a=send(c,x,'a'),b=send(y,x,'b');
   store.rooms.transition(a,'unknown');store.rooms.transition(b,'unknown');
+  if(state==='offline'){
+    store.updatePeer(x.id,{state});
+    const facts=t.mock.method(store,'deliveryIssueFacts');
+    runtime.refreshRoomNotices();
+    assert.equal(facts.mock.calls.some(call=>call.arguments[1]===x.id),false,'离线且无恢复提醒时不查投递明细');
+  }
   const incident=broker.managedRecovery.observe(store.peer(x.id),store.cooperationFor(x.id)!,store.endpoint(x.id));
   broker.managedRecovery.blocked(incident,Object.assign(new Error('等待回执'),{code:'delivery_unsettled'}));
   runtime.refreshRoomNotices();
@@ -216,6 +224,76 @@ test('原投递未结算时只有相应发件人收到自己的未确认编号�
   }
   store.rooms.transition(a,'contextObserved');runtime.refreshRoomNotices();
   assert.equal(notice(c),undefined);assert.ok(notice(y));
+});
+
+test('巡检在发布任何告警前核对全房间的端点歧义，恢复后按现行收件人投递',t=>{
+  const {broker,store,room,c,x,y,send}=setup(t);
+  const runtime=(broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth;
+  const notice=()=>broker.deliveryHealth.peek(room.id,c.id,false,n=>n.kind==='room:health:'+x.id+':delivery_unknown')[0];
+  store.rooms.transition(send(c,x,'unconfirmed'),'unknown');t.mock.timers.tick(120000);
+  store.saveEndpoint({...store.endpoint(y.id)!,epoch:'overlap'});
+  assert.throws(()=>runtime.refreshRoomNotices(),{code:'ambiguous_endpoint'});
+  assert.equal(notice(),undefined);
+  store.deactivate(y.id,'overlap');runtime.refreshRoomNotices();
+  assert.ok(notice());
+});
+
+test('多个成员的提醒发往同一窗口时，稳定复核只生成一次收件范围',t=>{
+  const {broker,store,room,c,x,y,send}=setup(t);
+  const runtime=(broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth;
+  for(const peer of [x,y])store.rooms.transition(send(c,peer,peer.id),'unknown');
+  t.mock.timers.tick(120000);
+  const check=()=>runtime.recheckRoomHealthNotices(room.id,store.peer(c.id),new Set([x.id,y.id]));
+  const alerts=()=>broker.deliveryHealth.recordedForSource(room.id,c.id,'pair_anomaly')
+    .filter(n=>n.kind?.endsWith(':delivery_unknown')).map(n=>n.id);
+  check();
+  const before=alerts();
+  assert.equal(before.length,2);
+  const route=t.mock.method(store,'endpoint');
+  check();
+  assert.equal(route.mock.calls.filter(call=>call.arguments[0]===c.id).length,2,'全房间歧义预检一次，两个主体共享一次只读范围');
+  assert.deepEqual(alerts(),before);
+});
+
+test('提醒从只读比较进入写锁时重新读取收件范围',t=>{
+  const {broker,store,room,c,x,send}=setup(t);
+  const runtime=(broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth;
+  store.rooms.transition(send(c,x,'waiting'),'unknown');
+  t.mock.timers.tick(120000);
+  const next={...store.endpoint(c.id)!,epoch:'locked'};
+  const transaction=store.transaction.bind(store);
+  t.mock.method(store,'transaction',<T>(project:()=>T,deferred?:boolean)=>transaction(()=>{
+    store.deactivate(c.id);store.saveEndpoint(next);
+    return project();
+  },deferred),{times:1});
+  runtime.recheckRoomHealthNotices(room.id,store.peer(c.id),new Set([x.id]));
+  const alert=broker.deliveryHealth.peek(room.id,c.id,false,n=>n.kind==='room:health:'+x.id+':delivery_unknown')[0];
+  assert.equal(alert?.scope,roomNoticeScope(room.id,store.rooms.membership(room.id,c.id)!.id,c,next.epoch,store.bindings.current(c.id)?.epoch));
+});
+
+test('发布前一主体的提醒时收件端点切换，后一个主体立即按新端点刷新旧提醒',t=>{
+  const {broker,store,room,c,x,y,send}=setup(t);
+  const runtime=(broker as unknown as {runtimeHealth:BrokerHealthCoordinator}).runtimeHealth;
+  for(const peer of [x,y])store.rooms.transition(send(c,peer,peer.id),'unknown');
+  t.mock.timers.tick(120000);
+  const check=(subjects:string[])=>runtime.recheckRoomHealthNotices(room.id,store.peer(c.id),new Set(subjects));
+  const alert=()=>broker.deliveryHealth.peek(room.id,c.id,false,n=>n.kind==='room:health:'+y.id+':delivery_unknown')[0];
+  check([y.id]);
+  const before=alert()!;
+  assert.ok(before);
+  const enqueue=broker.deliveryHealth.enqueue.bind(broker.deliveryHealth);
+  const next={...store.endpoint(c.id)!,epoch:'reconnected'};
+  t.mock.method(broker.deliveryHealth,'enqueue',(...args:Parameters<typeof enqueue>)=>{
+    const queued=enqueue(...args);
+    if(args[2].kind==='room:health:'+x.id+':delivery_unknown'){
+      store.deactivate(c.id);store.saveEndpoint(next);
+    }
+    return queued;
+  });
+  check([x.id,y.id]);
+  const after=alert()!;
+  assert.equal(after?.scope,roomNoticeScope(room.id,store.rooms.membership(room.id,c.id)!.id,c,next.epoch,store.bindings.current(c.id)?.epoch));
+  assert.notEqual(after.id,before.id);
 });
 
 test('配对恢复检测到设置变化时向发件人提供不一致字段，消息结清后撤销',t=>{

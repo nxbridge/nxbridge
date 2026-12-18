@@ -101,6 +101,11 @@ export class TurnEndCoordinator {
   private fact(peer:Peer,pairId=this.store.pairFor(peer.id)?.id):Fact|undefined {
     const value=this.store.setting<Fact>(factKey(peer.id));return value?.version===1&&value.sessionId===peer.sessionId&&value.pairId===pairId?value:undefined;
   }
+
+  private saveTerminal(peer:Peer,value:Fact):void {
+    const key=factKey(peer.id);
+    if(this.store.rawSetting(key)!==JSON.stringify(value))this.store.setSetting(key,value);
+  }
   recoverAtStartup(current:()=>boolean):void {
     this.startupCurrent=current;
     for(const peer of this.store.peers()){
@@ -238,7 +243,7 @@ export class TurnEndCoordinator {
       const role=this.role(peer);if(!role||role.background.id!==peer.id)return false;
       const previous=this.fact(peer);if(previous?.state==='running'&&previous.turnId!==health.turnId)return false;
       if(previous)this.cancel(role,previous);
-      this.store.setSetting(factKey(peer.id),{version:1,pairId:role.pair.id,sessionId:peer.sessionId!,scope:turnNativeScope(peer,role.source),state:'unavailable',terminal:'failed',turnId:health.turnId} satisfies Fact);
+      this.saveTerminal(peer,{version:1,pairId:role.pair.id,sessionId:peer.sessionId!,scope:turnNativeScope(peer,role.source),state:'unavailable',terminal:'failed',turnId:health.turnId});
       this.startupChecks.delete(peer.id);
       return true;
     }else if(health.state!=='ready')return this.begin(peer,health.turnId);
@@ -310,7 +315,7 @@ export class TurnEndCoordinator {
         if(old.reason!=='reported'&&(stats?.covered||workAt!==undefined)){
           old.reason=this.reason(role,stats,workAt);old.stats=stats;if(old.reason==='reported')this.cancel(role,old);
         }
-        old.scope=scope;this.store.setSetting(factKey(peer.id),old);return true;
+        old.scope=scope;this.saveTerminal(peer,old);return true;
       }
       if(old)this.cancel(role,old);
       const value:Fact={version:1,pairId:role.pair.id,sessionId:peer.sessionId!,scope,state:'completed',turnId:input.turnId,at:input.completedAt,
