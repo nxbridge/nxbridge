@@ -187,8 +187,8 @@ export class CodexHooks {
     });
   }
   private userCandidates(){
-    const {peers,endpoints}=this.store.codexPatrolRoutes('window');
-    return codexUserHookCandidates(peers,endpoints,this.store.bindings.all());
+    const {peers,endpoints,bindings}=this.store.codexUserHookRoutes();
+    return codexUserHookCandidates(peers,endpoints,bindings);
   }
   private userConfigIssues(trust:HookTrustObservation,targets:Target[],ids?:readonly string[],human=false,memberScope=false){
     const key=(window:CodexUserHookWindow)=>JSON.stringify([window.configHome,window.sessionId,window.pid,window.procStart]);
@@ -995,18 +995,21 @@ export class CodexHooks {
       await this.hooks.afterPump();if(!current())return;
       if(!recordsLoaded)this.reloadRecords();
       if(this.recordErrors.length||this.attemptsUnavailable||codexHookInstallPending(this.home))return;
-      const candidates=new Set([...this.store.pairs().map(pair=>pair.codex),...this.store.activeGroupMembers()]);
-      for(const id of candidates){
-        if(this.inspections.has(id))continue;
-        this.inspections.set(id,'');
-        const check=this.store.faults.run('codex_hooks_inspect:'+id,()=>this.inspect(id,current)).then(ok=>{
-          if(ok)this.inspectionFailed.delete(id);else this.inspectionFailed.add(id);
-          const address=this.inspections.get(id);
-          this.inspections.delete(id);
-          if(this.pendingEdges.delete(id)&&current()&&address)this.nativeEdge(address);
-        });
-        this.hooks.track(check);
-      }
+
+      this.store.withObservation(()=>{
+        const candidates=new Set([...this.store.pairs().map(pair=>pair.codex),...this.store.activeGroupMembers()]);
+        for(const id of candidates){
+          if(this.inspections.has(id))continue;
+          this.inspections.set(id,'');
+          const check=this.store.faults.run('codex_hooks_inspect:'+id,()=>this.inspect(id,current)).then(ok=>{
+            if(ok)this.inspectionFailed.delete(id);else this.inspectionFailed.add(id);
+            const address=this.inspections.get(id);
+            this.inspections.delete(id);
+            if(this.pendingEdges.delete(id)&&current()&&address)this.nativeEdge(address);
+          });
+          this.hooks.track(check);
+        }
+      });
     })).then(()=>{}).finally(()=>{
       if(this.work!==work)return;
       this.work=undefined;

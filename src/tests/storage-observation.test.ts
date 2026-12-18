@@ -5,6 +5,7 @@ import {Store} from '../storage/store.js';
 import {observedRows,statement} from '../storage/sql-statements.js';
 import {ledgerVersion,repairRoomSchema} from '../storage/schema-rooms.js';
 import {BrokerPerf} from '../broker/health/broker-perf.js';
+import {storeWork} from '../shared/workload.js';
 import {codexRuntimeEndpoint} from '../hosts/codex/codex-lineage.js';
 import {codexUserWindow} from '../types.js';
 import {registration} from './support/registration.js';
@@ -98,6 +99,58 @@ test('路由巡检走部分索引和成员主键，旧账本缺索引及修复�
   check();
   repairRoomSchema(db);repairRoomSchema(db);
   check();
+});
+
+test('订阅巡检按活动端点和连接地址取并集，历史窗口增加不扩大候选和解码量',t=>{
+  const {store,x,db}=setup(t),prepare=db.prepare.bind(db),active=store.endpoint(x.id)!;
+  const prior={...active,epoch:'旧代次',active:false,address:'unix://旧连接|地址'};
+  store.saveEndpoint(prior);
+  const addresses=new Set([active.address,prior.address]);
+  let sql='';
+  t.mock.method(db,'prepare',(query:string)=>{
+    if(query.includes('UNION ALL SELECT rowid FROM endpoints'))sql=query;
+    return prepare(query);
+  });
+  const poll=()=>{
+    const before=storeWork.jsonParse;
+    const {peers,endpoints}=store.codexSubscriptionRoutes(addresses);
+    return{members:peers.map(p=>p.id),epochs:endpoints.map(e=>e.epoch),decoded:storeWork.jsonParse-before};
+  };
+  const initial=poll();
+  assert.deepEqual(initial.members,[x.id]);
+  assert.deepEqual(initial.epochs,[active.epoch,prior.epoch]);
+  assert.ok(initial.decoded<=4,'两个活动端点、一个旧连接及一个窗口成员');
+  store.transaction(()=>{
+    for(let i=0;i<512;i++){
+      const id='历史-'+i;
+      store.savePeer({...x,id,sessionId:id,state:'offline'});
+      store.saveEndpoint({...prior,peerId:id,address:'unix://'+id});
+    }
+  });
+  assert.deepEqual(poll(),initial);
+  assert.ok(sql);
+  const plan=prepare('EXPLAIN QUERY PLAN '+sql).all(JSON.stringify([0,...addresses])).map(row=>row.detail).join('\n');
+  assert.match(plan,/SEARCH endpoints USING INTEGER PRIMARY KEY/);
+  assert.match(plan,/SCAN endpoints USING (?:COVERING )?INDEX endpoint_active/);
+  assert.match(plan,/SEARCH endpoints USING (?:COVERING )?INDEX endpoint_runtime_address/);
+  assert.doesNotMatch(plan,/SCAN endpoints(?! USING (?:COVERING )?INDEX endpoint_active)/);
+});
+
+for(const legacy of [true,false])test(`${legacy?'旧':'当前'}账本订阅巡检保留转义与重复地址、实际归属以及坏行修复`,t=>{
+  const {store,c,x,db}=setup(t,legacy),route=store.endpoint(x.id)!;
+  const insert=db.prepare('INSERT INTO endpoints(peer_id,epoch,data) VALUES(?,?,?)');
+  const raw=(epoch:string)=>JSON.stringify({...route,epoch,active:false});
+  insert.run(c.id,'重复地址',raw('重复地址').replace('{','{"address":"其他地址",'));
+  insert.run(x.id,'转义地址',raw('转义地址').replace('"address"','"addr\\u0065ss"'));
+  const read=()=>store.codexSubscriptionRoutes(new Set([route.address])).endpoints.map(ep=>ep.epoch);
+  const expected=store.codexPatrolRoutes('window').endpoints.map(ep=>ep.epoch);
+  assert.deepEqual(read(),expected);
+  const damaged=()=>store.faults.status().some(row=>row.stage==='record:endpoint:'+x.id+':坏行');
+  insert.run(x.id,'坏行','{');
+  assert.deepEqual(read(),expected);assert.ok(damaged());
+  store.saveEndpoint({...route,epoch:'坏行',active:false,address:'unix://已停用'});
+  read();assert.ok(!damaged(),'修复后即使不再命中任何候选也要解除故障');
+  assert.deepEqual(read(),expected);
 });
 
 test('进程等待按地址查询，保留同代失活端点且不解码其他地址和旧进程',t=>{

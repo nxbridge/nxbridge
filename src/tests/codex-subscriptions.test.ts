@@ -181,6 +181,7 @@ for(const hold of ['后台托管','待投递消息','待续跑','挂起问题','
 test('已停用的窗口端点仍按实际订阅回收，不依赖订阅者快照已登记',async t=>{
   const {store,broker,x,codex}=fixture(t),endpoint=store.endpoint(x.id)!;
   store.deactivate(x.id);
+  codex.connected.push(endpoint.address);
   let attached=true;
   codex.hasSubscription=(peer,ep)=>attached&&peer.id===x.id&&ep.epoch===endpoint.epoch;
   const released:string[]=[];
@@ -191,6 +192,57 @@ test('已停用的窗口端点仍按实际订阅回收，不依赖订阅者快�
   await (broker as any).releaseIdleCodexSubscriptions();
   await (broker as any).releaseIdleCodexSubscriptions();
   assert.deepEqual(released,[endpoint.epoch]);
+});
+
+test('订阅巡检在未登记归属、重连和切换线程时与完整窗口扫描选择相同的端点和顺序',async t=>{
+  const home=temporary(t),store=new Store(':memory:'),codex=new CodexAdapter(DEFAULT_CONFIG,home);
+  const broker=new Broker(store,DEFAULT_CONFIG,{codex,claude:new FakeAdapter()} as unknown as Adapters,home);
+  t.after(async()=>{await broker.stop();store.close();});
+  const first=store.register(registration('codex','first')),prior={...store.endpoint(first.id)!,active:false};
+  store.saveEndpoint(prior);store.updatePeer(first.id,{kind:'fork',enabled:false,state:'offline'});
+  const input=registration('codex','active');input.endpoint.address='unix://active';
+  store.register(input);
+  const owner=store.register(registration('codex','owner')),route=store.endpoint(owner.id)!;
+  const pending={...prior,epoch:'pending',address:'unix://reconnect'};
+  store.saveEndpoint({...prior,epoch:'latest'});store.saveEndpoint(pending);
+  const pool=codex as any,rpc=new RpcClient(()=>{},()=>{}),next=new RpcClient(()=>{},()=>{});
+  pool.clients.set(prior.address,rpc);
+  pool.attached.add(prior.address+'|'+first.sessionId);
+  const key=route.address+'|'+owner.sessionId;
+  pool.attached.add(key);
+  pool.subscriptionOwners.set(key,{peer:owner,endpoint:{...route,epoch:'snapshot'},rpc});
+  pool.connecting.set(pending.address,{work:Promise.resolve(next),cancel:new AbortController()});
+  assert.ok(store.codexSubscriptionRoutes(codex.subscriptionAddresses()).endpoints.some(ep=>ep.epoch===pending.epoch));
+
+  const seen:string[]=[],narrow=t.mock.method(store,'codexSubscriptionRoutes');
+  codex.releaseIdle=async(peer,endpoint,guard)=>{
+    if(guard())seen.push(peer.sessionId+':'+endpoint.epoch);
+    return'retained';
+  };
+  const sweep=async()=>{
+    await (broker as any).releaseIdleCodexSubscriptions();
+    return seen.splice(0);
+  };
+  const compare=async(expected:string[])=>{
+    const addresses=codex.subscriptionAddresses,before=narrow.mock.callCount();
+
+    Object.assign(codex,{subscriptionAddresses:undefined});
+    const full=await sweep();
+    codex.subscriptionAddresses=addresses;
+    assert.deepEqual(full,expected);
+    assert.deepEqual(await sweep(),full);
+    assert.equal(narrow.mock.callCount(),before+1);
+  };
+  await compare(['first:latest','active:active','owner:snapshot']);
+  pool.connecting.delete(pending.address);pool.clients.set(pending.address,next);
+  pool.attached.add(pending.address+'|'+first.sessionId);
+  await compare(['first:latest','active:active','owner:snapshot','first:pending']);
+  next.close();
+  assert.ok(!codex.subscriptionAddresses().has(pending.address));
+  store.updatePeer(owner.id,{sessionId:'switched'});
+  await compare(['first:latest','active:active','switched:owner','owner:snapshot']);
+  store.updatePeer(owner.id,{owner:'nxbridge'});
+  await compare(['first:latest','active:active']);
 });
 
 test('无 UUID 的选择器退出仅扫用户观察订阅，原生证明卸载后才结束路由',async t=>{

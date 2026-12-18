@@ -8,7 +8,7 @@ import {IMAGE_CODEX_MCP_LIMIT,IMAGE_LEGACY_MCP_LIMIT,IMAGE_LIMITS,IMAGE_ROUTE_LI
 import {hostLabel,type Actor,type Host,type Peer} from '../../types.js';
 import {requireMemberEnabled} from '../member-control.js';
 import {roomImageSelection,type PreparedRoomImages} from './images.js';
-import {roomAddressRank,roomAlias,roomMemberName,type RoomRouteMember} from './presentation.js';
+import {roomAddressRank,roomAlias,roomMemberAddress,roomMemberName,type RoomRouteMember} from './presentation.js';
 import {resolveRoomMessageId,resolveVisibleRoomMessageId} from './message-ids.js';
 import {ambiguousMessageError} from '../../shared/message-ids.js';
 import {observedMemberFacts} from './member-facts.js';
@@ -219,11 +219,14 @@ export class RoomCoordinator {
   memberViews(roomId:string,viewerHost?:Host,withHealth:RosterDetails=true,statusPeers?:ReadonlyMap<string,Peer>):RoomMemberView[]{
     const members=this.store.rooms.members(roomId);
 
-    const partial=statusPeers&&members.some(member=>!statusPeers.has(member.peerId));
+    const peers=statusPeers??new Map(members.map(({peerId})=>[peerId,this.store.peer(peerId)]));
+
+    const partial=statusPeers&&members.some(member=>!peers.has(member.peerId));
+    const roster=()=>members,lookup=(id:string)=>peers.get(id)!;
     return members.flatMap(member=>{
-      const current=statusPeers?statusPeers.get(member.peerId):this.store.peer(member.peerId);
+      const current=peers.get(member.peerId);
       if(!current)return [];
-      const address=partial?current.id:roomAlias(this.store,roomId,current.id);
+      const address=partial?current.id:roomMemberAddress(current,roster,lookup);
       const hostEnabled=this.ports.hostEnabled?.(current.host)??true;
       const details=typeof withHealth==='function'?withHealth(current):undefined;
       const unavailable=details?undefined:this.ports.unavailableRecommendations?.(current);

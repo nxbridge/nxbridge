@@ -8,7 +8,7 @@ import {windowsPowerShell} from '../shared/windows-tools.js';
 import {fileGroup,installProbes} from './probes.js';
 
 
-export function percentiles(values:number[]):object{
+export function percentiles(values:number[]){
   const sorted=values.toSorted((a,b)=>a-b),count=sorted.length;
   const at=(p:number)=>sorted[Math.ceil(p*count)-1]??null;
   return {count,p50:at(.50),p95:at(.95),p99:at(.99),max:at(1)};
@@ -117,7 +117,7 @@ function observe(){
   };
 }
 
-async function profileRun(run:()=>Promise<object>){
+async function profileRun<T extends object>(run:()=>Promise<T>){
   const {Session}=await import('node:inspector/promises');
   const session=new Session();
   session.connect();
@@ -143,7 +143,7 @@ async function profileRun(run:()=>Promise<object>){
 let active=false;
 
 
-export async function measure(home:string,instrumented:boolean,run:()=>Promise<void>,reportReads=false):Promise<object>{
+export async function measure(home:string,instrumented:boolean,run:()=>Promise<void>,reportReads=false){
   if(active)throw new Error('同一进程不能并行测量多个阶段。');
   active=true;
   try{
@@ -163,7 +163,7 @@ export async function measure(home:string,instrumented:boolean,run:()=>Promise<v
 
         return{source:windows!==undefined?'ReadTransferCount':'/proc/self/io:rchar',bytes,MBps:bytes/1000/wallMs};
       }
-      return {wallMs,io:reportReads?{...counters,read:readRate()}:counters,cpu:{userMs:user/1000,systemMs:system/1000,corePercent:wallMs?(user+system)/10/wallMs:null},
+      return {wallMs,io:{...counters,...(reportReads?{read:readRate()}:{})},cpu:{userMs:user/1000,systemMs:system/1000,corePercent:wallMs?(user+system)/10/wallMs:null},
         memory:{before,after:process.memoryUsage(),processPeakRssBytes:process.resourceUsage().maxRSS*1024}};
     }
     const measurements=instrumented?await profileRun(window):await window();

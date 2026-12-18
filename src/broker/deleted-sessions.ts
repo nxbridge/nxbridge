@@ -186,8 +186,10 @@ export class DeletedSessions {
         const survivor=members.find(member=>member.id!==peer.id)!;
         if(!this.allowed(survivor))continue;
         const ep=endpointFor(this.store,peer.id);if(!ep||!peer.sessionId)continue;
-        const scope=this.scope(pair),proof=this.store.setting<DeletedProof>(proofKey(peer.id)),explicit=proof?.sessionId===peer.sessionId&&proof.endpoint===ep.epoch&&proof.pairId===pair.id;
+        const proof=this.store.setting<DeletedProof>(proofKey(peer.id)),explicit=proof?.sessionId===peer.sessionId&&proof.endpoint===ep.epoch&&proof.pairId===pair.id;
         if(!explicit&&!sessionHistoryNeedsVerification(this.store,peer,ep))continue;
+
+        const scope=this.scope(pair);
 
         if(!explicit&&await this.deps.holder(peer)!=='dead')continue;
         if(!explicit&&await verify(peer,ep)!=='missing')continue;

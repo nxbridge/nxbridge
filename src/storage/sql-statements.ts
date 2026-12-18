@@ -57,10 +57,10 @@ export function trackObservedWrites(db:DatabaseSync,rooms:boolean):void{
       AFTER ${op} ON main.${table} WHEN ${when} BEGIN ${body} END`);
     watch('settings',invalidate(r=>`'setting:'||${r}.key`,'key'));
     watch('questions',`SELECT invalidate_observation('activeQuestions','waitingQuestions');`);
-    watch('endpoints',invalidate(r=>`'endpoints','activeEndpoints','daemonEndpoints','windowEndpoints','endpoints:'||${r}.peer_id,'activeEndpoints:'||${r}.peer_id`,'peer_id'));
+    watch('endpoints',invalidate(r=>`'endpoints','activeEndpoints','daemonEndpoints','windowEndpoints','hookEndpoints','endpoints:'||${r}.peer_id,'activeEndpoints:'||${r}.peer_id`,'peer_id'));
     watch('window_bindings',invalidate(r=>`'bindings','window:'||${r}.key,'binding:'||${r}.peer_id`,'key','peer_id'));
 
-    const peer=invalidate(r=>`'peers','windowPeers','windowEndpoints','peer:'||${r}.id`,'id');
+    const peer=invalidate(r=>`'peers','windowPeers','windowEndpoints','hookWindows','hookEndpoints','peer:'||${r}.id`,'id');
     if(!rooms){
       watch('peers',peer);
       watch('pairs',invalidate(r=>`'pairs','pairFor:'||${r}.claude,'pairFor:'||${r}.codex`,'claude','codex'));

@@ -151,7 +151,7 @@ export async function seed(home:string,store:Store,platform:keyof typeof shapes,
 }
 
 
-export async function seedLive(home:string,store:Store){
+export async function seedLive(home:string,store:Store,offlinePeers=338){
   const {register,managed,db}=await registrar(home,store);
   const pending=[12,13,2,9,1,1],offline:string[]=[],pollers:string[]=[],turns:string[]=[];
   store.transaction(()=>{
@@ -183,7 +183,8 @@ export async function seedLive(home:string,store:Store){
     for(let i=0;i<5;i++)managed();
     for(let i=0;i<34;i++)saveManagedRuntime(home,{id:randomUUID(),kind:'owned',owner:managedMarker(home),
       state:'failed',nativeExited:true,endpoint:'unix://retired-'+i,createdAt:Date.now()-86400000});
-    const count=375-store.peers().length,extra=709-store.endpoints().length-2*count;
+
+    const count=offlinePeers-offline.length-5,extra=12;
     for(let i=0;i<count;i++){
       const peer=store.placeholder(i%2?'codex':'claude',home);
       store.updatePeer(peer.id,{owner:'user',sessionId:'past-'+i,state:'offline'});
@@ -204,7 +205,8 @@ export async function seedLive(home:string,store:Store){
     rooms:store.rooms.list().filter(room=>room.kind==='room').length,messages:store.messages().length,
     runtimes:runtimes.length,exited:runtimes.filter(row=>row.value.nativeExited).length,
     profiles:profiles.profiles.length,observations:profiles.observations?.length};
-  assert.deepEqual(shape,{peers:375,endpoints:709,pairs:14,rooms:5,messages:86,runtimes:58,exited:34,profiles:68,observations:605});
+  const offlineDelta=offlinePeers-338;
+  assert.deepEqual(shape,{peers:375+offlineDelta,endpoints:709+2*offlineDelta,pairs:14,rooms:5,messages:86,runtimes:58,exited:34,profiles:68,observations:605});
   const checkQueue=()=>{
     assert.equal(store.pairs().length,shape.pairs);
     assert.deepEqual(offline.map(id=>store.pendingCount(id)),pending);

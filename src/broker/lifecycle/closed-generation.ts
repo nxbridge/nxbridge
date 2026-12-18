@@ -7,6 +7,9 @@ interface ClosedCarrier {
 }
 const carrierKey=(id:string)=>'closedCarrier:'+id;
 
+
+export const hasCarrierExitRecord=(store:Store,id:string)=>store.rawSetting(carrierKey(id))!==undefined;
+
 function anotherHolder(store:Store,peer:Peer,endpoint:Endpoint){
   const binding=store.bindings.current(peer.id),native=endpoint.native??endpoint;
   if(binding&&(binding.transitioning||binding.epoch!==endpoint.bindingEpoch||binding.sessionId!==peer.sessionId||

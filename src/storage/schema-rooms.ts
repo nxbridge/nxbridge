@@ -27,7 +27,7 @@ export const codexWindowCandidate=`NOT json_valid(data) OR instr(data,'\\u') OR
 export const uncertainEndpointPeer=`CASE WHEN json_valid(data) THEN
   json_extract(data,'$.peerId') IS NOT peer_id OR instr(data,'\\u') OR data GLOB '*"peerId"*"peerId"*' ELSE 1 END`;
 
-const runtimeAddress=`CASE WHEN NOT json_valid(data) OR instr(data,'\\u00') THEN 0
+export const runtimeAddress=`CASE WHEN NOT json_valid(data) OR instr(data,'\\u00') THEN 0
   WHEN data GLOB '*"address"*"address"*' AND json_type(json_remove(data,'$.address'),'$.address') IS NOT NULL THEN 0
   ELSE json_extract(data,'$.address') END`;
 

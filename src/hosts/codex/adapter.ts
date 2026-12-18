@@ -2816,6 +2816,13 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
   async release(peer:Peer,endpoint:Endpoint,guard?:()=>void):Promise<void>{
     return this.threadOperation(peer,endpoint,()=>this.releaseThread(peer,endpoint,guard));
   }
+
+  subscriptionAddresses():ReadonlySet<string>{
+    const addresses=new Set(this.connecting.keys());
+    for(const [address,rpc] of this.clients)if(!rpc.closed)addresses.add(address);
+    if(this.acquisition)for(const address of this.acquisition.addresses.keys())addresses.add(address);
+    return addresses;
+  }
   hasSubscription(peer:Peer,endpoint:Endpoint):boolean{const rpc=this.clients.get(endpoint.address);return !!rpc&&!rpc.closed&&(peer.owner==='nxbridge'?this.ownedRoutes.permits({peer,endpoint},rpc):this.attached.has(endpoint.address+'|'+peer.sessionId));}
   private userTurnSubscription(address:string,sessionId:string,rpc:RpcClient){
     if(rpc.closed||this.clients.get(address)!==rpc)return;

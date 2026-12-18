@@ -1,6 +1,6 @@
 import {BrokerLifecycleCoordinator,codexRequester,isCodexIdentityError,type StoredLaunchProof} from './lifecycle/coordinator.js';
 import {modStatusWire} from './health/mod-status-wire.js';
-import {carrierProbe,closeClaudeProcess,recordCarrierExit,sameNativeEndpoint} from './lifecycle/closed-generation.js';
+import {carrierProbe,closeClaudeProcess,hasCarrierExitRecord,recordCarrierExit,sameNativeEndpoint} from './lifecycle/closed-generation.js';
 import {carrierActions,carrierStatus,statusDeliveryWait} from './health/status-carrier.js';
 import {orderedProblems,statusBar} from './health/status-order.js';
 import type {StatusProblem} from '../integration/room-copy.js';
@@ -1231,7 +1231,9 @@ export class Broker {
 
     const targets=new Map<string,{peer:Peer;endpoint:Endpoint}>();
     this.store.withObservation(()=>{
-      const {peers,endpoints}=this.store.codexPatrolRoutes('window');
+
+      const addresses=address?undefined:adapter.subscriptionAddresses?.();
+      const {peers,endpoints}=addresses?this.store.codexSubscriptionRoutes(addresses):this.store.codexPatrolRoutes('window');
       const windows=new Map(peers.map(peer=>[peer.id,peer]));
       for(const endpoint of endpoints){
         if(endpoint.mode!=='app-server'||endpoint.daemon||address&&endpoint.address!==address)continue;
@@ -2407,15 +2409,20 @@ export class Broker {
     return{facts,roster,views,project,child,nativeFeedback,expired};
   }
   private roomStatus(actor:Actor,diagnostics?:Pick<Parameters<typeof projectStatus>[0],'incidents'|'integrationIssues'|'systemProblems'>,compact=false,formationView?:ReturnType<Broker['formationStatus']>,observation=this.statusObservation(),checkNotices=true){
-    const status=this.requireRooms().status(actor,observation.roster),peer=this.actor(actor);
+
+    const roster=new Map<string,Peer>();
+    const status=this.requireRooms().status(actor,current=>{
+      roster.set(current.id,current);
+      return observation.roster(current);
+    }),peer=this.actor(actor);
     const members=status.members?.map(({health:_oldHealth,...member})=>{
-      const current=this.store.peer(member.member_id),facts=observation.facts(current);
+      const current=roster.get(member.member_id)!,facts=observation.facts(current);
       const hold=current.host==='codex'?this.pairAnomalies.evidence(current,false).subagentHold:undefined;
       return{...member,label:member.name,owner:current.owner,effort:current.effort,stateSince:current.stateSince,
         ...(current.host==='agy'?{model_source:this.profiles.effectiveModelSource(current)}:{}),
         ...facts,...(hold?{childCompletions:{hold}}:{})};
     });
-    const peers=members?.map(member=>this.store.peer(member.member_id))??[];
+    const peers=[...roster.values()];
     const permission_edges=peers.flatMap(receiver=>{
       if(receiver.host!=='claude')return[];
       const endpoint=currentMemberEndpoint(this.store,receiver);
@@ -4425,15 +4432,21 @@ export class Broker {
     return {...peer,...facts,member_id:peer.id,address:peer.id};
   }
   private statusWork(peer:Peer,readChild=(id:string)=>this.runtimeHealth.observedClaudeChild(id)):StatusWork{
+    const canWake=peer.state==='offline'&&peer.owner==='nxbridge'&&peer.host==='claude';
+    const recorded=hasCarrierExitRecord(this.store,peer.id);
+    if(!canWake&&!recorded)return{};
     const member=this.store.cooperationFor(peer.id);
     if(!member)return{};
-    const wake=peer.state==='offline'&&member.kind==='room'&&peer.owner==='nxbridge'&&peer.host==='claude'&&
-      this.roomServices?.runtime.hasPendingWork(peer.id);
+
+    const work:StatusWork={};
+    if(canWake&&member.kind==='room'&&this.roomServices?.runtime.hasPendingWork(peer.id))work.wake_pending=true;
+    if(!recorded)return work;
     const child=peer.host==='claude'?readChild(peer.id):undefined;
     const foreground=!!this.takeovers.get(peer.id)||child?.phase==='user'||child?.phase==='handoff';
     const exit=!foreground&&!currentMemberEndpoint(this.store,peer)&&carrierStatus(this.store,peer,member,()=>
       !!this.roomServices?.nativeUser.involves(peer.id)||this.deliveryHealth.pendingNoticeReceipts(member.id,peer.id).size>0);
-    return{...(wake?{wake_pending:true}:{}),...(exit?{carrier_exit:exit}:{})};
+    if(exit)work.carrier_exit=exit;
+    return work;
   }
   private memberFacts(peer:Peer,loginAttempts:Map<string,LoginAttempt>,compact:boolean,readChild:(id:string)=>ReturnType<typeof claudeChild>,
     clocks:Map<string,ConditionSince>,time:ClockSample){

@@ -26,7 +26,7 @@ export async function scheduled(f:Fixture,work:()=>Promise<void>){
     await drain(f);
   }finally{scheduler.scheduling=false;clearTimeout(scheduler.timer);}
 }
-async function drain(f:Fixture){
+export async function drain(f:Fixture){
   const deadline=performance.now()+15000;
   while(f.pending()){
     assert.ok(performance.now()<deadline,'后台工作未能排空');
@@ -166,16 +166,16 @@ export function modWindow(broker:Fixture['broker'],claude:string){
   return(operation:string)=>port.modRead(actor,operation,receipt,endpoint.epoch);
 }
 
-interface ModStatus {
+export interface ModStatus {
   self:{id:string;enabled:boolean};
   paired:boolean;
   room_id?:string;
   members?:{member_id:string;health?:{state:string}}[];
 }
 
-type PerfSample=Extract<ReturnType<BrokerPerf['snapshot']>,{totals:unknown}>;
+export type PerfSample=Extract<ReturnType<BrokerPerf['snapshot']>,{totals:unknown}>;
 
-function perfDelta(before:PerfSample,after:PerfSample,cycles:number){
+export function perfDelta(before:PerfSample,after:PerfSample,cycles:number){
   const stages=(['ipc','patrol'] as const).flatMap(kind=>Object.entries(after.totals[kind]).map(([name,row])=>{
     const old=before.totals[kind][name];
     return{name,kind,calls:row.count-(old?.count??0),cpuUs:row.syncCpuUs-(old?.syncCpuUs??0),

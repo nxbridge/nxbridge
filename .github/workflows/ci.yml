@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'ci/**']
+    branches: [main, 'ci/**', '!ci/bench-**']
   workflow_dispatch:
     inputs:
       extended:

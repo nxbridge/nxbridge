@@ -29,7 +29,7 @@ import type { PartnerQuestion } from '../integration/mcp/questions.js';
 import { runtimeProfile } from '../broker/profiles/runtime-profile.js';
 import {emptyDeliveryCounts,type DeliveryCounts} from '../broker/health/contracts.js';
 import { initializeSchema, RECONCILABLE_MESSAGE_STATES } from './schema.js';
-import {activePairRow,activePairRows,appServerCandidate,codexWindowCandidate,daemonCandidate,endpointMayBeActive,initializeRoomSchema,ledgerVersion,pairRoomDispatchSource,pairRoomMessageColumns,patrolCandidate,patrolState,pendingContextCandidate,repairRoomSchema,uncertainEndpointPeer} from './schema-rooms.js';
+import {activePairRow,activePairRows,appServerCandidate,codexWindowCandidate,daemonCandidate,endpointMayBeActive,initializeRoomSchema,ledgerVersion,pairRoomDispatchSource,pairRoomMessageColumns,patrolCandidate,patrolState,pendingContextCandidate,repairRoomSchema,runtimeAddress,uncertainEndpointPeer} from './schema-rooms.js';
 import {ROOM_SCHEMA_VERSION} from '../shared/room-schema-version.js';
 import {canTransitionDelivery,RoomLedger,type OutstandingDeliveryFact} from './rooms.js';
 import {pastDeliveryJoin,visibleDelivery} from './room-past-delivery.js';
@@ -1006,10 +1006,59 @@ export class Store {
   }
   endpoints(peerId?: string): Endpoint[] {return this.readEndpoints(this.endpointRows(peerId));}
 
+  codexSubscriptionRoutes(addresses:ReadonlySet<string>){
+
+    if(this.faults.hasPrefix('record:endpoint:')||this.faults.hasPrefix('record:peer:'))return this.codexPatrolRoutes('window');
+
+    const rows=statement(this.db,`SELECT * FROM endpoints WHERE rowid IN (
+      SELECT rowid FROM endpoints WHERE ${endpointMayBeActive}
+      UNION ALL SELECT rowid FROM endpoints WHERE ${runtimeAddress} IN (SELECT value FROM json_each(?))
+    ) ORDER BY rowid`).all(JSON.stringify([0,...addresses]));
+    const endpoints=this.readEndpoints(rows,endpoint=>endpoint?.mode==='app-server'&&!endpoint.daemon&&
+      (!!endpoint.active||addresses.has(endpoint.address)));
+
+    const peers:Peer[]=[];
+    for(const id of new Set(endpoints.map(endpoint=>endpoint.peerId))){
+      if(typeof id!=='string')continue;
+      const peer=this.getPeer(id);
+      if(peer?.sessionId&&codexUserWindow(peer))peers.push(peer);
+    }
+    return{peers,endpoints};
+  }
+
   appServerCandidates(runtime:Endpoint):Endpoint[]{
     const rows=statement(this.db,`SELECT * FROM endpoints WHERE ${appServerCandidate} ORDER BY +rowid`)
       .all(runtime.address,'app-server',runtime.pid||null,runtime.procStart||null,runtime.runtimeId||null);
     return this.readEndpoints(rows);
+  }
+
+  codexUserHookRoutes(){
+    const bindings=this.bindings.all();
+
+    if(this.faults.hasPrefix('record:peer:')||this.faults.hasPrefix('record:endpoint:'))
+      return{...this.codexPatrolRoutes('window'),bindings};
+    const windows=observedRows(this.db,'hookWindows',()=>{
+      const rows=observedRows(this.db,'windowPeers',()=>statement(this.db,`SELECT id,data FROM peers WHERE ${codexWindowCandidate} ORDER BY +rowid`).all());
+      return rows.flatMap(row=>{
+        const peer=this.readPeer(row,p=>!!p?.sessionId&&codexUserWindow(p));
+
+        return peer?[{...row,windowId:peer.id}]:[];
+      });
+    });
+
+    const rows=observedRows(this.db,'hookEndpoints',()=>statement(this.db,`
+      SELECT * FROM endpoints WHERE rowid IN (
+        SELECT rowid FROM endpoints WHERE peer_id IN (SELECT value FROM json_each(?)) AND instr(data,'"configHome"')
+        UNION ALL SELECT rowid FROM endpoints WHERE ${uncertainEndpointPeer}
+      ) ORDER BY rowid`).all(JSON.stringify(windows.map(row=>row.windowId))));
+    const endpoints=this.readEndpoints(rows,endpoint=>!!endpoint?.configHome);
+    const ids=new Set(bindings.filter(binding=>binding.host==='codex').map(binding=>binding.peerId));
+    for(const endpoint of endpoints)ids.add(endpoint.peerId);
+    const peers:Peer[]=[];
+    if(ids.size)for(const row of windows)if(ids.has(row.windowId)){
+      const peer=this.readPeer(row);if(peer)peers.push(peer);
+    }
+    return{peers,endpoints,bindings};
   }
 
   codexPatrolRoutes(kind:'daemon'|'window'){

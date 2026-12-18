@@ -2,7 +2,7 @@ import {permissionGuidance} from '../../integration/mcp/permission-guidance.js';
 import type {CooperationMembership} from '../../shared/room-model.js';
 import {effectEndpoint,memberStamp} from '../../storage/effect-scope.js';
 import type {Store} from '../../storage/store.js';
-import type {Endpoint,Peer} from '../../types.js';
+import type {Endpoint,Peer,SessionBinding} from '../../types.js';
 import {ConditionClock,conditionSince,nextCondition,type ClockSample,type ConditionFact,type ConditionSlot} from './condition-clock.js';
 import {readMcpCleanup,type McpCleanupRecord} from './mcp-cleanup.js';
 import {refreshHealth} from './refresh.js';
@@ -15,6 +15,7 @@ export type ConditionSince=Partial<Record<Kind,number>>;
 export interface StatusWork {wake_pending?:boolean;carrier_exit?:import('./status-carrier.js').CarrierStatus}
 type Facts=Partial<Record<Kind,ConditionFact|undefined>>;
 interface Saved {scope:string;floor:number;slots:Partial<Record<Kind,ConditionSlot>>}
+interface MemberContext {peer:Peer;member:CooperationMembership;endpoint:Endpoint;scope:string}
 interface WorkMark {cause:string;since:number}
 type Work=Partial<Record<'offline'|'exit',WorkMark>>;
 const workFamily='conditionWork';
@@ -22,7 +23,10 @@ const workKey=(id:string)=>workFamily+':'+id;
 
 
 export function memberConditionScope(store:Store,peer:Peer,member:CooperationMembership,endpoint?:Endpoint){
-  return JSON.stringify([memberStamp(peer,member,store.bindings.current(peer.id),endpoint),
+  return scopeAt(store,peer,member,store.bindings.current(peer.id),endpoint);
+}
+function scopeAt(store:Store,peer:Peer,member:CooperationMembership,binding:SessionBinding|undefined,endpoint?:Endpoint){
+  return JSON.stringify([memberStamp(peer,member,binding,endpoint),
     peer.owner,endpoint?.mode,endpoint?.address,endpoint?.daemon?.address,endpoint?.pid,endpoint?.procStart,
     store.rawSetting('memberHookBoundary:'+peer.id)]);
 }
@@ -59,41 +63,42 @@ export class MemberConditions {
   constructor(private readonly store:Store,private readonly enabled:(id:string)=>boolean,clock?:ConditionClock){
     this.clock=clock??new ConditionClock(store);
   }
-  private scope(id:string,observed?:Peer){
+  private current(id:string,observed?:Peer):MemberContext|null|undefined{
     const member=this.store.cooperationFor(id),peer=member&&this.store.getPeer(id);
     if(!member||!peer?.sessionId||!this.enabled(id))return;
     if(observed&&(observed.sessionId!==peer.sessionId||observed.owner!==peer.owner))return null;
-    const endpoint=effectEndpoint(this.store,peer,this.store.bindings.current(id));
+    const binding=this.store.bindings.current(id),endpoint=effectEndpoint(this.store,peer,binding);
     if(!endpoint)return null;
-    return memberConditionScope(this.store,peer,member,endpoint);
+    return {peer:observed??peer,member,endpoint,scope:scopeAt(this.store,peer,member,binding,endpoint)};
   }
-  private senderFacts(peer:Peer):Facts{
-    const member=this.store.cooperationFor(peer.id);
-    if(!member)return{};
-    const endpoint=this.store.endpoint(peer.id),facts:Facts={};
+  private senderFacts({peer,member,endpoint}:MemberContext):Facts{
+
+    const permission=endpoint.nativePermission?.permission??endpoint.nativeInbound?.permission??peer.permission;
+    if(permission!=='bypass')return{};
+    const facts:Facts={};
 
     for(const id of this.store.cooperationMembers(member.id)){
-      if(id===peer.id||!this.enabled(id))continue;
-      const sender=this.store.peer(id);
-      if(permissionGuidance(sender,peer,endpoint)?.state!=='sender_unknown')continue;
-      const cause=this.scope(id);
+      if(id===peer.id)continue;
+      const sender=this.store.getPeer(id);
+      if(sender?.permission!=='unknown'||permissionGuidance(sender,peer,endpoint)?.state!=='sender_unknown')continue;
+      const source=this.current(id);
       const slot:Kind=member.kind==='pair'?'sender':`sender:${id}`;
-      if(cause!==undefined)facts[slot]=cause===null?{uncertain:true}:{cause};
+      if(source!==undefined)facts[slot]=source===null?{uncertain:true}:{cause:source.scope};
     }
     return facts;
   }
-  private facts(peer:Peer,health?:TurnHealth,baseline=false):Facts{
+  private facts(current:MemberContext,health?:TurnHealth,baseline=false):Facts{
     const facts:Facts=health?turnConditions(health,baseline):{};
-    if(peer.host==='claude')Object.assign(facts,this.senderFacts(peer));
+    if(current.peer.host==='claude')Object.assign(facts,this.senderFacts(current));
     return facts;
   }
   view(peer:Peer,health?:TurnHealth,baseline=false,time=this.clock.read()):ConditionSince{
     if(!health&&peer.host!=='claude')return{};
-    const scope=this.scope(peer.id,peer);
-    if(!scope)return{};
+    const current=this.current(peer.id,peer);
+    if(!current)return{};
     const saved=this.store.setting<Saved>(key(peer.id));
-    if(saved&&saved.scope!==scope)return{};
-    const facts=this.facts(peer,health,baseline);
+    if(saved&&saved.scope!==current.scope)return{};
+    const facts=this.facts(current,health,baseline);
     const result:ConditionSince={};
     for(const kind of Object.keys(facts) as Kind[]){
       const since=conditionSince(saved?.slots[kind],facts[kind],time,saved?.floor);
@@ -102,7 +107,7 @@ export class MemberConditions {
     return result;
   }
   cleanupSince(peer:Peer,record:McpCleanupRecord){
-    const scope=this.scope(peer.id,peer);
+    const scope=this.current(peer.id,peer)?.scope;
     if(!scope)return;
     const saved=this.store.setting<Saved>(key(peer.id));
     if(saved&&saved.scope!==scope)return;
@@ -113,9 +118,9 @@ export class MemberConditions {
     if(!work.wake_pending&&!work.carrier_exit?.work)return{};
     const member=this.store.cooperationFor(peer.id);
     if(!member||!peer.sessionId||!this.enabled(peer.id))return{};
-    const endpoint=effectEndpoint(this.store,peer,this.store.bindings.current(peer.id));
+    const binding=this.store.bindings.current(peer.id),endpoint=effectEndpoint(this.store,peer,binding);
     if(endpoint===null)return{};
-    const scope=memberConditionScope(this.store,peer,member,endpoint);
+    const scope=scopeAt(this.store,peer,member,binding,endpoint);
     return{
       ...(work.wake_pending?{offline:{cause:JSON.stringify([scope,peer.stateSince])}}:{}),
       ...(work.carrier_exit?.work?{exit:{cause:JSON.stringify([scope,work.carrier_exit.at])}}:{}),
@@ -146,10 +151,10 @@ export class MemberConditions {
   }
   observe(peer:Peer,health?:TurnHealth,baseline=false){
     if(!health&&peer.host!=='claude')return;
-    const scope=this.scope(peer.id,peer);
-    if(!scope)return;
-    const facts=this.facts(peer,health,baseline);
-    this.commit(peer.id,scope,facts,this.clock.read());
+    const current=this.current(peer.id,peer);
+    if(!current)return;
+    const facts=this.facts(current,health,baseline);
+    this.commit(peer.id,current.scope,facts,this.clock.read());
   }
 
   changed(id:string){
@@ -161,15 +166,15 @@ export class MemberConditions {
       if(receiver!==id&&this.store.getPeer(receiver)?.host==='claude')this.update(receiver,time);
   }
   private update(id:string,time:ClockSample){
-    const scope=this.scope(id),peer=this.store.getPeer(id);
-    if(scope!==null){
+    const current=this.current(id);
+    if(current!==null){
       const facts:Facts={};
-      if(scope&&peer?.host==='claude')Object.assign(facts,this.senderFacts(peer));
-      if(scope&&peer?.host==='codex'){
-        const cleanup=readMcpCleanup(this.store,peer);
+      if(current?.peer.host==='claude')Object.assign(facts,this.senderFacts(current));
+      if(current?.peer.host==='codex'){
+        const cleanup=readMcpCleanup(this.store,current.peer);
         facts.integration=cleanup?.survivors.length?cleanupFact(cleanup):undefined;
       }
-      this.commit(id,scope,facts,time,true);
+      this.commit(id,current?.scope,facts,time,true);
     }
   }
   restore(read?:(peer:Peer)=>StatusWork){
@@ -181,7 +186,7 @@ export class MemberConditions {
     refreshHealth(this.store,apply=>{
       const before=this.store.setting<Saved>(name);
       if(!scope){
-        if(before)apply(()=>{if(this.scope(id)===undefined)this.store.deleteSetting(name);});
+        if(before)apply(()=>{if(this.current(id)===undefined)this.store.deleteSetting(name);});
         return;
       }
       const same=before?.scope===scope;
@@ -198,7 +203,7 @@ export class MemberConditions {
         if(next!==prior){slots[kind]=next;changed=true;}
       }
       if(changed)apply(()=>{
-        if(this.scope(id)!==scope)return;
+        if(this.current(id)?.scope!==scope)return;
         this.store.setSetting(name,{scope,floor,slots});
         this.clock.save(time.now);
       });

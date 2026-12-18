@@ -6,7 +6,7 @@ import {syncBuiltinESMExports} from 'node:module';
 import {CodexHooks} from '../broker/lifecycle/codex-hooks.js';
 import {hookPairIssues} from '../broker/pairing/pair-anomalies.js';
 import {CodexHookTrust,type HookTrust} from '../hosts/codex/codex-hook-trust.js';
-import type {CodexUserHookWindow} from '../hosts/codex/codex-user-hook-generations.js';
+import {codexUserHookCandidates,type CodexUserHookGenerations,type CodexUserHookWindow} from '../hosts/codex/codex-user-hook-generations.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import {fixture,seedPairIssues} from './support/broker-fixture.js';
 import {registration} from './support/registration.js';
@@ -182,6 +182,31 @@ test('用户代次静态巡检限频且不因旧窗口长期启动原生信任�
   assert.equal(f.trustReads,trustReads);
   f.store.updatePeer(f.rows[0]!.peerId,{name:'成员名称更新'});await f.controller.refresh();
   assert.equal(refresh.mock.callCount(),3);
+});
+
+test('端点暂时失活仍向信任检查提供原生证据，身份或配置变化立即触发用户窗口刷新',async t=>{
+  const f=setup(t),users:Pick<CodexUserHookGenerations,'refresh'|'observeTrust'>=f.users;
+  const refresh=t.mock.method(users,'refresh'),trust=t.mock.method(users,'observeTrust');
+  f.store.updatePeer(f.x.id,{owner:'user'});
+  const route={...f.store.endpoint(f.x.id)!,native:{pid:2147483005,procStart:'原生代次'}};
+  f.store.saveEndpoint(route);
+  const check=async(changed:boolean)=>{
+    const expected=codexUserHookCandidates(f.store.peers(),f.store.endpoints(),f.store.bindings.all());
+    const before=refresh.mock.callCount(),seen=trust.mock.callCount();
+    await f.controller.refresh();
+    assert.equal(refresh.mock.callCount(),before+Number(changed));
+    if(changed)assert.deepEqual(refresh.mock.calls.at(-1)?.arguments[0],expected);
+    assert.ok(trust.mock.callCount()>seen);
+    for(const call of trust.mock.calls.slice(seen))assert.deepEqual(call.arguments[3],expected);
+    return expected.find(candidate=>candidate.peerId===f.x.id);
+  };
+  assert.equal((await check(true))?.pid,route.native.pid);
+  f.store.deactivate(f.x.id);
+  assert.equal((await check(false))?.pid,route.native.pid);
+  f.store.saveEndpoint({...route,active:false,native:{...route.native,procStart:'替换代次'}});
+  assert.equal((await check(true))?.procStart,'替换代次');
+  f.store.saveEndpoint({...route,active:false,configHome:undefined});
+  assert.equal(await check(true),undefined);
 });
 
 test('用户窗口组显示登记时的配置目录写法',async t=>{

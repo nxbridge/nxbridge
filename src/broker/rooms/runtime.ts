@@ -788,7 +788,8 @@ export class RoomRuntime {
     const reads=peer.host==='agy'&&mode==='patrol'?this.ports.patrolReads:undefined;
     const read=peer.host==='agy'?()=>this.reconcileAgyMember(peer,reads):
       peer.host==='claude'?()=>this.reconcileClaudeMember(peer):()=>this.reconcileCodexMember(peer);
-    const work=Promise.resolve().then(()=>this.stopped?false:read()).catch(error=>{if(!this.detached)this.store.faults.failed('room_receipts:'+peer.id,error);return false;})
+
+    const work=Promise.resolve().then(()=>this.stopped?false:this.store.withObservation(read)).catch(error=>{if(!this.detached)this.store.faults.failed('room_receipts:'+peer.id,error);return false;})
       .finally(()=>this.receiptReads.delete(peer.id));
     this.receiptReads.set(peer.id,{work,patrol:!!reads});
     return work;
