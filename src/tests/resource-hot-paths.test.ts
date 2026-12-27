@@ -195,7 +195,11 @@ test('连续原生文本增量不查询成员 SQL，轮次与 hook 完成仍更�
 test('队列元数据计数保留暂停、归档、收件人和状态过滤，避免复制长正文',t=>{
   const f=fixture(t),pair=f.store.pair(f.c.id,f.x.id),body='长'.repeat(87380);
   for(let index=0;index<32;index++)f.store.accept(pair,index%2?f.c:f.x,body,'queue-'+index);
-  const check=()=>{for(const id of [undefined,f.c.id,f.x.id])assert.equal(f.store.pendingCount(id),f.store.pending(id).length);};
+  const check=()=>{for(const id of [undefined,f.c.id,f.x.id]){
+    const count=f.store.pending(id).length;
+    assert.equal(f.store.pendingCount(id),count);
+    if(id)assert.equal(f.store.hasPendingPairMessage(id),count>0);
+  }};
   check();const message=f.store.pending(f.x.id)[0]!;f.store.claim(message.id);check();
   const started=performance.now();for(let index=0;index<50;index++)f.store.pending();const fullMs=performance.now()-started;
   const began=performance.now();for(let index=0;index<50;index++)f.store.pendingCount();const countMs=performance.now()-began;
@@ -353,6 +357,8 @@ test('房间投递异常只从当前收件代次计算一次已读水位',t=>{
   assert.match(plan,/SCALAR SUBQUERY/);
   assert.doesNotMatch(plan,/CORRELATED SCALAR SUBQUERY/);
   assert.equal(ledger.unsettledSince(member.id),Math.min(expired.createdAt,queued.createdAt,recent.createdAt));
+  assert.equal(ledger.hasUnsettled(member.id),true);
+  assert.equal(ledger.hasUnsettled(ledger.membership(room.id,c.id)!.id),false);
   assert.equal(ledger.unsettledSince(ledger.membership(room.id,c.id)!.id),undefined);
   const receiptQuery=queries.find(sql=>sql.includes('min(m.created_at) AS since'));assert.ok(receiptQuery);
   assert.match(prepare('EXPLAIN QUERY PLAN '+receiptQuery).all(member.id).map(row=>row.detail).join('\n'),/SEARCH d USING (?:COVERING )?INDEX room_receipt_pending/);

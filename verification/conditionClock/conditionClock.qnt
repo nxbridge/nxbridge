@@ -1,7 +1,7 @@
-// M4c / H6。声明条件与巡检提交是两个时刻。只读入口可以看到新事实，但不能造起点。
-// 一个实例观察成员的一种条件、另一个同名成员、两个全局条件和启动核对。
-// 同成员的其它条件也按 (scope, kind, subject) 分槽。编号只比较相等。
-// 升级沿用 deliveryOnset 的 wait/hold 槽，不另存第二份可在回滚后复活的时钟。
+
+
+
+
 module conditionClock {
   pure val minute = 60000
   pure val hour = 60 * minute
@@ -15,8 +15,8 @@ module conditionClock {
   pure val legacy = Set("wait","hold")
   pure def threshold(k: str): int = if (k == "silent") 600000 else quiet
 
-  // home 是配置根的身份，member 是每次加入取得的资格，epoch 是当前线路的实际代次。
-  // 短暂缺订阅不等于换线。全局升级和插件同步只绑定配置根和目标版本。
+
+
   type Scope = { home: int, kind: str, group: int, member: int, peer: int,
     session: int, owner: str, binding: int, endpoint: int, runtime: int }
   pure val root = { home: 1, kind: "global", group: 0, member: 0, peer: 0,
@@ -41,14 +41,14 @@ module conditionClock {
   pure def unique(rows: Ledger): bool =
     rows.forall(m => m.since >= 0 and m == lookup(rows,m.tag.slot) and m.tag.slot.scope.kind != "")
 
-  // progress 是当前观察对象上一次确认进展、清除或换代的下界。删除起点时仍需保留该证据，
-  // 否则欠证后重读的旧原生日志会复活上次等待。消息和回复义务时间 latest/queued 不能用来补证。
+
+
   type Fact = { key: Tag, active: bool, uncertain: bool, native: Mark, progress: int, linked: bool }
   pure def fact(t: Tag): Fact = { key: t, active: true, uncertain: false, native: none, progress: -1, linked: false }
   pure def eligible(f: Fact): bool = f.active and f.key.slot.scope.kind != "" and slots.contains(f.key.slot.kind)
   pure def current(m: Mark, f: Fact, now: int): bool = {
     val t = f.key
-    // 只有同一次连续原生等待的正面证据允许补全旧 wait 中未知的轮次。
+
     val enriched = f.linked and t.slot.kind == "wait" and m.tag.turn == 0 and t.turn > 0
     and {
       m.tag.slot == t.slot, m.tag.cause == t.cause, m.tag.turn == t.turn or enriched,
@@ -73,7 +73,7 @@ module conditionClock {
     replaceMark(rows,slot,candidate)
   }
 
-  // 以毫秒核对阈值。原始整分钟保留给诊断，展示层按区间选单位，不拼接第二个耗时。
+
   type Time = { minutes: int, unit: str, amount: int }
   pure val hidden = { minutes: -1, unit: "", amount: 0 }
   pure def timing(k: str, since: int, now: int): Time = {
@@ -83,8 +83,8 @@ module conditionClock {
       unit: if (elapsed < hour) "minute" else if (elapsed < 2*day) "hour" else "day",
       amount: if (elapsed < hour) elapsed / minute else if (elapsed < 2*day) elapsed / hour else elapsed / day }
   }
-  // wall 为墙钟读数，mono 为本进程单调读数。now 只累计可核实的跨度。交接沿用已确认下界，
-  // 不跨进程比较单调读数，也不猜测回拨期间的停机时长。状态读取不产生任何时钟提交。
+
+
   type Book = {
     now: int, wall: int, mono: int, epoch: int, queued: int, latest: int, revision: int,
     active: Fact, rows: Ledger, boot: Mark, ticket: int, writer: int, saved: Fact
@@ -114,10 +114,10 @@ module conditionClock {
   }
   pure def observed(f: Fact): Fact = { ...fact(f.key), progress: f.progress }
   pure def boundary(t: Tag, now: int): Fact = { ...fact(t), progress: now }
-  // 其它槽的观测不改变当前扫描资格。若正观察该全局条件，结清也要废止旧扫描。
+
   pure def serviceFact(s: Book, f: Fact, present: bool): Book =
     if (s.active.key.slot == f.key.slot) {
-      // peek 只看见条件，gap 只缺证。正式重观测仍须落下起点或解除缺证，不能凭活动位跳过。
+
       if (present) {
         if (s.active.active and not(s.active.uncertain) and current(saved(s),s.active,s.now)) s
         else change(s,{ ...s.active, active: true, uncertain: false })
@@ -159,11 +159,11 @@ module conditionClock {
       active: if (t.slot.kind == "startup") { ...f, native: none, progress: s.now } else f }
     else if (e == "message") { ...s, queued: s.now, latest: s.now }
     else if (e == "capture") { ...s, ticket: s.revision, writer: s.epoch, saved: f }
-    // 允许异步巡检返回。在同一事务中复核资格和事实版本，不能覆盖后到的清除或另一代。
+
     else if (e == "callback") {
       if (s.ticket == s.revision and s.writer == s.epoch) write(s,s.saved) else s
     }
-    // 成员换代只清理成员自己的持久计时和启动核对，不能旋转安装目录的资格。
+
     else if (resets.contains(e) and a.kind == "global") { ...s, boot: none }
     else if (e == "leave") rotate(s,{ ...a, kind: "", group: 0, member: 0 })
     else if (e == "session") rotate(s,{ ...a, session: a.session+1 })
@@ -181,7 +181,7 @@ module conditionClock {
       else if (s.boot == none and a.kind != "") { ...s, boot: at(sample("startup").key,s.now) } else s
     }
     else if (e == "peek") { ...s, active: observed(f), revision: s.revision+1 }
-    // 原生来源只给墙钟时间。回拨未校准时不能拿它和已确认的单调时间做减法。
+
     else if (e == "native") { ...s, active: { ...observed(f),
       native: if (s.wall == s.now) at(t,s.wall-minute) else none }, revision: s.revision+1 }
     else if ((e == "legacy" or e == "legacyUnknown") and legacy.contains(t.slot.kind) and a.kind != "" and
@@ -226,7 +226,7 @@ module conditionClock {
   }
   action step = { nondet e = events.oneOf() take(e) }
 
-  // S2。枚举每个代次字段单独改变的反例、在有效时间段内的旧记录，以及缺失和越界。
+
   pure val foreign = Set({ ...pair, home: 2 },{ ...pair, kind: "room" },{ ...pair, member: 2 },
     { ...pair, peer: 2 },{ ...pair, group: 2 },{ ...pair, owner: "nxbridge" },{ ...pair, session: 2 },
     { ...pair, binding: 2 },{ ...pair, endpoint: 2 },{ ...pair, runtime: 2 })
@@ -295,8 +295,8 @@ module conditionClock {
       (e == "patrol") implies advance(b,"patrol") == b,
     }
   }
-  // L1。弱公平只要求稳定事实最终被巡检一次，且累计经过的时间达到门槛。
-  // 最后一次启动以后才计启动核对。其余时钟跨各类交接保留，不依赖展示面轮询。
+
+
   pure def eventuallyVisible(k: str, cut: str): bool = {
     val a = via(initial(k),["peek","status","doctor","mcp","hour"])
     val b = via(a,["patrol","before",cut])

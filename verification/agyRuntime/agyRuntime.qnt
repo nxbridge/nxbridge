@@ -1,7 +1,7 @@
-// M5a / A10、G3、G6、G14、G15。一个 AGY 托管成员，原始副本和之后到达的另一份副本。
-// 本机准备失败未提交轮次，不得把原连接报为离线。调用方看到的当前问题与历史失败分开计算。
-// 检查中的认证操作只做控制握手或接回原 SID，不发送 session/prompt。初建和工具关闭分别见
-// agyOpening 与 agyHeld。这里的 reopen 已包含原代退出证明与当前 SID 核对。
+
+
+
+
 module agyRuntime {
   pure val quiet = 300000
   pure val login = "agy_login_required"
@@ -18,14 +18,14 @@ module agyRuntime {
     now: int, epoch: int, probe: int, checks: int, auth: bool, binary: bool,
     pause: Pause, code: str, since: int, retryAt: int, failure: str, phase: str, failedAt: int,
     first: str, second: str, notice: str, senderCurrent: bool, secondNotice: str, secondCurrent: bool,
-    prompts: int, preflight: str, spent: bool, opening: int
+    prompts: int, preflight: str, spent: bool, opening: int, revoked: bool
   }
   pure def initial(host: str, ready: bool): Runtime = {
     host: host, enabled: true, current: true, paused: false, guard: "", sid: ready, live: ready,
     now: 0, epoch: 1, probe: -1, checks: 0, auth: true, binary: true, pause: clear,
     code: "", since: -1, retryAt: -1, failure: "", phase: "", failedAt: -1,
     first: "", second: "", notice: "", senderCurrent: true, secondNotice: "", secondCurrent: true,
-    prompts: 0, preflight: "", spent: false, opening: 0
+    prompts: 0, preflight: "", spent: false, opening: 0, revoked: false
   }
   pure val ready = initial("codex",true)
   pure val cold = initial("claude",false)
@@ -37,8 +37,8 @@ module agyRuntime {
   pure def active(s: Runtime): bool = s.current and s.enabled and not(s.paused)
   pure def idle(s: Runtime): bool = active(s) and not(sending(s)) and s.opening == 0 and s.guard == ""
   pure def eligible(s: Runtime): bool = idle(s) and s.probe == -1
-  // 只有当前故障确实是额度用尽时才提供重试。历史暂停到期不能拦住它，
-  // 而仍缺入口时要先核对本机程序，不能展示调用后无效果的 incident。
+
+
   pure def incident(s: Runtime): bool =
     eligible(s) and s.spent and not(s.live or s.sid or waiting(s) or authPending(s)) and
       s.code == empty and s.prompts == 0
@@ -50,8 +50,8 @@ module agyRuntime {
   pure def revise(s: Runtime): Runtime = { ...s, epoch: s.epoch+1, probe: -1 }
   pure def condition(s: Runtime, code: str, due: int): Runtime =
     { ...s, code: code, since: if (code == "") -1 else if (s.code == code) s.since else s.now, retryAt: due }
-  // 普通服务故障已经结算补建任务。暂停期间保留原来的自动等待，到期或解除才恢复额度提示。
-  // 只读到磁盘额度、认证尚待核验或启动前置条件缺失时，不能推断补建已经可以重试。
+
+
   pure def resumeSpent(s: Runtime): Runtime =
     if (s.spent and s.opening == 0 and s.pause.kind != "" and
         not(waiting(s) or authPending(s) or userFaults.contains(s.code))) condition(s,empty,-1)
@@ -76,7 +76,7 @@ module agyRuntime {
     val onset = if (code != login) -1 else if (repeat) s.pause.authSince else s.now
     val pause = if (kind == "") clear
       else { kind: kind, at: s.now, due: due, attempts: n, released: false, authSince: onset, needsLogin: explicit }
-    // 启动期间核验旧持有者、入口、插件或服务都可能失败。失败不证明登录已恢复。
+
     val pending = if (code != login and authPending(s))
       { ...s.pause, at: s.now, attempts: s.pause.attempts+1, due: s.now+delay(s.pause.attempts+1,s.pause.needsLogin) }
       else pause
@@ -89,9 +89,9 @@ module agyRuntime {
       else if (e == "configuredMissing") unavailable else e
     failed(s,code,"open",code == login)
   }
-  // opening 是提交时分配的房间任务编号。暂停或启停可以使探测失效，但不能移交正在执行的任务。
-  // 与 finally 一样，只释放回包所属的任务。结果是否能写入由原成员资格和当前启用状态另行判定。
-  // 暂停中仍可记录故障，不允许启动核验或重试。停用期间不采用回包，重新启用后须核对原代次。
+
+
+
   pure def finishOpen(s: Runtime, job: int, e: str): Runtime = {
     val done = { ...s, opening: 0 }
     if (job == 0 or job != s.opening) s
@@ -99,7 +99,7 @@ module agyRuntime {
     else if (not(s.enabled) or not(openFailures.contains(e))) condition(revise(done),unresolved,-1)
     else openFailure(done,e)
   }
-  // 不依赖异常名称判断连接状态。poll 和 retryHeld 的 catch 都必须重新核验调用代次。
+
   pure val preflights = Map("selectLaunch" -> unavailable, "prepareProfile" -> "agy_profile_unapplied",
     "render" -> "agy_render_unavailable", "retryHeld" -> "agy_disconnected")
   pure def preflight(s: Runtime, e: str): Runtime =
@@ -107,7 +107,7 @@ module agyRuntime {
     else condition(revise({ ...s, preflight: e }),preflights.get(e),s.now+5000)
   pure def send(s: Runtime): Runtime =
     if (not(eligible(s) and s.live and work(s) and s.binary and s.auth) or authPending(s) or waiting(s) or s.retryAt > s.now) s
-    else revise({ ...condition(s,"",-1), preflight: "", first: if (s.first == "accepted") "sending" else s.first,
+    else revise({ ...condition(s,"",-1), preflight: "", revoked: false, first: if (s.first == "accepted") "sending" else s.first,
       second: if (s.first != "accepted" and s.second == "accepted") "sending" else s.second, prompts: s.prompts+1 })
   pure val answers = Map("loginTurn" -> login, "temporaryAuth" -> login, "quota" -> "agy_quota",
     "refuse" -> refused, "proofRefusal" -> refused, "spend" -> "agy_spend_cap",
@@ -118,17 +118,20 @@ module agyRuntime {
     val result = if (Set("proofRefusal","success").contains(e)) "contextObserved"
       else if (code == refused) "refused" else "unknown"
     val first = s.first == "sending"
-    val notice = s.current and code != ""
+
+    val owner = s.current and s.enabled and not(s.revoked)
+    val notice = owner and code != ""
     val t = { ...s, first: if (first) result else s.first, second: if (first) s.second else result,
       notice: if (notice and first and s.senderCurrent) "pending" else s.notice,
       secondNotice: if (notice and not(first) and s.secondCurrent) "pending" else s.secondNotice }
     if (not(sending(s))) s
-    else if (not(s.current)) t
+
+    else if (not(owner) or e == "cancel") t
     else if (code == "") healthy(t)
     else failed(t,code,"turn",e == "loginTurn")
   }
 
-  // 到期本身不等于认证恢复。核验中前台接管、换代、旧探测成功和再次断流均不能清行。
+
   pure def poll(s: Runtime): Runtime =
     if (not(eligible(s))) s
     else if (authPending(s) and s.pause.due < 0)
@@ -136,9 +139,9 @@ module agyRuntime {
     else if (waiting(s)) s
     else if (authPending(s) or s.failure == unavailable and s.phase == "open")
       { ...s, probe: s.epoch, checks: s.checks+1 }
-    // 失败结果也可能晚于额度记录抵达。普通退避结束恢复原事故，前置阻断仍需同代核验。
+
     else if (s.spent) resumeSpent(s)
-    // 到点仅消费重试定时器。相同副本的准备错误需等准备成功、故障变化或工作消失才换起点。
+
     else if (s.retryAt >= 0 and s.retryAt <= s.now and work(s) and s.preflight != "")
       { ...s, retryAt: -1 }
     else if (s.retryAt >= 0 and (s.retryAt <= s.now or not(work(s) or s.sid)))
@@ -147,7 +150,7 @@ module agyRuntime {
   pure def checked(s: Runtime, epoch: int): Runtime =
     if (s.probe == -1 or s.probe != epoch or s.epoch != epoch or not(idle(s))) s
     else if (not(s.binary)) failed(s,unavailable,"open",false)
-    // 单纯缺入口只查本机。认证回包还要求同代旧持有者、插件和目录核验成功，不创建会话。
+
     else if (s.spent and not(authPending(s))) healthy(s)
     else if (not(s.auth)) failed(s,login,s.phase,s.pause.needsLogin)
     else healthy({ ...s, live: s.sid })
@@ -181,7 +184,8 @@ module agyRuntime {
       finishOpen(s,s.opening,e)
     else if (cuts.contains(e)) revise({ ...s, live: s.live and e != "reboot" })
     else if (blockers.contains(e)) revise({ ...s, current: false, notice: "", secondNotice: "" })
-    else if (e == "disabled" or e == "enabled") revise({ ...s, enabled: e == "enabled" })
+    else if (e == "disabled" or e == "enabled") revise({ ...s, enabled: e == "enabled",
+      revoked: s.revoked or (e == "disabled" and sending(s)) })
     else if (e == "pause" or e == "resume") revise({ ...s, paused: e == "pause" })
     else if (e == "clearGuard") revise({ ...s, guard: "" })
     else if (gates.contains(e)) revise({ ...s, guard: e })
@@ -201,24 +205,24 @@ module agyRuntime {
     else if (e == "installed") { ...s, binary: true }
     else if (e == "released" and not(authPending(s))) resumeSpent(revise({ ...s, pause: { ...s.pause, released: true } }))
     else if (not(active(s))) s
-    // 重新启用、换模型和耗尽重试后的额外授权本身没有认证成功或可执行文件已恢复的证据。
+
     else if (Set("retry","on").contains(e) and incident(s))
       healthy({ ...s, spent: false })
     else if ((e == "newModel" or e == "on" and s.sid) and s.pause.kind != "" and s.code == s.failure and
       s.failure != unavailable and not(authPending(s))) healthy(s)
-    // submitRetry 对应 agyOpening 的补建提交。执行中的房间任务持有额度，直到本代结果结算。
+
     else if (e == "submitRetry" and eligible(s) and s.binary and s.auth and
         not(s.live or s.sid or s.spent or waiting(s) or authPending(s)) and s.code == "")
       revise({ ...s, opening: s.epoch+1, spent: true })
-    // emptyUsed 只代表读到磁盘的 emptyRetryUsed，不能证明任务结束、登录或前置核验成功。
+
     else if (e == "emptyUsed" and not(s.live or s.sid))
       resumeSpent({ ...s, spent: true })
     else if (preflights.keys().contains(e)) preflight(s,e)
-    // 未单独展开提交步骤时，该事件代表本次同步启动或核验的失败。
+
     else if (not(s.live) and (eligible(s) or s.probe >= 0)) {
       if (openFailures.contains(e) and (s.binary or e == unavailable or e == "configuredMissing")) openFailure(s,e)
-      // adapter.openOwned 在核验同代、旧进程退出、插件和配置目录后才返回此错误。
-      // 本次资格不能替代尚未完成的认证核验。
+
+
       else if (e == empty and eligible(s) and not(s.sid or waiting(s) or authPending(s)) and s.binary)
         healthy({ ...s, spent: true })
       else s
@@ -307,8 +311,8 @@ module agyRuntime {
     advance(cold,"emptyUsed"),submitted,advance(submitted,"pause"),advance(submitted,"disabled"),
     path(cold,["first","loginOpen","emptyUsed","due",unresolved]),
     path(ready,["first","send","permission","second"]),advance(refusal,"quiet"),advance(authTurn,"disabled")))
-  // 低频巡检公平，期间服务连续可用、同一资格保留，认证核验最终返回。下一步只有真实的
-  // 核验完成才能解除认证。退避到期、状态读取和仅看见存活进程都不能替代它。
+
+
   pure def rank(s: Runtime): int =
     if (not(authPending(s))) 0 else if (s.pause.due < 0) 4 else if (waiting(s)) 3
     else if (s.probe < 0) 2 else 1
@@ -367,7 +371,9 @@ module agyRuntime {
     val sent = advance(queued,"send")
     val obsolete = path(sent,["senderLeft",e,"senderAck"])
     val late = path(sent,[e,"senderLeft","oldSender"])
-    obsolete.notice == "" and late.notice == "" and obsolete.first == late.first
+    val revoked = path(sent,["disabled","enabled",e])
+    obsolete.notice == "" and late.notice == "" and obsolete.first == late.first and
+      revoked.first == late.first and revoked.notice == "" and revoked.pause == clear and revoked.failure == ""
   }))
   run onsetTest = init("claude",true).expect(preflights.keys().forall(a => preflights.keys().forall(b => {
     val pair = path(queued,[a,"quiet","poll",b])
@@ -534,8 +540,8 @@ module agyRuntime {
     waiting(stuck) and stuck.first == "unknown" and stuck.second == "accepted" and open.second == "contextObserved"
       and open.first == stuck.first and open.prompts == 2
   }))
-  // 用旧代码的「只认 open 认证恢复」「先判断过期 pause」「保留 failure 就上报」
-  // 「跨代码复用起点」与「存在暂停记录就拒绝」分别构造反例。
+
+
   run counterexampleTest = init("codex",true).expect({
     val logged = path(authTurn,["signedIn","due","disconnect"])
     val absentCli = advance(missing,"due")
@@ -551,6 +557,10 @@ module agyRuntime {
       advance(refusal,"quiet").failure == refused and project(advance(refusal,"quiet")).problem == "",
     }
   })
+  run cancelledReplayTest = init("codex",true).then(take("first")).then(take("send")).then(take("cancel"))
+    .expect(state.first == "unknown" and state.notice == "pending" and state.phase == "")
+    .then(take("senderAck")).then(take("second")).then(take("send")).then(take("noOutput"))
+    .expect(state.second == "unknown" and state.secondNotice == "" and state.problem == "")
   run turnLoginReplayTest = init("codex",true).then(take("first")).then(take("send")).then(take("loginTurn"))
     .then(take("minute")).then(take("poll")).then(take("checked")).then(take("quiet"))
     .expect(state.owner == "user").then(take("signedIn")).then(take("poll")).then(take("checked"))

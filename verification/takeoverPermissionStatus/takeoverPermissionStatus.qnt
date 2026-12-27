@@ -1,5 +1,5 @@
-// 同一条持久选择的两个时钟。first 是本次差异第一次可见的时间，at 是当前状态的起点。
-// 门槛由投影计算，不能等下一次巡检修改数据库。生产回放中的 id 用首次出现的顺序编号。
+
+
 module takeoverPermissionStatus {
   type Fact = {now:int,id:int,phase:str,available:bool,first:int,at:int,detached:bool,retry:str}
   pure val start = 420000000
@@ -12,8 +12,8 @@ module takeoverPermissionStatus {
   pure def clear(s:Fact):Fact = { ...s,id:0,phase:"",available:false,first:0,at:0,detached:false,retry:"" }
   pure val retryable = Set("policy_unverified","restore_not_applied")
   pure def retrying(s:Fact):bool = retryable.contains(s.retry) and Set("restore_pending","restoring").contains(s.phase)
-  // written 为写回前的 settings.updated_at。checking/submitOffset 位于 choice 或 carry，
-  // flightFailed 表示旧版十秒后曾报失败但证明仍未到。已结清的 failed 不是未决意图。
+
+
   pure def migrate(s:Fact,written:int,submitAt:int):Fact = {
     val seed = if (written>0) written else s.now
     val intent = oldFlight.contains(s.phase) or flight(s)
@@ -40,12 +40,12 @@ module takeoverPermissionStatus {
   pure def advance(s:Fact,e:str):Fact =
     if (durations.keys().contains(e)) { ...s,now:s.now+durations.get(e) }
     else if (e=="restart" or e=="handoff") migrate(s,s.now,0)
-    // restore_pending 尚未发帧。submit 后可能已有原生效果，单凭转交请求不能清除。
+
     else if (e=="release") { if (flight(s)) s else clear(s) }
     else if (s.id==0) s
     else if (e=="detach") { if (flight(s)) { ...s,detached:true,retry:"" } else clear(s) }
     else if (flight(s)) {
-      // 配对换搭档后，确证未写入才能交回原选择，首次出现时间不变。
+
       if (e=="writerExited") clear(s)
       else if (e=="replacementNotApplied") { if (s.detached) clear(s) else change(s,"pending") }
       else if (e=="restore_not_applied" and s.available) {
@@ -62,8 +62,8 @@ module takeoverPermissionStatus {
     else if (s.phase=="failed" and e=="restore" and s.available and retryable.contains(s.retry))
       { ...s,phase:"restore_pending",at:s.now }
     else if (s.phase=="restore_pending" and e=="submit") { ...s,phase:"restoring",at:s.now }
-    // 写前核对已是原值，不会产生意图或暂缓。重新接管则撤销尚未提交的授权，
-    // 同一差异沿用原编号、首次时间和之前证实的失败，不能隐式再试或改回待决定。
+
+
     else if (s.phase=="restore_pending" and e=="alreadyOriginal") change(s,"restored")
     else if (s.phase=="restore_pending" and (e=="revoke" or e=="sameDifference")) {
       if (retrying(s)) { ...s,phase:"failed",at:s.now } else change(s,"pending")
@@ -73,22 +73,22 @@ module takeoverPermissionStatus {
     else if (s.phase=="failed" and e=="verified") change(s,"restored")
     else s
 
-  // choice 和 id 是 get、配对及房间模型共有的结构化事实。静默只影响用户行与 Mod。
-  // hint 指提示的用途。order 和 overlap 分别说明等待设置顺序、跨窗无法归因，不要求用户另开窗口。
-  // 分离的意图不公开旧选择、错误详情、原收件人和授权，仍要说明未决暂缓的下一步。
+
+
+
   type View = {id:int,choice:str,firstSeenAt:int,available:bool,held:bool,owner:str,priority:int,
     quiet:bool,since:int,hint:str,rows:int,bar:str,doctorError:bool}
   pure def project(s:Fact,mail:bool):View = {
     val info = s.phase=="pending"
     val unresolved = flight(s) and s.now-s.at>=gate
-    // 重新授权有新的自动处理时钟。上一次已证实的失败在新证据出现前仍占用同一行。
+
     val failure = s.phase=="failed" or unresolved or retrying(s)
     val auto = s.phase=="restore_pending" or (flight(s) and not(unresolved))
     val owner = if (failure) "user" else if (info or auto) "auto" else ""
     val quiet = if (info) s.now-s.first>=hour else not(failure) and auto and s.now-s.at<gate
     val hint = if (unresolved) "order" else if (retrying(s)) "retrying" else if (failure) "failed" else if (auto) s.phase
       else if (info) (if (s.available) "info" else "manual") else ""
-    // 暂缓和权限问题同源，即使自动行在静默期也不能回退到通用暂缓文案。
+
     val holdRow = mail and flight(s) and owner==""
     val rows = (if (owner!="" and not(quiet)) 1 else 0)+(if (holdRow) 1 else 0)
     {id:if (s.detached) 0 else s.id,choice:if (s.detached) "" else s.phase,
@@ -121,7 +121,7 @@ module takeoverPermissionStatus {
       Set("","restored","kept","superseded").contains(s.phase) implies (v.rows==0 and v.owner==""),
     }
   }
-  // 时钟单调推进且用户重新读取时，自动核对未收敛也只能出现一次核对建议。
+
   pure def progress(s:Fact):bool = {
     val later = advance(advance(s,"hour"),"handoff")
     val v = project(later,true)
@@ -132,8 +132,8 @@ module takeoverPermissionStatus {
       (s.phase=="failed") implies (v.rows==1 and project(advance(later,"keep"),true).rows==0),
     }
   }
-  // 只观察两个时间差分别落入哪个比较区间。每步先用实际毫秒数转移，再折叠成区间代表。
-  // 升级时 first 的回填可能晚于原意图，故两个时钟取完整笛卡尔积。
+
+
   pure val ages = Set(0,10000,299999,300000,3599999,3600000,3600001)
   pure def age(n:int):int =
     if (n<=0) 0 else if (n<=10000) 10000 else if (n<300000) 299999
@@ -174,8 +174,8 @@ module takeoverPermissionStatus {
         (Set("keep","verified","newChange","unavailable","release","detach").contains(e) or (e=="restore" and retryable.contains(s.retry))),
     }
   }
-  // windowChanged 表示一次独立开闭窗观测。只有先排空、再取得新基线，才能归因给新窗口。
-  // 如果原生效果可能跨窗，则保留原暂缓和时钟，核实前不提供反向恢复。accepted 是已接受的证据编号。
+
+
   type Book = {current:Fact,prior:Fact,accepted:int,ordered:bool,ambiguous:bool}
   pure def single(s:Fact):Book = {current:s,prior:clear(s),accepted:s.id,ordered:false,ambiguous:false}
   pure val oldProof = Set("oldVerified","oldFailed")
@@ -187,7 +187,7 @@ module takeoverPermissionStatus {
     val now = s.current
     val held = flight(now) or flight(s.prior)
     if (e=="release") { if (held) s else single(clear(now)) }
-    // 终局应答仅证实对应请求的队列顺序。原意图已结清后，迟到应答不能为现任请求背书。
+
     else if ((oldProof.contains(e) and flight(s.prior)) or (e=="currentOrder" and flight(now))) s.with("ordered",true)
     else if (e=="windowChanged" and flight(now)) {
       if (not(s.ordered)) s.with("ambiguous",true)
@@ -197,7 +197,7 @@ module takeoverPermissionStatus {
       }
     }
     else if (not(flight(s.prior))) {
-      // verified 等是原请求连同实况的完整结论。跨窗后不能再宣称是用户修改或原请求成功。
+
       val ambiguousResult = s.ambiguous and (resolved.contains(e) or (e=="freshRead" and s.ordered))
       val t = if (ambiguousResult) advance(now,"failure").with("available",false) else advance(now,e)
       { ...single(t),accepted:if (t.id>s.accepted) t.id else s.accepted,
@@ -205,7 +205,7 @@ module takeoverPermissionStatus {
     }
     else if ((e=="oldFreshRead" and s.ordered) or e=="oldWriterExited") { ...s,prior:clear(s.prior),ordered:false }
     else if (e=="detach") { ...single(s.prior),accepted:s.accepted,ordered:s.ordered }
-    // 现任可独立回答新选择，但在旧证据结清前不能提交第二个原生请求。
+
     else if (e=="submit" or e=="alreadyOriginal" or e=="policy_unverified" or e=="failure") s
     else {
       val fresh = if (e=="windowChanged") nextChoice(now,true) else advance(now,e)

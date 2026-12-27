@@ -159,7 +159,8 @@ export class WindowRecovery {
     return link?.sessionId===peer.sessionId&&link.home===home?link:undefined;
   }
   private scope(host:Peer['host'],cwd:string,home:string):Peer[]{
-    return this.store.peers().filter(peer=>peer.host===host&&(host==='claude'||peer.owner==='user')&&peer.sessionId&&['root','fork'].includes(peer.kind)&&sameDirectory(peer.cwd,cwd)&&
+    return this.store.peers(peer=>peer?.host===host&&(host==='claude'||peer.owner==='user')&&!!peer.sessionId&&['root','fork'].includes(peer.kind))
+      .filter(peer=>sameDirectory(peer.cwd,cwd)&&
       this.store.endpoints(peer.id).some(ep=>ep.configHome&&normalizedHome(ep.configHome)===home));
   }
   private predecessors(parents:readonly string[],scope:readonly Peer[],home:string):Peer[]{
@@ -329,13 +330,14 @@ export class WindowRecovery {
       return{sessionId:peer.sessionId!,transcripts:[...new Set(oldPaths)]};
     })):await codexRolloutForkParent(input);
     const joined=checkDestination(sources.values());if(joined)return joined;
-    const parents=[...new Set([...(saved?.parents??[]),...observation.parents])],scoped=scope();
-    const relevant=this.predecessors(parents,scoped.filter(peer=>peer.sessionId!==input.sessionId),home);
-    const candidates=relevant.flatMap(peer=>sources.get(peer.id)??[]);
+    const parents=[...new Set([...(saved?.parents??[]),...observation.parents])];
 
     if(before&&before.sessionId!==input.sessionId&&store.hasPairHistory(before.id))return;
+    if(!parents.length&&!observation.pending&&!observation.pathUnverified)return;
+    const scoped=parents.length?scope():[];
+    const relevant=this.predecessors(parents,scoped.filter(peer=>peer.sessionId!==input.sessionId),home);
+    const candidates=relevant.flatMap(peer=>sources.get(peer.id)??[]);
     if(!relevant.length&&!observation.pending&&!observation.pathUnverified){
-      if(!parents.length)return;
 
       if(scoped.some(peer=>peer.sessionId===input.sessionId&&store.cooperationFor(peer.id)))return;
       const peer=store.register(parents.length===1?{...input,kind:'fork',parentId:parents[0]}:input);
@@ -509,7 +511,7 @@ export class WindowRecovery {
       if(inherited&&inherited.sessionId!==input.sessionId&&this.continuation(inherited,window.configHome))
         throw new BridgeError('stale_context','原操作所属上下文已经改变。');
     }
-    const existing=known?.active?known.peerId:provisional?.peerId??this.store.peers().find(peer=>peer.host===input.host&&peer.sessionId===input.sessionId&&
+    const existing=known?.active?known.peerId:provisional?.peerId??this.store.peersForSession(input.host,input.sessionId).find(peer=>
       this.store.endpoints(peer.id).some(ep=>ep.pid===window.pid&&ep.procStart===window.procStart&&ep.configHome&&normalizedHome(ep.configHome)===window.configHome&&ep.address===endpoint.address))?.id;
     const membership=established?.membership??(existing?this.store.cooperationFor(existing):undefined);
     const destination=established?.peer??(existing?this.store.getPeer(existing):undefined);

@@ -1,3 +1,4 @@
+import {embeddedSource} from "../../shared/embedded-source.js";
 import assert from 'node:assert/strict';
 import {existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -15,7 +16,7 @@ import {registration} from './registration.js';
 import {FakeAdapter} from './fake-adapter.js';
 import {temporaryDirectory} from './temporary.js';
 
-const source=String.raw`
+const source=                                 embeddedSource("javascript", `
 import {createInterface} from 'node:readline';
 import {spawn} from 'node:child_process';
 import {appendFileSync,existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
@@ -24,25 +25,25 @@ const [log,control]=process.argv.slice(2),sid='saved-field-session';
 const children=[];
 const keep=child=>{children.push(child);return child;};
 let model='gemini-a',promptId;
-const send=value=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...value})+'\n');
+const send=value=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...value})+'\\n');
 const options=()=>[{id:'model',category:'model',type:'select',currentValue:model,options:[{value:'gemini-a',name:'A'},{value:'gemini-b',name:'B'}]},
   {id:'thought_level',category:'thought_level',type:'select',currentValue:'high',options:[{value:'high',name:'High'}]}];
 const update=(sessionUpdate,fields)=>send({method:'session/update',params:{sessionId:sid,update:{sessionUpdate,...fields}}});
 let step=0,opening;
 function transcript(row){
   const root=path.join(process.env.HOME,'.gemini','antigravity-cli','brain',sid,'.system_generated','logs');
-  mkdirSync(root,{recursive:true});appendFileSync(path.join(root,'transcript.jsonl'),JSON.stringify({step_index:++step,...row})+'\n');
+  mkdirSync(root,{recursive:true});appendFileSync(path.join(root,'transcript.jsonl'),JSON.stringify({step_index:++step,...row})+'\\n');
 }
 createInterface({input:process.stdin}).on('close',()=>{for(const child of children)child.stdin?.end();}).on('line',line=>{
   const req=JSON.parse(line),reply=result=>send({id:req.id,result}),mode=JSON.parse(readFileSync(control,'utf8')).mode;
-  appendFileSync(log,JSON.stringify({method:req.method,params:req.params,id:req.id,result:req.result,pid:process.pid})+'\n');
+  appendFileSync(log,JSON.stringify({method:req.method,params:req.params,id:req.id,result:req.result,pid:process.pid})+'\\n');
   if(req.method==='_launchOptions')return reply({args:process.argv.slice(4),fixture:process.env.AGY_FIXTURE});
   if(req.method==='initialize'&&mode==='wait-init')return;
   if(req.method==='initialize'){reply({protocolVersion:1,...(mode==='authenticated'?{authenticated:true}:{}),
     agentCapabilities:{loadSession:true,sessionCapabilities:{resume:{},...(mode==='no-close'?{}:{close:{}})}}});return;}
   if(['session/new','session/resume','session/load'].includes(req.method)){
     if(mode==='controlled'){opening=req.id;return;}
-    if(mode==='auth-after-new'){process.stderr.write('Authentication required\n');process.exit(7);}
+    if(mode==='auth-after-new'){process.stderr.write('Authentication required\\n');process.exit(7);}
     if(mode==='login-open'){send({id:req.id,error:{code:-32000,data:{authMethods:[{id:'oauth'}]}}});return;}
     if(mode==='auth-open'||mode==='spend-open'){
       send({id:req.id,error:{code:-32000,data:{status:mode==='auth-open'?'UNAUTHENTICATED':'INSUFFICIENT_QUOTA'}}});return;
@@ -55,7 +56,7 @@ createInterface({input:process.stdin}).on('close',()=>{for(const child of childr
     else if(req.params.reject)send({id:opening,error:{code:-32602}});
     else{
       const frame=JSON.stringify({jsonrpc:'2.0',id:opening,result:{sessionId:sid,configOptions:options()}});
-      process.stdout.write(frame+'\n'+(req.params.disconnect?'!\n':''));
+      process.stdout.write(frame+'\\n'+(req.params.disconnect?'!\\n':''));
     }
     return;
   }
@@ -72,7 +73,7 @@ createInterface({input:process.stdin}).on('close',()=>{for(const child of childr
     }
     if(mode==='login-turn'){send({id:req.id,error:{code:-32000,data:{authMethods:[{id:'oauth'}]}}});return;}
     if(mode==='busy'||mode==='no-close'||mode==='controlled')return;
-    const texts=req.params.prompt.filter(block=>block.type==='text').map(block=>block.text),content=texts.join('\n');
+    const texts=req.params.prompt.filter(block=>block.type==='text').map(block=>block.text),content=texts.join('\\n');
     if(mode==='notice-permissions'&&content.includes('group-health:')){
       send({id:'notice-permission',method:'session/request_permission',params:{sessionId:sid,
         toolCall:{toolCallId:'notice-tool',title:'尝试申请',status:'pending'},options:[{optionId:'allow',kind:'allow_once',name:'Allow'},{optionId:'reject',kind:'reject_once',name:'Reject'}]}});
@@ -125,13 +126,13 @@ createInterface({input:process.stdin}).on('close',()=>{for(const child of childr
   if(req.method==='_hook'){
     const dir=process.argv[process.argv.indexOf('--add-dir')+1],agents=path.join(dir,'.agents');
     if(req.params.kind==='nested'){
-      // 完整继承真正 ACP 的启动参数和 bundle，先于真正宿主的首次钩子。
+
       const nested=keep(spawn(process.execPath,process.argv.slice(1),{stdio:['pipe','pipe','ignore'],windowsHide:true}));
       nested.stdout.once('data',chunk=>reply(JSON.parse(chunk.toString()).result));
-      nested.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'_hook',params:{kind:'direct'}})+'\n');return;
+      nested.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'_hook',params:{kind:'direct'}})+'\\n');return;
     }
     const command=process.platform==='win32'?'cmd':process.env.FIELD_HOOK_NODE;
-    const args=process.platform==='win32'?['/s','/c','.\\hook.cmd']:[path.join(agents,'hook.mjs')];
+    const args=process.platform==='win32'?['/s','/c','.\\\\hook.cmd']:[path.join(agents,'hook.mjs')];
     if(req.params.kind==='tool'){
       const code='const {spawn}=require("node:child_process");const c=spawn('+JSON.stringify(command)+','+JSON.stringify(args)+
         ',{cwd:'+JSON.stringify(agents)+',stdio:["pipe","pipe","ignore"],windowsHide:true});c.stdout.pipe(process.stdout);process.stdin.on("end",()=>c.stdin.end());process.stdin.resume();';
@@ -142,7 +143,7 @@ createInterface({input:process.stdin}).on('close',()=>{for(const child of childr
     child.stdout.once('data',chunk=>reply({pid:Number(chunk.toString().trim())}));return;
   }
 });
-`;
+`);
 
 export async function until(condition:()=>boolean,timeout=6000):Promise<void>{
   const deadline=Date.now()+timeout;

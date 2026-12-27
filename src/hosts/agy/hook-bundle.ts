@@ -239,6 +239,17 @@ export function matchesOfficialHookShell(
   return argv[1]==='-c'&&argv[2]===bundle.hookCommand;
 }
 
+function pinnedDirectory(rawRoot:string,realRoot:string,stat:BigIntStats):AgyTranscriptRoot{
+  return{rawRoot,realRoot,dev:stat.dev,ino:stat.ino,
+    ...(process.platform==='linux'&&stat.birthtimeNs>0n?{birthtimeNs:stat.birthtimeNs}:{})};
+}
+
+
+export function samePinnedDirectory(pin:AgyTranscriptRoot,current:Pick<AgyTranscriptRoot,'dev'|'ino'|'birthtimeNs'>):boolean{
+  return (pin.dev===undefined||pin.dev===current.dev)&&(pin.ino===undefined||pin.ino===current.ino)&&
+    (pin.birthtimeNs===undefined||pin.birthtimeNs===current.birthtimeNs);
+}
+
 
 export function pinAgyTranscriptRoot(rawPath:string):AgyTranscriptRoot{
   const rawRoot=path.resolve(rawPath);
@@ -259,7 +270,7 @@ export function pinAgyTranscriptRoot(rawPath:string):AgyTranscriptRoot{
   const realRoot=tail.length?path.join(realBase,...tail):realBase;
   try{
     const stat=statSync(realRoot,{bigint:true});
-    if(stat.isDirectory())return{rawRoot,realRoot,dev:stat.dev,ino:stat.ino};
+    if(stat.isDirectory())return pinnedDirectory(rawRoot,realRoot,stat);
   }catch{}
   return{rawRoot,realRoot};
 }
@@ -271,9 +282,7 @@ export function refreshPinnedTranscriptRoot(pin:AgyTranscriptRoot):AgyTranscript
     const currentReal=realpathSync.native(pin.rawRoot);
     if(!samePath(currentReal,pin.realRoot))return pin;
     const stat=lstatSync(pin.realRoot,{bigint:true});
-    if(stat.isDirectory()&&!stat.isSymbolicLink()){
-      return{rawRoot:pin.rawRoot,realRoot:pin.realRoot,dev:stat.dev,ino:stat.ino};
-    }
+    if(stat.isDirectory())return pinnedDirectory(pin.rawRoot,pin.realRoot,stat);
   }catch{}
   return pin;
 }
@@ -445,14 +454,13 @@ function isRealDirectory(dir:string):boolean{
 
 const samePathSegment=(a:string,b:string)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 
-function verifyPinnedRoot(pin:AgyTranscriptRoot,candidateRoot:string):boolean{
+export function verifyPinnedRoot(pin:AgyTranscriptRoot,candidateRoot=pin.rawRoot):boolean{
   const usesReal=samePath(candidateRoot,pin.realRoot);
   const usesAlias=samePath(candidateRoot,pin.rawRoot);
   if(!usesReal&&!usesAlias)return false;
   try{
     const rootStat=lstatSync(pin.realRoot,{bigint:true});
-    if(!rootStat.isDirectory()||rootStat.isSymbolicLink())return false;
-    if(pin.dev!==undefined&&pin.ino!==undefined&&(rootStat.dev!==pin.dev||rootStat.ino!==pin.ino))return false;
+    if(!rootStat.isDirectory()||!samePinnedDirectory(pin,rootStat))return false;
     if(!samePath(realpathSync.native(pin.realRoot),pin.realRoot))return false;
     if(!usesReal&&!samePath(realpathSync.native(pin.rawRoot),pin.realRoot))return false;
     return true;
@@ -790,8 +798,8 @@ function consumeTranscriptChunk(fd:number,cursor:AgyTranscriptCursor,toRead:numb
   cursor.offset+=bytesRead;
   if(cursor.retainBatchIds)cursor.boundary=Buffer.from(buffer.subarray(Math.max(0,bytesRead-128),bytesRead));
 
-  const text=cursor.remainder+(cursor.decoder??=new StringDecoder('utf8')).write(buffer.subarray(0,bytesRead));
-  const lines=text.split('\n');
+  const lines=(cursor.decoder??=new StringDecoder('utf8')).write(buffer.subarray(0,bytesRead)).split('\n');
+  lines[0]=cursor.remainder+lines[0];
   cursor.remainder=lines.pop()??'';
   for(const line of lines){if(line)parseTranscriptLine(line,cursor,false);}
   return bytesRead;
@@ -929,7 +937,7 @@ export function agyInvocationEnded(anchor:AgyInvocationAnchor,sessionId:string,r
 
   if(!file){
     const stat=lstatSync(root.realRoot,{bigint:true,throwIfNoEntry:false});
-    if(stat&&(stat.isSymbolicLink()||root.dev!==undefined&&stat.dev!==root.dev||root.ino!==undefined&&stat.ino!==root.ino))return'invalid';
+    if(stat&&(!stat.isDirectory()||!samePinnedDirectory(root,stat)))return'invalid';
     return;
   }
   if(file!==anchor.file)return'invalid';

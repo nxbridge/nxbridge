@@ -1,6 +1,6 @@
 module roomProvider {
-  // 原生入口已过滤错会话、旧订阅和重放开轮。失败后另一次真实开轮才有资格报告新文字。
-  // 甲乙是故障时另两位成员，旁观新成员和本人无读取资格。读表示摘要实际进入返回结果。
+
+
   type Record = {phase:str,open:bool,retry:bool,fresh:bool,a:bool,b:bool}
   pure val blank = {phase:"idle",open:false,retry:false,fresh:false,a:false,b:false}
   pure val failure = {phase:"failed",open:false,retry:false,fresh:false,a:true,b:true}

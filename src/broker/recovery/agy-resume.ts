@@ -1,7 +1,7 @@
 import {isDeepStrictEqual} from 'node:util';
 import type {AgyMemberScope,AgyRoute} from '../../hosts/agy/contracts.js';
-import {pinAgyTranscriptRoot} from '../../hosts/agy/hook-bundle.js';
-import {AgyRuntimeRecords,scopeKey,type AgyRuntimeRecord} from '../../hosts/agy/runtime-record.js';
+import {pinAgyTranscriptRoot,samePinnedDirectory} from '../../hosts/agy/hook-bundle.js';
+import {AgyRuntimeRecords,decodeTranscriptRoot,scopeKey,type AgyRuntimeRecord} from '../../hosts/agy/runtime-record.js';
 import {BridgeError} from '../../shared/errors.js';
 import {sameDirectory} from '../../shared/files.js';
 import type {Store} from '../../storage/store.js';
@@ -55,12 +55,11 @@ function original(store:Store,home:string,lease:Takeover,peer:Peer,detached=fals
     peer.id!==peerId||peer.host!=='agy'||peer.owner!=='nxbridge'||peer.sessionId!==sessionId||
     !membershipId||(detached?!!seat||!current.detached:seat?.kind!=='room'||seat.id!==lease.pairId||seat.membershipId!==membershipId))throw changed();
   const scope={memberId:peerId,roomId:lease.pairId,membershipId};
-  const record=new AgyRuntimeRecords(home).get(scope),root=record?.transcriptRoot;
+  const record=new AgyRuntimeRecords(home).get(scope),root=decodeTranscriptRoot(record?.transcriptRoot);
   if(!record?.process||record.sessionId!==sessionId||!sameDirectory(record.cwd,peer.cwd)||!root||
     !sameDirectory(root.realRoot,agy.configHome)||pendingAgyEffects(store,scope))throw changed();
   const pin=pinAgyTranscriptRoot(root.rawRoot);
-  if(!sameDirectory(pin.realRoot,root.realRoot)||root.dev!==undefined&&pin.dev?.toString()!==root.dev||
-    root.ino!==undefined&&pin.ino?.toString()!==root.ino)throw changed();
+  if(!sameDirectory(pin.realRoot,root.realRoot)||!samePinnedDirectory(root,pin))throw changed();
 
   const binding=store.bindings.current(peerId),endpoints=store.endpoints(peerId);
   const {endpointEpoch,bindingEpoch}=agy;

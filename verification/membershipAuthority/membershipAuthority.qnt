@@ -1,5 +1,5 @@
-// 跟踪一个原生用户窗口的原配对资格和另一方。资格标签指相对原资格的新旧关系，
-// 每次重新加入都产生新编号。历史可核对，只有当前资格能投递。回执细节见 recipientDelivery。
+
+
 module membershipAuthority {
   type Roster = { kind:str, seat:str, frozen:bool, off:bool, proof:str, issue:str }
   pure val initial = {kind:"pair",seat:"original",frozen:false,off:false,proof:"none",issue:"none"}
@@ -31,10 +31,10 @@ module membershipAuthority {
     else if (e=="lost" and not(s.off) and s.proof=="sending") s.with("proof","unknown")
     else if (e=="retire" and original(s) and not(s.off or (pair and s.frozen)) and s.proof=="unknown") s.with("proof","retired")
     else if (e=="receipt" and not(s.off) and inFlight.contains(s.proof)) s.with("proof","observed")
-    // 此处只表示已获准的提交。待定选择、来源不明和原截止时间由 membershipPromotion 单独验证。
+
     else if (pair and runnable(s) and s.proof!="sending" and
       (e=="joinThird" or (e=="autoPromote" and s.proof!="unknown"))) promote(s)
-    // 归档旧配对保留两侧资格供恢复；普通房间离房则终止该资格。
+
     else if (pair and e=="unpair") detach(s).with("kind","restorable")
     else if (e=="restore" and s.kind=="restorable" and s.seat=="original") s.with("kind","pair")
     else if (room and not(vacant) and e=="leave") detach(s).with("seat","empty")

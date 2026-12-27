@@ -1,5 +1,5 @@
 module roomRetry {
-  // 一份原副本对应一条独立提醒。配对期间的人工重排交给 pairDelivery，升房不清除限制。
+
   type Copy = { transport:str, gate:str, pair:bool, paused:bool, disabled:bool, notice:str }
   pure val targets = Set("unknown","refused")
   pure val inaccessible = Set("rejoin","cancelled","missing","unbound","deferred")
@@ -16,7 +16,7 @@ module roomRetry {
     not(s.pair or s.paused or s.disabled)
   pure def revoked(s:Copy): bool = s.gate != "ready" or not(targets.contains(s.transport))
   pure def update(s:Copy,e:str): Copy = {
-    // late 是原件的有效正向证明。主动读取还需有权且能取得原文，暂停只限制主动投递。
+
     val settled = e == "late" or (e == "read" and readable(s))
     val after = { ...s, pair:s.pair and e != "promote",
       paused:e == "pause" or s.paused and e != "resume",
@@ -26,8 +26,8 @@ module roomRetry {
       transport:if (settled) "contextObserved" else if (s.transport == "unknown" and e == "lateQueued") "runtimeQueued"
         else if (s.transport == "unknown" and e == "lateHeld") "held"
         else if (Set("unknown","runtimeQueued","held").contains(s.transport) and e == "lateRefused") "refused" else s.transport }
-    // restart 指没有仍可核验的受托端。进展只考虑已满足正常宿主限次和空闲门槛的情况。
-    // reserve 和开轮预约均在原生提交边界核验。已完成的外部效果可以迟到补证，未提交则退回。
+
+
     val n =
       if (e == "manual" and s.notice == "none" and allowed(s)) "pending"
       else if (e == "reserve" and s.notice == "pending" and allowed(s)) "reserved"
@@ -62,7 +62,7 @@ module roomRetry {
   pure val bits = Set(false,true)
   pure val copies = tuples(transports,gates,bits,bits,bits,phases)
     .map(((d,g,p,a,b,n)) => {transport:d,gate:g,pair:p,paused:a,disabled:b,notice:n}).filter(consistent)
-  // Codex 指针先唤醒再领取。只有直投注入的原生正向回执允许续跑，普通取件不会再开一轮。
+
   type Frame = { copy:Copy, wake:str }
   pure val signals = Set("pointer","continue","signalUnsent","signalSent","signalUnknown","restart","injected")
   pure def advance(f:Frame,e:str): Frame = {

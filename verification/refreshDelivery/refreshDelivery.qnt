@@ -1,20 +1,20 @@
-// 维护重启按每个收件资格和原生线程分别取证，全组通过才允许提交停止。
-// 一个实例表示一条可能阻塞的记录。other 表示同宿主其余工作的合取结果。
-// 每个记录名事件代表读入一个新快照，none 只在外部确认证据解除后输入。changed 撤销同编号旧尝试的证明。
-// history 是完整且匹配的缺席证明；receipt 是已注入但还需要续跑，terminal 是指定轮次的终态。缺少可核验编号的失败请求不由超时放行。
-// priorAbsent 只在完整原生加载清单排除原会话且原始领取可归属时成立。退役须为同次持久证明。
-// quiet 表示待刷新达到五分钟，清除阻塞的动作来自外部事实变化，不假设时间流逝会令工作结束。
+
+
+
+
+
+
 module refreshDelivery {
   type Gate = { recordKind:str, other:str, proof:str, aged:bool, stopped:bool }
-  // unsent 是根会话从未提交的本地副本（包括旁观积压）。原生队列和子代理工作仍是硬阻挡。
-  // partial 是只找到调用或输出的一半，撤销内存预约不会使其成为历史缺席证明。
+
+
   pure val items = Set("none","unsent","attempted","partial","parkedPartial","sending","hiddenSending","held","archivedHeld","unknown","retired","prior","unattributed",
     "direct","continuation","wake","retryWake","uncertainWake","childCopy","priorWake","orphanWake")
   pure val others = Set("idle","active","queue","submitting","child","handoff","replaced")
   pure val evidence = Set("history","terminal","priorAbsent","priorExit")
-  // 原端点仍有记录时可低频复核退出。缺失原端点时定时器不能产生新证据，等预约或归属变化。
+
   pure val events = items.union(others).union(evidence).union(Set("quiet","receipt","continued","stop","park","changed","reopen","hidden","timeout","oldResult","probe","recheck"))
-  // 自动刷新须有完整的缺席证明。独立的原会话重启只退役未知尝试，不确认送达或重投。
+
   pure def retireOnly(kind:str,complete:bool,idle:bool,same:bool):bool =
     Set("unknown","partial","parkedPartial").contains(kind) and complete and idle and same
   pure val initial = {recordKind:"none",other:"idle",proof:"none",aged:false,stopped:false}
@@ -84,7 +84,7 @@ module refreshDelivery {
       (s.stopped or (e!="stop" and not(s.stopped))) implies t.stopped==s.stopped,
     }
   }
-  // 枚举全部可达的证据组合，验证初值、转移闭包及安全性。每个可用证明都有成功路径。
+
   pure val states = items.map(recordKind=>others.map(other=>Set(true,false).map(aged=>{
     val base = {recordKind:recordKind,other:other,aged:aged,proof:"none",stopped:false}
     val checked = if (other=="idle" and evidence.contains(need(recordKind))) base.with("proof",need(recordKind)) else base

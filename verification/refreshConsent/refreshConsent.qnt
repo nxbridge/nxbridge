@@ -1,17 +1,17 @@
-// 用户只接受状态行中列出的同次不确定结果。令牌绑定完整事实，更新后的事实必须重新展示。
-// 每个实例代表一个托管后台，外部空闲、队列、工作负载和权限由原生提交门禁同时证明。
-// accepted 表示已明确接受风险，不是已送达；unknown 永远不改写为已读或可重发。
-// 拒绝、取消和进程交接不触发重试。停止提交后只走同会话恢复路径。
+
+
+
+
 module refreshConsent {
-  // 选定一次展示的令牌和一个请求作观察对象。令牌与请求各自的等价类独立，
-  // 过期令牌可以在下一次展示后抵达，已撤销的请求也可以在新请求登记后提交。
-  // hard 独立于消息和唤醒，idle 代表整组都已空闲。通知位 1、2 代表两位原发送人。
+
+
+
   type State = {phase:str,kind:str,hard:bool,origins:int,notice:int}
   pure val initial = {phase:"waiting",kind:"none",hard:false,origins:3,notice:0}
   pure val kinds = Set("none","unknown","continuation","wake","mixed")
   pure val blockers = Set("sending","queued","child","held","unsentContinuation","work","busy","permissions","question","untrusted","window")
-  // 轮询时间、没有新证据的巡检、根会话尚未尝试的本地积压都不改变用户看到的风险。
-  // recheck 表示低频核验再次返回同一风险，期间原授权仍绑定同一份证据，不允许并行提交。
+
+
   pure val stale = Set("poll","backlog","patrol","recheck","oldFailure","oldUser","oldSubmit","oldComplete","wrong","partner","auto","retry","probeError")
   pure val changed = Set("change","join","receipt")
   pure val events = kinds.union(blockers).union(stale).union(changed).union(Set("fail","show","user","submit",
@@ -30,7 +30,7 @@ module refreshConsent {
     }
     else if (s.phase=="committing" and Set("restart","handoff","lost").contains(e)) s.with("phase","interrupted")
     else if (s.phase=="committing" or s.phase=="interrupted") {
-      // 结果丢失时仍记录新的阻挡。任何事实变化都禁止旧命令提交，解除占用需原请求的否定证明。
+
       if (e=="verified") s.with("phase","superseded")
       else if (e=="intact" or e=="beforeStop") revoke(s)
       else if (blockers.contains(e)) s.with("phase","interrupted").with("hard",true)

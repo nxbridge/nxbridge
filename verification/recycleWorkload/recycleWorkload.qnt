@@ -1,5 +1,5 @@
-// M4b / X12、G10。一个专用后台 Codex，观察一个收件窗口。
-// 对操作系统和原生 RPC 只取证据，停止、启动、恢复均以持久化提交为边界。
+
+
 module recycleWorkload {
   pure val start = 1000000
   pure val quietMs = 300000
@@ -8,15 +8,15 @@ module recycleWorkload {
   pure val times = Map("before" -> 299999, "ms" -> 1, "delay" -> 300000, "rewind" -> -600000)
   pure val scopes = Set("pair", "room")
 
-  // X12。输入是 runtime-workload 在一个有界快照中取得的原子证明。node 是
-  // 一个候选进程及其到原生根的路径。容器可为 Job 或 POSIX 组，group 是独立
-  // POSIX 组。groupOK 含组长、会话与全组父链；发出停止信号前还要独立复核。
-  // exact 含真实映像和完整参数。helper 的 deletedPair 仅指内核证明同包的两个旧文件。
+
+
+
+
   type Generation = { pid: int, birth: int }
   type Group = { leader: Generation, session: int }
   type Member = { id: Generation, group: Group }
   pure val mcpGroup = { leader: { pid: 10, birth: 1 }, session: 1 }
-  // role 只取候选进程的映像角色，与证明来源 root 无关。
+
   type Node = { id: Generation, role: str, root: str, image: str, exact: bool, declaration: str, path: str,
     tree: str, lineage: bool, current: bool, groupOK: bool, group: Group }
   pure val direct = { id: { pid: 8, birth: 1 }, role: "node", root: "configured", image: "executable", exact: true,
@@ -32,9 +32,9 @@ module recycleWorkload {
   pure val reused = { ...tool, id: { pid: 11, birth: 2 } }
   pure val console = { ...direct, root: "console", image: "system", tree: "jobConsole" }
 
-  // 脚本由原生 PATH 或启动时保存的环境解析。literal 表示无需解析的直接命令，
-  // 旧证明仍需命令名、映像和参数完全匹配。installed 要求原生清单启用、
-  // 版本目录内的同名清单以及目录内的声明。禁止拿协调器 PATH 或遍历缓存凑证据。
+
+
+
   pure def rootProof(p: Node): bool = {
     val configured = (p.root == "configured" and p.declaration == "enabled") or
       (p.root == "plugin" and p.declaration == "installed")
@@ -49,8 +49,8 @@ module recycleWorkload {
        else pathOK and rootProof(p))
   }
 
-  // family 标识已载入线程及父链。原生根、全部子代理、待决控制工作都要在进程
-  // 核验前后证明空闲。轮次仍在运行或读不全时，确认中断也不能豁免 MCP 后代。
+
+
   type Threads = { root: str, child: str, queue: str, family: int, turn: int, progress: str }
   pure val idle = { root: "idle", child: "idle", queue: "idle", family: 1, turn: 1, progress: "idle" }
   pure val active = { ...idle, root: "active" }
@@ -94,13 +94,13 @@ module recycleWorkload {
     "noHistory" -> nativeGap, "noCensus" -> partial
   )
 
-  // 排空资格和工作豁免分开。忙时即使有完整 MCP 证明，成员仍保留在工作与审批范围。
-  // 原容器内的基础进程可由容器一并证明退出，独立组则须跨原生退出追踪到最后一名成员。
+
+
   type Holders = { pinned: Set[Generation], inside: Set[Generation], verified: Set[Member], groups: Set[Group] }
   pure val noHolders: Holders = { pinned: Set(), inside: Set(), verified: Set(), groups: Set() }
   pure def observed(a: Sample): Set[Node] = a.nodes.foldl(Set(), (acc,p) => acc.union(Set(p)))
-  // 取证前未证明线程全空闲时，只认与配置或插件声明精确匹配的命令。
-  // helper 和 bridge 表示仅有同包或运行登记证明，不能为忙时的独立组提供等待资格。
+
+
   pure def independent(before: Threads, p: Node): bool =
     p.tree == "group" and infrastructure(p) and
       (values(before) == Set("idle") or Set("configured","plugin").contains(p.root))
@@ -111,21 +111,21 @@ module recycleWorkload {
     val captured = scans.map(a => members(a)).flatten()
     val unattested = scans.map(a => identities(a)).flatten()
     val pinned = unattested.union(captured.map(m => m.id))
-    // 同轮多次读取及跨轮取证均不能抹去离组的反证。只在最后一轮出现的内部代次也必须核销。
+
     val inside = pinned.filter(id => rows.forall(p =>
       p.id != id or (p.current and Set("root","child").contains(p.tree))))
-    // 独立组没有监督容器兜底。三轮都要看见同一个成员代次、组长代次及会话。
+
     val consistent = captured.filter(m => scans.forall(a => members(a).contains(m) and
       observed(a).forall(p => p.id != m.id or (independent(a.before,p) and p.group == m.group))))
-    // 未分类成员还须有组长本人的跨轮证明。空闲时已豁免的独立组沿用原来的退出核验。
+
     val verified = consistent.filter(m => not(unattested.contains(m.id)) or
       consistent.contains({ id: m.group.leader, group: m.group }))
     { pinned: pinned, inside: inside, verified: verified, groups: captured.map(m => m.group) }
   }
-  // 对最后一轮已核实的组重新读取完整清单。成员可退出，换组、换代或新增成员必须重新取证。
+
   pure def rechecked(last: Sample, finalRead: Sample): bool = {
     val saved = members(last)
-    // 只复查已捕获的组号及成员代次。其他组的工作仍由 pin 保留，不能借此取得组证明。
+
     val watched = observed(finalRead).filter(p => saved.exists(m => m.id == p.id or
       (p.tree == "group" and p.group.leader.pid == m.group.leader.pid)))
     saved == Set() or (finalRead.complete and
@@ -133,8 +133,8 @@ module recycleWorkload {
       saved.forall(m => watched.exists(p => p.id == m.group.leader and p.group == m.group)))
   }
 
-  // 按 restart 的允许表构造正例，独立改变各个必要证明。包括不确定工作与真实
-  // 工作混合的快照。即使每个剩余进程都是基础进程，缺失的线程证据也不能补全。
+
+
   pure val sources = Set(helper, { ...helper, image: "deletedPair" }, bridge, direct, plugin)
   pure val validPaths = Set("root", "child", "group")
   pure def parity(p: Node): bool = {
@@ -155,15 +155,15 @@ module recycleWorkload {
     }
   }
 
-  // 一个 incident、一次停止尝试。既有的硬门槛（所有权、成员、原生代次、
-  // 原设置、审批和跨事故额度）必须仍允许执行。这里不模拟批准中断后的强制重试。
-  // 用 held.paused.phase 归一化已提交但结果未知的阶段。results 只统计已提交的结果事务。
-  // 工作角色、原设置、原生代次、线程和进展组成决定，PID 只用于保留退休证据。
+
+
+
+
   type Facts = { generation: int, profile: int, native: Threads, roles: Set[str] }
   pure def facts(a: Sample): Facts = {
     generation: a.generation, profile: a.profile, native: a.before,
     roles: unverified(a).foldl(Set(), (acc,p) => acc.union(Set(p.role))) }
-  // 旧确认不依附于当前搭档。工作事实相同，仍要逐项核对原请求者和两端的成员资格。
+
   type Authority = { incident: int, member: int, requester: int, session: int, seat: int }
   pure val owner = { incident: 1, member: 1, requester: 1, session: 1, seat: 1 }
   type Op = { now: int, scope: str, liveKind: str, detached: bool, phase: str, since: int,
@@ -191,7 +191,7 @@ module recycleWorkload {
       faults: if (consentHeld.contains(phase)) s.faults else 0,
       faultAt: if (consentHeld.contains(phase)) s.faultAt else -1 }
   }
-  // 普通取证失败在确认前也计数。清单暂缺既不消耗次数，也不重置前一类失败的期限。
+
   pure def failedObservation(s: Op, accept: bool): Op = {
     val failed = { ...s, faults: s.faults+1, faultAt: if (s.faultAt < 0) s.now else s.faultAt }
     if (s.stops != 0 or Set("lapsed","natural").contains(s.phase)) s
@@ -202,7 +202,7 @@ module recycleWorkload {
   }
   pure def advanceTime(s: Op, dt: int): Op = {
     val later = { ...s, now: s.now + dt }
-    // 回拨不产生新的确认窗口。只读视图和下一次执行业务判断使用同一个期限。
+
     if (authorized(s) and (consentHeld.contains(s.phase) or s.faults > 0) and
         (dt < 0 or exhausted(later) or expiredConsent(later)))
       stage(later,"lapsed") else later
@@ -220,9 +220,9 @@ module recycleWorkload {
       seen.generation != basis.generation or not(seen.roles.subseteq(basis.roles)) or
       (a.complete and seen.roles != basis.roles)
   }
-  // 每个 first 已有稳定的重复样本，approval 为当前事故内的版本，0 表示自动巡检。
-  // 工作读不清可在明确同意后中断，缺失进程范围则没有资格。census 归一化为
-  // 进程取证不全的暂缓，巡检继续取证。一次停止的三轮快照都要独立核验。
+
+
+
   pure def requestChecked(s: Op, first: Sample, middle: Sample, last: Sample, approval: int, eligible: bool,
       elapsed: int, finalOwner: Authority, finalRead: Sample): Op = {
     val basis = facts(first)
@@ -231,7 +231,7 @@ module recycleWorkload {
     val approved = held or (s.phase == "awaiting_partner" and approval == s.revision and approval > 0)
     val rev = if (same) s.revision else s.revision+1
     val scans = Set(first,middle,last)
-    // 持有者核验会让出执行权，登记信号时重新取时间和成员资格。
+
     val finalState = changeAuthority(advanceTime(s,elapsed),finalOwner)
     if (not(authorized(s) and eligible) or s.stops != 0 or s.results > 0 or s.phase == "natural") s
     else if (expiredConsent(s)) stage(s,"lapsed")
@@ -261,13 +261,13 @@ module recycleWorkload {
   pure def request(s: Op, first: Sample, middle: Sample, last: Sample, approval: int, eligible: bool): Op =
     requestAt(s,first,middle,last,approval,eligible,0,s.current)
   pure def auto(s: Op,a: Sample): Op = request(s,a,a,a,0,true)
-  // 回收冻结投递时，原连接仍能只读核对根线程与子代理的队列、终端。
-  // 订阅遭撤销、换代或路由失去资格是证据改变，区别于同一订阅一直未响应。
+
+
   pure def canUse(phase: str, receipt: str, use: str): bool =
     receipt == "original" and (Set("closed","observing","awaiting_partner").contains(phase) or
       (Set("preflight","unsubmitted").contains(phase) and use == "queueRead"))
-  // 发包前分别核对本轮观察资格和物理订阅。closed 只描述仍可查到的上一条记录，
-  // 不给旧回调续权。升房可以保留成员编号，恢复原配对甚至可以保留协作种类。
+
+
   pure def currentObserver(observer: Op, s: Op): bool =
     authorized(s) and observer.scope == s.liveKind and observer.current == s.current
   pure def canReadQueue(observer: Op, s: Op, phase: str, receipt: str): bool =
@@ -285,12 +285,12 @@ module recycleWorkload {
     val renewed = { ...s.current, incident: s.current.incident+1 }
     { ...original(s.liveKind), now: s.now, current: renewed, origin: renewed }
   }
-  // 共享原停止期限和最多五秒的单调时长。经过探针、等待或墙钟回拨后只可缩短预算。
+
   pure val drainMs = 5000
   pure def remaining(left: int, elapsed: int, wallLeft: int): int =
     if (left-elapsed < wallLeft) left-elapsed else wallLeft
-  // alive 只表示原代受托监督器精确匹配且存活。dead 覆盖容器和运行时均已确认退出。
-  // gone 和 live 以外的代次一律未知。survivors 来自组长退出后对原组和会话的只读复核。
+
+
   type DrainProbe = { supervisor: str, gone: Set[Generation], live: Set[Generation],
     readable: bool, survivors: Set[Member] }
   pure val emptyProbe: DrainProbe = { supervisor: "dead", gone: Set(), live: Set(), readable: true, survivors: Set() }
@@ -306,7 +306,7 @@ module recycleWorkload {
     else if (left > 0 and pending.subseteq(allowed) and Set("alive","unknown","dead").contains(d.supervisor)) "wait"
     else "held"
   }
-  // 只有原生、容器、运行时和所有代次均确认退出才能启动。等待和阻塞均不能补发停止。
+
   pure def retireAfter(s: Op, native: str, d: DrainProbe, left: int): Op =
     if (not(authorized(s)) or not(Set("stop_requested","stopped").contains(s.phase)) or native != "dead") s
     else if (drain(s.holders,d,left) != "clear") stage(s,"stopped")
@@ -320,9 +320,9 @@ module recycleWorkload {
     val offered = auto(original("pair"),a)
     request(offered,a,a,a,offered.revision,true)
   }
-  // 原生代次 1 是旧宿主，2 是本次预约，3 是交回普通恢复后独立核验的下一代。
-  // launchSettled 是记录中的单个字段。完整的精确进程和容器死亡证明独立于该位，
-  // 无法核验归属、看不到记录、启动或恢复超时，都不能据此断言替代进程已经消失。
+
+
+
   type Proof = { intent: int, generation: int, session: int, profile: int,
     native: str, container: str, launchSettled: bool }
   pure val replacement = { intent: 1, generation: 2, session: 1, profile: 1,
@@ -342,21 +342,21 @@ module recycleWorkload {
         (if (s.replacementDead) p.intent == ordinary.intent and p.generation == ordinary.generation else exact))
       stage({ ...s, admitted: p.generation },"ready")
     else if (not(exact)) s
-    // matched 代表已登记唯一一次 resume，结果尚待入账。连接和 ACK 都只在原协调器有效。
+
     else if (s.phase == "launch_requested" and result == "matched")
       stage({ ...s, resumes: s.resumes+1, ack: true },"verifying")
     else if (s.phase == "verifying" and result == "ack" and s.ack)
       stage({ ...s, admitted: p.generation, ack: false },"ready")
-    // 只有 prepareUnsubscribed 确认归属、设置与同一替代代次后才能移交现存后台。
+
     else if (s.phase == "verifying" and result == "missingAck" and not(s.ack)) stage(s,"handback")
     else s
   }
-  // ready 已接入，finalized 还未提交时崩溃，只能补结果事务。失败回滚连同通知一起撤销。
+
   pure def finish(s: Op, commit: bool): Op =
     if (not(authorized(s)) or s.phase != "ready" or s.results > 0 or not(commit)) s
     else stage({ ...s, results: s.results+1 },"ready")
-  // 升房保留协作 ID 和成员 ID。即使后来恢复同一个配对，也没有重获旧事务的权限。
-  // detached 是持久事实，旧记录仅供 managedRecovery 核对已发生的副作用。
+
+
   pure def transfer(s: Op, kind: str, replaced: bool): Op = {
     val lost = s.detached or replaced or kind != s.scope
     { ...s, liveKind: kind, detached: lost, ack: s.ack and not(lost) }
@@ -366,7 +366,7 @@ module recycleWorkload {
     else if (e == "replace") transfer(s,s.liveKind,true)
     else if (e == "promote" or e == "promoteDuringRead") transfer(s,"room",false)
     else if (e == "restore") transfer(s,"pair",true)
-    // 只有停止前结清的记录走这条跨事故回放，旧观察者与新观察者共用同一份原生回执。
+
     else if (s.phase == "observing" and s.stops == 0 and
         ((e == "afterClose" and authorized(s)) or (e == "freshObserver" and s.detached))) {
       val fresh = nextObserver(s)
@@ -419,9 +419,9 @@ module recycleWorkload {
     else verify(s,if (e == "exactAck") "ack" else e,replacement)
   pure def viaOp(s: Op, events: List[str]): Op = events.foldl(s,(v,e) => advanceOp(v,e))
 
-  // 仅当同一原因持续五分钟，投影才出现一条可选的结束等待操作。
-  // 对应 recoveryExit 和 exitWaitingStep 的成员命令及影响说明，绝不自动执行。
-  // 回收围栏内不能建议另开原会话，也不能重发停止、启动或 resume。
+
+
+
   pure def actionFor(s: Op): str =
     if (not(authorized(s))) ""
     else if (s.phase == "lapsed" or expiredConsent(s)) "open"
@@ -437,8 +437,8 @@ module recycleWorkload {
     Set(old,holders,launched,resumed,advanceOp(resumed,"exactAck"))
   }
   pure val positive = ["auto","cleared","matched","exactAck","missingAck","subscribed","thirdGeneration","finish"]
-  // 公平性：时钟最终向前，巡检持续，若可获得确定证据则巡检最终读到它。
-  // 不确定性永久存在时仍有出口。新证据到来后自动按原预约结算，结果只提交一次。
+
+
   pure def progress(s: Op): bool = {
     val before = viaOp(s,["before","restart","patrol"])
     val due = viaOp(before,["ms","restart","patrol"])
@@ -465,8 +465,8 @@ module recycleWorkload {
     }
   }
 
-  // G10。收件人和事故所指成员按双方资格与会话核对，不能只按房间 ID 或 peer ID。
-  // 一个实例跟踪一个窗口的两个事故，编号按首次提交归一。第三成员的变化不撤销本窗口结果。
+
+
   type Address = { kind: str, group: int, recipient: int, session: int, subject: int, source: int, epoch: int }
   pure def address(k: str): Address =
     { kind: k, group: 1, recipient: 1, session: 1, subject: 1, source: 1, epoch: 1 }
@@ -483,9 +483,9 @@ module recycleWorkload {
   pure def repair(s: Mail): Mail = { ...s, rows: visible(s) }
   pure def ids(rows: List[Line]): List[int] = rows.foldl([], (acc,r) => acc.append(r.id))
 
-  // finished 代表原结果事务已完成或已关闭。是否由用户主动请求和是否需要这个
-  // 收件人处理是独立事实。required 是原持久状态的投影，按事故逐条结算。
-  // 房间里只因甲的投递不明需要甲处理时，乙不能收到甲的结果提示或处理步骤。
+
+
+
   pure def publish(s: Mail, id: int, target: Address, by: str, needs: Set[int], foreground: bool): Mail = {
     val alert = needs.contains(target.recipient)
     val row = { id: id, to: target, at: s.now, alert: alert }
@@ -494,9 +494,9 @@ module recycleWorkload {
     else { ...s, finished: s.finished.union(Set(id)), rows: if (notify) s.rows.append(row) else s.rows,
       required: if (alert) s.required.union(Set(id)) else s.required }
   }
-  // 只读状态给当前用户窗口 native_feedback 编号，不给可反复显示的正文。
-  // 两版 Mod 都走带凭据的 native-user-status(feedback_id)。同一事务核验并
-  // 取走所请求的那一行，过期或重复的 ID 不能改领另一行。issued 只记录实际交付。
+
+
+
   pure def admit(s: Mail, caller: Address, allowed: bool, wanted: int, oldMod: bool): Mail = {
     val hits = visible(s).select(r => r.id == wanted)
     if (not(allowed) or caller != s.here or hits.length() != 1) s
@@ -507,9 +507,9 @@ module recycleWorkload {
         flight: s.flight.append(grant), issued: s.issued.append(r.id) }
     }
   }
-  // 服务器只能保证每个窗口、每个事故至多发出一次正文，回包可以丢失。
-  // 支持期限和上下文检查的客户端还要在实际显示前复核。单调时长只用于使回包
-  // 失效，不能推断进程死亡。旧版 dafae31b 已拿到正文后不会再检查上下文和期限。
+
+
+
   pure def render(s: Mail): Mail =
     if (s.flight.length() == 0) s
     else {
@@ -551,8 +551,8 @@ module recycleWorkload {
     else if (e == "claimSecond") admit(s,s.here,true,2,false)
     else if (e == "staleRecipient") admit(s,rotate(s.here,"rejoin"),true,1,false)
     else if (e == "toast") render(s)
-    // 旧行缺双方代次、触发来源和展示凭据。at 取 settings.updated_at，不能用升级时刻
-    // 重置年龄。即使近期写入也不能猜测尚未展示或属于本成员，启动/巡检时清除。
+
+
     else if (e == "ancient" or e == "legacy") { ...s, finished: Set(1),
       rows: [{ id: 1, to: address(""), at: if (e == "ancient") s.now-ttl else s.now, alert: false }] }
     else s
@@ -624,7 +624,7 @@ module recycleWorkload {
       queue.required == Set(2) and queue.issued == [] and ids(visible(queue)) == [2],
       reversed.required == Set(1) and reversed.shown == [1],
       modern.issued == [1] and modern.shown == [] and modern.required == Set(1),
-      // 兼容边界反例：旧客户端已经接收的文本可以迟到，服务端不能二次交付。
+
       legacy.issued == [1] and legacy.shown == [1] and legacy.required == Set(1),
       Set("auto","partner","user").forall(by => Set(Set(1),Set(2),Set(1,2),Set()).forall(needs => {
         val m = publish(window(k),1,address(k),by,needs,true)
@@ -635,8 +635,8 @@ module recycleWorkload {
     }
   }
 
-  // 在固定时钟上枚举所有提交、重读、重启、交错和重放可达状态，检查闭包。
-  // 计时与资格切换另以边界值和逐字段扰动核对，不把无界计数器混入有限域。
+
+
   pure val opEvents = Set("auto","observeTool","consentRotated","staleConsent","unknownOld","unknownOwner",
     "firstGone","middleAlive","cleared","unknownLaunch","absent","matched","wrongGeneration","wrongAck","exactAck",
     "subscribed","thirdGeneration","missingAck","restart","replace","promote","restore","finish","finishCrash",
@@ -644,7 +644,7 @@ module recycleWorkload {
     "midRevoke","lastRevoke")
   pure val mailEvents = Set("user","attention","second","secondAttention","claimFirst","claimSecond",
     "oldClaim","toast","restart","reload","resolved","resolvedSecond")
-  // 固定时钟闭包只区分有无已发布版本。旧版与现版的具体编号另在跨轮测试中保留。
+
   pure def opSuccessors(xs: Set[Op]): Set[Op] = xs.map(s => opEvents.map(e => {
     val result = advanceOp(s,e)
     if (result.revision == 0) result else { ...result, revision: 1 }
@@ -690,8 +690,8 @@ module recycleWorkload {
     })
   }
 
-  // 回放分别接入进程核验、CodexRecycle 端口、持久化通知与 Mod 投递。
-  // 每帧只有当前端口的投影。pinned 为停止时保留的未分类代次数。
+
+
   type Effect = { phase: str, since: int, pinned: int, stops: int, launches: int, resumes: int,
     detached: bool, admitted: int, results: int, step: str }
   type Display = { stored: List[int], feedback: List[int], issued: List[int], shown: List[int], required: List[int] }
@@ -722,7 +722,7 @@ module recycleWorkload {
     val t = advanceMail(mail,e)
     write(operation,t,{ workload: [], recovery: [], notice: [display(t)], drain: [] },e)
   }
-  // 每帧是一份独立的退出探针。回放在同一次核验中仅为 wait 再提供一份全退快照。
+
   action drainFrame(e: str): bool = {
     val a = if (e == "outside") outside
       else if (Set("inside","insideOrphan").contains(e)) samples.get("active") else activeGroup
@@ -830,7 +830,7 @@ module recycleWorkload {
       asleep.stops == 1 and asleep.holders == sent.holders,
       sent.stops == 1 and sent.holders.pinned == Set(separate.id,groupChild.id),
       sent.holders.verified == members(activeGroup) and sent.holders.inside == Set(),
-      // 任何一轮缺少组证据或看到反证都撤销该成员的排空资格，保留其退出核验义务。
+
       drift.map(p => duringTurn([separate,p])).union(Set(root)).forall(a => {
         val h = pin(Set(activeGroup,a))
         h.pinned == sent.holders.pinned and h.inside == Set() and h.verified == members(root)
@@ -852,7 +852,7 @@ module recycleWorkload {
     val both = approvedStop(duringTurn([separate,registered]))
     val changed = { ...bridge, tree: "group", id: separate.id }
     and {
-      // 固定组长代次与会话，只改变根证明。线程不明也不能借用空闲时的允许表。
+
       sources.forall(p => {
         val a = snapshot([{ ...p, tree: "group", id: separate.id }])
         val asleep = auto(original("pair"),a)
@@ -869,7 +869,7 @@ module recycleWorkload {
           }
         })
       }),
-      // 两组同为 node，运行登记不能借另一组的命令证明，也不妨碍对方独立排空。
+
       both.stops == 1 and both.holders == { ...certified, pinned: Set(separate.id,bridge.id) },
       drain(both.holders,{ ...running, live: Set(separate.id,bridge.id) },drainMs) == "held",
       drain(both.holders,{ ...running, gone: Set(bridge.id) },drainMs) == "wait",
@@ -889,7 +889,7 @@ module recycleWorkload {
       drain(h,{ ...one, supervisor: "unknown" },1) == "wait",
       drain(h,{ ...both, live: Set(tool.id) },drainMs) == "held",
       drain(h,{ ...both, live: Set(separate.id) },drainMs) == "held",
-      // 同一轮看到某个代次离组，或另一次观察没有容器证明，后来的正证不能覆盖。
+
       Set(Set(a,duringTurn([separate,escaped])),Set(duringTurn([separate,tool,escaped]))).forall(scans => {
         val changed = pin(scans)
         drain(changed,both,drainMs) == "held" and drain(changed,one,drainMs) == "wait"
@@ -901,7 +901,7 @@ module recycleWorkload {
     val sent = approvedStop(activeGroup)
     val child = { id: groupChild.id, group: mcpGroup }
     val orphan = { ...emptyProbe, gone: Set(separate.id), live: Set(groupChild.id), survivors: Set(child) }
-    // 中途读取组长命令失败，即使取证后代时已可读，也不能在组长退出后继续等待该后代。
+
     val leaderGap = duringTurn([{ ...separate, exact: false },groupChild])
     val offered = auto(original("pair"),activeGroup)
     val unstable = request(offered,activeGroup,leaderGap,activeGroup,offered.revision,true)
@@ -940,7 +940,7 @@ module recycleWorkload {
       viaOp(census,positive).results == 1,
     }
   }))
-  // 用户已确认的工作遇到不完整清单。只记住原决定，恢复后重新观察两次并走完整预检。
+
   run queuedConsentTest = startOp("room").expect(scopes.forall(k =>
     Set("approveCensus","midCensus","lastCensus").forall(e => {
       val pending = viaOp(original(k),["observeTool",e,"before","restart","missingCensus"])

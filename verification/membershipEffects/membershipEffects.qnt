@@ -1,5 +1,5 @@
-// 每个作用只看原两端，重入即使沿用同一会话也不会复用旧资格。
-// 已受理但证明未投递的旧尝试仍有历史；撤回投递资格不能抹掉它。
+
+
 module membershipEffects {
   type Effect = {subject:str,recipient:str,paused:bool,disabled:bool,notice:str,attempted:bool}
   pure val initial = {subject:"same",recipient:"same",paused:false,disabled:false,notice:"ready",attempted:false}
@@ -21,8 +21,9 @@ module membershipEffects {
     else if (e=="replaceSubject") revoke(s.with("subject","changed"))
     else if (e=="replaceRecipient") revoke(s.with("recipient","changed"))
     else if (e=="queue" and canSend(s) and s.notice=="ready") s.with("notice","prepared")
-    else if (e=="commit" and canSend(s) and s.notice=="prepared") s.with("notice","sent").with("attempted",true)
-    // 中断前未提交的预留可释放。提交结果不明时只能等原尝试的正向证明。
+
+    else if (e=="commit" and canSend(s) and queued.contains(s.notice)) s.with("notice","sent").with("attempted",true)
+
     else if (e=="restart" and s.notice=="prepared") s.with("notice","ready")
     else if (Set("lost","restart").contains(e) and s.notice=="sent") s.with("notice","unknown")
     else if (e=="receipt" and Set("sent","unknown").contains(s.notice)) s.with("notice","observed")
@@ -34,13 +35,13 @@ module membershipEffects {
     all {
       not(matched(t)) implies not(queued.contains(t.notice)),
       not(matched(s)) implies not(matched(t)),
-      (t.notice=="sent" and t.notice!=s.notice) implies (e=="commit" and s.notice=="prepared" and canSend(s)),
+      (t.notice=="sent" and t.notice!=s.notice) implies (e=="commit" and queued.contains(s.notice) and canSend(s)),
       (s.notice=="sent" and e=="receipt") implies (t.notice=="observed" and matched(t)==matched(s)),
       (s.notice=="sent" and Set("restart","lost").contains(e)) implies t.notice=="unknown",
       (s.notice=="sent" and not(Set("receipt","unsent","lost","restart").contains(e))) implies t.notice=="sent",
       (s.notice=="unknown") implies t.notice==(if (e=="receipt") "observed" else "unknown"),
       (e=="queue" and s.notice=="ready" and canSend(s)) implies t.notice=="prepared",
-      (e=="commit" and s.notice=="prepared" and canSend(s)) implies t.notice=="sent",
+      (e=="commit" and queued.contains(s.notice) and canSend(s)) implies t.notice=="sent",
       (s.attempted or t.notice=="sent") implies t.attempted,
       Set("observed","cancelled").contains(s.notice) implies t.notice==s.notice,
       Set("pause","disable","resume","enable").contains(e) implies t.notice==s.notice,
@@ -58,6 +59,8 @@ module membershipEffects {
     reachable.forall(s=>events.forall(e=>legal(s,e))) and
     reachable.exists(s=>s.notice=="observed" and not(matched(s))) and
     reachable.exists(s=>s.notice=="prepared" and s.attempted and s.disabled and s.paused))
+  run directReplayTest = init.then(take("pause")).then(take("commit")).then(take("resume")).then(take("commit"))
+    .then(take("unsent")).then(take("commit")).then(take("staleReceipt")).then(take("receipt"))
   run interruptionReplayTest = init.then(take("queue")).then(take("restart")).then(take("queue")).then(take("commit"))
     .then(take("restart")).then(take("queue")).then(take("replaceRecipient")).then(take("staleReceipt")).then(take("receipt"))
   run unknownReplayTest = init.then(take("queue")).then(take("commit")).then(take("lost")).then(take("leaveSubject"))

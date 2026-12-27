@@ -72,13 +72,19 @@ for(const [name,frames] of modelTraces<View>('daemonQueue'))test('共享和专�
     else if(event==='elapse')await f.tick(30000);
     else if(event==='lateFirst'||event==='lateSecond')f.reply(reads[event==='lateFirst'?0:1]!);
     else if(event==='lateWrite')rpc.receive({id:writes[0]!.id,result:{turn:{id:'late'}}});
-    else if(event==='success'){
+    else if(event==='success'||event==='mismatch'){
       const call=reads.at(-1)!,flight=pending.get(call);
       assert.ok(flight);
-      f.reply(call);
-      assert.deepEqual(await flight.outcome,{thread:{id:'root'}});
+      f.reply(call,event==='success'?'root':'other');
+      const result=await flight.outcome;
+      if(event==='mismatch'){
+        assert.ok(result instanceof RuntimeRecoveryHold&&result.code==='native_thread_unconfirmed'&&!result.uncertain);
+        gate='unverified';
+      }else{
+        assert.deepEqual(result,{thread:{id:'root'}});
+        gate='verified';
+      }
       pending.delete(call);
-      gate='verified';
     }else assert.ok(event==='init'||event==='dedicated',event);
     assert.deepEqual({gate,reads:reads.length,writes:writes.length,uncertain},state,event);
   }

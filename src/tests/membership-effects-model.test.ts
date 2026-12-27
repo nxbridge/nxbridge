@@ -32,7 +32,6 @@ for(const [name,frames] of modelTraces<EffectState>('membershipEffects'))test('é
         state==='denied'?'cancelled':saved.submissionOpen?'sent':'unknown'};
   };
   const commit=()=>{
-    if(entry()?.state!=='sending')return;
     const notice=health.prepare(group,x.id,id);
     if(notice){assert.ok(notice.attemptId);previous=attempt;attempt=notice.attemptId;}
   };

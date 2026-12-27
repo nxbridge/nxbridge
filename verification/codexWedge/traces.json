@@ -1,5 +1,5 @@
 {
-  "specHash": "475714ff893e93134e100d8d810bfa746f23619f61aec838dfa4567d78c46c13",
+  "specHash": "d2bb93ce707e5740d5e6e23c4e3713cd5ecfb960ebaafb5638522932f9fac4a9",
   "runs": {
     "after": [
       {
@@ -115,6 +115,36 @@
       },
       {
         "event": "observeReply",
+        "state": {
+          "pending": false,
+          "stops": 0
+        }
+      },
+      {
+        "event": "idle",
+        "state": {
+          "pending": false,
+          "stops": 0
+        }
+      }
+    ],
+    "preflight": [
+      {
+        "event": "init",
+        "state": {
+          "pending": false,
+          "stops": 0
+        }
+      },
+      {
+        "event": "wedge",
+        "state": {
+          "pending": true,
+          "stops": 0
+        }
+      },
+      {
+        "event": "preflightReply",
         "state": {
           "pending": false,
           "stops": 0

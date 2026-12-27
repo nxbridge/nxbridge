@@ -1,6 +1,6 @@
 module roomRoster {
-  // 两个房间和一条可移动的成员记录。名单按行投影；同一房间的任一成员写入均撤销整份名单。
-  // 时间戳代表公开行内容，0 表示缺席。离开和归档只影响当前名单，历史读取独立。
+
+
   type Rows = {room:str,joined:int,left:bool,archived:Set[str]}
   type Frame = {liveA:int,liveB:int,allA:int,allB:int}
   pure val rooms = Set("a","b")
@@ -11,7 +11,7 @@ module roomRoster {
   pure def frame(s:Rows):Frame =
     {liveA:live(s,"a"),liveB:live(s,"b"),allA:history(s,"a"),allB:history(s,"b")}
 
-  // 热缓存的正确性：任一保留键直接复用旧值，结果仍等于写入后的无缓存投影。
+
   pure def sound(before:Rows,after:Rows,evicted:Set[str]):bool =
     rooms.forall(r=>evicted.contains(r) or live(before,r)==live(after,r))
   pure val examples = Set("","a","b").map(room=>initial.with("room",room))
@@ -39,7 +39,7 @@ module roomRoster {
   run archiveReplayTest = init.then(add).then(archive).expect(state.liveA==0 and state.allA==1)
     .then(observe("restore",rows.with("archived",Set()))).then(observe("cascade",initial))
     .expect(state==frame(initial))
-  // 事务内观察到新名单，撤销后恢复原行。外部提交只在新的观察边界读取。
+
   run transactionReplayTest = init.then(add).then(observe("savepoint",rows.with("room","b")))
     .then(observe("rollback",rows.with("room","a")))
     .then(observe("external",rows.with("room","b")))

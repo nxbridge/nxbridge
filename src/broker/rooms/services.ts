@@ -26,7 +26,7 @@ import {NativeRoomUser} from './native-user.js';
 import {RoomInstructions,type MemberRulesComposer} from './instructions.js';
 import {currentMemberEndpoint,observedMemberFacts} from './member-facts.js';
 import {RoomReplyDuties} from './reply-duties.js';
-import {receivedRoomMessage} from './presentation.js';
+import {receivedRoomMessage,roomPresentation} from './presentation.js';
 import {liveRoomPayload,recordTipOmission} from './completion-tip.js';
 import {agyTaskContext} from './agy-context.js';
 import {resolveVisibleRoomMessageId} from './message-ids.js';
@@ -194,11 +194,12 @@ export class RoomServices {
           ...(context?.observed.length?{current_context:{newer_than:context.newerThan,purpose:'already observed; apply newer state, do not repeat completed work',messages:context.observed}}:{}),
           ...(context?.line?{newer_pending:context.line}:{}),messages,
           ...(facts?.length?{member_facts:facts}:{})});
+        const presentation=roomPresentation(store,open.route.roomId);
         const pack=(items:readonly import('./agy-runtime.js').AgyRoomOriginal[])=>{
           let facts=needFacts?rawFacts:undefined;
           const packedRows:ReturnType<typeof receivedRoomMessage>[]=[],selected:import('./agy-runtime.js').AgyRoomOriginal[]=[];
           for(const original of items){
-            const row=receivedRoomMessage(store,original.message,original.delivery,ports.body(original.message),{shortMessageId:true,shortRefs:true});
+            const row=receivedRoomMessage(store,original.message,original.delivery,ports.body(original.message),{shortMessageId:true,shortRefs:true,presentation});
             let bytes=Buffer.byteLength(packet([...packedRows,row],facts));
             if(!selected.length&&facts?.length&&bytes>textLimit){
               facts=[];

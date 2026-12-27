@@ -1,7 +1,7 @@
-// 只跟踪关窗。已输入的决定及其重试由 nativeSubmission 单独验证。
-// 原路由已接回，审批可能还在有序前缀中，或已登记、尚未交给窗口展示。
+
+
 module nativeDismissal {
-  // lease 是账本上的租约，snapshot 是登记时读取、之后交给展示端的视图。
+
   type Form = {route:str,stage:str,lease:str,snapshot:str}
   pure val popup = {route:"control",stage:"waiting",lease:"original",snapshot:"none"}
   pure val inlineForm = {route:"inline",stage:"sending",lease:"original",snapshot:"none"}
@@ -9,7 +9,7 @@ module nativeDismissal {
   pure val uncertain = Set("ambiguous","disconnected")
   pure val events = Set("register","show","pause","dismiss","stale","claim").union(refused).union(uncertain)
   pure def advance(s:Form,e:str):Form = {
-    // 内联关窗仅提交一次。明确暂缓时反馈待答；结果不明不能冒充明确拒收。
+
     if (s.route=="inline") {
       if (s.stage!="sending") s
       else if (refused.contains(e)) s.with("stage","pending")
@@ -26,7 +26,7 @@ module nativeDismissal {
     else if (s.route=="paused") s
     else if (e=="pause") s.with("route","paused")
     else if (e=="register" and s.stage=="waiting") s.with("stage","registered").with("snapshot",s.lease)
-    // 登记后到展示前的关窗只写账本，展示前重新读取，不能把旧租约带回。
+
     else if (e=="show" and s.stage=="registered") s.with("stage","shown").with("snapshot",s.lease)
     else if (e=="claim" and s.stage=="shown" and s.lease=="free") s.with("lease","fresh").with("snapshot","fresh")
     else s

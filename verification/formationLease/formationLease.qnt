@@ -1,6 +1,6 @@
 module formationLease {
-  // 只有一个已核实的现有候选，首信 A 必须经用户选择。B 是另一条消息。
-  // bridge 是进程身份，epoch 是连续具备表单能力的代次。旧进程重新获准也不复活旧表单。
+
+
   type Lease = { id: int, surface: str, bridge: int, epoch: int, version: int }
   type Plan = {
     status: str, version: int, draft: str, elapsed: bool, bridge: int, epoch: int, ui: bool,
@@ -20,14 +20,14 @@ module formationLease {
     status: if (p.status == "pending" and p.elapsed) "expired" else p.status, version: p.version,
     terminal: waiting(p) and not(usable(p,p.lease)), deliveries: p.inbox.length()
   }
-  // 只接收已获准的登记。可证实迟到且当前桥仍在的旧登记在准入层就被忽略。
+
   pure def connect(p: Plan, bridge: int, ui: bool): Plan =
     if (p.bridge == bridge and p.ui == ui) p
     else { ...p, bridge: bridge, ui: ui, epoch: p.epoch + 1,
       stale: if (p.lease.surface == "mcp" and usable(p,p.lease)) p.lease else p.stale }
   pure def current(p: Plan, proof: Lease): bool =
     p.status == "pending" and usable(p,proof) and proof == p.lease and proof.version == p.version
-  // 受理后可跨过截止点，但写入时必须仍为原代次、原租约、原版本。
+
   pure def begin(p: Plan, proof: Lease): Plan =
     if (waiting(p) and current(p,proof)) { ...p, admitted: proof } else p
   pure def finish(p: Plan): Plan =
@@ -37,7 +37,7 @@ module formationLease {
     if (waiting(p) and current(p,proof)) finish(begin(p,proof)) else p
   pure def release(p: Plan, proof: Lease): Plan =
     if (usable(p,proof) and proof == p.lease) { ...p, lease: empty } else p
-  // 仅重放同一计划、版本、租约和选择的已提交回执，不重新授权或再投递。
+
   pure def replay(p: Plan, proof: Lease, selection: str): str =
     if (p.receipt == empty) "none"
     else if (proof.id == p.receipt.id and proof.version == p.receipt.version and selection == "attach") "receipt" else "conflict"

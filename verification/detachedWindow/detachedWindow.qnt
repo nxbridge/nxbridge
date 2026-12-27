@@ -1,28 +1,28 @@
-// 一次已经离房的旧接管。旧声明和新资格都不产生权限。退出证明的来源由 takeoverExit 独立核验。
-// 年龄从离房与最近一次写入证据的较晚者起算。连续计时只用本进程单调钟。
+
+
 module detachedWindow {
   type Window = {phase:str,age:int,quiet:int,request:str,pending:bool,failedNotice:bool}
   pure val initial = {phase:"waiting",age:0,quiet:-1,request:"none",pending:false,failedNotice:false}
   pure val issued = Set("short","long")
-  // 事件按已核实的身份分类。不同租约、会话、窗口集合或旧令牌都不能消费当次授权。
+
   pure val changes = Set("writer","registered","changedSet","ownerChanged","fileChanged")
   pure val acquired = Set("joined","conflict","switched","oldConflict","relinquished")
   pure val watches = Set("checking","checkingShort")
   pure val resets = Set("restart","gap","unreadable","staleSample","rollback")
   pure val samples = Set("poll","almost","tick")
   pure val offers = Set("refuseFast","refuseSlow","cliFast","cliSlow")
-  // 已指定本次令牌的 CLI 确认，不区分终端和宿主工具。
+
   pure val confirmations = Set("confirm","aiConfirm")
   pure val inert = Set("priorAssertion","wrongToken","wrongSession","wrongActor","wrongOperation","wrongLease","oldToken","missingToken",
     "clockJump","unknownExit","stop","autoJoin","transfer","resumePermit","claimHandoff","restoreBaseline","closeHistory")
-  // 拒绝在事务内只产生候选。外层回滚后重读，一致才成为 offers，原资格仍在则丢弃。
+
   pure val events = changes.union(resets).union(samples).union(offers).union(inert).union(confirmations)
     .union(Set("five","hour","stricter","pending","settled","identityRestored","moved","relinquish","foreignExit","restorePair","retirementQueued","candidate","rollbackMember","rollbackGone","rollbackDetached","notify","acquire","switch","exit"))
   pure val member = { ...initial,phase:"member" }
   pure def checking(s:Window):bool = watches.contains(s.phase)
   pure def ready(s:Window):bool = s.phase=="clear"
   pure def held(s:Window):bool = s.phase!="exited"
-  // 只在旧会话拦截登记。永久转交结束拦截，不等于进程已退。
+
   pure def registrationFence(s:Window):bool = held(s) and s.phase!="relinquished"
   pure def conflict(s:Window):bool = Set("conflict","oldConflict").contains(s.phase)
   pure def canOffer(s:Window,e:str):bool =
@@ -32,7 +32,7 @@ module detachedWindow {
   pure def elapsed(q:int,e:str):int =
     if (q<0) 0 else if (e=="poll") q+30000
     else if (q==90000 and e=="almost") 119999 else if (q==119999 and e=="tick") 120000 else q
-  // 同一授权只能提示已核验的原请求者。无身份的终端不推断收件人。
+
   pure def outcome(s:Window,result:str):str =
     if (Set("watch","retry").contains(s.request)) result else s.request
   pure def move(s:Window,e:str):Window = {
@@ -47,7 +47,7 @@ module detachedWindow {
       else if (e=="rollbackDetached") initial
       else s
     else if (e=="exit") { ...initial,phase:"exited",request:outcome(s,"retry") }
-    // 无论是否切换，新登记都约束原会话，不能给新会话增加授权或把它当成原会话。
+
     else if (not(registrationFence(s))) s
     else if (acquired.contains(s.phase))
       if (e=="relinquish") s.with("phase","relinquished")
@@ -56,7 +56,7 @@ module detachedWindow {
       else if (e=="registered" or e=="writer")
         s.with("phase",if (Set("switched","oldConflict").contains(s.phase)) "oldConflict" else "conflict")
       else s
-    // 未决操作与身份分别核实。回收预约本身不属于在途操作，原生停止已提交时才属于。
+
     else if (e=="pending") { ...s,phase:if (s.phase=="identityLost") "identityLost" else "waiting",
       quiet:-1,pending:true,request:outcome(s,"failed") }
     else if (e=="settled") s.with("pending",false)
@@ -75,7 +75,7 @@ module detachedWindow {
       s.with("phase",if (s.phase=="short") "checkingShort" else "checking")
     else if (s.phase=="waiting" and e=="five" and s.age==0) s.with("age",300000)
     else if (s.phase=="waiting" and e=="hour") s.with("age",3600000)
-    // 真正的加入事务前仍须持续核验。观察中断则重新计时，未发出的通知也要等待。
+
     else if (ready(s) and resets.contains(e))
       { ...s,phase:if (s.age<3600000) "checkingShort" else "checking",request:if (s.request=="retry") "watch" else "none" }
     else if (not(checking(s))) s
@@ -84,7 +84,7 @@ module detachedWindow {
     else if (elapsed(s.quiet,e)<120000) s.with("quiet",elapsed(s.quiet,e))
     else { ...initial,phase:"clear",age:s.age,request:outcome(s,"retry") }
   }
-  // 失败通知在决议事务内独立提交。新一轮 CLI 拒绝不能吞掉已经发给原请求者的结果。
+
   pure def advance(s:Window,e:str):Window = {
     val t=move(s,e)
     val failure=t.request=="failed"

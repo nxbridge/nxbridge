@@ -1,6 +1,44 @@
 {
-  "specHash": "0bf57b43278834df63b3b8b122974980947b42636abba5ea1c1e6f0dbbad85b7",
+  "specHash": "4927cc79e602db9168c056812dd28689685a87327c1325c183f65b8bf3ef5a7d",
   "runs": {
+    "abort": [
+      {
+        "event": "init",
+        "state": {
+          "alert": "none",
+          "choice": "none",
+          "cut": "live",
+          "phase": "open"
+        }
+      },
+      {
+        "event": "abort",
+        "state": {
+          "alert": "none",
+          "choice": "none",
+          "cut": "live",
+          "phase": "released"
+        }
+      },
+      {
+        "event": "accept",
+        "state": {
+          "alert": "none",
+          "choice": "none",
+          "cut": "live",
+          "phase": "released"
+        }
+      },
+      {
+        "event": "send",
+        "state": {
+          "alert": "none",
+          "choice": "none",
+          "cut": "live",
+          "phase": "released"
+        }
+      }
+    ],
     "ambiguous": [
       {
         "event": "init",

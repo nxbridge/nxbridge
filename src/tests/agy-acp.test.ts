@@ -1,3 +1,4 @@
+import {embeddedSource} from "../shared/embedded-source.js";
 import assert from 'node:assert/strict';
 import {ProviderPauses} from '../broker/health/provider-pause.js';
 import {spawn} from 'node:child_process';
@@ -47,12 +48,12 @@ import {FakeAdapter} from './support/fake-adapter.js';
 import {fixture as brokerFixture} from './support/broker-fixture.js';
 import {temporaryDirectory} from './support/temporary.js';
 
-const fakeAgent = String.raw`
+const fakeAgent =                                  embeddedSource("javascript", `
 import {createInterface} from 'node:readline';
 import {appendFileSync,readFileSync} from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
-const [log, mode, addDir] = process.argv.slice(1);
+const [log, mode, addDir] = process.argv.slice(2);
 const id = 'saved-agy-session';
 const configOptions = [
   {type:'select', id:'model', category:'model', currentValue:'gemini-a', options:[{value:'gemini-a',name:'Gemini A'},{value:'gemini-b',name:'Gemini B'}]},
@@ -66,7 +67,7 @@ if(mode==='full-label')configOptions[0].options.push({value:'complete',name:'Gem
 if(mode==='duplicate-label')configOptions[1].options.push({value:'another',name:'High'});
 if(mode==='unknown-effort')configOptions[1].options=[];
 if(mode==='display-labels')configOptions[0].options.push(...[
-  'Bearer private','sk-hidden','https://u:p@example.test','token=private','换\n行','反\u202e转','名称 '.repeat(32)+'长',
+  'Bearer private','sk-hidden','https://u:p@example.test','token=private','换\\n行','反\\u202e转','名称 '.repeat(32)+'长',
   'Shared','SHARED','中文模型 (高)','Gemini 3.1 Pro (Preview)','C++','Flash Lite','Overflow',
 ].map((name,index)=>({value:'internal-'+index,name})));
 if(mode==='empty-options')configOptions.length=0;
@@ -95,7 +96,7 @@ const cleanupAll=()=>{
   killHooks();
 };
 process.on('exit',cleanupAll);
-const send = data => process.stdout.write(JSON.stringify({jsonrpc:'2.0', ...data})+'\n');
+const send = data => process.stdout.write(JSON.stringify({jsonrpc:'2.0', ...data})+'\\n');
 const finish = stopReason => {
   if(stopReason==='end_turn')send(update('agent_message_chunk',{content:{type:'text',text:'fixture completed'}}));
   send({id:promptId,result:{stopReason}});
@@ -108,12 +109,12 @@ const nativeForm=requestId=>({id:requestId,method:'elicitation/create',params:{
   sessionId:id,mode:'form',message:'打开时填写',requestedSchema:{type:'object',properties:{value:{type:'string'}},required:['value']},
 }});
 const update=(sessionUpdate,fields)=>({method:'session/update',params:{sessionId:id,update:{sessionUpdate,...fields}}});
-const batch=(...frames)=>process.stdout.write(frames.map(data=>JSON.stringify({jsonrpc:'2.0',...data})+'\n').join(''));
+const batch=(...frames)=>process.stdout.write(frames.map(data=>JSON.stringify({jsonrpc:'2.0',...data})+'\\n').join(''));
 const compactMenu=()=>update('available_commands_update',{availableCommands:mode==='compact-unadvertised'?[]:
   mode==='compact-duplicate'?[{name:'compact'},{name:'compact',description:'Workspace routine'}]:[{name:'compact',description:''}]});
 createInterface({input:process.stdin}).on('close',cleanupAll).on('line', line => {
   const request = JSON.parse(line);
-  appendFileSync(log, JSON.stringify(request)+'\n');
+  appendFileSync(log, JSON.stringify(request)+'\\n');
   const reply = result => send({id:request.id,result});
   switch(request.method) {
     case 'initialize':
@@ -139,7 +140,7 @@ createInterface({input:process.stdin}).on('close',cleanupAll).on('line', line =>
       if (mode==='auth-open') {send({id:request.id,error:{code:-32000,data:{status:'UNAUTHENTICATED'}}});break;}
       if (request.params.mcpServers?.length) {
         bridge=spawn(process.execPath,['-e','process.stdin.resume()'],{stdio:['pipe','ignore','ignore'],windowsHide:true});
-        appendFileSync(log,JSON.stringify({mockBridgePid:bridge.pid})+'\n');
+        appendFileSync(log,JSON.stringify({mockBridgePid:bridge.pid})+'\\n');
       }
       if(mode.startsWith('compact-'))send(compactMenu());
       reply({sessionId:id,...profileReply()});
@@ -287,7 +288,7 @@ createInterface({input:process.stdin}).on('close',cleanupAll).on('line', line =>
         const finish=(res)=>{if(done)return;done=true;reply(res);};
         h.stdout.on('data',chunk=>{
           buf+=chunk.toString();
-          const nl=buf.indexOf('\n');
+          const nl=buf.indexOf('\\n');
           if(nl>=0){
             const pid=Number(buf.slice(0,nl).trim());
             killLater(h,pid);
@@ -308,7 +309,7 @@ createInterface({input:process.stdin}).on('close',cleanupAll).on('line', line =>
       const hooksJson=JSON.parse(readFileSync(path.join(agentsDir,'hooks.json'),'utf8'));
       const cmd=hooksJson['nxbridge-midturn'].PreInvocation[0].command;
       if(spawnMode==='tool_nested'){
-        // 模拟深层工具子进程（至少 depth 3）套壳调用官方钩子命令：额外套一层 node 包装，确保 macOS bash 对 sh -c 执行 exec 优化后仍有 depth >= 3。
+
         const inner=process.platform==='win32'
           ?'const {spawn}=require("node:child_process");const c=spawn("cmd",["/s","/c",'+JSON.stringify(cmd)+'],{cwd:'+JSON.stringify(agentsDir)+',stdio:["pipe","pipe","ignore"],windowsHide:true});c.stdout.pipe(process.stdout);process.stdin.resume();setTimeout(()=>process.exit(0),15000);process.stdin.on("end",()=>{try{c.kill();}catch{}process.exit(0);});'
           :'const {spawn}=require("node:child_process");const c=spawn("/bin/sh",["-c",'+JSON.stringify(cmd)+'],{cwd:'+JSON.stringify(agentsDir)+',stdio:["pipe","pipe","ignore"]});c.stdout.pipe(process.stdout);process.stdin.resume();setTimeout(()=>process.exit(0),15000);process.stdin.on("end",()=>{try{c.kill();}catch{}process.exit(0);});';
@@ -318,7 +319,7 @@ createInterface({input:process.stdin}).on('close',cleanupAll).on('line', line =>
         break;
       }
       if(spawnMode==='tool_deep'){
-        // 模拟深层工具子进程（depth 3）套壳调用官方钩子命令，必须被官方层级校验拒绝。
+
         const runner=process.platform==='win32'
           ?'const {spawn}=require("node:child_process");const c=spawn("cmd",["/s","/c",'+JSON.stringify(cmd)+'],{cwd:'+JSON.stringify(agentsDir)+',stdio:["pipe","pipe","ignore"],windowsHide:true});c.stdout.pipe(process.stdout);process.stdin.resume();setTimeout(()=>process.exit(0),15000);process.stdin.on("end",()=>{try{c.kill();}catch{}process.exit(0);});'
           :'const {spawn}=require("node:child_process");const c=spawn("/bin/sh",["-c",'+JSON.stringify(cmd)+'],{cwd:'+JSON.stringify(agentsDir)+',stdio:["pipe","pipe","ignore"]});c.stdout.pipe(process.stdout);process.stdin.resume();setTimeout(()=>process.exit(0),15000);process.stdin.on("end",()=>{try{c.kill();}catch{}process.exit(0);});';
@@ -377,7 +378,7 @@ createInterface({input:process.stdin}).on('close',cleanupAll).on('line', line =>
 });
 process.stdin.on('end',cleanupAll);
 process.stdin.on('close',cleanupAll);
-`;
+`);
 
 function readLaunchHookToken(addDir:string):string{
   const launchId=path.basename(addDir);
@@ -394,6 +395,9 @@ function createHookEntryStub(dir:string):string{
 function fixture(t: TestContext, modes: string[], events?: AgyRuntimeEvents, permission: PermissionClass = 'unknown') {
   const temporary=temporaryDirectory(),home=temporary.directory;
   const log = path.join(home, 'wire.jsonl');
+
+  const script = path.join(home, 'acp.mjs');
+  writeFileSync(script, fakeAgent, 'utf8');
   const wires: AgyStdio[] = [];
   const launchInputs: {cwd:string;env:NodeJS.ProcessEnv;addDirs?:readonly string[]}[] = [];
   const cleanup: Array<()=>Promise<void>>=[];
@@ -408,7 +412,7 @@ function fixture(t: TestContext, modes: string[], events?: AgyRuntimeEvents, per
 
     const overridden=new Set(Object.keys(input.env??{}).map(key=>process.platform==='win32'?key.toUpperCase():key));
     const childEnv=prependWindowsSystem32({...Object.fromEntries(Object.entries(process.env).filter(([key])=>!overridden.has(process.platform==='win32'?key.toUpperCase():key))),...input.env});
-    const child = spawn(process.execPath, ['--input-type=module', '-e', fakeAgent, log, modes.shift() ?? 'normal', input.addDirs?.[0] ?? ''], {
+    const child = spawn(process.execPath, [script, log, modes.shift() ?? 'normal', input.addDirs?.[0] ?? ''], {
       cwd: input.cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
     const exited = once(child, 'close');

@@ -266,9 +266,13 @@ export class BrokerLifecycleCoordinator {
       (modStopUnsettled(refresh)||modLaunchUnsettled(refresh)||!['ready','failed'].includes(refresh.phase));
   }
   private otherRestartActive(id:string):boolean{
-    if(this.restarting.has(id)||this.pendingClaudeStop(id)||this.pendingClaudeLaunch(id)||detachedModConflict(this.environment.store,id))return true;
-    const peer=this.environment.store.getPeer(id),refresh=peer&&this.ownedModRefresh(peer);
-    return !!refresh?.committed&&!['ready','failed'].includes(refresh.phase);
+    if(this.restarting.has(id))return true;
+    const {store}=this.environment,refresh=store.setting<OwnedModRefresh>('modReloadRestart:'+id);
+
+    if(refresh?.committed&&(modStopUnsettled(refresh)||modLaunchUnsettled(refresh))||detachedModConflict(store,id))return true;
+    if(!refresh?.committed||['ready','failed'].includes(refresh.phase))return false;
+    const peer=store.getPeer(id);
+    return !!peer&&matchesModRefreshMember(refresh,peer,store.cooperationFor(id));
   }
   isRestartChecking(id:string):boolean{return this.restartChecks.has(id);}
   isRetiring(id:string):boolean{return this.retiring.has(id);}
@@ -1105,7 +1109,7 @@ export class BrokerLifecycleCoordinator {
             await withCodexRestartTiming({kind:'verification_recovery'},timing=>store.event('codex.restart.timing',timing),async()=>{
               traceCodexRestartTarget(peer,endpoint);
               guard();
-              const unsettled=room?store.rooms.unsettledSince(room.membershipId!)!==undefined:(()=>{
+              const unsettled=room?store.rooms.hasUnsettled(room.membershipId!):(()=>{
                 const pair=store.pairFor(peer.id)!,counts=store.deliveryCounts(pair.id,partnerOf(pair,peer.id));
                 return counts.unknown+counts.sending+counts.runtimeQueued>0;
               })();
@@ -2510,7 +2514,7 @@ export class BrokerLifecycleCoordinator {
         }
       }
       const ownedRoute=this.ownedCodexRoute(id);
-      const restartPending=peer.sessionId&&codexRestartPending(this.environment.home,id,peer.sessionId);
+      const restartPending=ownedRoute&&peer.sessionId&&codexRestartPending(this.environment.home,id,peer.sessionId);
       if(ownedRoute&&this.environment.adapters.codex.hasSubscription(peer,ownedRoute.endpoint)
         &&(restartPending||this.hooks.codexHookHold?.(id)==='restart_incomplete'||peer.pauseReason==='restart_incomplete')){
         this.restoringMembers.add(id);
@@ -3031,8 +3035,9 @@ export class BrokerLifecycleCoordinator {
     return pendingOwnedModLaunch(this.environment.store,id);
   }
   private unprovenModResume(peer:Peer):OwnedModRefresh|undefined{
+    if(peer.host!=='claude'||peer.owner!=='nxbridge')return;
     const value=this.environment.store.setting<OwnedModRefresh>('modReloadRestart:'+peer.id);
-    if(peer.host==='claude'&&peer.owner==='nxbridge'&&value?.sessionId===peer.sessionId&&value.code===MOD_RESUME_IDENTITY_HOLD)return value;
+    if(value?.sessionId===peer.sessionId&&value.code===MOD_RESUME_IDENTITY_HOLD)return value;
   }
 
   private async reconcileUnprovenModResume(peer:Peer):Promise<void>{

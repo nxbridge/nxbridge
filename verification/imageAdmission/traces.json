@@ -1,9 +1,9 @@
 {
-  "specHash": "ea9e1f87e2802f93658a47a4376ab9a63201a093ef601b687ed633602902625f",
+  "specHash": "8e8ec81c8fa468241beefdc6a8054c2c846c29e7755104ccf89f1814db46cf46",
   "runs": {
     "aligned": [
       {
-        "event": "init",
+        "event": "edge",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -41,7 +41,7 @@
     ],
     "changed": [
       {
-        "event": "init",
+        "event": "agy",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -115,7 +115,7 @@
     ],
     "codexFallback": [
       {
-        "event": "init",
+        "event": "direct",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -153,7 +153,7 @@
     ],
     "codexPreview": [
       {
-        "event": "init",
+        "event": "direct",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -191,7 +191,7 @@
     ],
     "codexRevoked": [
       {
-        "event": "init",
+        "event": "pickup",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -241,7 +241,7 @@
     ],
     "count": [
       {
-        "event": "init",
+        "event": "agy",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -373,9 +373,59 @@
         }
       }
     ],
+    "directMixed": [
+      {
+        "event": "direct",
+        "state": {
+          "count": 0,
+          "encoded": 0,
+          "path": false,
+          "phase": "open",
+          "raw": 0,
+          "seen": 0,
+          "sent": 0
+        }
+      },
+      {
+        "event": "screen",
+        "state": {
+          "count": 1,
+          "encoded": 6990508,
+          "path": false,
+          "phase": "open",
+          "raw": 5242880,
+          "seen": 1,
+          "sent": 5242880
+        }
+      },
+      {
+        "event": "limitPreview",
+        "state": {
+          "count": 2,
+          "encoded": 6991876,
+          "path": true,
+          "phase": "open",
+          "raw": 11534336,
+          "seen": 2,
+          "sent": 5243904
+        }
+      },
+      {
+        "event": "submit",
+        "state": {
+          "count": 2,
+          "encoded": 6991876,
+          "path": true,
+          "phase": "sent",
+          "raw": 11534336,
+          "seen": 2,
+          "sent": 5243904
+        }
+      }
+    ],
     "direct": [
       {
-        "event": "init",
+        "event": "direct",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -413,7 +463,7 @@
     ],
     "exact": [
       {
-        "event": "init",
+        "event": "agy",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -475,7 +525,7 @@
     ],
     "half": [
       {
-        "event": "init",
+        "event": "agy",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -537,7 +587,7 @@
     ],
     "late": [
       {
-        "event": "init",
+        "event": "agy",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -683,7 +733,7 @@
     ],
     "line": [
       {
-        "event": "init",
+        "event": "legacy",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -721,7 +771,7 @@
     ],
     "mixed": [
       {
-        "event": "init",
+        "event": "agy",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -807,7 +857,7 @@
     ],
     "mod": [
       {
-        "event": "init",
+        "event": "mod",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -845,7 +895,7 @@
     ],
     "narrow": [
       {
-        "event": "init",
+        "event": "mod",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -895,7 +945,7 @@
     ],
     "padding": [
       {
-        "event": "init",
+        "event": "edge",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -957,7 +1007,7 @@
     ],
     "partial": [
       {
-        "event": "init",
+        "event": "agy",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -1017,9 +1067,47 @@
         }
       }
     ],
+    "pickupPreview": [
+      {
+        "event": "pickup",
+        "state": {
+          "count": 0,
+          "encoded": 0,
+          "path": false,
+          "phase": "open",
+          "raw": 0,
+          "seen": 0,
+          "sent": 0
+        }
+      },
+      {
+        "event": "limitPreview",
+        "state": {
+          "count": 1,
+          "encoded": 1368,
+          "path": true,
+          "phase": "open",
+          "raw": 6291456,
+          "seen": 1,
+          "sent": 1024
+        }
+      },
+      {
+        "event": "submit",
+        "state": {
+          "count": 1,
+          "encoded": 1368,
+          "path": true,
+          "phase": "sent",
+          "raw": 6291456,
+          "seen": 1,
+          "sent": 1024
+        }
+      }
+    ],
     "pickup": [
       {
-        "event": "init",
+        "event": "pickup",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -1069,7 +1157,7 @@
     ],
     "preview": [
       {
-        "event": "init",
+        "event": "mod",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -1131,7 +1219,7 @@
     ],
     "rejected": [
       {
-        "event": "init",
+        "event": "agy",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -1181,7 +1269,7 @@
     ],
     "skip": [
       {
-        "event": "init",
+        "event": "agy",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -1315,7 +1403,7 @@
     ],
     "unknown": [
       {
-        "event": "init",
+        "event": "agy",
         "state": {
           "count": 0,
           "encoded": 0,
@@ -1377,7 +1465,7 @@
     ],
     "withdrawn": [
       {
-        "event": "init",
+        "event": "mod",
         "state": {
           "count": 0,
           "encoded": 0,

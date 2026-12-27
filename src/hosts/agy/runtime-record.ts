@@ -1,13 +1,14 @@
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {mkdirSync,statSync} from 'node:fs';
+import {lstatSync,mkdirSync,realpathSync,statSync} from 'node:fs';
 import path from 'node:path';
 import {atomicJson, readJson, sameDirectory} from '../../shared/files.js';
 import type {Endpoint,Peer} from '../../types.js';
-import {pinAgyTranscriptRoot} from './hook-bundle.js';
+import {pinAgyTranscriptRoot,samePinnedDirectory} from './hook-bundle.js';
 import {BridgeError} from '../../shared/errors.js';
 import type {OwnedIdentity} from '../../process/process-stop.js';
-import type {WindowScope} from '../../process/window-scope.js';
+import {compareWindowScope,currentWindowScope,type WindowScope} from '../../process/window-scope.js';
+import {readLinuxBootMs} from '../../process/process-wall-time.js';
 import type {AgyClosedRoute,AgyMemberScope,AgyOpenInput,AgyTranscriptRoot} from './contracts.js';
 
 
@@ -18,28 +19,35 @@ export interface StoredAgyTranscriptRoot {
   realRoot: string;
   dev?: string;
   ino?: string;
+  birthtimeNs?: string;
+  boot?: WindowScope;
 }
 
 export function encodeTranscriptRoot(root: AgyTranscriptRoot): StoredAgyTranscriptRoot {
+  const boot=root.birthtimeNs!==undefined&&currentWindowScope();
   return {
     rawRoot: root.rawRoot,
     realRoot: root.realRoot,
     ...(root.dev !== undefined ? {dev: root.dev.toString()} : {}),
     ...(root.ino !== undefined ? {ino: root.ino.toString()} : {}),
+    ...(root.birthtimeNs!==undefined?{birthtimeNs:String(root.birthtimeNs)}:{}),
+    ...(boot?{boot}:{}),
   };
 }
 
 export function decodeTranscriptRoot(raw: unknown): AgyTranscriptRoot | undefined {
   if (!raw || typeof raw !== 'object') return;
-  const {rawRoot, realRoot, dev, ino} = raw as Record<string, unknown>;
+  const {rawRoot, realRoot, dev, ino, birthtimeNs} = raw as Record<string, unknown>;
   if (typeof rawRoot !== 'string' || !rawRoot || typeof realRoot !== 'string' || !realRoot) return;
   if (dev !== undefined && (typeof dev !== 'string' || !/^\d+$/.test(dev))) return;
   if (ino !== undefined && (typeof ino !== 'string' || !/^\d+$/.test(ino))) return;
+  if (birthtimeNs!==undefined&&(typeof birthtimeNs!=='string'||!/^\d+$/.test(birthtimeNs)))return;
   return {
     rawRoot,
     realRoot,
     ...(dev !== undefined ? {dev: BigInt(dev)} : {}),
     ...(ino !== undefined ? {ino: BigInt(ino)} : {}),
+    ...(birthtimeNs!==undefined?{birthtimeNs:BigInt(birthtimeNs)}:{}),
   };
 }
 
@@ -110,6 +118,41 @@ export class AgyRuntimeRecords {
   }
 
 
+  matchTranscriptRoot(record:AgyRuntimeRecord,pin:AgyTranscriptRoot):'same'|'remounted'|undefined{
+    const saved=record.transcriptRoot;
+    if(!saved)return 'same';
+    const prior=decodeTranscriptRoot(saved);
+    if(!prior||!path.isAbsolute(prior.realRoot)||path.relative(prior.realRoot,pin.realRoot))return;
+    if(samePinnedDirectory(prior,pin))return 'same';
+    if(process.platform!=='linux'||prior.dev===undefined||prior.dev===pin.dev||pin.dev===undefined||
+      !prior.ino||prior.ino!==pin.ino||!pin.birthtimeNs||!record.sessionId)return;
+    const verified=saved.boot||prior.birthtimeNs!==undefined?
+      prior.birthtimeNs===pin.birthtimeNs&&compareWindowScope(saved.boot,currentWindowScope())==='reboot':
+      this.legacyWslRoot(record,pin);
+    if(verified)return 'remounted';
+  }
+
+
+
+  private legacyWslRoot(record:AgyRuntimeRecord,pin:AgyTranscriptRoot):boolean{
+    const sid=record.sessionId!,root=pin.realRoot;
+    if(currentWindowScope()?.domain!=='wsl2'||record.ownerMode!=='acp'||!record.process?.startedAt||
+      !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(sid))return false;
+    try{
+      const boot=readLinuxBootMs(),owner=lstatSync(this.file(record.scope),{bigint:true});
+      if(!boot||!owner.isFile()||owner.uid!==BigInt(process.geteuid!())||owner.dev!==pin.dev||
+        owner.dev!==statSync('/',{bigint:true}).dev||owner.ctimeMs>=boot)return false;
+      const db=path.join(root,'conversations',sid+'.db');
+      for(const file of [root,path.join(root,'brain',sid),db]){
+        const info=lstatSync(file,{bigint:true});
+        if(!(file===db?info.isFile():info.isDirectory())||info.dev!==owner.dev||info.uid!==owner.uid||
+          info.birthtimeNs<=0n||info.birthtimeNs>owner.ctimeNs||realpathSync.native(file)!==file)return false;
+      }
+      return true;
+    }catch{return false;}
+  }
+
+
   stamp(scope:AgyMemberScope):string|undefined{
     const info=statSync(this.file(scope),{bigint:true,throwIfNoEntry:false});
     if(info)return [info.dev,info.ino,info.size,info.mtimeNs,info.ctimeNs].join(':');
@@ -151,7 +194,7 @@ export class AgyRuntimeRecords {
   current(record:AgyRuntimeRecord):boolean{
     const latest=this.get(record.scope);
     return sameAgyHolder(record,latest)&&latest.launchKey===record.launchKey&&latest.executable===record.executable&&
-      latest.transcriptRoot?.dev===record.transcriptRoot?.dev&&latest.transcriptRoot?.ino===record.transcriptRoot?.ino&&
+      isDeepStrictEqual(latest.transcriptRoot,record.transcriptRoot)&&
       latest.phase===record.phase&&latest.emptyRetryUsed===record.emptyRetryUsed&&
       latest.recreated===record.recreated&&latest.startFence?.generation===record.startFence?.generation&&
       latest.startFence?.holder===record.startFence?.holder&&
@@ -173,9 +216,8 @@ export class AgyRuntimeRecords {
     if(previous?.startFence||previous&&previous.ownerMode!=='foreground'&&previous.phase!=='closed')
       throw new BridgeError('agy_previous_unresolved','原 Gemini 后台尚未核验退出，未登记另一窗口。');
     const root=transcriptRoot??pinAgyTranscriptRoot(endpoint.configHome);
-    const priorRoot=decodeTranscriptRoot(previous?.transcriptRoot);
-    if(!sameDirectory(root.rawRoot,endpoint.configHome)||priorRoot&&(!sameDirectory(priorRoot.realRoot,root.realRoot)||
-      priorRoot.dev!==undefined&&priorRoot.dev!==root.dev||priorRoot.ino!==undefined&&priorRoot.ino!==root.ino))
+    const match=previous?this.matchTranscriptRoot(previous,root):'same';
+    if(!sameDirectory(root.rawRoot,endpoint.configHome)||!match||match==='remounted'&&previous?.sessionId!==peer.sessionId)
       throw new BridgeError('agy_record_unverified','Gemini 的会话目录已改变。');
     const record:AgyRuntimeRecord={
       ...(previous?.sessionId===peer.sessionId?previous:undefined),
@@ -185,11 +227,21 @@ export class AgyRuntimeRecords {
       process:{pid:endpoint.pid,startedAt:endpoint.procStart,generationFormat:endpoint.generationFormat},
     };
     if(previous?.phase==='active'&&previous.executable===record.executable&&sameAgyHolder(record,previous)&&
-      previous.transcriptRoot?.dev===record.transcriptRoot?.dev&&previous.transcriptRoot?.ino===record.transcriptRoot?.ino)return previous;
+      isDeepStrictEqual(previous.transcriptRoot,record.transcriptRoot))return previous;
     const closed=previous&&closedAgyRoute(previous);
     if(closed)replay?.(closed);
     this.set(record);
     return record;
+  }
+
+
+  saveWithRootEvidence(record:AgyRuntimeRecord):void{
+    const saved=record.transcriptRoot;
+    if(saved?.dev&&!saved.birthtimeNs&&record.sessionId&&record.ownerMode==='acp'&&currentWindowScope()?.domain==='wsl2'){
+      const pin=pinAgyTranscriptRoot(saved.rawRoot);
+      if(this.matchTranscriptRoot(record,pin)==='remounted')record.transcriptRoot=encodeTranscriptRoot(pin);
+    }
+    this.set(record);
   }
 
   set(record: AgyRuntimeRecord): void {

@@ -6,7 +6,7 @@ import {setImmediate as flush} from 'node:timers/promises';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
 import {AgyAdapterCustody} from '../hosts/agy/adapter-custody.js';
 import type {Runtime} from '../hosts/agy/adapter-runtime.js';
-import type {AgyPromptReceipt} from '../hosts/agy/contracts.js';
+import type {AgyCustodySnapshot,AgyPromptReceipt} from '../hosts/agy/contracts.js';
 import {agyHolderBuild} from '../hosts/agy/holder-process.js';
 import type {AgyHolderOperation} from '../hosts/agy/holder-transport-channel.js';
 import {AgyHolderWire} from '../hosts/agy/holder-wire.js';
@@ -15,34 +15,35 @@ import {AgyRpcError} from '../hosts/agy/stdio.js';
 import {modelTraces} from './support/model-traces.js';
 import {temporary} from './support/temporary.js';
 
-interface Replay {reports:number;missing:boolean;attached:boolean;prefix:boolean;more:boolean}
+interface Replay {reports:number;missing:boolean;attached:boolean;prefix:boolean;more:boolean;recovered:boolean}
 const generation='同一代',scope={roomId:'r',memberId:'m',membershipId:'a'};
 
 
-function transport(issued:number,lastCommand=0,sessionId?:string){
+function transport(issued:number,lastCommand=0,sessionId?:string,{lease,ack}={lease:2,ack:0}){
   const sent:{rpc:number;operation:AgyHolderOperation}[]=[];
   const socket=Object.assign(new EventEmitter(),{write:(line:string)=>sent.push(JSON.parse(line)),destroy:()=>{}});
-  const wire=new AgyHolderWire(socket as unknown as Socket,{generation,lease:2,attached:true,closed:false,access:'control',
-    issued,ack:0,lastCommand,permissions:0,pending:0,writing:0,backpressured:false,requests:[],inFlight:[],
+  const wire=new AgyHolderWire(socket as unknown as Socket,{generation,lease,attached:true,closed:false,access:'control',
+    issued,ack,lastCommand,permissions:0,pending:0,writing:0,backpressured:false,requests:[],inFlight:[],
     sessionId,nativeNextId:lastCommand+1,buildId:agyHolderBuild(),tools:[],idleProof:true,permission:'bypass',contained:true},1,1000);
   const answer=async(op:AgyHolderOperation['op'],value:unknown)=>{
     const request=sent.shift();
     assert.ok(request);
     assert.equal(request.operation.op,op);
+    if(request.operation.op==='confirm'&&value===true)ack=request.operation.seq;
     wire.receive({type:'answer',rpc:request.rpc,value});
     await flush();
     return request.operation;
   };
-  return{wire,answer,sent};
+  return{wire,answer,sent,get ack(){return ack;}};
 }
 
-function attach(issued=1){
-  const {wire,answer}=transport(issued);
+function attach(issued=1,cursor={lease:2,ack:0},checkpoint?:AgyCustodySnapshot){
+  const channel=transport(issued,0,undefined,cursor),{wire,answer}=channel;
   const runtime={record:{scope,generation},native:new Map(),contextPreferences:{},options:[]} as unknown as Runtime;
-  let reports=0,settled=0,seq=0;
+  let reports=0,settled=0,seq=cursor.ack;
   const custody=new AgyAdapterCustody(wire,runtime,{
-    current:()=>true,save:()=>{},recovered:()=>{reports++;},detached:()=>{},retired:()=>{},
-  },()=>{},()=>{});
+    current:()=>true,save:value=>{checkpoint=value;},recovered:()=>{reports++;},detached:()=>{},retired:()=>{},
+  },()=>{},()=>{},checkpoint);
   custody.verifyAbsent(1,async()=>{settled++;});
   custody.activate();
   const push=async(exit=false)=>{
@@ -50,15 +51,19 @@ function attach(issued=1){
       {kind:'inbound',value:{inbound:{method:'session/update',params:{}}}})}});
     await flush();
   };
-  return{wire,custody,push,answer,get reports(){return reports;},get settled(){return settled;}};
+  return{wire,custody,push,answer,get reports(){return reports;},get settled(){return settled;},
+    get handoff(){return [Math.max(seq,issued),{lease:cursor.lease+1,ack:channel.ack},checkpoint] as const;}};
 }
 
 for(const [name,frames] of modelTraces<Replay>('holderRecovery'))test('续接事件前缀与缺号核验 '+name,async t=>{
-  let f=attach();
+  let f=attach(),previous:ReturnType<typeof attach>|undefined;
   t.after(()=>f.custody.detach());
   let pending=false,more=false;
   for(const {event,state} of frames){
-    if(event==='reattach'){f=attach();pending=false;}
+    if(event==='reattach'){
+
+      f=attach(...f.handoff);pending=f.wire.prefixConfirmed;
+    }
     if(event==='event')more=true;
     if(event==='confirm'||event==='closed'&&!state.missing){
       if(pending)await f.answer('query',{state:event==='closed'?'closed':'unverified'});
@@ -69,7 +74,16 @@ for(const [name,frames] of modelTraces<Replay>('holderRecovery'))test('续接事
     }else if(event==='query'&&state.attached){
       await f.answer('query',{state:more?'unverified':'not_received'});
       pending=false;
-    }else if(event==='detach')f.custody.detach();
+    }else if(event==='detach'){previous=f;f.custody.detach();}
+    else if(event==='stale'){
+      await previous!.answer('query',{state:'not_received'});
+      assert.equal(previous!.settled,0);
+      assert.equal(previous!.reports,0);
+    }
+    assert.equal(f.custody.detached,!state.attached,event);
+    assert.equal(f.wire.prefixConfirmed,!state.prefix,event);
+    assert.equal(f.custody.settlingAbsent,state.missing,event);
+    assert.equal(f.reports>0,state.recovered,event);
     assert.equal(f.reports,state.reports,event);
     assert.equal(f.settled,Number(!state.missing),event);
   }

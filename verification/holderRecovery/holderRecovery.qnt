@@ -1,6 +1,6 @@
-// 持有端的退出与协调器的恢复是两件事。事件、领取和租约的细节见 holderStream。
-// 一次接班只跟踪原前缀、后续事件和一个未受理判断。后续事件可反复到达。
-// confirmed 是持有端已确认的水位，不能用本地已提交的水位替代。
+
+
+
 module holderRecovery {
   type Replay = { prefix:bool, more:bool, missing:bool, attached:bool, recovered:bool, expired:bool, reports:int }
   pure val initial = {prefix:true,more:false,missing:true,attached:true,recovered:false,expired:false,reports:0}
@@ -14,7 +14,7 @@ module holderRecovery {
       else if (e=="confirm" and s.prefix) s.with("prefix",false)
       else if (e=="confirm" and s.more) s.with("more",false)
       else if (e=="query" and not(s.prefix or s.more)) s.with("missing",false)
-      // closed 表示按序处理 exit 并收到确认，队首的旧事件必须先确认。
+
       else if (e=="closed" and not(s.prefix or s.more)) s.with("missing",false)
       else if (e=="detach") s.with("attached",false)
       else s
@@ -30,9 +30,9 @@ module holderRecovery {
       (s.attached and not(s.expired)) implies not(advance(advance(advance(advance(s,"confirm"),"confirm"),"query"),"deadline").expired)
     }
   }
-  // 只有明确的安装卸载记录可以无视在途任务。主动中断先停止原生容器，持有进程仍负责交付退出。
-  // 这里只验证没有常规空闲证明时的额外权限，普通空闲退役见 holderLifetime。
-  // ended 由协调器核实原资格结束，持有端独立核实同一会话和当前租约。超时没有原生返回证明。
+
+
+
   pure val observers = Set("departed","evidence")
   pure def canRetire(access:str,ended:bool,sameSession:bool,returned:bool,pending:bool,approval:bool,unacked:bool):bool =
     observers.contains(access) and ended and sameSession and returned and not(pending or approval or unacked)
@@ -54,7 +54,7 @@ module holderRecovery {
       Set("detached","disabled","paused","unreadable").contains(r) implies k=="keep"
     }
   }
-  // 卸载标志核实后，归档在等待容器回收前完成。关闭失败须独立重试，常规事件不能清掉它。
+
   pure def shutdown(s:str,e:str):str =
     if (s=="live" and e=="uninstalled") "closing"
     else if (s=="closing" and e=="archived") "archived"
@@ -67,7 +67,7 @@ module holderRecovery {
   var state:Replay
   var event:str
   action init = all {state'=initial,event'="init"}
-  action take(e:str):bool = all {state'=advance(state,e),event'=e}
+  action take(e:str):bool = all {events.contains(e),state'=advance(state,e),event'=e}
   action step = {nondet e = events.oneOf() take(e)}
   run closureTest = init.expect(extend(reachable)==reachable and reachable.forall(s=>events.forall(e=>legal(s,e))))
   run stoppingTest = init.expect(Set("retire","interrupt","uninstalled","detached","disabled","paused","unreadable").forall(r=>
@@ -90,6 +90,10 @@ module holderRecovery {
   run interleavedReplayTest = init.then(take("event")).then(take("confirm")).then(take("query")).then(take("confirm"))
     .then(take("query")).then(take("deadline")).then(take("event")).then(take("confirm"))
   run revokedReplayTest = init.then(take("confirm")).then(take("detach")).then(take("query")).then(take("stale"))
+
+  run prefixReplayTest = init.then(take("confirm")).then(take("detach")).then(take("reattach"))
+    .then(take("stale")).expect(state.missing and not(state.prefix) and state.reports==0)
+    .then(take("query")).expect(state.recovered and state.reports==1)
   run disconnectedReplayTest = init.then(take("detach")).then(take("deadline")).then(take("reattach"))
     .then(take("confirm")).then(take("query")).then(take("deadline"))
   run lateReplayTest = init.then(take("deadline")).then(take("confirm")).then(take("query")).then(take("deadline"))

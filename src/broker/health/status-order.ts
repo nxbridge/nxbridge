@@ -12,7 +12,7 @@ const order=[
   'mod_action','claude_context_hold','class_mismatch','inbound_refused','permission_change','blocked_terminal_wake',
   'continuation','pair_lost','window_closed','disabled','mode_blocked','completion_limited','config_error','runtime_duplicates',
   'launch_failure','replacement_blocked','runtime_blocked','upgrade_blocked','detached_permission_hold',
-  'turn_failed','mod_failed','history_recovery','retirements',
+  'takeover_wait','turn_failed','mod_failed','history_recovery','retirements',
   'expired','ai_recovery','network_retrying','provider_retry','waiting_tool','silent','progress_unobserved',
   'hooks_refresh_pending','mod_stale','mcp_cleanup','sender_unknown','claude_auto_mode','managed_recovery','hosting',
   'held_unsent','context_changing','waiting_native_interaction','runtime_incident','member_offline',

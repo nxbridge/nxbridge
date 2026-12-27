@@ -33,7 +33,7 @@ import type {ImageAdmissionRejection} from '../../shared/image-admission.js';
 import {IMAGE_LIMITS} from '../../media/contracts.js';
 import {runtimeNoticeText,type RuntimeNotice} from '../health/contracts.js';
 import type {RetainedNoticeAttempts} from '../health/delivery.js';
-import type {DeliveryTurnEvidence} from '../health/turn-health.js';
+import type {DeliveryTurnEvidence,TurnHealth} from '../health/turn-health.js';
 import type {Room,RoomDelivery,RoomMember,RoomMessage} from '../../shared/room-model.js';
 import type {Store} from '../../storage/store.js';
 import type {RoomPendingActivity} from '../../storage/rooms.js';
@@ -117,8 +117,8 @@ export interface AgyRoomPorts {
   recoveryBlocked?(senderId:string,route:AgyRoute,code:AgyRecoveryBlock,retryId?:string):void;
 }
 
-type StoredAgyFailure=AgyTurnFailure&{resumeRejection?:AgyResumeRejection|null};
-const visibleFailure=({resumeRejection:_,...failure}:StoredAgyFailure):AgyTurnFailure=>failure;
+type StoredAgyFailure=AgyTurnFailure&{resumeRejection?:AgyResumeRejection|null;openSince?:number};
+const visibleFailure=({resumeRejection:_,openSince:__,...failure}:StoredAgyFailure):AgyTurnFailure=>failure;
 
 export interface StoredAgyRoomStatus {
   state:AgyReadyState|'starting'|'disabled';
@@ -517,9 +517,10 @@ export class AgyRoomRuntime {
         this.ports.registered?.(opened,this.store.peer(memberId));
         finishAgyForegroundResume(this.store,opened.route);
 
-        const prior=this.store.setting<StoredAgyRoomStatus>(statusKey(memberId));
-        const waiting=prior?.membershipId===scope.membershipId&&prior.preparation&&prior.nextAt!==undefined&&prior.nextAt>Date.now();
+        const prior=this.storedStatus(scope);
+        const waiting=prior?.preparation&&prior.nextAt!==undefined&&prior.nextAt>Date.now();
         this.setStatus(member,opened.state,{openingGeneration:undefined,preparingGeneration:undefined,
+          ...(prior?.state==='starting'&&prior.turnFailure?.phase==='open'?{turnFailure:undefined}:{}),
           ...(waiting?{preparation:true,code:prior.code,nextAt:prior.nextAt,failures:prior.failures}:{}),
           ...(opened.state==='held'?{code:this.heldCode(opened.route)}:{})});
       });
@@ -1389,14 +1390,38 @@ export class AgyRoomRuntime {
     this.jobs.set(roomId,job);
   }
 
+  private ownedMember(roomId:string){
+    for(const member of this.store.rooms.members(roomId)){
+      const peer=this.store.getPeer(member.peerId);
+      if(peer?.host==='agy'&&peer.owner==='nxbridge')
+        return{member,peer,scope:{roomId,memberId:peer.id,membershipId:member.id}};
+    }
+  }
+
+  private storedStatus(scope:Pick<AgyMemberScope,'memberId'|'membershipId'>){
+    const status=this.store.setting<StoredAgyRoomStatus>(statusKey(scope.memberId));
+    return status?.membershipId===scope.membershipId?status:undefined;
+  }
+
+
+  failureHealth(memberId:string,membershipId:string):TurnHealth|undefined{
+    const failure=this.storedStatus({memberId,membershipId})?.turnFailure;
+    if(!failure||this.store.setting('takeover:'+memberId))return;
+    return{state:'failed',completion:'failed',turnId:failure.turnId??String(failure.openSince??failure.at),
+      ...(failure.phase==='open'?{openingFailure:true}:{}),
+      lastEventAt:failure.at,lastProgressAt:failure.at,tools:[],error:failure.code};
+  }
+
   status(roomId:string,viewer?:Peer):AgyRoomStatus|undefined{
-    const member=this.store.rooms.members(roomId).find(entry=>this.store.getPeer(entry.peerId)?.host==='agy');
-    if(!member||this.store.getPeer(member.peerId)?.owner!=='nxbridge'||this.store.setting('takeover:'+member.peerId))return;
-    const scope={roomId,memberId:member.peerId,membershipId:member.id};
-    const status=this.store.setting<StoredAgyRoomStatus>(statusKey(member.peerId));
-    const pause=this.pauses.member(member.peerId);
-    const matching=status?.membershipId===scope.membershipId?status:undefined;
-    const entry=this.live.get(roomId),route=entry?.opened.route,peer=this.store.peer(member.peerId);
+    const member=this.ownedMember(roomId);
+    if(member&&!this.store.setting('takeover:'+member.peer.id))return this.statusFor(member,{viewer});
+  }
+
+
+  private statusFor({scope,peer}:Pick<Member,'scope'|'peer'>,presentation?:{viewer?:Peer}):AgyRoomStatus{
+    const {roomId}=scope,matching=this.storedStatus(scope);
+    const pause=this.pauses.member(peer.id);
+    const entry=this.live.get(roomId),route=entry?.opened.route;
     const current:AgyRoomStatus=matching?this.statusWithPause(matching,pause,peer.sessionId):
       {state:hostEnabled(this.config,'agy')?'offline':'disabled',memberId:scope.memberId,membershipId:scope.membershipId};
     if(!entry&&current.state==='disabled'&&(current.openingGeneration&&!current.receivedSid||current.turnFailure?.code==='agy_unavailable')&&
@@ -1428,14 +1453,14 @@ export class AgyRoomRuntime {
       current.code='agy_idle_unverified';
     }
     if(entry&&route&&scopeKey(route)===scopeKey(scope)){
-      current.toolActivity={generation:route.generation,...entry.counters};
+      if(presentation)current.toolActivity={generation:route.generation,...entry.counters};
       if(entry.opened.state==='held'&&!entry.evidence){
         const tools=this.adapter.heldTools?.(route);
         if(tools)current.heldTools=tools;
-        current.canRearm=this.adapter.rearmReady?.(route)??this.reconnectReady(entry);
+        if(presentation)current.canRearm=this.adapter.rearmReady?.(route)??this.reconnectReady(entry);
       }
     }
-    if(route&&current.code==='agy_recovery_already_used'&&!this.jobs.has(roomId))current.retryIncidentId=this.retryIncident(route);
+    if(presentation&&route&&current.code==='agy_recovery_already_used'&&!this.jobs.has(roomId))current.retryIncidentId=this.retryIncident(route);
     if(!entry&&current.code==='agy_empty_retry_used'){
       const target=this.find(scope);
       if(target)current.retryIncidentId=this.emptyIncident(target,current);
@@ -1444,6 +1469,20 @@ export class AgyRoomRuntime {
       const target=this.find(scope);
       if(target)current.retryIncidentId=this.lostIncident(target,current)?.id;
     }
+    const blocked=presentation&&(current.code==='agy_previous_unresolved'||current.code==='agy_recovery_close_unverified'||
+      current.code==='agy_recovery_active_tools'||current.code==='agy_idle_unverified');
+    const target=blocked||current.preparation||current.nextAt&&!peer.sessionId?this.find(scope):undefined;
+    const pending=target&&(current.providerReviewPending||this.ports.wakeWork(this.pending(target)).length>0);
+    if(target&&!pending&&!current.rearmRequest&&!current.receivedSid&&!formationActivation(this.store,target.peer.id)&&
+      (!target.peer.sessionId||current.preparation))delete current.nextAt;
+    if(current.preparation&&!pending){
+      delete current.preparation;
+      delete current.code;
+      delete current.since;
+    }
+    if(!presentation)return current;
+    const cooperation=blocked&&pending&&this.store.cooperationFor(peer.id);
+    if(cooperation&&cooperation.id===roomId)current.exit=recoveryExit(cooperation,peer.id);
     const progress=route&&scopeKey(route)===scopeKey(scope)&&this.current(route,true)
       ?this.adapter.turnProgress(route):undefined;
     const request=current.rearmRequest;
@@ -1452,23 +1491,10 @@ export class AgyRoomRuntime {
     const profileSource=this.profileSource(peer),profilePending=this.ports.profilePending?.(peer)?true:undefined;
     const modelSelectionProtected=this.ports.modelSelectionProtected?.(peer)?true:undefined;
     const recommendedModel=recommendedProfile('agy').model;
-    const blocked=current.code==='agy_previous_unresolved'||current.code==='agy_recovery_close_unverified'||
-      current.code==='agy_recovery_active_tools'||current.code==='agy_idle_unverified';
-    const target=blocked||current.preparation||current.nextAt&&!peer.sessionId?this.find(scope):undefined;
-    const pending=target&&(current.providerReviewPending||this.ports.wakeWork(this.pending(target)).length>0);
-    if(target&&!pending&&!current.rearmRequest&&!current.receivedSid&&!formationActivation(this.store,target.peer.id)&&
-      (!target.peer.sessionId||current.preparation))delete current.nextAt;
-    const cooperation=blocked&&pending&&this.store.cooperationFor(member.peerId);
-    if(cooperation&&cooperation.id===roomId)current.exit=recoveryExit(cooperation,member.peerId);
-    if(current.preparation&&!pending){
-      delete current.preparation;
-      delete current.code;
-      delete current.since;
-    }
     const facts={...current,rearmPending,profileSource,profilePending,modelSelectionProtected,progress,now:Date.now(),member:roomMemberName(peer),recommendedModel};
     const idleRetry=current.state==='offline'&&matching?.nextAt!==undefined&&!current.nextAt&&
       !current.turnFailure&&!current.rearmRequest&&!peer.sessionId&&!permanentHold.has(current.code??'');
-    const status_text=idleRetry?undefined:agyStatusText(facts,memberToolName(this.store,viewer,'partner_profile'));
+    const status_text=idleRetry?undefined:agyStatusText(facts,memberToolName(this.store,presentation.viewer,'partner_profile'));
     return{...current,recommendedModel,profileSource,...(modelSelectionProtected?{modelSelectionProtected}:{}),...(profilePending?{profilePending}:{}),...(rearmPending?{rearmPending}:{}),...(progress?{progress}:{}),...(status_text?{status_text}:{})};
   }
 
@@ -1503,6 +1529,10 @@ export class AgyRoomRuntime {
     const opening=previous?.membershipId===member.member.id&&previous.openingGeneration?
       {openingGeneration:previous.openingGeneration,preparingGeneration:previous.preparingGeneration}:{};
     const value:StoredAgyRoomStatus={state,memberId:member.peer.id,membershipId:member.member.id,...opening,...retained,...facts};
+
+    const priorFailure=previous?.membershipId===member.member.id&&previous.turnFailure;
+    if(extra.turnFailure?.phase==='open'&&priorFailure&&priorFailure.phase==='open'&&priorFailure.code===extra.turnFailure.code)
+      value.turnFailure={...extra.turnFailure,openSince:priorFailure.openSince??priorFailure.at};
     if(state!=='disabled'&&previous?.membershipId===member.member.id&&this.reviewCurrent(previous.providerReview,member.peer.id,member.peer.sessionId))
       value.providerReview??=previous.providerReview;
     if(value.openingGeneration&&previous?.membershipId===member.member.id&&previous.receivedSid)
@@ -1532,14 +1562,13 @@ export class AgyRoomRuntime {
 
   launchInputsChanged():void{
     for(const room of this.store.rooms.activeGroups()){
-      const membership=this.store.rooms.members(room.id).find(value=>this.store.getPeer(value.peerId)?.host==='agy');
-      if(!membership)continue;
-      const member=this.find({roomId:room.id,memberId:membership.peerId,membershipId:membership.id});
-      if(!member)continue;
+      const owned=this.ownedMember(room.id);
+      if(!owned)continue;
+      const member={room,...owned};
       if(!hostEnabled(this.config,'agy'))this.yieldProviderReview(member.scope);
-      const status=this.status(room.id),entry=this.live.get(room.id);
-      const pause=status?.providerPause;
-      if(pause&&(pause.reset?
+      const status=this.storedStatus(member.scope),entry=this.live.get(room.id);
+      const pause=status&&!this.store.setting('takeover:'+member.peer.id)?this.pauses.member(member.peer.id):undefined;
+      if(status&&pause&&(pause.reset?
         !sameAgyLaunch(pause.launchKey,this.pauseLaunch(member.scope))||agyOutsideBucket(member.peer.model,pause.reset.alternativeModels):
         pause.configFingerprint!==agyLaunchFingerprint(this.config,member.peer))){
         if(agyAuthPending(pause)||status.turnFailure?.code==='agy_unavailable'){
@@ -1560,8 +1589,10 @@ export class AgyRoomRuntime {
   }
 
   deliveryPaused(peerId:string):boolean{
+    if(!agyPauseBlocks(this.pauses.member(peerId)))return false;
     const cooperation=this.store.cooperationFor(peerId);
-    return !!cooperation&&agyPauseBlocks(this.status(cooperation.id)?.providerPause);
+    return !!cooperation?.membershipId&&!this.store.setting('takeover:'+peerId)&&
+      !!this.storedStatus({memberId:peerId,membershipId:cooperation.membershipId});
   }
 
   profileReady(peerId:string,profileOwner?:()=>void):boolean{
@@ -1669,8 +1700,8 @@ export class AgyRoomRuntime {
   }
 
   private providerReview(member:Member):AgyProviderReview|undefined{
-    const status=this.store.setting<StoredAgyRoomStatus>(statusKey(member.peer.id));
-    if(status?.membershipId===member.member.id&&this.reviewCurrent(status.providerReview,member.peer.id,member.peer.sessionId))
+    const status=this.storedStatus(member.scope);
+    if(status&&this.reviewCurrent(status.providerReview,member.peer.id,member.peer.sessionId))
       return status.providerReview;
   }
 
@@ -1782,27 +1813,24 @@ export class AgyRoomRuntime {
     }
     if(this.draining)return;
     for(const room of this.store.rooms.activeGroups()){
-      const member=this.store.rooms.members(room.id).find(candidate=>{
-        const peer=this.store.getPeer(candidate.peerId);
-        return peer?.host==='agy'&&peer.owner==='nxbridge';
-      });
-      if(!member)continue;
-      const scope={roomId:room.id,memberId:member.peerId,membershipId:member.id};
+      const owned=this.ownedMember(room.id);
+      if(!owned)continue;
+      const {scope,member}=owned;
       if(this.store.setting('takeover:'+member.peerId)){
         this.yieldProviderReview(scope);
         continue;
       }
-      const current=this.find(scope)!;
+      const current={room,...owned};
       if(!this.enabled(current)){this.setStatus(current,'disabled',{code:hostEnabled(this.config,'agy')?'member_disabled':'host_disabled'});continue;}
       if(room.paused||this.jobs.has(room.id)||this.closes.has(room.id))continue;
       const entry=this.live.get(room.id);
 
       if(entry?.evidence||entry&&(this.attaching.has(entry.opened.route.generation)||this.disconnected.has(entry.opened.route.generation))||
         !entry&&this.custody?.ownsRoom(room.id))continue;
-      let status=this.status(room.id);
+      let status:AgyRoomStatus|undefined=this.statusFor(current);
       const refreshStatus=()=>{
         current.peer=this.store.peer(member.peerId);
-        return this.status(room.id);
+        return this.statusFor(current);
       };
       if(status?.turnFailure?.code==='agy_turn_no_output'&&status.providerPause?.kind==='unconfirmed'){
         this.setStatus(current,entry?.opened.state??'offline',{turnFailure:undefined,providerPause:undefined});
@@ -1875,7 +1903,6 @@ export class AgyRoomRuntime {
         this.jobs.set(room.id,job);
         continue;
       }
-      const reconnectOnly=!!current.peer.sessionId&&this.adapter.ownedSession(scope)===current.peer.sessionId&&(!entry||recovery==='available'||auth);
       if(entry&&recovery&&recovery!=='available'){
         if(status?.code!==recovery||!entry.recoveryBlock?.notified)this.store.faults.sync('agy_room_recovery:'+room.id,()=>
           this.recordRecoveryBlock(current,entry,recovery));
@@ -1892,10 +1919,11 @@ export class AgyRoomRuntime {
       if(entry&&entry.opened.state!=='ready'&&recovery!=='available'||
         status?.nextAt!==undefined&&status.nextAt>Date.now())continue;
       const activation=formationActivation(this.store,current.peer.id);
+      if(activation?.state==='blocked')continue;
+      const reconnectOnly=(!entry||recovery==='available'||auth)&&!!current.peer.sessionId&&this.adapter.ownedSession(scope)===current.peer.sessionId;
       const notice=entry?.opened.state==='ready'&&!entry.active&&!entry.compacting&&current.peer.state==='ready'&&
         this.ports.wakeNotice?.(current.peer,IMAGE_LIMITS.textBytes,false);
       const receipt=status?.receivedSid||status?.openingGeneration&&hasRecreation(this.store,scope);
-      if(activation?.state==='blocked')continue;
       const idle=!receipt&&!activation&&!configureOnly&&!reconnectOnly&&!notice&&!status?.providerReviewPending&&!this.ports.wakeWork(this.pending(current)).length;
       if(idle&&!entry&&!current.peer.sessionId&&status?.code==='agy_previous_unresolved'&&!auth){
 
@@ -2016,13 +2044,13 @@ export class AgyRoomRuntime {
       const reset={...observed.reset,alternativeModels:observed.alternativeModels},pause=resetPause(reset,prior.observedAt,
         prior.configFingerprint,prior.failureTurnId??String(prior.observedAt));
       const live=this.live.get(member.room.id);
-      if(pause)this.setStatus(fresh,live?.active?live.opened.state:'held',{code:'agy_quota',failures:this.status(member.room.id)?.failures,
+      if(pause)this.setStatus(fresh,live?.active?live.opened.state:'held',{code:'agy_quota',failures:this.storedStatus(fresh.scope)?.failures,
         providerPause:{...pause,model,launchKey}});
     }).catch(()=>{}).finally(()=>{this.quotaUsageInFlight=false;});
   }
 
   private backoff(member:Member,code:string):{failures:number;delay:number}{
-    const failures=Math.min(6,(this.status(member.room.id)?.failures??0)+1);
+    const failures=Math.min(6,(this.storedStatus(member.scope)?.failures??0)+1);
     const delay=permanentHold.has(code)?300000:code==='agy_quota'?120000:code==='agy_login_required'||code==='agy_unavailable'?30000:
       Math.min(120000,5000*2**(failures-1));
     return{failures,delay};
@@ -2723,10 +2751,11 @@ export class AgyRoomRuntime {
       }
       for(const claim of claims){
 
-        if(promptVerified&&this.store.rooms.delivery(claim)?.state==='contextObserved'){
+        const verified=promptVerified&&this.store.rooms.delivery(claim);
+        if(verified&&verified.state==='contextObserved'){
           if(owner&&failure){
-            const saved=this.store.rooms.delivery(claim)!,message=this.store.rooms.message(claim.messageId);
-            if(message)this.ports.deliveryHeld?.(message,saved,failure.code,undefined,failure);
+            const message=this.store.rooms.message(claim.messageId);
+            if(message)this.ports.deliveryHeld?.(message,verified,failure.code,undefined,failure);
           }
           continue;
         }

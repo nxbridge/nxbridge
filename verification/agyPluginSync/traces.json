@@ -1,5 +1,5 @@
 {
-  "specHash": "03bcaa8814a515c958db64f900f8479235e40fd85b92b6b70cfbf26cbf8b32aa",
+  "specHash": "07f1167d58b315c05ffdbcf26faed54e9fcf219f29877a81eda81da0c328fb15",
   "runs": {
     "busy": [
       {
@@ -3041,6 +3041,143 @@
           "userStep": "",
           "visible": false,
           "writes": 1
+        }
+      }
+    ],
+    "userInstall": [
+      {
+        "event": "fresh",
+        "state": {
+          "build": 0,
+          "directory": "empty",
+          "enabled": true,
+          "managed": false,
+          "removals": 0,
+          "since": -1,
+          "stage": "",
+          "userStep": "",
+          "visible": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "defer",
+        "state": {
+          "build": 1,
+          "directory": "empty",
+          "enabled": true,
+          "managed": true,
+          "removals": 0,
+          "since": 0,
+          "stage": "",
+          "userStep": "",
+          "visible": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "poll",
+        "state": {
+          "build": 1,
+          "directory": "empty",
+          "enabled": true,
+          "managed": true,
+          "removals": 0,
+          "since": 0,
+          "stage": "inspect",
+          "userStep": "",
+          "visible": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "pulse",
+        "state": {
+          "build": 1,
+          "directory": "empty",
+          "enabled": true,
+          "managed": true,
+          "removals": 0,
+          "since": 0,
+          "stage": "lock",
+          "userStep": "",
+          "visible": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "pulse",
+        "state": {
+          "build": 1,
+          "directory": "empty",
+          "enabled": true,
+          "managed": true,
+          "removals": 0,
+          "since": 0,
+          "stage": "preflight",
+          "userStep": "",
+          "visible": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "pulse",
+        "state": {
+          "build": 1,
+          "directory": "empty",
+          "enabled": true,
+          "managed": true,
+          "removals": 0,
+          "since": 0,
+          "stage": "install",
+          "userStep": "",
+          "visible": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "pulse",
+        "state": {
+          "build": 1,
+          "directory": "empty",
+          "enabled": true,
+          "managed": true,
+          "removals": 0,
+          "since": 0,
+          "stage": "marked",
+          "userStep": "",
+          "visible": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "listedAgain",
+        "state": {
+          "build": 1,
+          "directory": "current",
+          "enabled": true,
+          "managed": true,
+          "removals": 0,
+          "since": 0,
+          "stage": "marked",
+          "userStep": "",
+          "visible": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "pulse",
+        "state": {
+          "build": 1,
+          "directory": "current",
+          "enabled": true,
+          "managed": true,
+          "removals": 0,
+          "since": 0,
+          "stage": "",
+          "userStep": "",
+          "visible": false,
+          "writes": 0
         }
       }
     ]

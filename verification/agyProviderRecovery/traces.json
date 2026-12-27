@@ -1,5 +1,5 @@
 {
-  "specHash": "13cbcca61490f6d346843ae0b85344bfa8ae6be9eaf920be2127764a76fa4d12",
+  "specHash": "6a45f05c59eeddb157a5c95732559a06ef410b10ee27cc4610c177fe7c6f0c90",
   "runs": {
     "blocked": [
       {
@@ -526,6 +526,153 @@
           "first": "unknown",
           "hints": 1,
           "prompts": 2,
+          "second": ""
+        }
+      }
+    ],
+    "permanent": [
+      {
+        "event": "start",
+        "state": {
+          "attempts": 0,
+          "delayMs": 0,
+          "first": "sending",
+          "hints": 0,
+          "prompts": 1,
+          "second": ""
+        }
+      },
+      {
+        "event": "partial404",
+        "state": {
+          "attempts": 1,
+          "delayMs": -1,
+          "first": "unknown",
+          "hints": 0,
+          "prompts": 1,
+          "second": ""
+        }
+      },
+      {
+        "event": "enqueue",
+        "state": {
+          "attempts": 1,
+          "delayMs": -1,
+          "first": "unknown",
+          "hints": 0,
+          "prompts": 1,
+          "second": "accepted"
+        }
+      },
+      {
+        "event": "poll",
+        "state": {
+          "attempts": 1,
+          "delayMs": -1,
+          "first": "unknown",
+          "hints": 0,
+          "prompts": 1,
+          "second": "accepted"
+        }
+      }
+    ],
+    "preparation": [
+      {
+        "event": "start",
+        "state": {
+          "attempts": 0,
+          "delayMs": 0,
+          "first": "sending",
+          "hints": 0,
+          "prompts": 1,
+          "second": ""
+        }
+      },
+      {
+        "event": "partial",
+        "state": {
+          "attempts": 1,
+          "delayMs": 60000,
+          "first": "unknown",
+          "hints": 0,
+          "prompts": 1,
+          "second": ""
+        }
+      },
+      {
+        "event": "due",
+        "state": {
+          "attempts": 1,
+          "delayMs": 60000,
+          "first": "unknown",
+          "hints": 0,
+          "prompts": 1,
+          "second": ""
+        }
+      },
+      {
+        "event": "poll",
+        "state": {
+          "attempts": 1,
+          "delayMs": 60000,
+          "first": "unknown",
+          "hints": 1,
+          "prompts": 2,
+          "second": ""
+        }
+      },
+      {
+        "event": "notSent",
+        "state": {
+          "attempts": 1,
+          "delayMs": 60000,
+          "first": "unknown",
+          "hints": 1,
+          "prompts": 2,
+          "second": ""
+        }
+      },
+      {
+        "event": "poll",
+        "state": {
+          "attempts": 1,
+          "delayMs": 60000,
+          "first": "unknown",
+          "hints": 1,
+          "prompts": 2,
+          "second": ""
+        }
+      },
+      {
+        "event": "preparationDue",
+        "state": {
+          "attempts": 1,
+          "delayMs": 60000,
+          "first": "unknown",
+          "hints": 1,
+          "prompts": 2,
+          "second": ""
+        }
+      },
+      {
+        "event": "poll",
+        "state": {
+          "attempts": 1,
+          "delayMs": 60000,
+          "first": "unknown",
+          "hints": 2,
+          "prompts": 3,
+          "second": ""
+        }
+      },
+      {
+        "event": "success",
+        "state": {
+          "attempts": 0,
+          "delayMs": 0,
+          "first": "unknown",
+          "hints": 2,
+          "prompts": 3,
           "second": ""
         }
       }

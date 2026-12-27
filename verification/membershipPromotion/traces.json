@@ -1,5 +1,5 @@
 {
-  "specHash": "e38ef87d7b4224706595f20105115d4ddae8cc9d7be2124a81c1589c3912f0e8",
+  "specHash": "1a952cd5baf4683cf52a7527cc0f20029ae46ecde46a2fe1171caf7ad63a93a2",
   "runs": {
     "context": [
       {
@@ -86,6 +86,26 @@
       },
       {
         "event": "choose",
+        "state": {
+          "aged": false,
+          "choice": "waiting",
+          "joined": false,
+          "proof": "held",
+          "room": false
+        }
+      },
+      {
+        "event": "retire",
+        "state": {
+          "aged": false,
+          "choice": "waiting",
+          "joined": false,
+          "proof": "held",
+          "room": false
+        }
+      },
+      {
+        "event": "advance",
         "state": {
           "aged": false,
           "choice": "waiting",

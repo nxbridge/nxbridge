@@ -1,8 +1,8 @@
 module cooperationTips {
-  // 单个成员的钟，适用于任意宿主。work5 是连续采样的五分钟合计，不能用两次相隔五分钟的观测代替。
-  // gap 为联系、上次提示以来有效工作分钟数的较小者，默认配置超过 30 分钟后各档等价。
-  // 同一原生对话换成员资格只重开静默段。高水位 seen 按千 token 记，压缩后首个用量提供基线。
-  // measured 表示最新观测仍达到 seen 档位。输入缩短不撤回已见档位，也不能提前发出该档提示。
+
+
+
+
   type Clock = { running:bool, gap:int, count:int, seen:int, pending:bool, baseline:bool, measured:bool }
   pure val initial = {running:true,gap:0,count:0,seen:0,pending:false,baseline:false,measured:true}
   pure val efforts = Set("low","medium","high","xhigh","max")
@@ -16,7 +16,8 @@ module cooperationTips {
     if (e == "usageBelow") 0 else if (e == "usage400") 400 else if (e == "usage600") 600 else 850
   pure def advance(s:Clock, e:str): Clock = {
     if (e == "session") initial
-    else if (e == "membership") { ...s, gap:0, count:0, measured:false }
+
+    else if (e == "membership") { ...s, gap:0, count:0, measured:s.seen == 0 and not(s.baseline) }
     else if (e == "pause" or e == "restart") { ...s, running:false }
     else if (e == "ready") { ...s, running:true }
     else if (e == "work5" and s.running and s.gap < 30) { ...s, gap:s.gap+5 }
@@ -52,7 +53,8 @@ module cooperationTips {
       (efforts.contains(e) and not(s.measured)) implies t.pending == s.pending,
       t.count <= 3,
       t.count < s.count implies Set("membership","session","sent").contains(e),
-      (e == "membership") implies (s.pending == t.pending and s.seen == t.seen and not(t.measured)),
+      (e == "membership") implies (s.pending == t.pending and s.seen == t.seen and
+        t.measured == (s.seen == 0 and not(s.baseline))),
       (efforts.contains(e) and t != s) implies (
         s.running and s.gap >= 15 and t.gap == 0 and
         ((s.pending and s.measured) or (s.gap >= interval(e) and s.count < 3))),
@@ -61,7 +63,7 @@ module cooperationTips {
       (efforts.contains(e) and s.running and s.gap >= interval(e) and s.count < 3) implies t.count > s.count,
     }
   }
-  // 有可协作的成员、持续工作且宿主提供注入边界时，未达上限的静默段最多再等 30 分钟。
+
   pure def progress(s:Clock): bool = {
     val after = 1.to(6).fold(advance(s,"ready"),(x,_) => advance(x,"work5"))
     efforts.forall(e =>
@@ -77,7 +79,7 @@ module cooperationTips {
   var state:Clock
   var event:str
   action init = all { state' = initial, event' = "init" }
-  action take(e:str): bool = all { state' = advance(state,e), event' = e }
+  action take(e:str): bool = all { events.contains(e), state' = advance(state,e), event' = e }
   action step = { nondet e = events.oneOf() take(e) }
   run closureTest = init.expect(extend(reachable) == reachable and
     reachable.forall(s => progress(s) and events.forall(e => legal(s,e))) and
@@ -87,6 +89,11 @@ module cooperationTips {
     .then(take("restart")).then(take("work5")).then(take("ready"))
     .then(take("work5")).then(take("received")).then(take("work5")).then(take("retry"))
     .then(take("work5")).then(take("work5")).then(take("work5")).then(take("medium")).then(take("sent"))
+  run newMemberReplayTest = init.then(take("work5")).then(take("membership")).expect(state.measured and state.gap == 0)
+    .then(take("work5")).then(take("sleep")).then(take("work5")).then(take("work5"))
+    .then(take("xhigh")).expect(state.count == 0 and state.gap == 15)
+    .then(take("compact")).then(take("membership")).expect(state.baseline and not(state.measured))
+    .then(take("usage400")).expect(state.measured and not(state.pending))
   run usageReplayTest = init.then(take("usage400")).then(take("usage600")).then(take("work5"))
     .then(take("work5")).then(take("max")).then(take("work5")).then(take("max"))
     .then(take("usage850")).then(take("membership")).then(take("work5")).then(take("work5"))

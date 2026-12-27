@@ -1,8 +1,8 @@
-// 同一物理 RPC 上的一个会话。共享 daemon 服务前台窗口，专用连接沿用原来的后台恢复策略。
-// timeout 包含加载列表仍有此会话、轮次分页正常的独立证据。两项证据都不能确认串行队列的写入。
+
+
 module daemonQueue {
   type Owner = { rpc: int, thread: int }
-  // 读、写分别按发送顺序编号。注册核验只允许 thread/read，不代表已有领取或控制许可。
+
   type Request = { owner: Owner, number: int, write: bool, registration: bool, verifier: bool }
   type View = { gate: str, reads: int, uncertain: bool, writes: int }
   type Queue = {
@@ -22,8 +22,8 @@ module daemonQueue {
   pure def held(s: Queue): bool = s.waits != Set() or s.stage == "checking"
   pure def noWrite(s: Queue): bool = not(s.waits.exists(r => r.write))
 
-  // stale 允许一次真实注册核验。原生活动或经过冷却期后，普通读取也有资格核验。
-  // checking 必须先于发包占位，即使最后一条旧等待此时恰好结清，也不能并发追加请求。
+
+
   pure def send(s: Queue, e: str): Queue = {
     val write = e == "write"
     val trusted = registration.contains(e)
@@ -49,16 +49,16 @@ module daemonQueue {
         view: view.with("gate",if (expired.exists(r => r.registration)) "unverified" else "idle") }
     }
   }
-  // 进度只来自本会话的新活动，不能绕过失败后的冷却。elapse 表示已经经过 30 秒。
+
   pure def progress(s: Queue, source: Owner): Queue =
     if (source == s.owner and not(s.dedicated) and noWrite(s) and s.stage == "stale") s.with("stage","open")
     else s
-  // 精确的迟到成功、明确错误都只结清原请求。结清等待不改写调用者已经收到的超时结果。
+
   pure def late(s: Queue, source: Owner, number: int, write: bool): Queue = {
     val remaining = s.waits.filter(r => r.owner != source or r.number != number or r.write != write)
     { ...s, waits: remaining, stage: if (remaining == Set() and s.stage != "checking") "clear" else s.stage }
   }
-  // 新鲜的核验读取须匹配原物理连接、原请求和返回的会话。只能覆盖它之前的读等待。
+
   pure def finish(s: Queue, source: Owner, number: int, matches: bool): Queue = {
     val answered = s.flight.filter(r => r.owner == source and r.number == number and not(r.write))
     if (answered == Set()) s
@@ -148,7 +148,7 @@ module daemonQueue {
   run mutationTest = init.expect({
     val both = path(initial,["read","write","timeout"])
     val writeOnly = advance(both,"lateFirst")
-    // 已发出的写入可能在核验进行期间才超时。即使新读取成功也不能消除它。
+
     val raced = path(initial,["read","write","readTimeout","hook","writeTimeout","success"])
     Set(both,writeOnly,raced).forall(s => {
       val resumed = path(s,["lateFirst","lateWrite","read"])
@@ -161,11 +161,15 @@ module daemonQueue {
     })
   })
 
-  // 回放只统计目标会话实际发出的读取和写入。gate 记录本次动作的外部结果，不读取内部等待表。
+
   run registrationReplayTest = init.then(take("read")).then(take("timeout")).then(take("read"))
     .then(take("write")).then(take("hook")).then(take("mcp")).then(take("write")).then(take("timeout"))
     .then(take("hook")).then(take("mcp")).then(take("active")).then(take("read")).then(take("elapse"))
     .then(take("mcp")).then(take("success")).then(take("write"))
+
+  run mismatchReplayTest = init.then(take("read")).then(take("timeout")).then(take("hook"))
+    .then(take("mismatch")).then(take("mcp")).then(take("write")).then(take("elapse"))
+    .then(take("write")).then(take("read")).then(take("success")).then(take("write"))
   run progressReplayTest = init.then(take("read")).then(take("timeout")).then(take("active"))
     .then(take("write")).then(take("read")).then(take("hook")).then(take("success")).then(take("read"))
     .then(take("timeout")).then(take("lateFirst")).then(take("write")).then(take("elapse"))

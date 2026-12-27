@@ -1,9 +1,9 @@
-// 专用后台 Codex 的串行等待与回收资格。共享连接的重试见 daemonQueue，
-// 工作量核验见 recycleWorkload。这里假定取证会返回空闲，观察谁还可以提交停止。
+
+
 module codexWedge {
   type Owner = { runtime: int, pid: int, procStart: int, session: int,
     peer: int, group: int, kind: str, membership: int }
-  // 同一物理连接、同一会话也可能先后出现两批等待。批次不靠墙钟区分。
+
   type Ticket = { owner: Owner, rpc: int, batch: int }
   type Job = { saved: Ticket, rpc: int }
   type Book = {
@@ -18,11 +18,11 @@ module codexWedge {
   pure val revocable = Set("candidate","observing","awaiting_partner","held","preflight","unsubmitted")
   pure def current(s: Book, t: Ticket): bool = s.authorized and s.owner == t.owner and s.queue == t
   pure def matches(s: Book, t: Ticket): bool = s.saved == t and s.trigger == "native_thread_wedged"
-  // 换连接只丢弃本地回调，不能据此撤销候选或核销未知写入。
+
   pure def reconnect(s: Book): Book =
     { ...s, queue: s.queue.with("rpc",s.queue.rpc+1), flight: Set(), calls: Set() }
 
-  // 先发出的写入可以晚于登记候选才超时。还有旧等待就加入原批次，已结清就另起一批。
+
   pure def send(s: Book, mixed: bool): Book =
     if (s.phase != "" or s.calls != Set() or s.flight != Set() or not(s.authorized)) s
     else s.with("flight",if (mixed) Set("read","write") else Set("read"))
@@ -36,7 +36,7 @@ module codexWedge {
     if (current(s,t) and s.calls != Set() and s.phase == "")
       { ...s, saved: t, trigger: "native_thread_wedged", phase: "candidate" }
     else s
-  // 只接收可核验的成功或明确错误。回执只抵扣原请求，写入超时留下的未知结果仍须独立核对。
+
   pure def reply(s: Book, t: Ticket, call: str): Book = {
     val remaining = s.calls.exclude(Set(call))
     if (not(current(s,t)) or not(s.calls.contains(call))) s
@@ -45,13 +45,13 @@ module codexWedge {
     else s.with("calls",remaining)
   }
 
-  // 无工作变化时可沿用同一等待已公布的决定。结清时必须连同版本一起撤销。
+
   pure def publish(s: Book): Book =
     { ...s, phase: "awaiting_partner", decision: if (s.decision == empty) s.saved else s.decision }
   pure def approve(s: Book, version: Ticket): Book =
     if (s.phase == "awaiting_partner" and s.decision == version) s.with("phase","preflight") else s
 
-  // 排入微任务时捕获候选和取证连接。接班者能重新取证，原连接上的异步续行不能替它提交。
+
   pure def schedule(s: Book): Job = { saved: s.saved, rpc: s.queue.rpc }
   pure val route = Map("candidate" -> "observing","observing" -> "preflight","preflight" -> "unsubmitted",
     "unsubmitted" -> "submitted")
@@ -125,7 +125,7 @@ module codexWedge {
     val unregistered = timeout(send(initial,false),"read")
     val early = reply(unregistered,unregistered.queue,"read")
     val done = reply(stalled,ticket,"read")
-    // 已经排入的首次取证可能还没有写入 observing。不能补回已撤销的候选或覆盖后来的等待。
+
     val newer = advance(done,"wedge")
     all {
       register(early,unregistered.queue) == early,
@@ -152,7 +152,7 @@ module codexWedge {
       Set("candidate","observing","preflight","unsubmitted").forall(p => project(idle(stalled,p)) == project(initial)),
       submitted.stops == 1 and answered.phase == "submitted" and idle(answered,"").stops == 1,
       completed.stops == 1 and register(completed,ticket) == completed,
-      // 重试的新信号尚未发出也不能抹去上一次提交。暂停记录还要继续核销原操作。
+
       Set("stop_deadline","stop_cancelled","held.paused").map(reason =>
         submitted.with("phase","held").with("history",reason)).union(
         Set("preflight","unsubmitted").map(p => submitted.with("phase",p).with("history","stopRetry"))
@@ -164,7 +164,7 @@ module codexWedge {
   run authorityTest = init.expect({
     val changed = Set(home.with("runtime",2),home.with("pid",2),home.with("procStart",2),home.with("session",2),
       home.with("peer",2),home.with("group",2),home.with("kind","pair"),home.with("membership",2))
-    // 断连或接班都不能当作回执。接班后，即使运行时不变，旧连接也不能继续取证或提交停止。
+
     val lost = stalled.with("authorized",false)
     val restarted = reconnect(stalled)
     all {
@@ -182,6 +182,8 @@ module codexWedge {
   run mixedReplayTest = init.then(take("mixed")).then(take("active")).then(take("lateRead"))
     .then(take("lateWrite")).then(take("idle"))
   run observeReplayTest = init.then(take("wedge")).then(take("observeReply")).then(take("idle"))
+  run preflightReplayTest = init.then(take("wedge")).then(take("preflightReply")).then(take("idle"))
+    .expect(not(state.pending) and state.stops == 0)
   run beforeReplayTest = init.then(take("wedge")).then(take("beforeSignal")).then(take("idle"))
   run afterReplayTest = init.then(take("wedge")).then(take("afterSignal"))
 }

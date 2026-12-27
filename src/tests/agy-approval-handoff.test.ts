@@ -154,8 +154,10 @@ for(const [name,frames] of modelTraces<Submission>('nativeSubmission'))test('原
   };
   for(const {event,state} of frames){
     if(!['accepted','released','unknown','ended'].includes(phase))switch(event){
+      case'init':break;
       case'accept':case'decline':choice=event;phase='ready';break;
       case'dismiss':dismiss();break;
+      case'abort':if(phase==='open')dismiss();break;
       case'pingFailed':case'registerBlocked':
         assert.ok(reattaching(formCallError('native-user.answer',new BridgeError(event==='pingFailed'?'broker_upgrade_pending':'timeout','未提交'),true)));
         break;
@@ -204,6 +206,7 @@ for(const [name,frames] of modelTraces<Submission>('nativeSubmission'))test('原
         phase='ended';alert='notApplied';break;
       case'withdraw':f.requests.depart(route,route.generation);phase='ended';alert='notApplied';break;
       case'changed':await f.requests.open(request,undefined);phase='ended';alert='notApplied';break;
+      default:assert.fail('未回放的原生提交事件 '+event);
     }
     assert.deepEqual({phase,choice,cut,alert},state,event);
     if(phase==='saved'||phase==='resuming')assert.equal(f.sent.length,0);

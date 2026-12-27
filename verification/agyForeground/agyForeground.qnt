@@ -1,15 +1,16 @@
-// M5b / F3。每个样本包含一个持久批次及一个前台轮次。读源、扫描、业务提交分步进行。
-// 与 memberLatches 共用轮次终结条件。回执可以来自持久化的原前台端点，不能由静默、
-// 停止钩子、状态查看者的会话或另一个窗口碰巧出现相同文本推断。
+
+
+
 module agyForeground {
-  // kind / layout 分别表示已完整解析的 JSONL 行和该行里的原生工具输出形状。
-  // 仅完整顶层 JSON 或白名单文本块可进入下一步，不跨行拼凑损坏的 JSONL。
+
+
+
   type Packet = {
     kind: str, source: str, done: bool, layout: str, received: bool,
     batch: int, atStep: int, anchor: int, ids: List[int], notices: List[int], body: bool
   }
   pure val tools = Set("MCP_TOOL","CALL_MCP_TOOL","GENERIC")
-  pure val layouts = Set("singleLine","pretty","textBlocks")
+  pure val layouts = Set("singleLine","pretty","textBlocks","timestamped")
   pure val message = {
     kind: "MCP_TOOL", source: "MODEL", done: true, layout: "singleLine", received: true,
     batch: 1, atStep: 4, anchor: 1, ids: [1,2], notices: [], body: true
@@ -19,18 +20,19 @@ module agyForeground {
   pure val mixed = { ...message, notices: [3,4] }
   pure val prompt = { ...message, kind: "USER_INPUT", source: "USER_EXPLICIT" }
   pure val pickup = Set(message,notice,mixed)
-  // AGY 的 shortIds 有正文时携带消息，只有通知时携带整组通知。严格批次不能把首项
-  // 当成多份通知的证明，也不能按“零条正文”拒绝已经核实的整组编号。
+
+
   pure def shortIds(p: Packet): List[int] = if (p.ids == []) p.notices else p.ids
   pure def ordered(req: Packet, ids: List[int]): bool =
     if (req.ids != []) ids == req.ids else req.notices != [] and ids == req.notices
+
   pure def matches(req: Packet, p: Packet): bool =
-    p.batch == req.batch and p.atStep == req.atStep and p.anchor == req.anchor and p.ids == req.ids and
+    p.batch == req.batch and p.anchor == req.anchor and p.ids == req.ids and
       p.notices == req.notices and p.body and
-      (if (req.kind == "USER_INPUT") p.source == "USER_EXPLICIT" and p.kind == "USER_INPUT"
-       else tools.contains(p.kind) and p.source == "MODEL" and p.done and layouts.contains(p.layout) and p.received)
+      (if (req.kind == "USER_INPUT") p.atStep >= req.atStep and p.source == "USER_EXPLICIT" and p.kind == "USER_INPUT"
+       else p.atStep == req.atStep and tools.contains(p.kind) and p.source == "MODEL" and p.done and layouts.contains(p.layout) and p.received)
   pure val badRows = Set("foreignSource","unfinished","wrongKind","toolInput","history","nested","truncated",
-    "malformed","wrongBatch","wrongStep","wrongAnchor","wrongOrder","extraNotice","missingText","wrongStatus")
+    "savedFile","viewFile","malformed","wrongBatch","wrongStep","wrongAnchor","wrongOrder","extraNotice","missingText","wrongStatus")
   pure def change(p: Packet,e: str): Packet =
     if (tools.contains(e)) { ...p, kind: e }
     else if (e == "foreignSource") { ...p, source: "USER_EXPLICIT" }
@@ -38,6 +40,7 @@ module agyForeground {
     else if (e == "wrongKind") { ...p, kind: "PLANNER_RESPONSE" }
     else if (e == "wrongBatch") { ...p, batch: 2 }
     else if (e == "wrongStep") { ...p, atStep: 3 }
+    else if (e == "laterStep") { ...p, atStep: 5 }
     else if (e == "wrongAnchor") { ...p, anchor: 2 }
     else if (e == "wrongOrder")
       (if (p.ids == []) { ...p, notices: [4,3] } else { ...p, ids: [2,1] })
@@ -46,8 +49,8 @@ module agyForeground {
     else if (e == "wrongStatus") { ...p, received: false }
     else { ...p, layout: e }
 
-  // identity 是读前固定的房间、成员资格、会话、绑定、代次以及消息和通知尝试编号。
-  // version 表示同一路径重新解析后的来源身份（根目录、文件与端点），同时参与缓存匹配。
+
+
   type Identity = { room: int, member: int, sid: int, binding: int, epoch: int, attempt: int, noticeAttempt: int }
   pure val current = { room: 1, member: 1, sid: 1, binding: 1, epoch: 1, attempt: 1, noticeAttempt: 1 }
   type Scan = { identity: Identity, version: int, source: str, proof: bool }
@@ -84,8 +87,8 @@ module agyForeground {
     else if (e == "retry") { ...i, attempt: i.attempt+1 }
     else { ...i, noticeAttempt: i.noticeAttempt+1 }
   pure def allowed(s: Book): bool = s.joined and s.enabled
-  // 持久历史允许同一会话换绑、换端点代次。读操作本身仍绑定读前的完整身份和来源。
-  // 当前资格、签发记录和日志行三者独立，抄写原令牌不能把它移交给新成员或新会话。
+
+
   pure def scope(i: Identity, j: Identity): bool =
     i.room == j.room and i.member == j.member and i.sid == j.sid
   pure def issuedTo(i: Identity, j: Identity): bool =
@@ -120,7 +123,7 @@ module agyForeground {
     else checked({ ...s, cached: idle, proven: s.proven+1,
       copy: if (s.copy == "") "" else "contextObserved",
       notice: if (s.notice == "") "" else "observed" })
-  // 确认轮次终态只负责恢复 ready，不隐含任何消息或通知回执。
+
   pure def visible(s: Book): bool =
     Set("self","roomPeer").contains(s.viewer) and allowed(s) and not(s.paused) and
       s.endpoint == "foreground" and s.interactive and not(s.busy) and s.wake
@@ -130,7 +133,7 @@ module agyForeground {
     if (e == "wake") { ...s, wake: true }
     else if (viewers.contains(e)) { ...s, viewer: e }
     else if (e == "headless") { ...s, interactive: false }
-    // 在途只认原调用，结束后只有对应日志仍可核实时才排除旧步。换文件或换窗后宿主可以复用步号。
+
     else if (e == "rotateTranscript")
       invalidate({ ...s, stepKnown: s.busy and s.stepKnown, anchor: false, end: false, sample: false, stable: false })
     else if (not(bound(s))) s
@@ -150,15 +153,15 @@ module agyForeground {
       (if (s.end and s.anchor and s.stable and s.sample) { ...s, busy: false }
        else { ...s, waiting: true, sample: s.anchor and s.end })
     else s
-  pure val rows = tools.union(layouts).union(badRows).union(Set("complete"))
+  pure val rows = tools.union(layouts).union(badRows).union(Set("complete","laterStep"))
   pure val events = records.union(endpoints).union(rows).union(viewers).union(changes).union(Set(
     "start","apply","readError","batchError","restart","active","release","leave","pause","resume","disable","enable",
     "wake","headless","pre","legacyBusy","captureStop","stop","nativeEnd","tailMoved","budget","patrol","status",
     "sessionStart","post","silence","wrongEnd","clockBack","limited","reissue","oldToken",
     "fiveMinutes","anchorOnly","wholeIds","sameStep","rotateTranscript"))
-  // 日志内容、尝试编号改变使回执游标失效，不能顺带抹掉当前轮次的终态观察。
+
   pure def invalidate(s: Book): Book = { ...s, version: s.version+1, pass: false }
-  // 同一窗口停用后重新启用，已持久化的调用下界仍有效。旧 Stop 和文件尾采样必须重新取得。
+
   pure def discardTickets(s: Book): Book =
     invalidate({ ...s, stop: -1, end: false, sample: false, stable: false })
   pure def unbind(s: Book): Book =
@@ -188,7 +191,7 @@ module agyForeground {
     else if (records.contains(e)) invalidate({ ...s, record: e })
     else if (endpoints.contains(e)) (if (s.endpoint == e) s else unbind({ ...s, endpoint: e }))
     else if (e == "wholeIds" or e == "anchorOnly") invalidate({ ...s, anchorOnly: e == "anchorOnly" })
-    // reissue 表示当前成员另领一份新批次。旧副本保持原状，不把重签当作回执。
+
     else if (e == "reissue" and allowed(s) and not(s.paused) and needs(s) and not(scope(s.issued,s.identity)))
       issue(s,s.identity)
     else if (e == "complete") invalidate({ ...s, row: s.requested, evidence: s.identity })
@@ -200,7 +203,7 @@ module agyForeground {
 
   pure def rank(s: Book): int =
     if (not(needs(s))) 0 else if (s.read == idle) 2 else if (valid(s,s.read)) 1 else 3
-  // 文件及绑定稳定，轮询得到预算，且最终读到符合要求的完整行。旧读最多多一个丢弃步骤。
+
   pure def progress(s: Book): bool = {
     val successors = Set("start","apply","status").map(e => advance(s,e)).exclude(Set(s))
     rank(s) == 0 or (successors.size() > 0 and successors.forall(t => rank(t) < rank(s)))
@@ -313,6 +316,8 @@ module agyForeground {
     val flight = path(s,["release","start","active"])
     and {
       events.forall(e => legal(s,e)), s.copy == "sending", finish(flight).copy == "sending",
+      not(matches(prompt,change(prompt,"wrongStep"))), matches(prompt,change(prompt,"laterStep")),
+      pickup.forall(req => not(matches(req,change(req,"laterStep")))),
       path(flight,["apply","release","start","apply"]).copy == "contextObserved",
     }
   })
@@ -389,6 +394,11 @@ module agyForeground {
   run blocksReplayTest = init(notice,"notice").then(take("CALL_MCP_TOOL")).then(take("textBlocks"))
     .then(take("start")).then(take("limited")).then(take("start")).then(take("apply"))
     .then(take("restart")).then(take("start")).expect(state.notice == "observed" and state.proven == 1)
+  run timestampedReplayTest = init(mixed,"mixed").then(take("GENERIC"))
+    .then(take("savedFile")).then(take("start")).then(take("apply")).expect(state.copy == "unknown")
+    .then(take("viewFile")).then(take("start")).then(take("apply")).expect(state.notice == "unknown")
+    .then(take("timestamped")).then(take("start")).then(take("apply"))
+    .expect(state.copy == "contextObserved" and state.notice == "observed" and state.proven == 1)
   run noticeOrderReplayTest = init(notice,"notice").then(take("anchorOnly")).then(take("start")).then(take("apply"))
     .expect(state.notice == "unknown").then(take("wholeIds")).then(take("start")).then(take("apply"))
     .expect(state.notice == "observed")
@@ -426,6 +436,10 @@ module agyForeground {
     .then(take("start")).then(take("apply")).expect(state.proven == 0 and state.copy == "unknown")
     .then(take("move")).then(take("complete")).then(take("start")).then(take("apply"))
     .expect(state.proven == 0 and not(state.authorized))
+  run promptStepReplayTest = init(prompt,"prompt").then(take("live")).then(take("release"))
+    .then(take("laterStep")).then(take("start")).then(take("apply")).expect(state.copy == "contextObserved")
+  run pickupStepReplayTest = init(message,"message").then(take("laterStep")).then(take("start"))
+    .then(take("apply")).expect(state.copy == "unknown" and state.proven == 0)
   run activeReplayTest = init(prompt,"prompt").then(take("live")).then(take("start")).then(take("release"))
     .then(take("start")).then(take("active")).then(take("apply")).expect(state.copy == "sending")
     .then(take("release")).then(take("start")).then(take("apply")).expect(state.copy == "contextObserved")

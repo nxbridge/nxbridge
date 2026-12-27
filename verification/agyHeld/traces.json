@@ -1,5 +1,5 @@
 {
-  "specHash": "ac9b9279e2257ee5d99856fe76c27e621cdcc1b5f7c9ba91232a01b0373b0e2f",
+  "specHash": "2d4caead7a1192568d72642cdb8a35974c4bebc3e5be8f4c32767b32abe772e2",
   "runs": {
     "boundary": [
       {
@@ -514,6 +514,128 @@
           "step": "",
           "stops": 0,
           "tools": 0
+        }
+      }
+    ],
+    "clock": [
+      {
+        "event": "holder",
+        "state": {
+          "budget": 0,
+          "code": "",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": false,
+          "stage": "live",
+          "step": "",
+          "stops": 0,
+          "tools": 0
+        }
+      },
+      {
+        "event": "prompt",
+        "state": {
+          "budget": 0,
+          "code": "",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": false,
+          "stage": "live",
+          "step": "",
+          "stops": 0,
+          "tools": 0
+        }
+      },
+      {
+        "event": "ttl",
+        "state": {
+          "budget": 0,
+          "code": "",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": false,
+          "stage": "live",
+          "step": "",
+          "stops": 0,
+          "tools": 0
+        }
+      },
+      {
+        "event": "running",
+        "state": {
+          "budget": 0,
+          "code": "",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": false,
+          "stage": "live",
+          "step": "",
+          "stops": 0,
+          "tools": 1
+        }
+      },
+      {
+        "event": "timeout",
+        "state": {
+          "budget": 0,
+          "code": "agy_recovery_active_tools",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": false,
+          "stage": "live",
+          "step": "",
+          "stops": 0,
+          "tools": 1
+        }
+      },
+      {
+        "event": "clockBack",
+        "state": {
+          "budget": 0,
+          "code": "agy_recovery_active_tools",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": false,
+          "stage": "live",
+          "step": "",
+          "stops": 0,
+          "tools": 1
+        }
+      },
+      {
+        "event": "before",
+        "state": {
+          "budget": 0,
+          "code": "agy_recovery_active_tools",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": false,
+          "stage": "live",
+          "step": "",
+          "stops": 0,
+          "tools": 1
+        }
+      },
+      {
+        "event": "ms",
+        "state": {
+          "budget": 0,
+          "code": "agy_recovery_active_tools",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": false,
+          "stage": "live",
+          "step": "on",
+          "stops": 0,
+          "tools": 1
         }
       }
     ],
@@ -1125,6 +1247,158 @@
         }
       }
     ],
+    "direct": [
+      {
+        "event": "direct",
+        "state": {
+          "budget": 0,
+          "code": "",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": false,
+          "stage": "live",
+          "step": "",
+          "stops": 0,
+          "tools": 0
+        }
+      },
+      {
+        "event": "prompt",
+        "state": {
+          "budget": 0,
+          "code": "",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": false,
+          "stage": "live",
+          "step": "",
+          "stops": 0,
+          "tools": 0
+        }
+      },
+      {
+        "event": "timeout",
+        "state": {
+          "budget": 0,
+          "code": "agy_idle_unverified",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": false,
+          "stage": "live",
+          "step": "",
+          "stops": 0,
+          "tools": 0
+        }
+      },
+      {
+        "event": "ttl",
+        "state": {
+          "budget": 0,
+          "code": "agy_idle_unverified",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": false,
+          "stage": "live",
+          "step": "on",
+          "stops": 0,
+          "tools": 0
+        }
+      },
+      {
+        "event": "poll",
+        "state": {
+          "budget": 0,
+          "code": "agy_idle_unverified",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": false,
+          "stage": "live",
+          "step": "on",
+          "stops": 0,
+          "tools": 0
+        }
+      },
+      {
+        "event": "nativeIdle",
+        "state": {
+          "budget": 0,
+          "code": "agy_idle_unverified",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": false,
+          "stage": "live",
+          "step": "on",
+          "stops": 0,
+          "tools": 0
+        }
+      },
+      {
+        "event": "on",
+        "state": {
+          "budget": 0,
+          "code": "agy_idle_unverified",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": true,
+          "stage": "live",
+          "step": "",
+          "stops": 0,
+          "tools": 0
+        }
+      },
+      {
+        "event": "poll",
+        "state": {
+          "budget": 0,
+          "code": "agy_previous_unresolved",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": true,
+          "stage": "verifying",
+          "step": "",
+          "stops": 1,
+          "tools": 0
+        }
+      },
+      {
+        "event": "dead",
+        "state": {
+          "budget": 0,
+          "code": "",
+          "commands": 0,
+          "incident": false,
+          "opens": 0,
+          "rearm": false,
+          "stage": "closed",
+          "step": "",
+          "stops": 1,
+          "tools": 0
+        }
+      },
+      {
+        "event": "reopen",
+        "state": {
+          "budget": 0,
+          "code": "",
+          "commands": 0,
+          "incident": false,
+          "opens": 1,
+          "rearm": false,
+          "stage": "live",
+          "step": "",
+          "stops": 1,
+          "tools": 0
+        }
+      }
+    ],
     "drained": [
       {
         "event": "holder",
@@ -1658,7 +1932,7 @@
     ],
     "staleTools": [
       {
-        "event": "direct",
+        "event": "holder",
         "state": {
           "budget": 0,
           "code": "",

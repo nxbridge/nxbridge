@@ -1,5 +1,5 @@
-// 一代持有进程，固定原房间、成员、成员资格、会话和持有者代次。verified 表示原路由及本次权限已核验。
-// 控制租约和事件序号见 holderStream。evidence 只能结清原资格，不能发业务命令或把权限交给重入者。
+
+
 module holderLifetime {
   type Slot = { build:str, link:str, scope:str, expired:bool }
   type Work = { proof:bool, turn:bool, tools:bool, permissions:bool, configuring:bool, pending:bool, writing:bool, unacked:bool }
@@ -18,7 +18,7 @@ module holderLifetime {
     "configure","configured","write","written","request","response","receipt","unverified","nativeProof","ready",
     "wrongScope","wrongOwner","verify","recover","wrongSession","exit","retire","close","archiveResults","diskError"))
 
-  // 外部请求、在途写入和用户审批可以并存。即便 prompt 已结束，后来的后台工具仍占用原进程。
+
   pure def quiet(w:Work):bool = w.proof and not(w.turn or w.tools or w.permissions or w.configuring or w.pending or w.writing or w.unacked)
   pure def permission(s:Slot):str = if (s.scope=="live" and s.build!="incompatible") "control" else "evidence"
   pure def access(s:Slot,verified:bool):str =
@@ -41,7 +41,7 @@ module holderLifetime {
       canRetire:idle and current!="none",
       canArchive:nativeIdle and s.link=="away" and s.scope=="removed" and f.work.unacked,
       canStart:idle and not(f.exited) and current=="control" and Set("legacy","same").contains(s.build),
-      // 只验收新代已核实恢复的原会话，不用它证明旧请求的结果。
+
       canRecover:f.verified and s.link=="dead" and s.scope=="live" and f.recovery,
       attempt:if (f.verified and s.link=="dead" and f.attempt=="pending") "unknown" else f.attempt }
   }
@@ -54,7 +54,7 @@ module holderLifetime {
     else if (e=="enable" and s.scope=="off") s.with("scope","live")
     else if (not(verified)) s
     else if (e=="probeDead" and Set("lost","closing").contains(s.link)) link(s,"dead")
-    // 重新找到的是已核验、没有控制连接的原进程，仍须申请一份新租约。
+
     else if (e=="rediscover" and s.link=="lost" and not(direct.contains(s.build))) link(s,"away")
     else if (inactive.contains(s.link)) s
     else if (e=="newBuild" and s.build=="legacy") s.with("build","migrating")
@@ -65,12 +65,12 @@ module holderLifetime {
     else if (e=="lost") link(s,"lost")
     else if (e=="busy") s.with("expired",false)
     else if (e=="expire" and s.link=="away" and idle) s.with("expired",true)
-    // 发起关闭不证明退出；在持有进程接受关闭的同一步复查空闲并撤销控制权。
+
     else if (Set("reap","replace").contains(e) and retirement(s,idle)==e) link(s,"closing")
     else s
   }
 
-  // 工作变化来自持有进程自身的观察。Done / response 表示最后一份在途活动结清。
+
   pure def activity(w:Work,e:str):Work = {
     if (e=="tool") w.with("tools",true)
     else if (e=="toolDone") w.with("tools",false)
@@ -95,7 +95,7 @@ module holderLifetime {
     if (e=="wrongScope" or e=="wrongOwner") moved.with("verified",false)
     else if (e=="verify") moved.with("verified",true)
     else if (Set("closing","dead").contains(s.link)) moved
-    // close 是控制方主动终止，不是条件退役。原生断流后先等最后一份回执。
+
     else if ((e=="close" and p.canClose) or (e=="retire" and p.canRetire)) moved.with("slot",link(s,"closing"))
     else if (e=="archiveResults" and p.canArchive) moved.with("slot",link(s,"closing")).with("saved",true)
     else if ((e=="exit" or (e=="close" and p.access=="control")) and not(f.exited)) moved.with("exited",true).with("work",w.with("turn",false).with("unacked",true))
@@ -104,7 +104,7 @@ module holderLifetime {
     else if (e=="end" and w.turn) moved.with("work",w.with("turn",false).with("proof",true).with("unacked",true))
     else if (e=="commit" and p.access!="none" and not(w.turn) and f.attempt=="pending" and w.unacked)
       moved.with("attempt","committed")
-    // 轮中审批等中间事件按 holderStream 的 replay→ack 前进。只有最后的终态须等原提示结算。
+
     else if (e=="ack" and p.access!="none" and (w.turn or f.attempt!="pending")) moved.with("work",w.with("unacked",false))
     else {
       val observed = activity(w,e)
@@ -112,7 +112,7 @@ module holderLifetime {
     }
   }
 
-  // 分别穷举并行活动和控制权。关闭决策只读当步的空闲位，因此同时覆盖每个位置的空闲和忙碌两种输入。
+
   pure val bit = Set(false,true)
   pure val activities = tuples(bit,bit,bit,bit,bit,bit,bit,bit).map(((i,t,b,a,c,p,w,u)) =>
     {proof:i,turn:t,tools:b,permissions:a,configuring:c,pending:p,writing:w,unacked:u})
@@ -163,7 +163,7 @@ module holderLifetime {
       (w!=empty) implies not(advance(expired,"expire").slot.expired),
     }
   }
-  // 即使断连后才结束，原资格仍有一条能在不恢复业务控制权的情况下结算并回收的路径。
+
   pure def drain(s:Slot):bool = {
     val active = initial.with("slot",s).with("work",empty.with("turn",true).with("proof",false)).with("attempt","pending")
     val closed = advance(active,"end")
@@ -182,7 +182,7 @@ module holderLifetime {
       policy(dead).attempt=="committed" and policy(advance(advance(reader,"lost"),"probeDead")).attempt=="unknown",
     }
   }
-  // 退役和强制关闭有各自的权限。最后一条原生事件只在确认或停用安装并保存证据后释放。
+
   pure def termination(w:Work,exited:bool):bool = {
     val f = initial.with("work",w).with("exited",exited)
     val read = advance(advance(f,"disconnect"),"leave")

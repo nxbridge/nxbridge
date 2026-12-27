@@ -290,6 +290,11 @@ test('订阅巡检在未登记归属、重连和切换线程时与完整窗口�
     assert.equal(narrow.mock.callCount(),before+1);
   };
   await compare(['first:latest','active:active','owner:snapshot']);
+  const fullScan=t.mock.method(store,'codexPatrolRoutes');
+  await (broker as any).releaseIdleCodexSubscriptions(prior.address);
+  assert.deepEqual(seen.splice(0),['first:latest','owner:snapshot']);
+  assert.equal(fullScan.mock.callCount(),0,'明确退出只按连接地址查找旧订阅');
+  fullScan.mock.restore();
   pool.connecting.delete(pending.address);pool.clients.set(pending.address,next);
   pool.attached.add(pending.address+'|'+first.sessionId);
   await compare(['first:latest','active:active','owner:snapshot','first:pending']);

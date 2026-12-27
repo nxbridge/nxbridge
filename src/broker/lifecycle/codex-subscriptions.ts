@@ -40,8 +40,8 @@ export class CodexSubscriptionChecks {
     const targets=new Map<string,{peer:Peer;endpoint:Endpoint}>();
     this.store.withObservation(()=>{
 
-      const addresses=address?undefined:adapter.subscriptionAddresses?.();
-      const {peers,endpoints}=addresses?this.store.codexSubscriptionRoutes(addresses):this.store.codexPatrolRoutes('window');
+      const addresses=address?new Set([address]):adapter.subscriptionAddresses?.();
+      const {peers,endpoints}=addresses?this.store.codexSubscriptionRoutes(addresses,!address):this.store.codexPatrolRoutes('window');
       const windows=new Map(peers.map(peer=>[peer.id,peer]));
       for(const endpoint of endpoints){
         if(endpoint.mode!=='app-server'||endpoint.daemon||address&&endpoint.address!==address)continue;

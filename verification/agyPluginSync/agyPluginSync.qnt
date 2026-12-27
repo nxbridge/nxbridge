@@ -1,7 +1,7 @@
-// M5b / F1。安装器和既有协调器交错推进。以 setup-state 的待办为准，不把没有内存缓存
-// 解释为没有工作。defer 相当于安装器已经登记目录并发布本版本，卸载与同步共用归属检查。
-// version 是用于核对同一待办的身份（包括目录、构建、初次时间、是否已安装及安装代），
-// 在等锁、原生命令及回写期间可能改变。同版本、同时间戳未必是同一安装。
+
+
+
+
 module agyPluginSync {
   pure val quiet = 300000
   pure val inspectionInterval = 240000
@@ -34,8 +34,8 @@ module agyPluginSync {
     current(s) and s.hasAgy and s.now-s.since >= quiet
   pure def applies(s: Sync): bool =
     current(s) and s.runtime and s.version == s.ticket and not(s.pendingSetup)
-  // 仅锁内首次调用的拥有者可越过刚写下的标记。中断后若原生清单缺失，无法区分
-  // “标记后未调用”和“已生效后用户卸载”，保留原时间和待办。继续低频核对，不能自动重装。
+
+
   pure def removed(s: Sync): bool = s.installed and not(s.listed)
   pure def needsReceipt(s: Sync): bool = s.attempted and not(s.installed) and s.stage != "marked"
   pure def ambiguous(s: Sync): bool = needsReceipt(s) and not(s.listed)
@@ -44,13 +44,13 @@ module agyPluginSync {
     else if (ambiguous(s)) "checkPlugin"
     else if (s.failures >= 3 and owned(s)) "manual" else ""
   pure def reset(s: Sync): Sync = { ...s, stage: "", ticket: 0, due: s.now, delay: 15000 }
-  // 仍持有同一待办，且能确定未调用或已明确拒绝。换代后不能撤销新一代的标记。
+
   pure def unwritten(s: Sync): Sync =
     if (s.stage == "marked" and s.version == s.ticket) { ...s, attempted: false } else s
   pure def backoff(s: Sync): Sync =
     { ...unwritten(s), stage: "", ticket: 0, due: s.now+s.delay, delay: if (s.delay < 150000) s.delay*2 else quiet }
   pure def complete(s: Sync): Sync =
-    // 核销待办时保留曾经安装过的证据。只有卸载本安装才一并移除登记。
+
     reset({ ...s, build: 0, since: -1, cache: 0, installed: s.managed, attempted: false, failures: 0, repair: false })
   pure def defer(s: Sync, build: int): Sync =
     if (s.disabled or not(s.host and owned(s))) s
@@ -65,11 +65,11 @@ module agyPluginSync {
         attempted: (s.attempted or legacy) and not(s.listed),
         repair: unlisted and not(s.installed or s.attempted) and (not(s.managed) or s.repair) }
     }
-  // 定时读取安装文件或收到变更通知只刷新内存。无待办不启动 CLI，也不枚举进程。
+
   pure def tick(s: Sync): Sync =
     if (s.stage != "" or s.now < s.due) s
     else if (not(current(s))) { ...s, cache: 0, due: s.now+15000 }
-    // 失去首次回执或耗尽次数后只读清单，不进入安装预检。已列出的旧版可以恢复正常更新。
+
     else if (s.failures >= 3 or needsReceipt(s)) {
       val verified = s.runtime and s.cli and owned(s) and not(s.pendingSetup)
       if (verified and (removed(s) or s.listed and (s.directory == "current" or not(s.pluginEnabled)))) complete(s)
@@ -88,6 +88,8 @@ module agyPluginSync {
     else if (s.stage == "lock") { ...s, stage: "preflight" }
     else if (not(s.cli and owned(s)) or s.busy != "") backoff(s)
     else if (removed(s)) complete(s)
+
+    else if (s.stage == "marked" and s.listed) backoff({ ...s, installed: true })
     else if (not(s.listed or s.repair) and Set("owned","current","incomplete").contains(s.directory))
       (if (s.stage == "marked") backoff(s) else backoff({ ...s, attempted: true }))
     else if (s.repair and s.listed and (not(s.pluginEnabled) or s.directory != "incomplete")) complete(s)
@@ -117,7 +119,7 @@ module agyPluginSync {
     else if (e == "due" and s.due > s.now) { ...s, now: s.due }
     else if (e == "defer") defer(s,1)
     else if (e == "incomplete" and s.listed and owned(s)) { ...s, directory: "incomplete" }
-    // 只为登记过、启用中且仍有缺件的自有插件生成待办。真实写入前再查清单和目录。
+
     else if (e == "repair" and s.build == 0 and s.managed and s.listed and s.pluginEnabled and
       s.directory == "incomplete" and s.cli and s.runtime and s.host and s.envMatches and not(s.disabled or s.pendingSetup))
       { ...defer(s,s.broker), repair: true }
@@ -133,9 +135,9 @@ module agyPluginSync {
     else if (e == "userUninstall" or e == "userEmpty")
       { ...s, directory: if (e == "userEmpty") "empty" else "absent", listed: false }
     else if (e == "unlist") { ...s, listed: false }
-    else if (e == "listedAgain" and owned(s) and (ambiguous(s) or s.repair or s.failures >= 3))
+    else if (e == "listedAgain" and owned(s) and (s.attempted or s.repair or s.failures >= 3))
       { ...s, listed: true, directory: "current" }
-    // 原生命令生效后、收到成功回报前中断。写前标记依旧未决，命令不能据此再次发出。
+
     else if (e == "lostAck" and s.stage == "marked" and applies(s) and s.cli and owned(s) and s.busy == "")
       reset({ ...s, listed: true, directory: "current", writes: s.writes+1 })
     else if (e == "disablePlugin") { ...s, pluginEnabled: false }
@@ -146,7 +148,7 @@ module agyPluginSync {
     else if (e == "runtimeGone" or e == "runtimeBack") { ...s, runtime: e == "runtimeBack" }
     else if (e == "withoutAgy" or e == "withAgy") { ...s, hasAgy: e == "withAgy" }
     else if (views.contains(e)) { ...s, viewer: e }
-    // 仅在同一次调用明确报告未写入时撤回首次写前标记。
+
     else if (e == "moveBusy" and applies(s) and (s.stage == "install" or s.stage == "marked"))
       backoff({ ...s, busy: "childSharing" })
     else if (e == "cleanFailure" and applies(s) and owned(s) and s.cli and s.busy == "" and
@@ -283,7 +285,11 @@ module agyPluginSync {
   })
   run firstInstallTest = init(fresh,"fresh").expect({
     val blocked = advance(marked,"moveBusy")
+    val installedByUser = path(marked,["listedAgain","pulse"])
+    val removedByUser = flush(path(installedByUser,["userUninstall","restart"]))
     and {
+      installedByUser.installed, not(installedByUser.attempted), installedByUser.writes == 0,
+      removedByUser.build == 0, removedByUser.writes == 0,
       prepared.stage == "install", not(prepared.installed), marked.stage == "marked",
       marked.attempted, not(marked.installed or marked.listed), marked.writes == 0, progress(marked),
       not(blocked.attempted), flush(advance(blocked,"free")).writes == 1,
@@ -344,13 +350,17 @@ module agyPluginSync {
     val t = if (s.stage == "") changed else pulse(changed)
     t.version != s.version and t.since == s.since and t.writes == s.writes and flush(t).writes == 1
   }))
-  // 旧 due 依赖构造时的缓存；pendingSetup 分支把缓存清掉后，即使释放了锁也没有下次巡检。
+
   run counterexampleTest = init(win,"win32").expect({
     val lost = { ...path(deferred,["setup","finishSetup"]), cache: 0 }
     val empty = path(win,["userEmpty","cliGone"])
     lost.cache == 0 and lost.build == 1 and flush(lost).writes == 1 and
       not(empty.cli) and not(empty.listed) and uninstall(empty).removals == 1
   })
+  run userInstallReplayTest = init(fresh,"fresh").then(take("defer")).then(take("poll"))
+    .then(take("pulse")).then(take("pulse")).then(take("pulse")).then(take("pulse"))
+    .expect(state.stage == "marked").then(take("listedAgain")).then(take("pulse"))
+    .expect(state.stage == "" and state.writes == 0 and state.directory == "current")
   run sameBuildReplayTest = init(win,"win32").then(take("poll")).then(take("defer")).then(take("due"))
     .then(take("poll")).then(take("pulse")).then(take("setup")).then(take("pulse"))
     .then(take("finishSetup")).then(take("due")).then(take("poll")).then(take("pulse")).then(take("pulse"))

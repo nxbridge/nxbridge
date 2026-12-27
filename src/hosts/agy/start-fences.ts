@@ -35,12 +35,12 @@ export class AgyStartFences {
       stopped=compareWindowScope(fence.boot,boot)==='reboot';
 
       if(!stopped&&!fence.boot&&boot&&this.records.current(record))
-        this.records.set({...record,startFence:{...fence,boot}});
+        this.records.saveWithRootEvidence({...record,startFence:{...fence,boot}});
     }
     if(stopped)this.pending.delete(fence.generation);
     if(!stopped||!this.records.current(record))throw previousUnresolved();
     delete record.startFence;
-    this.records.set(record);
+    this.records.saveWithRootEvidence(record);
   }
 }
 

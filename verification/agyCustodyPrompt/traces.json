@@ -1,5 +1,5 @@
 {
-  "specHash": "051e9975f292df92de80cb661f707f5384dc294106c1a9a2d6e349b7d48ccd90",
+  "specHash": "78fdde605d7221a56fcec619c5c2eb5c929331c9f86e1584509e414443a9dbe5",
   "runs": {
     "blocked": [
       {
@@ -1409,6 +1409,104 @@
           "prompt": 0,
           "refunded": 0,
           "stage": "done",
+          "writes": 0
+        }
+      }
+    ],
+    "missingNotice": [
+      {
+        "event": "notice",
+        "state": {
+          "command": 0,
+          "committed": false,
+          "effects": 0,
+          "local": 0,
+          "noticeResult": "",
+          "outcome": "",
+          "prefix": false,
+          "prompt": 0,
+          "refunded": 0,
+          "stage": "ready",
+          "writes": 0
+        }
+      },
+      {
+        "event": "claim",
+        "state": {
+          "command": 1,
+          "committed": false,
+          "effects": 0,
+          "local": 0,
+          "noticeResult": "",
+          "outcome": "sending",
+          "prefix": false,
+          "prompt": 1,
+          "refunded": 0,
+          "stage": "reserved",
+          "writes": 0
+        }
+      },
+      {
+        "event": "legacyNotice",
+        "state": {
+          "command": 1,
+          "committed": false,
+          "effects": 0,
+          "local": 0,
+          "noticeResult": "",
+          "outcome": "sending",
+          "prefix": false,
+          "prompt": 0,
+          "refunded": 0,
+          "stage": "detached",
+          "writes": 0
+        }
+      },
+      {
+        "event": "newNotice",
+        "state": {
+          "command": 1,
+          "committed": false,
+          "effects": 0,
+          "local": 0,
+          "noticeResult": "",
+          "outcome": "sending",
+          "prefix": false,
+          "prompt": 0,
+          "refunded": 0,
+          "stage": "detached",
+          "writes": 0
+        }
+      },
+      {
+        "event": "recover",
+        "state": {
+          "command": 1,
+          "committed": false,
+          "effects": 0,
+          "local": 0,
+          "noticeResult": "",
+          "outcome": "sending",
+          "prefix": false,
+          "prompt": 0,
+          "refunded": 0,
+          "stage": "detached",
+          "writes": 0
+        }
+      },
+      {
+        "event": "restore",
+        "state": {
+          "command": 1,
+          "committed": false,
+          "effects": 0,
+          "local": 0,
+          "noticeResult": "",
+          "outcome": "sending",
+          "prefix": false,
+          "prompt": 0,
+          "refunded": 0,
+          "stage": "detached",
           "writes": 0
         }
       }

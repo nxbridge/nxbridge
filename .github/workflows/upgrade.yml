@@ -60,7 +60,6 @@ jobs:
       - name: Claude background after upgrade (transport migration)
         if: ${{ !cancelled() }}
         run: node tools/run-tests.mjs --test --test-concurrency=1 --test-timeout=180000 '--test-name-pattern=只迁移一次' dist/native-tests/claude-child.test.js
-      # 原样接回可能要等插件刷新的稳定与结算期（约 140 秒），超出测试运行器单会话 180 秒上限；直接运行验收脚本，由本步骤限时。
       - name: Claude background after upgrade (adopted as-is)
         if: ${{ !cancelled() }}
         run: |
@@ -72,7 +71,6 @@ jobs:
           verdict=$?
           echo "harness exit $status, verdict $verdict"
           [ "$status" -eq 0 ] && [ "$verdict" -eq 0 ]
-      # 失败时保留完整验收报告（含旧版事件、运行记录、原生调试日志），便于离线分析。
       - name: Upload adopted as-is report
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

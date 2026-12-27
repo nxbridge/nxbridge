@@ -41,21 +41,22 @@ const injection=(wire:readonly ImageWireBlock[])=>({jsonrpc:'2.0',id:Number.MAX_
 for (const [name,frames] of modelTraces<Batch>('imageAdmission')) test('图片预算回放 '+name, async () => {
   const submitted=frames.findIndex(frame=>frame.event==='submit');
   assert.ok(submitted>0);
-  const batch=frames.slice(0,submitted),expected=frames[submitted]!.state;
+  const route=frames[0]!.event,batch=frames.slice(1,submitted),expected=frames[submitted]!.state;
   const events=batch.map(frame=>frame.event),assets: ImageAsset[]=[],chosen: string[]=[];
   const revoked=events.some(event=>['unknown','changed','rejected'].includes(event));
   for (const [i,{event,state}] of batch.entries()) {
     const n=sizes[event];
-    if (!n) continue;
+    if (event==='otherMember'||['unknown','changed','rejected'].includes(event))continue;
+    assert.ok(n,event);
     const a=asset('id-'+i,n,event);
     if (event==='otherFormat') a.mimeType='image/webp';
     assets.push(a);
-    if (!revoked && state.count>batch[i-1]!.state.count) chosen.push(a.id);
+    if (!revoked && state.count>frames[i]!.state.count) chosen.push(a.id);
   }
   const has=(...names:string[])=>events.some(event=>names.includes(event));
-  const edge=has('short','aligned'),codexImageHook=has('pickup','screen');
-  const format=has('mod','narrow','preview')?'claude-mod':has('direct','limitPreview','limitFailed')?'codex-function':
-    edge||codexImageHook||has('line')?'mcp':'agy-acp';
+  const edge=route==='edge',codexImageHook=route==='pickup';
+  const format=route==='mod'?'claude-mod':route==='direct'?'codex-function':route==='agy'?'agy-acp':
+    edge||codexImageHook||route==='legacy'?'mcp':assert.fail('未知图片线路 '+route);
   const {wire,renderedRefs,remainingRefs}=await renderImages({
     text:'原文',format,assets,grant:revoked?{mode:'reference',reason:'blocked_scope'}:grant,
     receiver:codexImageHook?'codex':undefined,codexImageHook,

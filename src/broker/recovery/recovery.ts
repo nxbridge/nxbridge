@@ -13,7 +13,7 @@ import type {Questions} from '../../integration/mcp/questions.js';
 import {References} from '../delivery/references.js';
 import {resolveVisibleRoomMessageId,shortRoomMessageId} from '../rooms/message-ids.js';
 import {minimalDisambiguatingPrefixes} from '../../shared/message-ids.js';
-import {roomAlias} from '../rooms/presentation.js';
+import {roomPresentation} from '../rooms/presentation.js';
 
 export { CODEX_DEVELOPER_ANCHOR, codexSessionAnchor } from '../../integration/hooks/hook-output.js';
 export const checkpointSchema=z.object({action:z.enum(['set','get','clear']),path:z.string().min(1).max(1024).optional()});
@@ -136,19 +136,19 @@ export class Recovery {
     const inlined:string[]=[],inlinedIds=new Set<string>();
     if(options.includeMessages){
 
-      const rawIds=options.messageIds?.toReversed()??[...outstanding,...recent];
-      const ids=[...new Set(rawIds.flatMap(raw=>{
-        const resolved=resolveVisibleRoomMessageId(this.store,roomId,memberId,raw);
-        return resolved.status==='ok'?[resolved.message.id]:[];
-      }))].slice(0,13);
-      const references=new References(this.store);
+      const rawIds=options.messageIds??[...outstanding,...recent],seen=new Set<string>();
+      const references=new References(this.store),{alias}=roomPresentation(this.store,roomId);
       let remaining=12*1024;
-      for(const id of ids){
-        const message=rooms.recoveryMessage(roomId,memberId,id);if(!message)continue;
+      for(let i=0;i<rawIds.length&&seen.size<13&&remaining>0;i++){
+        const raw=rawIds[options.messageIds?rawIds.length-1-i:i]!;
+        const resolved=resolveVisibleRoomMessageId(this.store,roomId,memberId,raw);
+        if(resolved.status!=='ok'||seen.has(resolved.message.id))continue;
+        const {message}=resolved;
+        seen.add(message.id);
         let body:string;
         try{body=references.roomMessage(message);}catch(error){if(error instanceof BridgeError&&error.code==='ref_missing')continue;throw error;}
         const shortId=shortRoomMessageId(this.store,roomId,message.id);
-        const from=roomAlias(this.store,roomId,message.senderId);
+        const from=alias(message.senderId);
         const reply=message.inReplyTo?shortRoomMessageId(this.store,roomId,message.inReplyTo):undefined;
         const entry=JSON.stringify({id:shortId,from,...(reply?{re:reply}:{}),body}),bytes=Buffer.byteLength(entry);
         if(bytes>remaining)continue;
@@ -163,8 +163,7 @@ export class Recovery {
       :'checkpoint none';
     const header=`nxbridge recovery facts rev ${revision} @${displayTimestamp(Date.now())}: room ${roomId}${cooperation.paused?'; paused':''}; ${checkpointPart}`;
     const facts=[header];
-    const recipient=rooms.members(roomId).find(member=>member.id===memberId),sessionId=recipient?this.store.getPeer(recipient.peerId)?.sessionId??null:null;
-    const retained=rooms.retainedUnknownFacts(memberId,sessionId);
+    const retained=rooms.retainedUnknownFacts(memberId,viewer.sessionId);
     if(retained.total)facts.push(`retained unknown after verified runtime refresh (not replayed; read_messages): ${retained.ids.map(id=>shortRoomMessageId(this.store,roomId,id)).join(', ')}${retained.total>retained.ids.length?` (+${retained.total-retained.ids.length} more)`:''}`);
     const remainingRecent=recent.filter(id=>!inlinedIds.has(id));
     if(remainingRecent.length){

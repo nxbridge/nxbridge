@@ -1,14 +1,14 @@
 module replyLifecycle {
-  // 同一原件的原发件人、两位指定收件人 A/B 和旁听者。状态按成员资格归属，
-  // 离开重入后操作旧件与旧回执均无效。旧配对只发给 A，无权向 B 披露。
-  // held 代表尚未结束的传输或受保护的祖先引用。它和答复结果分别结算。
+
+
+
   type Slot = { policy: str, topic: str, a: str, b: str, held: bool, aLeft:bool }
   pure val initial = {policy:"empty",topic:"active",a:"none",b:"none",held:false,aLeft:false}
   pure val collected = {policy:"gc",topic:"gone",a:"none",b:"none",held:false,aLeft:false}
-  // namedA 对应两成员房间，或多人房只要求 A 作答。legacyTopic 是升房后已有唯一后继话题的旧件。
+
   pure val policies = Set("any","named","namedA","legacy","legacyTopic")
   pure val legacy = Set("legacy","legacyTopic")
-  // wrongTarget 表示显式 resolves 的目标错误，批次整体拒绝。普通跟进但未发给原作者不解债，可重开。
+
   pure val reject = Set("watch","automatic","wrongTarget","invalidBatch","stale","retry")
   pure val events = policies.union(reject).union(Set("linkA","resolveB","bookA","withdraw",
     "leaveA","refuseB","authorLeft","archive","close","reopen","misdirect","transportDone","trim","age"))
@@ -26,7 +26,7 @@ module replyLifecycle {
       {policy:e,topic:"active",a:"open",b:if (legacy.contains(e) or e == "namedA") "none" else "open",held:true,aLeft:false}
     else if (not(policies.contains(s.policy))) s
     else if (e == "transportDone") { ...s, held:false }
-    // trim 仅表示数量超额。age 表示历史保留期已过且不存在本模型外的保护引用。
+
     else if (not(s.held) and (e == "age" or (e == "trim" and not(due(s))))) collected
     else if (s.topic == "gone") s
     else if (e == "authorLeft" or e == "archive") { ...s, topic:"gone" }
@@ -34,10 +34,10 @@ module replyLifecycle {
     else if (e == "refuseB") { ...s, b:settle(s.b,"refused") }
     else if (e == "close" and s.policy != "legacy") { ...s, topic:"closed" }
     else if (e == "reopen" or (e == "misdirect" and not(s.aLeft))) { ...s, topic:"active" }
-    // 显式回复同时重开原话题。单独的 resolves 以其指定的原件为准，未关联父件不结清。
+
     else if (e == "linkA" and not(s.aLeft))
       (if (s.a == "open") answered({ ...s, topic:"active" },true,"answered") else { ...s, topic:"active" })
-    // 关闭仅暂停义务。原作者明确撤回时，即使话题在关闭中也不允许在重开后恢复。
+
     else if (e == "withdraw") { ...s, a:settle(s.a,"withdrawn"), b:settle(s.b,"withdrawn") }
     else if (not(active(s))) s
     else if (e == "resolveB" and s.b == "open") answered(s,false,"answered")
@@ -77,7 +77,7 @@ module replyLifecycle {
       (t == collected and s != collected) implies (e == "age" or e == "trim"),
     }
   }
-  // 外部传输和引用最终结清、无新操作且执行到期清理时，至多两个有效步骤结束。
+
   pure def progress(s: Slot): bool =
     (s == initial or advance(advance(s,"transportDone"),"age") == collected) and
     (due(s) implies (not(due(advance(advance(s,"linkA"),"resolveB"))) and

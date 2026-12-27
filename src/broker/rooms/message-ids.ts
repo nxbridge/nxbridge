@@ -120,7 +120,7 @@ export function resolveVisibleRoomMessageId(
   store:Store,roomId:string,membershipId:string|null,reference:string,
 ):MessageRefResolution<RoomMessage>{
   if(!membershipId)return{status:'missing'};
-  return resolveRoomMessageId(store,roomId,reference,message=>!!store.rooms.recoveryMessage(roomId,membershipId,message.id));
+  return resolveRoomMessageId(store,roomId,reference,message=>store.rooms.visibleMessage(roomId,membershipId,message.id));
 }
 
 

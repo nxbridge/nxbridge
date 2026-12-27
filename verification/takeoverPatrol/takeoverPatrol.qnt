@@ -1,36 +1,36 @@
-// 只跟踪原成员的一份退出巡检和一份可选的后台回收预约。探测、写文件和事务都可能延期。
-// 资格和显示时间只改变提示应出现在哪里，不能让未证实退出的租约释放或越过真正耗尽的重试额度。
+
+
 module takeoverPatrol {
   type Patrol = {scope:str,enabled:bool,paused:bool,condition:str,age:int,asserted:bool,attempts:int,reservation:str}
-  // 等待从首次核验未决开始。未检查过的启动阶段和健康窗口都没有等待时钟。
+
   pure val initial = {scope:"current",enabled:true,paused:false,condition:"preparing",age:-1,asserted:false,attempts:0,reservation:"none"}
   pure val scopes = Set("current","detached","rejoined")
   pure val controls = Set("enabled","disabled","paused","resumed")
-  // repeatedFailure 表示同一原因至少连续失败三次。单次失败仍只自动重试。
+
   pure val checks = Set("unknown","incomplete","stopping","healthy","settleFailed","repeatedFailure","settled")
   pure val events = scopes.union(controls).union(checks).union(Set("restart","defer","almost","tick","hour","retire","failure","retired","legacyWait","asserted"))
   pure def held(s:Patrol):bool = s.condition!="settled"
-  // 暂停保留在成员状态中。离房后的原预约不需要恢复投递，但提交和结清回收都必须复核启用状态。
+
   pure def canFinish(s:Patrol):bool =
     s.enabled and s.scope=="detached" and s.reservation=="pending" and s.condition=="settled"
   pure def eligible(s:Patrol):bool = canFinish(s) and s.attempts<3
-  // incomplete 代表原组已空且不可能再取得退出证明，其余资格已核实。用户一旦声明即转回自动核对。
+
   pure def immediate(s:Patrol):bool = not(s.asserted) and s.condition=="incomplete" and s.scope=="current"
   pure def reason(s:Patrol):str =
     if (s.asserted) "asserted" else if (s.age<0) "none" else s.condition
   pure def visible(s:Patrol):str =
-    // 离房后只提示需要处理的持续失败。已核实的外窗冲突另行提示，旧库重入者仍需看到原资格的拦截。
+
     if (not(held(s)) or (not(immediate(s)) and s.age<300000)) "quiet"
     else if (s.scope=="detached" and (s.asserted or s.condition!="repeatedFailure")) "quiet"
     else if (s.scope=="current") "member" else "global"
-  // 本模型只签发当前成员的令牌。离房后的拒绝和独立确认归 detachedWindow，不能沿用这里的时钟或令牌。
+
   pure def assertionWindow(s:Patrol):str =
     if (immediate(s)) "now"
     else if (s.asserted or s.condition!="unknown" or s.scope!="current" or s.age<300000) "none"
     else if (s.age<3600000) "impossibleOnly"
     else "unresolved"
   pure def move(s:Patrol,e:str):Patrol = {
-    // 声明不改写当前观察。原预约只在客观结算后才可回收，原成员静默接续由 takeoverResume 独立核验。
+
     if (e=="asserted" and assertionWindow(s)!="none") s.with("asserted",true)
     else if (scopes.contains(e)) {
       if (s.scope=="rejoined" or (s.scope=="detached" and e!="rejoined")) s
@@ -38,13 +38,13 @@ module takeoverPatrol {
     }
     else if (e=="enabled" or e=="disabled") s.with("enabled",e=="enabled")
     else if (e=="paused" or e=="resumed") s.with("paused",e=="paused")
-    // 预约只记下待办，真正的回收要等退出结算。已经结清的原预约不会再次执行。
+
     else if (e=="retire" and s.scope=="detached" and s.reservation=="none") s.with("reservation","pending")
-    // 历史记录若把最后一次等待当作失败，只能归还可证实未提交的这一次，之后不再重计。
+
     else if (e=="legacyWait" and held(s) and s.scope=="detached" and s.enabled and s.reservation=="none")
       { ...s,attempts:2,reservation:"pending" }
     else if (e=="failure" and eligible(s)) s.with("attempts",s.attempts+1)
-    // retired 是原代次已退出的确证。即使耗尽重试也可只读核验，不能再提交一次回收。
+
     else if (e=="retired" and canFinish(s)) s.with("reservation","done")
     else if (not(held(s))) s
     else if (checks.contains(e) or e=="defer")
@@ -55,7 +55,7 @@ module takeoverPatrol {
     else if (e=="hour" and s.age>=0) s.with("age",3600000)
     else s
   }
-  // 原预约仅属于离房时的代次。重入、结算、重新启用顺序任意，条件齐备就撤销原预约，不提交停机。
+
   pure def advance(s:Patrol,e:str):Patrol = {
     val t=move(s,e)
     if (t.scope=="rejoined" and t.enabled and t.condition=="settled" and t.reservation=="pending")

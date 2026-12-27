@@ -1,8 +1,8 @@
 module agyReceipt {
-  // opening 里一次 session/new 已返回 A。首个同步持久化动作是模型的起点，
-  // 此前主机断电且无任何存储可写时，无法区分未收到回执和收到但未记录。
-  // vault 是 SQLite 中的私有回执。旧版 marker 只能证明收到过编号。
-  // gate 是第一项使本次资格失效的事实。stale 包括换代、换成员资格和进程身份被替换。
+
+
+
+
   type Slot = { gate: str, vault: str, memory: bool, disk: str, process: str, permit: str, starts: int }
   pure val initial = { gate: "ok", vault: "new", memory: true, disk: "G",
     process: "unchecked", permit: "none", starts: 0 }
@@ -21,18 +21,18 @@ module agyReceipt {
     else if (s.gate == "ok" and blockers.contains(e)) { ...s, gate: e }
     else if (s.vault == "new")
       (if (e == "backup") { ...s, vault: "A" } else if (e == "legacy") { ...s, vault: "marker" } else s)
-    // 不跨协调器复用内存中的 SID 或探活结果。已登记的显式申请仍须重新核验。
+
     else if (e == "restart") { ...s, memory: false, process: "unchecked" }
     else if (e == "live") { ...s, process: "live" }
     else if (e == "dead") { ...s, process: "dead" }
-    // 写入 A 和清理私有备份之间也可能重启。迟到的同代回执使重建申请失效。
+
     else if (e == "flush" and s.disk == "G" and (s.memory or s.vault == "A")) { ...s, disk: "A", memory: false }
     else if (e == "diskSid" and Set("G","closed").contains(s.disk)) { ...s, disk: "A", memory: false }
     else if (e == "clear" and s.disk == "A") { ...s, vault: "clear", permit: "none" }
     else if (s.process != "dead") s
     else if (s.disk == "A" and s.vault == "clear" and s.permit == "none" and e == "resume" and s.gate == "ok") { ...s, disk: "resumed" }
     else if (s.disk == "A" and s.vault == "clear" and s.permit == "none" and e == "retire" and s.gate == "detach") { ...s, disk: "retired" }
-    // request 代表当前房间成员携带当前事件编号的申请。旧编号、自动轮询和 on 都不能授权。
+
     else if (e == "request" and eligible(s) and s.disk == "G" and s.permit == "none") { ...s, permit: "pending" }
     else if (e == "close" and eligible(s) and s.disk == "G" and s.permit == "pending") { ...s, disk: "closed" }
     else if (e == "release" and eligible(s) and s.disk == "closed" and s.permit == "pending")
@@ -71,7 +71,7 @@ module agyReceipt {
         t.vault == s.vault and t.disk == s.disk and t.permit == s.permit),
     }
   }
-  // 稳定后写盘成功，进程最终确证退出，不再换代。旧版标记没有显式申请时必须停住。
+
   pure val stable = Set("backup","dead","flush","clear","resume","retire","close","release","recreate")
   pure def terminal(s: Slot): bool = or {
     finished.contains(s.disk), not(Set("ok","detach").contains(s.gate)),

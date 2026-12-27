@@ -1,8 +1,8 @@
-// 同一份已签发的租约。声明的来源、令牌与可用时间由 takeoverExit 核验。
-// 进程死亡和用户声明始终分开。静默只允许恢复自己的工作，不是停止、重放、转交或结清历史的凭证。
+
+
 module takeoverResume {
   type Resume = {phase:str,age:int,foreign:Set[str],successor:bool,pending:bool,mail:str}
-  // 每次有效采样都核对文件身份、原资格和活体。-1 表示没有可用的单调计时基线。
+
   pure val initial = {phase:"open",age:-1,foreign:Set(),successor:false,pending:false,mail:"empty"}
   pure val reset = Set("restart","readError","changed","replaced","gap","live","otherWindow","staleRead","rollback")
   pure val proof = Set("exit","notStarted","reboot")
@@ -15,7 +15,7 @@ module takeoverResume {
   pure def eligible(s:Resume):bool = not(s.successor or s.pending) and s.foreign==Set()
   pure def canSend(s:Resume):bool = s.phase=="resumed" and eligible(s)
   pure def rows(s:Resume):int = if (s.foreign!=Set() or s.phase=="asserted") 1 else 0
-  // 常规步长 15 秒。最后一次拆成 14999ms + 1ms，连续重复读和墙钟跳变不推进。
+
   pure def elapsed(age:int,e:str):int =
     if (age<0) 0 else if (e=="poll") age+15000
     else if (e=="almost" and age==105000) 119999 else if (e=="tick" and age==119999) 120000 else age
@@ -25,9 +25,9 @@ module takeoverResume {
     else if (e=="successor") { ...s,successor:true,age:-1 }
     else if (e=="pending") { ...s,pending:true,age:-1 }
     else if (e=="cleared") s.with("pending",false)
-    // 只有客观证据能正常结算。接续后的迟到回执不能补记旧代的投递。
+
     else if (proof.contains(e) and inCustody(s) and s.foreign==Set()) { ...s,phase:"settled",age:-1 }
-    // A、B 是已核实的登记，otherWindow 仅代表本轮采样不能排除其他窗口。
+
     else if (arrivals.contains(e)) { ...s,age:-1,foreign:s.foreign.union(Set(e)) }
     else if (departures.contains(e)) s.with("foreign",s.foreign.exclude(Set(if (e=="exitA") "A" else "B")))
     else if (e=="queue" and s.mail=="empty") s.with("mail","queued")

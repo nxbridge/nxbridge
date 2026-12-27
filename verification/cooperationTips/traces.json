@@ -1,6 +1,140 @@
 {
-  "specHash": "9d959f0d1fff222eb14ab4468230e796c442c8b4d554062da6a4b593886ee982",
+  "specHash": "85e422928d59e6b37b31f1ba3018ffb8c5d37d97d0e056810b2dd0d38a25c344",
   "runs": {
+    "newMember": [
+      {
+        "event": "init",
+        "state": {
+          "baseline": false,
+          "count": 0,
+          "gap": 0,
+          "measured": true,
+          "pending": false,
+          "running": true,
+          "seen": 0
+        }
+      },
+      {
+        "event": "work5",
+        "state": {
+          "baseline": false,
+          "count": 0,
+          "gap": 5,
+          "measured": true,
+          "pending": false,
+          "running": true,
+          "seen": 0
+        }
+      },
+      {
+        "event": "membership",
+        "state": {
+          "baseline": false,
+          "count": 0,
+          "gap": 0,
+          "measured": true,
+          "pending": false,
+          "running": true,
+          "seen": 0
+        }
+      },
+      {
+        "event": "work5",
+        "state": {
+          "baseline": false,
+          "count": 0,
+          "gap": 5,
+          "measured": true,
+          "pending": false,
+          "running": true,
+          "seen": 0
+        }
+      },
+      {
+        "event": "sleep",
+        "state": {
+          "baseline": false,
+          "count": 0,
+          "gap": 5,
+          "measured": true,
+          "pending": false,
+          "running": true,
+          "seen": 0
+        }
+      },
+      {
+        "event": "work5",
+        "state": {
+          "baseline": false,
+          "count": 0,
+          "gap": 10,
+          "measured": true,
+          "pending": false,
+          "running": true,
+          "seen": 0
+        }
+      },
+      {
+        "event": "work5",
+        "state": {
+          "baseline": false,
+          "count": 0,
+          "gap": 15,
+          "measured": true,
+          "pending": false,
+          "running": true,
+          "seen": 0
+        }
+      },
+      {
+        "event": "xhigh",
+        "state": {
+          "baseline": false,
+          "count": 0,
+          "gap": 15,
+          "measured": true,
+          "pending": false,
+          "running": true,
+          "seen": 0
+        }
+      },
+      {
+        "event": "compact",
+        "state": {
+          "baseline": true,
+          "count": 0,
+          "gap": 15,
+          "measured": false,
+          "pending": false,
+          "running": true,
+          "seen": 0
+        }
+      },
+      {
+        "event": "membership",
+        "state": {
+          "baseline": true,
+          "count": 0,
+          "gap": 0,
+          "measured": false,
+          "pending": false,
+          "running": true,
+          "seen": 0
+        }
+      },
+      {
+        "event": "usage400",
+        "state": {
+          "baseline": false,
+          "count": 0,
+          "gap": 0,
+          "measured": true,
+          "pending": false,
+          "running": true,
+          "seen": 400
+        }
+      }
+    ],
     "shorter": [
       {
         "event": "init",

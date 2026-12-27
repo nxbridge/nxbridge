@@ -1,5 +1,5 @@
-// 轮次恢复独立于进程重启。相同线程、同一原生代次、未变的成员和父链是提交条件。
-// 只观察明确的临时错误，重复读取同一条日志不等于又重试了一次。
+
+
 module codexTurnRecovery {
   type Book = {
     phase: str, valid: bool, blocked: bool, tool: bool, retry: bool, repeated: bool,
@@ -11,7 +11,7 @@ module codexTurnRecovery {
   }
   pure val lost = Set("newTurn","newSession","newOwner","newParent","newRuntime","takeover","off","leave","done")
   pure val waits = Set("approval","userInput","pause","unverified","auth","quota")
-  // ack 与 accepted 只认原批次，failed503 只认同线程最后接收的确切轮次。旧回执不参与结算。
+
   pure val events = lost.union(waits).union(Set("tool","staleAck","staleFailure","progress","retry","read","early","minute","auto","explicit",
     "ack","idleInterrupted","start","accepted","notSent","uncertain","restart","failed503","cooldown","release"))
   pure def eligible(s: Book): bool = s.valid and not(s.blocked)
@@ -30,12 +30,12 @@ module codexTurnRecovery {
     else if (e == "ack" and s.phase == "interrupting") { ...s, phase: "confirming" }
     else if (e == "accepted" and s.phase == "starting")
       { ...s, phase: "busy", quiet: 0, retry: false, repeated: false }
-    // 暂停与临时核验障碍影响下一次提交，不吞掉这一代的确定回执。
+
     else if (e == "idleInterrupted" and s.phase == "confirming") { ...s, phase: "pending" }
     else if (e == "notSent" and s.phase == "starting") { ...s, phase: "backoff" }
     else if (e == "failed503" and s.phase == "busy")
       { ...s, phase: if (s.starts > 0) "backoff" else "stopped", retry: false, repeated: false }
-    // 工具在运行时仅允许显式中断，确认工具已结束前也不发送续跑请求。
+
     else if (not(eligible(s)) or s.tool and e != "explicit") s
     else if (e == "progress" and s.phase == "busy") { ...s, quiet: 0, retry: false, repeated: false }
     else if (e == "retry" and s.phase == "busy") { ...s, retry: true, repeated: s.retry and s.quiet >= 300 }
@@ -109,4 +109,8 @@ module codexTurnRecovery {
   run noReplayTest = init.then(take("explicit")).then(take("ack")).then(take("idleInterrupted"))
     .then(take("start")).then(take("restart")).then(take("start")).then(take("explicit"))
     .expect(state.phase == "uncertain" and state.starts == 1)
+  run rejectedReplayTest = init.then(take("explicit")).then(take("ack")).then(take("idleInterrupted"))
+    .then(take("start")).then(take("notSent")).then(take("start")).then(take("cooldown"))
+    .then(take("start")).then(take("accepted")).then(take("done"))
+    .expect(state.phase == "stopped" and state.stops == 1 and state.starts == 2)
 }

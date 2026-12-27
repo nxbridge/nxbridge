@@ -1,13 +1,13 @@
-// M5c / G9、G13、G23。partnerProfile 提供已核实的结果。这里验证磁盘迁移和不同查看者的
-// 状态投影。全局配置告警独立保留，不能把其它房间的原始成员编号放进 capabilities。
-// 选择和实际档位按宿主原值保存；短期提示消退不等于核验通过，不影响重启完整性检查。
+
+
+
 module profileStatus {
   pure val quiet = 300000
   pure val hosts = Set("codex","claudeChild","claudeNative","agy")
   pure val surfaces = Set("roomCopy","cli","mcp","doctor","mod","oldMod","legacy")
   pure val compact = Set("mod","oldMod")
   pure val barStates = Set("barReady","barMissing","barBlocked")
-  // global 是无观察者的顶层。section 是全局状态或 doctor 已选定的一个房间分区。
+
   pure val local = Set("self","peer","section")
   pure val viewers = local.union(Set("foreign","unpaired","global","former"))
   pure val tiers = Map("fast" -> "fast","priority" -> "fast","standard" -> "standard","default" -> "standard","flex" -> "flex")
@@ -20,15 +20,15 @@ module profileStatus {
     else t.wanted != "" and canonical(t.wanted) != canonical(t.saved)
   pure def tierResult(t: Tier,saved: str,now: int): Tier = {
     val changed = { ...t, saved: saved }
-    // 选择生效后至多提示一次。漏报不能抹掉原值，确认相符或首轮结束后只更新诊断。
+
     if (saved == "") t
     else if (t.done) changed
     else if (not(mismatch(changed))) { ...changed, since: -1, done: true }
     else if (t.since >= 0) changed
     else { ...changed, since: now, done: false }
   }
-  // 与 partnerProfile.Auth 同一边界。上游负责提交、别名、归属和代次核验。本机只消费
-  // 完成核验的事实，不从 requested、缓存值或接管期间的读数推断已经应用。
+
+
   type Auth = { room: int, member: int, issuer: int, sid: int }
   pure val auth = { room: 1, member: 1, issuer: 1, sid: 1 }
   type Fact = {
@@ -40,12 +40,12 @@ module profileStatus {
     requested: 0, unknownAt: -1, updated: 0, failed: -1, tier: empty
   }
   pure val foreign = { ...initialFact("codex"), auth: { ...auth, room: 0 }, warning: true }
-  // 同一 RPC 可以续订，同一端点也可以原位重连。两者都不改变磁盘上的设置写入边界。
+
   type Route = { broker: int, delivery: int, lease: int }
   pure val noRoute = { broker: 0, delivery: 0, lease: 0 }
   type Read = { id: int, route: Route, revision: int }
   pure val idle = { id: 0, route: noRoute, revision: 0 }
-  // offset 是写出前的文件长度。文件尾新增其它内容不代表曾经发布过新设置。
+
   type Checkpoint = { sid: int, fileId: int, inode: int, offset: int }
   type Report = { source: Checkpoint, thread: int, recordEnd: int, sameProfile: bool, value: str }
   pure def freshTier(c: Checkpoint,r: Report): str =
@@ -72,7 +72,7 @@ module profileStatus {
   pure def visibleTo(s: Status,f: Fact): bool =
     f.owner and f.joined and s.scope == f.auth and s.viewerGeneration == s.observer and
       Set("pair","room").contains(s.relation) and local.contains(s.viewer)
-  // 接管保留请求和回读诊断。仅在后台显示成员设置问题，切回后仍用原始时刻。
+
   pure def shown(s: Status,f: Fact): bool = visibleTo(s,f) and not(s.foreground)
   pure def onset(f: Fact,now: int): int =
     if (f.state != "unknown") -1
@@ -93,8 +93,8 @@ module profileStatus {
     f.host == "codex" and f.state == "applied" and shown(s,f) and mismatch(t) and
       not(t.done) and t.since >= 0 and t.since <= s.now and s.now-t.since < quiet
   }
-  // 仅遮住已经由同一原因解释的等待。其它故障或无关的房间暂停不会清除这次等待，
-  // 遮挡消失后仍按原起点显示。前台接管与用户所有权不同，前者不会撤销托管设置。
+
+
   pure def waitingSince(s: Status): int = {
     val f = s.fact
     if (not(shown(s,f)) or s.fault == "same") -1
@@ -109,7 +109,7 @@ module profileStatus {
     if (not(shown(s,f))) ""
     else if (since >= 0 and s.now-since >= quiet)
       (if (f.state == "unknown") unknownCode(f) else "profile_pending")
-    // 失败和已应用但仍不相符都是当前选择的持续问题，不能让离席用户错过实际计费差异。
+
     else if (f.queued) ""
     else if (f.state == "failed") "profile_failed"
     else if (Set("applied","legacyMismatch").contains(f.state) and f.warning) "profile_warning"
@@ -117,15 +117,15 @@ module profileStatus {
   }
   pure def warning(s: Status,f: Fact): bool = shown(s,f) and not(f.queued) and f.warning and
     Set("applied","legacyMismatch").contains(f.state)
-  // 保留完整问题列表及兼容字段。超过展示期限后兼容正文也必须撤掉，诊断保留在 get。
-  // 单行投影与 M4c 一致，档位提示优先于普通配置告警。用户交互优先于这两种提示。
+
+
   type Wire = { profile: str, tier: bool, barInfo: str, tierMessage: bool, inlineWarning: bool,
     partner: bool, saved: str, reported: str }
   pure def packet(s: Status): Wire = {
     val p = row(s)
     val tier = tierVisible(s)
     val chosen = if (tier) "tier_notice" else p
-    // saved 原生值和 tier_notice.saved 不同。已知差异只发 reported，未映射值才发 saved。
+
     val value = s.fact.tier.saved
     val mapped = tiers.keys().contains(value)
     { profile: p, tier: tier, barInfo: if (s.bar == "barReady") chosen else "",
@@ -133,8 +133,8 @@ module profileStatus {
       saved: if (tier and not(mapped)) value else "", reported: if (tier and mapped) canonical(value) else "",
       tierMessage: tier, inlineWarning: warning(s,s.fact) }
   }
-  // dafae31b 的 register.js 仍可在 bar.info 为空时读取 partner.partner_profile。
-  // 升房后原成员仍可收到兼容 partner。凡未附 saved 的档位说明均可兜底。
+
+
   pure def modLine(s: Status,w: Wire): str =
     if (s.bar == "barBlocked") ""
     else if (w.barInfo != "") w.barInfo
@@ -157,8 +157,8 @@ module profileStatus {
     val selected = if (not(legacy) and (if (short) p == "tier_notice" else w.tier)) 1 else 0
     val inline = if (legacy and w.tierMessage) 1 else 0
     val diagnostic = visibleTo(s,f) and f.host == "codex" and f.state == "applied" and mismatch(f.tier)
-    // quiet 是 problems 里的静默事实，profileState 是该观察者可查的托管状态。
-    // 两者都不等于可见行。全局默认和冻结文件的告警不携带成员内容。
+
+
     val wait = waitingSince(s)
     { row: p, since: since, quiet: wait >= 0 and s.now-wait < quiet,
       profileState: if (not(visibleTo(s,f))) "" else if (Set("legacyVerified","legacyMismatch").contains(f.state)) "applied" else f.state,
@@ -184,8 +184,8 @@ module profileStatus {
   pure def update(s: Status,f: Fact): Status = { ...s, fact: f, revision: s.revision+1 }
   pure def clear(f: Fact): Fact =
     { ...f, state: "", retained: false, queued: false, queuedAt: -1, warning: false, failed: -1, unknownAt: -1, tier: empty }
-  // 切会话或转为用户所有要撤销托管选择。其它撤权可以保留最后一次已应用的值，
-  // 但不能继承告警、时间或档位提示；同编号重入也须得到新的观察资格。
+
+
   pure def revoke(s: Status,e: str): Status = {
     val f = s.fact
     val a = f.auth
@@ -207,15 +207,15 @@ module profileStatus {
   pure def liveRead(s: Status,r: Read): bool =
     waitingTier(s) and r.id > 0 and r.id == s.poll.id and r.revision == s.revision and r.route == s.route
   pure def finishRead(s: Status,r: Read,report: Report): Status = {
-    // 过期回执既不能认领档位，也不能耗掉本代自动补读的机会。
+
     val saved = freshTier(s.checkpoint,report)
     val complete = { ...s, checked: s.route, poll: { ...s.poll, revision: 0 } }
     if (not(liveRead(s,r))) s
     else if (saved == "") complete
     else update(complete,{ ...s.fact, tier: tierResult(s.fact.tier,saved,s.now) })
   }
-  // 写入回执丢失后，新一代 thread/read 已核实模型与强度。它不返回档位，
-  // 即使两字段和旧历史完全相同，档位也必须按原写入边界独立核对。
+
+
   pure def afterLostAck(s: Status,report: Report): Status = {
     val first = { ...s.fact.tier, since: s.now }
     val tier = tierResult(first,freshTier(s.checkpoint,report),s.now)
@@ -241,7 +241,7 @@ module profileStatus {
     else if (e == "viewerRejoin") { ...s, viewerGeneration: s.viewerGeneration+1, partner: false }
     else if (e == "refreshViewer") { ...s, observer: s.viewerGeneration }
     else if (cuts.contains(e)) update({ ...s, route: { ...s.route, broker: s.route.broker+1 } },migrate(f,s.now))
-    // 地址、进程和 epoch 全部相同的重连，也会令旧的档位回读失效。
+
     else if (e == "endpoint" or e == "reconnect") { ...s, route: { ...s.route, delivery: s.route.delivery+1 } }
     else if (e == "renewLease") { ...s, route: { ...s.route, lease: s.route.lease+1 } }
     else if (revoked.contains(e)) revoke(s,e)
@@ -249,8 +249,8 @@ module profileStatus {
       update(s,{ ...f, joined: true, state: if (f.retained) "applied" else "" })
     else if (e == "ownerManaged" and not(f.owner)) update(s,{ ...f, owner: true })
     else if (not(f.joined and f.owner)) s
-    // partnerProfile 仍在结清原提交时，新选择先进入队列。只撤旧差异和失败的可见行，
-    // 即使跨进程也不改原请求的状态、起点或实际值。set/reset 是新选择真正激活的时刻。
+
+
     else if (e == "queueSet" or e == "queueReset")
       update(s,{ ...f, queued: true, queuedAt: if (e == "queueSet") s.now else -1 })
     else if (e == "reset") update({ ...s, fault: "" },clear(f))
@@ -264,17 +264,17 @@ module profileStatus {
       update(s,{ ...f, updated: s.now, unknownAt: onset(f,s.now) })
     else if (e == "failed" and f.state != "failed")
       update(s,{ ...f, state: "failed", failed: s.now, warning: false, unknownAt: -1 })
-    // 不完整或不符合预期的观察不能吞掉具体失败。observed 代表上游已核实整份选择相符。
+
     else if (f.state == "failed" and e == "warn") s
     else if (e == "observed" and (s.foreground or
       not(Set("unknown","applied","failed","legacyMismatch","legacyVerified").contains(f.state)))) s
-    // adopt 已由 partnerProfile 核实是晚于排队选择的前台改动，其余回执只结清原选择。
+
     else if (e == "adopt") update(s,{ ...clear(f), retained: true, state: "applied", requested: s.now, updated: s.now })
     else if (Set("observed","verified","warn","legacyVerified","legacyMismatch").contains(e))
       update(s,{ ...f, state: if (Set("legacyVerified","legacyMismatch").contains(e)) e else "applied",
         retained: true, warning: Set("warn","legacyVerified","legacyMismatch").contains(e), failed: -1, unknownAt: -1 })
     else if (f.host != "codex" or f.state != "applied" or s.foreground) s
-    // setTier 等是新的显式选择，哪怕值相同。恢复同一选择、重复回执或漏报不重开提示。
+
     else if ((e == "initialTier" or e == "repeatTier") and t.wanted != "") s
     else if (e == "initialTier" or choices.keys().contains(e)) {
       val wanted = if (e == "initialTier") "fast" else choices.get(e)
@@ -439,7 +439,7 @@ module profileStatus {
     val lost = path(codex,["setTier","unknown"])
     val c = lost.checkpoint
     val proof = publication(c,"priority")
-    // 模型、强度和会话都没变，旧档位仍不能给这次写入作证。路径和文件身份也须分别核验。
+
     val invalid = Set(
       { ...proof, recordEnd: c.offset, value: "default" },
       { ...proof, source: { ...proof.source, offset: c.offset-1 } },
@@ -499,7 +499,7 @@ module profileStatus {
       not(project(path(concurrent,["published","noReport","priorPublished"])).diagnostic),
     }
   }))
-  // 保存窗口进入时的目标和观察者代次。新事实仍可交付给当前观察者，旧快照不能复用。
+
   run authorityTest = init("codex").expect(revoked.forall(e => {
     val captured = path(warningState,["pair","startRead"])
     val revokedState = path(captured,[e,"restart","published"])

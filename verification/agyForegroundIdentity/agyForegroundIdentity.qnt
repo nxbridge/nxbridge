@@ -1,24 +1,27 @@
-// M5b / F2。按真实 argv 的语义等价类折叠。任意新参数的值不会授予会话绑定。
-// 已知必取值的参数后，acp 与 --remote-agent 可以只是提示正文；含义未明的新参数后仍按
-// 可能的控制参数处理。只有明确的 -- 结束选项。普通交互准入与接管指定 SID 是两道门。
-// 父链用已核验的节点种类表示，shim 只表示映像、转发目标和完整参数均吻合的透明启动器。
+
+
+
+
 module agyForegroundIdentity {
   type Parse = { result: str, need: str, literal: bool, matched: bool, target: str, headless: bool }
   pure def start(target: str): Parse =
     { result: "", need: "", literal: false, matched: false, target: target, headless: false }
   pure val valueOptions = Set("--model","-m","--project","--add-dir","--effort","--settings","--prompt-interactive","-i",
     "--agent","--input-format","--json-schema","--log-file","--mode","--output-format","--print-timeout")
-  pure val outputOptions = Set("-p","--print","--prompt","--prompt=hello")
+  pure val inlineOutput = Set("-phello","--prompt=hello")
+  pure val outputOptions = Set("-p","--print","--prompt").union(inlineOutput)
   pure val selectors = Set("--conversation","-c","--resume","-r")
-  pure val switches = valueOptions.union(outputOptions).union(selectors).union(Set("--","--future","--remote-agent",
-    "--remote-agent=cloud","--resume=S","--resume=T","--model=acp","--json"))
+  pure val compactSelectors = Set("-cT","-rT")
+  pure val controls = Set("--remote-agent","-remote-agent","--remote-agent=cloud","--status=json","--login")
+  pure val switches = valueOptions.union(outputOptions).union(selectors).union(controls).union(compactSelectors)
+    .union(Set("--","--future","--resume=S","--resume=T","--model=acp","--json","--dangerously-skip-permissions"))
   pure def session(p: Parse, token: str): Parse =
     if (p.target != "" and (p.matched or token != "S")) { ...p, result: "unsupported" }
     else { ...p, need: "", matched: true }
   pure def consume(p: Parse, token: str): Parse =
     if (p.result != "" or p.literal) p
     else if (p.need == "value") { ...p, need: "" }
-    else if (Set("--remote-agent","--remote-agent=cloud","plugin","help","version").contains(token))
+    else if (controls.contains(token) or Set("plugin","help","version").contains(token))
       { ...p, result: "unsupported" }
     else if (token == "acp") { ...p, result: "acp" }
     else if (p.need == "session" and switches.contains(token) or
@@ -26,13 +29,15 @@ module agyForegroundIdentity {
     else if (p.need == "session" or p.need == "optional" and not(switches.contains(token)))
       session(p,token)
     else if (token == "--") { ...p, literal: true, need: "" }
+    else if (compactSelectors.contains(token) and p.target != "") { ...p, result: "unsupported" }
     else if (selectors.contains(token))
       { ...p, need: if (token == "--resume" or token == "-r") "optional" else "session" }
     else if (token == "--resume=S" or token == "--resume=T") session(p,if (token == "--resume=S") "S" else "T")
-    else if (outputOptions.contains(token)) { ...p, headless: true, need: if (token == "--prompt=hello") "" else "value" }
-    else { ...p, need: if (valueOptions.contains(token)) "value" else if (token == "--future") "unknown" else "" }
-  // 未知选项可能是开关，也可能消费一个值（包括 -- 和其它选项）。保留两种解析到参数末尾，
-  // 用集合合并相同状态，避免只检查紧随其后的一项而遗漏更远的控制参数或会话选择。
+    else if (outputOptions.contains(token)) { ...p, headless: true, need: if (inlineOutput.contains(token)) "" else "value" }
+    else { ...p, need: if (valueOptions.contains(token)) "value"
+      else if (token == "--future" or compactSelectors.contains(token)) "unknown" else "" }
+
+
   pure def branches(p: Parse, token: str): Set[Parse] = {
     val t = consume(p,token)
     if (t.need == "unknown") Set({ ...t, need: "" },{ ...t, need: "value" }) else Set(t)
@@ -50,8 +55,8 @@ module agyForegroundIdentity {
     else if (modes.contains("unsupported") or target != "" and states.map(p => p.matched).size() > 1) "unsupported"
     else if (modes.contains("headless")) "headless" else "interactive"
   }
-  // 验证 pid + startedAt、父子关系、映像、入口脚本、hook 外壳或 MCP 参数；逐跳都得通过。
-  // 未知中间层、嵌套工具、断链、跨代或超出读取预算一律不把外层同名进程当成本机 Gemini。
+
+
   type Route = {
     entry: str, os: str, argv: List[str], target: str, chain: List[str],
     image: bool, budget: bool, inline: bool, global: bool
@@ -61,9 +66,11 @@ module agyForegroundIdentity {
     inline: false, global: true
   }
   pure def hop(s: Route, phase: str, node: str): str =
-    if (phase == "" and node == "child") "entry"
+
+    if (phase == "host") phase
+    else if (phase == "" and node == "child") "entry"
     else if (phase == "entry" and node == "launcher") "forward"
-    else if (Set("entry","forward","shell").contains(phase) and node == "shim") phase
+    else if (Set("entry","forward").contains(phase) and node == "shim") phase
     else if (s.entry == "hook" and Set("entry","forward").contains(phase) and node == "shell") "shell"
     else if (Set("entry","forward","shell").contains(phase) and node == "host" and
       (s.entry != "hook" or s.os != "win32" or phase == "shell")) "host"
@@ -122,6 +129,8 @@ module agyForegroundIdentity {
     val good = if (entry == "hook") advance(r,"shell") else r
     val complete = advance(good,"host")
     project(complete).verified and not(project(advance(complete,"timeout")).verified) and
+    (entry == "hook" implies not(project(path(good,["shim","host"])).verified)) and
+    hops.forall(n => project(advance(complete,n)) == project(complete)) and
       invalid.forall(n => not(project(path(good,[n,"host"])).verified)) and
       Set("imageMismatch","disabled","inline").forall(e => not(project(advance(complete,e)).enabled))
   })))
@@ -183,4 +192,10 @@ module agyForegroundIdentity {
     .then(take("--resume=S")).expect(state.enabled and not(state.takeover))
   run literalReplayTest = init(hook,"hook").then(take("shell")).then(take("host")).then(take("--"))
     .then(take("acp")).expect(state.interactive).then(take("inline")).expect(not(state.enabled))
+  run shellParentReplayTest = init(hook,"hook").then(take("shell")).then(take("shim")).then(take("host"))
+    .expect(not(state.verified or state.enabled))
+  run outerReplayTest = init(mcp,"mcp").then(take("host")).then(take("nested"))
+    .then(take("bound")).then(take("-cT")).expect(state.interactive and not(state.takeover))
+  run compactOutputReplayTest = init(mcp,"mcp").then(take("host")).then(take("-phello"))
+    .expect(state.mode == "headless").then(take("--status=json")).expect(not(state.verified))
 }

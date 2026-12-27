@@ -1,6 +1,6 @@
 module opening {
-  // 一个成员资格、一份归属记录和一条业务副本。stale 表示原进程代次已被替换。
-  // 离房仅撤销登记和提交的资格，不抹掉原代次稍后收到的 SID。
+
+
   type Slot = { phase: str, member: str, sid: str, retried: bool, sends: int, unknown: bool }
   pure val empty = { phase: "empty", member: "active", sid: "", retried: false, sends: 0, unknown: false }
   pure val events = Set("create","prepare","reply","unsaved","register","send","reject","lost","probe","dead","live",
@@ -13,11 +13,11 @@ module opening {
     else if (e == "stale") { ...s, phase: "stale" }
     else if (e == "detach") { ...s, member: "detached" }
     else if (e == "disable" and active) { ...s, member: "disabled" }
-    // 归属文件写入失败且内存中的 SID 因重启而丢失。问号表示只剩数据库中的回执事实。
+
     else if (e == "unsaved" and s.phase == "opening") { ...s, phase: "disconnected", sid: "?" }
     else if (e == "reply" and Set("opening","resuming").contains(s.phase))
       { ...s, phase: "returned", sid: (if (s.sid == "") "A" else s.sid), retried: false }
-    // 创建被拒绝与确认进程退出是两件事。这里考察已消耗机会的补建收到明确拒绝。
+
     else if (e == "reject" and s.phase == "opening" and s.retried) { ...s, phase: "rejected" }
     else if (e == "register" and active and s.phase == "returned") { ...s, phase: "registered" }
     else if (e == "send" and active and s.phase == "registered" and not(s.unknown))
@@ -65,8 +65,8 @@ module opening {
       (s.member != "active" and Set("prepare","retry","resume","rearm","register","send").contains(e)) implies t == s,
     }
   }
-  // 稳定后不再换代、离房、断流或拒绝。遗留断流的进程最终退出，探活返回确证，
-  // 在途请求最终得到答复。公平调度持续启用的动作，所有非停顿步都严格降低秩。
+
+
   pure val stableEvents = Set("create","reply","register","probe","dead","retry","resume","retire")
   pure def terminal(s: Slot): bool = or {
     Set("stale","retired").contains(s.phase), s.member == "disabled",

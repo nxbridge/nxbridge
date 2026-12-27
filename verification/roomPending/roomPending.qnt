@@ -1,12 +1,12 @@
 module roomPending {
-  // A 始终是查看者。沿用 replyLifecycle 的策略、事件和 A 的结算结果。
-  // 这里只看已提交的事实，不推断正文或回执。旧配对原件已原位升房，A 尚未领取。
+
+
   type Copy = { id:str, role:str, policy:str, author:int, recipient:int, phase:str, release:str, result:str, closed:bool }
-  type Book = { author:int, recipient:int, paused:bool, rows:List[Copy] }
+  type Book = { author:int, recipient:int, paused:bool, duplicate:bool, namespace:str, rows:List[Copy] }
   type Item = { id:str, addressed:bool, op:bool, reply:bool }
   type Page = { total:int, addressed:int, op:int, items:List[Item] }
   type Frame = { page:Page, mcp:str }
-  pure val initial:Book = {author:1,recipient:1,paused:false,rows:[]}
+  pure val initial:Book = {author:1,recipient:1,paused:false,duplicate:false,namespace:"claude",rows:[]}
   pure val original = {id:"task",role:"request",policy:"namedA",author:1,recipient:1,
     phase:"accepted",release:"ready",result:"open",closed:false}
   pure val policies = Set("any","named","namedA","legacy","legacyTopic")
@@ -14,7 +14,7 @@ module roomPending {
     id:c.id, addressed:Set("request","notice").contains(c.role), op:c.role=="op",
     reply:c.role=="request" and c.result=="open" and not(c.closed) and c.author==s.author
   }
-  // 资格先过滤，点名和用户转达同一优先级，组内沿用原入库顺序。全量计数不受展示上限影响。
+
   pure def page(s:Book):Page = {
     val pending = s.rows.select(c => not(s.paused) and c.recipient==s.recipient and
       c.phase=="accepted" and c.release=="ready")
@@ -24,15 +24,17 @@ module roomPending {
     {total:items.length(),addressed:items.select(i => i.addressed).length(),op:items.select(i => i.op).length(),
       items:ordered.foldl([], (xs,i) => if (xs.length()<5) xs.append(i) else xs)}
   }
-  // 每帧读一次。同一 MCP 会话对比可见摘要，年龄变化不计。即使只变了 reply 也必须发完整摘要。
+
   pure def frame(s:Book,t:Book):Frame = {
     val p = page(t)
-    {page:p,mcp:if (p.total==0) "empty" else if (s.recipient==t.recipient and p==page(s)) "unchanged" else "full"}
+
+    val same = s.recipient==t.recipient and s.duplicate==t.duplicate and s.namespace==t.namespace and p==page(s)
+    {page:p,mcp:if (p.total==0) "empty" else if (same) "unchanged" else "full"}
   }
   pure def extra(id:str,role:str):Copy = { ...original,id:id,role:role }
   pure val mixed = [extra("cc1","observer"),original,extra("op","op"),extra("cc2","observer"),
     extra("note","notice"),extra("other","request"),extra("cc3","observer")]
-  // 回放只保留这些原件待读。答复、续信、结案和重开的辅助信件在本次观察前已读。
+
   pure def change(c:Copy,e:str):Copy =
     if (c.id!="task") c
     else if (e=="read") { ...c,phase:"contextObserved" }
@@ -48,6 +50,8 @@ module roomPending {
   pure def advance(s:Book,e:str):Book =
     if (policies.contains(e)) { ...s,rows:[{ ...original,policy:e }] }
     else if (e=="mixed") { ...s,rows:mixed }
+    else if (e=="duplicate" or e=="unique") { ...s,duplicate:e=="duplicate" }
+    else if (e=="namespace") { ...s,namespace:"nxbridge" }
     else if (e=="namedB") { ...s,rows:[extra("task","notice")] }
     else if (e=="deferred") { ...s,rows:[{ ...original,role:"observer",release:"deferred" }] }
     else if (e=="pause" or e=="resume") { ...s,paused:e=="pause" }
@@ -66,7 +70,7 @@ module roomPending {
     all {book'=t,event'=e,state'=frame(book,t)}
   }
 
-  // 资格失效的收件人看不到旧件。原作者离开仅结束义务，原件仍按原资格发布。
+
   run audienceTest = init.expect(tuples(Set(1,2),Set("ready","deferred","cancelled"),Set(false,true),
     Set("accepted","sending","runtimeQueued","unknown","held","refused","expired","contextObserved","responded"))
     .forall(((r,g,p,d)) => {
@@ -133,4 +137,8 @@ module roomPending {
   run releaseReplayTest = init.then(take("deferred")).expect(state.mcp=="empty")
     .then(take("release")).expect(state.page.total==1 and state.page.addressed==0).then(take("peek"))
   run orderedReplayTest = init.then(take("mixed")).then(take("withdraw")).then(take("peek")).then(take("read"))
+  run presentationReplayTest = init.then(take("namedA")).then(take("peek")).expect(state.mcp=="unchanged")
+    .then(take("duplicate")).expect(state.mcp=="full").then(take("peek")).expect(state.mcp=="unchanged")
+    .then(take("namespace")).expect(state.mcp=="full").then(take("namespace")).expect(state.mcp=="unchanged")
+    .then(take("unique")).expect(state.mcp=="full")
 }

@@ -32,5 +32,6 @@ test('处理方要求停止后不再交付同一分块中的后续行',()=>{
 test('UTF-8 字节上限覆盖多字节文字和跨分块的代理对',()=>{
   assert.deepEqual(run(6,['中文\n中文字\nok\n']),{lines:['中文','ok'],overflows:[9]});
   assert.deepEqual(run(4,['\ud83d','\ude00\nx\n']),{lines:['😀','x'],overflows:[]});
+  assert.deepEqual(run(4,['\ud83d','','\ude00\nx\ud83d','\ude00','\n\ude00xx\nok\n']),{lines:['😀','ok'],overflows:[5,5]});
   assert.deepEqual(run(4,['中','文','字\nx\n']),{lines:['x'],overflows:[6]});
 });

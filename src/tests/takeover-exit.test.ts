@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {compareGeneration,type GenerationFormat} from '../process/process.js';
 import {compareWindowScope,type WindowScope} from '../process/window-scope.js';
+import {takeoverWaitProblem} from '../broker/health/takeover-wait.js';
 import {addWindowNative,applyWindowReport,windowDecision,type ProcessState,type TakeoverWindow,type WindowContainer,
   type WindowProcess,type WindowReport} from '../hosts/window-evidence.js';
 import {modelTraces} from './support/model-traces.js';
@@ -76,6 +77,12 @@ for(const [name,frames] of modelTraces<Frame>('takeoverExit'))test('接管退出
     const declared=f.current&&(!!last?.watch.declared||submitted&&hint>=0&&(last?.watch.age??-1)>=hint&&
       (hint!==0||last?.watch.applied.verdict==='unknown')&&!f.blockers['#set'].length&&!['waiting','ack','go'].includes(gate.stage));
     assert.equal(watch.declared,declared,where);
+
+    const immediate=hint===0&&watch.applied.verdict==='unknown'&&!declared&&!f.blockers['#set'].length;
+    const visible=watch.age>=0&&!takeoverWaitProblem({member_id:'target',name:'成员',host:'codex'},
+      {since:0,reason:declared?'asserted':immediate?'opaque':'missing',token:immediate?'confirmed':undefined,domain:f.os},
+      watch.age).quiet;
+    assert.equal(visible,state.visible,where);
     if(submitted&&last){
       if(!declared||last.watch.declared)assert.deepEqual(state,last,where);
       else{

@@ -1,8 +1,8 @@
-// M5c / G9、G13、G23、P4。一个目标和一名发起者；真实宿主值、已核实的实际值和用户选择分存。
-// 操作顺序号只判先后，时钟只算退避和提示。成员重新加入可以复用同一进程、同一会话。
-// stage 是按成员串行的协调任务。提交标记落盘后、RPC 调用前也是可中断边界。wire 是独立
-// 宿主操作，即使原发起者已离房也可能生效。此后只能核实实际值，不能再发同一选择。
-// Codex 服务档位、告警作用域及各展示面的计时单列于 profileStatus。
+
+
+
+
+
 module partnerProfile {
   pure val changing = Set("codex","claudeChild","agy")
   pure val hosts = changing.union(Set("claudeNative"))
@@ -15,15 +15,15 @@ module partnerProfile {
   pure val modelOnly = { ...empty, model: later.model }
   pure val edited = { model: "d", effort: "high" }
   pure val partial = { model: "b", effort: "low" }
-  // 空字段表示沿用当前值；只有整份选择为空才表示 reset。
+
   pure def withFields(base: Profile,updates: Profile): Profile = {
     model: if (updates.model == "") base.model else updates.model,
     effort: if (updates.effort == "") base.effort else updates.effort
   }
   pure def matchesFields(actual: Profile,wanted: Profile): bool =
     wanted != empty and withFields(actual,wanted) == actual
-  // 原生选项 ID 优先。标签按大小写归一后在对应分类中必须唯一，缺目录不构成相符证明。
-  // 两份目录的 Model B 都唯一，但指向不同的原生值。
+
+
   pure val replacement = { ...desired, model: "b2" }
   pure val catalogs = Set("unique","remapped","missing","ambiguous","unread")
   pure def resolve(p: Profile, catalog: str): Profile =
@@ -32,13 +32,13 @@ module partnerProfile {
   pure val auth = { room: 1, member: 1, issuer: 1, sid: 1 }
   type Context = { auth: Auth, endpoint: int }
   pure val context = { auth: auth, endpoint: 1 }
-  // 原生持有者包括绑定和启动代次。root 表示核对过真实目录、设备及文件身份的配置根。
+
   type Transfer = { room: int, member: int, sid: int, holder: int, root: int, lease: int }
   pure val noTransfer = { room: 0, member: 0, sid: 0, holder: 0, root: 0, lease: 0 }
   type Choice = { id: int, at: int, auth: Auth, wanted: Profile }
   pure val none = { id: 0, at: -1, auth: auth, wanted: empty }
   pure val original = { id: 1, at: 0, auth: auth, wanted: prior }
-  // 撤权后序号和时钟可能被复用。只有原调用持有的完整选择才能结清对应凭据。
+
   type Ticket = { scope: Context, revision: int, choice: Choice, actual: Profile }
   pure val blank = { scope: context, revision: 0, choice: none, actual: empty }
   type Remote = { phase: str, id: int, endpoint: int, worker: int, sid: int, value: Profile }
@@ -69,7 +69,7 @@ module partnerProfile {
   pure def managed(s: State): bool = s.owner and s.member
   pure def ready(s: State): bool =
     managed(s) and s.enabled and not(s.paused or s.busy or s.foreground) and s.blocker == "" and s.transfer == noTransfer
-  // 归还时确认的用户选择只属于目标。发起者离房不会换掉目标成员或使其本地选择失效。
+
   pure def localAuth(a: Auth): Auth = { ...a, issuer: 0 }
   pure def local(c: Choice): bool = c.auth.issuer == 0
   pure def authorized(s: State,c: Choice): bool =
@@ -79,8 +79,8 @@ module partnerProfile {
       localAuth(previous.auth) == localAuth(s.scope.auth)
   pure def writable(s: State): bool = ready(s) and authorized(s,s.intent) and changing.contains(s.host)
   pure def unavailable(s: State): bool = s.wire != free or s.stage != ""
-  // 目录预检明确还没有向宿主发出请求。目录不可读是 unknown，已确认缺项是 failed，
-  // 两者均可在本地重新核对目录。已发出后的 unknown 不带此凭据，只能读回。
+
+
   pure def awaitingCatalog(s: State): bool = s.code == "catalog_miss"
   pure def needsRead(s: State): bool =
     s.submitting or s.evidence != none or s.returned or
@@ -90,7 +90,7 @@ module partnerProfile {
     { scope: s.scope, revision: s.revision, choice: s.intent, actual: s.actual }
   pure def active(s: State): bool =
     ready(s) and sameContext(s,s.ticket.scope) and s.ticket.revision == s.revision and s.ticket.choice == s.intent
-  // 本地任务结束就丢弃未送达的回执。只有尚未完成的原生调用仍占用宿主。
+
   pure def release(s: State): State =
     { ...s, stage: "", ticket: blank, wire: if (s.wire.phase == "running") s.wire else free,
       retiredId: if (s.stage == "prepared") s.ticket.revision else s.retiredId }
@@ -100,12 +100,12 @@ module partnerProfile {
       requestId: if (s.evidence == none) 0 else s.requestId }
   pure def expected(s: State): Profile =
     if (s.resolved != empty) s.resolved else resolve(s.intent.wanted,s.catalog)
-  // 撤销发起者的授权后，旧模型只供参考，不能随新的局部选择重新获得授权。
+
   pure def currentChoice(s: State): Choice =
     if (s.queued != none) s.queued else if (authorized(s,s.intent)) s.intent else none
   pure def choose(s: State,c: Choice): State = {
     val reset = c.wanted == empty
-    // reset 只撤销成员选择，保留宿主当前值。last 不携带任何旧警告、旧资格或未结请求。
+
     revise({ ...clearIssue(s), intent: if (reset) none else c, status: if (reset) "" else "pending",
       change: if (s.change.id < c.id) none else s.change,
       last: if (reset) none else s.last, queued: none, resolved: empty, lastResolved: if (reset) empty else s.lastResolved })
@@ -116,7 +116,7 @@ module partnerProfile {
     val t = { ...s, serial: c.id }
     if (not(authorized(s,c)) or (p != empty and not(changing.contains(s.host))) or
       (p == alias and s.host != "agy")) s
-    // 首次设置已撤销时只有独立的旧凭据。新选择直接登记，仍须等原调用结清才能写。
+
     else if (s.intent == none and s.evidence != none and not(s.returned or s.foreground)) choose(t,c)
     else if (unavailable(s) or needsRead(s) or s.queued != none) { ...t, queued: c, attempts: 0, due: 0 }
     else choose(t,c)
@@ -136,13 +136,13 @@ module partnerProfile {
     val t = { ...s, dirty: false, returned: false, change: none, evidence: none, requestId: 0, verified: s.scope, reported: s.actual }
     val wanted = expected(s)
     val matches = matchesFields(s.actual,wanted)
-    // 只采纳已证实的用户操作，且该变更晚于待处理的显式选择。重启后的宿主默认值没有这种权力。
+
     val newer = s.returned and s.change.id == s.serial and s.change.id > s.intent.id and s.change.id > s.queued.id
-    // Gemini 前台报告的是显示名。目录尚不可读时，保留原窗口凭据及待处理选择。
+
     if (newer and s.host == "agy" and s.catalog == "unread") { ...s, reported: s.actual }
     else if (newer and matchesFields(s.actual,s.change.wanted)) {
-      // 上游按原窗口的基线提取变更字段。仅改强度时，未发出的新模型可以继续等待提交，
-      // 已提交的模型即使不相符，也只能保留差异提示。
+
+
       val choice = currentChoice(s)
       val merged = withFields(choice.wanted,s.change.wanted)
       val mismatch = not(matchesFields(s.actual,merged))
@@ -151,14 +151,14 @@ module partnerProfile {
       else applied({ ...t, queued: none },{ ...s.change, auth: localAuth(s.scope.auth), wanted: merged },mismatch)
     }
     else if (s.evidence != none or not(authorized(s,s.intent)) or awaitingCatalog(s)) t
-    // 旧版只写了显示名。未读到目录继续核对，完整目录确认缺失或重名时说明失败，不能重发。
+
     else if (wanted == empty and (s.submitting or s.status == "unknown" or s.status == "applied")) {
-      // 原写入已结束，当前代完整读回了实际值。旧别名仍不明时只允许更晚的新授权取代它。
+
       if (s.queued.id > s.intent.id and authorized(s,s.queued)) choose(t,s.queued)
       else if (s.catalog == "unread") { ...t, dirty: s.status == "applied" }
       else failed(t,"agy_profile_unsupported")
     }
-    // 部分失败也只能由此后完整相符的实测值消除。仍有偏差时保留原故障及发生时刻。
+
     else if (matches) applied(t,s.intent,false)
     else if (s.submitting or s.status == "unknown")
       failed(t,if (s.host == "agy" and s.actual.model == wanted.model) "agy_profile_unapplied" else "not_applied")
@@ -170,13 +170,13 @@ module partnerProfile {
     if (not(active(s)) or s.ticket.actual != s.actual) t
     else {
       val checked = verify(t)
-      // 同一选择成功读回后仍保留五秒间隔。新选择、接管归还和未结凭据有自己的核对时机。
+
       if (needsRead(checked)) checked
       else { ...checked, attempts: 0,
         due: if (checked.intent.id == s.intent.id and s.evidence == none and s.queued == none) s.now+5000 else 0 }
     }
   }
-  // 同一选择与连接连续读不全，前 3 次按五秒间隔核对，之后退避，最长五分钟。
+
   pure def delay(attempt: int): int =
     [5000,5000,5000,10000,20000,40000,80000,160000,300000].nth(if (attempt > 8) 8 else attempt)
   pure def synchronize(s: State): State =
@@ -195,15 +195,15 @@ module partnerProfile {
         (if (awaitingCatalog(s)) s else { ...unknown(s), code: "catalog_miss", due: 0 })
       else if (resolved == empty) (if (s.status == "failed") s else failed(s,"catalog_miss"))
       else {
-        // 每次准备都分配新编号，同一选择因忙碌重新进入也不例外。成员串行，未结编号随
-        // 原提交或撤权凭据保存，结清前不能开始下一次写入。
+
+
         val nextCall = revise(clearIssue(s))
         { ...nextCall, status: "pending", stage: "prepared", submitting: true, ticket: snapshot(nextCall),
           requestId: nextCall.revision, resolved: resolved }
       }
     }
     else s
-  // 仅原调用在提交前被明确拒绝时可以撤销标记。离房后只结清原凭据，不恢复选择或改写后继。
+
   pure def ownsAttempt(s: State,id: int): bool =
     s.stage == "prepared" and s.wire == free and id == s.ticket.revision and id == s.requestId
   pure def unsentFor(s: State,id: int): State =
@@ -224,7 +224,7 @@ module partnerProfile {
     else if (not(active(s) and writable(s))) unsentFor(s,id)
     else issueChoice(s,remote(s,expected(s)))
   pure def invoke(s: State): State = invokeFor(s,s.ticket.revision)
-  // Gemini 发现当前值已满足全部字段时也会正常返回，但根本没有调用 beforeSubmit。
+
   pure def satisfied(s: State): State =
     if (s.host != "agy" or not(ownsAttempt(s,s.ticket.revision)) or
       not(matchesFields(s.actual,resolve(s.ticket.choice.wanted,s.catalog)))) s
@@ -232,7 +232,7 @@ module partnerProfile {
     else unsent(s)
   pure val results = Set("mutate","partial","reject","unchanged")
   pure def writing(s: State): bool = s.stage == "rpc" or s.stage == "oldRpc"
-  // 提交后换代不能撤回宿主写入。原调用返回时仍要记下未决起点，不采信旧连接的成功或拒绝。
+
   pure def replaced(s: State): State =
     revise({ ...s, stage: if (writing(s)) "oldRpc" else s.stage })
   pure def oldResult(s: State): State = { ...unknown(release(s)), due: 0 }
@@ -240,7 +240,7 @@ module partnerProfile {
     val same = s.wire.endpoint == s.scope.endpoint and s.wire.worker == s.worker and s.wire.sid == s.scope.auth.sid
     val result = if (e == "partial") { ...s.actual, model: s.wire.value.model } else withFields(s.actual,s.wire.value)
     if (s.wire.phase != "running" or e == "partial" and s.host != "agy") s
-    // 调用方已经退出时，宿主仍可完成修改。物理占用在完成时结束，不等待已丢失的回执。
+
     else { ...s, wire: if (writing(s)) { ...s.wire, phase: e } else free,
       actual: if (same and (e == "mutate" or e == "partial")) result else s.actual }
   }
@@ -250,7 +250,7 @@ module partnerProfile {
     else if (s.stage == "oldRpc") oldResult(s)
     else if (s.stage != "rpc" or not(active(s)) or s.wire.id != s.intent.id) t
     else if (s.wire.phase == "reject") failed(t,"rejected")
-    // 仅收到部分生效回执仍可能有未结写入。完整读取确认不符则由 verify 清除原编号。
+
     else if (s.wire.phase == "partial") { ...failed(t,"agy_profile_unapplied"), reported: s.actual, requestId: s.requestId }
     else applied(t,s.intent,not(matchesFields(s.actual,s.wire.value)))
   }
@@ -259,8 +259,8 @@ module partnerProfile {
     else if (s.stage != "rpc") s
     else if (active(s)) unknown(release(s))
     else release(s)
-  // 离房、归档、换会话、失去托管权均撤掉旧请求，不改变宿主。未决证据只用于后续读回。
-  // 仍在物理执行的写入保留到结束；失效回执不得更新新成员，即使实际端点未变化。
+
+
   pure val departures = Set("leave","issuerLeave","archive")
   pure val revocations = departures.union(Set("ownerUser","switch"))
   pure def retainEvidence(s: State): bool =
@@ -272,8 +272,8 @@ module partnerProfile {
       else if (e == "archive") { ...a, room: a.room+1 }
       else if (e == "issuerLeave") { ...a, issuer: a.issuer+1 }
       else { ...a, member: a.member+1 }
-    // 失去托管权或换会话清除旧账本。仅成员资格撤销时保留原会话的核对凭据，尚未结算的
-    // 提交前回调仍可能证明本次没有发出。如果交接先到，原回调失效，只能读回。
+
+
     val sameSession = departures.contains(e)
     val saved = if (not(sameSession)) none else if (local(s.last))
       { ...s.last, auth: { ...s.last.auth, issuer: -1 } } else s.last
@@ -281,7 +281,7 @@ module partnerProfile {
     val queued = if (e == "issuerLeave" and local(s.queued)) s.queued else none
     val returned = e == "issuerLeave" and s.returned
     val t = revise(clearIssue(if (sameSession and s.stage == "prepared") s else release(s)))
-    // 当前选择及排队选择分别判定。旧发起者离开不会让后来已确认的用户修改变成仅供参考。
+
     if (e == "issuerLeave" and local(s.intent))
       { ...s, issuer: false, scope: { ...s.scope, auth: nextAuth }, queued: queued }
     else { ...t, owner: s.owner and e != "ownerUser", member: s.member and not(Set("leave","archive").contains(e)),
@@ -307,12 +307,12 @@ module partnerProfile {
     else if (e == "foreignRoom") { ...a, room: a.room+1 }
     else a
   }
-  // 归还只结清原窗口。新的 ACP 必须在同一资格、会话和真实目录内以原接管凭据接续，
-  // 再用新代完整读回确认用户修改。普通端点轮换不具备这种继承权。
+
+
   pure def register(s: State,e: str): State =
     if (s.host != "agy" or not(s.returned and managed(s)) or s.transfer == noTransfer or
       claim(s,e) != s.transfer) s
-    // 登记接续和核对实际值分开。旧调用仍占用成员时也要记下合法接续，等旧调用结束再核对新代。
+
     else replaced({ ...s, transfer: noTransfer, scope: { ...s.scope, endpoint: s.scope.endpoint+1 },
       dirty: true, preparing: false, due: 0, attempts: 0, actual: if (e == "resumeDefaults") prior else s.actual })
   pure val cuts = Set("restart","handoff","upgrade")
@@ -327,10 +327,10 @@ module partnerProfile {
       "takeover","userChange","userEffort","return","resumeAcp","resumeDefaults","observed","hostMatch","prepare","dispatch","turnDone"))
 
   pure def deliverable(s: State): bool = ready(s) and not(unavailable(s))
-  // 同 epoch 重连保留原生会话。更换 Claude worker 时新进程的真实设置独立于旧回执。
+
   pure def reconnect(s: State): State =
     replaced({ ...s, preparing: false, attempts: 0, due: if (s.attempts == 0 and s.status != "unknown") s.due else 0 })
-  // 恢复方看不到旧调用是否跨过提交边界。未知从接手时开始，后续交接不能重置起点。
+
   pure def recover(s: State): State = {
     val t = release(if (s.submitting and s.status == "pending") unknown(s) else s)
     revise({ ...t, preparing: false, attempts: 0, blocker: if (s.blocker == "seal") "" else s.blocker,
@@ -372,9 +372,9 @@ module partnerProfile {
     else if (e == "lost") lost(s)
     else if (e == "reply") reply(s)
     else if (e == "read" and s.stage == "read") finishRead(s)
-    // read 表示新的原生观察或经过核实的重连。modelUnverified 下的 modelProfile 仅为旧缓存。
+
     else if (Set("readFailed","incomplete","cached").contains(e) and s.stage == "read") release(s)
-    // 前一次归还尚未读回时，再次进入同一前台不能抹去已经证实的用户修改。
+
     else if (e == "takeover" and managed(s) and not(s.foreground) and s.transfer == noTransfer) {
       val opened = revise({ ...s, foreground: true, returned: false, preparing: false, lease: s.lease+1 })
       { ...opened, transfer: if (s.host == "agy") transfer(opened) else noTransfer }
@@ -390,7 +390,7 @@ module partnerProfile {
       revise({ ...s, foreground: false, returned: true, dirty: true, due: 0, attempts: 0 })
     else if (e == "hostMatch" and managed(s) and not(unavailable(s)) and s.intent != none and
       expected(s) != empty) revise({ ...s, actual: withFields(s.actual,expected(s)) })
-    // 当前的完整原生事件可消去已相符的警告或失败。提交中、归还待查和部分观测不能覆盖选择。
+
     else if (e == "observed" and ready(s) and not(unavailable(s) or s.submitting or s.returned or s.dirty) and
       authorized(s,s.intent) and Set("applied","unknown","failed").contains(s.status) and
       matchesFields(s.actual,expected(s)))
@@ -402,7 +402,7 @@ module partnerProfile {
   pure def path(s: State,es: List[str]): State = es.foldl(s,(a,e) => advance(a,e))
   pure def code(s: State): str =
     if (not(managed(s)) or s.foreground) ""
-    // 较新的设置或重置已排队，旧请求仍须结清，但它的偏差或失败不再面向用户展示。
+
     else if (s.queued != none and (s.warning or s.status == "failed")) ""
     else if (s.warning) "verification"
     else if (s.status == "failed") s.code
@@ -473,8 +473,8 @@ module partnerProfile {
       (reads.contains(e)) implies t == s,
     }
   }
-  // 选择已提交且不再产生新请求。假设宿主命令终将结束、连接稳定且可取得完整回读。
-  // 退避到期只允许启动下一次读取。终止前不能再写，无关的读操作不改变进度。
+
+
   pure def rank(s: State): int =
     if (s.wire.phase == "running") 5 else if (s.wire != free) 4
     else if (s.stage == "read") 1 else if (not(needsRead(s))) 0
@@ -494,7 +494,7 @@ module partnerProfile {
   pure val lostResult = path(mutated,["lost","reply"])
   pure val failedPart = path(flight,["partial","reply"])
   pure val mismatch = path(flight,["unchanged","reply"])
-  // 旧磁盘没有 canonical ID。两种存量分别是已转未知和提交标记未结，宿主均已收到选择。
+
   pure def legacy(aliasSubmitted: bool,actual: Profile): State =
     { ...lostResult, status: if (aliasSubmitted) "pending" else "unknown", submitting: aliasSubmitted,
       code: if (aliasSubmitted) "" else lostResult.code, unknownAt: if (aliasSubmitted) -1 else lostResult.unknownAt,
@@ -614,8 +614,8 @@ module partnerProfile {
       path(restored,["issuerJoin","sync","read"]).evidence == none,
     }
   }))
-  // 只在 Gemini 设置队列中细分一次选择。tries 统计发往持有端的申请，fields 按顺序记下
-  // 已占号或不能排除已占号的字段。协调器的 writes 仍按选择计数，两个字段共用原票据。
+
+
   type Holder = {
     profile: State, ticket: Ticket, lease: int, generation: int, phase: str, offer: Remote,
     tries: int, fields: List[str], sample: Profile
@@ -624,7 +624,7 @@ module partnerProfile {
     profile: s, ticket: s.ticket, lease: s.lease, generation: s.revision, phase: "queued", offer: free,
     tries: 0, fields: [], sample: empty
   }
-  // 确定当前字段未占号。已有字段提交过时只能结束调用并读回，不能撤销整次提交。
+
   pure def declineField(h: Holder): Holder = {
     val s = h.profile
     val t = if (h.fields == []) unsentFor(s,h.ticket.revision)
@@ -643,11 +643,11 @@ module partnerProfile {
       { ...h, phase: "offered", offer: remote(s,value), tries: h.tries+1 }
     }
   }
-  // 只使用申请当时的字段和身份。申请发出后即使撤权，也不能据此推断持有端没有占号。
+
   pure def allocated(h: Holder): Holder = {
     val s = h.profile
     val first = h.fields == []
-    // 首字段的申请在途时，协调器仍处于 prepared。占号答复不能把旧连接的申请变成当前调用。
+
     val call = if (first) issueChoice(s,h.offer) else { ...s, wire: h.offer }
     val started = if (h.generation != h.ticket.revision) { ...call, stage: "oldRpc" } else call
     { ...h, profile: if (s.submitting and s.ticket == h.ticket) started else release(started),
@@ -656,7 +656,7 @@ module partnerProfile {
   pure def holderStep(h: Holder,e: str): Holder = {
     val s = h.profile
     if (e == "pump") pumpField(h)
-    // 收到待确认的事件序号说明此次申请没有占号。确认前缀后仍由同一队列项重新申请。
+
     else if (e == "prefix" and h.phase == "offered") { ...h, phase: "prefix", offer: free }
     else if (e == "confirm" and h.phase == "prefix") { ...h, phase: "queued" }
     else if (e == "accept" and h.phase == "offered") allocated(h)
@@ -666,15 +666,15 @@ module partnerProfile {
       if (first and result.stage == "rpc") { ...h, profile: result, phase: "queued", sample: empty }
       else { ...h, profile: reply(result), phase: "done", sample: empty }
     }
-    // 本地排队、前缀拒绝后断线以及有序退出帧证明该编号未受理，均由原调用结清。
-    // 协调器交接时已失去原调用，接班者只能按持久标记核对。
+
+
     else if (e == "preSendBusy" or e == "exitUnallocated" or e == "lost" and Set("queued","prefix").contains(h.phase))
       (if (Set("queued","prefix","offered").contains(h.phase)) declineField(h) else h)
     else if (e == "seal" or cuts.contains(e) or e == "lost" and Set("offered","running").contains(h.phase)) {
       val pendingCall = if (h.phase == "offered") allocated(h) else h
       { ...pendingCall, profile: advance(pendingCall.profile,e), phase: "done", sample: empty }
     }
-    // 接管时可能先收到旧设置，再等到上一条原生命令的终态。即使值没变也要重新观察。
+
     else if (e == "options") { ...h, sample: s.actual }
     else if (e == "read") { ...h, profile: advance(s,if (h.sample != empty and h.sample == s.actual) "read" else "cached") }
     else if (h.phase == "done" and s.wire.phase == "running" and Set("mutate","unchanged").contains(e))
@@ -682,7 +682,7 @@ module partnerProfile {
     else if (catalogs.contains(e) or revocations.contains(e) or barriers.contains(e) or
       Set("tick","sync","takeover","return","resumeAcp","rejoin","issuerJoin","reconnect","endpoint","renewLease","idle").contains(e)) {
       val t = if (e == "renewLease") reconnect({ ...s, lease: s.lease+1 }) else advance(s,e)
-      // 目录或忙闲变化也会使旧票据失效，但只有连接、端点、租约换代才使在途回执归入旧连接。
+
       if (e == "renewLease" or e == "reconnect" or s.scope.endpoint != t.scope.endpoint)
         { ...h, profile: t, generation: t.revision, sample: empty }
       else { ...h, profile: t }
@@ -823,7 +823,7 @@ module partnerProfile {
         }),
       }
     })))
-  // 原生命令在交接后仍可完成。即使最终没有改动，终态以前的选项通知也不能结清写入。
+
   run holderTakeoverTest = init("agy").expect(Set(modelQueue,effortQueue).forall(h => {
     val accepted = holderPath(h,["pump","accept"])
     Set(["handoff"],["renewLease","lost"],["takeover","return","resumeAcp","lost"]).forall(schedule => {
@@ -1116,7 +1116,7 @@ module partnerProfile {
       revocations.forall(e => code(path(waiting,[e,"rejoin","issuerJoin","ownerManaged"])) == ""),
     }
   })))
-  // 宿主改动、排队和接管可以发生在同一毫秒，不能用时间相等推断先后。
+
   run orderedAfterLossTest = init("agy").expect(cuts.forall(c => {
     val entered = path(lostResult,["early","sync",c,"takeover"])
     val editedLast = path(entered,["setLater","userChange","return","resumeAcp","sync","read"])

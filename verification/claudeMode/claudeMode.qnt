@@ -1,7 +1,7 @@
 module claudeMode {
-  // 能力仅决定下次新启动的首选。native 记录包括丢回执、PTY 重建和已确认交还。
-  // gone 需同一代的退出证明、原配置和可恢复历史，且不涉及前台或只能由 worker 恢复的设置。
-  // other 包含异主、用户持有及归属冲突。回执、退出和换代会使之前的启动准备失效。
+
+
+
   type Facts = { prefer: str, native: str, child: str }
   type Snapshot = { facts: Facts, plan: str, result: str, waiting: bool, elapsed: int, rows: Set[str] }
   pure val empty = { prefer: "native", native: "none", child: "none" }
@@ -30,7 +30,7 @@ module claudeMode {
     else f.prefer
   }
   pure def change(s: Snapshot, f: Facts): Snapshot = { ...s, facts: f, plan: "", result: "" }
-  // 各成员独立计时。别的成员已有的行不能被本次更新覆盖。
+
   pure def visible(rows: Set[str], waiting: bool, elapsed: int): Set[str] =
     if (waiting and elapsed >= 300) rows.union(Set("self")) else rows.exclude(Set("self"))
   pure def advance(s: Snapshot,e: str): Snapshot = {

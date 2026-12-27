@@ -183,11 +183,15 @@ for(const [name,frames] of modelTraces<WedgeView>('codexWedge'))test('Quint 专�
         f.replyRead();
       };
       if(event==='observeReply')f.observeHook(reply);
+      else if(event==='preflightReply')f.observeHook(()=>{
+        if(f.recovery.get(f.peer.id)?.recycle?.phase==='preflight')reply();
+      });
       else if(event==='beforeSignal')f.holderHook(reply);
       else if(event==='afterSignal')f.signalHook(reply);
       else assert.fail(event);
       await f.control.advance(f.peer);
-      assert.equal(at,event==='observeReply'?'observing':event==='beforeSignal'?'unsubmitted':'possibly_submitted');
+      const expected={observeReply:'observing',preflightReply:'preflight',beforeSignal:'unsubmitted',afterSignal:'possibly_submitted'};
+      assert.equal(at,expected[event]);
       if(event==='afterSignal')assert.ok(codexRecycleCompleted(f.recovery.get(f.peer.id)),'已经提交停止须完成原回收');
     }
     assert.deepEqual(f.view(),state,event);

@@ -1,6 +1,6 @@
 module childHandoff {
-  // A、B 同批。A 在授权时暂不可核验，只有 B 写出。重试预算跟着 A，
-  // B 的原生提交即使让出共用槽，也只能由自己的回执结清。
+
+
   type Handoff = {due:Set[str],used:int,safe:bool,spent:bool,slot:str,receipt:str}
   type Frame = {due:int,used:int,safe:bool,spent:bool,publicPending:bool,open:bool,linked:bool,receiptHold:bool}
   pure val initial:Handoff = {due:Set("A","B"),used:0,safe:true,spent:false,slot:"free",receipt:"none"}
@@ -9,8 +9,8 @@ module childHandoff {
       open:s.receipt!="none",linked:s.receipt=="turn",receiptHold:s.slot!="free" or s.receipt!="none"}
   pure def closed(s:Handoff):Handoff =
     { ...s,receipt:"none",slot:if (s.slot=="B") "free" else s.slot }
-  // 每次新尝试均在退避结束后。prepareLoss 表示没有本次授权凭据的中断，
-  // 不能拿上次已写入的子集为本次作证。lostSave 是写出后仅丢失本地回填。
+
+
   pure def stepOf(s:Handoff,e:str):Handoff =
     if (e=="start" and s.receipt=="queue") s.with("receipt","turn")
     else if (e=="stop" and s.receipt=="turn" or e=="discard" and s.receipt=="queue") closed(s)
@@ -29,7 +29,7 @@ module childHandoff {
   var current:Handoff
   var event:str
   var state:Frame
-  // 旧版遗留 A 无批号，B 已经提醒。只在启动时导入，不能重置后续预算。
+
   action begin(e:str,items:Set[str]):bool = {
     val s=initial.with("due",items)
     all {current'=s,event'=e,state'=frame(s)}

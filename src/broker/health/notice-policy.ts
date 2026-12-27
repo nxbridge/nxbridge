@@ -134,7 +134,10 @@ export class HealthNoticePolicy {
     if(!last?.effect||sameEffect(last.effect,notice.effect,this.storage.bindings))return last;
 
     if(notice.source==='pair_anomaly'&&notice.kind?.endsWith(':turn_failed')&&notice.factKey&&last.factKey===notice.factKey&&
-      notice.effect&&this.storage.getPeer?.(notice.effect.subjectId)?.host==='codex'&&sameSessionCredit(last.effect,notice.effect))return last;
+      notice.effect&&sameSessionCredit(last.effect,notice.effect)){
+      const host=this.storage.getPeer?.(notice.effect.subjectId)?.host;
+      if(host==='codex'||host==='agy')return last;
+    }
   }
   sameFact(recipient:string,notice:RuntimeNotice):boolean{
     return notice.factKey!==undefined&&coveredByAdmission(notice,this.priorCredit(notice,this.state(recipient)));

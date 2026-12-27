@@ -731,7 +731,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     try{
       const source=this.observationSource(address,sessionId,rpc);
       if(!source)return;
-      const current=()=>this.sameObservation(address,sessionId,rpc,source);
+      const current=()=>!!this.currentObservation(address,sessionId,rpc,source);
       const {thread}=await rpc.request<{thread:CodexThread}>('thread/read',{threadId:sessionId,includeTurns:false},{timeout:remainingTime(deadline,1500)});
       if(!current()||thread?.id!==sessionId||!thread.status||thread.status.type==='notLoaded'||thread.ephemeral||codexSubagent(thread)||
         !thread.path||!path.isAbsolute(thread.path)||path.relative(thread.path,transcript)!=='')return;
@@ -964,7 +964,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
       for(const child of chain.reverse())verified.set(child.id,child);
       active.add(session);
     }
-    for(const [session,thread] of verified)if(!known?.has(session))this.record(thread,address,undefined,undefined,revision,userNative);
+    for(const [session,thread] of verified)if(!known?.has(session))this.record(thread,address,undefined,undefined,revision,{userNative});
     return active;
   }
   private async readLoaded(endpoint:string,rpc:RpcClient):Promise<void>{
@@ -997,8 +997,9 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     const cooldown=()=>this.discovered.set(key,{source,until:Date.now()+1000});
     const work=(serialized?rpc.request('thread/read',{threadId:id,includeTurns:false},{timeout:3000}).then(r=>r.thread):catalogCodexThreads(rpc,new Set([id]),{independent:true,ancestorThreadId:scope?.root}).then(catalog=>catalog.get(id)))
       .then(thread=>{
-        if(thread?.id!==id||thread.status?.type==='notLoaded'||!this.sameObservation(endpoint,id,rpc,serialized))return;
-        this.record(thread,endpoint,undefined,undefined,revision);cooldown();
+        if(thread?.id!==id||thread.status?.type==='notLoaded')return;
+        const observation=this.currentObservation(endpoint,id,rpc,serialized);if(!observation)return;
+        this.record(thread,endpoint,undefined,undefined,revision,observation);cooldown();
       }).catch(()=>{if(this.discovering.get(key)?.work===work)cooldown();})
       .finally(()=>{if(this.discovering.get(key)?.work===work)this.discovering.delete(key);});
     this.discovering.set(key,{source,work});if(this.discovered.size>256)this.discovered.delete(this.discovered.keys().next().value!);return work;
@@ -1018,11 +1019,11 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     const permit=this.observationPermit(address,id,rpc,scope);
     if(permit)return permit===true?this.userTurnSubscription(address,id,rpc)??rpc:permit;
   }
-  private sameObservation(address:string,id:string,rpc:RpcClient,source:object|undefined,pooled=true):boolean{
-    if(this.handoffPaused||rpc.closed||this.clients.get(address)!==(pooled?rpc:undefined))return false;
-    const scope=this.ownedNativeScope(runtimeFor(this.home,{endpoint:address})?.value);
+  private currentObservation(address:string,id:string,rpc:RpcClient,source:object|undefined,pooled=true){
+    if(this.handoffPaused||rpc.closed||this.clients.get(address)!==(pooled?rpc:undefined))return;
+    const runtime=runtimeFor(this.home,{endpoint:address})?.value,scope=this.ownedNativeScope(runtime);
 
-    return (!!source||!!scope?.isChild(id))&&this.observationSource(address,id,rpc,scope)===source;
+    if((source||scope?.isChild(id))&&this.observationSource(address,id,rpc,scope)===source)return{runtime};
   }
   private observationPermit(address:string,id:string,rpc:RpcClient,scope=this.ownedNativeScope(runtimeFor(this.home,{endpoint:address})?.value),method='thread/read'):object|boolean{
     const creating=this.ownedRoutes.creationIdentity(address,id,rpc,scope?.runtime);
@@ -1036,7 +1037,8 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     }
     return (id===root||scope.isChild(id))&&(this.ownedRoutes.nativeLease(address,id,rpc,runtime)??false);
   }
-  private record(thread:CodexThread,endpoint:string,profile?:CodexRuntimeProfile,memberId?:string,readRevision=this.nativeStateRevision,userNative?:Endpoint['native']):void {
+  private record(thread:CodexThread,endpoint:string,profile?:CodexRuntimeProfile,memberId?:string,readRevision=this.nativeStateRevision,
+    evidence?:{runtime:ManagedRuntime|undefined}|{userNative:Endpoint['native']}):void {
     if(this.lifetime.signal.aborted)return;
     if(this.verifying.has(endpoint+'|'+thread.id))return;
     if(this.disabledThreads.has(endpoint+'|'+thread.id)||memberId&&this.disabledMembers.has(memberId))return;
@@ -1047,7 +1049,9 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
     if(registration&&nativeState&&nativeState.revision>readRevision)registration.state=nativeState.state;
     if(registration){
       const home=this.configHomes.get(endpoint);if(home)registration.endpoint.configHome=home;
-      const runtime=runtimeFor(this.home,{endpoint})?.value;
+
+      const runtime=evidence&&'runtime'in evidence?evidence.runtime:runtimeFor(this.home,{endpoint})?.value;
+      const userNative=evidence&&'userNative'in evidence?evidence.userNative:undefined;
       if(userNative){
         if(runtime||registration.kind!=='subagent')return;
         registration.endpoint.native={...userNative};
@@ -1131,7 +1135,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
       const source=rpc&&this.observationSource(endpoint,threadId,rpc);
       if(rpc&&source){
         const work=rpc.request('thread/read',{threadId,includeTurns:false}).then(r=>{
-          if(r.thread?.id===threadId&&this.sameObservation(endpoint,threadId,rpc,source)){
+          if(r.thread?.id===threadId&&this.currentObservation(endpoint,threadId,rpc,source)){
             this.emit('profile',threadId,{model:r.thread.model,effort:r.thread.reasoningEffort},endpoint,{startedAt});
             this.record(r.thread,endpoint,undefined,undefined,revision);
           }
@@ -1199,13 +1203,13 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
       const loaded=await loadedCodexThreads(rpc);
       const scope=this.ownedNativeScope(runtimeFor(this.home,{endpoint:endpoint.address})?.value);
       const thread=loaded.has(id)?(await catalogCodexThreads(rpc,new Set([id]),{independent:true,ancestorThreadId:scope?.root})).get(id):undefined;
-      if(!this.sameObservation(endpoint.address,id,rpc,source))return;
-      if(thread&&codexSubagent(thread))this.record(thread,endpoint.address,undefined,peer.id,revision);
+      const observation=this.currentObservation(endpoint.address,id,rpc,source);if(!observation)return;
+      if(thread&&codexSubagent(thread))this.record(thread,endpoint.address,undefined,peer.id,revision,observation);
       else if(!loaded.has(id))absent();
       return;
     }
     if(!source)throw new RuntimeRecoveryHold('owned_subscription_waiting','后台 Codex 还没重新接上，稍后再读取线程。');
-    const pooled=this.clients.has(endpoint.address),current=()=>this.sameObservation(endpoint.address,id,rpc,source,pooled);
+    const pooled=this.clients.has(endpoint.address),current=()=>this.currentObservation(endpoint.address,id,rpc,source,pooled);
     let result:any;
     try{result=await rpc.request('thread/read',{threadId:id,includeTurns:false});}
     catch(error){
@@ -1215,9 +1219,9 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
       return;
     }
     this.requireMember(peer.id);
-    if(!current())return;
+    const observation=current();if(!observation)return;
     if(result.thread?.id!==id)throw new BridgeError('session_changed','观察返回的线程与目标不符。');
-    this.record(result.thread,endpoint.address,undefined,peer.id,revision);
+    this.record(result.thread,endpoint.address,undefined,peer.id,revision,observation);
   }
   async observeActive(peer:Peer,endpoint:Endpoint):Promise<void>{
     await this.threadOperation(peer,endpoint,async()=>{
@@ -1228,9 +1232,9 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
       const source=this.observationSource(endpoint.address,id,rpc);
       if(!source)return;
       const result=await rpc.request('thread/read',{threadId:id,includeTurns:false});
-      if(!this.sameObservation(endpoint.address,id,rpc,source))return;
+      const observation=this.currentObservation(endpoint.address,id,rpc,source);if(!observation)return;
       if(result.thread?.id!==id)throw new BridgeError('session_changed','运行中观察返回的线程与目标不符。');
-      this.record(result.thread,endpoint.address,undefined,peer.id,revision);
+      this.record(result.thread,endpoint.address,undefined,peer.id,revision,observation);
       const native=this.nativeStates.get(endpoint.address+'|'+peer.sessionId);
       if(!codexUserWindow(peer)||codexSubagent(result.thread)||result.thread.status?.type!=='active'||native&&native.revision>revision&&!['busy','needsHuman'].includes(native.state))return;
       await this.attachThread(peer,endpoint);
@@ -3030,7 +3034,7 @@ export class CodexAdapter extends EventEmitter implements CommonHostOps {
       const rpc=this.clients.get(runtime.endpoint),source=rpc&&this.observationSource(runtime.endpoint,sessionId,rpc,scope);
       if(!rpc||!source)return;
       const {thread}=await rpc.request('thread/read',{threadId:sessionId,includeTurns:false},{timeout:2000});
-      if(thread?.id===sessionId&&this.sameObservation(runtime.endpoint,sessionId,rpc,source))return thread;
+      if(thread?.id===sessionId&&this.currentObservation(runtime.endpoint,sessionId,rpc,source))return thread;
       return;
     }
     const key=JSON.stringify([runtime.id,runtime.endpoint,runtime.pid,runtime.procStart,runtime.configHome,sessionId]),known=this.verifiedLineage.get(key);if(known)return known;

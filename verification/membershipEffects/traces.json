@@ -1,5 +1,5 @@
 {
-  "specHash": "be174543ab7762aaba76b28f06e1f5c4a0bc4e3db8c6ebb5c23d6c8133cebdad",
+  "specHash": "c25ca88b081b9ff18f57e29df8a8aac40466847af9dee36b112a5f02d7a1b238",
   "runs": {
     "departed": [
       {
@@ -88,6 +88,107 @@
           "paused": false,
           "recipient": "same",
           "subject": "changed"
+        }
+      }
+    ],
+    "direct": [
+      {
+        "event": "init",
+        "state": {
+          "attempted": false,
+          "disabled": false,
+          "notice": "ready",
+          "paused": false,
+          "recipient": "same",
+          "subject": "same"
+        }
+      },
+      {
+        "event": "pause",
+        "state": {
+          "attempted": false,
+          "disabled": false,
+          "notice": "ready",
+          "paused": true,
+          "recipient": "same",
+          "subject": "same"
+        }
+      },
+      {
+        "event": "commit",
+        "state": {
+          "attempted": false,
+          "disabled": false,
+          "notice": "ready",
+          "paused": true,
+          "recipient": "same",
+          "subject": "same"
+        }
+      },
+      {
+        "event": "resume",
+        "state": {
+          "attempted": false,
+          "disabled": false,
+          "notice": "ready",
+          "paused": false,
+          "recipient": "same",
+          "subject": "same"
+        }
+      },
+      {
+        "event": "commit",
+        "state": {
+          "attempted": true,
+          "disabled": false,
+          "notice": "sent",
+          "paused": false,
+          "recipient": "same",
+          "subject": "same"
+        }
+      },
+      {
+        "event": "unsent",
+        "state": {
+          "attempted": true,
+          "disabled": false,
+          "notice": "ready",
+          "paused": false,
+          "recipient": "same",
+          "subject": "same"
+        }
+      },
+      {
+        "event": "commit",
+        "state": {
+          "attempted": true,
+          "disabled": false,
+          "notice": "sent",
+          "paused": false,
+          "recipient": "same",
+          "subject": "same"
+        }
+      },
+      {
+        "event": "staleReceipt",
+        "state": {
+          "attempted": true,
+          "disabled": false,
+          "notice": "sent",
+          "paused": false,
+          "recipient": "same",
+          "subject": "same"
+        }
+      },
+      {
+        "event": "receipt",
+        "state": {
+          "attempted": true,
+          "disabled": false,
+          "notice": "observed",
+          "paused": false,
+          "recipient": "same",
+          "subject": "same"
         }
       }
     ],

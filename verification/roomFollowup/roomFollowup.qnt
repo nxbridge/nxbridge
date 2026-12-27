@@ -1,7 +1,7 @@
 module roomFollowup {
-  // 跟踪 A 的一个请求和后台根成员 B。C 代表其他人。
-  // 仍欠答由 replyLifecycle 处理。此处不因任何提醒重开答复或更换胜者。
-  // laterGroup 只在发给 A 的最后一封信之后，看到下一次模型步骤才成立。
+
+
+
   type Case = { answer: str, laterGroup: bool, worked: bool, phase: str, grant: str }
   type View = { answered: bool, notice: bool, wake: bool }
   pure val start: Case = { answer: "open", laterGroup: false, worked: false, phase: "running", grant: "free" }
@@ -15,7 +15,7 @@ module roomFollowup {
     { answered: p.answer == "B", notice: active, wake: active and p.grant == "free" }
   }
   pure def step(p: Case, e: str): Case = {
-    // 取消提醒不妨碍原请求之后收到合法首答。answer 表示账本已确认的首答。
+
     if (p.phase == "retired") {
       if (p.answer == "open" and e == "answer") { ...p, answer: "B" }
       else if (p.answer == "open" and Set("fyi","otherWinner").contains(e)) { ...p, answer: "none" }
@@ -32,13 +32,13 @@ module roomFollowup {
       else if (p.grant == "held" and Set("unknown","restart","sent").contains(e)) { ...p, grant: "spent" }
       else p
     }
-    // 与 roomCompletion 相同，首个完成信号才冻结空闲代次，此前按作者当前的忙闲判断。
+
     else if (e == "otherDuty" or (e == "authorBusy" and p.phase == "stopped")) { ...p, grant: "passive" }
     else if (e == "authorBusy" and p.grant == "free") { ...p, grant: "busy" }
     else if (e == "authorIdle" and p.grant == "busy") { ...p, grant: "free" }
     else if (e == "success") { ...p, phase: if (eligible(p)) "pending" else "retired",
       grant: if (p.grant == "busy") "passive" else p.grant }
-    // Stop 冻结当时的证据和空闲资格，不能补领新任务。没有连续原生证据的重启不能确认成功。
+
     else if (p.phase == "stopped") {
       if (reports.contains(e) or e == "restart") { ...p, phase: "retired" } else p
     }
@@ -106,7 +106,7 @@ module roomFollowup {
       }
     }))
   })
-  // 共享上限和确证未出线的退款由 roomCompletion 验证。再次提交仍须重新领取。
+
   run singleUseTest = init.expect(all {
     view(step(step(reserved,"unsent"),"newAdmission")).wake,
     Set("unknown","restart","sent","authorBusy").forall(e => {

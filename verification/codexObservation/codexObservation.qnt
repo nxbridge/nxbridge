@@ -1,7 +1,7 @@
-// 一个仍由用户控制的 App Server 根线程和一条来信。上一轮已经正常结束。
-// turn 表示宿主实际顺序。known 是上次结算或原生开轮的位置，anchored 表示有可核对的编号。
-// 即使初始位置是 1，也可能没有对应的编号。宿主顺序仅用于生成概要，不能直接比较 UUID。
-// 这里只判断能否首次领取。消息回执、审批和回收中断分别由投递模型和 memberLatches 负责。
+
+
+
+
 module codexObservation {
   type Probe = { turn: int, phase: str, idle: bool, ordered: bool, fresh: bool }
   type Window = {
@@ -24,9 +24,9 @@ module codexObservation {
     "result","idle","started","next","learnPid","lateInterrupt","restart","replace","resume","deliver",
     "reconnect","prompt","oldPrompt","lostInterrupt","healthOnly","noBoundary","neverAttached","unsubscribed","promote"))
 
-  // fresh 表示读取时固定的连接、订阅、成员资格和活动版本仍一致。失效后即使地址复用也不能复活。
+
   pure def invalidate(s: Window): Window = s.with("probe",s.probe.with("fresh",false))
-  // 候选只属于读到它的物理订阅和原成员，不是可用于历史补证的轮序。
+
   pure def detach(s: Window): Window = { ...invalidate(s), attached: false, candidate: 0 }
   pure def accept(s: Window, turn: int, phase: str): Window =
     { ...s, known: turn, candidate: 0, anchored: true, missing: 0, observed: phase,
@@ -35,39 +35,39 @@ module codexObservation {
     if (not(s.attached) or (turn != s.candidate and (turn != s.known or s.observed != "running"))) s
     else accept(invalidate(s),turn,phase)
   pure def advance(s: Window, e: str): Window = {
-    // 同为上一轮已结束，初始编号可能仅保存在健康记录中，也可能从未取得。
+
     if (e == "healthOnly" and s == initial) ready(0,1)
     else if (e == "noBoundary" and s == initial) ready(0,0)
     else if (e == "neverAttached" and s == initial) detach(ready(0,0))
-    // 成功退订的回执和紧随其后的全局活动可以在同一批原生消息中到达。
-    // 回执已核对原订阅。提交后才入队的消息不能撤回宿主已经执行的退订。
+
+
     else if (e == "unsubscribed" or (e == "release" and s.idle and not(s.queued))) detach(s)
-    // busy 表示用户线程从空闲再次转为活动。连续 active 仍是同一轮。
-    // 每次独立的活动边界都使有序概要至少要再证明一轮，重订本身不提供轮次证明。
+
+
     else if (e == "busy" and s.turn < 3 and s.phase != "running" and not(s.attached) and not(s.paused))
       { ...invalidate(s), turn: s.turn+1, previous: s.phase, phase: "running",
         missing: s.missing+1, observed: "gap", idle: false }
     else if (e == "attach" and not(s.attached)) invalidate(s).with("attached",true)
-    // 首次工具调用补齐原生进程身份。补齐前的读取过期，同一订阅上后续的新通知仍有效。
+
     else if (e == "learnPid" and not(s.pidKnown)) invalidate(s).with("pidKnown",true).with("candidate",0)
-    // 原配对成员升房后仍是同一窗口。保留轮序和待核实的空窗，作废旧作用域的在途读取与活动候选。
+
     else if (e == "promote") invalidate(s).with("candidate",0)
-    // 真实用户提示也可能迟到。记录提示的编号，不拿它重置活动边界或替代待核实的终态。
+
     else if ((e == "prompt" or e == "oldPrompt") and s.turn > 1)
       s.with("lastPrompt",if (e == "prompt") s.turn else s.turn-1)
     else if (e == "queue" and s.claims == 0) s.with("queued",true)
-    // 已经订阅也可能漏掉结束通知，直到无编号的 idle 或再次读取才获知变化。
+
     else if (e == "lostInterrupt" and s.phase == "running") s.with("phase","interrupted")
     else if (endings.keys().contains(e) and s.phase == "running") {
       val outcome = endings.get(e)
       val ended = s.with("phase",outcome)
-      // 宿主可以在订阅恢复前结束。已恢复的连接也可能只收到结束，仍要核对它是否属于后继。
+
       if (s.attached and s.observed == "gap" and s.candidate != s.turn) invalidate(ended)
       else receipt(ended,s.turn,outcome)
     }
-    // 无编号的 idle 会使在途读取失效，但不能证明这一轮正常结束。
+
     else if (e == "idle") invalidate(s).with("idle",true)
-    // 当前订阅的新鲜开轮通知能直接绑定正在观察的活动，无需猜测前一轮编号。
+
     else if (e == "started" and s.attached and s.phase == "running" and s.observed == "gap")
       accept(invalidate(s),s.turn,"running").with("idle",false)
     else if (((e == "started" and s.turn == 1 and s.attached) or (e == "next" and s.turn == 2))
@@ -75,21 +75,22 @@ module codexObservation {
       { ...invalidate(s), turn: s.turn+1, known: s.turn+1, candidate: 0, anchored: true, missing: 0, previous: s.phase,
         phase: "running", observed: "running", attached: true, idle: false }
     else if (e == "lateInterrupt" and (s.turn == 3 or s.phase == "interrupted")) receipt(s,2,"interrupted")
-    // 单一端点串行读取。lag 和 oldest 分别停在上一轮和最初一轮；split 的忙闲与尾轮互相矛盾。
+
     else if (reads.contains(e) and s.probe == none) {
       val listed = if (e == "oldest") 1 else if (e == "lag" and s.turn > 1) s.turn - 1 else s.turn
       val outcome = if (listed == s.turn) s.phase else if (listed == 1) "completed" else s.previous
-      s.with("probe",{ turn: listed, phase: outcome, idle: if (e == "split") s.phase == "running" else s.phase != "running",
+      val phase = if (e != "split") outcome else if (s.phase == "running") "completed" else "running"
+      s.with("probe",{ turn: listed, phase: phase, idle: s.phase != "running",
         ordered: e != "unproven", fresh: true })
     }
     else if (e == "result") {
       val p = s.probe
       val cleared = s.with("probe",none)
-      // 即使 B 排在 A 之后，若观察到了两次开轮，只有 A 后的完整顺序覆盖这两轮才足以结算。
-      // 没有锚点时，列表恰好止于宿主当前轮也不能证明它覆盖了空窗。
+
+
       if (not(p.fresh and p.ordered) or p.idle != (p.phase != "running")) cleared
       else if (not(s.anchored)) {
-        // 没有上轮编号，历史即使有序也可能落后多轮。只记录本订阅上的活动候选，等待原生结束。
+
         if (s.attached and s.missing > 0 and not(s.idle) and p.phase == "running")
           cleared.with("candidate",p.turn)
         else cleared
@@ -97,9 +98,9 @@ module codexObservation {
       else if (p.turn < s.known+s.missing) cleared
       else accept(cleared,p.turn,p.phase).with("idle",p.idle)
     }
-    // 同一会话在另一条物理连接上恢复。暂停、已承认的人工恢复和未核实的空窗都不能因重启消失。
+
     else if (e == "restart") { ...detach(s), probe: none, idle: false }
-    // reconnect 是同一地址、同一进程从非活动恢复为活动。旧物理读取仍须过期。
+
     else if (e == "replace" or e == "reconnect") detach(s).with("idle",false)
     else if (e == "resume" and s.paused)
       { ...invalidate(s), paused: false, resumed: s.known }
@@ -166,7 +167,7 @@ module codexObservation {
   }
   action step = { nondet e = events.oneOf() take(e) }
 
-  // 同一地址和线程经历配对，旧任务仍在等回复。按成员作用域登记任务，活动只刷新本作用域。
+
   type Workers = { scope: int, pending: Set[int], refresh: Set[int], observed: int }
   pure val emptyWorkers: Workers = { scope: 1, pending: Set(), refresh: Set(), observed: 0 }
   pure def request(w: Workers, activity: bool): Workers =
@@ -251,7 +252,7 @@ module codexObservation {
       path(unknown,["promote","read","result","complete","idle","deliver"]).claims == 1,
     }
   })
-  // 一种已收到本轮编号，另一种在重连后只收到新的全局活动。两者都缺少本轮终态。
+
   run missingTerminalTest = init.expect({
     val direct = advance(initial,"started")
     val renewed = path(initial,["learnPid","reconnect","idle","busy"])
@@ -362,7 +363,14 @@ module codexObservation {
     }
   }))
 
-  // 生产回放在 deliver 才主动推进队列。每一步对照落盘的用户中断和真实领取次数。
+
+
+  run incompleteReplayTest = init.then(take("release")).then(take("busy")).then(take("complete"))
+    .then(take("idle")).then(take("busy")).then(take("queue")).then(take("fail")).then(take("idle"))
+    .then(take("oldest")).then(take("result")).then(take("deliver"))
+    .then(take("unproven")).then(take("result")).then(take("deliver"))
+    .then(take("split")).then(take("result")).then(take("deliver")).expect(state.claims == 0)
+    .then(take("read")).then(take("result")).then(take("deliver")).expect(state.claims == 1)
   run promotionGapReplayTest = init.then(take("release")).then(take("busy")).then(take("queue"))
     .then(take("complete")).then(take("idle")).then(take("read")).then(take("promote"))
     .then(take("result")).then(take("deliver")).then(take("read")).then(take("result")).then(take("deliver"))

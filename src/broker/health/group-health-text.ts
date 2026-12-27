@@ -47,6 +47,8 @@ export function busyReplyText(name:string,messageId:string,observedAt:number,now
   return `nxbridge: ${name} is busy; it read ${messageId} ~${minutes} min ago, with no linked reply yet; it may still be working on it. Check its status or ask briefly; don't resend the task.`;
 }
 
+export const openingFailureText='could not open the session. Pending messages remain queued. Check nxbridge status for details. Do not resend earlier messages.';
+
 export function roomHealthText(subject:Peer,issue:PairIssue,health:TurnHealth|undefined,ids:string[]):string|undefined{
   const prefix=`${subject.name} (${subject.host}) since ${displayTimestamp(issue.firstSeenAt)}. `;
   if(ids.length){
@@ -61,6 +63,7 @@ export function roomHealthText(subject:Peer,issue:PairIssue,health:TurnHealth|un
       return prefix+(health?.modelRequest?providerCause(health.modelRequest).en+'. ':'')+
         'The host is retrying the model request. Continue independent work without resending.';
     case 'turn_failed':{
+      if(issue.openingFailure)return prefix+'Gemini '+openingFailureText;
       if(subject.host==='codex'&&issue.codexImage)
         return prefix+`Turn ${health?.turnId??'unknown'} failed. `+codexImageNotice(issue.codexImage==='paused');
       const cause=redactDiagnosticText(failureCause(health,true));

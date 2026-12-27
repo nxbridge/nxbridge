@@ -1,6 +1,6 @@
 module historyAvailability {
-  // 旧后台没有本次登记的落盘凭据。独立的删除事件或已登记凭据交给 memberReplacement。
-  // 范围包括成员资格、原会话、配置目录和端点代次。核验结果只能交给原范围的原轮次。
+
+
   type Evidence = { epoch: int, failure: bool, probe: int, result: str, checkingMs: int, work: Set[str], wakes: int }
   type View = { missing: bool, held: bool, row: str, retained: bool, waiting: bool, wakes: int }
   pure val start = { epoch: 1, failure: true, probe: 0, result: "checking", checkingMs: 0, work: Set(), wakes: 0 }
@@ -77,7 +77,7 @@ module historyAvailability {
       view(step(after,"registration")).retained
     }
   })
-  // 旧故障的日期不能代替本轮开始核验的时间。重启重计，启动实际读取不重计。
+
   run checkingReplayTest = init.then(take("almost")).then(take("begin")).then(take("tick"))
     .expect(state.held and state.row == "check").then(take("absent")).then(take("restart"))
     .then(take("begin")).then(take("almost")).expect(state.held and state.row == "")

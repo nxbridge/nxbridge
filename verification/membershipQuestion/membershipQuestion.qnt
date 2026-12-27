@@ -1,5 +1,5 @@
-// 普通房间问答。原生权限请求由独立的持有端处理。原提问资格、回答资格、表单租约分别核验。
-// 提交是用户已有动作的结算，发送答案或开新表则需要当前可投递资格。
+
+
 module membershipQuestion {
   type Question = {origin:bool,target:bool,paused:bool,off:bool,windowOff:bool,past:bool,status:str,result:str,opinion:str,toast:bool}
   pure val initial = {origin:true,target:true,paused:false,off:false,windowOff:false,past:false,status:"pending",result:"none",opinion:"none",toast:false}
@@ -18,7 +18,7 @@ module membershipQuestion {
     else if (q.result=="queued" and not(q.origin)) q.with("result","withdrawn")
     else q
   }
-  // 停用期间不主动结束等待，恢复时仍按原截止时间判断。已打开的表单过期后只能记录一次迟到意见。
+
   pure def expire(q:Question):Question =
     if (q.past and not(q.off or q.windowOff) and waiting.contains(q.status)) close(q,"expired") else q
   pure def advance(q:Question,e:str):Question = {
@@ -31,7 +31,7 @@ module membershipQuestion {
     else if (e=="enable") expire(q.with("off",false))
     else if (e=="disableWindow") q.with("windowOff",true)
     else if (e=="enableWindow") expire(q.with("windowOff",false))
-    // 连续对话可以保留题目，不能把旧窗口持有的表单授权给新窗口。
+
     else if (Set("continue","release").contains(e) and leased(q)) q.with("status","needsUser")
     else if (e=="freshUser" and active(q) and q.status=="interrupted") q.with("status","form")
     else if (e=="restart" and q.status=="form") q.with("status","interrupted")

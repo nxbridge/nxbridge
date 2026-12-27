@@ -1,6 +1,104 @@
 {
-  "specHash": "cb8af8a3ffeac90755f96d4c052031b6822ad0ecf0b4e97b62c9c1589c56fb9c",
+  "specHash": "cfef13f16ec594fcb1edff537f4f47d42fbb82c8f9c1fe30a57e8284fdc321fb",
   "runs": {
+    "daemonChange": [
+      {
+        "event": "init",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "begin",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "managed",
+          "probe": "pending",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "unverified",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": true,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "begin",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": true,
+          "owner": "managed",
+          "probe": "pending",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "daemon",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "daemon",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "conflict",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "daemon",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "begin",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "daemon",
+          "probe": "pending",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "verified",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "daemon",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      }
+    ],
     "daemon": [
       {
         "event": "init",
@@ -343,6 +441,104 @@
         }
       }
     ],
+    "promote": [
+      {
+        "event": "init",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "begin",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "managed",
+          "probe": "pending",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "conflict",
+        "state": {
+          "aged": false,
+          "conflict": true,
+          "held": true,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "begin",
+        "state": {
+          "aged": false,
+          "conflict": true,
+          "held": true,
+          "owner": "managed",
+          "probe": "pending",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "promote",
+        "state": {
+          "aged": false,
+          "conflict": true,
+          "held": true,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "verified",
+        "state": {
+          "aged": false,
+          "conflict": true,
+          "held": true,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "begin",
+        "state": {
+          "aged": false,
+          "conflict": true,
+          "held": true,
+          "owner": "managed",
+          "probe": "pending",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "verified",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      }
+    ],
     "rejoin": [
       {
         "event": "init",
@@ -394,6 +590,154 @@
       },
       {
         "event": "conflict",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "gone"
+        }
+      }
+    ],
+    "retire": [
+      {
+        "event": "init",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "begin",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "managed",
+          "probe": "pending",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "conflict",
+        "state": {
+          "aged": false,
+          "conflict": true,
+          "held": true,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "begin",
+        "state": {
+          "aged": false,
+          "conflict": true,
+          "held": true,
+          "owner": "managed",
+          "probe": "pending",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "retire",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "gone"
+        }
+      },
+      {
+        "event": "conflict",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "gone"
+        }
+      }
+    ],
+    "session": [
+      {
+        "event": "init",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "begin",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "managed",
+          "probe": "pending",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "conflict",
+        "state": {
+          "aged": false,
+          "conflict": true,
+          "held": true,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "begin",
+        "state": {
+          "aged": false,
+          "conflict": true,
+          "held": true,
+          "owner": "managed",
+          "probe": "pending",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "session",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "gone"
+        }
+      },
+      {
+        "event": "unverified",
         "state": {
           "aged": false,
           "conflict": false,
@@ -488,6 +832,116 @@
           "probe": "none",
           "safe": false,
           "target": "gone"
+        }
+      }
+    ],
+    "transfer": [
+      {
+        "event": "init",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "begin",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "managed",
+          "probe": "pending",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "conflict",
+        "state": {
+          "aged": false,
+          "conflict": true,
+          "held": true,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "tick",
+        "state": {
+          "aged": true,
+          "conflict": true,
+          "held": true,
+          "owner": "managed",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "begin",
+        "state": {
+          "aged": true,
+          "conflict": true,
+          "held": true,
+          "owner": "managed",
+          "probe": "pending",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "user",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "user",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "conflict",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "user",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "begin",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": false,
+          "owner": "user",
+          "probe": "pending",
+          "safe": false,
+          "target": "current"
+        }
+      },
+      {
+        "event": "unverified",
+        "state": {
+          "aged": false,
+          "conflict": false,
+          "held": true,
+          "owner": "user",
+          "probe": "none",
+          "safe": false,
+          "target": "current"
         }
       }
     ],

@@ -12,7 +12,7 @@ import {modelTraces} from './support/model-traces.js';
 import {registration} from './support/registration.js';
 import {temporaryDirectory} from './support/temporary.js';
 
-type Turn={id:string;status:'inProgress'|'completed'|'interrupted';startedAt:number;completedAt?:number};
+type Turn={id:string;status:'inProgress'|'completed'|'interrupted'|'failed';startedAt:number;completedAt?:number};
 
 for(const [name,frames] of modelTraces<{paused:boolean;claims:number}>('codexObservation'))
 test('Codex 轮次补证与消息领取：'+name,async t=>{
@@ -23,13 +23,18 @@ test('Codex 轮次补证与消息领取：'+name,async t=>{
   const native={pid:4101,procStart:'native'},initial=frames[1]?.event;
   const settle=()=>new Promise<void>(resolve=>setImmediate(resolve));
   const thread=()=>({id:threadId,cwd:home,status:{type:turns.at(-1)?.status==='inProgress'?'active':'idle'}});
-  let intercept:{lag:boolean;hold:(reply:()=>void)=>void}|undefined;
+  let intercept:{mode:string;hold:(reply:()=>void)=>void}|undefined;
   let pending:{done:Promise<void>;release?:()=>void}|undefined;
   let unsubscribe:{reply?:()=>void;done:Promise<string>}|undefined;
   function connect(adapter:CodexAdapter){
     const rpc=new RpcClient(({method,id,params})=>{
       if(method==='thread/turns/list'){
-        const rows=turns.slice(0,intercept?.lag?-1:undefined).reverse().slice(0,params.limit);
+        const mode=intercept?.mode;
+        const listed=mode==='oldest'?turns.slice(0,1):mode==='lag'?turns.slice(0,-1):
+          mode==='unproven'?turns.slice(1):turns.slice();
+        const rows=listed.reverse().slice(0,params.limit);
+
+        if(mode==='split')rows[0]={...rows[0]!,status:rows[0]!.status==='inProgress'?'completed':'inProgress'};
         const data=initial==='noBoundary'?rows.map(({id,status})=>({id,status})):rows;
         const reply=()=>rpc.receive({id,result:{data}});
         if(intercept)intercept.hold(reply);else queueMicrotask(reply);
@@ -74,7 +79,7 @@ test('Codex 轮次补证与消息领取：'+name,async t=>{
     if(notify)active.rpc.receive({method:'turn/started',params:{threadId,turn}});
     else status('active');
   }
-  function finish(status:'interrupted'|'completed',notify=attached()){
+  function finish(status:Exclude<Turn['status'],'inProgress'>,notify=attached()){
     const turn={...turns.at(-1)!,status,completedAt:Date.now()/1000};
     turns[turns.length-1]=turn;
     if(notify)active.rpc.receive({method:'turn/completed',params:{threadId,turn}});
@@ -170,13 +175,16 @@ test('Codex 轮次补证与消息领取：'+name,async t=>{
       }
       case 'attach':await adapter.attach(peer(),endpoint());assert.ok(subscription());break;
       case 'lag':
+      case 'oldest':
+      case 'unproven':
+      case 'split':
       case 'read':{
 
-        if(event==='lag')assert.equal(broker['codexInput'].status(peer())?.kind,'observation');
-        const reached=new Promise<()=>void>(hold=>{intercept={lag:event==='lag',hold};});
+        if(event!=='read')assert.equal(broker['codexInput'].status(peer())?.kind,'observation');
+        const reached=new Promise<()=>void>(hold=>{intercept={mode:event,hold};});
         const done=active.observe(peer(),true);
         pending={done,release:await Promise.race([reached,done.then(()=>undefined)])};
-        if(event==='lag')assert.ok(pending.release);
+        if(event!=='read')assert.ok(pending.release);
         intercept=undefined;break;
       }
       case 'learnPid':await learnPid();break;
@@ -218,6 +226,7 @@ test('Codex 轮次补证与消息领取：'+name,async t=>{
         }
         break;
       case 'complete':finish('completed');break;
+      case 'fail':finish('failed');break;
       case 'idle':status('idle');break;
       case 'lateInterrupt':
         assert.ok(subscription());

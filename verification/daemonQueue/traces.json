@@ -1,5 +1,5 @@
 {
-  "specHash": "9b41b2cb31925e184cef69011ede3a06a407a82c6a2e94b0e25edf497b81e374",
+  "specHash": "3ac707df13f1d13726bd64a3fe73effdffea755f352bc4e3ddf0ac7d80e81ae3",
   "runs": {
     "dedicated": [
       {
@@ -108,6 +108,116 @@
           "reads": 2,
           "uncertain": false,
           "writes": 0
+        }
+      }
+    ],
+    "mismatch": [
+      {
+        "event": "init",
+        "state": {
+          "gate": "idle",
+          "reads": 0,
+          "uncertain": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "read",
+        "state": {
+          "gate": "sent",
+          "reads": 1,
+          "uncertain": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "timeout",
+        "state": {
+          "gate": "idle",
+          "reads": 1,
+          "uncertain": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "hook",
+        "state": {
+          "gate": "sent",
+          "reads": 2,
+          "uncertain": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "mismatch",
+        "state": {
+          "gate": "unverified",
+          "reads": 2,
+          "uncertain": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "mcp",
+        "state": {
+          "gate": "unverified",
+          "reads": 2,
+          "uncertain": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "write",
+        "state": {
+          "gate": "held",
+          "reads": 2,
+          "uncertain": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "elapse",
+        "state": {
+          "gate": "idle",
+          "reads": 2,
+          "uncertain": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "write",
+        "state": {
+          "gate": "held",
+          "reads": 2,
+          "uncertain": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "read",
+        "state": {
+          "gate": "sent",
+          "reads": 3,
+          "uncertain": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "success",
+        "state": {
+          "gate": "verified",
+          "reads": 3,
+          "uncertain": false,
+          "writes": 0
+        }
+      },
+      {
+        "event": "write",
+        "state": {
+          "gate": "sent",
+          "reads": 3,
+          "uncertain": false,
+          "writes": 1
         }
       }
     ],

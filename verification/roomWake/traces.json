@@ -1,5 +1,5 @@
 {
-  "specHash": "dd5b25c85e8437545a293abda91b11cada53994534d88a607851d39386cbed0b",
+  "specHash": "5bd6870de3139ba8c3c69ce38658cacced16ee91ac52d71c7a134bdf4a80cee6",
   "runs": {
     "age": [
       {
@@ -2928,7 +2928,7 @@
           "d": {
             "endProof": "stale",
             "link": "ended",
-            "notice": "sent",
+            "notice": "none",
             "observed": true
           },
           "i": {
@@ -4819,7 +4819,7 @@
           "d": {
             "endProof": "stale",
             "link": "closed",
-            "notice": "sent",
+            "notice": "none",
             "observed": true
           },
           "i": {
@@ -4844,7 +4844,7 @@
           "d": {
             "endProof": "stale",
             "link": "open",
-            "notice": "sent",
+            "notice": "none",
             "observed": true
           },
           "i": {
@@ -4869,7 +4869,32 @@
           "d": {
             "endProof": "valid",
             "link": "open",
-            "notice": "sent",
+            "notice": "pending",
+            "observed": true
+          },
+          "i": {
+            "age": 0,
+            "batch": false,
+            "covered": 0,
+            "gate": "ready",
+            "held": false,
+            "n": 0
+          }
+        }
+      },
+      {
+        "event": "lateResult",
+        "state": {
+          "c": {
+            "body": "absent",
+            "early": "absent",
+            "firstToken": true,
+            "tail": "absent"
+          },
+          "d": {
+            "endProof": "valid",
+            "link": "open",
+            "notice": "pending",
             "observed": true
           },
           "i": {

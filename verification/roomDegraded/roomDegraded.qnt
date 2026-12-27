@@ -1,6 +1,6 @@
 module roomDegraded {
-  // 甲乙是独立的故障来源，A、B 是两个成员。没有刷新也能结束旧事故。
-  // tick 持续观察活跃阶段直到十分钟冷却结束，other 在 A 的空闲时刻准入另一类提醒。
+
+
   type S = {one:int,two:int,a:str,b:str,paused:bool,coolA:bool,coolB:bool,globalA:bool,late:bool}
   type Frame = {a:bool,b:bool,current:bool,claimed:bool}
   pure val blank = {one:0,two:0,a:"new",b:"new",paused:false,coolA:false,coolB:false,globalA:false,late:false}
@@ -97,7 +97,7 @@ module roomDegraded {
     .then(take("return")).then(take("claim")).then(take("commit")).then(take("refresh")).then(take("takeA"))
   run partialReplayTest = init.then(both).then(take("claim")).then(second).then(take("keep2")).then(take("refresh"))
     .then(take("ok2")).then(three).then(take("takeB")).then(take("refresh")).then(take("oldB")).then(take("takeB"))
-  // 旧批次明确没写出时可退还额度，不能退回旧正文。oldB 用事故结束前保存的编号领取。
+
   run lateReplayTest = init.then(both).then(take("claim")).then(take("ok1")).then(both)
     .then(take("oldB")).then(take("lateReturn")).then(take("takeA")).then(take("takeB"))
   run restartReplayTest = init.then(both).then(take("claim")).then(take("restart")).then(three).then(take("takeB")).then(take("refresh"))

@@ -50,7 +50,10 @@ function deliberateVerbatim(text:string):boolean{
 
 
 
-function anchors(body:string[]):{index:Map<number,number[]>;power:number}{
+
+const characters=(text:string)=>/[\ud800-\udbff][\udc00-\udfff]/.test(text)?Array.from(text):text;
+type Characters=ReturnType<typeof characters>;
+function anchors(body:Characters):{index:Map<number,number[]>;power:number}{
   const index=new Map<number,number[]>();let power=1;for(let i=1;i<150;i++)power=Math.imul(power,31);
   for(let start=0;start+150<=body.length;start+=150){
     let hash=0;for(let i=start;i<start+150;i++)hash=(Math.imul(hash,31)+body[i]!.codePointAt(0)!)|0;
@@ -58,11 +61,12 @@ function anchors(body:string[]):{index:Map<number,number[]>;power:number}{
   }
   return{index,power};
 }
-function matchedChars(body:string[],source:string[],lookup:ReturnType<typeof anchors>):number{
+function matchedChars(body:Characters,source:Characters,lookup:ReturnType<typeof anchors>):number{
+  const code=(i:number)=>typeof source==='string'?source.charCodeAt(i):source[i]!.codePointAt(0)!;
   let hash=0;
   for(let i=0;i<source.length;i++){
-    if(i>=150)hash=(hash-Math.imul(source[i-150]!.codePointAt(0)!,lookup.power))|0;
-    hash=(Math.imul(hash,31)+source[i]!.codePointAt(0)!)|0;
+    if(i>=150)hash=(hash-Math.imul(code(i-150),lookup.power))|0;
+    hash=(Math.imul(hash,31)+code(i))|0;
     if(i<149)continue;
     const starts=lookup.index.get(hash);if(!starts)continue;
     const offset=i-149;
@@ -75,6 +79,17 @@ function matchedChars(body:string[],source:string[],lookup:ReturnType<typeof anc
     }
   }
   return 0;
+}
+
+function findReuse(store:Store,peer:Peer,body:Characters,roomId?:string,excludeMessage?:string,membershipId?:string){
+  const lookup=anchors(body);
+  let budget=4*1024*1024;
+  for(const source of store.iterateReferenceCandidates(peer,roomId,membershipId)){
+    if(source.kind==='msg'&&source.id===excludeMessage||source.text.length<300)continue;
+    budget-=source.text.length;if(budget<0)break;
+    const matched=matchedChars(body,characters(source.text),lookup);
+    if(matched)return{kind:source.kind,id:source.id,matched};
+  }
 }
 
 const escapeRegex=(value:string)=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
@@ -166,7 +181,7 @@ export class CommunicationTips {
       state.membershipId=message.senderMembershipId;
       const cached=state.calls.find(row=>row.id===callId);
       if(cached)return cached.tip?cached.tip.split('\n'):[];
-      const text=message.body,chars=Array.from(text),sample:Sample={chars:chars.length,nxref:text.includes('nxref:'),channel:'partner'};
+      const text=message.body,chars=characters(text),sample:Sample={chars:chars.length,nxref:text.includes('nxref:'),channel:'partner'};
       const sequence=state.total.samples+1;
       if(state.lastTip&&sequence-state.lastTip.sequence<=10)add(state.following[state.lastTip.kind],sample);
       const tips:string[]=[];
@@ -176,17 +191,13 @@ export class CommunicationTips {
       const verbatim=deliberateVerbatim(text);
 
       if(!verbatim&&message.intent!=='operator'&&!sample.nxref&&chars.length>=300&&eligible('reuse')){
-        const lookup=anchors(chars);let budget=4*1024*1024;
-        for(const source of this.store.referenceCandidates(peer,message.roomId,message.senderMembershipId)){
-          if(source.kind==='msg'&&source.id===message.id)continue;
-          if(source.text.length<300)continue;
-          budget-=source.text.length;if(budget<0)break;
-          const matched=matchedChars(chars,Array.from(source.text),lookup);if(!matched)continue;
+        const source=findReuse(this.store,peer,chars,message.roomId,message.id,message.senderMembershipId);
+        if(source){
+          const {matched}=source;
           const refId=source.kind==='msg'?shortRoomMessageId(this.store,message.roomId,source.id):source.id;
           reuseFired=true;
 
           tips.push(`nxbridge tip (auto match check, not judgment: ${matched} chars match ${source.kind} ${refId}; if verbatim intended, keep going): reuse -> nxref:${source.kind}:${refId} saves output tokens`);
-          break;
         }
       }
 
@@ -248,7 +259,7 @@ export class CommunicationTips {
       const key='communicationTips:'+peer.id,state=this.store.setting<TipState>(key)??initial();
       state.membershipId=this.store.cooperationFor(peer.id)?.membershipId??null;
       const cached=state.calls.find(row=>row.id===callId);if(cached)return cached.tip;
-      const chars=Array.from(text),sample:Sample={chars:chars.length,nxref:text.includes('nxref:'),channel};
+      const chars=characters(text),sample:Sample={chars:chars.length,nxref:text.includes('nxref:'),channel};
       const sequence=state.total.samples+1;
       if(state.lastTip&&sequence-state.lastTip.sequence<=10)add(state.following[state.lastTip.kind],sample);
       let kind:TipKind|undefined,tip:string|undefined;
@@ -256,14 +267,9 @@ export class CommunicationTips {
       const eligible=(candidate:TipKind)=>(!turnId||!state.turns.includes(turnId))&&sequence-(state.lastFired[candidate]??-10)>=10&&state.firedContext?.[candidate]!==context;
       if(!deliberateVerbatim(text)){
         if(!sample.nxref&&chars.length>=300&&eligible('reuse')){
-          const pair=this.store.pairFor(peer.id),pairId=pair?.id,lookup=anchors(chars);
-          let budget=4*1024*1024;
-          for(const source of this.store.referenceCandidates(peer,pairId)){
-            if(source.kind==='msg'&&source.id===excludeMessage)continue;
-            if(source.text.length<300)continue;
-            budget-=source.text.length;if(budget<0)break;
-            const matched=matchedChars(chars,Array.from(source.text),lookup);if(!matched)continue;
-            kind='reuse';tip=`nxbridge tip (auto match check, not judgment: ${matched} chars match ${source.kind} ${source.id}; if verbatim intended, keep going): reuse -> nxref:${source.kind}:${source.id} saves output tokens`;break;
+          const source=findReuse(this.store,peer,chars,this.store.pairFor(peer.id)?.id,excludeMessage);
+          if(source){
+            kind='reuse';tip=`nxbridge tip (auto match check, not judgment: ${source.matched} chars match ${source.kind} ${source.id}; if verbatim intended, keep going): reuse -> nxref:${source.kind}:${source.id} saves output tokens`;
           }
         }
         if(!tip&&channel==='partner'&&chars.length>2200&&eligible('report')){

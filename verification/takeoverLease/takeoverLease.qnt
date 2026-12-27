@@ -1,6 +1,6 @@
-// 一次接管尝试。阶段 checking 表示还没有持久化的进程内互斥，reserved 起阻止其他窗口。
-// takeoverExit 提供与租约、控制器、入口、容器及协调器代次同时匹配的证据。
-// takeoverCustody 处理旧端点和现任资格。这里不根据当前成员是否在场来决定能否巡检。
+
+
+
 module takeoverLease {
   type Lease = {mode:str,phase:str,origin:str,opaque:bool,boot:bool,authorized:bool,asserted:bool,record:str,backendDead:bool,backendClosed:bool,
     foregroundClosed:bool,settled:bool,recovered:bool}
@@ -17,14 +17,14 @@ module takeoverLease {
   pure val launched = groupEligible.union(Set("claimed"))
   pure val registered = Set("registered","earlyNative","passive")
   pure val published = unclaimed.union(launched)
-  // 签发来源、容器证据和启动基线互相独立。旧版无门入口没有完整的容器证明。
-  // 早期 AGY 若保留了 Job 和精确持有者仍可证实退出。登记后丢失入口或容器则归入 opaque。
+
+
   pure val imports = Map(
     "importLegacy"->("remote","legacy",true),"importLegacyChild"->("child","legacy",true),
     "importLegacyAgy"->("agy","legacy",true),"importOldJob"->("agy","oldGated",false),
     "importOldOpaque"->("agy","oldGated",true))
   pure val publications = Set("publish","publishUnmeasured")
-  // 明确区分新旧回调，错误控制器、旧租约和被替换的协调器都不得提交。
+
   pure val current = {epoch:1,lease:1,controller:1,handoff:1,worker:1}
   pure val callbacks = Map(
     "claim"->("claim",current),"wrongController"->("claim",current.with("controller",0)),
@@ -44,15 +44,15 @@ module takeoverLease {
     .union(Set("reserve","arm","submit","workerAccepted","workerPartial","workerSave","importOldWorker","verifiedUnsubmitted","revoke","patrol","backendDead","register","secondOpen","opaque",
       "ended","active","unknown","not_started","notStartedReport","recover","rejected","lateHandoff","successor","writeStopped","noHandoffFile"))
   pure def held(s:Lease):bool = not(Set("free","checking","done").contains(s.phase))
-  // record 表示原代次记录。worker 与协调器写交接文件时都须在同一临界区核对代次并提交。
-  // 后继出现后只能读原 worker 的独立回执，绝不再改写共用文件。
+
+
   pure def displaced(s:Lease):bool = s.record=="successor"
   pure def handoff(s:Lease):Lease =
     if (s.mode=="child" and not(displaced(s))) s.with("record","handoff") else s
-  // 已发布租约的退出提交包括 takeoverCustody 的交接文件和历史事务。远程窗口没有原生登记步骤。
+
   pure def finish(s:Lease):Lease =
     { ...s,phase:"done",asserted:false,settled:true,foregroundClosed:registered.contains(s.phase),backendClosed:s.backendDead }
-  // 已证实没有交出启动权。原代次已停止时还须结清交接文件。若文件已被后继替换，不能重写它。
+
   pure def stopped(s:Lease):Lease =
     { ...s,backendDead:true,phase:if (s.mode=="child" and not(displaced(s))) "writePending" else "abandoned" }
   pure def advance(s:Lease,input:str):Lease = {
@@ -64,7 +64,7 @@ module takeoverLease {
     val worker=s.mode=="child" and s.origin=="current"
     if (proof!=current) s
     else if (e=="revoke") s.with("authorized",false)
-    // 后继永久撤销发布和写文件的资格。即使请求中断，旧 worker 在途的副作用也须单独结清。
+
     else if (e=="successor") {
       val lost={ ...s,authorized:false,record:"successor" }
       if (Set("reserved","cancelled","stopped","writePending","written").contains(phase))
@@ -81,13 +81,13 @@ module takeoverLease {
       val row=imports.get(e)
       { ...s,mode:row._1,phase:"ready",origin:row._2,opaque:row._3,backendDead:row._1!="remote" }
     }
-    // 升级前停止的结果未知，旧 worker 没有按交接编号撤销的协议。等待期间由 takeoverPatrol 计时。
+
     else if (phase=="free" and e=="importOldWorker") { ...s,mode:"child",origin:"oldWorker",phase:"uncertain" }
     else if (phase=="checking" and (interrupted.contains(e) or (not(s.authorized) and e=="reserve")))
       s.with("phase","done")
     else if (phase=="checking" and e=="reserve") s.with("phase","reserved")
     else if (not(held(s))) s
-    // armed 已落盘，下一步才发送。中断后巡检不能区分尚未发出和回执丢失。
+
     else if (phase=="reserved" and e=="arm" and s.mode=="child" and s.authorized) s.with("phase","armed")
     else if (e=="submit" and s.authorized and ((worker and phase=="armed") or (s.mode=="agy" and phase=="reserved")))
       s.with("phase","stopping")
@@ -95,15 +95,15 @@ module takeoverLease {
       s.with("phase",if (s.backendDead) "abandoned" else "uncertain")
     else if (phase=="reserved" and (interrupted.contains(e) or (not(s.authorized) and e=="patrol")))
       s.with("phase","abandoned")
-    // 当前 worker 对同一 handoffId 串行受理、拒绝或撤销。先持久化拒绝，再确认。
-    // 撤销也写入拒绝记录，迟到的停止不再执行。确认丢失后巡检读取同一份记录。
+
+
     else if (worker and
       ((e=="cancelStop" and phase=="uncertain") or (e=="workerRejected" and Set("stopping","uncertain").contains(phase))))
       s.with("phase","cancelled")
     else if (phase=="cancelled" and (e=="rejected" or e=="patrol")) s.with("phase","abandoned")
-    // 受理仅表示禁止撤销。中断超时、已停掉部分子进程或单个 worker 退出都不证明整代退出。
-    // workerFinal 是原 worker 落盘的失败终态：相关操作均已结束、不会继续停止，并已核对原托管状态。
-    // 不修改后继文件，不授予新启动权。若没有这个结论，继续等待整代确证。
+
+
+
     else if (worker and not(s.backendDead) and e=="workerSave" and Set("accepted","handoff").contains(phase)) handoff(s)
     else if (worker and pending.contains(phase) and (e=="workerFinal" or e=="workerPartial")) {
       if (s.backendDead) stopped(s)
@@ -115,8 +115,8 @@ module takeoverLease {
     else if (phase=="accepted" and interrupted.contains(e))
       (if (s.backendDead) stopped(s) else s.with("phase","handoff"))
     else if (phase=="uncertain" and s.origin=="oldWorker" and e=="verifiedUnsubmitted") s.with("phase","abandoned")
-    // 提交后的错误可能只是回执丢失，只有明确拒绝才说明请求未被受理。
-    // 单独看到后台退出也要等正在执行的停止请求结束。中断后不重发，迟到确证只用于结算。
+
+
     else if (phase=="stopping" and interrupted.contains(e))
       (if (s.backendDead) stopped(s) else s.with("phase","uncertain"))
     else if (stopping.contains(phase) and e=="stopConfirmed")
@@ -129,7 +129,7 @@ module takeoverLease {
     else if (phase=="stopped" and (interrupted.contains(e) or (not(s.authorized) and e=="patrol"))) stopped(s)
     else if (e=="backendDead")
       { ...s,backendDead:true,phase:if (Set("reserved","armed").contains(phase)) "abandoned" else phase }
-    // 整代死亡后若核实本次从未写入交接文件，无需补造 handoff 或 stopped。
+
     else if (phase=="writePending" and e=="noHandoffFile" and s.record=="original") s.with("phase","abandoned")
     else if (phase=="writePending" and e=="writeStopped") { ...s,phase:"written",record:"stopped" }
     else if (Set("abandoned","written").contains(phase) and e=="patrol") finish(s)
@@ -138,27 +138,27 @@ module takeoverLease {
       else if (exclusive) stopped(s) else s.with("phase","abandoned")
     }
     else if (not(published.contains(phase))) s
-    // asserted 只记下原租约上的用户声明。保留原阶段、证据和成员资格，继续巡检。
-    // 本模型只处理精确退出证明。声明后另行核验静默期和副作用的路径单独建模。
+
+
     else if (e=="asserted" and not(displaced(s))) s.with("asserted",true)
     else if (e=="opaque") s.with("opaque",true)
-    // 旧版可能在 claim 前登记。撤权后的有效代次只做历史记录，不为当前成员激活端点。
+
     else if (e=="register" and exclusive and s.origin=="legacy" and phase=="ready") s.with("phase","earlyNative")
     else if (e=="claim" and unclaimed.contains(phase) and not(s.asserted)) {
       if (phase=="earlyNative") s.with("phase",if (s.authorized) "registered" else "passive")
       else if (s.authorized or s.origin=="legacy") s.with("phase","claimed")
       else s
     }
-    // 仍须保留核验过的原生代次，但声明本身不能让迟到回调激活端点。
+
     else if (e=="register" and exclusive and phase=="claimed")
       s.with("phase",if (s.authorized and not(s.asserted)) "registered" else "passive")
-    // noSpawn 为启动前精确回执。not_started 为有门且未放行时控制器已退。普通报告没有这两种证明。
-    // reboot 只覆盖已持久化且核对过的原启动域。远程后台死亡需要独立的原生代次证据。
+
+
     else if (phase=="ready" and (e=="noSpawn" or (e=="not_started" and s.origin!="legacy"))) finish(s)
-    // 远程观察仅保存本租约的退出证据，不创建前台端点，也不接管常驻后台。
+
     else if (e=="remoteProof" and not(exclusive) and phase=="claimed" and s.opaque and s.origin=="current")
       s.with("phase","remoteObserved")
-    // takeoverExit 另行核验唯一同组原生、入口及原生均退出和未失锚的空组。
+
     else if (e=="groupExited" and s.opaque and s.origin=="current" and groupEligible.contains(phase)) finish(s)
     else if ((e=="reboot" and s.boot) or (e=="exited" and launched.contains(phase) and not(s.opaque))) finish(s)
     else s
@@ -192,7 +192,7 @@ module takeoverLease {
       (Set("reserved","armed").contains(s.phase) and e=="backendDead") implies t.phase=="abandoned",
       (s.phase!="stopping" and t.phase=="stopping" and s.mode=="child") implies
         (s.phase=="armed" and e=="submit" and s.authorized),
-      // 原调用仍持有交接权。巡检可以报告停止进度，不能改变租约或提前归还。
+
       (stopping.contains(s.phase) and e=="patrol") implies t==s,
       (stopping.contains(s.phase) and e=="backendDead") implies (t.phase==s.phase and t.backendDead),
       (s.phase=="stopping" and interrupted.contains(e) and not(s.backendDead)) implies t.phase=="uncertain",
@@ -248,8 +248,8 @@ module takeoverLease {
       (s.settled) implies (t.settled and t.phase=="done"),
     }
   }
-  // 未发出启动许可的租约，重启后只需原后台的确证、交接落盘和一次成功巡检。
-  // 中断后的两种确证即使晚于重新巡检也不让旧操作重获发布权。
+
+
   pure def clean(s:Lease):Lease = advance(advance(s,"writeStopped"),"patrol")
   pure def progress(s:Lease):bool = {
     val lost=advance(s,"restart")
@@ -404,7 +404,7 @@ module takeoverLease {
   run remoteBootReplayTest = init.then(take("remote")).then(take("reserve")).then(take("publish"))
     .then(take("opaque")).then(take("claim")).then(take("exited")).then(take("reboot")).then(take("recover"))
     .expect(state.settled and not(state.backendDead or state.backendClosed or state.recovered))
-  // 旧窗口可能在入口回执前或后登记。撤权后两种顺序都只保留取证信息，声明阻止任何迟到的入口放行。
+
   run lateLegacyClaimTest = init.expect(tuples(Set("importLegacyChild","importLegacyAgy"),Set("revoke","successor")).forall(((k,e))=>{
     val old=advance(state,k)
     val lost=advance(old,e)

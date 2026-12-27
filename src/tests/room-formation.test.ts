@@ -483,6 +483,8 @@ test('Quint 原配对投递与限时扩员 '+name,async t=>{
       const status=formation.status(f.self);
       if(state.room)assert.equal(status,undefined,'升级后不再提示原配对');
       else{
+        assert.ok(status?.since!==undefined,event);
+        assert.equal(Date.now()-status.since>=300000,state.aged,event);
         const deadline=new Date(first.expires_at).toTimeString().slice(0,5);
         assert.match(status?.status_text?.zh??'',/发给「paired」.*自动组好房间/);
         assert.ok(status?.status_text?.zh.includes('最晚等到 '+deadline));
@@ -495,7 +497,13 @@ test('Quint 原配对投递与限时扩员 '+name,async t=>{
       if(saved.status==='expired')assert.match(view.status_text?.zh??'',/发给「paired」.*没有组好房间.*原配对照常可用/);
     }
     if(state.choice==='cancelled')assert.ok(['blocked','cancelled'].includes(saved.status),event);
-    assert.equal(f.store.rooms.deliveries(msg.id).length,1,event);
+    const copies=f.store.rooms.deliveries(msg.id);
+    assert.equal(copies.length,1,event);
+    const copy=copies[0]!;
+    const proof=copy.state==='contextObserved'?'observed':copy.state==='runtimeQueued'?'queued':
+      copy.state!=='unknown'?copy.state:f.store.rooms.isRetiredUnknown(copy,target.sessionId)?'retired':
+      f.store.pairOrigin(msg.id,target.id,copy)?'unknown':'unattributed';
+    assert.equal(proof,state.proof,event);
   }
   assert.equal(f.reservations.length,Number(steps.at(-1)!.state.joined));
   if(steps.at(-1)!.state.choice==='expired'&&formation.inspect(actor,first.plan_id).reason_code==='room_promotion_expired'){

@@ -4,7 +4,7 @@ import type {RoomMessage} from '../../shared/room-model.js';
 import {hookBudget,hookDeadline} from '../../shared/time-budget.js';
 import {AGY_HOOK_CLAIM_RESERVE_MS} from '../../hosts/agy/hook-bundle.js';
 import type {AgyMidturnRender,AgyRoomOriginal} from './agy-runtime.js';
-import {receivedRoomMessage} from './presentation.js';
+import {receivedRoomMessage,roomPresentation} from './presentation.js';
 import {liveRoomPayload} from './completion-tip.js';
 
 const MAX_BATCH=16;
@@ -37,24 +37,27 @@ export function renderAgyMidturn(store:Store,body:(message:RoomMessage)=>string,
   originals:readonly AgyRoomOriginal[],batchId:string,pendingCount?:number):AgyMidturnRender|undefined{
   const MIDTURN_LIMIT=65536;
 
-  const packet=(messages:unknown[])=>JSON.stringify({
+  const packet=(messages:unknown[],count=messages.length)=>JSON.stringify({
     midturn_batch:batchId,
     room_id:roomId,
     midturn:true,
     authority:'member_messages_only_no_tool_approval',
-    ...(pendingCount&&pendingCount>messages.length?{pickup_notice:agyPickupNotice(pendingCount-messages.length)}:{}),
+    ...(pendingCount&&pendingCount>count?{pickup_notice:agyPickupNotice(pendingCount-count)}:{}),
     messages,
   });
+  const presentation=roomPresentation(store,roomId);
   const packPrefix=(items:readonly AgyRoomOriginal[])=>{
     const rows:ReturnType<typeof receivedRoomMessage>[]=[];
     const selected:AgyRoomOriginal[]=[];
     const shortIds:string[]=[];
+    let rowBytes=0;
     for(const original of items){
 
       if(original.message.attachments.length)break;
-      const row=receivedRoomMessage(store,original.message,original.delivery,body(original.message),{shortMessageId:true,shortRefs:true});
-      const bytes=Buffer.byteLength(packet([...rows,row]));
-      if(bytes>MIDTURN_LIMIT)break;
+      const row=receivedRoomMessage(store,original.message,original.delivery,body(original.message),{shortMessageId:true,shortRefs:true,presentation});
+
+      rowBytes+=Buffer.byteLength(JSON.stringify(row))+(rows.length?1:0);
+      if(rowBytes+Buffer.byteLength(packet([],rows.length+1))>MIDTURN_LIMIT)break;
       rows.push(row);
       selected.push(original);
       shortIds.push(row.message_id);

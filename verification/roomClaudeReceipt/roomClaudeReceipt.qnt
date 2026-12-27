@@ -1,6 +1,6 @@
 module roomClaudeReceipt {
-  // 两个独立副本和一条随原文带出的通知。副本的尝试次数可以不同；
-  // 相同的信封令牌只定位签发清单，不能代替逐件核对领取次数和代次。
+
+
   type Copy = { phase:str, current:bool, author:bool, alert:bool }
   type Envelope = { a:Copy, b:Copy, source:str, route:bool, notice:str }
   pure val first = {phase:"sending",current:true,author:true,alert:false}
@@ -29,7 +29,7 @@ module roomClaudeReceipt {
     else if (e == "readB") { ...s,b:observe(s.b) }
     else if (e == "append" and s.route) { ...s,a:observe(s.a),b:observe(s.b),notice:"submitted" }
     else if (e == "reroute") { ...s,route:false }
-    // 当前原生接口只支持同一发信人，但每件是否应提醒仍独立核验。
+
     else if (e == "leave") { ...s,a:{ ...s.a,author:false,alert:false },b:{ ...s.b,author:false,alert:false } }
     else s
   pure val samples = tuples(openPhases.union(Set("refused","contextObserved","responded","expired","accepted","cancelled")),

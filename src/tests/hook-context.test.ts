@@ -13,6 +13,20 @@ import {writeMemberControls} from '../broker/member-control.js';
 import {overrideEnvironment} from './support/environment.js';
 import {WAKE_NOTICE} from '../types.js';
 
+test('工具回调保存权限失败时，模型和最近一次成功回调一起回滚',async t=>{
+  const {broker,store,x}=fixture(t);
+  const event={session_id:x.sessionId,hook_event_name:'PostToolUse',context_key:`${process.pid}:test:x`,model:'new-model',permission_mode:'never'};
+  const before=store.setting('lastHook');
+  const write=t.mock.method(store,'saveEndpoint',()=>{throw Error('权限写入失败');});
+  await assert.rejects(broker.dispatch('hook',event),/权限写入失败/);
+  assert.deepEqual(store.setting('lastHook'),before);
+  assert.equal(store.peer(x.id).model,x.model);
+  write.mock.restore();
+  await broker.dispatch('hook',event);
+  assert.equal(store.peer(x.id).model,event.model);
+  assert.equal(store.endpoint(x.id)?.codexPermission?.approval,'bypass');
+});
+
 test('自有 App Server 的离线重复会话不遮住原生 hook；真实活动歧义可见且告警限频',async t=>{
   const {broker,store,x,c}=fixture(t),key=`${process.pid}:test:${x.sessionId}`;
   const duplicate=store.register(registration('codex',x.sessionId!,{endpoint:{mode:'app-server',address:'unix://old-window',epoch:'old',pid:99999,procStart:'old-generation'}}));

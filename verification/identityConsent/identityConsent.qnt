@@ -1,11 +1,11 @@
-// 专用后台更换连接身份，同时留下未确认的唤醒、续跑或通知。
-// 一次实例跟踪一个成员资格和一个风险快照。异代回调永远指向旧实例，不能激活新实例。
-// hook 更新和身份切换共用外部命令，但展示的令牌、风险来源和可接受的提交相互隔离。
-// 精确证明只消除已匹配的单项。用户接受风险不确认原文送达，不产生重投。
-// 原生工作、队列、接管、权限等任何一项阻挡都撤销授权，关闭窗口不代表本人同意。
-// 停机之前丢失提交结果只能补证；已提交的接受记录跨重启保留，须核实原会话替代代次。
+
+
+
+
+
+
 module identityConsent {
-  // 同种唤醒可分属甲、乙两位发送人，同一发送人的多项请求只产生一次说明。
+
   type Hold = {phase:str, risk:Set[str], blocked:bool, origins:Set[str], retired:Set[str], notified:Set[str]}
   pure val risks = Set("wake","wakeB","continuation","notice")
   pure val initial = {phase:"waiting",risk:risks,blocked:false,origins:Set("A","B"),retired:Set(),notified:Set()}
@@ -17,7 +17,7 @@ module identityConsent {
   pure val events = risks.union(blockers).union(stale).union(replaced).union(uncertain)
     .union(Set("idle","observed","present","terminal","commit","signal","successor","verified","restored","newAttempt","handback","intact","beforeStop","abort","originLeft"))
   pure def submitted(s:Hold):bool = Set("submitted","replacing").contains(s.phase)
-  // automatic 仅把空风险交回 membershipIdentity 的正常预检，绝不直接授权停止。
+
   pure def finalPhase(s:Hold):bool = Set("cleared","superseded","accepted","automatic").contains(s.phase)
   pure def inFlight(s:Hold):bool = Set("committing","interrupted").contains(s.phase)
   pure def revoke(s:Hold):Hold = s.with("phase",if(inFlight(s)) "interrupted" else "waiting")
@@ -26,7 +26,7 @@ module identityConsent {
     else if(replaced.contains(e)) s.with("phase","superseded")
     else if(e=="originLeft") s.with("origins",s.origins.exclude(Set("B")))
     else if(submitted(s)) {
-      // 本次停止产生的可追溯替代端点先登记，核验原会话及订阅后才回收旧预约。
+
       if(e=="successor") s.with("phase","replacing")
       else if(e=="verified" and s.phase=="replacing") s.with("phase","accepted").with("retired",s.risk)
         .with("notified",s.risk.map(sender).intersect(s.origins))

@@ -7,7 +7,7 @@ import type {Peer} from '../../types.js';
 import {redactDiagnosticText} from '../../shared/diagnostic-redaction.js';
 import {DELIVERY_GRACE_MS,FLAP_MS,deliveryOverdue,dependencyTimed,issueTier,type PairIssue} from '../pairing/pair-anomalies.js';
 import {providerPauseFact,type ProviderPause} from './provider-pause.js';
-import {pauseText,roomHealthText} from './group-health-text.js';
+import {openingFailureText,pauseText,roomHealthText} from './group-health-text.js';
 import type {CooperationTips} from '../delivery/cooperation-tips.js';
 import {projectBusyReplies} from './room-busy.js';
 import type {DeliveryHealth} from './delivery.js';
@@ -56,7 +56,12 @@ export function currentTerminalNotices(store:Store,peer:Peer,roomId:string,membe
     if(current?.groupId!==roomId||current.scope!==notice.effect.subject||
       !current.notices.some(row=>row.id===notice.id&&row.target===peer.id&&row.scope===scope&&row.fact===notice.factKey))continue;
     const failed=notice.kind!.endsWith(':turn_failed');
-    const image=failed&&subject.host==='codex'&&current.issues.find(issue=>issue.kind==='turn_failed'&&issue.factKey===notice.factKey)?.codexImage;
+    const failure=failed?current.issues.find(issue=>issue.kind==='turn_failed'&&issue.factKey===notice.factKey):undefined;
+    if(subject.host==='agy'&&failure?.openingFailure){
+      result.set(notice.id,{subject,failed,body:'nxbridge: member '+subject.id+' '+openingFailureText});
+      continue;
+    }
+    const image=subject.host==='codex'&&failure?.codexImage;
     if(image){
       result.set(notice.id,{subject,failed,body:'nxbridge: member '+subject.id+' stopped. '+codexImageNotice(image==='paused')});
       continue;

@@ -9,7 +9,7 @@ import {roomWakeWork} from '../broker/rooms/wake-policy.js';
 import {RoomRuntime,type RoomReceiveResult as Packet,type RoomRuntimePorts} from '../broker/rooms/runtime.js';
 import type {RoomServices} from '../broker/rooms/services.js';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
-import {agyPickupReceipt} from '../hosts/agy/pickup-receipt.js';
+import {AGY_PICKUP_BYTES,agyPickupReceipt} from '../hosts/agy/pickup-receipt.js';
 import {codexToolOutputReceipts} from '../hosts/codex/codex-history.js';
 import type {DeliveryMessage} from '../hosts/host-contract.js';
 import {MOD_REVISION} from '../mod-revision.js';
@@ -236,6 +236,31 @@ test('Gemini 轮中与取件保留领取证据，临界预算省略提示，不�
   const ids=[first.id,next.id],steps=new Map([[token.id,{step:4,messages:ids}]]);
   assert.deepEqual(agyPickupReceipt(JSON.stringify(result),4,steps),{batchId:token.id,shortIds:ids});
   assert.equal(pickup(g,'mcp:4').messages[0]!.tip,undefined);
+});
+
+test('Gemini 按取件结果的 UTF-8 字节分批，超额原文等下一步，原调用不重复认领',t=>{
+  const body=t.mock.fn((message:RoomMessage)=>message.body);
+  const {g,c,send,copy,pickup}=setup(t,{body});
+  const originals=Array.from({length:18},(_,i)=>send(c,g,{body:i+'中"\n'.repeat(235)}));
+  const first=pickup(g,'mcp:1');
+  assert.ok(first.messages.length>1&&first.messages.length<16);
+  assert.ok(Buffer.byteLength(JSON.stringify(first))<=AGY_PICKUP_BYTES);
+  assert.deepEqual(pickup(g,'mcp:1'),first);
+  const count=first.messages.length;
+  assert.equal(body.mock.callCount(),count+1,'只试读第一条装不下的原文');
+  assert.deepEqual(first.messages.map(m=>m.message),originals.slice(0,count).map(m=>m.body));
+  assert.ok(originals.slice(count).every(m=>copy(m,g).attempts===0));
+  const next=pickup(g,'mcp:2');
+  assert.equal(next.messages[0]!.message_id,originals[count]!.id);
+  assert.ok(originals.every(m=>copy(m,g).attempts<=1));
+});
+
+test('Gemini 单条超过合批预算时完整领取，下一条保留到下一步',t=>{
+  const {g,c,send,copy,pickup}=setup(t);
+  const large=send(c,g,{body:'中'.repeat(AGY_PICKUP_BYTES/3)}),later=send(c,g);
+  assert.deepEqual(pickup(g,'mcp:1').messages.map(row=>row.message),[large.body]);
+  assert.equal(copy(later,g).attempts,0);
+  assert.equal(pickup(g,'mcp:2').room_receipt?.anchor,later.id);
 });
 
 test('Gemini ACP 仅在当前原文附提示，不对上下文中已经读过的结案重复提示',async t=>{

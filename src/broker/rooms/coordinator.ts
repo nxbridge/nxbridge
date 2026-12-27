@@ -482,7 +482,7 @@ export class RoomCoordinator {
         if(resolved.status==='ambiguous')throw ambiguousMessageError('ambiguous_reply',reference,resolved.candidates);
         throw new BridgeError('message_unavailable','消息不属于当前成员已发布的房间历史。');
       })
-      :this.store.rooms.history(room.id,input).filter(message=>this.store.rooms.recoveryMessage(room.id,member.id,message.id));
+      :this.store.rooms.history(room.id,input).filter(message=>this.store.rooms.visibleMessage(room.id,member.id,message.id));
     const ledger=this.store.rooms;
     return{room_id:room.id,messages:visible.map(message=>({...message,body:this.ports.readBody?.(message)??message.body,
       deliveries:ledger.deliveries(message.id).map(delivery=>{

@@ -2,6 +2,7 @@ import {lstat,opendir,realpath} from 'node:fs/promises';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import type {AgyTranscriptRoot} from '../../hosts/agy/contracts.js';
+import {samePinnedDirectory} from '../../hosts/agy/hook-bundle.js';
 import {agyHolderExited} from '../../hosts/agy/holder-process-record.js';
 import {AgyRuntimeRecords,decodeTranscriptRoot,type AgyRuntimeRecord} from '../../hosts/agy/runtime-record.js';
 import {ownedProcessState} from '../../process/process-stop.js';
@@ -65,7 +66,7 @@ async function stores(root:AgyTranscriptRoot,at:number){
   if(!path.isAbsolute(rawRoot)||!path.isAbsolute(realRoot)||!root.ino||root.dev===undefined||
     path.relative(realRoot,await realpath(rawRoot)))return;
   const home=await lstat(realRoot,{bigint:true});
-  if(!home.isDirectory()||home.ino!==root.ino||home.dev!==root.dev)return;
+  if(!home.isDirectory()||!samePinnedDirectory(root,home))return;
   const result=[];
   for(const name of ['brain','conversations']){
     const directory=path.join(realRoot,name),info=await lstat(directory,{bigint:true});

@@ -1,7 +1,7 @@
 module roomNoticeRetry {
-  // 一位收件人的一条被动提醒。只计当前完成边界内的领取，跨边界的在途回执仍归原尝试。
-  // A 到 D 为同一资格下按原生顺序编号的根轮次，流错误、等待与换票本身都不是终态。
-  // Claude 用原生序号，Codex 用已核验的开轮事件，Gemini 用真实调用票据或原件批次。
+
+
+
   type Retry = { phase:str, offers:int, latest:int, busy:bool }
   pure val initRetry = {phase:"pending",offers:0,latest:0,busy:false}
   pure val skip = Set("other","oldReceipt","ready","timer","approval","streamError","retained")
@@ -14,7 +14,7 @@ module roomNoticeRetry {
   pure def ends(e:str): bool = Set("endA","endB","endC","endD").contains(e)
   pure def held(s:Retry): bool = s.phase == "pending" and s.offers == 2
   pure def available(s:Retry): bool = s.phase == "pending" and not(held(s))
-  // restart 时已经失去原持有端证明。保有同一在途尝试的交接为 retained，仍待原回执。
+
   pure def nextOf(s:Retry,e:str): Retry =
     if (begins(e) and turn(e) > s.latest) { ...s,latest:turn(e),busy:true }
     else if (ends(e) and s.busy and turn(e) == s.latest) { ...s,busy:false,offers:0 }
@@ -76,7 +76,7 @@ module roomNoticeRetry {
     .then(take("unsent")).then(take("startB")).then(take("endB")).then(take("claim")).expect(not(state.available or state.claimed))
   run crashReplayTest = init.then(take("startA")).then(take("claim")).then(take("endA")).then(take("restart"))
     .then(take("unsent")).then(take("claim")).expect(not(state.available or state.claimed))
-  // invalidate 撤销旧票据（如停用再开启或换线）。新身份和旧终态不能拼成完成证明。
+
   run invalidationReplayTest = init.then(take("claim")).then(take("unsent")).then(take("claim")).then(take("unsent"))
     .then(take("startA")).then(take("invalidate")).then(take("endA")).expect(state.held)
     .then(take("startB")).expect(state.held).then(take("endB")).expect(state.available)

@@ -1,8 +1,8 @@
 module roomCodexSubscriptions {
-  // 跟踪一条 App Server 线程。初始为用户房间根窗口或分叉，已有物理订阅，运行时零卸载延迟。
-  // poll 是普通巡检，selector 是已核验退出但没有会话 ID，exit 是明确会话退出。
-  // 三者只启动检查。idle、busy、waiting、unloaded 是随后返回的原生读取结果，unverified 表示读取没能确认。
-  // read 和 unsubscribe 只记录本步的原生请求。fenced、closed 分别表示当前窗口等待退出核验、路由已关闭。
+
+
+
+
   type Frame = {read:bool,unsubscribe:bool,fenced:bool,closed:bool}
   type Fact = {seat:str,kind:str}
   type Window = {target:str,pair:bool,legacy:bool,attached:bool,route:str,fence:str,probe:str,opening:int,newer:str,
@@ -16,11 +16,12 @@ module roomCodexSubscriptions {
   pure val controls = Set("stopped","takeover","controlBlocked","preparing","restarting","retiring")
   pure val gates = Set("paused","memberPaused","disabled","enabled")
 
-  // accepted 是主动任务。copies 只计本次任期已经放出、可领取且未被先前唤醒覆盖的旁听副本。
-  // 这里按默认门槛取边界，条数饱和到 7，时间取最老一件的实际等待。分批覆盖和退票另见 roomWake。
-  // duty 是自己已读、尚欠答的原件。ask 和 answer 为仍有效问题的两端，wake 已通过可见性及唤醒准入。
-  // inject 和 continuation 是当前线程、端点和资格下仍在核验的直接投递，不能由孤立的 unknown 推出。
+
+
+
+
   pure val inbound = Set("accepted","sending","runtimeQueued")
+  pure val phases = inbound.union(Set("unknown","held"))
   pure val obligations = Set("duty","ask","answer")
   pure val signals = Set("wake","inject","continuation")
   pure val ignored = Set("deferred","held","unknown","progress","passiveNotice",
@@ -38,21 +39,21 @@ module roomCodexSubscriptions {
     else s.gate=="enabled" and
       (s.work.exists(f=>f.seat=="current" and (inbound.contains(f.kind) or obligations.contains(f.kind) or signals.contains(f.kind)))
        or (s.copies>0 and (s.copies>=7 or s.ageMs>=1800000)))
-  // 旧配对无编号退出仍按原有未暂停的 accepted 判定。房间用同一份本成员工作阻止退出期间反向唤醒。
+
   pure def fenceNeeded(s:Window):bool = s.attached or
     (if (s.pair) s.gate!="paused" and s.work.contains({seat:"current",kind:"accepted"}) else pending(s))
   pure def permitted(s:Window):bool = s.opening==0 and s.target=="user" and s.control=="free" and s.route!="closed" and
     (s.route=="old" or s.fence!="none" or not(s.approval or pending(s)))
 
-  // 新窗口正在登记时，旧窗口退出不能重新设门禁。其余退出先设门禁，再与在途检查合并。
+
   pure def begin(s:Window,e:str):Window = {
     val mark = s.opening==0 and (e=="exit" or (e=="selector" and not(s.legacy) and fenceNeeded(s)))
     val t = if (mark and s.target=="user" and s.route=="current") { ...s,fence:"closing" } else s
     if (t.probe=="none" and permitted(t)) { ...t,probe:if (t.fence=="none") "normal" else "closing" }
     else t
   }
-  // thread/read 期间工作、审批、归属都可能改变。新会话不能承接原检查，下一次才可清理旧订阅。
-  // waiting 表示原生仍在等审批或输入，只有从退出路径开始的检查可退订。真正 busy 一律保留。
+
+
   pure def finish(s:Window,e:str):Window = {
     val t = { ...s,probe:"none",newer:"none" }
     if (s.probe=="none" or s.probe=="stale" or not(permitted(s)) or e=="busy" or e=="unverified" or
@@ -61,7 +62,7 @@ module roomCodexSubscriptions {
         (e=="waiting" and (s.probe!="closing" or not(s.attached)))) t
     else if (s.route=="old") { ...t,attached:false }
     else if (e=="unloaded" or e=="missing" or (s.legacy and s.fence!="none")) { ...t,attached:false,route:"closed",fence:"none" }
-    // 零延迟后台退订成功后还要再读一次，仍加载且空闲才证明有另一个客户端。
+
     else if (s.fence=="none" or (s.fence=="released" and not(s.attached) and e=="idle"))
       { ...t,attached:false,fence:"none" }
     else { ...t,attached:false,fence:"released" }
@@ -69,14 +70,14 @@ module roomCodexSubscriptions {
   pure def advance(s:Window,e:str):Window =
     if (checks.contains(e)) begin(s,e)
     else if (results.contains(e) or e=="missing") finish(s,e)
-    // 同一连接上晚于读取的加载、等待或忙碌事件，使旧的未加载结论失效。
+
     else if (nativeEvents.contains(e) and s.probe!="none") { ...s,newer:e }
-    // 登记从首次异步等待前开始。重入时，先完成的一次不能替其余登记释放保护。
+
     else if (e=="opening") { ...s,opening:s.opening+1,fence:"none",probe:if (s.probe=="none") "none" else "stale" }
     else if (e=="registered" and s.opening>0) { ...s,opening:s.opening-1 }
-    // 单条主动原文每次只保留一个状态。即使结果转为不明，独立注入预约仍须单独结清。
-    else if (inbound.contains(e) or e=="unknown")
-      addFact({ ...s,work:s.work.filter(f=>f.seat!="current" or not(inbound.contains(f.kind) or f.kind=="unknown")) },"current",e)
+
+    else if (phases.contains(e))
+      addFact({ ...s,work:s.work.filter(f=>f.seat!="current" or not(phases.contains(f.kind))) },"current",e)
     else if (facts.contains(e)) addFact(s,"current",e)
     else if (e=="other") addFact(s,"other","accepted")
     else if (e=="passive" and s.copies<7) { ...s,copies:s.copies+1 }
@@ -92,8 +93,8 @@ module roomCodexSubscriptions {
     else if (e=="pair" or e=="promote") { ...s,pair:e=="pair" }
     else if (e=="legacy") { ...s,legacy:true }
     else if (e=="detached") { ...s,attached:false }
-    // move 同一会话换地址。snapshot 仅订阅快照旧，地址和会话仍匹配，沿用当前路由。
-    // rebind 同址换代，reconnect 换物理连接。旧读取都不能替新连接退订或关闭它的路由。
+
+
     else if (e=="reconnect") { ...s,probe:if (s.probe=="none") "none" else "stale" }
     else if (Set("switch","move","open","rebind").contains(e)) { ...s,route:if (e=="switch" or e=="move") "old" else "current",
       probe:if (s.probe=="none") "none" else "stale",fence:"none" }
@@ -113,7 +114,7 @@ module roomCodexSubscriptions {
   }
   action step = { nondet e=events.oneOf() take(e) }
 
-  // 每项证据分别检查在巡检前、读取中到达及无订阅的选择器退出。没有工作时须能真正退订。
+
   run scopeTest = init.expect(tuples(facts,Set("current","other","former"),gates).forall(((k,m,g))=>{
     val s = addFact({ ...initial,gate:g },m,k)
     val hold = g=="enabled" and m=="current" and not(ignored.contains(k))
@@ -170,7 +171,7 @@ module roomCodexSubscriptions {
       finish(begin({ ...s,legacy:true },"exit"),"idle").route=="closed",
     }
   }))
-  // 无编号退出和在途巡检合并。退出门禁立即生效，原读取不获得在审批中退订的权限。
+
   run overlapTest = init.expect({
     val reading = addFact(begin(initial,"poll"),"current","accepted")
     val marked = begin(reading,"selector")
@@ -182,7 +183,7 @@ module roomCodexSubscriptions {
       finish(advance(marked,"open"),"unloaded").route=="current",
     }
   })
-  // missing 是 thread/read 以明确的 -32600 回复未加载。与返回 notLoaded 共用异步门禁。
+
   run ownerTest = init.expect(checks.forall(e=>{
     val reading = begin(initial,e)
     val released = finish(begin(initial,"exit"),"idle")
@@ -222,7 +223,7 @@ module roomCodexSubscriptions {
     }
   }))
 
-  // settle 为结清当前工作。detached 保留打开的连接及用户路由，nxbridge 此时没有物理订阅。
+
   run reloadedReplayTest = init.then(take("poll")).then(take("nativeReady")).then(take("unloaded"))
     .expect(not(state.closed)).then(take("exit")).then(take("nativeWaiting")).then(take("missing"))
     .expect(state.fenced and not(state.closed)).then(take("poll")).then(take("idle")).expect(state.unsubscribe)
@@ -237,6 +238,10 @@ module roomCodexSubscriptions {
   run deliveryReplayTest = init.then(take("accepted")).then(take("sending")).then(take("poll")).expect(not(state.read))
     .then(take("runtimeQueued")).then(take("poll")).expect(not(state.read))
     .then(take("settle")).then(take("poll")).expect(state.read).then(take("idle")).expect(state.unsubscribe)
+
+  run heldReplayTest = init.then(take("accepted")).then(take("sending")).then(take("held"))
+    .then(take("poll")).expect(state.read).then(take("nativeBusy")).then(take("idle")).expect(not(state.unsubscribe))
+    .then(take("poll")).then(take("nativeReady")).then(take("idle")).expect(state.unsubscribe)
   run countReplayTest = init.then(take("passive")).then(take("passive")).then(take("passive"))
     .then(take("passive")).then(take("passive")).then(take("passive")).then(take("poll")).expect(state.read)
     .then(take("passive")).then(take("idle")).expect(not(state.unsubscribe)).then(take("poll")).expect(not(state.read))

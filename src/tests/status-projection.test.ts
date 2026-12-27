@@ -56,6 +56,15 @@ test('原后台迟到写入只折叠派生的恢复故障，独立窗口冲突�
   assert.deepEqual(rows('legacy:c','legacy_takeover_unverified'),['legacy_takeover_unverified','takeover_wait']);
 });
 
+test('已到期的接管等待优先于尚未分类的用户诊断',()=>{
+  const wait={reason:'missing',since:1,domain:'Linux'} as const;
+  const member={member_id:'c',name:'Codex',address:'codex',host:'codex',state:'ready',enabled:true,takeover_wait:wait} as const;
+  const {problems,status_bar}=projectStatus({members:[member],
+    systemProblems:[{owner:'user',code:'other',zh:'其他提示',en:'Other issue'}]},300001);
+  assert.deepEqual(problems.map(row=>row.code),['takeover_wait','other']);
+  assert.ok(status_bar.user?.includes(problems[0]!.zh));
+});
+
 test('Codex 拒图提示仅在同轮图片已结算后说明暂停，收件窗口无法唤醒时保留安全步骤',()=>{
   const receiver={member_id:'c',host:'claude',name:'Claude',address:'claude',state:'ready',enabled:true} as const;
   const member={member_id:'x',name:'Codex',address:'codex',host:'codex',owner:'nxbridge',state:'ready',enabled:true,

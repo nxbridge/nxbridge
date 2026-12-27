@@ -1,8 +1,8 @@
-// 旧式双人配对里的 Codex 尚未登记，创建与消息投递是两次独立的提交。
-// ticket 区分原生提交记录和普通启动失败。accepted 表示投递账本仍允许派送的原文。
-// 只跟踪一个预约。撤销后重新授权属于下一轮，旧回调始终无效。进展假定巡检继续且最终取得退出证据。
-// exit 只接受适配器确认的原代次退出，或预约明确绑定的同代容器退出回执。
-// unproved 是未能绑定代次的待核验标记，不能凭无关的退出回执恢复。新证据从下一轮核验开始。
+
+
+
+
+
 module pairCreation {
   type State = {ticket:str, mail:str, phase:str}
   pure val initial = {ticket:"none",mail:"none",phase:"idle"}
@@ -25,7 +25,9 @@ module pairCreation {
     }
     else if (s.phase=="waiting" and e=="elapsed") s.with("phase","ready")
     else if (s.phase=="confirmed" and e=="submit") s.with("phase","launched")
-    else if (s.phase=="confirmed" and Set("tighten","withdraw").contains(e)) s.with("phase","cancelled")
+
+    else if (s.phase=="confirmed" and e=="withdraw") s.with("mail","unknown").with("phase","cancelled")
+    else if (s.phase=="confirmed" and e=="tighten") s.with("phase","cancelled")
     else s
   }
   pure def safe(s:State,e:str):bool = {
@@ -35,7 +37,7 @@ module pairCreation {
       (s.phase=="ready" and e=="patrol") implies ((t.phase=="checking")==not(Set("unsubmitted","missing","unproved").contains(s.ticket))),
       (s.phase=="ready" and s.ticket=="unproved" and e=="patrol") implies t.phase=="waiting",
       (s.ticket=="unproved") implies not(Set("confirmed","cleared","launched").contains(t.phase)),
-      (Set("ready","waiting","checking").contains(s.phase) and e=="withdraw") implies t.mail=="unknown",
+      (Set("ready","waiting","checking","confirmed").contains(s.phase) and e=="withdraw") implies t.mail=="unknown",
       (Set("ready","checking","waiting").contains(s.phase) and invalidations.contains(e)) implies t.phase=="revoked",
       (s.phase=="checking" and e=="hold") implies t.phase=="waiting",
       (s.phase=="waiting" and e!="elapsed") implies t.phase!="checking",
@@ -84,6 +86,7 @@ module pairCreation {
   run waitingReplayTest = init.then(take("failed")).then(take("patrol")).then(take("hold"))
     .then(take("disable")).then(take("elapsed")).then(take("patrol"))
   run withdrawnReplayTest = init.then(take("failed")).then(take("patrol")).then(take("withdraw")).then(take("exit"))
+  run lateWithdrawalReplayTest = init.then(take("failed")).then(take("patrol")).then(take("exit")).then(take("withdraw")).then(take("submit"))
   run permissionReplayTest = init.then(take("failed")).then(take("patrol")).then(take("exit")).then(take("tighten")).then(take("submit"))
   run cancelledReplayTest = init.then(take("failed")).then(take("patrol")).then(take("exit")).then(take("pause")).then(take("submit"))
 }

@@ -1,5 +1,5 @@
 {
-  "specHash": "07d23aa8a9ec518b272a56736672febd4d9f63e83824a1bd5d4b8fb517b8a23b",
+  "specHash": "227e630a1de151c43cb349494c14e5781734522af76442bac59f47b3801716ac",
   "runs": {
     "asserted": [
       {
@@ -2442,6 +2442,27 @@
         }
       },
       {
+        "event": "reconnect",
+        "state": {
+          "asserted": false,
+          "enabled": true,
+          "file": "none",
+          "follow": "none",
+          "history": true,
+          "marker": "none",
+          "mode": "adopted",
+          "native": false,
+          "offline": false,
+          "owner": "managed",
+          "paused": false,
+          "phase": "done",
+          "releasePending": false,
+          "seat": "room",
+          "target": "original",
+          "writer": "enqueued"
+        }
+      },
+      {
         "event": "ordered",
         "state": {
           "asserted": false,
@@ -2452,7 +2473,7 @@
           "marker": "none",
           "mode": "adopted",
           "native": false,
-          "offline": true,
+          "offline": false,
           "owner": "managed",
           "paused": false,
           "phase": "done",
@@ -2473,7 +2494,7 @@
           "marker": "none",
           "mode": "adopted",
           "native": false,
-          "offline": true,
+          "offline": false,
           "owner": "managed",
           "paused": false,
           "phase": "done",
@@ -2494,7 +2515,7 @@
           "marker": "none",
           "mode": "adopted",
           "native": false,
-          "offline": true,
+          "offline": false,
           "owner": "managed",
           "paused": false,
           "phase": "done",
@@ -2515,7 +2536,7 @@
           "marker": "none",
           "mode": "adopted",
           "native": false,
-          "offline": true,
+          "offline": false,
           "owner": "managed",
           "paused": false,
           "phase": "done",
@@ -2536,7 +2557,7 @@
           "marker": "none",
           "mode": "adopted",
           "native": false,
-          "offline": true,
+          "offline": false,
           "owner": "managed",
           "paused": false,
           "phase": "done",
@@ -2557,7 +2578,7 @@
           "marker": "none",
           "mode": "adopted",
           "native": false,
-          "offline": true,
+          "offline": false,
           "owner": "managed",
           "paused": false,
           "phase": "done",
@@ -2578,7 +2599,7 @@
           "marker": "none",
           "mode": "adopted",
           "native": false,
-          "offline": true,
+          "offline": false,
           "owner": "managed",
           "paused": false,
           "phase": "done",

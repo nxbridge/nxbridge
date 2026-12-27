@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import {appendFileSync,copyFileSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import fs,{appendFileSync,copyFileSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import path from 'node:path';
 import test,{type TestContext} from 'node:test';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
@@ -12,6 +14,7 @@ import {sessionProfileOptions} from '../hosts/agy/protocol.js';
 import type {Peer} from '../types.js';
 import {temporaryDirectory} from './support/temporary.js';
 import {processIdentity} from '../process/process.js';
+import {currentWindowScope,prepareWindowScope} from '../process/window-scope.js';
 
 const fakeAcp=String.raw`
 import {createInterface} from 'node:readline';
@@ -223,6 +226,64 @@ test('AGY 不确定的创建和不同工作目录不会被新命令覆盖',async
   assert.deepEqual(records.get(f.input.scope),saved);
   records.set({...saved,phase:'closed',sessionId:'old',cwd:path.join(f.home,'other')});
   await assert.rejects(f.adapter.openOwned({...f.input,intent:'resume',expectedSessionId:'old'}),{code:'agy_open_conflict'});
+});
+
+test('Linux 重启换设备后只恢复相同目录的原会话，握手失败也能继续恢复',{skip:process.platform!=='linux'},async t=>{
+  const f=fixture(t),records=new AgyRuntimeRecords(f.home),{scope}=f.input;
+  const root=path.join(f.home,'.gemini','antigravity-cli');
+  mkdirSync(root,{recursive:true});
+  const first=await f.adapter.openOwned(f.input);
+  await f.adapter.closeOwned(first.route);
+  const old=records.get(scope)!,pin=old.transcriptRoot!;
+  if(!pin.birthtimeNs||!pin.boot?.bootId){t.skip('系统不能提供目录创建时间或启动代次');return;}
+  const previous={...pin,dev:String(BigInt(pin.dev!)+1n)};
+  const rebooted={...previous,boot:{...pin.boot,bootId:randomUUID()}};
+  const resume={...f.input,intent:'resume' as const,expectedSessionId:first.route.sessionId};
+  for(const transcriptRoot of [previous,{...rebooted,ino:'0'},{...rebooted,birthtimeNs:'1'},
+    {...rebooted,boot:{...rebooted.boot,machine:'0'.repeat(64)}}]){
+    records.set({...old,transcriptRoot});
+    await assert.rejects(f.adapter.openOwned(resume),{code:'agy_open_conflict'});
+  }
+  records.set({...old,transcriptRoot:rebooted});
+  await assert.rejects(f.adapter.openOwned({...resume,prefix:[f.script,f.log,'stderr-auth']}),{code:'agy_login_required'});
+  assert.deepEqual(records.get(scope)?.transcriptRoot,pin);
+  const opened=await f.adapter.openOwned(resume);
+  assert.equal(opened.route.sessionId,first.route.sessionId);
+  assert.deepEqual(f.requests().filter(x=>['session/resume','session/new'].includes(x.method)).map(x=>x.method),['session/new','session/resume']);
+  await f.adapter.closeOwned(opened.route);
+});
+
+test('WSL 旧版归属只迁移启动前已存在的原会话，解除启动隔离保留证据',{skip:process.platform!=='linux'},async t=>{
+  await prepareWindowScope();
+  if(currentWindowScope()?.domain!=='wsl2'){t.skip('只在 WSL2 根盘上迁移旧版记录');return;}
+  const f=fixture(t),records=new AgyRuntimeRecords(f.home),{scope}=f.input,sid=randomUUID();
+  const root=path.join(f.home,'.gemini','antigravity-cli');
+  mkdirSync(path.join(root,'brain',sid),{recursive:true});
+  mkdirSync(path.join(root,'conversations'));
+  writeFileSync(path.join(root,'conversations',sid+'.db'),'');
+  const pin=pinAgyTranscriptRoot(root);
+  if(!pin.birthtimeNs||pin.dev!==fs.statSync('/',{bigint:true}).dev){t.skip('临时目录缺少 WSL 根盘证据');return;}
+  const processId={pid:2_000_000_000,startedAt:'1'};
+  const record={version:1 as const,ownerMode:'acp' as const,scope,generation:'old',sessionId:sid,phase:'closed' as const,
+    cwd:f.home,executable:process.execPath,process:processId,startFence:{generation:'pending',process:processId},
+    transcriptRoot:{rawRoot:root,realRoot:root,dev:String(pin.dev+1n),ino:String(pin.ino)}};
+  records.set(record);
+  assert.equal(records.matchTranscriptRoot(record,pin),undefined,'同一次启动期间不能忽略设备号');
+
+  const read=fs.readFileSync;
+  const boot=t.mock.method(fs,'readFileSync',((name:fs.PathOrFileDescriptor,...args:any[])=>
+    name==='/proc/stat'?'btime '+(Math.floor(Date.now()/1000)+1):Reflect.apply(read,fs,[name,...args])) as typeof read);
+  syncBuiltinESMExports();
+  try{
+    assert.equal(records.matchTranscriptRoot({...record,sessionId:randomUUID()},pin),undefined);
+    assert.equal(records.matchTranscriptRoot(record,pin),'remounted');
+    assert.equal(await f.adapter.previousProcessState(scope),'dead');
+  }finally{boot.mock.restore();syncBuiltinESMExports();}
+  const migrated=records.get(scope)!;
+  assert.equal(migrated.startFence,undefined);
+  assert.equal(migrated.sessionId,sid);
+  assert.equal(migrated.transcriptRoot?.boot?.bootId,currentWindowScope()?.bootId);
+  assert.equal(records.matchTranscriptRoot(migrated,pin),'same');
 });
 
 test('AGY 创建回执同步落盘失败立即拒绝打开，收尾保留原 SID，后续只恢复',async t=>{

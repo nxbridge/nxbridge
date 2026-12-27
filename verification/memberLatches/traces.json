@@ -1,5 +1,5 @@
 {
-  "specHash": "e3f4ade8fffa98883c95f50d0181055d21c2632f9d12dfe19983213955ffc065",
+  "specHash": "34f378c84214bcfcba478c65e1b95c629732c3d9784010221c52e68cc1f9c6a3",
   "runs": {
     "ack": [
       {
@@ -881,7 +881,7 @@
           "kind": "room",
           "member": 1,
           "owner": "nxbridge",
-          "peer": "ready",
+          "peer": "offline",
           "reason": "",
           "requested": 1,
           "retry": false,
@@ -899,7 +899,7 @@
           "kind": "room",
           "member": 1,
           "owner": "nxbridge",
-          "peer": "ready",
+          "peer": "offline",
           "reason": "",
           "requested": 1,
           "retry": false,
@@ -917,7 +917,7 @@
           "kind": "room",
           "member": 1,
           "owner": "nxbridge",
-          "peer": "ready",
+          "peer": "offline",
           "reason": "",
           "requested": 1,
           "retry": false,
@@ -935,7 +935,7 @@
           "kind": "room",
           "member": 1,
           "owner": "nxbridge",
-          "peer": "ready",
+          "peer": "offline",
           "reason": "",
           "requested": 1,
           "retry": false,
@@ -953,7 +953,7 @@
           "kind": "room",
           "member": 1,
           "owner": "nxbridge",
-          "peer": "ready",
+          "peer": "offline",
           "reason": "",
           "requested": 1,
           "retry": false,

@@ -182,6 +182,7 @@ for(const [name,trace] of modelTraces<View>('codexTurnRecovery'))test('Codex 轮
         }
         break;
       case 'accepted':f.accepted();await pending;pending=undefined;break;
+      case 'notSent':f.notSent();await pending;pending=undefined;break;
       case 'failed503':f.end('failed',error503);f.advance(30000);await f.patrol();break;
       case 'done':f.end('completed');f.advance(30000);await f.patrol();break;
       default:assert.fail('没有对应的生产操作 '+event);

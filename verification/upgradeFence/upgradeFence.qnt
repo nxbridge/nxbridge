@@ -1,13 +1,13 @@
-// 旧协调器的一次升级意图。身份只看已核验的目标构建和创建时间。
-// 一个 tick 代表半段单调时限。sealing 指房间排空阶段，进入全局封存后本模型终止。
-// 投递、回执与成员活动由房间运行时持有；这里只限制能否派发新工作。
+
+
+
 module upgradeFence {
   type Fence = { phase: str, left: int, a: bool, b: bool, other: bool, sealing: bool }
   pure val initial = { phase: "fresh", left: 0, a: false, b: false, other: false, sealing: false }
   pure val events = Set("seal","abort","tick","poll","work","settle","workB","settleB","receipt","rpc","reply","cancel","replace","commit","defer","unreadable")
   pure def held(s: Fence): bool = s.left > 0
   pure def busy(s: Fence): bool = s.a or s.b or s.other
-  // ping 可在全局封存已经接管放行权后读取。到期只影响报告，不能放行房间。
+
   pure def probe(s:Fence,expired:bool):(Fence,bool) = (s,held(s) and not(expired))
   pure def canPrepare(s:Fence):bool = s.phase=="fresh" or held(s) or not(busy(s))
   pure def finished(s: Fence): Fence = s.with("phase","sealed").with("left",0).with("sealing",false)
@@ -18,12 +18,12 @@ module upgradeFence {
     if (s.phase == "sealed") s
     else if (e == "replace") initial.with("a",s.a).with("b",s.b).with("other",s.other)
     else if (e == "cancel") s.with("phase","ended").with("left",0).with("sealing",false)
-    // 读不到待办不代表取消。退出本次请求，原计时和已用预算保持不变。
+
     else if (e == "unreadable") s.with("sealing",false)
     else if (e == "defer" and held(s)) s.with("phase",if (s.phase=="last") "done" else "released").with("left",0).with("sealing",false)
     else if (e == "work" and not(held(s)) and not(s.sealing)) s.with("a",true)
     else if (e == "workB" and not(held(s)) and not(s.sealing)) s.with("b",true)
-    // 旧消息补证与用户答复不受停派限制，仍然要等它们结算。
+
     else if (e == "receipt") s.with("b",true)
     else if (e == "rpc") s.with("other",true)
     else if (e == "reply") s.with("other",false)
@@ -43,7 +43,7 @@ module upgradeFence {
     else if (e=="poll" and s.phase == "released" and busy(s))
       s.with("phase","waiting")
     else if (e == "seal" and held(s)) s.with("sealing",true)
-    // 两段限时都不能续期。没有停派预算时必须在同一步确认空闲并转交。
+
     else if (e == "seal" and s.phase!="ended" and not(busy(s))) finished(s)
     else s
   }

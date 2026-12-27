@@ -8,8 +8,8 @@ import {hostLabel,type Peer} from '../../types.js';
 import {shortRoomMessageId} from './message-ids.js';
 
 export type RoomRouteMember=Pick<Peer,'host'>&Partial<Pick<Peer,'id'|'name'|'owner'>>;
-export interface RoomHeaderOptions {shortIds?:boolean;omitReplyHint?:boolean;tip?:string}
-export interface ReceivedRoomMessageOptions {shortMessageId?:boolean;shortRefs?:boolean}
+export interface RoomHeaderOptions {shortIds?:boolean;omitReplyHint?:boolean;tip?:string;presentation?:ReturnType<typeof roomPresentation>}
+export interface ReceivedRoomMessageOptions {shortMessageId?:boolean;shortRefs?:boolean;presentation?:ReturnType<typeof roomPresentation>}
 
 export function roomMemberName(member:RoomRouteMember):string{
   return memberDisplayName(member);
@@ -33,6 +33,30 @@ export function roomAlias(store:Store,roomId:string,peerId:string):string{
   return roomMemberAddress(store.peer(peerId),()=>store.rooms.members(roomId),id=>store.peer(id));
 }
 
+
+export function roomPresentation(store:Store,roomId:string){
+  let members:RoomMember[]|undefined;
+  const peers=new Map<string,Peer>(),aliases=new Map<string,string>();
+  const roster=()=>members??=store.rooms.members(roomId);
+  function peer(id:string){
+    let value=peers.get(id);
+    if(!value)peers.set(id,value=store.peer(id));
+    return value;
+  }
+  function alias(id:string){
+    let value=aliases.get(id);
+    if(value===undefined)aliases.set(id,value=roomMemberAddress(peer(id),roster,peer));
+    return value;
+  }
+  return{peer,alias};
+}
+
+function addressees(store:Store,message:RoomMessage,alias:(id:string)=>string){
+  if(message.intent==='operator')return 'op';
+  if(message.broadcast)return 'all';
+  return store.rooms.deliveries(message.id).filter(copy=>copy.addressed).map(copy=>alias(copy.peerId));
+}
+
 type HistoryMessage=RoomMessage&{deliveries:(RoomDelivery&{replyResolution?:RoomReplyResolution})[]};
 
 
@@ -51,16 +75,16 @@ export function modelRoomHistory(history:{room_id:string;messages:HistoryMessage
 }
 
 export function roomHeader(store:Store,message:RoomMessage,delivery:RoomDelivery,receipt?:RoomReceiptToken,options:RoomHeaderOptions={}):string{
-  const from=roomAlias(store,message.roomId,message.senderId);
-  const names=store.rooms.deliveries(message.id).filter(copy=>copy.addressed).map(copy=>roomAlias(store,message.roomId,copy.peerId));
-  const to=message.intent==='operator'?'op':message.broadcast?'all':names.join(',')||'none';
+  const {peer,alias}=options.presentation??roomPresentation(store,message.roomId);
+  const from=alias(message.senderId),names=addressees(store,message,alias);
+  const to=typeof names==='string'?names:names.join(',')||'none';
   const id=options.shortIds?shortRoomMessageId(store,message.roomId,message.id):message.id;
   const replyId=message.inReplyTo?(options.shortIds?shortRoomMessageId(store,message.roomId,message.inReplyTo):message.inReplyTo):undefined;
   const parent=replyId?' '+(store.rooms.room(message.roomId)!.kind==='room'?'re=':'in_reply_to=')+replyId:'';
   const topic=!message.inReplyTo&&message.topicId?' topic '+message.topicId.slice(0,8):'';
   const duty=store.rooms.replyPresentation(delivery);
   const reply=duty?.open?duty.policy==='any'?' reply_expected=any':' reply_expected':'';
-  const hint=options.omitReplyHint?'':'; '+roomReplyHint(store.peer(delivery.peerId).host,from,
+  const hint=options.omitReplyHint?'':'; '+roomReplyHint(peer(delivery.peerId).host,from,
     options.shortIds?id:shortRoomMessageId(store,message.roomId,message.id));
   const tip=options.tip?'; tip='+JSON.stringify(options.tip):'';
   return`[nxbridge message_id=${id} from ${JSON.stringify(from)} to ${JSON.stringify(to)}${topic}${message.intent==='close'?' intent=close':''}${reply}${parent}${receipt?' room_receipt='+receipt.id+' room_anchor='+receipt.anchor:''}${hint}${tip}]`;
@@ -68,8 +92,8 @@ export function roomHeader(store:Store,message:RoomMessage,delivery:RoomDelivery
 
 
 export function receivedRoomMessage(store:Store,message:RoomMessage,delivery:RoomDelivery,body=message.body,options:ReceivedRoomMessageOptions={}){
-  const names=store.rooms.deliveries(message.id).filter(copy=>copy.addressed).map(copy=>roomAlias(store,message.roomId,copy.peerId));
-  const to=message.intent==='operator'?'op':message.broadcast?'all':names;
+  const {alias}=options.presentation??roomPresentation(store,message.roomId);
+  const to=addressees(store,message,alias);
   const id=options.shortMessageId?shortRoomMessageId(store,message.roomId,message.id):message.id;
   const inReplyTo=message.inReplyTo?(options.shortRefs?shortRoomMessageId(store,message.roomId,message.inReplyTo):message.inReplyTo):undefined;
   const topicId=!message.inReplyTo&&message.topicId?(options.shortRefs?message.topicId.slice(0,8):message.topicId):undefined;
@@ -77,7 +101,7 @@ export function receivedRoomMessage(store:Store,message:RoomMessage,delivery:Roo
   const duty=store.rooms.replyPresentation(delivery);
   return{
     message_id:id,
-    from:roomAlias(store,message.roomId,message.senderId),
+    from:alias(message.senderId),
     to,
     ...(delivery.addressed?{addressed:true as const}:{}),
     ...(duty?.open?{reply_expected:true as const,...(duty.policy?{reply_policy:duty.policy}:{})}:{}),

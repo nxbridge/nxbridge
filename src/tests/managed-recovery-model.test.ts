@@ -132,6 +132,7 @@ for(const [name,frames] of modelTraces<Frame>('managedRecovery')){
         }
         case'extra':assert.equal(engine.claimRetry(before,'搭档已核验原入口',before.id).extra,true);break;
         case'fail':engine.settled(before,new Error('原生启动失败'));break;
+        case'lost':engine.settled(before,new DeliveryError('timeout','启动回执未知',true),true);break;
         case'attached':engine.settled(before);break;
         case'exit':engine.exited(before);break;
         case'absent':engine.absent(before);break;

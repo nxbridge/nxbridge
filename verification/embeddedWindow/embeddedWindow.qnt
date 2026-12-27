@@ -1,5 +1,5 @@
-// 同一 Codex 会话的两个独立前台窗口。旧 fork 可能没有 processKind，新窗口有明确的前台标志。
-// 这里只消费原生进程的三态核验结果。代次格式比较见 takeoverExit，接管、待绑定和共享守护进程另行维护。
+
+
 module embeddedWindow {
   type Lease = { peer: int, session: int, epoch: int, pid: int, started: int }
   type Route = { lease: Lease, epoch: int, revision: int, format: int }
@@ -14,7 +14,7 @@ module embeddedWindow {
   type View = { older: Status, newer: Status, probed: int }
   pure val busy = { active: true, bound: true, state: "busy", interrupted: false }
   pure val offline = { active: false, bound: false, state: "offline", interrupted: false }
-  // 0 表示未登记。格式 1 和 2 表示两种明确且不同的代次格式。
+
   pure val noNative = { pid: 0, started: 0, format: 0 }
   pure def window(id: int): Window = {
     val lease = { peer: id, session: 1, epoch: id, pid: 10+id, started: 20+id }
@@ -31,7 +31,7 @@ module embeddedWindow {
   pure def consistent(w: Window): bool =
     w.native == noNative or (w.native.pid == w.route.lease.pid and w.native.started == w.route.lease.started and
       (w.native.format == 0 or w.route.format == 0 or w.native.format == w.route.format))
-  // 有内层原生身份时，进程核验使用其原始格式，不从外层补齐旧版缺失的格式。
+
   pure def request(w: Window): Route =
     if (w.native == noNative) w.route else w.route.with("format",w.native.format)
   pure def eligible(w: Window): bool =
@@ -41,8 +41,8 @@ module embeddedWindow {
     w.binding == w.route.lease and w.binding.epoch != 0 and w.binding.session != 0 and
     w.binding.pid != 0 and w.binding.started != 0 and consistent(w)
 
-  // 调度器把一次低频维护拆成取样、返回两步。墙钟推进、桥进程退出、后来者登记均不证明原生窗口退出。
-  // 每个成员本次只可能有一条候选。两份结果各自对应原请求，不能在同一会话内互用。
+
+
   pure def candidate(w: Window): Set[Route] = if (eligible(w)) Set(request(w)) else Set()
   pure def capture(s: Book): Book = {
     val rows = { older: candidate(s.older), newer: candidate(s.newer) }
@@ -56,7 +56,7 @@ module embeddedWindow {
   pure def finish(s: Book, a: str, b: str): Book =
     if (s.stopped) s.with("sample",emptyBatch)
     else { ...s, older: settle(s.older,s.sample.older,a), newer: settle(s.newer,s.sample.newer,b), sample: emptyBatch }
-  // 暂停检查可在维护批次返回前独立完成，使用相同的退出条件，不消费在途维护请求。
+
   pure def pausedExit(s: Book): Book = {
     val w = s.older
     val rows = candidate(w)
@@ -71,9 +71,9 @@ module embeddedWindow {
     if (e == "join") w.with("joined",true)
     else if (e == "transition") w.with("changing",true)
     else if (e == "interrupt") w.with("status",{ ...w.status, state: "paused", interrupted: true })
-    // 接续将同一原生窗口连同租约交给目标成员，取样时的临时成员随之消失。
+
     else if (e == "adopt") rebound(w,lease.with("peer",3))
-    // 同地址同代次重连只换线路修订号。换绑还会更换租约。
+
     else if (e == "reconnect") renewed
     else if (e == "rebind") rebound(renewed,lease.with("epoch",lease.epoch+1))
     else if (e == "mismatch") w.with("route",w.route.with("lease",lease.with("started",lease.started+1)))
@@ -90,7 +90,7 @@ module embeddedWindow {
   }
   pure def project(s: Book): View = { older: s.older.status, newer: s.newer.status, probed: s.probed }
 
-  // 逐个改变一项准入条件，分别验证取样前排除和取样后的再次核验。
+
   pure def nativeOf(w: Window, format: int): Native =
     { pid: w.route.lease.pid, started: w.route.lease.started, format: format }
   pure def excluded(w: Window): Set[Window] = Set(
@@ -168,7 +168,7 @@ module embeddedWindow {
       finish(waiting,"unknown","alive").older == waiting.older,
     }
   })
-  // 暂停后才发出的探测也要跨过异步边界，重新检查当前绑定、切换状态和维护停止信号。
+
   run latePausedProbeTest = init.expect({
     val waiting = capture(advance(initial,"interrupt"))
     all {

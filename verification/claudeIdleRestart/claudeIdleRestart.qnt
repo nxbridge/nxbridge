@@ -1,11 +1,11 @@
-// 一份已绑定的启动预约。预览只交给申请者证据，不写入服务。
-// 外部证据：当前资格、原生归属、无人接管、可恢复的同一会话和空闲进程树均需正面核验。
-// 首轮前还须核实原生历史为零轮且房间从未提交工作；有过工作则要求完整空闲快照。
+
+
+
 module claudeIdleRestart {
   type Restart = { phase: str, overdue: bool, policy: str, proof: str, submitted: bool, ticket: str }
   pure val initial = { phase: "open", overdue: false, policy: "missing", proof: "none", submitted: false, ticket: "none" }
   pure val events = Set("age","empty","snapshot","work","busy","grant","deny","change","preview","retry","commit",
-    "stopped","resume","ready","stale","crash","lost","refresh")
+    "stopped","resume","ready","stale","crash","lost","refresh","beforeExpiry","expire")
   pure val revoke = Set("work","busy","deny","grant","change","crash","lost","refresh")
   pure def allowed(s: Restart): bool =
     s.phase == "open" and s.overdue and s.policy == "missing" and
@@ -16,9 +16,10 @@ module claudeIdleRestart {
     if (s.phase == "open") {
       if (e == "age") s.with("overdue",true)
       else if (e == "grant" or e == "deny") invalidate(s).with("policy",e)
-      // 换代或成员资格改变：这一份预约的证据永久作废，后继从独立时钟开始。
+
       else if (e == "change") durable(s,"retired")
-      else if (e == "refresh") invalidate(s)
+
+      else if (e == "refresh" or e == "expire") invalidate(s)
       else if (e == "work") invalidate(s).with("proof","none").with("submitted",true)
       else if (e == "busy" or e == "lost") invalidate(s).with("proof","none")
       else if (e == "empty" or e == "snapshot") {
@@ -31,7 +32,7 @@ module claudeIdleRestart {
       else s
     }
     else if (Set("unknown","ready","retired").contains(s.phase)) s
-    // claimed 已在停止命令的同步提交边界消耗唯一额度，失去证据绝不再提交。
+
     else if (revoke.contains(e)) durable(s,"unknown")
     else if (e == "stopped" and s.phase == "claimed") durable(s,"stopped")
     else if (e == "resume" and s.phase == "stopped") durable(s,"resuming")
@@ -47,7 +48,8 @@ module claudeIdleRestart {
       (e == "preview" and s.ticket == "checking") implies t == s,
       (s.ticket != "checking" and t.ticket == "checking") implies (s.ticket == "offered" and e == "retry"),
       (s.ticket != "offered" and t.ticket == "offered") implies e == "preview",
-      (e == "stale") implies t == s,
+      (e == "stale" or e == "beforeExpiry") implies t == s,
+      (e == "expire") implies (t == invalidate(s)),
       (s.phase == "open" and e != "change" and t.phase != "open") implies
         (e == "commit" and s.ticket == "checking" and s.overdue and s.policy == "missing" and
           (s.proof == "snapshot" or (s.proof == "empty" and not(s.submitted))) and t.phase == "claimed"),
@@ -96,4 +98,10 @@ module claudeIdleRestart {
     .then(take("preview")).then(take("retry")).then(take("commit")).then(take("stopped")).then(take("change")).then(take("resume"))
   run lostReplayTest = init.then(take("age")).then(take("snapshot")).then(take("preview")).then(take("retry"))
     .then(take("commit")).then(take("stopped")).then(take("resume")).then(take("lost")).then(take("retry"))
+  run ticketExpiryReplayTest = init.then(take("age")).then(take("snapshot")).then(take("preview"))
+    .then(take("beforeExpiry")).then(take("expire")).then(take("retry")).expect(state.ticket == "none")
+    .then(take("preview")).then(take("beforeExpiry")).then(take("retry")).then(take("expire"))
+    .then(take("commit")).expect(state.phase == "open")
+    .then(take("preview")).then(take("retry")).then(take("commit")).then(take("expire"))
+    .then(take("stopped")).then(take("resume")).then(take("ready")).expect(state.phase == "ready")
 }

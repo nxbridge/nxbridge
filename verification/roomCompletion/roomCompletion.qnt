@@ -1,8 +1,8 @@
 module roomCompletion {
-  // 每个房间共用同一轮人工输入额度。以下跟踪一笔干预及竞争剩余额度的其他成员。
-  // used 含事务内的预约。lease 表示这笔预约是否跨过原生提交点，current 表示它是否占当前轮额度。
-  // lateHuman 是迟到但确证较新的人工输入，发生在所有已计入的干预前，且早于最近提额或时序不明。
-  // lateRaised 已证明调额早于该输入。时间横跨多笔干预时，只保留输入之后的扣费。
+
+
+
+
   type Budget = { used:int, cap:int, config:int, lease:str, current:bool }
   pure val initial = {used:0,cap:4,config:4,lease:"none",current:false}
   pure val bypass = Set("passiveWake","a12","append","oldHuman","timer","staleReceipt","repeat","rejoin")
@@ -23,7 +23,7 @@ module roomCompletion {
     else if (e == "reserve" and canReserve(b)) { ...b, used:b.used+1, lease:"held", current:true }
     else if (e == "knownUnsent" and (b.lease == "held" or b.lease == "unproven")) clear(b,true)
     else if (e == "submit" and submitAllowed(b)) { ...b, lease:"started" }
-    // 失去提交凭据不重放，不阻塞其他独立干预，正向证明未出线或该轮无动作仍可退一次。
+
     else if ((e == "uncertain" and submitAllowed(b)) or (e == "restart" and b.lease == "held")) { ...b, lease:"unproven" }
     else if ((b.lease == "started" or b.lease == "unproven") and (e == "worked" or e == "inert")) clear(b,e == "inert")
     else b
@@ -50,10 +50,10 @@ module roomCompletion {
   pure def extendB(xs:Set[Budget]): Set[Budget] = xs.union(xs.map(b => events.map(e => budget(b,e))).flatten())
   pure val budgets = 1.to(12).fold(Set(initial),(xs,_) => extendB(xs))
 
-  // 只在同一明确任务的已读、原生成功完成和仍欠答三个事实同时成立时判断。
-  // 每位等待者在同一完成轮最多有一个唤醒机会，多个请求可随附。settled 是最后一个匹配请求结清。
-  // 等待者当时忙或身份/状态不明，
-  // 即使迟到回执到达时已空闲，也只能附加。资格过期、主动取件、关闭或已答都撤销尚未提交的机会。
+
+
+
+
   type Slot = { phase:str, b:Budget }
   pure val first = {phase:"waiting",b:initial}
   pure val endings = Set("endIdle","endBusy","lateIdle","lateBusy")
@@ -102,7 +102,7 @@ module roomCompletion {
     (Set("due","retry").contains(s.phase) and canReserve(s.b)) implies
       advance(advance(ready,"reserve"),"submit").phase == "spent"
   }
-  // 取两张表的所有相容组合做归纳检查，避免把测试路径当成所有可能状态。
+
   pure val phases = Set("waiting","late","due","held","spent","appendOnly","retry")
   pure def consistent(s:Slot): bool = and {
     (s.phase == "held") == (s.b.lease == "held"),
@@ -142,9 +142,9 @@ module roomCompletion {
   run retryReplayTest = init.then(take("endIdle")).then(take("reserve")).then(take("knownUnsent"))
     .then(take("reserve")).then(take("newAdmission")).then(take("oneOfManySettled")).then(take("reserve"))
     .then(take("submit")).then(take("restart")).then(take("inert")).then(take("inert"))
-  // 多个完成轮合并注入后，共用一次开轮机会。原收费项失效也不能改扣同次注入中的另一项。
-  // 只有未出线的正向证明能让本次预约退回重新准入，其他独立批次仍可用剩余额度。
-  // 两个仍合格的完成项 A、B。A 失效后 B 原本可被选中，但不能继承已用掉的开轮机会。
+
+
+
   action combine = all {state' = advance(first,"endIdle"), firstActive' = true, event' = "combined"}
   action merged(e:str): bool = all {
     firstActive' = (firstActive and e != "settleFirst"),

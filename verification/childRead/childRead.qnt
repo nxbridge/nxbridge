@@ -1,15 +1,16 @@
-// 一个父会话内，一次待核验的原生子轮次。完成事件按作者区间归属。
-// 完成前须核实原文件接缝、身份、子轮次及可用路径。下界以后可能先有其他记录。
-// final 代表唯一、原生排队、含有效序号的结果。sample 必须来自当前打开轮次的模型记录。
+
+
+
 module childRead {
-  type Proof = {phase:str,open:bool,sameTurn:bool,continued:bool}
-  pure val initial = {phase:"waiting",open:true,sameTurn:false,continued:false}
+
+  type Proof = {phase:str,open:bool,sameTurn:bool,continued:bool,unchecked:bool,hint:str}
+  pure val initial = {phase:"waiting",open:true,sameTurn:false,continued:false,unchecked:false,hint:"none"}
   pure val events = Set("append","completed","wrongIdentity","beforeFloor","conflict","final","foreignFinal",
     "tool","older","sample","lateSample","end","abort","begin","compact","duplicate","gap","rollback","offered")
   pure def read(s:Proof):bool = s.phase=="read"
   pure def durable(s:Proof):bool = Set("read","pending","compacted").contains(s.phase)
-  // 刷新与已读分别判断。原生队列、父子线程活动和其他投递仍由 refreshDelivery 独立阻挡。
-  // 已记账的提醒可能仍在提交；队列、未决提交和 Hook 与单项通知状态独立。
+
+
   pure val notices = Set("due","offered","exhausted","settled")
   pure val holds = Set("none","hook","submitting","queued","unknown")
   pure def mayRefresh(s:Proof,notice:str,hold:str,fresh:bool):bool =
@@ -17,8 +18,13 @@ module childRead {
   pure def advance(s:Proof,e:str):Proof = {
     val lost = { ...s,phase:"invalid",sameTurn:false,continued:false }
     val end = e=="end" or e=="abort"
-    if (e=="rollback" or e=="gap") lost.with("open",false)
-    else if (end or e=="begin") { ...s,open:not(end),sameTurn:false,continued:false }
+    val activity = Set("sample","older","lateSample","tool").contains(e)
+    val turn = if (e=="lateSample") "other" else "current"
+    if (e=="rollback" or e=="gap") { ...lost,open:false,unchecked:e=="gap",hint:if (e=="gap") "possible" else "none" }
+    else if (end and s.hint=="other") s
+    else if (end or e=="begin") { ...s,open:not(end),sameTurn:false,continued:false,hint:"none" }
+    else if (activity and s.hint=="possible") { ...s,open:true,hint:turn }
+    else if (activity and s.hint!="none" and s.hint!=turn) { ...s,open:false,hint:"none" }
     else if (e=="compact") { ...s,sameTurn:false,phase:if (s.phase=="pending") "compacted" else s.phase }
     else if (e=="completed" and s.phase=="waiting") s.with("phase","linked")
     else if (Set("wrongIdentity","conflict","beforeFloor").contains(e) and s.phase=="waiting") lost
@@ -38,7 +44,9 @@ module childRead {
       (read(t) and not(read(s))) implies (s.phase=="pending" and s.open and e=="sample"),
       (t.continued and not(s.continued)) implies (s.open and s.sameTurn and e=="tool"),
       (not(t.open)) implies not(t.continued or t.sameTurn),
-      Set("offered","append","lateSample","older").contains(e) implies t==s,
+      Set("offered","append").contains(e) implies t==s,
+      (Set("lateSample","older").contains(e) and s.hint=="none") implies t==s,
+      (t.unchecked or t.hint!="none") implies (not(durable(t)) and not(t.continued)),
       (e=="compact") implies (read(t)==read(s) and t.phase!="pending"),
       (e=="compact") implies (durable(t)==durable(s)),
       (e=="duplicate" or e=="rollback" or e=="gap") implies (not(durable(t)) and not(t.continued)),
@@ -83,4 +91,15 @@ module childRead {
     .then(take("final")).then(take("sample")).expect(not(read(state)))
   run damagedReplayTest = init.then(take("append")).then(take("completed")).then(take("final")).then(take("gap"))
     .then(take("begin")).then(take("sample")).expect(not(read(state)))
+  run inferredReplayTest = init.then(take("completed")).then(take("final")).then(take("gap"))
+    .then(take("sample")).then(take("tool")).expect(state.open and state.unchecked and not(state.continued or read(state)))
+    .then(take("rollback")).then(take("sample")).expect(not(state.open or state.unchecked))
+  run conflictingHintsReplayTest = init.then(take("end")).then(take("begin")).then(take("gap"))
+    .then(take("lateSample")).then(take("tool")).expect(not(state.open or state.continued))
+  run identityReplayTest = init.then(take("wrongIdentity")).then(take("final")).then(take("tool"))
+    .then(take("sample")).expect(not(state.continued or durable(state)))
+  run floorReplayTest = init.then(take("beforeFloor")).then(take("final")).then(take("tool"))
+    .then(take("sample")).expect(not(state.continued or durable(state)))
+  run compactToolReplayTest = init.then(take("completed")).then(take("final")).then(take("compact"))
+    .then(take("tool")).expect(not(state.continued) and durable(state))
 }

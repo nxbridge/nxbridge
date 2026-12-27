@@ -277,7 +277,7 @@ export async function readClaudeRoomEvidence(cursor:ClaudeReceiptCursor,transcri
       cursor.size=size;cursor.changed=stat.mtimeNs;
       if(cursor.offset>=size)return[];
       const frames:ClaudeReceiptFrame[]=[],end=Math.min(size,cursor.offset+SCAN_BYTES);
-      const buffer=Buffer.allocUnsafe(CHUNK_BYTES);
+      const buffer=Buffer.allocUnsafe(Math.min(CHUNK_BYTES,end-cursor.offset));
       while(cursor.offset<end){
         const {bytesRead}=await handle.read(buffer,0,Math.min(buffer.length,end-cursor.offset),cursor.offset);
         if(!bytesRead)throw new Error('读取期间历史发生变化');

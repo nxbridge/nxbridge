@@ -1,6 +1,6 @@
 module claudeModStart {
-  // 起点是首个 context-start 回执丢失。两代 Mod 可使用同一原生会话和租约；同一上下文也可换绑。
-  // gen / lease 均取两代，0 表示未登记。fromGen / fromLease 是异步调用发出时固定的身份。
+
+
   type Registration = { gen: int, lease: int, life: str, started: bool, published: bool, facts: str,
                         task: str, fromGen: int, fromLease: int }
   pure val initial = { gen: 1, lease: 0, life: "open", started: false, published: false, facts: "full",
@@ -24,7 +24,7 @@ module claudeModStart {
       { ...s, lease: 2, started: false, published: false, facts: "none" }
     else if (e == "loss") idle(s)
     else if (e == "tick" and s.task == "") waitFor(s,"status")
-    // 正常启动已拿到租约和能力登记回执，还需要本次启动的权限事实。
+
     else if (e == "start" and s.task == "" and s.lease == 0)
       waitFor({ ...s, lease: 1, started: true, facts: "none" },"read")
     else if (s.task == "status" and Set("status","foreign","readOnly").contains(e)) {
@@ -66,7 +66,7 @@ module claudeModStart {
       (s.published and s.task == "status") implies t.task != "write",
     }
   }
-  // 同一时钟串行执行，前一轮完成或超时后的首个可用时钟取得当前租约、读全并发布成功即收敛。
+
   pure def converges(s: Registration): bool = {
     val read = advance(advance(s,"tick"),"status")
     val sent = advance(read,"read")

@@ -10,7 +10,8 @@ import {bridgeHome} from '../../shared/local-paths.js';
 import {readJson} from '../../shared/files.js';
 import {BridgeError,describeError} from '../../shared/errors.js';
 import { remainingTime } from '../../shared/time-budget.js';
-import { windowsPowerShell } from '../../shared/windows-tools.js';
+import { delay } from '../../shared/time.js';
+import { windowsFileBackoff, windowsPowerShell } from '../../shared/windows-tools.js';
 import type { ProcessAncestry, ProcessIdentity } from '../process.js';
 import type { WindowsIdentitySession,WindowsHostIdentity,WindowsIdentityMode,WindowsGeneration } from './windows-identity-session.js';
 import { WINDOWS_IDENTITY_REVISION } from './identity-revision.js';
@@ -206,12 +207,29 @@ async function prepareHelper(binary:string,home:string,deadline:number,installin
       await writeFile(stampFor(output),helperHash(output)+'\n',{flag:'wx',flush:true});
     }
 
-    if(verifyHelper(binary))return binary;
-    if(existsSync(directory)){
-      const previous=directory+'.invalid-'+randomUUID();
-      try{await rename(directory,previous);displaced=previous;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT'&&!verifyHelper(binary))throw error;}
+
+    let replace=existsSync(directory);
+    for(let attempt=0;;attempt++){
+      if(verifyHelper(binary))return binary;
+      try{
+        if(replace){
+          const previous=directory+'.invalid-'+randomUUID();
+          try{await rename(directory,previous);displaced=previous;}
+          catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+          replace=false;
+        }
+        await rename(staging,directory);
+        break;
+      }catch(error){
+        const wait=windowsFileBackoff(error)?.[attempt];
+        if(wait===undefined||performance.now()+wait>=deadline){
+          if(verifyHelper(binary))return binary;
+          throw error;
+        }
+        await delay(wait);
+        remainingTime(deadline,Infinity);
+      }
     }
-    try{await rename(staging,directory);}catch(error){if(!verifyHelper(binary))throw error;}
     if(!verifyHelper(binary))throw new BridgeError('native_identity_unavailable','Windows 原生助手校验失败。');
     return binary;
   }finally{

@@ -1,6 +1,184 @@
 {
-  "specHash": "b753b85ff4e0ec871e0242bf0dc113f033b5953dc54774e1d069af28cd802428",
+  "specHash": "1941f5c1d034c7fd5441e5a9381b905e670646bd5833414008359e43614a81e0",
   "runs": {
+    "cancelled": [
+      {
+        "event": "codexLive",
+        "state": {
+          "checks": 0,
+          "code": "",
+          "first": "",
+          "incident": false,
+          "notice": "",
+          "owner": "",
+          "phase": "",
+          "probe": "",
+          "problem": "",
+          "prompts": 0,
+          "retry": false,
+          "second": "",
+          "secondNotice": "",
+          "since": -1,
+          "spent": false,
+          "status": "ready",
+          "visible": false
+        }
+      },
+      {
+        "event": "first",
+        "state": {
+          "checks": 0,
+          "code": "",
+          "first": "accepted",
+          "incident": false,
+          "notice": "",
+          "owner": "",
+          "phase": "",
+          "probe": "",
+          "problem": "",
+          "prompts": 0,
+          "retry": false,
+          "second": "",
+          "secondNotice": "",
+          "since": -1,
+          "spent": false,
+          "status": "ready",
+          "visible": false
+        }
+      },
+      {
+        "event": "send",
+        "state": {
+          "checks": 0,
+          "code": "",
+          "first": "sending",
+          "incident": false,
+          "notice": "",
+          "owner": "",
+          "phase": "",
+          "probe": "",
+          "problem": "",
+          "prompts": 1,
+          "retry": false,
+          "second": "",
+          "secondNotice": "",
+          "since": -1,
+          "spent": false,
+          "status": "busy",
+          "visible": false
+        }
+      },
+      {
+        "event": "cancel",
+        "state": {
+          "checks": 0,
+          "code": "",
+          "first": "unknown",
+          "incident": false,
+          "notice": "pending",
+          "owner": "",
+          "phase": "",
+          "probe": "",
+          "problem": "",
+          "prompts": 1,
+          "retry": false,
+          "second": "",
+          "secondNotice": "",
+          "since": -1,
+          "spent": false,
+          "status": "ready",
+          "visible": false
+        }
+      },
+      {
+        "event": "senderAck",
+        "state": {
+          "checks": 0,
+          "code": "",
+          "first": "unknown",
+          "incident": false,
+          "notice": "submitted",
+          "owner": "",
+          "phase": "",
+          "probe": "",
+          "problem": "",
+          "prompts": 1,
+          "retry": false,
+          "second": "",
+          "secondNotice": "",
+          "since": -1,
+          "spent": false,
+          "status": "ready",
+          "visible": false
+        }
+      },
+      {
+        "event": "second",
+        "state": {
+          "checks": 0,
+          "code": "",
+          "first": "unknown",
+          "incident": false,
+          "notice": "submitted",
+          "owner": "",
+          "phase": "",
+          "probe": "",
+          "problem": "",
+          "prompts": 1,
+          "retry": false,
+          "second": "accepted",
+          "secondNotice": "",
+          "since": -1,
+          "spent": false,
+          "status": "ready",
+          "visible": false
+        }
+      },
+      {
+        "event": "send",
+        "state": {
+          "checks": 0,
+          "code": "",
+          "first": "unknown",
+          "incident": false,
+          "notice": "submitted",
+          "owner": "",
+          "phase": "",
+          "probe": "",
+          "problem": "",
+          "prompts": 2,
+          "retry": false,
+          "second": "sending",
+          "secondNotice": "",
+          "since": -1,
+          "spent": false,
+          "status": "busy",
+          "visible": false
+        }
+      },
+      {
+        "event": "noOutput",
+        "state": {
+          "checks": 0,
+          "code": "",
+          "first": "unknown",
+          "incident": false,
+          "notice": "submitted",
+          "owner": "",
+          "phase": "",
+          "probe": "",
+          "problem": "",
+          "prompts": 2,
+          "retry": false,
+          "second": "unknown",
+          "secondNotice": "",
+          "since": -1,
+          "spent": false,
+          "status": "ready",
+          "visible": false
+        }
+      }
+    ],
     "configured": [
       {
         "event": "codexCold",

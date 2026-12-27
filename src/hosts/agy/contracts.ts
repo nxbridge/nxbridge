@@ -123,6 +123,7 @@ export interface AgyTranscriptRoot {
   readonly realRoot: string;
   readonly dev?: bigint;
   readonly ino?: bigint;
+  readonly birthtimeNs?: bigint;
 }
 
 export interface AgyOpenResult {

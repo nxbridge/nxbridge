@@ -1,5 +1,5 @@
-// 一次连接核验，跟踪原成员、会话、绑定和端点的联合身份。代次变化后旧请求永远不能生效。
-// 重新登记产生新实例。后台迁移还要满足现有重启守卫，不能用一次连接成功推断停止权限。
+
+
 module membershipIdentity {
   type Route = {target:str,owner:str,held:bool,conflict:bool,aged:bool,probe:str,safe:bool}
   pure val initial = {target:"current",owner:"managed",held:false,conflict:false,aged:false,probe:"none",safe:false}
@@ -17,11 +17,14 @@ module membershipIdentity {
     else if (s.probe=="pending" and e=="verified") s.with("held",false).with("conflict",false).with("aged",false).with("probe","none")
     else if (s.probe=="pending" and Set("conflict","unverified").contains(e)) s.with("held",true).with("conflict",e=="conflict").with("probe","none")
     else if (e=="otherError" or e=="restart") s.with("probe","none").with("safe",false)
-    else if (e=="daemon" or e=="user") s.with("owner",e).with("safe",false)
+
+    else if ((e=="daemon" or e=="user") and s.owner!=e) initial.with("owner",e)
     else if (e=="tick" and s.held) s.with("aged",true)
-    // authorize 是在当前代专用后台核实空闲、启用、非暂停、无未决提交且重启守卫通过的结果。
+
     else if (e=="authorize" and s.conflict and s.owner=="managed" and s.probe=="none") s.with("safe",true)
-    else if (e=="unsafe" or e=="promote") s.with("safe",false)
+
+    else if (e=="promote") s.with("safe",false).with("probe","none")
+    else if (e=="unsafe") s.with("safe",false)
     else if (e=="migrate" and canMigrate(s)) detach(s)
     else s
   }
@@ -29,7 +32,9 @@ module membershipIdentity {
     val t = advance(s,e)
     all {
       (not(current(s))) implies (s==t and not(visible(t)) and not(allowed(t))),
-      (current(t) and s.held and not(t.held)) implies (e=="verified" and s.probe=="pending"),
+      (current(t) and s.held and not(t.held)) implies (s.owner!=t.owner or (e=="verified" and s.probe=="pending")),
+      (s.owner!=t.owner) implies (not(t.held or t.conflict or t.safe or t.aged) and t.probe=="none"),
+      (e=="promote") implies (s.held==t.held and t.probe=="none"),
       (current(s) and e=="verified" and s.probe=="pending") implies allowed(t),
       (t.held and not(s.held)) implies (s.probe=="pending" and Set("conflict","unverified").contains(e) and current(s)),
       (s.held and e=="tick") implies visible(t),
@@ -53,6 +58,16 @@ module membershipIdentity {
   run windowReplayTest = init.then(take("user")).then(take("begin")).then(take("conflict")).then(take("begin"))
     .then(take("otherError")).then(take("oldResult")).then(take("tick")).then(take("idle")).then(take("migrate")).then(take("binding"))
   run rejoinReplayTest = init.then(take("begin")).then(take("leave")).then(take("rejoin")).then(take("conflict"))
+  run transferReplayTest = init.then(take("begin")).then(take("conflict")).then(take("tick")).then(take("begin"))
+    .then(take("user")).then(take("conflict")).then(take("begin")).then(take("unverified"))
+  run daemonChangeReplayTest = init.then(take("begin")).then(take("unverified")).then(take("begin"))
+    .then(take("daemon")).then(take("conflict")).then(take("begin")).then(take("verified"))
+  run promoteReplayTest = init.then(take("begin")).then(take("conflict")).then(take("begin"))
+    .then(take("promote")).then(take("verified")).then(take("begin")).then(take("verified"))
+  run sessionReplayTest = init.then(take("begin")).then(take("conflict")).then(take("begin"))
+    .then(take("session")).then(take("unverified"))
+  run retireReplayTest = init.then(take("begin")).then(take("conflict")).then(take("begin"))
+    .then(take("retire")).then(take("conflict"))
   run successorReplayTest = init.then(take("begin")).then(take("conflict")).then(take("begin")).then(take("replaceEndpoint"))
     .then(take("verified")).then(take("migrate"))
   run unverifiedReplayTest = init.then(take("begin")).then(take("unverified")).then(take("idle")).then(take("authorize"))

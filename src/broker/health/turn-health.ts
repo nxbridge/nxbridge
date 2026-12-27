@@ -38,6 +38,7 @@ export interface TurnHealth {
   waitRevision?:number;
   retry?:{message:string;attempt?:number;max?:number;since:number;loginRejection?:LoginRejection;statusCode?:number;at?:number};tools:string[];observedProgressAt?:number;
   completion?:string;error?:string;
+  openingFailure?:true;
   loginRejection?:LoginRejection;
   source?:'native-hook'|'native-mod';
   humanRequests?:NativeHumanRequest[];nativeIssue?:NativeIssue;

@@ -1,16 +1,16 @@
-// 一份已发布待办的单写者。owner 是已核验的写入锁代次，none 表示锁已释放。
-// 重试间隔以秒计，elapsed 表示等待至已保存的期限。只有持锁恢复者能领取或结算。
+
+
 module upgradeRetry {
   type Retry = {owner:str, attempts:int, delay:int, legacy:int, fault:str, count:int, active:bool}
   pure def fresh(owner:str):Retry = {owner:owner,attempts:0,delay:0,legacy:0,fault:"",count:0,active:false}
   pure val initial = fresh("old")
   pure val failures = Set("repair","bootstrap","census","refused","uncoded")
-  // legacy 是对已发出的封存请求失去确认。legacyBusy 是旧服务明确拒绝，prepare 还没发出封存。
+
   pure val busy = Set("legacyBusy","busy","held")
   pure val outcomes = failures.union(busy).union(Set("timeout","changed","legacy","prepare"))
   pure val events = outcomes.union(Set("activity","auto","elapsed","crash","update","exit","replace","unreadable"))
   pure def capped(s:Retry):bool = s.legacy>=3 or s.count==3
-  // 客户端只在确认服务与锁属于同一旧代次时补充提示。到达重试时刻不会提前清空故障。
+
   pure def notice(s:Retry,serving:str,published:bool):bool = published and serving!="none" and s.owner==serving and capped(s)
   pure def min3(n:int):int = if(n>3) 3 else n
   pure def slow(n:int):int = if(n<=3) 30 else if(n==4) 60 else if(n==5) 120 else if(n==6) 240 else if(n==7) 480 else 900
@@ -28,7 +28,7 @@ module upgradeRetry {
     t.with("delay",wait(t))
   }
   pure def advance(s:Retry,e:str):Retry =
-    // 领取后也可观察到进程退出。结算前再次核对锁，丢弃旧代结果。
+
     if(e=="exit" and s.owner!="none") fresh("none")
     else if(e=="replace") fresh(if(s.owner=="new") "old" else "new")
     else if(e=="crash") s.with("active",false)
@@ -67,7 +67,7 @@ module upgradeRetry {
   action init = all {state'=initial,event'="init"}
   action take(e:str):bool = all {state'=advance(state,e),event'=e}
   action step = {nondet e = events.oneOf() take(e)}
-  // 分别枚举各计数器的边界和交叉情况。两个所有者的编号只需区分相同与不同。
+
   run budgetTest = init.expect(Set("old","new","none").forall(owner=>Set(0,1,2,3,4,7,8).forall(k=>0.to(3).forall(n=>
     0.to(8).forall(i=>{
       val s = {owner:owner,attempts:i,delay:0,legacy:k,fault:if(n==0) "" else "repair",count:n,active:false}

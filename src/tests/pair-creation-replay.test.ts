@@ -114,7 +114,7 @@ test('配对创建退出核验逐帧对照 Quint '+name,async t=>{
       assert.equal(!!store.setting<{creationPending:boolean}>(implicitKey)?.creationPending,!complete,event);
       if(state.phase==='waiting')assert.equal(current.launchFailure?.code,'creation_evidence_missing');
     }
-    if(state.mail==='unknown')assert.equal(store.message(message).state,'unknown');
+    assert.equal(store.message(message).state,state.mail,event);
     if(other)assert.equal(store.message(other).state,'unknown');
     if(state.phase==='waiting'){
       assert.equal(manager.queuedRecoveryDue(id,at=>{due=at;}),false);

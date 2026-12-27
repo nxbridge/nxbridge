@@ -1,5 +1,5 @@
 {
-  "specHash": "08a009179a3fb7a0d4401617a2a34725cf6fa93f557f22054656892f46890dd8",
+  "specHash": "1a8db11a1ba8d1dbb8f9e88aa20bd5289267cad1fb1fb31ced20b6ea5653e0e4",
   "runs": {
     "cancelled": [
       {
@@ -372,6 +372,56 @@
           "mail": "accepted",
           "phase": "launched",
           "ticket": "registeredId"
+        }
+      }
+    ],
+    "lateWithdrawal": [
+      {
+        "event": "init",
+        "state": {
+          "mail": "none",
+          "phase": "idle",
+          "ticket": "none"
+        }
+      },
+      {
+        "event": "failed",
+        "state": {
+          "mail": "accepted",
+          "phase": "ready",
+          "ticket": "failed"
+        }
+      },
+      {
+        "event": "patrol",
+        "state": {
+          "mail": "accepted",
+          "phase": "checking",
+          "ticket": "failed"
+        }
+      },
+      {
+        "event": "exit",
+        "state": {
+          "mail": "accepted",
+          "phase": "confirmed",
+          "ticket": "failed"
+        }
+      },
+      {
+        "event": "withdraw",
+        "state": {
+          "mail": "unknown",
+          "phase": "cancelled",
+          "ticket": "failed"
+        }
+      },
+      {
+        "event": "submit",
+        "state": {
+          "mail": "unknown",
+          "phase": "cancelled",
+          "ticket": "failed"
         }
       }
     ],

@@ -1,11 +1,11 @@
 module roomManualCopy {
-  // 只跟踪一次手动副本替换的 room:claude_auto_mode。配对主动通知另账，原地升房也不转入。
-  // 逐席穷举。member 表示本人以外已有会话的成员，changed 表示确认后原收件资格已经失效。
+
+
   type Slot = {source:str,seat:str,delivery:str,paused:bool,subjectOn:bool,recipientOn:bool}
   pure val first = {source:"new",seat:"member",delivery:"none",paused:false,subjectOn:true,recipientOn:true}
   pure val second = { ...first,seat:"absent" }
-  // 主体按原成员和会话核验，subjectEndpoint 只表示已证实的同会话接续。
-  // 收件人还须匹配原窗口。即使会话编号不变，换端点也不得领取或提交原窗口的通知。
+
+
   pure val subjectLost = Set("subjectRejoin","subjectSession")
   pure val recipientLost = Set("rejoin","session","endpoint")
   pure val finish = Set("sent","unknown","restart")
@@ -25,9 +25,9 @@ module roomManualCopy {
     live(s) and s.seat=="member" and not(s.paused) and s.subjectOn and s.recipientOn
   pure def pending(s:Slot):bool = s.delivery=="pending" and eligible(s)
   pure def current(s:Slot):bool = s.delivery=="claimed" and eligible(s)
-  // copy 和 copyUnchecked 都在替换事务中确认，前者已核实手动模式，后者尚无明确观测。
-  // 暂时停用的原收件人仍入账，未绑定会话的席位以后也不补。
-  // modeDefault 和 modeOther 只登记端点观测。首次明确报告决定结果，不等 sweep 也不被后报覆盖。
+
+
+
   pure def move(s:Slot,e:str):Slot =
     if (copies.contains(e) and s.source=="new" and s.subjectOn and not(s.paused))
       { ...s,source:if (e=="copy") "ready" else "unchecked",delivery:if (s.seat=="member") "pending" else "none" }
@@ -43,7 +43,7 @@ module roomManualCopy {
     else if (e=="pause" or e=="resume") { ...s,paused:e=="pause" }
     else if (e=="disableSubject" or e=="enableSubject") { ...s,subjectOn:e=="enableSubject" }
     else if (e=="disable" or e=="enable") { ...s,recipientOn:e=="enable" }
-    // claim 是普通附加机会，限频边界由 roomNoticeRetry 验证。只有本次明确未写出才可退还。
+
     else if (e=="claim" and pending(s)) { ...s,delivery:"claimed" }
     else if (s.delivery=="claimed" and e=="unsent") { ...s,delivery:"pending" }
     else if (s.delivery=="claimed" and finish.contains(e)) { ...s,delivery:"spent" }
@@ -83,7 +83,7 @@ module roomManualCopy {
         implies t.delivery==s.delivery,
     }
   }
-  // added 和 claimed 只描述本帧。pending 为可领取，current 为已领且此刻可提交。
+
   var a:Slot
   var b:Slot
   var event:str

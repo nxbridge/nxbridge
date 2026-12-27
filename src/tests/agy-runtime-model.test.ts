@@ -150,7 +150,7 @@ for(const [name,trace] of modelTraces<View>('agyRuntime'))test('Gemini 房间生
         while(job()&&!answer&&performance.now()<until)await tick();
         assert.ok(answer,why+' 无法认领');
       }
-    }else if(['success','refuse','proofRefusal','loginTurn','temporaryAuth','permission','quota'].includes(event)){
+    }else if(['success','cancel','noOutput','refuse','proofRefusal','loginTurn','temporaryAuth','permission','quota'].includes(event)){
       assert.ok(answer,why);
       if(event==='proofRefusal'){
         const dir=path.join(transcriptRoot.rawRoot,'brain',sessionId,'.system_generated','logs');
@@ -158,7 +158,8 @@ for(const [name,trace] of modelTraces<View>('agyRuntime'))test('Gemini 房间生
         const content=prompt!.content.map(block=>block.type==='text'?block.text:'').join('\n');
         writeFileSync(path.join(dir,'transcript.jsonl'),JSON.stringify({step_index:1,type:'USER_INPUT',source:'USER_EXPLICIT',status:'DONE',content})+'\n');
       }
-      if(event==='success')answer({state:'observed',stopReason:'end_turn',producedOutput:true});
+      if(event==='success'||event==='noOutput')answer({state:'observed',stopReason:'end_turn',producedOutput:event==='success'});
+      else if(event==='cancel')answer({state:'observed',stopReason:'cancelled'});
       else if(event==='refuse'||event==='proofRefusal')answer({state:'observed',stopReason:'refusal'});
       else{
         const server=event==='loginTurn'?login():new AgyRpcError(-32000,

@@ -1,7 +1,7 @@
 module childWake {
-  // 同一父会话、端点和成员资格，A/B/C 各指一个独立的子代理终态。已读证明由 childRead 核验。
-  // ready 是未获唤醒的结果，locked 是已经开始尝试的固定集合。后到结果等待旧批结束或随中途取件一同领取。
-  // 每次尝试后等待一个完整退避间隔。限额用尽在下一次调度时确认；本步不同时提交下一批。
+
+
+
   type Batch = {seen:Set[str],unoffered:Set[str],ready:Set[str],locked:Set[str],spent:Set[str],
     hidden:Set[str],covered:Set[str],phase:str,delay:bool,used:int,calls:int}
   type Frame = {due:int,inflight:int,attempts:int,awaiting:int,held:bool,blocked:bool}
@@ -23,7 +23,7 @@ module childWake {
   pure def roll(s:Batch):Batch = { ...s,locked:Set(),delay:false,used:0 }
   pure def finish(s:Batch):Batch =
     {
-      // 合并占用期内不再开轮。同批未能核验的项仍然计入原批次数。
+
       val left = s.locked.intersect(s.ready).exclude(s.covered)
       val t = { ...s,ready:s.ready.exclude(s.covered),locked:left,covered:Set(),phase:"lease" }
       if (left==Set()) roll(t) else t
@@ -51,7 +51,7 @@ module childWake {
     }
     else if (Set("sent","unknown").contains(e) and s.phase=="writing") finish(s)
     else if (e=="tick" and not(busy(s))) { ...s,phase:"idle",delay:false }
-    // 提前取件不替代原生回执。写入已准入时保留在途集合，明确未提交也只能退回仍未取的结果。
+
     else if (e=="pickup") {
       val t = { ...s,ready:Set(),unoffered:Set(),spent:Set() }
       if (s.phase=="writing") t else roll(t)
@@ -61,10 +61,10 @@ module childWake {
         locked:s.locked.exclude(Set("A")),spent:s.spent.exclude(Set("A")) }
       if (s.phase=="writing") t.with("locked",s.locked) else if (t.locked==Set()) roll(t) else t
     }
-    // 准备中重启，保留已记账的尝试。写入中重启，按未知处理，合并占用从原预约计时。
+
     else if (e=="restart" and s.phase=="writing") finish(s)
     else if (e=="restart" and s.phase=="preparing") { ...s,phase:"idle",delay:s.locked!=Set() }
-    // 读取普通信箱（receive）既不清除子任务的在途预约，也不发放新额度。
+
     else s
 
   var saved:Batch
@@ -80,8 +80,8 @@ module childWake {
   pure def exhausted(s:Batch):Batch = prepare(rejected(rejected(rejected(s))))
   pure val one = advance(initial,"A")
   pure val two = advance(one,"B")
-  // 已经尝试过的 A 有独立的退避。gap 表示其父历史只写了半行，已过共同核验宽限，
-  // 只有 A 还须等这一行补全。B 是迟到、可独立核验的结果。不在共用通道并发开轮。
+
+
   type Split = {a:Batch,b:Batch,gap:bool}
   pure def selectA(p:Split):bool = not(p.gap) and p.a.ready!=Set()
   pure def route(p:Split,e:str):Split = {
@@ -93,7 +93,7 @@ module childWake {
     else if (e=="B") { ...p,b:advance(p.b,e) }
     else if (joint) { ...p,a:advance(p.a,e),b:advance(p.b,e) }
     else if (e=="prepare" and (frame(p.a).blocked or frame(p.b).blocked or busy(p.a) or busy(p.b))) p
-    // 准备后须按原批复核。若原批现在全不可核验，撤回尚未写出的这次预约。
+
     else if (e=="authorize" and p.a.phase=="preparing" and p.gap) {
       val a = p.a.with("phase","idle")
       { ...p,a:if (a.used<=1) roll(a) else a.with("used",a.used-1) }
@@ -154,7 +154,7 @@ module childWake {
     .then(pairStep("prepare")).then(pairStep("restore")).then(pairStep("authorize"))
     .expect(state.inflight==2).then(pairStep("sent")).then(pairStep("tick"))
     .then(pairStep("prepare")).then(pairStep("authorize")).expect(state.inflight==1).then(pairStep("sent"))
-  // 旧配对兼容队列和直连共用这项约束。只检查普通收件箱，不消费子结果。
+
   run receiveReplayTest = init.then(take("A")).then(take("prepare")).then(take("receive")).then(take("reject"))
     .then(take("prepare")).expect(state.attempts==1).then(take("tick")).then(take("prepare"))
     .then(take("authorize")).then(take("B")).then(take("receive")).then(take("reject"))

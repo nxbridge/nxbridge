@@ -1,7 +1,7 @@
 import type {Store} from '../../storage/store.js';
 import type {AgyRoute} from '../../hosts/agy/contracts.js';
 import type {AgyRoomOriginal} from './agy-runtime.js';
-import {receivedRoomMessage} from './presentation.js';
+import {receivedRoomMessage,roomPresentation} from './presentation.js';
 import {shortRoomMessageId} from './message-ids.js';
 
 
@@ -9,9 +9,10 @@ export function agyTaskContext(store:Store,route:AgyRoute,originals:readonly Agy
   const first=originals[0]!.message,selected=new Set(originals.map(original=>original.message.id));
   const topics=store.rooms.taskTopics(originals.map(original=>original.message));
   const reference=(id:string)=>shortRoomMessageId(store,route.roomId,id);
+  const presentation=roomPresentation(store,route.roomId);
   const observed=store.rooms.observedTaskContext(route.membershipId,first.order,topics).map(message=>
     receivedRoomMessage(store,message,store.rooms.delivery({messageId:message.id,membershipId:route.membershipId})!,undefined,
-      {shortMessageId:true,shortRefs:true}));
+      {shortMessageId:true,shortRefs:true,presentation}));
   const pending=store.rooms.pendingGroupActivity(route.memberId).filter(original=>original.delivery.membershipId===route.membershipId&&
     original.message.order>first.order&&!selected.has(original.message.id));
   const op=pending.filter(original=>original.message.intent==='operator').slice(-2),

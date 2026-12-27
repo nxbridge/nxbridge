@@ -1,16 +1,16 @@
-// REL16。原件已提交，供应商故障可能发生在已使用工具之后。把旧原件、新进房原件和
-// 同会话核对提示分开。只有原件依旧 accepted 才能领取，核对提示从不携带旧原文或旧授权。
-// 认证与额度按 agyRuntime 的独立规则处理，持有端的到期回执按 agyCustodyPrompt 处理。
+
+
+
 module agyProviderRecovery {
   type Recovery = {
     gate: str, same: bool, now: int, phase: str, expired: bool,
     first: str, second: str, check: bool, attached: bool, prompts: int, hints: int,
-    kind: str, attempts: int, observed: int, due: int
+    kind: str, attempts: int, observed: int, due: int, backoff: bool
   }
   pure val initial: Recovery = {
     gate: "", same: true, now: 0, phase: "submitted", expired: false,
     first: "sending", second: "", check: false, attached: false, prompts: 1, hints: 0,
-    kind: "", attempts: 0, observed: 0, due: 0
+    kind: "", attempts: 0, observed: 0, due: 0, backoff: false
   }
   pure val transient = Set("partial","partial503","verified503","retry503","timeout")
   pure val evidence = Set("partial","partial503","verified503")
@@ -18,22 +18,22 @@ module agyProviderRecovery {
   pure val results = transient.union(manual).union(Set("success","auth","unknown","cancel","refuse","notSent"))
   pure val blocks = Set("off","hostOff","paused","takeover","drain","tools","request","config","detached")
   pure val events = results.union(blocks).union(Set("enqueue","before","tick","due","poll","prepare","ready",
-    "newSid","replace","expire","late","legacy","restart","read"))
+    "newSid","replace","expire","late","legacy","restart","read","preparationDue"))
   pure def delay(n: int): int = if (n == 1) 60000 else if (n == 2) 300000 else 900000
-  // 暂停、排空、工具与配置门禁仅阻止发送。原代确切回执仍可记录故障和退避。
+
   pure def owns(s: Recovery): bool = s.same and not(Set("off","hostOff","takeover").contains(s.gate))
   pure def authorized(s: Recovery): bool = owns(s) and s.gate == ""
-  pure def allowed(s: Recovery): bool = authorized(s) and s.phase != "submitted" and
+  pure def allowed(s: Recovery): bool = authorized(s) and s.phase != "submitted" and not(s.backoff) and
     (s.kind == "" or s.kind == "temporary" and s.due <= s.now)
   pure def todo(s: Recovery): bool = s.check or s.first == "accepted" or s.second == "accepted"
   pure def clear(s: Recovery): Recovery =
     { ...s, kind: "", attempts: 0, observed: 0, due: 0, check: false }
-  // 原成员、当前 SID 和当时的签发批次相符时才能从旧版无限期暂停恢复核对提示。
+
   pure def migrate(s: Recovery): Recovery =
     if (authorized(s) and s.kind == "legacy" and s.phase == "")
       { ...s, kind: "temporary", due: s.observed+delay(s.attempts), check: true }
     else s
-  // 先准备、后在提交事务中消费核对资格。准备期间进来新原件时优先按新批次交付。
+
   pure def submit(s: Recovery): Recovery =
     if (not(allowed(s) and todo(s))) s
     else { ...s, phase: "submitted", attached: s.check, check: false, expired: false,
@@ -48,10 +48,12 @@ module agyProviderRecovery {
       second: if (s.second == "sending") saved else s.second }
     val n = if (s.kind == "temporary") s.attempts+1 else 1
     if (s.phase != "submitted") s
-    else if (not(owns(s))) t
-    else if (e == "notSent") { ...t, check: s.attached and not(s.expired) }
+
+    else if (not(owns(s)) or s.expired) t
+
+    else if (e == "notSent") { ...t, check: s.attached, backoff: true }
     else if (transient.contains(e)) { ...t, kind: "temporary", attempts: n,
-      observed: s.now, due: s.now+delay(n), check: not(s.expired) and (s.attached or evidence.contains(e)) }
+      observed: s.now, due: s.now+delay(n), check: s.attached or evidence.contains(e) }
     else if (manual.contains(e) or e == "auth") { ...t, kind: e, attempts: 1,
       observed: s.now, due: if (e == "auth") s.now+30000 else -1 }
     else clear(t)
@@ -62,6 +64,7 @@ module agyProviderRecovery {
     else if (e == "before" and s.due > s.now) { ...s, now: s.due-1 }
     else if (e == "due" and s.due > s.now) { ...s, now: s.due }
     else if (e == "tick") { ...s, now: s.now+1 }
+    else if (e == "preparationDue") { ...s, backoff: false }
     else if (e == "prepare" and s.phase == "" and allowed(s) and todo(s)) { ...s, phase: "preparing" }
     else if (e == "poll") submit(migrate(s))
     else if (e == "legacy" and s.kind == "temporary" and s.check) { ...s, kind: "legacy", check: false, due: -1 }
@@ -71,7 +74,7 @@ module agyProviderRecovery {
     else if (blocks.contains(e) and s.gate == "") { ...s, gate: e }
     else if (e == "ready" and owns(s)) { ...s, gate: "" }
     else if (e == "newSid" or e == "replace") { ...s, same: false, check: false }
-    // 重启接回原命令不提交新轮次。过期、被替换、手动关闭时不得从旧回执再次产生提示。
+
     else if (e == "restart" and s.phase == "preparing") { ...s, phase: "" }
     else s
   pure def path(s: Recovery, es: List[str]): Recovery = es.foldl(s,(a,e) => advance(a,e))
@@ -101,6 +104,9 @@ module agyProviderRecovery {
       (t.first == "sending" and s.first != "sending") implies s.first == "accepted",
       (t.second == "sending" and s.second != "sending") implies s.second == "accepted",
       (s.phase == "submitted" and s.expired) implies not(t.check),
+      (s.phase == "submitted" and s.expired and results.contains(e)) implies
+        (t.kind == s.kind and t.attempts == s.attempts and t.observed == s.observed and t.due == s.due),
+      s.backoff implies (t.prompts == s.prompts),
       (t.check and not(s.check)) implies (owns(s) and
         (s.kind == "legacy" or s.phase == "submitted" and (s.attached or evidence.contains(e)))),
       (s.gate == "off" or s.gate == "hostOff") implies (not(authorized(t)) and t.prompts == s.prompts),
@@ -132,18 +138,21 @@ module agyProviderRecovery {
       val late = path(s,[e,"partial","ready","due","poll"])
       late.prompts == s.prompts and not(late.check)
     })))
-  run expiryTest = init.expect(manual.forall(e => {
-    val held = path(checking,["expire",e,"enqueue","poll"])
-    held.kind == e and held.prompts == 2 and not(held.check)
+  run expiryTest = init.expect(results.forall(e => {
+    val held = path(checking,["expire",e,"poll"])
+    held.kind == checking.kind and held.due == checking.due and held.attempts == checking.attempts and
+      held.prompts == 2 and not(held.check)
   }))
-  run unsentTest = init.expect(path(initial,["notSent","poll"]).first == "sending" and
+  run unsentTest = init.expect(path(initial,["notSent","poll"]).first == "accepted" and
+    path(initial,["notSent","preparationDue","poll"]).first == "sending" and
     path(initial,["expire","notSent","poll"]).first == "unknown" and
-    path(checking,["notSent","poll"]).hints == 2)
+    path(checking,["notSent","poll"]).hints == 1 and
+    path(checking,["notSent","preparationDue","poll"]).hints == 2)
   run stopTest = init.expect(manual.union(Set("auth","unknown","cancel","refuse","success")).forall(e => {
     val t = path(checking,[e,"due","poll","late","restart","poll"])
     t.prompts == checking.prompts and not(t.check)
   }))
-  // 假定轮询公平、原会话仍可控制且退避后服务终于成功，任何连续失败次数都回到静默。
+
   run recoveryTest = init.expect(1.to(6).forall(n => {
     val waiting = 1.to(n).fold(partial,(s,_) => path(s,["due","poll","retry503"]))
     val done = path(waiting,["before","poll","tick","poll","success","poll"])
@@ -180,4 +189,10 @@ module agyProviderRecovery {
     .then(take("success")).expect(state.prompts == 3 and state.hints == 2)
   run deniedReplayTest = init.then(take("paused")).then(take("permission")).then(take("ready"))
     .then(take("enqueue")).then(take("poll")).expect(state.delayMs == -1 and state.second == "accepted")
+  run preparationReplayTest = init.then(take("partial")).then(take("due")).then(take("poll"))
+    .then(take("notSent")).then(take("poll")).expect(state.hints == 1)
+    .then(take("preparationDue")).then(take("poll")).then(take("success"))
+    .expect(state.hints == 2 and state.first == "unknown" and state.attempts == 0)
+  run permanentReplayTest = init.then(take("partial404")).then(take("enqueue")).then(take("poll"))
+    .expect(state.hints == 0 and state.delayMs == -1 and state.second == "accepted")
 }

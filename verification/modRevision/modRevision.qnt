@@ -1,7 +1,7 @@
 module modRevision {
-  // 单个 Claude 成员，时间从首个原生上下文开始，单位毫秒。-1 表示未见，0/1/2 只比较相等性。
-  // native 代表 (sessionId, bindingEpoch, endpointEpoch, pid, procStart) 的代次。
-  // 相同的绑定在休眠后仍可证明“哪个版本已尝试过”，不能证明“原进程一直在线”。
+
+
+
   type Version = { pkg: int, rev: int }
   type Key = { native: int, source: Version, target: Version, since: int }
   type Ticket = { key: Key, phase: str, at: int }
@@ -32,13 +32,13 @@ module modRevision {
   pure val samples = Set("registerCurrent","registerOld","fastCurrent","monitorOld","oldPackage",
     "revisionOnly","versionOnly","oldVersionOnly","oldRevisionOnly","partial")
 
-  // 只把真正携带目标修订且包无冲突的回执算作 verified。缺字段仅不擦除其仍有效的配套字段。
+
   pure def conflict(v: Version, t: Version): bool =
     (v.pkg >= 0 and v.pkg != t.pkg) or (v.rev >= 0 and v.rev != t.rev)
   pure def current(v: Version, t: Version): bool = v.rev == t.rev and not(conflict(v,t))
   pure def mergeFields(v: Version, input: Version, t: Version): Version =
     if (input == absent) v
-    // 当前修订仅缺包号时，可补齐同一目标的包号。该补齐本身不能延长修订优先期。
+
     else if (v.pkg < 0 and current(v,t) and input.pkg == t.pkg and input.rev < 0) t
     else if (input.pkg < 0 and input.rev == v.rev) v
     else if (input.rev < 0 and input.pkg == v.pkg) v
@@ -53,7 +53,7 @@ module modRevision {
     else if (e == "registerCurrent") t
     else old
   pure def fresh(s: Book): bool = s.heartbeat >= 0 and s.now - s.heartbeat < 120000
-  // 已明确为旧修订时，补报包号只丰富展示字段。仅包过期或尚无修订时仍须区分包号。
+
   pure def evidenceKey(s: Book, loaded: Version, t: Version): Key = {
     val k = s.key
     val source = if (loaded.rev >= 0 and loaded.rev != t.rev) { ...loaded, pkg: -1 } else loaded
@@ -72,15 +72,15 @@ module modRevision {
       verified: if (accepted.rev == t.rev and current(loaded,t)) s.now else s.verified,
       confirmed: s.confirmed or current(loaded,t), key: evidenceKey(s,loaded,t) }
   }
-  // 此处假定其余租约校验都通过。旧包也可能携带当前修订，快通道放行不等同于版本已达标。
+
   pure def fast(s: Book): bool = s.broker == "live" and s.online and s.endpoint.rev == s.key.target.rev
   pure def stale(s: Book): bool = s.online and fresh(s) and s.key.since >= 0 and s.now >= s.key.since
   pure def phase(s: Book): str = if (s.ledger.key == s.key) s.ledger.phase else ""
   pure def eligible(s: Book): bool =
     s.broker == "live" and stale(s) and s.now - s.key.since >= 20000 and not(terminal.contains(phase(s)))
 
-  // issue 是旧配对的 effect 序号，0 无记录，-1 无法核验。升房可沿用成员编号但不能沿用配对诊断。
-  // 已提交的停止或启动按原请求巡检，投影另核对当下的归属。具体执行和结算由后台模型负责。
+
+
   pure def pairedIssue(s: Book): bool = s.pair and s.member > 0 and s.issue == s.effect
   pure def unsettled(s: Book): bool = Set("stopping","launching").contains(s.refresh.phase)
   pure def attached(s: Book): bool =
@@ -101,12 +101,12 @@ module modRevision {
       "offer","wrongLegacy","pairIssue","unscopedIssue","managed","adopt","promote","leave","rejoin",
       "repair","syncFailed","restartedOld","settleOriginal","drain","seal","restart"))
 
-  // register*、monitor*、fast* 分别为登记、监视和快速状态写入。新目标是外部事实，不代表收到心跳。
-  // offer 是允许下发动作的写请求；报告事件归纳一次有效领取和回执，计数与排他性另由预约模型覆盖。
-  // read 只查询。lateForeign 和 lateReport 携带已失效的上下文或请求号，均不得写入。
+
+
+
   pure def advance(s: Book, e: str): Book = {
     if (delays.keys().contains(e)) { ...s, now: s.now + delays.get(e) }
-    // 成员离线或旧协调器封存期间也可能升级。投影立即隔离旧账本和插件缓存，暂不写盘。
+
     else if (e == "upgrade" or e == "packageUpgrade") {
       val t = s.key.target
       val nextTarget = if (e == "upgrade") { ...t, rev: t.rev + 1 } else { ...t, pkg: t.pkg + 1 }
@@ -140,7 +140,7 @@ module modRevision {
       { ...s, ledger: { key: { ...s.key, native: 0 }, phase: "legacy", at: s.now } }
     else if (e == "pairIssue" and s.pair) { ...s, issue: s.effect }
     else if (e == "unscopedIssue") { ...s, issue: -1 }
-    // 归属发生过变化时，即使恢复托管也不再属于同次请求。休眠仅打断在线连续性。
+
     else if ((e == "managed" and not(s.managed)) or (e == "adopt" and s.managed))
       { ...s, managed: e == "managed", ownerEpoch: s.ownerEpoch + 1, continuity: s.continuity + 1 }
     else if (e == "promote") { ...s, pair: false, effect: s.effect + 1 }
@@ -151,7 +151,7 @@ module modRevision {
           (Set("executed","legacy").contains(phase(s)) and not(s.busy) and s.now - s.ledger.at >= 120000)))
       { ...s, refresh: { key: s.key, phase: e, at: s.now, member: s.member, session: s.session,
         ownerEpoch: s.ownerEpoch, continuity: s.continuity } }
-    // 临时占用或结果待查仍属自动处理。只有同步明确失败、或重启核验期后证实仍为旧版，才给更新步骤。
+
     else if (showRefresh(s) and s.refresh.key == s.key and (
         (e == "syncFailed" and Set("waitingBg","retrying").contains(s.refresh.phase)) or
         (e == "restartedOld" and s.refresh.phase == "launching" and s.now - s.refresh.at >= 120000 and stale(s))))
@@ -160,8 +160,8 @@ module modRevision {
     else s
   }
 
-  // 此模型没有新的原生完成轮次。主动上报缺失不能证明插件没有自动重载能力；
-  // 已满足重载条件的计时与旧版能力由 modReload 的窗口轨迹覆盖。
+
+
   pure def candidate(s: Book): int = {
     val p = phase(s)
     val age = s.now - s.ledger.at
@@ -170,13 +170,13 @@ module modRevision {
     else if ((p == "executed" or p == "legacy") and age >= 120000) 3
     else 0
   }
-  // since 是条件起点。retrying 表示仍在核验或重试的失败，failed 表示已停止重试的常驻事实。
-  // 同一成员只取一行，已有后台更新记录时不再展示或投递旧的重载建议。
+
+
   type Row = { code: str, kind: str, userStep: str, since: int, visible: bool, timed: bool }
   pure def projection(s: Book): Row = {
     val bg = showRefresh(s)
-    // 当前成员受原启动或停止阻拦。此处每个请求只记一次，at 是其固定起点。
-    // 仅给出一行事实，不能据旧托管资料签发操作。实际确认入口由 modDetached 核验。
+
+
     val detached = s.member > 0 and unsettled(s) and not(bg) and s.now - s.refresh.at >= 300000
     val last = if (s.heartbeat >= 0) s.heartbeat else s.born
     val missingAt = if (s.heartbeat < 0 and s.mcp >= 0 and s.mcp < last + 120000) s.mcp else last + 120000
@@ -185,7 +185,7 @@ module modRevision {
     val since = if (bg or detached) s.refresh.at else if (missing) missingAt else if (stale(s)) s.key.since else -1
     val standing = bg and s.refresh.phase == "failed"
     val manual = if (bg) Set("userStep","update").contains(s.refresh.phase)
-      // 托管权已经移交，原启动或停止仍须按原请求结算，期间不能提示用户重载。
+
       else code == "mod_stale" and not(s.managed or s.busy or unsettled(s)) and terminal.contains(phase(s)) and
         (phase(s) != "executed" or s.now - s.ledger.at >= 120000)
     val kind = if (code == "") "" else if (manual) "user" else if (standing) "standing" else "auto"
@@ -194,13 +194,13 @@ module modRevision {
     val visible = code != "" and (kind != "auto" or code != "mod_stale" and s.now - since >= 300000)
     { code: code, kind: kind, userStep: userStep, since: since, visible: visible, timed: visible and kind == "auto" and not(detached) }
   }
-  // 同一个候选只能进入当前配对或当前房间，不能仅靠升房丢掉它。后台不唤醒模型去操作用户窗口。
+
   pure def notice(s: Book): int = {
     val row = projection(s)
     if (not(row.visible) or row.code != "mod_stale") 0
     else candidate(s)
   }
-  // 两种状态读取共享后端双语文案。符号表示文案类别，回放对照对应语言，插件回退只取中文槽。
+
   type Copy = { zh: str, en: str }
   pure def statusText(row: Row): Copy =
     if (not(row.visible)) { zh: "", en: "" }
@@ -246,7 +246,7 @@ module modRevision {
   pure def reported(p: str): Book = if (p == "offered") offered else advance(offered,p)
   pure def background(p: str): Book = advance(advance(reported("unavailable"),"managed"),p)
 
-  // S3。检查两种首次确认、旧新交替、空字段与真实回滚。旧回执可续存活，不能续当前修订优先期。
+
   run revisionTest = init.expect(Set("registerCurrent","revisionOnly").forall(first =>
     Set(0,90000,119999,120000,120001,300000).forall(age => samples.forall(e => {
       val s = advance(initial,first).with("now",age)
@@ -285,7 +285,7 @@ module modRevision {
     }
   })
 
-  // S4、S5、S9。跨越休眠、交接及重复离线后同一证据仍指向同一记录；真正换代立即失效。
+
   run persistenceTest = init.expect(phases.forall(p => {
     val s = reported(p)
     val drained = advance(s,"drain")
@@ -356,7 +356,7 @@ module modRevision {
     }
   })
 
-  // S7。各入口都核对正文、静默、操作和计时，不能仅隐藏状态栏而经房间、插件回退等旁路提前提示。
+
   pure def presented(s: Book, visible: bool): bool = {
     val frame = view(s)
     val copy = frame.modReadView
@@ -420,7 +420,7 @@ module modRevision {
     }
   })
 
-  // L3。纯读先隔离错位记录。下一次可写巡检清理；仅在途请求仍由后台引用到原请求结算为止。
+
   run upgradeRepairTest = init.expect({
     val wrong = advance(outdated,"wrongLegacy")
     val ready = advance(wrong,"ms20000")
@@ -470,7 +470,7 @@ module modRevision {
       }
     })))
 
-  // 回放在每一步读取快慢视图，核对状态栏双语、无提前回退和只读无写入。
+
   run preferenceReplayTest = init.then(take("registerCurrent")).then(take("ms90000")).then(take("registerOld"))
     .then(take("fastCurrent")).then(take("ms119999")).then(take("monitorOld")).then(take("ms1"))
     .then(take("oldPackage")).then(take("ms1")).then(take("registerOld")).then(take("fastCurrent"))

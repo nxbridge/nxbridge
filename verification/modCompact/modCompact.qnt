@@ -1,9 +1,9 @@
 module modCompact {
-  // 一个 Claude 原生窗口。host 是 $.session.id()，owner 是进入钩子时的上下文；
-  // epoch 代表原生窗口及绑定的代次，load 区分同一租约上的新旧插件。bound 仅表示已取得登记回执。
+
+
   type Owner = { session: int, epoch: int, load: int }
   type Work = { id: int, origin: Owner, kind: str, stage: str, facts: bool, turn: int }
-  // 成功安装按对话顺序编号，不依赖墙钟的精度。installed - acked 表示已可靠交接但尚未收到确认的记录数。
+
   type History = { installed: int, acked: int, applied: int, resets: int, facts: int, rules: int, autoTurn: int,
     seen: int, pending: bool, baseline: bool, usageAfter: int, band: int }
   type Book = {
@@ -27,7 +27,7 @@ module modCompact {
     broker: "live", holder: "", claimant: none, claimTurn: 0, probe: "", history: emptyHistory
   }
 
-  // 取同一组 turnId、tool_use_id 和通知编号，使旧 finally 误删新条目也能被发现。
+
   pure val rootSlots = Set("root","turnContexts","humanTurns","completion","rootProgress","permissionWaits","snapshots")
   pure val agentSlots = Set("child","agentContexts","agentProgress")
   pure val callSlots = Set("activeCalls","sendInvocations","questionInvocations","questionSources","syncContext")
@@ -56,8 +56,8 @@ module modCompact {
       s.bound and s.fence == 0 and quiet(s)
   pure def canProbe(s: Book): bool = reloadable(s) or reserved(s)
 
-  // session.end 在第一次 await 前固定来源并退休本代。只有原通知租约可结算已领取且未交付的正文；
-  // 丢弃本地缓存不等于向新会话重放调用、通知或回执。回放同时检查旧图片引用释放、旧通知未误报提交。
+
+
   pure def retire(s: Book): Book =
     { ...s, slots: Set(), done: false, turn: 0, nextId: 0, calls: Set(), agents: Set(), auxiliary: "", work: idleWork,
       retired: if (s.work.id != 0) s.work.id else s.retired }
@@ -71,8 +71,8 @@ module modCompact {
       startReason: if (switched and s.closing) s.reason else "", reason: "",
       history: if (switched) emptyHistory else s.history }
   }
-  // 同代次工具与子代理各有独立编号。普通返回取最早一项，挂起的回调则保留它自己的编号。
-  // finally 重入、乱序返回或新会话复用编号，都不能删掉仍在运行的另一项。
+
+
   pure def oldest(ids: Set[int]): int = ids.fold(0,(n,id) => if (n == 0 or id < n) id else n)
   pure def newest(ids: Set[int]): int = ids.fold(0,(n,id) => if (id > n) id else n)
   pure def releaseCall(s: Book, id: int): Book = {
@@ -98,9 +98,9 @@ module modCompact {
     else s
   }
 
-  // 已安装的根压缩交接给独立重试路径。既不等待下一个工具，也不查询或消耗协作提示。
-  // facts 为本次成功替换的恢复行数，rules 为本对话累计重置次数；回放还检查原始消息句柄和计费。
-  // 自动压缩只能沿用开始时仍活跃的根轮。
+
+
+
   pure def commit(s: Book): History = {
     val h = s.history
     val sameTurn = s.work.turn == s.turn and s.slots.contains("root")
@@ -123,8 +123,8 @@ module modCompact {
     if (id > h.installed) h else if (ack) { ...t, acked: id } else t
   }
 
-  // enter 先向协调器占用窗口，再允许根压缩调用 next。预约和投递各自的内部结算另由重载模型检查。
-  // 报告结束只释放同一请求。移交期间返回的结果留给新协调器；重载本身不能证明旧回调已经返回。
+
+
   pure def release(s: Book, id: int): Book =
     if (id == 0 or s.fence != id) s
     else { ...s, returned: id, fence: if (s.broker == "live") 0 else s.fence }
@@ -153,15 +153,15 @@ module modCompact {
   }
   pure def effect(s: Book, e: str): Book = {
     if (e == "nativeB" or e == "nativeA") { ...s, host: if (e == "nativeB") 2 else 1 }
-    // endSource 是该次原生钩子在异步读取前固定的上下文。初始事件来自第一代 A。
-    // 切换或重载绝不能替在途事件重签来源。新一代的独立钩子从 endEntry 开始。
+
+
     else if (e == "endEntry" and not(s.closing)) { ...s, endSource: s.owner }
     else if (endings.contains(e) and not(s.closing) and s.endSource == s.owner and
         (s.owner.session == 1 or e == "clearImplicit" or e == "resumeImplicit")) {
       val t = retire(s)
       { ...t, closing: true, endSource: none, ending: s.ending.append(s.endSource), reason: if (e == "clearA" or e == "clearImplicit") "reset" else "switch" }
     }
-    // 相邻两次切换可以重叠。下一个会话不等待先前的回执，回执也只能带原始会话的身份。
+
     else if (e == "endReturn" and s.ending.length() > 0) { ...s, ended: s.ending.head(), ending: s.ending.tail() }
     else if (e == "capture" and s.owner.session != s.host) replace(s,e)
     else if ((e == "rebind" or e == "reload") and current(s)) replace(s,e)
@@ -194,8 +194,8 @@ module modCompact {
     else compact(s,e)
   }
 
-  // Mod 每次只允许一个在途探测。预约前和执行前各读一次代理状态，两次成功不能共用。
-  // 读取期间即使活动已开始又结束，旧结果仍须丢弃。忙碌或读失败不消耗已完成的根轮。
+
+
   pure def advance(s: Book, e: str): Book = {
     if (e == "probeStart" and canProbe(s) and not(Set("checking","stale").contains(s.probe))) { ...s, probe: "checking" }
     else if (e == "probeBusy" or e == "probeError") { ...s, probe: "" }
@@ -238,7 +238,7 @@ module modCompact {
   pure val applying = advance(reading,"facts")
   pure val installed = advance(applying,"install")
 
-  // S6。原生 ID 可能先变、在结束调用等待期间变，或在结束调用返回后才变。
+
   run sessionTest = init.expect(clutter.slots == allSlots and endings.forall(e =>
     Set("before","during","after").forall(timing => {
       val first = if (timing == "before") advance(clutter,"nativeB") else clutter
@@ -276,7 +276,7 @@ module modCompact {
     }
   })
 
-  // 即使再次进入相同原生 sessionId，也不能让第一代 A 的钩子取得第三代 A 的清理权限。
+
   run endAuthorityTest = init.expect({
     val b = via(clutter,["nativeB","capture","bind","turn","agent","call"])
     val back = via(b,["nativeA","capture","bind","turn","agent","call"])
@@ -293,7 +293,7 @@ module modCompact {
     }
   })
 
-  // 同类任务同时在途，逐一或逆序返回。任何一项尚未结束都不能授权预约、执行或后台重启。
+
   run concurrencyTest = init.expect(Set(ready,claimed).forall(s => Set("call","agent").forall(kind => {
     val returning = if (kind == "call") "toolReturn" else "agentReturn"
     val callback = if (kind == "call") "callbackExit" else "agentExit"
@@ -312,7 +312,7 @@ module modCompact {
     }
   })))
 
-  // S2。两阶段都要求本次有效的空闲证明。过期、失败和仍有活动的结果允许同一根轮重新探测。
+
   run probeTest = init.expect(and {
     via(ready,["probeBusy","probeError","reserve","invoke"]) == ready,
     advance(ready,"probeClear") == ready, claimed.holder == "reserved", not(claimed.done),
@@ -343,7 +343,7 @@ module modCompact {
     via(claimed,["turn","complete","probeStart","probeClear","invoke"]).holder == "reserved",
   })
 
-  // S1、S2、S8。已经提交的投递、重载或后台重启先完成；反向顺序下直到压缩收尾都不能抢占。
+
   run exclusionTest = init.expect(and {
     reloadable(ready), advance(checked(claimed),"invoke").holder == "command",
     Set("deliver","reserve","background").forall(e => {
@@ -368,7 +368,7 @@ module modCompact {
     }),
   })
 
-  // S8。未得登记回执与换了原生窗口是不同的事实。首次绑定可穿过每一个 await。
+
   pure def bindAt(s: Book, at: str, stage: str): Book = if (at == stage) advance(s,"bind") else s
   run bindingTest = init.expect(Set("manual","auto").forall(kind =>
     Set("before","entry","running","facts","rules","after").forall(at => {
@@ -404,8 +404,8 @@ module modCompact {
     via(ready,["manual","enter","abort","manual","enter","retiredReturn"]).fence == 2,
   })
 
-  // S9、L4。交接不能提前释放进行中的压缩；已交接的完成凭证在插件重载后仍可由后台独立确认。
-  // 活性前提为同一原生对话继续存在且协调器恢复可写；真换对话不能把旧凭证计入新对话。
+
+
   run handoffTest = init.expect(Set("drain","seal").forall(e => {
     val active = advance(applying,e)
     val done = advance(active,"install")
@@ -441,7 +441,7 @@ module modCompact {
     }
   })
 
-  // 每条轨迹用同一宿主夹具比较原生钩子、协调器和协作时钟；reload 是外部重载，invoke 才是自动命令。
+
   run earlySwitchReplayTest = init.then(take("bind")).then(take("turn")).then(take("agent")).then(take("call"))
     .then(take("form")).then(take("notice")).then(take("failure")).then(take("pauseCallback")).then(take("nativeB"))
     .then(take("clearA")).then(take("endReturn")).then(take("capture")).then(take("bind"))

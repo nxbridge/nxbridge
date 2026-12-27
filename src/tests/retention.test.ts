@@ -132,6 +132,11 @@ test('损坏的退役账本与缓存项只隔离对应记录，不阻塞正常�
   const {store,c,x}=fixture(t),pair=store.pair(c.id,x.id),sql=(store as any).db as DatabaseSync;
   const pending=store.accept(pair,c,'待处理正文','safe-pending'),expired=store.accept(pair,c,'旧正文','safe-expired');
   store.transition(expired.id,'responded');
+  store.setSetting('roomBatch:'+pending.id,{original:{id:'new'}});
+  store.setSetting('roomReceipt:old',{anchor:pending.id,membershipId:'original'});
+  const receipt=sql.prepare('INSERT INTO settings(key,value,updated_at) VALUES(?,?,0)');
+  receipt.run('roomReceipt:broken','{bad');
+  receipt.run('roomReceipt:new',`{"anchor":"missing","anchor":"${pending.id}","membershipId":"original"}`);
   store.setSetting('receive:'+x.id+':mixed',{messages:['broken item',{message_id:pending.id}]});
   store.setSetting('processRetirements',{});sql.prepare("UPDATE settings SET value='{bad' WHERE key='processRetirements'").run();
   store.event('health.alert',{valid:true});sql.prepare("UPDATE events SET data='{bad' WHERE type='health.alert'").run();
@@ -142,6 +147,9 @@ test('损坏的退役账本与缓存项只隔离对应记录，不阻塞正常�
   assert.equal(store.message(pending.id).state,'accepted');
   assert.throws(()=>store.message(expired.id),{code:'message_missing'});
   assert.ok(store.rawSetting('receive:'+x.id+':mixed'));
+  assert.ok(store.rawSetting('roomReceipt:new'));
+  assert.equal(store.rawSetting('roomReceipt:old'),undefined);
+  assert.equal(store.rawSetting('roomReceipt:broken'),undefined);
   assert.equal(store.rawSetting('processRetirements'),'{bad');
   assert.ok(store.faults.status().some(row=>row.stage==='retention:process_retirements'));
   store.deleteSetting('processRetirements');store.maintain({peerMaxIdleMs:1},Date.now()+1000);
@@ -211,11 +219,25 @@ test('混合取件缓存只要仍包含受保护的实际消息，就不受引�
   store.maintain({historyMaxAgeMs:1,maxReferences:1,maxReferenceBytes:1},Date.now()+2000);
   assert.ok(store.setting(mixed));assert.equal(store.setting(finished),undefined);assert.equal(store.setting(missing),undefined);
   assert.equal(store.message(pending.id).body,'待处理正文');assert.throws(()=>store.message(expired.id),{code:'message_missing'});
-  for(const [fragment,args] of [['FROM settings s,json_each',['receive:','receive;']],['length(CAST(value AS BLOB))',['ref:','ref;','receive:','receive;']]] as const){
+  for(const [fragment,args] of [['$.messages',['receive:','receive;']],['octet_length(value)',['ref:','ref;','receive:','receive;']]] as const){
     const sql=queries.find(text=>text.includes(fragment));assert.ok(sql);
     const details=prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail).join('\n');
     assert.match(details,/SEARCH (?:s|settings) USING INDEX .*\(key>\? AND key<\?\)/);
   }
+});
+
+test('无待保护消息时取件仍按字节计费，事件按未裁剪前的序号名次和年龄独立过期',t=>{
+  const {store}=fixture(t),db=(store as any).db as DatabaseSync,now=Date.now();
+  const key='receive:多字节',value={messages:[{message:'中文😀'}]},bytes=Buffer.byteLength(JSON.stringify(value));
+  store.setSetting(key,value);
+  db.exec('DELETE FROM events');
+  const insert=db.prepare("INSERT INTO events(seq,created_at,type,data) VALUES(?,?,'test','{}')");
+  for(const seq of [1,3,8,19])insert.run(seq,seq===8?0:now);
+  store.maintain({maxEvents:3,eventMaxAgeMs:1000,maxReferenceBytes:bytes},now);
+  assert.deepEqual(store.events().map(row=>row.seq),[3,19]);
+  assert.deepEqual(store.setting(key),value);
+  store.maintain({maxReferenceBytes:bytes-1},now);
+  assert.equal(store.setting(key),undefined);
 });
 
 test('消息提示缓存按完整消息键保留，清除已过期、缺失、后缀或前缀大小写不同的孤儿键',t=>{

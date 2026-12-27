@@ -272,6 +272,9 @@ test('巡检只有持服务写入权时才回收独立重复代次，发信号�
     await patrol();assert.equal(calls,1);assert.equal(child.signalCode,null);assert.equal(child.exitCode,null);
     changed=false;removeManagedRuntime(runtimeFor(home,{id:collision.id})!);f.store.faults.recovered('duplicate_codex_runtime:'+duplicate.id);
     await patrol();assert.equal(calls,2);assert.equal(runtimeFor(home,{id:duplicate.id})?.value.nativeExited,true);
+    const endpoints=t.mock.method(f.store,'endpoints');
+    await patrol();
+    assert.ok(endpoints.mock.calls.every(call=>call.arguments[0]),'只有已退出的重复后台时不再枚举全局端点');
     assert.equal(f.store.endpoint(peer.id)?.runtimeId,keeper.id);assert.equal(f.store.peer(peer.id).sessionId,peer.sessionId);
   }finally{owner.release();}
 });

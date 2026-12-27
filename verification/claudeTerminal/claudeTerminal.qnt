@@ -1,6 +1,6 @@
 module claudeTerminal {
-  // 固定一个原生根会话和绑定代次。两轮足以区分本轮与上一轮，在途回执可任意延迟或重放。
-  // seq 为本地轮序。seen 表示后台见过本轮，known 表示已收到本轮终态。blocked 表示开轮时的下界已过期。
+
+
   type Snapshot = { peer: str, seq: int, proof: str, seen: bool, known: bool, pending: bool, blocked: bool, closed: bool }
   pure val initial = { peer: "ready", seq: 0, proof: "", seen: false, known: false, pending: false, blocked: false, closed: false }
   pure val stale = Set("lateReady","latePaused","lateClosed","oldEpoch","oldSession","wrongProof")
@@ -12,7 +12,7 @@ module claudeTerminal {
     .union(stale).union(finishes).union(starts).union(inputs)
   pure def target(s: Snapshot): str =
     if (s.peer == "paused" or s.proof == "interrupted") "paused" else "ready"
-  // 重试和常规状态时钟只补忙闲，不产生成功完成、Stop 或已送达证明。
+
   pure def deliver(s: Snapshot, seq: int, sameSession: bool, sameEpoch: bool, proof: str): Snapshot = {
     if (not(s.closed) and sameSession and sameEpoch and s.seq == seq and seq > 0 and
         not(s.blocked) and proof != "" and s.proof == proof)
@@ -26,22 +26,22 @@ module claudeTerminal {
     else if (e == "oldEpoch") deliver(s,s.seq,true,false,s.proof)
     else if (e == "oldSession") deliver(s,s.seq,false,true,s.proof)
     else if (e == "wrongProof") deliver(s,s.seq,true,true,if (s.proof == "interrupted") "failed" else "interrupted")
-    // 切换到另一已核验的会话后，本地和后台都不能把旧证据当成新会话的终态。
+
     else if (e == "switch" and not(s.closed)) initial
-    // 同一绑定结束再打开，即使后台从未收到开轮，也不能重放上一段的终态。
+
     else if (e == "reopen" and s.closed) { ...s, closed:false }
     else if (s.closed) s
     else if (e == "end") { ...s, closed: true, pending: false, proof: "", known: false, blocked: s.seq > 0 }
-    // 普通新轮已从登记应答取得当前边界。lostStart 丢失开轮，reading 为分配轮序时终态先到。
+
     else if (starts.contains(e) and s.seq < 2)
       { ...initial, seq: s.seq + 1, seen:not(unseen.contains(e)),
         peer: if (unseen.contains(e) or (s.peer == "paused" and e == "start")) s.peer else "busy" }
-    // 旧 Mod 的新输入没有轮序，仍可恢复，但旧轮再也不能把它暂停。
+
     else if (inputs.contains(e) and s.seq > 0) { ...s, blocked:true,
       peer:if (s.peer == "paused" and e != "legacyPrompt") "paused" else if (e == "legacyWait") "needsHuman" else "busy" }
-    // turn.step 的异常可能还会由宿主重试，不能据此恢复空闲。
+
     else if (e == "stepError") s
-    // 第一次投递失败。registered 表示登记已成功，随后 peer.state 丢失。
+
     else if (finishes.contains(e) and s.seq > 0 and s.proof == "")
       { ...s, proof: if (e == "abort" or e == "registeredAbort") "interrupted" else if (e == "complete") "completed" else "failed",
         seen: s.seen or (Set("registered","registeredAbort").contains(e) and not(s.blocked)),
@@ -79,7 +79,7 @@ module claudeTerminal {
         (t.known and s.proof != "" and Set("retry","heartbeat").contains(e)),
     }
   }
-  // 后台恢复后，一次成功重报或者重载后一次已核验的干净心跳就能收敛。
+
   pure def converges(s: Snapshot): bool = {
     val expected = if (s.proof == "interrupted" or s.peer == "paused") "paused" else "ready"
     val heartbeat = advance(s,"heartbeat")

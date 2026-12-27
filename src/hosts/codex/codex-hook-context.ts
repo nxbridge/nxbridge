@@ -2,7 +2,7 @@ import { BridgeError } from '../../shared/errors.js';
 import {readCodexRolloutHeader} from './codex-rollout.js';
 
 export async function codexHookThread(file:string,threadId:string,deadline?:number){
-  const meta=(await readCodexRolloutHeader(file,threadId,deadline))?.meta;
+  const meta=(await readCodexRolloutHeader(file,threadId,deadline,true))?.meta;
   if(!meta)throw new BridgeError('unverified_identity','rollout 首条身份无法核验。');
 
   const child=!!(meta.parent_thread_id||meta.source?.subagent||meta.source?.subAgent||meta.thread_source==='subagent');

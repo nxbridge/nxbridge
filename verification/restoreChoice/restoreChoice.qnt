@@ -1,8 +1,8 @@
 module restoreChoice {
-  // 同一项目的一个 Claude 或 Codex 席位，默认新建用 A，归档成员原来用 B。
-  // 只到名册提交为止。原生表单的版本和租约由 formationLease 核验，宿主启动不在这里模拟。
-  // home 是原目录字面路径，key 是核实的物理目录，explicit 为实际启动时是否设置目录变量。
-  // 旧记录可能没有 savedKey 或 recordedMode。表单仍绑定本次核实的物理目录与实际登录方式。
+
+
+
+
   type Source = { membership:int, sid:str, home:str, key:str, explicit:bool }
   type Facts = { policy:str, eligible:bool, source:Source, found:bool, historySid:str,
     savedKey:str, recordedMode:str, launchHome:str, pinKey:str, entry:bool }
@@ -16,9 +16,9 @@ module restoreChoice {
   pure val start = { facts:archive, slot:{ mode:"", restore:false, create:false, strict:false, bound:original },
     mustChoose:false, native:false, result:"", joined:false }
 
-  // 普通恢复沿用 ownedPartnerRestoreState 的判断。found 可以仅由文件名证实，不能因内容未核实而自动新建。
+
   pure def owned(f:Facts):bool = f.eligible and f.source.sid != "" and f.source.home != "" and f.found
-  // 只有原表单采用缺失默认目录的例外时才追加这些检查。entry 表示原登录启动入口和配置静态检查通过。
+
   pure def verified(f:Facts):bool = and {
     f.policy == "ready" or f.policy == "missingRecordedHome",
     owned(f), f.source.sid == f.historySid, f.source.home == f.launchHome, f.entry,
@@ -35,8 +35,8 @@ module restoreChoice {
     { mode:mode, restore:existing, create:create, strict:strict, bound:f.source }
   }
 
-  // 例外资格来自已展示的候选。A 恢复后仍核对 B，普通表单也不能在 A 失效后获得例外资格。
-  // 普通流程重新观察历史，持锁时只复核策略与本地成员代次。例外流程持锁时还核验原凭据仍有效。
+
+
   pure def current(slot:Slot,f:Facts,locked:bool):bool =
     if (slot.strict) verified(f) and slot.bound == f.source
     else f.policy == "ready" and (if (locked) f.eligible else owned(f))
@@ -102,7 +102,7 @@ module restoreChoice {
   action init = record(start,"init")
   action take(e:str):bool = record(advance(plan,e),e)
 
-  // 穷举新建原因、原档缺陷、活窗口与自动新建策略。旧记录无原目录时仍能按正常策略新建。
+
   pure val flags = Set(false,true)
   pure val policies = blocked.union(Set("ready","missingRecordedHome"))
   pure val faults = absent.union(unverified)
@@ -117,7 +117,7 @@ module restoreChoice {
     }
   }))
 
-  // 已知登录方式不得改变。未记录时两种方式都可能有效，取得表单后也必须保留本次核实的方式。
+
   run evidenceTest = init.expect(tuples(flags,Set("","B"),Set("unknown","explicit","implicit")).forall(((explicit,key,mode))=>{
     val source = { ...original, explicit:explicit }
     val f = { ...archive, source:source, recordedMode:mode, savedKey:key }
@@ -135,7 +135,7 @@ module restoreChoice {
   pure val chosen = advance(start,"choose")
   pure val ready = change(archive,"repairDefault")
   pure val ordinary = advance({ ...start, facts:ready },"choose")
-  // 同一份旧记录在两种表单中按各自规则重新观察，默认策略变化不能把一类凭据变成另一类。
+
   run policyTest = init.expect(and {
     not(commit(ordinary,true,archive,ready).joined), not(commit(ordinary,true,ready,archive).joined),
     unverified.forall(e=>{
@@ -148,7 +148,7 @@ module restoreChoice {
     })
   })
 
-  // 表单、重新观察、名册写入是三个不同时间点。穷举后两次读取，包含中途切换又切回 B。
+
   pure val compatible = Set("same","repairDefault","pinOriginal")
   pure val mutations = blocked.union(faults).union(replacements).union(compatible).union(Set("pinOther"))
   run bindingTest = init.expect(tuples(mutations,mutations).forall(((r,w))=>{

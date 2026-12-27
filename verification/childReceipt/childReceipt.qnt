@@ -1,6 +1,6 @@
 module childReceipt {
-  // 队列早到的 Hook 与公共槽使用同一预约。只有同号的拒绝或同一轮终态能释放，
-  // 取空普通收件箱不会代替它们。先到的轮次终态也不能被迟到的提交回执覆盖。
+
+
   type Receipt = {writing:bool,preparing:bool,accepted:bool,linked:bool,closed:bool}
   pure val issued:Receipt = {writing:true,preparing:false,accepted:false,linked:false,closed:false}
   pure def settle(s:Receipt,e:str):Receipt =
@@ -47,7 +47,7 @@ module childReceipt {
   run lateDiscardReplayTest = queued.then(notice("returned")).then(notice("discarded")).expect(not(state.pending))
   run missingReplayTest = queued.then(notice("returned")).then(notice("missingTurn")).then(notice("discarded")).then(notice("receive"))
     .then(notice("ended")).expect(state.pending)
-  // 交接中断时，写入进程已退出。只有入队回执前已经持久化的同号证据可以结清。
+
   run restartDiscardReplayTest = queued.then(notice("discarded")).then(notice("restart"))
     .expect(not(state.pending))
   run restartClosedReplayTest = queued.then(notice("started")).then(notice("ended")).then(notice("restart"))
@@ -59,7 +59,7 @@ module childReceipt {
   run restartUnknownReplayTest = queued.then(notice("restart")).then(notice("foreign")).then(notice("receive"))
     .then(notice("ended")).expect(state.pending).then(notice("started")).then(notice("ended")).expect(not(state.pending))
   run restartLateDiscardReplayTest = queued.then(notice("restart")).then(notice("discarded")).expect(not(state.pending))
-  // 后一批准备期间临时占用公共预约。撤销准备只归还前一批尚未结清的占用。
+
   run restoreDiscardReplayTest = queued.then(notice("returned")).then(notice("prepareNext"))
     .then(notice("discarded")).then(notice("cancelNext")).expect(not(state.publicPending))
   run restoreClosedReplayTest = queued.then(notice("returned")).then(notice("prepareNext"))
@@ -69,7 +69,7 @@ module childReceipt {
     .expect(state.publicPending).then(notice("ended")).expect(not(state.publicPending))
   run restoreUnknownReplayTest = queued.then(notice("returned")).then(notice("prepareNext"))
     .then(notice("foreign")).then(notice("cancelNext")).expect(state.publicPending)
-  // 终态已经持久化。后到的本地记账失败不能使已结清的预约再度阻塞维护。
+
   run lostSaveReplayTest = queued.then(notice("started")).then(notice("ended")).then(notice("lostSave"))
     .expect(not(state.pending))
 }

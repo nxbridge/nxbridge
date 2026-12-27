@@ -1,5 +1,5 @@
 {
-  "specHash": "e2f791d607cf7c2f47efaf8142df330eb26f05df7d4524ef89b000ebd6cdfe20",
+  "specHash": "b0ab3571f047f60497b854e35beda1c72305f02aa2c30e00b546822ebff838aa",
   "runs": {
     "age": [
       {
@@ -448,6 +448,98 @@
           "closed": false,
           "fenced": false,
           "read": true,
+          "unsubscribe": false
+        }
+      },
+      {
+        "event": "idle",
+        "state": {
+          "closed": false,
+          "fenced": false,
+          "read": false,
+          "unsubscribe": true
+        }
+      }
+    ],
+    "held": [
+      {
+        "event": "init",
+        "state": {
+          "closed": false,
+          "fenced": false,
+          "read": false,
+          "unsubscribe": false
+        }
+      },
+      {
+        "event": "accepted",
+        "state": {
+          "closed": false,
+          "fenced": false,
+          "read": false,
+          "unsubscribe": false
+        }
+      },
+      {
+        "event": "sending",
+        "state": {
+          "closed": false,
+          "fenced": false,
+          "read": false,
+          "unsubscribe": false
+        }
+      },
+      {
+        "event": "held",
+        "state": {
+          "closed": false,
+          "fenced": false,
+          "read": false,
+          "unsubscribe": false
+        }
+      },
+      {
+        "event": "poll",
+        "state": {
+          "closed": false,
+          "fenced": false,
+          "read": true,
+          "unsubscribe": false
+        }
+      },
+      {
+        "event": "nativeBusy",
+        "state": {
+          "closed": false,
+          "fenced": false,
+          "read": false,
+          "unsubscribe": false
+        }
+      },
+      {
+        "event": "idle",
+        "state": {
+          "closed": false,
+          "fenced": false,
+          "read": false,
+          "unsubscribe": false
+        }
+      },
+      {
+        "event": "poll",
+        "state": {
+          "closed": false,
+          "fenced": false,
+          "read": true,
+          "unsubscribe": false
+        }
+      },
+      {
+        "event": "nativeReady",
+        "state": {
+          "closed": false,
+          "fenced": false,
+          "read": false,
           "unsubscribe": false
         }
       },

@@ -1,4 +1,4 @@
-import {closeSync,fstatSync,globSync,type BigIntStats} from 'node:fs';
+import {globSync,type BigIntStats} from 'node:fs';
 import {glob,realpath} from 'node:fs/promises';
 import path from 'node:path';
 import {codexRolloutPath,historyStores,matchesCodexRollout,zstdRolloutPath} from '../history-layout.js';
@@ -124,11 +124,10 @@ export async function readHealthProfile(file:unknown,sessionId:string,load:Healt
 
 export async function readPatrolProfile(filename:unknown,sessionId:string,reads:Pick<PatrolReads,'claim'>,saved?:()=>ProfilePatrolCheckpoint|undefined):Promise<HealthFacts|undefined>{
   if(typeof filename!=='string'||!filename)return;
-  let fd:number|undefined;
+  let opened:ReturnType<typeof openRolloutSync>|undefined;
   try{
-    const opened=openRolloutSync(filename,false),file=opened.file;
-    fd=opened.fd;
-    const stat=fstatSync(fd,{bigint:true}),name=rolloutPathKey(file),key=JSON.stringify([name,sessionId,false]);
+    opened=openRolloutSync(filename,false);
+    const {file,fd,stat}=opened,name=rolloutPathKey(file),key=JSON.stringify([name,sessionId,false]);
     if(!stat.isFile()||!Number.isSafeInteger(Number(stat.size)))return;
     for(const known of [caches.get(key),caches.get(JSON.stringify([name,sessionId,'health']))]){
       if(!known||known.continuation||!sameRolloutVersion(known.stat,stat))continue;
@@ -137,19 +136,20 @@ export async function readPatrolProfile(filename:unknown,sessionId:string,reads:
       return;
     }
     return await readProfileTail(file,sessionId,key,fd,stat,reads,saved);
-  }catch{return;}finally{if(fd!==undefined)closeSync(fd);}
+  }catch{return;}finally{opened?.release();}
 }
 async function readSessionProfileInner(filename:unknown,sessionId:string,options:ReadProfileOptions&{health?:HealthRead}):Promise<SessionProfile>{
   checkProfileRead(options);
   if(typeof filename!=='string'||!filename)return{...emptyProfile(sessionId),complete:false,readFailure:'missing'};
-  let fd:number|undefined,stat:BigIntStats,file:string;
-  try{({fd,file}=openRolloutSync(filename,options.allowCompressed));stat=fstatSync(fd,{bigint:true});}
-  catch(error){if(fd!==undefined)closeSync(fd);return{...emptyProfile(sessionId),file:codexRolloutPath(filename),complete:false,readFailure:(error as NodeJS.ErrnoException).code==='ENOENT'?'missing':'unavailable'};}
+  let opened:ReturnType<typeof openRolloutSync>;
+  try{opened=openRolloutSync(filename,options.allowCompressed);}
+  catch(error){return{...emptyProfile(sessionId),file:codexRolloutPath(filename),complete:false,readFailure:(error as NodeJS.ErrnoException).code==='ENOENT'?'missing':'unavailable'};}
+  const {file,fd,stat,release}=opened;
   const key=JSON.stringify([rolloutPathKey(file),sessionId,options.health?'health':!!options.abandonedTail]);
 
   const shared=!options.signal&&!options.guard&&options.deadline===undefined,pending=shared?pendingProfiles.get(key):undefined;
   if(pending){
-    closeSync(fd);
+    release();
 
     if(options.health?.patrol&&!pending.health?.patrol){
       options.health.deferred='cold';return{...emptyProfile(sessionId),complete:false};
@@ -165,7 +165,7 @@ async function readSessionProfileInner(filename:unknown,sessionId:string,options
     }
     return readSessionProfileInner(filename,sessionId,options);
   }
-  const work=readProfile(file,sessionId,key,fd,stat,options).finally(()=>{if(shared)pendingProfiles.delete(key);});
+  const work=readProfile(file,sessionId,key,fd,stat,options).finally(()=>{if(shared)pendingProfiles.delete(key);release();});
   if(shared)pendingProfiles.set(key,{stat,work,health:options.health});
   const profile=await work;checkProfileRead(options);return profileView(profile,options.trackWork);
 }
@@ -390,7 +390,7 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
     const code=(error as {code?:string}).code;
     if(options.health?.patrol&&code==='history_changed')options.health.deferred='cold';
     return{...empty(),complete:false,readFailure:code==='ENOENT'?'missing':code==='history_changed'?'changed':'unavailable'};
-  }finally{closeSync(fd);}
+  }
 }
 
 function takeoverContextChanged(applied:NonNullable<SessionProfile['appliedTakeoverPermission']>,value:Record<string,any>):boolean{

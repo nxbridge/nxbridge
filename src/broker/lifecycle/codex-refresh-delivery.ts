@@ -81,9 +81,9 @@ export class CodexRefreshDelivery {
 
 
   risk(family:readonly Peer[],identity?:Endpoint):RefreshRisk[]|undefined{
-    const risks:RefreshRisk[]=[];
+    const risks:RefreshRisk[]=[],questions=this.store.questions(true);
     for(const peer of family){
-      if(this.inFlight(peer)||this.ports.children(peer)||this.ports.pendingNotice(peer)||this.store.questions(true).some(q=>q.from===peer.id||q.to===peer.id))return;
+      if(this.inFlight(peer)||this.ports.children(peer)||this.ports.pendingNotice(peer)||questions.some(q=>q.from===peer.id||q.to===peer.id))return;
       const copies=this.store.refreshCopies(peer).sort((a,b)=>a.id.localeCompare(b.id)),record=this.ports.direct.status(peer.id);
       const direct=directRisk(record),wakes=this.ports.wake.refreshReservations(peer.id);
       if(!copies.length&&!direct&&!wakes.length)continue;

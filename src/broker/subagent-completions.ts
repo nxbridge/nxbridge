@@ -112,7 +112,9 @@ export class SubagentCompletions {
     return Object.assign(()=>{if(this.wakeHooks.get(key)===hold)this.wakeHooks.delete(key);},
       {current:()=>this.wakeHooks.get(key)===hold&&performance.now()<deadline});
   }
-  wakeHookPending(peer:Peer,scope=this.scope(peer)):boolean{
+  wakeHookPending(peer:Peer,scope?:string):boolean{
+    if(!this.wakeHooks.size)return false;
+    scope??=this.scope(peer);
     const hold=scope===undefined?undefined:this.wakeHooks.get(JSON.stringify([peer.id,scope]));
     return !!hold&&performance.now()<hold.deadline;
   }
@@ -319,9 +321,9 @@ export class SubagentCompletions {
     return !!(value?.pending.length||value?.wake?.own||value?.unclosed?.length||this.refreshBlock(peer,value));
   }
 
-  hasOpenSubmission(peer:Peer,scope=this.scope(peer)):boolean{
+  hasOpenSubmission(peer:Peer,scope?:string):boolean{
     if([...this.inFlight.values()].includes(peer.id)||this.wakeHookPending(peer,scope))return true;
-    const value=scope&&this.get(peer,scope);
+    const value=this.get(peer,scope);
     return !!(value&&(value.wake?.own||value.unclosed?.length));
   }
   refreshWait(peer:Peer):'children'|'child_unverified'|undefined{
@@ -408,6 +410,8 @@ export class SubagentCompletions {
   }
 
   blocked(peer:Peer,source:'children'|'delivery'='children'):boolean{
+
+    if(!this.wakeHooks.size&&(source==='delivery'||!this.evidenceHolds.has(peer.id)))return this.holdsWakeLease(this.get(peer)?.wake);
     const scope=this.scope(peer);
     return !!scope&&(this.wakeHookPending(peer,scope)||source==='children'&&this.evidenceChecking(peer,scope)||this.holdsWakeLease(this.get(peer,scope)?.wake));
   }

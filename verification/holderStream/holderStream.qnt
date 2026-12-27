@@ -1,7 +1,7 @@
-// 一个 ACP 代次中的一次提示、一份审批及其答复。租约为正数时已连接，负数保留断连前的代次。
-// applied 是协调器事务中持久化的连续水位。持有进程只观察提交后发来的 ack，不写业务账本。
+
+
 module holderStream {
-  // depart 仅表示已核实原资格离房或归档。暂停、停用或不能核验时只能 observe，不能撤回。
+
   type Stream = { lease:int, access:str, left:bool, closed:bool, closeState:str, request:str, approval:str, evidence:str, issued:int, applied:int, ack:int }
   pure val initial = {lease:1,access:"control",left:false,closed:false,closeState:"open",request:"unseen",approval:"none",evidence:"none",issued:0,applied:0,ack:0}
   pure val events = Set("query","send","written","progress","output","approve","answer","answered","uncertain",
@@ -18,7 +18,7 @@ module holderStream {
   pure def release(s:Stream,lease:int):Stream =
     if (current(s,lease)) s.with("lease",-lease).with("closeState","open").with("request",if (s.request=="checked") "unseen" else s.request)
     else s
-  // 租约只比较“现任”和“旧任”。第三次以后的换租复用同一抽象状态，始终撤销旧凭据。
+
   pure def acquire(s:Stream,access:str):Stream = {
     val prior = if (s.lease>0) s.lease else -s.lease
     if (s.left and access=="control") s
@@ -32,7 +32,7 @@ module holderStream {
     else s
   pure def confirm(s:Stream,lease:int,seq:int):Stream =
     if (current(s,lease) and seq==s.ack+1 and seq<=s.applied) s.with("ack",seq) else s
-  // 这里只对 prompt、答复和结果水位建模。并行工具、配置等其余空闲条件见 holderLifetime。
+
   pure def retireReady(s:Stream):bool =
     s.issued==s.ack and (s.closed or (not(active(s)) and s.request!="unknown" and
       not(open.contains(s.approval)) and s.approval!="writing"))
@@ -62,7 +62,7 @@ module holderStream {
     else if ((e=="attach" and lease<0) or (e=="takeover" and lease>0)) acquire(s,"control")
     else if (e=="replay" and lease>0 and s.applied==s.ack and s.ack<s.issued) s.with("applied",s.applied+1)
     else if (e=="ack") {
-      // 最终确认及其回包触发同一 close 调用自动完成。丢包按 detach 处理，接班者可回收已确认的代次。
+
       val confirmed = confirm(s,lease,s.ack+1)
       if (s.closeState=="waiting" and confirmed.ack==confirmed.issued) stop(confirmed,lease,confirmed.ack,true) else confirmed
     }
@@ -70,11 +70,11 @@ module holderStream {
     else if (e=="skip") confirm(s,lease,s.ack+2)
     else if (e=="duplicate") confirm(s,lease,s.ack)
     else if (s.closed) s
-    // 同一持有进程明确未收到该命令时才发放本租约的提交资格。写入中或已受理只能查询。
+
     else if (e=="query" and s.request=="unseen" and accepting(s,lease)) s.with("request","checked")
     else if (e=="send") begin(s,lease,1)
     else if (e=="oldSend") begin(s,old,1)
-    // 已登记但还未送达持有端的原答复，须先核验未受理才能撤回或重新交给用户。
+
     else if (e=="reserve" and lease>0 and s.access=="control" and s.approval=="pending") s.with("approval","reserved")
     else if (e=="absent" and s.approval=="reserved" and accepting(s,lease)) s.with("approval","pending")
     else if (e=="answer") begin(s,lease,2)
@@ -84,10 +84,10 @@ module holderStream {
     else if (e=="written" and s.request=="writing") publish(s.with("request","sent"))
     else if (e=="answered" and s.approval=="writing") publish(s.with("approval","answered"))
     else if (e=="uncertain" and s.approval=="writing") publish(s.with("approval","unknown"))
-    // 退出是整个 ACP 代次的最终事件。旧答复的迟到写回不能复活任何请求。
+
     else if (e=="exit") finishStream(s)
     else if (not(active(s))) s
-    // 进度可合并，出现过活动、产生过输出的事实不可回退。终止回执允许先于 stdin 回调。
+
     else if (e=="providerIdle" and not(open.contains(s.approval)) and s.approval!="writing") publish(s.with("request","providerUnknown"))
     else if (e=="output") s.with("evidence","output")
     else if (e=="progress" and s.evidence=="none") s.with("evidence","activity")
@@ -95,7 +95,7 @@ module holderStream {
       publish(s.with("approval","pending").with("evidence",if (s.evidence=="none") "activity" else s.evidence))
     else if (Set("finish","refusal").contains(e)) publish(s.with("request","ended")
       .with("approval",if (open.contains(s.approval)) "ended" else s.approval))
-    // 未核实的终态不代替原生审批的结束证据。invalid 表示方法执行前的协议拒绝。
+
     else if (Set("failure","invalid","image").contains(e)) publish(s.with("request",
       if (e=="invalid" and s.evidence=="none") "notProcessed" else "unknown"))
     else s
@@ -150,7 +150,7 @@ module holderStream {
     }
   }
 
-  // 每轮只展开新发现的状态，检查所有可达前缀上的换租与确认。
+
   pure def successors(xs:Set[Stream]):Set[Stream] = xs.map(s=>events.map(e=>advance(s,e))).flatten()
   pure val closure = 1.to(26).fold({seen:Set(initial),fresh:Set(initial)},(xs,_)=>{
     val fresh = successors(xs.fresh).exclude(xs.seen)
@@ -164,8 +164,8 @@ module holderStream {
   run closureTest = init.expect(closure.fresh.size()==0 and closure.seen.forall(s=>events.forall(e=>legal(s,e))) and
     terminal.forall(r=>closure.seen.exists(s=>s.lease==3 and s.request==r and s.closed and s.ack==s.issued)) and
     closure.seen.exists(s=>s.issued==5 and s.ack==5 and s.approval=="answered"))
-  // 命令编号与事件序号不能共用。三条并发命令任意乱序完成，确认后只保留已受理的编号上界。
-  // 正数受理，负数回执，零确认队首。此投影省略控制租约及事务，接续上面的准入与提交条件。
+
+
   type Commands = { last:int, live:Set[int], queue:List[int] }
   pure val emptyCommands = {last:0,live:Set(),queue:[]}
   pure val commands = 1.to(3)

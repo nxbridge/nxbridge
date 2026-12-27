@@ -68,6 +68,7 @@ for(const [name,trace] of modelTraces<View>('agyHeld'))test('Gemini 持有生产
   for(const [i,{event,state}] of trace.entries()){
     const why=name+' #'+i+' '+event;
     if(event==='before'||event==='ms'||event==='ttl')now+=event==='ms'?1:event==='before'?599999:600000;
+    if(event==='clockBack')now=1_000_000;
     if(event==='prompt'||event==='compact'){
       if(event==='compact')runtime.compactOffered=true;
       const input={content:[sent],beforeSubmit:()=>true,receipt:()=>{}};
@@ -115,8 +116,10 @@ for(const [name,trace] of modelTraces<View>('agyHeld'))test('Gemini 持有生产
           assert.equal(pending?.method,'session/close',why);assert.ok(file().closeUnverified,why);
         }else if(trace.slice(i+1).some(frame=>frame.event==='nativeIdle')){
 
-          const proof=new Promise<boolean>(resolve=>{prove=resolve;});
-          runtime.custody={wire:{verifyIdle:()=>proof,quiet:true,snapshot:{guardedRearm:true}},check:()=>{},save:()=>{}} as unknown as Runtime['custody'];
+          if(trace[0]!.event==='holder'){
+            const proof=new Promise<boolean>(resolve=>{prove=resolve;});
+            runtime.custody={wire:{verifyIdle:()=>proof,quiet:true,snapshot:{guardedRearm:true}},check:()=>{},save:()=>{}} as unknown as Runtime['custody'];
+          }
           check=adapter.verifyHeldIdle(route,claimed);
         }
       }
@@ -131,7 +134,8 @@ for(const [name,trace] of modelTraces<View>('agyHeld'))test('Gemini 持有生产
       records.set({...file(),generation:route.generation,phase:'ready'});
       attach(file(),{access:'control',idleProof:true,tools:[]});
     }else if(event==='nativeIdle'&&check){
-      prove(true);await check;
+      prove(true);
+      assert.equal(await check,state.code==='',why);
       runtime.custody=undefined;
     }
     const saved=file(),tools=adapter.heldTools(route);

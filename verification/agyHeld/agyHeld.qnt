@@ -1,8 +1,8 @@
-// M5a / A9、A10。一个托管 ACP 会话，两个可乱序结束的工具。holder 与直连共用动作，
-// 区别在接回来源。断开不证明退出，原生关闭与结束自有容器也不是同一件事。
-// 600 秒只触发核对与可操作提示，不产生工具完成、原文送达、授权或退出证明。
-// 恢复前必须能取得空闲/终止证据，或有用户明确 on 且当前没有轮次、审批、配置和命令缺口。
-// 原文的 unknown 由投递账本保留，恢复动作只接回原 SID。
+
+
+
+
+
 module agyHeld {
   pure val ttl = 600000
   type Tool = { phase: str, at: int }
@@ -29,6 +29,7 @@ module agyHeld {
   pure def waiting(s: Hold): bool = s.pause == "waiting"
   pure def held(s: Hold): bool = count(s) > 0 or s.pendingClose != "" or s.unresolved
   pure def idleUnknown(s: Hold): bool = s.unresolved and s.pendingClose == "" and count(s) == 0
+  pure def idleDue(s: Hold): bool = expired(s) or idleUnknown(s) and s.now-s.idleSince >= ttl
   pure def incident(s: Hold): bool = quiet(s) and count(s) == 0 and s.pendingClose == "terminal" and
     s.capable and s.budget == 1 and not(waiting(s) or s.rearm)
   pure def canRecover(s: Hold): bool = quiet(s) and count(s) == 0 and s.capable and
@@ -53,7 +54,7 @@ module agyHeld {
   pure def tools(s: Hold, second: bool, phase: str): Hold =
     if (s.stage != "live" or not(s.authorized)) s
     else invalidate(if (second) { ...s, b: update(s,s.b,phase) } else { ...s, a: update(s,s.a,phase) })
-  // 对应 active、command、native request、配置写入、压缩和接管的独立防线。
+
   pure def begin(s: Hold, kind: str): Hold =
     if (not(quiet(s)) or held(s) or waiting(s) or s.rearm) s
     else invalidate({ ...s, turn: kind, a: absent, b: absent })
@@ -64,8 +65,8 @@ module agyHeld {
     else invalidate({ ...s, turn: "", unresolved: true, idleSince: s.now, pendingClose:
       if (s.turn == "compact") "compact" else if (result == "noStop") "terminal" else "" })
 
-  // 先记本代关闭未决和消耗额度，再执行可能让出控制权的 session/close。
-  // 重启读到未决时不能再发第二个命令，也不能退化成没有出口的 idle_unverified。
+
+
   pure def requestClose(s: Hold, extra: bool): Hold =
     if (if (extra) incident(s) else canRecover(s))
       invalidate({ ...s, stage: "closing", pendingClose: "closeUnverified",
@@ -75,8 +76,9 @@ module agyHeld {
     if (not(quiet(s))) s
     else if (s.rearm and (count(s) == 0 or expired(s)))
       invalidate({ ...s, stage: "verifying", stops: s.stops+1 })
-    // 工具表恰好排空不代表原生轮次已结束。没有工具的超时也要继续核验空闲。
-    else if (idleUnknown(s) or expired(s) or s.rearm and count(s) > 0)
+
+    else if (s.mode == "holder" and idleDue(s) and not(waiting(s)) and
+      not(Set("closeUnverified","config").contains(s.pendingClose)))
       { ...s, checked: s.revision }
     else requestClose(s,false)
   pure def idleProof(s: Hold): Hold =
@@ -94,14 +96,17 @@ module agyHeld {
   pure val gates = Set("native","configuring","settlingAbsent","submitting","approval","restartUnsettled","question")
   pure val cuts = Set("handoff","restart","upgrade")
   pure val changes = Set("takeover","leave","otherGeneration","otherSession","promote","ownerUser")
-  pure val times = Map("ms" -> 1,"before" -> 599999,"ttl" -> 600000,"clockBack" -> 0)
+  pure val times = Map("ms" -> 1,"before" -> 599999,"ttl" -> 600000)
+
+  pure def rewind(t: Tool): Tool = if (pending(t)) { ...t, at: 0 } else t
   pure val events = gates.union(cuts).union(changes).union(times.keys()).union(Set(
     "prompt","compact","end","noStop","timeout","newTool","running","toolB","completed","failed","cancelled",
     "cancelB","historicalLoad","historicalResume","lateTool","status","clear","configLost","on","off",
     "poll","nativeIdle","unverified","retry","closeOk","closeLost","disconnect","alive","dead","reopen","attach",
-    "reboot","noCapability","waiting","expired","released","oldRetry","oldProof","oldClose"))
+    "reboot","noCapability","waiting","expired","released","oldRetry","oldProof","oldClose","clockBack"))
   pure def advance(s: Hold, e: str): Hold =
     if (times.keys().contains(e)) { ...s, now: s.now+times.get(e) }
+    else if (e == "clockBack") { ...s, now: 0, a: rewind(s.a), b: rewind(s.b) }
     else if (changes.contains(e)) invalidate({ ...s, authorized: false, rearm: false })
     else if (cuts.contains(e)) detach(s)
     else if (e == "off") detach({ ...s, enabled: false, rearm: false })
@@ -142,7 +147,7 @@ module agyHeld {
   pure def project(s: Hold): View = {
     val step = if (not(control(s)) or s.rearm or s.stage != "live" or s.guard != "" or s.turn != "") ""
       else if (incident(s)) "retry"
-      else if (expired(s) or idleUnknown(s) and s.now-s.idleSince >= ttl or
+    else if (idleDue(s) or
         Set("agy_recovery_close_unverified","agy_recovery_close_unsupported",
         "agy_recovery_config_unverified","agy_recovery_already_used").contains(code(s))) "on" else ""
     { stage: s.stage, tools: count(s), code: code(s), step: step, budget: s.budget, rearm: s.rearm,
@@ -182,11 +187,12 @@ module agyHeld {
     path(uncertain,["noCapability"]),path(direct,["prompt","running","restart"]),path(lost,["on","poll"]),
     path(lost,["takeover"]),path(holder,["prompt","native"]),path(once,["question"]),path(closing,["closeOk","dead"]))
 
-  // 稳定条件为未换代、无活动命令、请求已授权；沉默工具最终有原生空闲证据或进入用户已授权的
-  // 重连，容器退出可核验，入口可用。跳过未启用的步，所有公平的非停顿步都严格降低秩。
+
+
   pure def rank(s: Hold): int =
-    if (s.stage == "detached") 7 else if (s.stage == "verifying") 2 else if (s.stage == "closed") 1
+    if (s.stage == "detached") 8 else if (s.stage == "verifying") 2 else if (s.stage == "closed") 1
     else if (s.rearm) (if (count(s) > 0 and not(expired(s))) 4 else 3)
+    else if (held(s) and s.mode == "holder" and not(idleDue(s))) 7
     else if (held(s)) (if (s.checked != s.revision) 6 else 5) else 0
   pure def progress(s: Hold): bool = {
     val moves = if (s.stage == "detached") Set("attach")
@@ -194,7 +200,9 @@ module agyHeld {
       else if (s.stage == "closed") Set("reopen")
       else if (s.rearm and count(s) > 0 and not(expired(s))) Set("ttl")
       else if (s.rearm) Set("poll")
-      else Set("poll","nativeIdle")
+    else if (s.mode == "direct") Set("on")
+    else if (not(idleDue(s))) Set("ttl")
+    else Set("poll","nativeIdle")
     val successors = moves.map(e => advance(s,e)).exclude(Set(s))
     rank(s) == 0 or (successors.size() > 0 and successors.forall(t => rank(t) < rank(s)))
   }
@@ -216,7 +224,8 @@ module agyHeld {
       val checked = advance(due,"poll")
       and {
         progress(silent), progress(checked), project(silent).step == "", project(due).step == "on",
-        held(advance(due,"nativeIdle")), not(held(advance(checked,"nativeIdle"))),
+        held(advance(due,"nativeIdle")), advance(silent,"poll") == silent,
+        held(advance(checked,"nativeIdle")) == (initialState.mode == "direct"),
         path(checked,["unverified","on","poll","dead","reopen"]).opens == 1,
         Set(silent,due,checked).forall(s => events.forall(e => legal(s,e))),
       }
@@ -277,7 +286,7 @@ module agyHeld {
   run budgetTest = init("holder").expect(incident(once) and twice.budget == 2 and not(incident(twice))
     and advance(twice,"poll") == twice and path(twice,["on","poll","dead","reopen"]).budget == 0
     and path(resumed,["prompt","end"]).budget == 0)
-  // 旧 reconnectReady 要求工具表为空，旧接回仅看 recoveryPending，旧 incident 看历史暂停存在性。
+
   run counterexampleTest = init("holder").expect({
     val request = path(blocked,["off","on","attach","ttl"])
     val prior = { ...once, pause: "released" }
@@ -304,7 +313,13 @@ module agyHeld {
     .then(take("off")).then(take("on")).then(take("attach")).then(take("poll")).then(take("ttl"))
     .then(take("poll")).then(take("alive")).then(take("reopen")).expect(state.opens == 0)
     .then(take("dead")).then(take("reopen")).expect(state.opens == 1 and not(state.rearm) and state.tools == 0)
-  run staleToolsReplayTest = init("direct").then(take("newTool")).then(take("ttl")).then(take("poll"))
+  run directReplayTest = init("direct").then(take("prompt")).then(take("timeout")).then(take("ttl"))
+    .then(take("poll")).then(take("nativeIdle")).expect(state.code == "agy_idle_unverified")
+    .then(take("on")).then(take("poll")).then(take("dead")).then(take("reopen")).expect(state.opens == 1)
+  run clockReplayTest = init("holder").then(take("prompt")).then(take("ttl")).then(take("running"))
+    .then(take("timeout")).then(take("clockBack")).then(take("before")).expect(state.step == "")
+    .then(take("ms")).expect(state.step == "on" and state.tools == 1)
+  run staleToolsReplayTest = init("holder").then(take("newTool")).then(take("ttl")).then(take("poll"))
     .then(take("toolB")).then(take("nativeIdle")).expect(state.tools == 2 and state.step == "")
     .then(take("cancelled")).then(take("newTool")).then(take("cancelB")).expect(state.tools == 0)
   run boundaryReplayTest = init("holder").then(take("historicalLoad")).then(take("historicalResume"))

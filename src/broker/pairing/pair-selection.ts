@@ -543,7 +543,8 @@ export class PairSelections {
     if(target.sessionId&&reservation?.peerId===target.id&&reservation.sessionId===peer.sessionId)clearImplicitPartner(this.store,peer.id,reservation);
     authorizeDaemonWake(this.store,pair,source==='code in target window'?'code':'selection');
     const result=s.draft?send(s.draft):{};
-    const guidance={...daemonDelivery(target,this.store.endpoint(target.id),this.store.pendingCount(target.id),this.store.bindings.current(target.id)?.transitioning),...nativeDeliveryWait(target,this.store.endpoint(target.id),this.store.pendingCount(target.id))};
+    const endpoint=this.store.endpoint(target.id),pending=this.store.pendingCount(target.id);
+    const guidance={...daemonDelivery(target,endpoint,pending,this.store.bindings.current(target.id)?.transitioning),...nativeDeliveryWait(target,endpoint,pending)};
     const permission=permissionGuidance(this.store.peer(pair.codex),this.store.peer(pair.claude),this.store.endpoint(pair.claude));
     s.status='committed';s.receipt={...(result as object),...(s.draft?{persisted:true,delivery_state:'accepted',read_confirmed:false}:{}),...guidance,...(permission?{permission_guidance:permission}:{}),...changes,status:'paired',selection_id:s.id,pair_id:pair.id,partner_name:target.name,...(target.owner==='nxbridge'&&s.candidates.some(candidate=>candidate.member_id===target.id&&candidate.former_partner)?{restored_previous_partner:true}:{}),message:'paired w/ '+target.name+' ('+source+')'+(guidance.delivery_wait?'; '+guidance.delivery_wait.message:'')};this.save(s);
     this.store.event('pair.selection.committed',{selectionId:s.id,pairId:pair.id,source});return s.receipt;

@@ -1,4 +1,4 @@
-import {fstatSync,closeSync,type BigIntStats} from 'node:fs';
+import type {BigIntStats} from 'node:fs';
 import {codexBridgeNamespace,codexBridgeTool} from '../../shared/codex-tool-name.js';
 import {zstdRolloutPath} from '../history-layout.js';
 import type {RoomReceiptToken} from '../host-contract.js';
@@ -243,29 +243,30 @@ export async function readCodexHistory(filename:unknown,sessionId:string,options
 }
 async function readHistory(filename:unknown,sessionId:string,options:ReadOptions):Promise<HistoryRead>{
   if(typeof filename!=='string'||!filename)return{evidence:{status:'unavailable',receipts:[],calls:[],reason:'官方线程没有提供可读取的持久历史路径'}};
-  let fd:number|undefined,stat:BigIntStats,file:string;
-  try{({fd,file}=openRolloutSync(filename,true));stat=fstatSync(fd,{bigint:true});}catch(error){if(fd!==undefined)closeSync(fd);return{evidence:unreadable(error)};}
+  let opened:ReturnType<typeof openRolloutSync>;
+  try{opened=openRolloutSync(filename,true);}catch(error){return{evidence:unreadable(error)};}
+  const {fd,file,stat,release}=opened;
   const compressed=zstdRolloutPath(file);
   if(compressed&&(options.cursor||options.resume||options.tail||options.receiptSuffix)){
-    closeSync(fd);
+    release();
     return{evidence:options.cursor||options.resume?staleCursor():{status:'unavailable',receipts:[],calls:[],complete:false,reason:'压缩历史没有可追加的尾部游标'}};
   }
 
   if(options.resume&&options.resume.cursor.seam===undefined)options={...options,resume:undefined};
   const cursor=options.cursor??options.resume?.cursor;
   if(cursor&&!matchesRolloutPosition(cursor,stat)){
-    closeSync(fd);return{evidence:staleCursor()};
+    release();return{evidence:staleCursor()};
   }
   const mode=compressed?'archive':options.checkpoint?'repair':options.cursor?'cursor':options.since!==undefined?'since':options.receiptSuffix?'receipt-suffix':options.tail?'tail':'full';
   const key=JSON.stringify([file,sessionId,mode]),query=compressed?'':JSON.stringify([cursor,options.since]);
   const running=pending.get(key);
   if(running){
-    closeSync(fd);
+    release();
     if(running.query===query&&sameRolloutVersion(running.stat,stat))return{...historySince(await running.work,options.since),stat};
     await running.work;
     return readHistory(filename,sessionId,options);
   }
-  const work=read(file,sessionId,key,options,fd,stat).finally(()=>pending.delete(key));pending.set(key,{stat,query,work});
+  const work=read(file,sessionId,key,options,fd,stat).finally(()=>{pending.delete(key);release();});pending.set(key,{stat,query,work});
   return{...historySince(await work,options.since),stat};
 }
 
@@ -365,5 +366,4 @@ async function read(filename:string,sessionId:string,key:string,options:ReadOpti
       ...(cache.damaged?{reason:'原生持久历史有损坏行，无法据此证明消息未提交'}:options.checkpoint&&extra.cursor&&!extra.complete?{checkpoint:{cursor:extra.cursor,turnId:cache.turnId,calls:[...cache.calls],outputs:[...cache.outputs]}}:{})},
       outputEnds:cache.outputEnds?new Map(cache.outputEnds):undefined};
   }catch(error){caches.delete(key);return{evidence:unreadable(error)};}
-  finally{closeSync(fd);}
 }

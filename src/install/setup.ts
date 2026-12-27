@@ -282,7 +282,8 @@ export async function preparePlugins(home=bridgeHome(),options:{packageRoot?:str
     existsSync(path.join(options.packageRoot??PACKAGE_ROOT,pluginSetupEntry))?true:undefined;
   for(const host of hosts){
     const target=path.join(root,'plugins',host);
-    const source=path.join(options.packageRoot??PACKAGE_ROOT,'plugins',host),files=new Map(Object.keys(fileHashes(source)).map(file=>[file,readFileSync(path.join(source,file))]));
+    const source=path.join(options.packageRoot??PACKAGE_ROOT,'plugins',host),files=new Map<string,Buffer>();
+    fileHashes(source,[],files);
     const json=(value:unknown)=>Buffer.from(JSON.stringify(value,null,2)+'\n');
     const references='skills/partner/references';
     files.set(references+'/collaboration.md',readFileSync(options.packageRoot?path.join(options.packageRoot,'nxbridge-collaboration.md'):COLLABORATION_GUIDE_PATH));

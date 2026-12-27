@@ -77,6 +77,11 @@ for(const [name,trace] of modelTraces<View>('agyProviderRecovery'))test('Gemini 
       const why=name+' #'+i+' '+event;
       if(event==='start'||event==='poll')await poll();
       else if(event==='before'||event==='due')now=ledger.member(id)!.resumeAt!-(event==='before'?1:0);
+      else if(event==='preparationDue'){
+        const status=runtime.status(room.id);
+        assert.ok(status?.preparation&&status.providerReviewPending&&status.nextAt&&status.nextAt>now,why);
+        now=status.nextAt;
+      }
       else if(event==='tick')now++;
       else if(event==='paused'||event==='ready')store.rooms.setPaused(room.id,event==='paused');
       else if(event==='off'){store.updatePeer(id,{enabled:false});await poll();}
@@ -87,7 +92,9 @@ for(const [name,trace] of modelTraces<View>('agyProviderRecovery'))test('Gemini 
         ledger.setMember(id,{...ledger.member(id)!,resumeAt:undefined});
       }else if(event==='success')await finish({state:'observed',stopReason:'end_turn',producedOutput:true});
       else if(event==='unknown')await finish({state:'unknown',code:'agy_unconfirmed',retryReady:true});
+      else if(event==='notSent')await finish({state:'not_submitted',code:'agy_not_received'});
       else{
+        assert.ok(['permission','timeout','partial','partial503','verified503','retry503','partial404'].includes(event),why);
         if(event==='verified503'){
           const dir=path.join(transcriptRoot.rawRoot,'brain',sessionId,'.system_generated','logs');
           mkdirSync(dir,{recursive:true});
@@ -95,8 +102,8 @@ for(const [name,trace] of modelTraces<View>('agyProviderRecovery'))test('Gemini 
           writeFileSync(path.join(dir,'transcript.jsonl'),JSON.stringify({step_index:1,type:'USER_INPUT',source:'USER_EXPLICIT',status:'DONE',content})+'\n');
         }
         const code=event==='permission'?'agy_permission_denied':'agy_provider_error';
-        const httpStatus=event==='permission'?403:event==='timeout'?504:event==='partial'?undefined:503;
-        await finish({state:'unknown',code,retryReady:true,producedOutput:event==='partial'||event==='partial503',
+        const httpStatus=event==='permission'?403:event==='timeout'?504:event==='partial'?undefined:event==='partial404'?404:503;
+        await finish({state:'unknown',code,retryReady:true,producedOutput:event.startsWith('partial'),
           providerError:{code,httpStatus}});
       }
       const pause=ledger.member(id);
@@ -116,6 +123,19 @@ for(const [name,trace] of modelTraces<View>('agyProviderRecovery'))test('Gemini 
   }finally{
     if(slot.answer)await finish({state:'unknown',code:'agy_disconnected'});
   }
+});
+
+test('Gemini 就绪空闲时巡检不读取重连记录或生成展示进度，查看状态仍取实时进度',async t=>{
+  const f=fixture(t);
+  await f.start();
+  await until(()=>f.runtime.handoffReady());
+  t.mock.method(f.broker,'pump',async()=>{});
+  const session=t.mock.method(f.adapter,'ownedSession'),progress=t.mock.method(f.adapter,'turnProgress');
+  f.runtime.poll();
+  assert.equal(session.mock.callCount(),0);
+  assert.equal(progress.mock.callCount(),0);
+  assert.equal(f.status().state,'ready');
+  assert.equal(progress.mock.callCount(),1);
 });
 
 test('Gemini 迟到的工具终态不能证明新轮次送达或触发核对，单帧新调用仍可核对',async t=>{

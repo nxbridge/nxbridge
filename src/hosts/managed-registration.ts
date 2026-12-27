@@ -32,7 +32,11 @@ async function nativeRelation(peer:Peer,runtime:ManagedRuntime,thread:ThreadIden
 }
 export function managedDescendant(store:Store,peer:Peer,input:{kind?:string;parentId?:string}):boolean{
   let parent=input.parentId;const seen=new Set<string>();
-  while(parent&&!seen.has(parent)){if(parent===peer.sessionId)return true;seen.add(parent);parent=store.peers().find(row=>row.host==='codex'&&row.sessionId===parent&&row.kind==='subagent'&&row.rootPeerId===peer.id)?.parentId??undefined;}
+  while(parent&&!seen.has(parent)){
+    if(parent===peer.sessionId)return true;
+    seen.add(parent);
+    parent=store.peersForSession('codex',parent).find(row=>row.kind==='subagent'&&row.rootPeerId===peer.id)?.parentId??undefined;
+  }
   return false;
 }
 export function clearManagedChildConflict(store:Store,peer:Peer,runtimeId:string,input:RegisterInput):void{

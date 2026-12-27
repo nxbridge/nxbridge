@@ -13,22 +13,74 @@ import {codexRolloutPath,zstdRolloutPath} from '../history-layout.js';
 
 const CHUNK=64*1024,SEAM_BYTES=128;
 
+export const ROLLOUT_HEADER_PROBE=CHUNK/2;
+
 export const rolloutPathKey=(file:string)=>process.platform==='win32'?win32.toNamespacedPath(file).toLowerCase():file;
 export const ROLLOUT_HEADER_BYTES=2*1024*1024,ROLLOUT_LINE_BYTES=4*1024*1024;
 export const sameRollout=(a:BigIntStats,b:BigIntStats)=>a.dev===b.dev&&a.ino===b.ino&&a.birthtimeNs===b.birthtimeNs;
+
+
+
+interface HookFile {handle:FileHandle;identity:BigIntStats;headerEnd:number;readers:number;idle:NodeJS.Timeout}
+const hookFiles=new Map<string,HookFile>();
+let hookGeneration=0;
+function retireHookFile(key:string,entry:HookFile){
+  clearTimeout(entry.idle);
+  hookFiles.delete(key);
+  if(!entry.readers)void entry.handle.close().catch(()=>{});
+}
+export function closeHookFiles(){
+
+  hookGeneration++;
+  for(const [key,entry] of hookFiles)retireHookFile(key,entry);
+}
+function retainHookFile(file:string,handle:FileHandle,identity:BigIntStats,headerEnd:number){
+  const key=rolloutPathKey(file);
+  if(!identity.ino||hookFiles.has(key))return false;
+  if(hookFiles.size>=32)retireHookFile(...hookFiles.entries().next().value!);
+  const idle=setTimeout(()=>retireHookFile(key,entry),300000).unref();
+  const entry={handle,identity,headerEnd,readers:0,idle};
+  hookFiles.set(key,entry);
+  return true;
+}
+export function borrowHookFile(file:string,hook=false){
+  if(!hookFiles.size)return;
+  const key=rolloutPathKey(file),entry=hookFiles.get(key);
+  if(!entry)return;
+  let current:BigIntStats|undefined;
+  try{current=statSync(file,{bigint:true});}catch{                   }
+  if(!current||!sameRollout(current,entry.identity)){
+    retireHookFile(key,entry);
+    return;
+  }
+
+  if(hook){hookFiles.delete(key);hookFiles.set(key,entry);entry.idle.refresh();}
+  entry.readers++;
+
+  return{handle:entry.handle,stat:current,headerEnd:entry.headerEnd,release(){
+
+    entry.readers--;
+    if(!entry.readers&&hookFiles.get(key)!==entry)void entry.handle.close().catch(()=>{});
+  }};
+}
 export const sameRolloutVersion=(a:BigIntStats,b:BigIntStats)=>sameRollout(a,b)&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs;
 export const rolloutChanged=()=>new BridgeError('history_changed','原生会话记录已轮换、截断或改写。');
 const invalidUtf8=()=>new BridgeError('history_invalid_utf8','原生会话记录包含无法读取的 UTF-8。');
 
 
-export function openRolloutSync(file:string,allowCompressed=zstdRolloutPath(file)):{file:string;fd:number}{
+export function openRolloutSync(file:string,allowCompressed=zstdRolloutPath(file)){
   file=codexRolloutPath(file);
-  try{return{file,fd:openSync(file,'r')};}
+  const borrowed=borrowHookFile(file);
+  if(borrowed)return{file,fd:borrowed.handle.fd,stat:borrowed.stat,release:borrowed.release};
+  let fd:number;
+  try{fd=openSync(file,'r');}
   catch(error){
     if(!allowCompressed||!file.endsWith('.jsonl')||(error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
-    const archive=file+'.zst';
-    return{file:archive,fd:openSync(archive,'r')};
+    file+='.zst';
+    fd=openSync(file,'r');
   }
+  try{return{file,fd,stat:fstatSync(fd,{bigint:true}),release:()=>closeSync(fd)};}
+  catch(error){closeSync(fd);throw error;}
 }
 
 export function currentZstdRollout(file:string,snapshot:BigIntStats):void{
@@ -230,12 +282,14 @@ export class RolloutFrames<T=never> {
 }
 
 
-export async function scanRollout<T>(read:RolloutRead,frames:RolloutFrames<T>,end:number,accept:AcceptFrame<T>,deadline=Infinity):Promise<number>{
+export async function scanRollout<T>(read:RolloutRead,frames:RolloutFrames<T>,end:number,accept:AcceptFrame<T>,deadline=Infinity,firstBytes=CHUNK):Promise<number>{
   const start=frames.offset;let yieldedAt=start,yieldedTime=performance.now();
-  const scratch=end-start>CHUNK?Buffer.allocUnsafe(CHUNK):undefined;
+  let scratch:Buffer|undefined;
   let stopped=false;
   while(frames.offset<end){
-    const length=Math.min(CHUNK,end-frames.offset),bytes=await read(frames.offset,length,scratch);
+    const length=Math.min(CHUNK,end-frames.offset,frames.offset===start?firstBytes:CHUNK);
+    if(length===CHUNK&&end-frames.offset>CHUNK)scratch??=Buffer.allocUnsafe(CHUNK);
+    const bytes=await read(frames.offset,length,scratch);
     if(bytes.length!==length)throw rolloutChanged();
     frames.push(bytes,frame=>{const result=accept(frame);stopped=result===false;return result;});
     if(stopped||performance.now()>=deadline)break;
@@ -413,22 +467,22 @@ export class PatrolZstdHeader {
 export async function rolloutHeader(read:RolloutRead,size:number,sessionId?:string,deadline=Infinity):Promise<RolloutHeader|undefined>{
   return(await observeRolloutHeader(read,size,sessionId,deadline)).header;
 }
-export async function observeRolloutHeader(read:RolloutRead,size:number,sessionId?:string,deadline=Infinity):Promise<{header?:RolloutHeader;pending:boolean}>{
+export async function observeRolloutHeader(read:RolloutRead,size:number,sessionId?:string,deadline=Infinity,firstBytes?:number):Promise<{header?:RolloutHeader;pending:boolean}>{
   let header:RolloutHeader|undefined;
   const frames=new RolloutFrames(0,ROLLOUT_HEADER_BYTES);
-  await scanRollout(read,frames,Math.min(size,ROLLOUT_HEADER_BYTES+1),headerAcceptor(sessionId,value=>{header=value;}),deadline);
+  await scanRollout(read,frames,Math.min(size,ROLLOUT_HEADER_BYTES+1),headerAcceptor(sessionId,value=>{header=value;}),deadline,firstBytes);
   return{header,pending:!header&&size<=ROLLOUT_HEADER_BYTES&&(size===0||frames.partial&&frames.offset===size)};
 }
 
 
 export function observeRolloutHeaderSync(read:(start:number,length:number)=>Buffer,size:number,sessionId?:string,
-  frames=new RolloutFrames(0,ROLLOUT_HEADER_BYTES)):{header?:RolloutHeader;pending:boolean}{
+  frames=new RolloutFrames(0,ROLLOUT_HEADER_BYTES),firstBytes=CHUNK):{header?:RolloutHeader;pending:boolean}{
   let header:RolloutHeader|undefined;
   const accept=headerAcceptor(sessionId,value=>{header=value;});
   const end=Math.min(size,ROLLOUT_HEADER_BYTES+1);
   let stopped=false;
   while(!stopped&&frames.offset<end){
-    const length=Math.min(CHUNK,end-frames.offset),bytes=read(frames.offset,length);
+    const length=Math.min(CHUNK,end-frames.offset,frames.offset===0?firstBytes:CHUNK),bytes=read(frames.offset,length);
     if(bytes.length!==length)throw rolloutChanged();
     frames.push(bytes,frame=>{const result=accept(frame);stopped=result===false;return result;});
   }
@@ -444,7 +498,7 @@ export function withRolloutSync<T>(file:unknown,sessionId:string,work:(fd:number
       fd=openSync(file,'r');const snapshot=fstatSync(fd,{bigint:true}),size=Number(snapshot.size);
       if(!snapshot.isFile()||!Number.isSafeInteger(size))return;
       const seam=readRolloutSeamSync(fd,size);
-      const {header,pending}=observeRolloutHeaderSync((start,length)=>readRolloutBytesSync(fd!,start,length),size,sessionId);
+      const {header,pending}=observeRolloutHeaderSync((start,length)=>readRolloutBytesSync(fd!,start,length),size,sessionId,undefined,ROLLOUT_HEADER_PROBE);
       if(!header){if(pending)continue;return;}
       const result=work(fd,snapshot,header,seam),current=currentRollout(file,snapshot,allowAppend);
       if(current.size!==snapshot.size){
@@ -459,16 +513,19 @@ export function withRolloutSync<T>(file:unknown,sessionId:string,work:(fd:number
 }
 
 
-export async function readCodexRolloutHeader(file:string,sessionId?:string,deadline=Infinity):Promise<RolloutHeader|undefined>{
-  const first=await readRolloutHeader(file,sessionId,deadline);if(!first.pending)return first.header;
+export async function readCodexRolloutHeader(file:string,sessionId?:string,deadline=Infinity,hook=false):Promise<RolloutHeader|undefined>{
+  const generation=hook?hookGeneration:undefined;
+  const first=await readRolloutHeader(file,sessionId,deadline,generation);if(!first.pending)return first.header;
   const until=Math.min(deadline,performance.now()+250);if(performance.now()>=until)return;
-  return(await settleFileRead(()=>readRolloutHeader(file,sessionId,until),value=>value.pending,until)).header;
+  return(await settleFileRead(()=>readRolloutHeader(file,sessionId,until,generation),value=>value.pending,until)).header;
 }
 
-async function readRolloutHeader(file:string,sessionId:string|undefined,deadline:number):Promise<{header?:RolloutHeader;pending:boolean}>{
-  const fd=await open(file,'r').catch(()=>undefined);if(!fd)return{pending:false};
+async function readRolloutHeader(file:string,sessionId:string|undefined,deadline:number,generation:number|undefined):Promise<{header?:RolloutHeader;pending:boolean}>{
+  const borrowed=borrowHookFile(file,generation===hookGeneration);
+  const fd=borrowed?.handle??await open(file,'r').catch(()=>undefined);if(!fd)return{pending:false};
+  let retained=false;
   try{
-    const snapshot=await fd.stat({bigint:true}),size=Number(snapshot.size);
+    const snapshot=borrowed?.stat??await fd.stat({bigint:true}),size=Number(snapshot.size);
     if(!snapshot.isFile()||!Number.isSafeInteger(size))return{pending:false};
     const read=rolloutReads(fd);
     if(zstdRolloutPath(file)){
@@ -479,15 +536,17 @@ async function readRolloutHeader(file:string,sessionId:string|undefined,deadline
       });
       return{header,pending:false};
     }
-    const observation=await observeRolloutHeader(read,size,sessionId,deadline),{header}=observation;
+    let observation=await observeRolloutHeader(read,size,sessionId,deadline,borrowed?.headerEnd??ROLLOUT_HEADER_PROBE);
     const current=currentRollout(file,snapshot,true);
-    if(header&&current.size!==snapshot.size){
+    if(observation.header&&current.size!==snapshot.size){
 
       const latestSize=Number(current.size),seam=await readRolloutSeam(read,latestSize);
-      const latest=await observeRolloutHeader(read,latestSize,sessionId,deadline);
+      observation=await observeRolloutHeader(read,latestSize,sessionId,deadline,observation.header.end);
       await settleRollout(file,current,read,seam);
-      return latest;
     }
+    if(generation===hookGeneration&&process.platform==='win32'&&!borrowed&&observation.header&&file.endsWith('.jsonl'))
+      retained=retainHookFile(file,fd,snapshot,observation.header.end);
     return observation;
-  }catch(error){return{pending:error instanceof BridgeError&&error.code==='history_changed'};}finally{await fd.close();}
+  }catch(error){return{pending:error instanceof BridgeError&&error.code==='history_changed'};}
+  finally{if(borrowed)borrowed.release();else if(!retained)await fd.close();}
 }

@@ -1,9 +1,9 @@
 module roomWake {
-  // B8 按原件、原发和收件资格定位一条明确要求回复的任务。已读与原生完成可以乱序。
-  // end 是当前轮的首次完成；重复完成沿用原证据。已关闭时期的轮次、过时代次与错误尝试无效。
-  // end 只针对该轮已经观察到或有未决尝试的原件，accepted 未领取原件不在这个集合内。
-  // 以原轮的窗口身份判定 foreground。迟到回执核对会话、成员资格、轮次、原件和投递尝试。
-  // 通知本身不能成为唤醒、联系或新任务。空闲结束时的一次性兜底由 roomCompletion 单独建模。
+
+
+
+
+
   type Duty = { link:str, observed:bool, endProof:str, notice:str }
   pure val first = {link:"open", observed:false, endProof:"none", notice:"none"}
   pure val irrelevant = Set("watcher","directOnly","progress","wrongTurn","staleAttempt","foreground",
@@ -18,10 +18,11 @@ module roomWake {
     else if (d.notice == "appending" and Set("unknown","submitted","restart").contains(e)) { ...d, notice:"sent" }
     else if (d.notice == "appending" and e == "unsent") remind({ ...d, notice:"none" })
     else if (d.link == "ended") d
+
     else if (e == "close" or e == "answer" or e == "leave")
       { ...d, link:if (e == "close") "closed" else "ended",
         endProof:if (d.endProof == "none") "none" else "stale",
-        notice:if (d.notice == "pending") "none" else d.notice }
+        notice:"none" }
     else if (e == "reopen" and d.link == "closed") { ...d, link:"open" }
     else if (e == "replaceAttempt" and not(d.observed) and d.endProof == "valid") { ...d, endProof:"stale" }
     else if (e == "observed") remind({ ...d, observed:true })
@@ -34,7 +35,8 @@ module roomWake {
     val t = duty(d,e)
     and {
       irrelevant.contains(e) implies t == d,
-      d.notice == "sent" implies t.notice == "sent",
+      (d.notice == "sent" and t.link == "open") implies t.notice == "sent",
+      t.link != "open" implies t.notice == "none",
       (d.notice != "appending" and t.notice == "appending") implies
         (Set("append","pickup").contains(e) and d.notice == "pending" and eligible(d)),
       (d.notice == "appending" and Set("append","pickup").contains(e)) implies t == d,
@@ -48,7 +50,7 @@ module roomWake {
       eligible(t) implies t.notice != "none",
     }
   }
-  // 成员窗口身份不明时不展示给用户；满足条件也只是允许展示，不要求另建状态行。
+
   pure def userAllowed(d:Duty, window:str, seconds:int): bool =
     eligible(d) and window == "here" and seconds >= 300
   pure def dutyProgress(d:Duty): bool =
@@ -59,12 +61,12 @@ module roomWake {
   pure def extendD(xs:Set[Duty]): Set[Duty] = xs.union(xs.map(d => dutyEvents.map(e => duty(d,e))).flatten())
   pure val duties = 1.to(9).fold(Set(first),(xs,_) => extendD(xs))
 
-  // C56：以同一成员上次实际唤醒覆盖的原件为界，只统计本次新增或明确有进展的已放出副本。
-  // n 饱和到七，batch 是其中同批核实的最老一件，不额外加一。gate 表示最终核验时可提交：
-  // 空闲、启用、房间未暂停、没有接手、启动或交付阻塞。wake 为一次取件通知，覆盖本次全部依据。
-  // knownUnsent 未出线，等新的准入证据。partial 代表确实取走部分后重读到仅一件未处理。
-  // covered 饱和到七。firstOnly 是按全体七件通过门槛但因发件人边界只提交第一件。
-  // readOne 是已通知的七件确认读走一件，此前新到的一件和剩余六件应再次满足门槛。
+
+
+
+
+
+
   type Inbox = { gate:str, n:int, batch:bool, held:bool, age:int, covered:int }
   pure val fresh = {gate:"ready",n:0,batch:false,held:false,age:0,covered:0}
   pure val ignored = Set("duplicateClaim","staleReceipt","legacyLimitZero","operatorNotice","restart")
@@ -116,11 +118,11 @@ module roomWake {
     (i.n == 0 implies canWake(inbox(inbox(inbox(i,"ready"),"six"),"one")))
   pure def extendI(xs:Set[Inbox]): Set[Inbox] = xs.union(xs.map(i => inboxEvents.map(e => inbox(i,e))).flatten())
   pure val inboxes = 1.to(16).fold(Set(fresh),(xs,_) => extendI(xs))
-  // 只跟踪已达时间门槛的独立旁观原件，条数、年龄和忙闲的边界由 Inbox 检查。
-  // early 是上一次取件通知覆盖但尚未读走的原件，body 是宿主选中的正文，tail 是被截断或后到的原件。
-  // prefix 直接发出正文，continueBody 则必须有同批注入凭据。ready 的尾件只可触发自己的下一批。
-  // 预约以实际覆盖的原件归属。重启、未知结果不重放，确证未发只撤销对应的预约。
-  // firstToken 标识首个正文预约，撤销后即使再次预约也不能沿用首个令牌。
+
+
+
+
+
   type Coverage = {early:str, body:str, tail:str, firstToken:bool}
   pure val empty = {early:"absent",body:"absent",tail:"absent",firstToken:true}
   pure val outcomes = Set("unknownBody","refusedBody","expiredBody","observedBody")
@@ -197,6 +199,7 @@ module roomWake {
   run retryReplayTest = init.then(take("end")).then(take("replaceAttempt")).then(take("staleAttempt"))
     .then(take("observed")).then(take("end")).then(take("newEnd")).then(take("append")).then(take("restart"))
     .then(take("lateResult")).then(take("close")).then(take("reopen")).then(take("newEnd"))
+    .then(take("lateResult")).expect(state.d.notice == "pending")
   run countReplayTest = init.then(take("six")).then(take("hold")).then(take("wake")).then(take("busy"))
     .then(take("release")).then(take("wake")).then(take("ready")).then(take("legacyLimitZero")).then(take("claim"))
     .then(take("duplicateClaim")).then(take("busy")).then(take("wake")).then(take("ready")).then(take("wake")).then(take("restart"))

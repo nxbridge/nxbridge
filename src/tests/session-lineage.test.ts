@@ -39,6 +39,7 @@ test('会话索引只缩小候选，不能用与成员记录不符的身份接�
   const unrelated=store.register(registration('codex','original')),wanted=store.register(registration('codex','wanted'));
   (store as any).db.prepare('UPDATE peers SET session_id=? WHERE id=?').run('wanted',unrelated.id);
   assert.equal(store.find('codex','wanted')?.id,wanted.id);
+  assert.equal(store.find('codex','original')?.id,unrelated.id,'旧记录错列也不能漏掉实际会话');
   assert.equal(store.register(registration('codex','wanted')).id,wanted.id);
   assert.equal(store.getPeer(unrelated.id)?.sessionId,'original');
 });

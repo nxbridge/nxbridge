@@ -1,5 +1,5 @@
 {
-  "specHash": "7e71990d4219cb777ec527e98ad0dd5bf9cb8c80082da20a1d77354705ea36f2",
+  "specHash": "32714d04d5baf5c08e0d5e2dc17ff39649d8debe796407d754f7455a8615b722",
   "runs": {
     "closed": [
       {
@@ -313,6 +313,80 @@
         "state": {
           "attached": true,
           "expired": true,
+          "missing": false,
+          "more": false,
+          "prefix": false,
+          "recovered": true,
+          "reports": 1
+        }
+      }
+    ],
+    "prefix": [
+      {
+        "event": "init",
+        "state": {
+          "attached": true,
+          "expired": false,
+          "missing": true,
+          "more": false,
+          "prefix": true,
+          "recovered": false,
+          "reports": 0
+        }
+      },
+      {
+        "event": "confirm",
+        "state": {
+          "attached": true,
+          "expired": false,
+          "missing": true,
+          "more": false,
+          "prefix": false,
+          "recovered": false,
+          "reports": 0
+        }
+      },
+      {
+        "event": "detach",
+        "state": {
+          "attached": false,
+          "expired": false,
+          "missing": true,
+          "more": false,
+          "prefix": false,
+          "recovered": false,
+          "reports": 0
+        }
+      },
+      {
+        "event": "reattach",
+        "state": {
+          "attached": true,
+          "expired": false,
+          "missing": true,
+          "more": false,
+          "prefix": false,
+          "recovered": false,
+          "reports": 0
+        }
+      },
+      {
+        "event": "stale",
+        "state": {
+          "attached": true,
+          "expired": false,
+          "missing": true,
+          "more": false,
+          "prefix": false,
+          "recovered": false,
+          "reports": 0
+        }
+      },
+      {
+        "event": "query",
+        "state": {
+          "attached": true,
+          "expired": false,
           "missing": false,
           "more": false,
           "prefix": false,

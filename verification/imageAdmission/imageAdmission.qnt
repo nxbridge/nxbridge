@@ -1,12 +1,12 @@
 module imageAdmission {
-  // 同一原生结果可合并多封信。候选按顺序去重，仅来自已授权的信件。
-  // seen - count 是仍须以引用交付的数量下界。seen 在 9 饱和，后续候选仍可占未用额度。
-  // raw 计快照原字节，sent 计内联原图或预览字节，encoded 计各自填充后的 Base64。
-  // 预览成功仍按来源扣原图额度。预览不可用、超时或编码失败按原线路的超限处理。
+
+
+
+
   type Batch = { phase: str, seen: int, count: int, raw: int, sent: int, encoded: int, path: bool }
   pure val initial = { phase: "open", seen: 0, count: 0, raw: 0, sent: 0, encoded: 0, path: false }
   pure val cap = 16 * 1024 * 1024
-  // 批次以一次交付的线路为准。轨迹、闭包和提交上限使用同一组固定线路，不得跨线路借用容量。
+
   pure val samples = Map(
     "agy" -> Set("half","exact","over"),
     "mod" -> Set("narrow","preview","mod"),
@@ -31,10 +31,10 @@ module imageAdmission {
     else if (e == "over") cap + 1 else if (e == "aligned") 3 else 1
   pure def delivered(e: str): int = if (previews.contains(e)) 1024 else bytes(e)
   pure def base64(n: int): int = 4 * ((n + 2) / 3)
-  // 每轮用实际线路上限减去完整候选封套中除 Base64 外的字节（含余图清单）。
-  // 8 和 7 代表两张各一字节的图恰好能放下与差一字节，4 可容纳一组无填充的三字节。
-  // 未核实大图回执能力的 MCP 沿用旧上限。直注与取图分别量完整封套，非图片字段取 1 KiB 代表值。
-  // 取图另计未读摘要，并给宿主回传同一份结果的 PostToolUse 留空间。
+
+
+
+
   pure def capacity(r: str): int = if (r == "mod") (4096 - 256) * 1024
     else if (r == "legacy") ordinary - hookReserve - hint - 1024
     else if (r == "direct") imageWire - 1024
@@ -50,9 +50,9 @@ module imageAdmission {
     else if (s.count >= 8 or s.raw + n > cap or s.encoded + base64(k) > room(r,e)) candidate
     else { ...candidate, count: s.count + 1, raw: s.raw + n, sent: s.sent + k, encoded: s.encoded + base64(k) }
   }
-  // 线路、模型、成员代次改变或图片许可撤销时，先前已准备好的像素和本地路径也必须撤掉。
-  // otherMember 仅代表不共享授权证据的拒绝。共享探测被撤销属于 rejected。
-  // submit 为渲染器交出最终结果的边界，后续宿主写入仍受投递和线路检查约束。
+
+
+
   pure def advance(r: str, s: Batch, e: str): Batch =
     if (s.phase == "sent") s
     else if (e == "submit") { ...s, phase: "sent" }
@@ -71,7 +71,7 @@ module imageAdmission {
   pure def legal(r: str, s: Batch, e: str): bool = {
     val t = advance(r,s,e)
     val offered = s.phase != "sent" and images(r).contains(e)
-    // 以剩余的完整四字符组反算原字节容量，独立于正向编码预算。
+
     val eligible = offered and s.phase == "open" and e != "missing" and e != "otherFormat"
       and s.count < 8 and bytes(e) <= 16777216 - s.raw and (room(r,e) - s.encoded) / 4 * 3 >= delivered(e)
     and {
@@ -87,10 +87,10 @@ module imageAdmission {
       (e == "submit") implies t == { ...s, phase: "sent" },
     }
   }
-  // 首次大图取件须先在同一 MCP 进程观察到已核验根会话和绑定的原生回调。证据失效时不提高旧限额。
+
   pure def pickupRoute(local: bool, proof: str): str =
     if (local and proof == "sameProcessRootBinding") "pickup" else "legacy"
-  // 仅扣合法 image.data 的 ASCII 字节。wrapper 含 RPC、进程、目录、线程、鉴权和整行剩余字段。
+
   type Hook = { source: str, identity: str, texts: List[str], size: int, pictures: int }
   pure def project(h: Hook, wrapper: int): Set[Hook] = {
     val reduced = { ...h, size: h.size - h.pictures, pictures: 0 }
@@ -124,8 +124,8 @@ module imageAdmission {
     capacity("direct") + 1024 == 8388608,
     capacity("legacy") + 1024 + hint + hookReserve == 2097152,
   })
-  // 持久历史与注入请求分开计量。只有正确的输出数组内合法 input_image.image_url 计入减免。
-  // wrong 包含错会话、非法 UTF-8/JSON、NUL、重键、错归属、错序、重复、缺图或无效 zstd 帧。
+
+
   type Record = { bytes: int, exempt: int, calls: int, outputs: int, wrong: bool, afterCall: bool, texts: List[str] }
   pure val historyCap = imageWire + hookReserve
   pure val largeLine = { bytes: historyCap, exempt: historyCap - ordinary, calls: 1, outputs: 1,
@@ -143,8 +143,8 @@ module imageAdmission {
     receipt({ ...largeLine, afterCall: false }) == [],
     Set(0,2).forall(n => receipt({ ...largeLine, calls: n }) == [] and receipt({ ...largeLine, outputs: n }) == []),
   })
-  // 明文从已验证调用后的游标读取一条大输出；无游标时先反查早期轮次。偏移量以行首为零。
-  // seek 是反查剩余量，read 是缓存已读量，saved 是可跨次持久化的完整行边界。未查完不等于未提交。
+
+
   type Scan = { seek: int, read: int, saved: int, scanning: bool, pending: bool, proof: List[str] }
   pure def startScan(back: int): Scan =
     { seek: back, read: 0, saved: 0, scanning: false, pending: false, proof: [] }
@@ -177,7 +177,7 @@ module imageAdmission {
   }
   run historyProgressTest = init.expect(Set(0,historyCap).forall(start =>
     Set(4 * 1024 * 1024,8 * 1024 * 1024).forall(limit => checkScan(start,limit))))
-  // 4 MiB 尾扫只补充正向证明。跨行回看必须找到同一文件版本的调用，不能覆盖主扫描已知冲突或推进游标。
+
   pure def supplement(row: Record, sameFile: bool, known: bool): List[str] =
     if (sameFile and not(known)) receipt(row) else []
   run historySuffixTest = init.expect(and {
@@ -201,7 +201,8 @@ module imageAdmission {
   var state: Batch
   var event: str
   var route: str
-  action begin(r: str): bool = all { state' = initial, event' = "init", route' = r }
+
+  action begin(r: str): bool = all { samples.keys().contains(r), state' = initial, event' = r, route' = r }
   action init = begin("agy")
   action take(e: str): bool = all { events(route).contains(e), state' = advance(route,state,e), event' = e, route' = route }
   action step = { nondet e = events(route).oneOf() take(e) }
@@ -218,6 +219,8 @@ module imageAdmission {
   run directReplayTest = begin("direct").then(take("direct")).then(take("submit"))
   run pickupReplayTest = begin("pickup").then(take("pickup")).then(take("screen")).then(take("submit"))
   run codexPreviewReplayTest = begin("direct").then(take("limitPreview")).then(take("submit"))
+  run pickupPreviewReplayTest = begin("pickup").then(take("limitPreview")).then(take("submit"))
+  run directMixedReplayTest = begin("direct").then(take("screen")).then(take("limitPreview")).then(take("submit"))
   run codexFallbackReplayTest = begin("direct").then(take("limitFailed")).then(take("submit"))
   run codexRevokedReplayTest = begin("pickup").then(take("screen")).then(take("changed")).then(take("submit"))
   run modReplayTest = begin("mod").then(take("mod")).then(take("submit"))

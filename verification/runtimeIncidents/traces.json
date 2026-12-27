@@ -1,5 +1,5 @@
 {
-  "specHash": "5cee1cc0b25410dd46405f65163a3707c85a7b511e8cdc124925c042281998b7",
+  "specHash": "e65425e8b54b270927817103d1f121a735e9ea00205dd8c24d3d5beddd59354d",
   "runs": {
     "codexPath": [
       {
@@ -1868,6 +1868,168 @@
           "id": 0,
           "lastFailureAt": -1,
           "now": 10000000,
+          "phase": "closed",
+          "retryAt": -1,
+          "since": -1,
+          "stored": false
+        }
+      }
+    ],
+    "repeatedSuccess": [
+      {
+        "event": "initPair",
+        "state": {
+          "attempts": 0,
+          "code": "",
+          "contact": -1,
+          "group": "",
+          "id": 0,
+          "lastFailureAt": -1,
+          "now": 10000000,
+          "phase": "closed",
+          "retryAt": -1,
+          "since": -1,
+          "stored": false
+        }
+      },
+      {
+        "event": "timeout",
+        "state": {
+          "attempts": 1,
+          "code": "timeout",
+          "contact": -1,
+          "group": "",
+          "id": 1,
+          "lastFailureAt": 10000000,
+          "now": 10000000,
+          "phase": "observing",
+          "retryAt": 10001000,
+          "since": 10000000,
+          "stored": true
+        }
+      },
+      {
+        "event": "claim",
+        "state": {
+          "attempts": 1,
+          "code": "timeout",
+          "contact": -1,
+          "group": "",
+          "id": 1,
+          "lastFailureAt": 10000000,
+          "now": 10000000,
+          "phase": "observing",
+          "retryAt": 10001000,
+          "since": 10000000,
+          "stored": true
+        }
+      },
+      {
+        "event": "observed",
+        "state": {
+          "attempts": 1,
+          "code": "timeout",
+          "contact": 10000000,
+          "group": "",
+          "id": 1,
+          "lastFailureAt": 10000000,
+          "now": 10000000,
+          "phase": "recovering",
+          "retryAt": -1,
+          "since": 10000000,
+          "stored": true
+        }
+      },
+      {
+        "event": "clockBack",
+        "state": {
+          "attempts": 1,
+          "code": "timeout",
+          "contact": 10000000,
+          "group": "",
+          "id": 1,
+          "lastFailureAt": 10000000,
+          "now": 9400000,
+          "phase": "recovering",
+          "retryAt": -1,
+          "since": 10000000,
+          "stored": true
+        }
+      },
+      {
+        "event": "claim",
+        "state": {
+          "attempts": 1,
+          "code": "timeout",
+          "contact": 10000000,
+          "group": "",
+          "id": 1,
+          "lastFailureAt": 10000000,
+          "now": 9400000,
+          "phase": "recovering",
+          "retryAt": -1,
+          "since": 10000000,
+          "stored": true
+        }
+      },
+      {
+        "event": "observed",
+        "state": {
+          "attempts": 1,
+          "code": "timeout",
+          "contact": 9400000,
+          "group": "",
+          "id": 1,
+          "lastFailureAt": 10000000,
+          "now": 9400000,
+          "phase": "recovering",
+          "retryAt": -1,
+          "since": 9400000,
+          "stored": true
+        }
+      },
+      {
+        "event": "stable",
+        "state": {
+          "attempts": 0,
+          "code": "",
+          "contact": 9400000,
+          "group": "",
+          "id": 0,
+          "lastFailureAt": -1,
+          "now": 9430000,
+          "phase": "closed",
+          "retryAt": -1,
+          "since": -1,
+          "stored": true
+        }
+      },
+      {
+        "event": "claim",
+        "state": {
+          "attempts": 0,
+          "code": "",
+          "contact": 9400000,
+          "group": "",
+          "id": 0,
+          "lastFailureAt": -1,
+          "now": 9430000,
+          "phase": "closed",
+          "retryAt": -1,
+          "since": -1,
+          "stored": true
+        }
+      },
+      {
+        "event": "observed",
+        "state": {
+          "attempts": 0,
+          "code": "",
+          "contact": 9430000,
+          "group": "",
+          "id": 0,
+          "lastFailureAt": -1,
+          "now": 9430000,
           "phase": "closed",
           "retryAt": -1,
           "since": -1,

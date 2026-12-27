@@ -1,8 +1,8 @@
-// 协调器写权限在 brokerHandoff 中验证。此处区分可放弃的异步检查和已越过提交点的原生操作。
-// 一个目标的启动认领、接管和历史核对均用 blocked 表示；其他目标的检查可独立通过。
-// prepare 是异步预取，fenced 与 direct 分别是有无升级待办的房间等待。只有 ready 才允许全局撤销旧检查。
-  // tick 只推进提示时限，不能证明操作已经结算。
-// 假定校验过的升级待办不被撤销，调度公平且原生操作有界。连续的新操作可以推迟升级，不能隐藏原因。
+
+
+
+
+
 module nativeHandoff {
   type Native = { phase:str, work:str, other:bool, aged:bool, probe:str, blocked:bool, effect:str }
   pure val initial = {phase:"live",work:"none",other:false,aged:false,probe:"none",blocked:false,effect:"none"}

@@ -1,7 +1,7 @@
-// 一份已经展示的原生表单。输入只采集一次。这里的成功是协调器已受理，
-// 后续原生写入、占号、核销由 holderStream 覆盖。超时事件只在对应时钟到期时发生。
+
+
 module nativeSubmission {
-  // decline 是在 Mod 明确选择拒绝。MCP 中关窗或 decline 只有 dismiss 的含义。
+
   type Form = {phase:str,choice:str,alert:str,cut:str}
   pure val initial = {phase:"open",choice:"none",alert:"none",cut:"live"}
   pure val events = Set("accept","decline","dismiss","abort","pingFailed","registerBlocked","send","reattaching",
@@ -23,7 +23,7 @@ module nativeSubmission {
       else if (Set("leaseEnd","requestEnd","changed","withdraw").contains(e)) s.with("phase","ended").with("alert","notApplied")
       else s
     }
-    // 请求在途时，客户端的本地时钟或工具取消都不能证明服务端没有接收。
+
     else if (s.phase=="pending") {
       if (cancelled.contains(e)) s.with("cut","revoked")
       else if (e=="leaseEnd" and s.cut=="live") s.with("cut","elapsed")
@@ -34,7 +34,7 @@ module nativeSubmission {
       else if (e=="accepted") s.with("phase","accepted")
       else s
     }
-    // 暂停时持久化后不再受窗口租约时限支配。恢复仍须同一资格、原请求、原窗口和原生代次。
+
     else if (cancelled.contains(e)) end(s)
     else if (e=="resume") s.with("phase","resuming")
     else if (e=="suspended") s.with("phase","saved")
@@ -78,6 +78,7 @@ module nativeSubmission {
   run expiryReplayTest = init.then(take("accept")).then(take("send")).then(take("reattaching"))
     .then(take("leaseEnd")).then(take("send"))
   run dismissReplayTest = init.then(take("dismiss")).then(take("send"))
+  run abortReplayTest = init.then(take("abort")).then(take("accept")).then(take("send"))
   run heldReplayTest = init.then(take("decline")).then(take("send")).then(take("saved")).then(take("leaseEnd"))
     .then(take("resume")).then(take("suspended")).then(take("resume")).then(take("reserve")).then(take("send"))
   run inFlightReplayTest = init.then(take("decline")).then(take("send")).then(take("leaseEnd")).then(take("reattaching")).then(take("send"))

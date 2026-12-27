@@ -51,6 +51,8 @@ test('房间待读、收件提示和 MCP 摘要对照 Quint 轨迹 '+scenario,t=
 
     switch(event){
       case'init':case'peek':break;
+      case'duplicate':case'unique':store.updatePeer(b.id,{name:event==='duplicate'?author.name:b.name});break;
+      case'namespace':store.saveEndpoint({...store.endpoint(a.id)!,mcpNamespace:'nxbridge'});break;
       case'legacy':case'legacyTopic':{
         assert.ok(pair);
         const original=store.accept(pair,author,'旧配对任务',author.sessionId+':start',undefined,undefined,'explicit',true);
@@ -100,6 +102,8 @@ test('房间待读、收件提示和 MCP 摘要对照 Quint 轨迹 '+scenario,t=
 
     const before=[...originals.values()].map(({copy})=>ledger.delivery(copy));
     const {page,mcp}=observe(),{total,addressed,op,items}=state.page;
+    if(event==='duplicate'||event==='unique')assert.equal(page?.items[0]?.from,event==='duplicate'?author.id:author.name);
+    if(event==='namespace')assert.match(page!.hint,/nxbridge\.receive_messages/);
     assert.equal(ledger.hasPending(a.id,true),total>0,event);
     const counts={total,addressed,...(op?{operator:op}:{})};
     assert.deepEqual(page&&{total:page.total,addressed:page.addressed,op:page.operator??0,
@@ -143,4 +147,21 @@ test('第六件撤回不刷新同会话的前五件，移入展示范围时没�
   assert.deepEqual(mcp,page);
   assert.ok(hidden.id.startsWith(last.id));
   assert.equal(last.reply_expected,undefined);
+});
+
+test('待读摘要同一页只查一次名单，广播与用户转达无需查收件人明细',t=>{
+  const {store,ledger,a,send}=setup(t);
+  const messages=['all','op','all'].map(to=>send(to));
+  const roster=t.mock.method(ledger,'members');
+  const page=roomPendingProjection(store,a);
+  assert.equal(page?.items.length,messages.length);
+  assert.equal(roster.mock.callCount(),1);
+  const details=t.mock.method(ledger,'deliveries');
+  for(const message of messages){
+    const delivery=ledger.deliveryFor(message.id,a.id)!;
+    const to=message.intent==='operator'?'op':'all';
+    assert.equal(receivedRoomMessage(store,message,delivery).to,to);
+    assert.ok(roomHeader(store,message,delivery).includes(' to "'+to+'"'));
+  }
+  assert.equal(details.mock.callCount(),0);
 });

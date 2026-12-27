@@ -9,7 +9,7 @@ import {codexRoomHookIdentities,type CodexRoomHookIdentity} from '../../shared/c
 import {memberRulesPullProof,type MemberRulesPullProof} from '../../shared/member-rule-pull.js';
 import {matchesCodexReadOutput} from './codex-history.js';
 import {imageOutputProjection,type ImageOutputRecord} from './codex-history-projection.js';
-import {matchesRolloutPosition,rolloutPathKey,rolloutPosition,rolloutSeamDigest,type RolloutPosition} from './codex-rollout.js';
+import {borrowHookFile,matchesRolloutPosition,rolloutPathKey,rolloutPosition,rolloutSeamDigest,type RolloutPosition} from './codex-rollout.js';
 import {currentRollout,matchesRolloutSeam,parseCodexRolloutRecord,readRolloutSeam,rolloutReads,rolloutRecordPrefix,RolloutCache,RolloutFrames,sameRollout,sameRolloutVersion,scanRollout,settleRollout,type RolloutFrame,type RolloutSeam} from './codex-rollout.js';
 
 interface Final {itemId:string;text:string;at:number}
@@ -641,19 +641,22 @@ export async function codexWakeTurnClosed(file:string,sessionId:string,turnId:st
 
 async function readEvidence(file:unknown,sessionId:string,maxBytes:number,requested?:readonly [string,string][],targets?:readonly string[],wake?:WakeScanOptions):Promise<CodexTurnEvidence>{
   if(!id(file)||!id(sessionId))return empty('unavailable');
-  const fd=await open(file,'r').catch(()=>undefined);if(!fd)return empty('unavailable');
-  const stat=await fd.stat({bigint:true}).catch(()=>undefined);
-  if(!stat){await fd.close();return empty('unavailable');}
+  const borrowed=borrowHookFile(file);
+  const fd=borrowed?.handle??await open(file,'r').catch(()=>undefined);if(!fd)return empty('unavailable');
+  const release=()=>borrowed?borrowed.release():fd.close();
+  const stat=borrowed?.stat??await fd.stat({bigint:true}).catch(()=>undefined);
+  if(!stat){await release();return empty('unavailable');}
   const key=JSON.stringify([rolloutPathKey(file),sessionId,targets?'turns':requested?'hooks':'tail']),running=pending.get(key);
   const query=JSON.stringify([targets??requested,!!wake?.requireClosure,!!wake?.patrol]);
   if(running){
-    await fd.close();
+    await release();
     if(running.query===query&&sameRolloutVersion(running.stat,stat))return running.work;
 
     await running.work;
     return readEvidence(file,sessionId,maxBytes,requested,targets,wake);
   }
-  const work=read(file,sessionId,key,fd,stat,maxBytes,requested,targets,wake).finally(()=>pending.delete(key));pending.set(key,{stat,query,work});return work;
+  const work=read(file,sessionId,key,fd,stat,maxBytes,requested,targets,wake).finally(()=>{pending.delete(key);return release();});
+  pending.set(key,{stat,query,work});return work;
 }
 
 
@@ -819,5 +822,4 @@ async function read(file:string,sessionId:string,key:string,fd:FileHandle,stat:B
       ...(full?{hookSnapshot:{complete,covered,historical,...(tail&&closedBeforeGap.length?{tailGap:{terminal:tail.terminal,closed:closedBeforeGap}}:{})}}:{}),
       ...(roomHooks.length?{roomHooks}:{}),...(memberRules.length?{memberRules}:{}),...(reason?{reason}:{})};
   }catch{cursors.delete(key);return empty('unavailable');}
-  finally{if(fd.fd!==-1)await fd.close();}
 }

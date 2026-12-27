@@ -1,7 +1,7 @@
-// M4c / H5。只投影已经观测到的事实。按当前成员资格核对，绝不借展示机会写入或清帐。
-// 自动条件的 since 由 conditionClock 验证。statusClearance 负责原生证据和插件本地故障。
-// 同一份事实经完整读取、房间、快速读取和全局汇总进入。回放比较语义、展示数量与动作目标，
-// 不规定生产文案的逐字拼写。引用编号只用来构造可执行命令，不进入人读的解释文字。
+
+
+
+
 module statusProjection {
   pure val base = 172800000
   pure val quiet = 300000
@@ -23,17 +23,17 @@ module statusProjection {
     a.owner == "nxbridge" and background.contains(a.mode) and not(a.foreground)
   pure val works = Set("wake","accepted","held","unknown","sending","runtimeQueued","reply","question","approval","claim")
   type Signal = { id: int, generation: int, kind: str, phase: str, since: int, message: str, retrying: bool }
-  // Claude 的原生待答来自两种独立协议字段。每种来源保留一个代表项，旧插件取存在性。
-  // expires 是解析后的毫秒数，无效值用 -1 表示。id 为 0 表示请求编号为空。
+
+
   type Form = { generation: int, question: bool, id: int, kind: str, expires: int, member: int,
     toolOnly: bool, routed: bool, sameWindow: bool, localState: str }
-  // 只记录投影所需的事实。offer 是实际提交时间，clock 仅累计门禁开放的毫秒数。
-  // boundary、blocked 分别是一次新轮次正常结束、一个操作真正受阻时在该时钟上的起点。
+
+
   type Plugin = { clock: int, offer: int, seen: Set[int], boundary: int, blocked: int, closed: bool,
     busy: bool, needsUser: bool }
   pure val freshPlugin = { clock: base, offer: -1, seen: Set(), boundary: -1, blocked: -1, closed: false,
     busy: false, needsUser: false }
-  // 同一窗口换版本、修正能力或撤下提示，都不能证明这一轮已经结束。
+
   pure def resetPlugin(m: Plugin): Plugin = { ...freshPlugin, seen: m.seen, closed: m.closed, busy: m.busy }
   type Facts = { now: int, relation: str, generation: int, promoted: bool, probe: int, plugin: Plugin, completionScoped: bool,
     a: Actor, b: Actor, c: Actor, signals: Set[Signal], forms: Set[Form] }
@@ -42,11 +42,11 @@ module statusProjection {
   pure def paired(s: Facts): bool = s.relation == "pair" or s.relation == "room" and s.promoted
   pure def subject(s: Facts, id: int): Actor =
     if (id == 2) s.b else if (id == 3) s.c else s.a
-  // profileStatus 已将成员差异与配置、冻结文件的根级告警分开。只有前者依附成员代次。
+
   pure def generation(s: Facts, id: int): int =
     if (id > 0) subject(s,id).generation else if (id == 0) s.generation else 0
-  // status.startupRoutes 与 ping.routeRecovery 都是多来源数组。按实际成员和 phase 拆行：
-  // startupRoutes 表示普通线路，completionRoute 是同一数组中的 G11，agyClaiming 取房间成员。
+
+
   pure val routeInputs = Set("startup","startupRoutes")
   pure val completionInputs = Set("completion_pending","completionRoute")
   pure def signal(s: Facts, id: int, k: str, since: int): Signal =
@@ -62,8 +62,8 @@ module statusProjection {
     f.since >= 0 and f.since <= s.now and s.now-f.since < 600000
   pure def emit(s: Facts, id: int, k: str, since: int): Facts = {
     val f = signal(s,id,k,since)
-    // 读展示面不产生事件。存续期内同来源重复确认不改起点，结果到期后可以收到下一条新事实。
-    // 不同问题并存由 newExpired 明确表示。编号、撤回和迟答只在 statusClearance 中逐题结算。
+
+
     if (s.signals.exists(g => g.id == id and g.generation == f.generation and
       (if (expiredSignals.contains(k)) expiredSignals.contains(g.kind) and currentExpiry(s,g)
        else if (tierInputs.contains(k)) tierInputs.contains(g.kind)
@@ -91,14 +91,14 @@ module statusProjection {
       { ...s, forms: s.forms.filter(f => f.question != fresh.question).union(Set(fresh)) }
     }
   }
-  // dafae31b 的 nativeRequestsText 会跳过改由 MCP 处理、永久抑制、提交中及已提交的请求。
-  // 暂时关闭、已被领取仍可提示。questions 另按 user_routing 的本人、tool_only 和路由状态筛选。
+
+
   pure def awaitingUser(s: Facts, f: Form): bool =
     s.relation != "" and s.b.owner == "user" and s.b.enabled and f.generation == s.b.generation and
       f.expires > s.now and (if (f.question) f.member == 2 and f.toolOnly and (f.routed or f.sameWindow)
       else f.id != 0 and Set("permission","form").contains(f.kind) and not(handled.contains(f.localState)))
 
-  // 相同根因有多条输入路径，归一必须早于选行。未知消息和 PairIssue.message 不作中文回退。
+
   pure val aliases = Map(
     "managedConflict" -> "session_conflict", "hostingConflict" -> "session_conflict",
     "legacyRecovery" -> "legacy_takeover_unverified", "legacyHosting" -> "legacy_takeover_unverified",
@@ -114,8 +114,8 @@ module statusProjection {
     "expired_question_notices" -> "expired", "integratedContext" -> "claude_context_hold")
   pure def canonical(k: str): str = if (aliases.keys().contains(k)) aliases.get(k) else k
 
-  // 语义字典同时区分自动处理、已结束的事实、短期结果和需要人工处理的情况。
-  // 数字只定义同一优先级组中的顺序。是否可见、谁能处理均先于此顺序。
+
+
   type Template = { rank: int, policy: str, step: str, zh: str, en: str }
   pure def entry(n: int, p: str, step: str, zh: str, en: str): Template =
     { rank: n, policy: p, step: step, zh: zh, en: en }
@@ -200,12 +200,12 @@ module statusProjection {
     "launch_pending" -> automatic(81,"正在核对启动结果。","Verifying launch."),
     "agy_enrollment" -> automatic(82,"正在等待成员加入。","Waiting for the member to join."))
 
-  // relation 为空表示不在合作中。pair_lost、独立窗口诊断和离会后的权限回收有自己的依据。
-  // R3 的死亡证明只消音与交接同源的条目，不撤销关系，不清除工作，更不吞掉独立的权限故障。
+
+
   pure val detached = Set("pair_lost","detached_permission_hold","retirements","continuation","codex_identity_conflict",
     "hooks_trust_required","hooks_restart_required","mod_action","mod_stale","hooks_refresh_pending")
   pure val custody = Set("session_conflict","legacy_takeover_unverified","window_closed","daemon_offline","member_offline")
-  // 同一载体的交接和失联迹象只保留一个原因。独立账号、权限、运行故障不参与折叠。
+
   pure def custodyCause(codes: Set[str]): str =
     if (codes.contains("session_conflict")) "session_conflict"
     else if (codes.contains("legacy_takeover_unverified")) "legacy_takeover_unverified"
@@ -214,7 +214,7 @@ module statusProjection {
     else if (codes.contains("member_offline")) "member_offline" else ""
   pure val completionChecks = Set("completion_pending","completion_limited")
   pure val backgroundChecks = completionChecks.union(Set("startup"))
-  // 只有根因证据明确指向当前交接争议的诊断才能合并。仅编号相同的另一故障仍须单独展示。
+
   pure val related = Set("conflictRecovery","conflictIncident","conflictLaunch","conflictRuntime")
   pure def bound(s: Facts, f: Signal): bool =
     f.generation == generation(s,f.id) and (f.id != 3 or s.relation == "room")
@@ -232,12 +232,12 @@ module statusProjection {
   pure def pluginManual(s: Facts, a: Actor): bool =
     not(owned(a)) and (a.revision == "legacy" or s.plugin.needsUser or a.revision == "auto" and s.plugin.boundary >= 0 and
       s.plugin.clock-s.plugin.boundary >= quiet)
-  // 这里只接收当前代的线路恢复。已离房的后台退出核验另归 retirements。
+
   pure def routeScope(s: Facts, a: Actor, phase: str): bool =
     owned(a) and (if (a.host == "codex") Set("room","pair").contains(s.relation) and
       Set("claiming","pending","degraded").contains(phase)
     else a.host == "agy" and s.relation == "room" and phase == "claiming")
-  // 完成补证的显示和结算都依赖双方会话、活动端点和后台归属。暂时缺失证明不清理原记录。
+
   pure def completionRole(s: Facts, a: Actor): bool =
     s.relation == "pair" and Set("codex","claude").contains(a.host) and owned(a) and a.session and a.exact and a.live != "dead" and
       s.b.owner == "user" and s.b.window and s.b.session and s.b.live != "dead"
@@ -254,7 +254,7 @@ module statusProjection {
       k != "mod_stale" or pluginOpen(s,a) and (owned(a) or not(codes.contains("mod_action"))) and
         (s.plugin.blocked >= 0 or s.plugin.boundary >= 0 or a.revision == "legacy" and not(owned(a))),
       k != "mod_action" or pluginOpen(s,a) and not(owned(a)),
-      // 临时接管保留原选择和计时，暂不展示后台设置问题。
+
       not(profileFacts.contains(k)) or owned(a),
       k != "profile_unknown" or a.host != "agy",
       k != "AGY_PROFILE_UNKNOWN" or a.host == "agy",
@@ -281,22 +281,22 @@ module statusProjection {
     }
   }
 
-  // 只表示一次行动。目标编号与配置目录通过命令参数单独传递。用户窗口、借用窗口和共享
-  // daemon 不能走托管接管命令。没有窗口能力时说明核对原会话，不声称能够切前台或重新加载。
+
+
   type Action = { instruction: str, command: str, target: int }
   pure val nothing = { instruction: "", command: "", target: 0 }
   pure def advice(step: str): Action = { instruction: step, command: "", target: 0 }
   pure def command(step: str, cmd: str, target: int): Action =
     { instruction: step, command: cmd, target: target }
-  // requireNativeTarget 检查本成员的普通线路和连接地址。即使状态行仍静默也要阻止接管。
-  // 同地址其他交接组可能还在认领。已降级的核对和独立的完成补证不占用本成员的控制权。
+
+
   pure def nativeTargetBlocked(s: Facts, a: Actor): bool =
     a.host == "codex" and (a.mode == "app-server" and a.addressClaimed or
       s.signals.exists(f => f.id == a.id and bound(s,f) and routeInputs.contains(f.kind) and
         Set("claiming","pending").contains(f.phase)))
   pure def choose(s: Facts, a: Actor, step: str): Action = {
     val canType = a.interactive and a.window and a.live != "dead"
-    // 首次启动没有原会话。只有本配对确认没有提交过创建，才有单独的重试依据。
+
     val first = step == "launch" and a.host == "codex" and not(a.session) and s.relation == "pair" and
       s.signals.exists(f => f.id == a.id and bound(s,f) and f.kind == "creationAbsent")
     val canOpen = owned(a) and a.control and (a.exact and a.session or first) and a.enabled and s.relation != "" and
@@ -340,10 +340,10 @@ module statusProjection {
         "会话记录仍在核对，新消息照常投递。","Still checking native history. New messages can proceed.")
         else if (f.phase == "claiming") automatic(catalog.get(k).rank,
           "正在恢复连接，此成员的消息先排队。","Reconnecting. Messages queue for this member only.")
-        // 定期重查原连接时按首次失败计时。投递结果待人工核对时立即提示。
+
         else if (k == "codex_identity_conflict" and f.retrying) automatic(catalog.get(k).rank,
           "正在重新核对原会话，消息已保留。","Checking the original session. Messages are kept.")
-        // 自动重载取决于插件版本。是否能在本窗口手动输入命令是另一项资格。
+
         else if (k == "mod_stale" and pluginManual(s,a)) catalog.get("mod_action")
         else if (k == "mod_stale" and owned(a))
           automatic(catalog.get(k).rank,"后台插件仍是旧版。","The background plugin is out of date.")
@@ -357,11 +357,11 @@ module statusProjection {
         zh: t.zh, en: t.en, step: choose(s,a,t.step) }
     }
   }
-  // 相同代码的兼容字段可以缺起点，不能凭旧字段提前显示。按规范字段优先，
-  // 同一事实若有多条副本，以当前版本且最近的起点为准。
+
+
   pure def preferred(s: Facts, f: Signal): bool = {
     val k = canonical(f.kind)
-    // 同成员的多道过期题折叠成一行，只要仍有题在展示期，就不能被新题的静默期盖住。
+
     if (k == "expired") s.signals.forall(g => g.id != f.id or g.generation != f.generation or
       not(expiredSignals.contains(g.kind)) or not(currentExpiry(s,g)) or g.since >= f.since)
     else s.signals.forall(g => g.id != f.id or g.generation != f.generation or canonical(g.kind) != k or
@@ -373,12 +373,12 @@ module statusProjection {
     else if (y.owner == "user" and x.owner != "user") false
     else if (x.rank == y.rank) x.id < y.id else x.rank < y.rank
   pure def first(rows: Set[Row]): Row = rows.fold(absent,(r,x) => if (better(x,r)) x else r)
-  // 原窗口已死且仍有工作时，归并同一载体的可见原因。静默项保留各自计时，不进入用户说明。
+
   pure val carrierCodes = custody.union(profileFacts).union(Set("needs_human","inbound_held","waiting_native_input"))
   pure def linkedCause(signals: Set[Signal], id: int, k: str): bool =
     signals.exists(f => f.id == id and related.contains(f.kind) and canonical(f.kind) == k)
   pure def groupCarrier(s: Facts, rows: Set[Row], sources: Set[Signal]): Set[Row] = {
-    // 即使缺少交接主行，明确同源的诊断仍须合并。只看采用的证据，不把独立故障的同名行归给它。
+
     val linked = rows.filter(r => not(r.quiet) and (linkedCause(sources,r.id,r.code) or
       carrierCodes.contains(r.code) and subject(s,r.id).live == "dead" and subject(s,r.id).work != Set()))
     rows.exclude(linked).union(linked.map(r => {
@@ -391,30 +391,33 @@ module statusProjection {
   pure def project(s: Facts): Projection = {
     val sources = s.signals.filter(f => bound(s,f) and preferred(s,f))
     val allRows = groupCarrier(s,sources.map(f => classify(s,f)).exclude(Set(absent)),sources)
-    // 同一成员可有多项独立行动。完整列表只消除同一编号、同一原因的重复说明。
+
     val shown = allRows.filter(p => not(p.quiet))
     { problems: allRows, shown: shown, user: first(shown.filter(p => p.owner == "user")),
       info: first(shown.filter(p => p.owner != "user")) }
   }
   pure def top(p: Projection): Row = if (p.user != absent) p.user else p.info
-  pure def more(p: Projection): int = if (p.shown == Set()) 0 else p.shown.size()-1
 
-  // 展示面有投影时，包括空投影在内，都不能回退到旧字段。模型可读结构化诊断，
-  // 带 quiet 的只用作不转述的背景。未重载插件仍需 self、partner、native_requests 等
-  // 协议字段，但不再从 broker 收到被静默的展示文案或过期问题的用户操作提示。
+  pure def barRows(p: Projection): Set[Row] =
+    p.shown.filter(r => r.code != "takeover_wait" or not(p.shown.exists(d => d.id == r.id and d.code == "disabled")))
+  pure def more(p: Projection): int = if (p.shown == Set()) 0 else barRows(p).size()-1
+
+
+
+
   pure val surfaces = Set("cli","room","global","doctor","mcp","model","healthIssues","modRead","statusBar","oldMod")
   pure val compressed = Set("modRead","statusBar","oldMod")
   type Wire = { projected: bool, value: Projection, legacy: Set[Row], fields: Set[Row], paired: bool,
     partnerApproval: bool, held: int, nativeForm: Row, compatible: Set[str] }
   pure val required = Set("self","partner","native_requests","integrationAction","integrationReloadOutcome","integrationIssues")
   pure def packet(s: Facts, p: Projection, fallback: Set[Row]): Wire = {
-    // 兼容字段仅携带允许展示的说明。保留原生表单及审批事实和操作参数，过期问题不作原生待答。
-    // 升房保留原两人的 partner。delivery_admission 只在双人配对返回，-1 表示缺字段。
-    // inbound_held 也可来自权限策略，没有在审来信时不构成 activeApproval。
+
+
+
     val held = if (s.relation != "pair") -1 else if (
       s.signals.exists(f => f.id == 2 and f.kind == "activeApproval" and bound(s,f))) 1 else 0
-    // Codex 的 needsHuman 同时由 nativeDeliveryWait 产生 needs_human。Claude 的普通
-    // needsHuman 不提供此证据，也不能代替本窗口的 native_requests 或 questions。
+
+
     val partner = paired(s) and s.a.enabled and s.signals.exists(f => f.id == 1 and bound(s,f) and
       (f.kind == "partnerApproval" or s.a.host == "codex" and f.kind == "needs_human"))
     val local = if (s.forms.exists(f => awaitingUser(s,f))) classify(s,signal(s,2,"needs_human",s.now)) else absent
@@ -425,8 +428,8 @@ module statusProjection {
     { projected: true, value: p, legacy: fallback, fields: legacyFields, paired: paired(s),
       partnerApproval: partner, held: held, nativeForm: local, compatible: required }
   }
-  // dafae31b 的 register.js 在存在投影时仍依次读取以下兼容字段。
-  // 只有操作所需的原生待答和审批可在 bar.user 前展示。静默行不能从兼容字段漏出。
+
+
   pure def oldPriority(w: Wire, r: Row): int =
     if (w.partnerApproval and r.id == 1 and r.code == "needs_human") 1
     else if (w.held > 0 and r.code == "inbound_held") 2
@@ -452,8 +455,8 @@ module statusProjection {
     else p.shown
   }
   pure def per(p: Projection, id: int): str = first(p.shown.filter(r => r.id == id)).code
-  // 完整展示面按同一稳定顺序回放所有 (成员,原因)。modRead 和 statusBar 是 broker 提供的行，
-  // oldMod 是未重载旧插件叠加本地审批和原生表单后实际选中的提示。
+
+
   pure def ordered(rows: Set[Row]): List[Row] = rows.fold([],(out,r) =>
     out.select(q => better(q,r)).append(r).concat(out.select(q => not(better(q,r)))))
   type Item = { id: int, code: str }
@@ -508,16 +511,16 @@ module statusProjection {
   pure val routeEvents = routeInputs.union(completionInputs).union(Set("reserveRoute","beginRoute","degradeRoute",
     "finishRoute","agyClaiming","agyRecovered","completionVerified"))
   pure val events = changes.union(jumps.keys()).union(surfaces).union(inputs).union(cuts).union(formEvents).union(routeEvents).union(pluginEvents)
-  // 资格重建时不能把前任的死亡、待办、会话参数和可执行命令的依据交给下一任。
-  // noSession 表示暂时无法确定原会话，verifyHolder 只核实同一代，换会话须经 successor。
+
+
   pure def successor(a: Actor): Actor =
     { ...a, generation: a.generation+1, live: "unknown", work: Set(), foreground: false,
       exact: false, session: false, control: false, window: false, interactive: false, reload: false,
       revision: "unknown", addressClaimed: false }
-  // 核实会话归属不会证明插件版本或重载能力，只有独立的版本证据能恢复这些资格。
+
   pure def verified(a: Actor): Actor =
     { ...a, exact: true, session: true, control: owned(a), window: not(owned(a)), interactive: not(owned(a)) }
-  // 开关清理短期健康或等待条件。普通线路、完成补证和唤醒预算仍归当前代，各自等到实际结清。
+
   pure val connection = Set("member_offline","window_closed","daemon_offline")
   pure val transient = connection.union(Set("login","denied","turn_failed","network_retrying","provider_retry",
     "waiting_tool","silent","progress_unobserved","hooks_refresh_pending","mod_stale","mcp_cleanup","sender_unknown",
@@ -530,7 +533,7 @@ module statusProjection {
     val m = s.plugin
     val a = s.b
     val stale = causes(s,a).contains("mod_stale")
-    // 轮中可以先领取更新意图，只有实际结束后才能开始计时。
+
     val canReload = stale and pluginReachable(s,a) and not(owned(a)) and a.revision == "auto"
     if (e == "pluginLoaded") { ...clearRoute(s,2,Set("mod_stale","mod_action","mod_failed")),
       b: { ...a, revision: "auto" }, plugin: resetPlugin(m) }
@@ -545,9 +548,9 @@ module statusProjection {
       { ...s, plugin: { ...ended,
         boundary: if (clean and m.boundary < 0) m.clock else m.boundary } }
     }
-    // 普通待投递邮件和插件上报都不证明有操作被阻塞，也不改变载入版本的能力。
+
     else if (e == "pluginBusy") { ...s, plugin: { ...m, busy: true } }
-    // 中断本身不是空闲凭证。独立核实已空闲后只恢复确需用户处理的入口，不补记完成边界。
+
     else if (e == "verifiedIdle" and m.busy) { ...s, plugin: { ...m, busy: false,
       needsUser: m.blocked >= 0 and not(owned(a)) } }
     else if (stale and m.blocked < 0 and (e == "pluginBlocked" or e == "managedRestart" and owned(a)))
@@ -561,7 +564,7 @@ module statusProjection {
     if (value) clearRoute(updated,1,Set("disabled")) else emit(updated,1,"disabled",s.now)
   }
   pure def takeOver(s: Facts): Facts = {
-    // 接管延续原会话。工作和独立审批仍在，成功接管结清旧重启阻塞及本成员的交接症状。
+
     val a = s.a
     val window = { ...a, foreground: true, window: true, interactive: true, control: false, addressClaimed: false,
       generation: a.generation+1, live: "alive" }
@@ -570,9 +573,9 @@ module statusProjection {
     { ...s, a: window, probe: 0, signals: keep.map(f =>
       if (f.id == 1 and bound(s,f)) { ...f, generation: window.generation } else f) }
   }
-  // 这里只观察已经发生的认领、断连和补证，即使成员暂时不可见也要保留证据。观察本身不发起认领。
-  // 同一个 Codex 可同时有普通线路接管和上轮补证。两者各自结清，重复读取同一字段不重新计时。
-  // reserve → begin → fail 只改变线路阶段，始终沿用首次认领起点。degradeRoute 表示超时回调。
+
+
+
   pure def observeRoute(s: Facts, e: str): Facts = {
     val id = if (e == "agyClaiming" or e == "agyRecovered") 3 else 1
     val a = subject(s,id)
@@ -594,8 +597,8 @@ module statusProjection {
       if (routeScope(s,a,phase)) { ...s, signals: s.signals.union(Set({ ...f, phase: phase })) } else s
     }
   }
-  // cut 表示 broker 换代。仍有 Codex 交接和待补证事实时各自重建启动核对。
-  // 房间 AGY 领取沿用持久化的断连时刻，不能因为 broker 换代推迟提示。
+
+
   pure def restart(s: Facts): Facts =
     { ...s, probe: 0, a: { ...s.a, addressClaimed: false }, signals: s.signals.map(f =>
       if (not(bound(s,f)) or subject(s,f.id).host != "codex") f
@@ -612,16 +615,16 @@ module statusProjection {
     else if (pluginEvents.contains(e)) observePlugin(s,e)
     else if (formEvents.contains(e)) observeForms(s,e)
     else if (routeEvents.contains(e)) observeRoute(s,e)
-    // binding 和 endpoint 代表原生范围真正换代。普通认领、地址占用和预算记录独立保留。
-    // completionVerified 仅指当前范围已核实，异步旧回调的检验见 statusClearance。
+
+
     else if (e == "binding" or e == "endpoint") { ...s, completionScoped: false, signals: s.signals.map(f =>
       if (bound(s,f) and completionInputs.contains(f.kind)) { ...f, since: if (completionRole(s,a)) s.now else -1 }
       else f) }
     else if (e == "completion_limited") emit({ ...s, completionScoped: true },1,e,s.now)
     else if (e == "budgetRestored") clearRoute(s,1,Set("completion_limited"))
     else if (e == "resumeRoom" or e == "resumePair") omit(s,if (e == "resumeRoom") "room_paused" else "pair_paused")
-    // 上游 partnerProfile 仍须结清旧选择。排队先遮挡旧失败和偏差；新选择激活、
-    // 重置或完整匹配才撤掉原选择的事实。档位另可由首个无报告的终态提前撤下。
+
+
     else if (e == "queueProfile") emit(s,1,e,s.now)
     else if (e == "clearProfile") clearRoute(s,1,profileFacts.union(Set("queueProfile","tierSettled")))
     else if (e == "tierSettled") emit(s,1,e,s.now)
@@ -669,7 +672,7 @@ module statusProjection {
     else if (e == "drain") { ...s, a: { ...a, work: Set() }, probe: 0 }
     else if (e == "lazy") { ...s, b: { ...native, generation: b.generation+1 } }
     else if (e == "wake") {
-      // 按需成员收到第一次唤醒，不能借用闲置数天的旧离线起点。
+
       val dirty = owned(b) and s.relation == "room" and not(b.work.contains("wake"))
       { ...s, b: { ...b, work: b.work.union(Set("wake")) },
         signals: s.signals.map(f => if (dirty and f.kind == "member_offline" and f.id == 2) { ...f, since: s.now } else f) }
@@ -742,8 +745,8 @@ module statusProjection {
   }
   action step = { nondet e = events.oneOf() take(e) }
 
-  // S4–6。把输入的许可与输出命令独立核对。特别是用户明确的中断和未知窗口，
-  // 均不能由投影变成接管、重发、解除关系或自行授权。
+
+
   pure val allowed = Set("","nxbridge pickup","nxbridge resume --member","nxbridge room resume --room",
     "nxbridge on codex --member","nxbridge on claude --member","nxbridge on agy --member",
     "codex resume","claude --resume","nxbridge open claude --member","nxbridge open codex --member",
@@ -816,14 +819,14 @@ module statusProjection {
       (selected == absent) == (visible == Set()),
       (p.user != absent) == (users != Set()),
       users != Set() implies (users.contains(selected) and selected == p.user),
-      selected != absent implies (p.shown.contains(selected) and more(p)+1 == p.shown.size()),
+      selected != absent implies (barRows(p).contains(selected) and more(p)+1 == barRows(p).size()),
       w.compatible == required, w.fields.forall(r => r.code != "expired" and not(r.quiet)),
       (w.nativeForm != absent) == s.forms.exists(f => awaitingUser(s,f)),
       w.nativeForm != absent implies (w.nativeForm.id == 2 and w.nativeForm.owner == "user" and
         w.nativeForm.code == "needs_human" and legal(s,w.nativeForm)),
       surfaces.forall(surface => {
         val rows = render(w,surface)
-        // 旧插件可以从独立的原生表单字段生成一条本地用户提示。其他展示面仍严格服从投影。
+
         val local = surface == "oldMod" and w.nativeForm != absent
         and {
           rows.forall(r => (visible.contains(r) or local and r == w.nativeForm) and not(r.quiet) and r != poison),
@@ -1258,7 +1261,7 @@ module statusProjection {
       }
     })
   }))
-  // 具体等待时限、声明与令牌由 takeoverPatrol 回放。此处用到期的原租约检查停用后的显示范围。
+
   run disabledLeaseTest = init.expect({
     val held = via(initial,["background","takeover_wait","disable","restart"])
     val active = advance(held,"enable")
@@ -1268,6 +1271,11 @@ module statusProjection {
       view(advance(held,"detach")).problems == 0, safety(held), safety(active),
     }
   })
+  run disabledLeaseReplayTest = init.then(take("background")).then(take("takeover_wait"))
+    .then(take("disable")).then(take("restart"))
+    .expect(state.problems == 2 and state.user == "disabled" and state.more == 0)
+    .then(take("enable")).expect(state.user == "takeover_wait" and state.problems == 1)
+    .then(take("detach")).expect(state.problems == 0)
   run firstLaunchReplayTest = init.then(take("background")).then(take("creationAbsent"))
     .expect(state.step == "open" and state.problems == 1)
     .then(take("pair_paused")).expect(state.rows[1].command == "")
@@ -1390,8 +1398,8 @@ module statusProjection {
       Set(old,overlap,after,fresh).forall(s => safety(s)),
     }
   })))
-  // M5c 的 profileStatus 负责原始选择、异步回读和档位诊断。此处只接收当前成员的结果，
-  // 验证各展示面不靠兼容字段复活已经撤掉的说明，且不把当前失败降格为短期通知。
+
+
   run profileBridgeTest = init.expect(cuts.forall(c => profileIssues.forall(issue => {
     val active = via(initial,["background",issue,"day",c,issue])
     val queued = via(active,["queueProfile",c,issue])

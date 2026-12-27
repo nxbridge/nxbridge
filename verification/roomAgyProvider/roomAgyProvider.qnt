@@ -1,8 +1,8 @@
-// 只到 Gemini 把本轮失败或新回复交给房间账本为止。是否已有同范围的事故、
-// 谁能在状态中读到摘要由共用账本决定。退避和认领资格沿用 agyProviderRecovery。
+
+
 module roomAgyProvider {
-  // work 是原有的 producedOutput。工具及某些非文本块也能推进它。
-  // text 只来自本会话活动提示中的非空白 agent_message_chunk 文本，不保存正文。
+
+
   type Proof = { work: bool, text: bool }
   pure val empty: Proof = { work: false, text: false }
   pure val workOnly: Proof = { work: true, text: false }
@@ -14,8 +14,8 @@ module roomAgyProvider {
     else if (Set("tool","space","media").contains(e)) workOnly
     else empty
 
-  // kept 在原生读管道的一侧。seen 在协调器一侧，交接后从在途快照或终态命令恢复。
-  // 只区分前后两次提示。编号按提示顺序归一化，换租不改编号。
+
+
   type Wire = {
     mode: str, turn: int, phase: str, attached: bool, kept: Proof, seen: Proof
   }
@@ -25,8 +25,8 @@ module roomAgyProvider {
   pure val direct = open("direct")
   pure val holder = open("holder")
   pure val wireEvents = updates.union(Set("prompt","detach","attach","progress","oldProgress","end","drain"))
-  // 带编号的旧进度只能出现在持有端控制通道。原生更新本身只有会话号，
-  // 以提示占号及同一 stdout 数据块中同步处理的第一个终态划界。
+
+
   pure def receive(s: Wire, id: int, p: Proof): Wire =
     if (s.attached and s.turn == id and Set("active","sealed").contains(s.phase))
       { ...s, seen: merge(s.seen,p) }
@@ -53,8 +53,8 @@ module roomAgyProvider {
   }
   pure def feed(s: Wire, es: List[str]): Wire = es.foldl(s,(a,e) => advance(a,e))
 
-  // 一次提交冻结该提示的身份。换租保留原代，原 SID 重新启动仍是新代。
-  // boundary 也覆盖同毫秒的停启、换主后归还。只读、过期或已离线的旧命令仍可补历史。
+
+
   type Scope = { member: int, sid: int, generation: int, boundary: int, provider: int }
   pure val original: Scope = { member: 1, sid: 1, generation: 1, boundary: 1, provider: 1 }
   pure val changes = Set("replace","newSid","reopen","disableEnable","provider")
@@ -65,13 +65,13 @@ module roomAgyProvider {
     else if (e == "disableEnable") { ...s, boundary: s.boundary+1 }
     else if (e == "provider") { ...s, provider: s.provider+1 }
     else s
-  // 待核对资格与事故归属不同。原会话换代或换服务后可以继续核对，
-  // 但新签发的提示属于新范围，不能据此宣称旧范围的服务已经恢复。
+
+
   pure def sameReview(a: Scope, b: Scope): bool =
     a.member == b.member and a.sid == b.sid and a.boundary == b.boundary
 
-  // 每个事件只投影这次实际交出的证据。turn 用签发顺序代替随机编号，0 表示未交出。
-  // 普通批次取 promptToken.id，独立核对取本次随机 originMessageId，不用旧故障轮号。
+
+
   type View = { kind: str, turn: int }
   pure val silent: View = { kind: "", turn: 0 }
   type Room = {
@@ -89,15 +89,15 @@ module roomAgyProvider {
   pure val results = providerErrors.union(otherStops).union(ordinary)
   pure val handoff = Set("detach","text","tool","end","attach","drain")
   pure val roomEvents = changes.union(excluded).union(starts).union(results).union(handoff).union(Set("oldReceipt","submitted","restart"))
-  // work 只取当前可合批的普通新原件。待答问题需优先单发并保留核对资格的调度另由运行时处理。
-  // 没有新原件时由已核验的 providerReview 发起独立核对。
-  // 在途的 review 保存原故障编号，只在明确未受理时允许退回，不能用来认领第二次。
+
+
+
   pure def begin(s: Room, e: str): Room =
     if (s.prompt != "" or (e == "review" and s.review == 0)) s
     else { ...s, prompt: if (e == "work" and s.review > 0) "mixed" else e, issued: s.current,
       turn: s.turn+1, stale: false, pending: advance(holder,"prompt") }
-  // 输入是适配器回执及本轮日志核对结果。log503 为先有局部正文，随后日志以
-  // 未被后续成功覆盖的供应商错误结束，ACP 仍给 end_turn。旧持有端仅知 work。
+
+
   pure def receipt(e: str): Proof =
     if (Set("reply","partial503","log503","cancelled","refusal","maxTokens","maxRequests","unknown").contains(e)) answer
     else if (Set("toolOnly","legacy").contains(e)) workOnly
@@ -122,8 +122,8 @@ module roomAgyProvider {
     }
     else if (excluded.contains(e) and s.prompt != "") { ...s, stale: true }
     else if (starts.contains(e)) begin(s,e)
-    // 原代重接时先结算命令，再确认积压。attach 后直到 drain 完成仍标记 disconnected，
-    // 与进程已退出的 offline 不同。未确认前已经核实的原代终态仍可交出本轮输出。
+
+
     else if (s.prompt != "" and handoff.contains(e)) {
       val w = advance(s.pending,e)
       val t = { ...s, pending: w }
@@ -136,9 +136,9 @@ module roomAgyProvider {
   }
   pure def path(s: Room, es: List[str]): Room = es.foldl(s,(a,e) => applyRoom(a,e))
 
-  // wire 轨迹核对原生持有端在途或终态的两位证据，drain 消费原命令事件并确认，
-  // 之后核对适配器实际收到的结果。text 对应两位都真，work 只有 producedOutput 为真。
-  // room 轨迹只核对每次事务交给共用账本的信号，无需轮询或消费任何受众的摘要。
+
+
+
   pure def project(w: Wire, r: Room): View = {
     val p = if (w.phase == "done") w.seen else w.kept
     if (w.mode == "room") r.signal
@@ -165,7 +165,7 @@ module roomAgyProvider {
     take(e)
   }
 
-  // 穷举两次提示的所有可达前缀。已封口的命令仍可等交接或确认，但证据不能再变。
+
   pure def legal(s: Wire, e: str): bool = {
     val t = advance(s,e)
     and {
@@ -198,7 +198,7 @@ module roomAgyProvider {
   pure val checking = applyRoom(interrupted,"review")
   pure val mixed = applyRoom(interrupted,"work")
   pure val activePrompts = Set(sent,checking,mixed)
-  // 将真实管道的终态证据送入房间结算。工具也能使原件送达，但不能证明服务又有回复。
+
   run joinedTest = init("direct").expect(closure.seen.forall(s =>
     (s.phase == "done") implies activePrompts.forall(p => {
       val result = settle(p,p.turn,"reply",s.seen)
@@ -244,7 +244,7 @@ module roomAgyProvider {
     }
   }))
 
-  // 直连的第一个 text 是 session/load 回放，end 后的 text 与原生终态同批到达。
+
   run wireDirectReplayTest = init("direct").then(take("text")).then(take("prompt"))
     .then(take("foreign")).then(take("thought")).then(take("empty")).then(take("usage"))
     .then(take("lateTool")).then(take("space")).then(take("media")).then(take("tool"))
@@ -259,7 +259,7 @@ module roomAgyProvider {
     .then(take("attach")).then(take("drain")).expect(state.kind == "text")
     .then(take("prompt")).then(take("tool")).then(take("end")).then(take("text"))
     .then(take("drain")).expect(state == {kind:"work",turn:2})
-  // 以下每次 work 领取一份新原件，review 不带旧原件。提交前已满足现有退避。
+
   run roomReviewReplayTest = init("room").then(take("work")).then(take("partial503"))
     .then(take("review")).then(take("rpc503")).then(take("review")).then(take("reply"))
     .expect(state == {kind:"output",turn:3})

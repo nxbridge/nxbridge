@@ -369,14 +369,25 @@ test('Windows 测试助手复用同修订号模板，每个 home 拥有独立的
   }
 });
 
-test('Windows 短查询超时不取消其他调用共用的首次助手准备',{skip:process.platform!=='win32',timeout:30000},async t=>{
+test('Windows 首次发布助手短暂被拒后沿用原暂存目录，短查询超时不取消共用准备',{skip:process.platform!=='win32',timeout:30000},async t=>{
   const temp=temporaryDirectory();t.after(temp.cleanup);
-  const short=windowsHookIdentityHelper(temp.directory,1),normal=windowsHookIdentityHelper(temp.directory);
-  const [expired,ready]=await Promise.allSettled([short,normal]);
-  assert.equal(expired.status,'rejected');
-  if(expired.status==='rejected')assert.equal(expired.reason.code,'timeout');
-  assert.equal(ready.status,'fulfilled');
-  if(ready.status==='fulfilled')assert.equal(ready.value,windowsHelperStatus(temp.directory).binary);
+  const binary=windowsHelperStatus(temp.directory).binary,rename=fs.promises.rename,staging:string[]=[];
+  t.mock.method(fs.promises,'rename',async(from:fs.PathLike,to:fs.PathLike)=>{
+    if(to===path.dirname(binary)){
+      staging.push(String(from));
+      if(staging.length===1)throw Object.assign(Error('暂存目录暂时被占用'),{code:'EPERM'});
+    }
+    return rename(from,to);
+  });syncBuiltinESMExports();
+  try{
+    const short=windowsHookIdentityHelper(temp.directory,1),normal=windowsHookIdentityHelper(temp.directory);
+    const [expired,ready]=await Promise.allSettled([short,normal]);
+    assert.equal(expired.status,'rejected');
+    if(expired.status==='rejected')assert.equal(expired.reason.code,'timeout');
+    assert.equal(ready.status,'fulfilled');
+    if(ready.status==='fulfilled')assert.equal(ready.value,binary);
+    assert.ok(staging.length>=2&&new Set(staging).size===1);
+  }finally{t.mock.restoreAll();syncBuiltinESMExports();}
 });
 
 test('Windows Job 持有器完成退出时不重建已移除的凭据目录',{skip:process.platform!=='win32',timeout:30000},async t=>{

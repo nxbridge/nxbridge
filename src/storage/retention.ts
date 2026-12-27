@@ -64,6 +64,12 @@ function expireUnknownNotices(db:DatabaseSync,cutoff:number):void{
 
 
 function retainRoomBatches(db:DatabaseSync,cutoff:number):void{
+
+
+  if(!statement(db,`SELECT 1 FROM room_messages WHERE id NOT IN (SELECT id FROM retained_messages)
+    UNION ALL SELECT 1 FROM settings WHERE key>=? AND key<? AND substr(key,11) NOT IN (SELECT id FROM retained_messages)
+    UNION ALL SELECT 1 FROM room_messages WHERE in_reply_to IS NOT NULL AND in_reply_to NOT IN (SELECT id FROM retained_messages)
+    LIMIT 1`).get(...familyRange('roomBatch')))return;
   statement(db,                          embeddedSource("sql", `WITH batches AS (
     SELECT substr(records.key,11) AS anchor,b.key AS member,b.value AS batch
     FROM settings records CROSS JOIN json_each(CASE WHEN json_valid(records.value) THEN records.value END) b
@@ -93,9 +99,9 @@ function retainRoomBatches(db:DatabaseSync,cutoff:number):void{
 function retainRoomLinks(db:DatabaseSync,now:number):void{
   statement(db,`INSERT INTO settings(key,value,updated_at)
     SELECT DISTINCT 'roomRetry:'||m.id,json_object(d.membership_id,'answered'),?
-    FROM room_messages reply JOIN room_messages m ON m.id=reply.in_reply_to
+    FROM room_messages reply CROSS JOIN room_messages m ON m.id=reply.in_reply_to
       JOIN message_recipients d ON d.message_id=m.id AND d.membership_id=reply.sender_membership_id
-    WHERE reply.id NOT IN (SELECT id FROM retained_messages) AND m.id IN (SELECT id FROM retained_messages)
+    WHERE reply.in_reply_to IS NOT NULL AND reply.id NOT IN (SELECT id FROM retained_messages) AND m.id IN (SELECT id FROM retained_messages)
       AND d.addressed=1 AND d.eligibility='ready' AND d.state NOT IN ('responded','contextObserved','expired')
       AND ${linkedPickupReply}
     ON CONFLICT(key) DO UPDATE SET value=json_patch(settings.value,excluded.value),updated_at=excluded.updated_at`).run(now);
@@ -118,10 +124,10 @@ export function prepareRetainedMessages(db:DatabaseSync,rooms:boolean,cutoff:num
   const questionFilter=beforeQuestionPruning?` WHERE NOT (${expiredQuestion})`:'';
   const disabled="SELECT id FROM peers WHERE CASE WHEN json_valid(data) THEN json_extract(data,'$.enabled')=0 END";
   const protectedDeliveries=rooms?`SELECT message_id FROM pending_copies WHERE state<>'runtimeQueued'
-    UNION SELECT m.id FROM room_messages m JOIN rooms r ON r.id=m.room_id AND r.archived=0
-      JOIN message_recipients d ON d.message_id=m.id AND d.updated_at>=?
+    UNION SELECT m.id FROM message_recipients d CROSS JOIN room_messages m ON m.id=d.message_id
+      JOIN rooms r ON r.id=m.room_id AND r.archived=0
       JOIN room_members recipient ON recipient.id=d.membership_id AND recipient.left_at IS NULL
-      WHERE ${openRoomReply}
+      WHERE d.updated_at>=? AND ${openRoomReply}
     UNION SELECT m.id FROM room_messages m JOIN room_members sender ON sender.id=m.sender_membership_id
       WHERE sender.left_at IS NULL AND m.sender_id IN (${disabled})
     UNION SELECT d.message_id FROM message_recipients d JOIN room_members recipient ON recipient.id=d.membership_id
@@ -176,9 +182,9 @@ export function pruneHistory(db:DatabaseSync,policy:RetentionConfig,now:number,p
 
   const protectedRefs=new Set(statement(db,                          embeddedSource("sql", `SELECT 'ref:message:'||id AS key FROM protected_messages
     UNION SELECT s.key FROM settings s,json_each(CASE WHEN json_valid(s.value) THEN s.value ELSE '{}' END,'$.messages') j
-      WHERE s.key>=? AND s.key<? AND EXISTS (SELECT 1 FROM ${messageTable} m WHERE m.id=CASE WHEN j.type='object' THEN json_extract(j.value,'$.message_id') END
+      WHERE EXISTS (SELECT 1 FROM protected_messages) AND s.key>=? AND s.key<? AND EXISTS (SELECT 1 FROM ${messageTable} m WHERE m.id=CASE WHEN j.type='object' THEN json_extract(j.value,'$.message_id') END
         AND m.id IN (SELECT id FROM protected_messages))`)).all(...receiveRange).map(r=>r.key as string));
-  const refs=statement(db,                          embeddedSource("sql", `SELECT key,updated_at,length(CAST(value AS BLOB)) AS bytes FROM settings WHERE (key>=? AND key<?) OR (key>=? AND key<?) ORDER BY updated_at DESC,rowid DESC`)).all(...referenceRange,...receiveRange);
+  const refs=statement(db,                          embeddedSource("sql", `SELECT key,updated_at,octet_length(value) AS bytes FROM settings WHERE (key>=? AND key<?) OR (key>=? AND key<?) ORDER BY updated_at DESC,rowid DESC`)).all(...referenceRange,...receiveRange);
   let count=0,bytes=0;
   for(const r of refs)if(protectedRefs.has(r.key as string)){count++;bytes+=Number(r.bytes);}
   const remove=statement(db,                          embeddedSource("sql", `DELETE FROM settings WHERE key=?`));
@@ -266,7 +272,9 @@ export function pruneHistory(db:DatabaseSync,policy:RetentionConfig,now:number,p
     }
   }
   pruneSettings(db,{now,cutoff,idleCutoff,foregroundEnds,nativeGenerations,endpointAddresses},rooms);
-  statement(db,                          embeddedSource("sql", `DELETE FROM events WHERE created_at<? OR seq NOT IN (SELECT seq FROM events ORDER BY seq DESC LIMIT ?)`)).run(now-policy.eventMaxAgeMs,policy.maxEvents);
+
+  statement(db,                          embeddedSource("sql", `DELETE FROM events WHERE created_at<? OR seq<=(
+    SELECT seq FROM events WHERE ?>=0 ORDER BY seq DESC LIMIT 1 OFFSET ?)`)).run(now-policy.eventMaxAgeMs,policy.maxEvents,policy.maxEvents);
 
   db.exec(                          embeddedSource("sql", `UPDATE events SET data=json_remove(data,'$.health.fingerprint') WHERE seq IN
     (SELECT seq FROM events WHERE type='health.alert' AND CASE WHEN json_valid(data) THEN json_type(data,'$.health.fingerprint') IS NOT NULL END ORDER BY seq LIMIT 8)`));

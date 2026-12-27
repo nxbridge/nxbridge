@@ -1,6 +1,6 @@
 module roomApprovalHint {
-  // 每帧投影一次已保存的房间发信回执。配对和未发布的组房草稿不经过此处。
-  // 成员资格和投递状态来自原件账本。只提示当前发件人，不改变副本或触发投递。
+
+
   type Copy = { id:str, host:str, role:str, release:str, phase:str, gate:str, policy:str, receiver:str }
   pure val direct = {id:"A",host:"claude",role:"named",release:"ready",phase:"accepted",
     gate:"current",policy:"default",receiver:"prompting"}
@@ -9,16 +9,16 @@ module roomApprovalHint {
   pure val classes = Set("prompting","bypass","unknown")
   pure val policies = Set("default","accept","hold","refuse","unknown")
   pure val phases = Set("accepted","sending","runtimeQueued","held","unknown","contextObserved","responded","refused","expired")
-  // current 需要同一收件资格和当前端点的有效观察。其他阻塞已有各自的处理指引。
+
   pure val gates = Set("current","oldRecipient","offline","transition","stale","disabled","paused","history","launch","missingPath")
-  // 仅 default 下已知且不同的原生权限类别预测 approval_required。显式扣留或拒收另有原因。
+
   pure def approval(sender:str,c:Copy):bool = c.policy=="default" and
     Set("prompting","bypass").contains(sender) and Set("prompting","bypass").contains(c.receiver) and sender!=c.receiver
   pure def hints(sender:str,currentAuthor:bool,copies:Set[Copy]):Set[str] = if (not(currentAuthor)) Set() else copies.filter(c =>
     c.host=="claude" and c.gate=="current" and c.release=="ready" and c.phase=="accepted" and
     Set("named","all","implicitBroadcast","operator").contains(c.role) and approval(sender,c)).map(c => c.id)
 
-  // 所有命中的 Claude 成员合并为一行。回放按成员别名核对集合，不依赖排列顺序。
+
   var event:str
   var state:{lines:int,a:bool,b:bool}
   action receipt(e:str,sender:str,copies:Set[Copy]):bool = {
@@ -54,7 +54,7 @@ module roomApprovalHint {
     .then(receipt("toOther","bypass",Set(other,{ ...direct,role:"passive" })))
     .then(receipt("topicHeld","bypass",Set(other,{ ...direct,role:"passive",release:"deferred" }))).expect(state.lines==0)
     .then(receipt("all","bypass",Set(other,{ ...direct,role:"all" }))).expect(state.a)
-    // 隐式广播和未点名的结案副本都带 broadcast，只有前者可单独唤醒收件人。
+
     .then(send("implicitBroadcast",{ ...direct,role:"implicitBroadcast" })).expect(state.a)
     .then(send("passiveClose",{ ...direct,role:"passiveClose" })).expect(state.lines==0)
     .then(send("operator",{ ...direct,role:"operator" })).expect(state.a)
@@ -62,7 +62,7 @@ module roomApprovalHint {
     .then(send("offline",{ ...direct,gate:"offline" })).then(send("transition",{ ...direct,gate:"transition" }))
     .then(send("history",{ ...direct,gate:"history" })).expect(state.lines==0)
     .then(send("restored",direct)).expect(state.a)
-  // 以下两组各复用一个调用编号。按同一原件的最新回执重算，不沿用第一次的提示。
+
   run receiptReplayTest = init.then(send("named",direct)).expect(state.a)
     .then(send("sending",{ ...direct,phase:"sending" })).then(send("queued",{ ...direct,phase:"runtimeQueued" }))
     .then(send("read",{ ...direct,phase:"contextObserved" })).expect(state.lines==0)

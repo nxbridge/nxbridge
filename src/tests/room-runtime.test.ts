@@ -403,6 +403,17 @@ test('Codex 工具边界先取用户转达的 FIFO 前缀，超限原文保留�
   assert.equal(f.delivery(small.id).attempts,0);
 });
 
+test('Codex 工具边界扩展正文时不重复查询已打包消息和指针短编号',t=>{
+  const f=setup(t),boundary={turnId:'batch-turn',toolUseId:'batch-tool',carrier:'mcp' as const};
+  const batch=Array.from({length:8},(_,i)=>f.send(i%2?f.c:f.y,'含引号"和换行\n🧪 '+i));
+  const ledger=f.store.rooms,details=t.mock.method(ledger,'deliveries'),prefixes=t.mock.method(ledger,'messageIdsStartingWith');
+  const output=f.runtime.codexHookOriginals(f.x,boundary,8192,()=>true,true)!;
+  assert.deepEqual([...codexRoomHookIdentities(output)][0]?.messageIds,batch.map(m=>m.id));
+  assert.deepEqual(details.mock.calls.map(c=>c.arguments[0]),batch.map(m=>m.id));
+  const unique=prefixes.mock.calls.filter(c=>c.result?.length===1);
+  assert.equal(unique.length,batch.length-1,'第一件不出现在尾部指针中，其余每件只查到唯一前缀一次');
+});
+
 test('空工具边界跨接班及同轮端点轮换保留领取幂等，路由失效时不会写入账本',async t=>{
   const f=setup(t),boundary={turnId:'busy-turn',toolUseId:'empty-tool',carrier:'mcp' as const};
   assert.equal(f.runtime.codexHookOriginals(f.x,boundary,2500,()=>true,true),undefined);

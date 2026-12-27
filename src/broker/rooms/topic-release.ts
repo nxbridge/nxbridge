@@ -81,11 +81,14 @@ export class TopicRelease {
     for(const member of input.members)if(pair||member.peerId===input.sender.id||!input.all&&addressed.has(member.peerId))participants.add(member.id);
     const reopening=!!current&&current.closedAt!==null,broadcast=input.all||input.close||!current||reopening;
     const deferred=broadcast?[]:input.members.filter(member=>member.peerId!==input.sender.id&&!participants.has(member.id)).map(member=>member.id);
-    const oldest=current?rooms.topics.oldestHeld(id):null;
-    const hasHeld=oldest!==null||deferred.length>0;
-    const pending=input.addressees.some(value=>value.replyRequired)||!!current&&rooms.topics.hasOpenReplies(id);
+    let nextReleaseAt:number|null=null;
+    if(!broadcast){
+      const oldest=rooms.topics.oldestHeld(id);
+      if(oldest!==null||deferred.length)nextReleaseAt=this.deadline(input.now,oldest??input.now,
+        input.addressees.some(value=>value.replyRequired)||rooms.topics.hasOpenReplies(id));
+    }
     const topic:RoomTopicPlan={id,...(current?{expectedRevision:current.revision}:{}),
-      participantMembershipIds:[...participants],nextReleaseAt:input.all||input.close?null:hasHeld?this.deadline(input.now,oldest??input.now,pending):null,
+      participantMembershipIds:[...participants],nextReleaseAt,
       ...(input.close?{close:true}:{}),...(reopening?{reopen:true}:{})};
     const joined=[...participants].filter(member=>!previous.includes(member));
     return{topic,deferredMembershipIds:deferred,

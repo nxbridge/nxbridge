@@ -455,7 +455,7 @@ export class Takeovers {
       if(launchSnapshot(this.get(memberId))!==launchSnapshot(lease)||!unchanged())return false;
       if(!result){this.noteWaiting(lease,'stopping');return false;}
 
-      if(result==='dead'&&!lease.agy?.displaced&&same&&latest&&latest.phase!=='closed')records.set({...latest,phase:'closed'});
+      if(result==='dead'&&!lease.agy?.displaced&&same&&latest&&latest.phase!=='closed')records.saveWithRootEvidence({...latest,phase:'closed'});
       this.store.transaction(()=>{
         if(result==='dead')recordClosedAgyGeneration(this.store,route);
         this.discharge(lease,result);
@@ -624,7 +624,7 @@ export class Takeovers {
     if(!lease.detached||lease.archivedConflict||this.store.cooperationFor(peerId)||!this.available(lease,peer,true)||
       (lease.conflictOnly?!resumedSource(this.store,lease,peer):!originalHolders(this.store,lease,peer)))return false;
 
-    if(membershipId&&this.store.rooms.unsettledSince(membershipId)!==undefined)return false;
+    if(membershipId&&this.store.rooms.hasUnsettled(membershipId))return false;
     if(lease.agy){
       try{detachedAgyHolder(this.store,this.home,lease,peer);}catch{return false;}
     }

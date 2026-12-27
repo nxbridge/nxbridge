@@ -1,59 +1,71 @@
 {
-  "specHash": "f444fe1028111625d577369506e2e28d14d72b183cf29b4d594b9a35e4143dea",
+  "specHash": "de54a13ce366affa303f7bf1c6333461d5cbc3498aa362a61c8a4adbb83081a2",
   "runs": {
     "compactDuplicate": [
       {
         "event": "init",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "waiting",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "completed",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "linked",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "final",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": true
+          "sameTurn": true,
+          "unchecked": false
         }
       },
       {
         "event": "tool",
         "state": {
           "continued": true,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": true
+          "sameTurn": true,
+          "unchecked": false
         }
       },
       {
         "event": "compact",
         "state": {
           "continued": true,
+          "hint": "none",
           "open": true,
           "phase": "compacted",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "duplicate",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       }
     ],
@@ -62,63 +74,134 @@
         "event": "init",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "waiting",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "completed",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "linked",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "final",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": true
+          "sameTurn": true,
+          "unchecked": false
         }
       },
       {
         "event": "abort",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": false,
           "phase": "pending",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "compact",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": false,
           "phase": "compacted",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "begin",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "compacted",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "sample",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "compacted",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
+        }
+      }
+    ],
+    "compactTool": [
+      {
+        "event": "init",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "waiting",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "completed",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "linked",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "final",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "pending",
+          "sameTurn": true,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "compact",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "compacted",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "tool",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "compacted",
+          "sameTurn": false,
+          "unchecked": false
         }
       }
     ],
@@ -127,45 +210,123 @@
         "event": "init",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "waiting",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "append",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "waiting",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "conflict",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "final",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "sample",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
+        }
+      }
+    ],
+    "conflictingHints": [
+      {
+        "event": "init",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "waiting",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "end",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": false,
+          "phase": "waiting",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "begin",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "waiting",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "gap",
+        "state": {
+          "continued": false,
+          "hint": "possible",
+          "open": false,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": true
+        }
+      },
+      {
+        "event": "lateSample",
+        "state": {
+          "continued": false,
+          "hint": "other",
+          "open": true,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": true
+        }
+      },
+      {
+        "event": "tool",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": false,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": true
         }
       }
     ],
@@ -174,63 +335,77 @@
         "event": "init",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "waiting",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "append",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "waiting",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "completed",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "linked",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "final",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": true
+          "sameTurn": true,
+          "unchecked": false
         }
       },
       {
         "event": "gap",
         "state": {
           "continued": false,
+          "hint": "possible",
           "open": false,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": true
         }
       },
       {
         "event": "begin",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": true
         }
       },
       {
         "event": "sample",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": true
         }
       }
     ],
@@ -239,81 +414,99 @@
         "event": "init",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "waiting",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "append",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "waiting",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "completed",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "linked",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "append",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "linked",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "final",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": true
+          "sameTurn": true,
+          "unchecked": false
         }
       },
       {
         "event": "tool",
         "state": {
           "continued": true,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": true
+          "sameTurn": true,
+          "unchecked": false
         }
       },
       {
         "event": "older",
         "state": {
           "continued": true,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": true
+          "sameTurn": true,
+          "unchecked": false
         }
       },
       {
         "event": "sample",
         "state": {
           "continued": true,
+          "hint": "none",
           "open": true,
           "phase": "read",
-          "sameTurn": true
+          "sameTurn": true,
+          "unchecked": false
         }
       },
       {
         "event": "compact",
         "state": {
           "continued": true,
+          "hint": "none",
           "open": true,
           "phase": "read",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       }
     ],
@@ -322,72 +515,145 @@
         "event": "init",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "waiting",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "completed",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "linked",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "final",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": true
+          "sameTurn": true,
+          "unchecked": false
         }
       },
       {
         "event": "end",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": false,
           "phase": "pending",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "begin",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "sample",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "read",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "duplicate",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "sample",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
+        }
+      }
+    ],
+    "floor": [
+      {
+        "event": "init",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "waiting",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "beforeFloor",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "final",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "tool",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "sample",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": false
         }
       }
     ],
@@ -396,54 +662,213 @@
         "event": "init",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "waiting",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "completed",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "linked",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "foreignFinal",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "end",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": false,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "begin",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "sample",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
+        }
+      }
+    ],
+    "identity": [
+      {
+        "event": "init",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "waiting",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "wrongIdentity",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "final",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "tool",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "sample",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      }
+    ],
+    "inferred": [
+      {
+        "event": "init",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "waiting",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "completed",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "linked",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "final",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": true,
+          "phase": "pending",
+          "sameTurn": true,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "gap",
+        "state": {
+          "continued": false,
+          "hint": "possible",
+          "open": false,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": true
+        }
+      },
+      {
+        "event": "sample",
+        "state": {
+          "continued": false,
+          "hint": "current",
+          "open": true,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": true
+        }
+      },
+      {
+        "event": "tool",
+        "state": {
+          "continued": false,
+          "hint": "current",
+          "open": true,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": true
+        }
+      },
+      {
+        "event": "rollback",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": false,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": false
+        }
+      },
+      {
+        "event": "sample",
+        "state": {
+          "continued": false,
+          "hint": "none",
+          "open": false,
+          "phase": "invalid",
+          "sameTurn": false,
+          "unchecked": false
         }
       }
     ],
@@ -452,63 +877,77 @@
         "event": "init",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "waiting",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "completed",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "linked",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "final",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": true
+          "sameTurn": true,
+          "unchecked": false
         }
       },
       {
         "event": "sample",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "read",
-          "sameTurn": true
+          "sameTurn": true,
+          "unchecked": false
         }
       },
       {
         "event": "completed",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "final",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "sample",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       }
     ],
@@ -517,126 +956,154 @@
         "event": "init",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "waiting",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "completed",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "linked",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "end",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": false,
           "phase": "linked",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "begin",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "linked",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "final",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": true
+          "sameTurn": true,
+          "unchecked": false
         }
       },
       {
         "event": "offered",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": true
+          "sameTurn": true,
+          "unchecked": false
         }
       },
       {
         "event": "end",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": false,
           "phase": "pending",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "lateSample",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": false,
           "phase": "pending",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "begin",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "abort",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": false,
           "phase": "pending",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "begin",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "tool",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "older",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "sample",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "read",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       }
     ],
@@ -645,63 +1112,77 @@
         "event": "init",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "waiting",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "completed",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "linked",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "final",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "pending",
-          "sameTurn": true
+          "sameTurn": true,
+          "unchecked": false
         }
       },
       {
         "event": "end",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": false,
           "phase": "pending",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "rollback",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": false,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "begin",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "sample",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       }
     ],
@@ -710,54 +1191,66 @@
         "event": "init",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "waiting",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "rollback",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": false,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "begin",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "completed",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "final",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       },
       {
         "event": "sample",
         "state": {
           "continued": false,
+          "hint": "none",
           "open": true,
           "phase": "invalid",
-          "sameTurn": false
+          "sameTurn": false,
+          "unchecked": false
         }
       }
     ]

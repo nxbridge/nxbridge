@@ -1,7 +1,7 @@
-// M4c / G8、G11、G21、G22。只结清过期的提示和过时的健康事实，不作送达、答题、
-// 审批成功或完成通知的替代回执。每个实例观察一个会话、一个提问窗口和一条前后台线路。
-// 路径、进程、成员和轮次按等价类编号。探测完成时再次核对资格和证据版本。
-// 基础时钟见 conditionClock，所有显示字段的分组和选行见 statusProjection。
+
+
+
+
 module statusClearance {
   pure val quiet = 300000
   pure val longWait = 600000
@@ -11,7 +11,7 @@ module statusClearance {
   pure val cuts = Set("restart","handoff","reboot")
   pure val reads = Set("status","doctor","modRead","room","global","cli","mcp","ping","model")
   pure val changes = Set("leave","rejoin","switch","takeover","binding","endpoint","provider","promote","continuation")
-  // 回收提示核对会话和收件绑定。原生问题还要核对实际答题端点，只有已证明连续时才能迁移。
+
   pure val windowChanges = Set("leave","rejoin","switch","takeover","binding","promote","context","continuation")
   pure val windowHolds = Set("offline","pause","disableWindow","pauseRoom")
   pure val disabled = Set("disableWindow","disableSender")
@@ -44,9 +44,9 @@ module statusClearance {
   pure def stamp(u: Env, rev: int): Stamp =
     { at: u.at, turn: u.turn, revision: rev, epoch: u.epoch }
 
-  // 登录与健康。只接受当前轮次上仍然阻塞的模型请求或终止时的结构化拒绝。
-  // 任意命令输出、非模型服务的 401/403、旧轮、已成功请求都不能让用户重登。
-  // AGY 的登录窗口和重试条件由 M5 提供。这里核对 Codex 和 Claude。
+
+
+
   type Evidence = { at: Scope, turn: int, code: str, source: str, seen: int, blocking: bool, failed: bool }
   pure val noProof = { at: daemon, turn: -1, code: "", source: "", seen: -1, blocking: false, failed: false }
   type Budget = { at: Scope, requests: int, streams: int }
@@ -71,7 +71,7 @@ module statusClearance {
     else ""
   pure def highBudget(u: Env, h: Health): bool = {
     val v = if (h.memory == emptyBudget) h.persisted else h.memory
-    // endpoint 在此代表服务地址。诊断预算属于配置目录、地址和服务账号，独立于配对、绑定和轮次。
+
     u.at.host == "codex" and u.at.kind != "" and v.at.home == u.at.home and v.at.endpoint == u.at.endpoint and
       v.at.provider == u.at.provider and (v.requests >= 20 or v.streams >= 20)
   }
@@ -93,7 +93,7 @@ module statusClearance {
   pure def refresh(u: Env, h: Health, e: str): Health = {
     val same = h.probe == healthTicket(u,h) and not(suspended(u)) and u.at.kind != ""
     val retire = { ...h, probe: none }
-    // 正面空闲证据只核销当前轮。闲置很久、弱心跳、读不到进程都不能伪造终止。
+
     if (not(same)) retire
     else if (e == "idleProof" and h.native == "idle") cleared(h)
     else if (e == "progressProof" and h.native == "running")
@@ -111,10 +111,10 @@ module statusClearance {
     val f = { at: if (e == "foreign401") rotate(u.at,"endpoint") else u.at,
       turn: if (e == "old401") u.turn-1 else u.turn, code: status, source: source,
       seen: if (e == "late403") h.progress-1 else u.now, blocking: e != "requestSucceeded", failed: failed }
-    // 无效观测不覆盖同轮有效拒绝。后续成功、真实进展或完整的新请求可以覆盖。
+
     if (source != "provider" or f.turn != u.turn or f.at != u.at or f.seen < h.progress) h
     else if (not(f.blocking)) { ...h, error: f, phase: "running", progress: u.now, retry: -1, revision: h.revision+1 }
-    // 同一轮模型请求的 retryKey 连续到真实进展。登录提示即时生效，不参与重试计时。
+
     else { ...h, error: f, phase: if (failed) "failed" else "retry", revision: h.revision+1,
       retry: if (failed) -1 else if (h.retry >= 0) h.retry else u.now }
   }
@@ -140,8 +140,8 @@ module statusClearance {
     else if (errors.contains(e) and Set("running","retry").contains(h.phase)) rejected(u,h,e)
     else h
 
-  // G11。只有真实的待通知事实需要启动补证。role 是当前前后台关系，不是旧事实的一部分。
-  // 先判定是否仍欠通知，再看原生范围、预算和冷却。启动核对不创造新的完成事实。
+
+
   type Guard = { role: bool, fact: str, observed: bool, scoped: bool, budget: str, since: int,
     gated: bool, started: int, revision: int, scheduled: Stamp }
   pure val emptyGuard = { role: true, fact: "", observed: false, scoped: true, budget: "can",
@@ -151,13 +151,13 @@ module statusClearance {
     u.at.kind == "pair" and u.at.owner == "nxbridge" and not(u.at.foreground)
   pure def applicable(u: Env, g: Guard): bool =
     g.role and background(u) and owes(g)
-  // 启动读取只适用于托管 Codex。前台端点或持有权暂时无法确认时保留门禁，
-  // 已发出的探测作废，恢复同一角色后才能重新扫描。展示与读取均要求当前角色有效。
+
+
   pure def needsCheck(u: Env, g: Guard): bool = u.at.host == "codex" and background(u) and owes(g)
-  // 启动时可以先有门禁、尚无核验资格。第一次具备资格才开始计时；同次核验中角色暂失只隐藏行。
+
   pure def checking(u: Env, g: Guard): bool = needsCheck(u,g) and g.gated
   pure def startup(u: Env, g: Guard): bool = g.role and checking(u,g)
-  // 运行中更换端点也要允许重新读取原生范围，不要求重新启动或凭空设置启动门禁。
+
   pure def canScan(u: Env, g: Guard): bool = g.role and needsCheck(u,g) and (g.gated or not(g.scoped))
   pure def guardCause(u: Env, g: Guard): str =
     if (not(applicable(u,g))) ""
@@ -167,7 +167,7 @@ module statusClearance {
   pure def completion(u: Env, g: Guard): str = {
     val cause = guardCause(u,g)
     if (cause == "") ""
-    // 通知资格已核实且预算确定耗尽时，启动扫描失败不能把用户操作降为自动等待。
+
     else if (cause == "limited") "limited"
     else if (startup(u,g)) {
       if (g.started >= 0 and u.now-g.started >= quiet) "completion_pending" else ""
@@ -187,11 +187,11 @@ module statusClearance {
     else if (e == "verified" and g.scheduled == stamp(u,g.revision) and canScan(u,g))
       { ...g, scoped: true, gated: false, started: -1 }
     else g
-  // turnNativeScope 比较原生会话、端点的地址和代次、绑定及进程身份。服务账号不在这份证据中。
+
   pure def sameTurnScope(a: Scope, b: Scope): bool =
     a.session == b.session and a.endpoint == b.endpoint and a.binding == b.binding and a.runtime == b.runtime
   pure def updateGuard(previous: Env, u: Env, g: Guard, e: str): Guard = {
-    // start 已由当前后台确认，即使暂时没有前台，也不能把上一轮的通知留给新轮。
+
     if (e == "start") { ...emptyGuard, role: g.role, budget: g.budget, revision: g.revision+1 }
     else if (Set("leave","rejoin","switch","takeover","promote","continuation").contains(e))
       { ...emptyGuard, revision: g.revision+1 }
@@ -205,7 +205,7 @@ module statusClearance {
       val moved = not(sameTurnScope(previous.at,u.at))
       val t = guardFact(u,g,if (owes(g) and moved) "mismatch" else e)
       val cause = guardCause(u,t)
-      // 两次换线即使都报范围未核实，也不能借前一条线路的等待时长。角色暂失不改变线路。
+
       if (t == g and not(moved or changes.contains(e))) g else { ...t, revision: g.revision+1, scheduled: none,
         gated: checking(u,t),
         started: if (not(checking(u,t)) or moved and not(t.role)) -1
@@ -214,10 +214,10 @@ module statusClearance {
     }
   }
 
-  // G8。通知只属于原提问方的当前资格和原答题窗口。过期信息不计作待答，不进 bar.user。
-  // 超时后的有限展示按实际到期时刻算，既不能从重启或读取时间开始，也不缩短迟答和撤回权。
-  // replacementId 是原题指向重提的编号，0 表示还没重提。late 仅记录迟到意见，
-  // 不改写原题超时结果，也不能把这份意见用作新题的回答。
+
+
+
+
   type Question = { id: int, at: Scope, sender: int, target: int, phase: str, replaces: bool,
     replacementId: int, expires: int, returned: bool, late: bool, lease: bool }
   type Queue = { sender: int, target: int, serial: int, items: Set[Question], presentable: bool }
@@ -226,8 +226,8 @@ module statusClearance {
     a.kind == b.kind and a.member == b.member and a.session == b.session and a.binding == b.binding
   pure def outstanding(u: Env, f: Question): bool =
     f.phase == "expired" and not(f.late) and f.replacementId == 0 and f.expires >= 0 and f.expires <= u.now
-  // sender 代表原提问方及其绑定。房间还需核对收件方的会话和绑定，原配对只校验成员资格。
-  // 撤回不要求收件方在线，也不要求表单能弹出。
+
+
   pure def sameSender(u: Env, q: Queue, f: Question): bool =
     f.sender == q.sender and u.at.kind != "" and f.at.kind == u.at.kind and
       f.at.member == u.at.member
@@ -237,14 +237,14 @@ module statusClearance {
     sameSender(u,q,f) and not(u.holds.contains("pauseRoom") or u.holds.contains("disableSender")) and
       (u.at.kind == "pair" or sameRecipient(u,q,f))
   pure def canWithdraw(u: Env, q: Queue, f: Question): bool = outstanding(u,f) and author(u,q,f)
-  // 原生表单的 current(..., true) 仅为已领取的迟答放宽房间暂停，不能放宽窗口暂停。
+
   pure def answerWindow(u: Env, q: Queue, f: Question): bool =
     sameSender(u,q,f) and sameRecipient(u,q,f) and
       f.at.endpoint == u.at.endpoint and u.at.owner == "user"
   pure def currentQuestion(u: Env, q: Queue, f: Question): bool =
     outstanding(u,f) and answerWindow(u,q,f) and u.holds == Set()
   pure def canSettle(u: Env, q: Queue, f: Question): bool = {
-    // 提问方停用不剥夺原窗口已领取表单的提交权，超时结果和补充意见仍可分别入队。
+
     val holds = u.holds.exclude(Set("disableSender"))
     f.lease and answerWindow(u,q,f) and (holds == Set() or u.at.kind == "room" and holds == Set("pauseRoom"))
   }
@@ -257,11 +257,11 @@ module statusClearance {
     "original","replacement","pauseRoom","resumeRoom")
   pure val questionEvents = answers.union(sweepEvents).union(Set("answerInTime",
     "releaseForm","otherSender","otherWindow","oldExpired","destinationHeld","destinationReady"))
-  // replacement 和 oldExpired 代表另一个已有合法重提凭据的请求。askAgain 才是对当前编号重提。
+
   pure def canReplace(u: Env, q: Queue): bool =
     q.presentable and q.items.exists(f => f.id == q.serial and currentQuestion(u,q,f) and f.returned and not(f.replaces))
-  // recordLate 先验证指定表单的原租约。只结算这份意见所属的题及其重提，不先巡检其余题。
-  // 重提仍在等待（包括刚到期但尚未巡检）则取消。已超时的重提才走撤回，已答的留原样。
+
+
   pure def recordLate(u: Env, q: Queue, id: int): Queue = {
     val accepted = q.items.filter(f => f.id == id and not(f.late) and canSettle(u,q,f) and
       f.expires <= u.now and Set("active","expired","withdrawn").contains(f.phase))
@@ -274,15 +274,15 @@ module statusClearance {
       else f) }
   }
   pure def withdraw(u: Env, q: Queue, id: int): Queue = {
-    // 原提问者按原题编号撤回时，也只处理该题对应的已超时重提。
+
     val targets = q.items.filter(f => f.id == id and author(u,q,f) and f.phase == "expired" and not(f.late))
       .map(f => if (f.replacementId != 0) f.replacementId else f.id)
     { ...q, items: q.items.map(f =>
       if (targets.contains(f.id) and outstanding(u,f)) { ...f, phase: "withdrawn" } else f) }
   }
   pure def sweep(u: Env, q: Queue, f: Question): Question = {
-    // 只巡检活跃题。先核销已失效的房间资格，再跳过停用成员。原配对暂停在
-    // 期限检查之前取消待答题，普通房间暂停允许结算。已超时的记录不参与巡检。
+
+
     val lost = f.at.kind == "room" and (not(sameSender(u,q,f)) or not(sameRecipient(u,q,f)) or u.at.owner != "user")
     val invalidPair = f.at.kind == "pair" and
       (u.holds.contains("pauseRoom") or f.at.kind != u.at.kind or f.at.member != u.at.member)
@@ -294,8 +294,8 @@ module statusClearance {
     else f
   }
   pure def updateQuestions(previous: Env, u: Env, queue: Queue, e: str): Queue = {
-    // pauseRoom 表示暂停已生效时的巡检。若此前调度器已结算超时，由单独的 timeout 表示。
-    // 恢复时先检查暂停期间仍在等待的题。读状态不会触发这条路径。
+
+
     val at = if (e == "resumeRoom") previous else u
     val q = if (sweepEvents.contains(e)) { ...queue, items: queue.items.map(f => sweep(at,queue,f)) } else queue
     if (e == "otherSender") { ...q, sender: q.sender+1 }
@@ -308,11 +308,11 @@ module statusClearance {
     else if (e == "answerInTime") { ...q, items: q.items.map(f =>
       if (f.id == q.serial and f.phase == "active" and u.now < f.expires and canSettle(u,q,f))
         { ...f, phase: "answered", lease: false } else f) }
-    // timedOutUserQuestions(roomId, returningPeer) 只为未重提的原题记录返回。
+
     else if (e == "returned") { ...q, items: q.items.map(f =>
       if (not(f.replaces) and currentQuestion(u,q,f)) { ...f, returned: true } else f) }
-    // continueContext 的事务持有原 session 和 binding 的连续性证明，重写 origin 的三个代次。
-    // 原截止时刻、返回记录和重提额度不得延长。单独的 endpoint/binding 不是迁移证明。
+
+
     else if (e == "continuation") { ...q, items: q.items.map(f =>
       if (u.at.kind != "" and f.sender == q.sender and f.target == q.target and sameWindow(f.at,previous.at) and
           (f.phase == "active" or outstanding(u,f))) { ...f, at: u.at, lease: false } else f) }
@@ -328,8 +328,8 @@ module statusClearance {
     else q
   }
 
-  // G21/G22。只把针对本次失败、当前插件装载和当前窗口的完整成功观测当作恢复。
-  // 传输恢复不代表待办回执已经写入，更不能消掉宿主升级导致的身份故障。
+
+
   type Fault = { context: int, revision: int, plugin: int, broker: int, id: int }
   pure val emptyFault = { context: -1, revision: 0, plugin: 0, broker: 0, id: 0 }
   type Receipt = { id: int, kind: str, queuedAt: int }
@@ -355,7 +355,7 @@ module statusClearance {
     { ...m, strikes: if (e == "statusOk") 0 else m.strikes+1,
       receipt: if (clear) "" else m.receipt, request: emptyFault }
   }
-  // 队首和队尾代表两个并发回调。重试时固定请求编号，队列变化不能把成功改记到另一份回执。
+
   pure def currentReceipt(u: Env, m: Mod, t: Fault): bool =
     t.context == m.context and t.plugin == m.plugin and t.broker == u.epoch and m.pending.exists(f => f.id == t.id)
   pure def retrySlot(m: Mod, first: bool, t: Fault): Mod =
@@ -368,19 +368,19 @@ module statusClearance {
   pure def settledReceipt(u: Env, m: Mod, first: bool): Mod = {
     val t = if (first) m.retry else m.lastRetry
     val remaining = m.pending.filter(f => f.id != t.id)
-    // 并发重试结清另一份回执不产生新故障。只比较发起重试时的故障版本。
+
     val clear = m.receipt == "transport" and remaining == Set() and t.revision == m.faultRev
     if (not(currentReceipt(u,m,t))) m
     else retrySlot({ ...m, revision: m.revision+1, pending: remaining,
       receipt: if (clear) "" else m.receipt },first,emptyFault)
   }
-  // 同一插件上下文内，改服务账号不撤销任何回执。改协作资格会废止旧输入、审批和通知。
-  // 同绑定原生终态仍按原轮序核验，已在途的调用也要等原结果；换绑后不能挪用它们。
-  // 状态和监测回调按旧资格丢弃，但 host_update 只能在宿主上下文真正更换时清除。
+
+
+
   pure def rebind(m: Mod, e: str): Mod = {
     val sameBinding = not(Set("binding","takeover").contains(e))
     val pending = m.pending.filter(f => sameBinding and Set("terminal","inFlight").contains(f.kind))
-    // 旧插件未把策略拒绝登记为 failedNotice。仅重绑底层线路不会清除其会话内残留的文案。
+
     val sticky = m.legacy and m.denied
     { ...m, pending: pending, revision: m.revision+1, request: emptyFault, retry: emptyFault, lastRetry: emptyFault,
       serial: m.serial+1, monitor: emptyFault, submit: emptyFault, notice: if (sticky) m.notice else 0, denied: sticky, bar: "" }
@@ -422,8 +422,8 @@ module statusClearance {
     else m
   }
 
-  // 与 recycleWorkload 一致，offer 只从 native_feedback 取得编号。两版插件都在原窗口
-  // 凭 feedback_id 领取一次，即使回包丢失也已消费。旧版拿到正文后没有第二次核验能力。
+
+
   type Toast = { id: int, at: Scope, context: int, start: int, eligible: bool, used: bool, delivered: int,
     offer: int, epoch: int, plugin: int, pending: bool, legacy: bool }
   pure val noToast = { id: 0, at: inbox, context: 0, start: -1, eligible: false, used: false, delivered: 0,
@@ -440,10 +440,10 @@ module statusClearance {
     if (Set("actionable","uncertainty","informational").contains(e))
       { ...noToast, id: t.id+1, at: u.at, context: m.context, start: u.now, eligible: e != "informational" }
     else if (e == "revoke") { ...t, eligible: false }
-    // repeat 是重发同一编号的领取机会，不生成第二份正文或重置有效期。
+
     else if ((e == "offer" or e == "repeat") and validFeedback(u,m,t) and not(t.used))
       { ...t, offer: t.id, plugin: m.plugin, epoch: u.epoch }
-    // claim 表示请求抵达签发该次响应的协调器。交接时旧服务已封存；新状态可再次发现未领取的编号。
+
     else if (e == "claim" and validFeedback(u,m,t) and not(t.used) and t.offer == t.id and
       t.epoch == u.epoch and t.plugin == m.plugin) { ...t, used: true, pending: true, legacy: m.legacy }
     else if (Set("lostReply","reload","legacyMod").contains(e)) { ...t, pending: false }
@@ -460,7 +460,7 @@ module statusClearance {
     .union(questionEvents).union(modEvents).union(toastEvents).union(windowHolds).union(disabled).union(windowResumes.keys())
   pure def advance(s: Book, input: str): Book = {
     val u = s.env
-    // 配对中回收主体就是另一成员。房间里可另有第三人提问，停用提问者不应阻挡其他主体的反馈。
+
     val e = if (u.at.kind != "pair") input else if (input == "disableSubject") "disableSender"
       else if (input == "enableSubject") "enableSender" else input
     val stepEnv = if (jumps.keys().contains(e)) { ...u, now: u.now+jumps.get(e) }
@@ -472,14 +472,14 @@ module statusClearance {
       else u
     val changed = if (windowHolds.contains(e) or disabled.contains(e)) { ...stepEnv, holds: u.holds.union(Set(e)) }
       else if (windowResumes.keys().contains(e)) { ...stepEnv, holds: u.holds.exclude(windowResumes.get(e)) }
-      // 同一次窗口变化同时影响回执、健康和提示。更换服务账号不证明已重连，重连也不等于解除暂停。
+
       else if (changes.contains(e) and e != "provider") { ...stepEnv, holds: u.holds.exclude(Set("offline")) }
       else stepEnv
     { env: changed, h: updateHealth(changed,s.h,e), g: updateGuard(u,changed,s.g,e),
       q: updateQuestions(u,changed,s.q,e), m: updateMod(changed,s.m,e), t: updateToast(changed,s.m,s.t,e) }
   }
   pure def via(s: Book, path: List[str]): Book = path.foldl(s,(b,e) => advance(b,e))
-  // 回放分别记录哪一题收到迟答、哪一题取消或撤回，避免只比较提示总数。
+
   type Result = { id: int, replacementId: int, phase: str, late: bool }
   pure def results(q: Queue): List[Result] = q.items.fold([],(out,f) => {
     val line = { id: f.id, replacementId: f.replacementId, phase: f.phase, late: f.late }
@@ -525,8 +525,8 @@ module statusClearance {
   }
   action step = { nondet e = events.oneOf() take(e) }
 
-  // 有限进展检查。假设稳定期间最终有一次成功的当前巡检、完整监测或状态响应；
-  // 只要仍然缺少证据，时间流逝不能构造出这些事件。
+
+
   pure val timedOut = via(initial(inbox),["replacement","ten","timeout"])
   pure val original = via(initial(inbox),["original","ten","timeout"])
   pure val returned = advance(original,"returned")

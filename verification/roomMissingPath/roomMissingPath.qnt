@@ -1,7 +1,7 @@
 module roomMissingPath {
-  // 甲的两份原件 A/C，乙的一份 B。按当前资格独立观察每位作者。
-  // 宿主领取即锁定本批编号，确定未写出才返还。既有时钟和重试上限由通知策略负责。
-  // 只接纳原尝试号匹配的回执。settings 表示每位受影响的作者已另有专门的设置阻塞说明。
+
+
+
   type Facts = { missing:bool, route:str, gate:str, a:bool, b:bool, c:bool, report:str, other:bool,
     sentA:bool, sentC:bool, sentB:bool, batchA:bool, batchC:bool }
   pure val initial = {missing:false,route:"direct",gate:"open",a:false,b:false,c:false,report:"none",other:false,
@@ -19,7 +19,7 @@ module roomMissingPath {
     else if (gates.contains(e)) { ...s,gate:e }
     else if (e=="missing") { ...s,missing:true }
     else if (e=="recovering" or e=="clear") { ...s,missing:false }
-    // 换端点后旧事故和旧资格都失效，原件仍可等待新端点。新事故不继承上一事故的恢复提示。
+
     else if (e=="changed") { ...initial,a:s.a,b:s.b,c:s.c,gate:if (s.gate=="paused") "paused" else "open" }
     else if (e=="newRecovery") { ...s,report:"none",other:false }
     else if (reports.contains(e) and s.report!="reported") { ...s,report:e }

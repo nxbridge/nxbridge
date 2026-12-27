@@ -127,19 +127,25 @@ export function pruneSettings(db:DatabaseSync,owners:SettingOwners,rooms=false):
     }
   }
 
-  for(const {key,value} of statement(db,'SELECT key,value FROM settings WHERE key>=? AND key<?').all(...familyRange('roomReceipt'))){
-    const tokenId=String(key).slice('roomReceipt:'.length);
+  const expiredReceipts:string[]=[];
+  for(const row of statement(db,`WITH receipts AS (
+    SELECT key,value,'roomBatch:'||CASE WHEN json_valid(value) THEN value->>'anchor' END AS batch_key
+    FROM settings WHERE key>=? AND key<?)
+    SELECT r.*,b.value AS batch FROM receipts r LEFT JOIN settings b ON b.key=r.batch_key`).iterate(...familyRange('roomReceipt'))){
+    const key=String(row.key);
     let entry:{anchor?:unknown;membershipId?:unknown}|undefined;
-    try{entry=JSON.parse(String(value)) as {anchor?:unknown;membershipId?:unknown};}catch{}
-    const anchor=typeof entry?.anchor==='string'?entry.anchor:undefined;
-    const membershipId=typeof entry?.membershipId==='string'?entry.membershipId:undefined;
-    const rawBatch=anchor?statement(db,'SELECT value FROM settings WHERE key=?').get('roomBatch:'+anchor)?.value:undefined;
-    let live=false;
-    if(typeof rawBatch==='string'&&membershipId){
-      try{live=(JSON.parse(rawBatch) as Record<string,{id?:unknown}>)[membershipId]?.id===tokenId;}catch{}
+    try{entry=JSON.parse(String(row.value));}catch{}
+    if(typeof entry?.anchor==='string'&&entry.anchor&&typeof entry.membershipId==='string'&&entry.membershipId){
+
+      const batchKey='roomBatch:'+entry.anchor;
+      const batch=batchKey===row.batch_key?row.batch:statement(db,'SELECT value FROM settings WHERE key=?').get(batchKey)?.value;
+      if(typeof batch==='string')try{
+        if(JSON.parse(batch)?.[entry.membershipId]?.id===key.slice('roomReceipt:'.length))continue;
+      }catch{}
     }
-    if(!live)deleteSetting(db,String(key));
+    expiredReceipts.push(key);
   }
+  for(const key of expiredReceipts)deleteSetting(db,key);
   statement(db,`DELETE FROM settings WHERE key>=? AND key<? AND key NOT GLOB 'syncTip:message:*'
     AND NOT EXISTS (SELECT 1 FROM peers WHERE id=substr(settings.key,?))`).run(...familyRange('syncTip'),'syncTip:'.length+1);
 

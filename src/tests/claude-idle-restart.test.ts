@@ -97,6 +97,8 @@ test('房间中误判的后台定期复查，等待期间出现原生审批或�
 type Frame={phase:string;ticket:string;submitted:boolean;proof:string;policy:string;overdue:boolean};
 for(const [name,frames] of modelTraces<Frame>('claudeIdleRestart'))test('启动待核实，空闲重启轨迹 '+name,async t=>{
   const f=setup(t),{store,peer,claude,ep}=f;
+  let now=performance.now(),issuedAt=now;
+  if(frames.some(frame=>frame.event==='expire'))t.mock.method(performance,'now',()=>now);
   let ticket:Ticket|undefined,ongoing:Promise<Result|Error>|undefined;
   let commit:()=>void=()=>assert.fail('未进入原生停止边界'),finish:()=>void=()=>{},fail:()=>void=()=>{};
   const waitForSubmit=()=>{
@@ -117,8 +119,12 @@ for(const [name,frames] of modelTraces<Frame>('claudeIdleRestart'))test('启动�
         if(state.phase==='retired'){await assert.rejects(f.preview(),{code:'member_disabled'});break;}
         const view=await f.preview();
         assert.equal(!!view.incident?.evidence_revision,state.ticket!=='none',view.message??name);
-        ticket=view.incident;break;
+        issuedAt=now;ticket=view.incident;break;
       }
+      case 'beforeExpiry':case 'expire':
+        now=issuedAt+(event==='expire'?60_000:59_999);
+        assert.equal(f.life.claudePolicyRestartEligible(peer),state.ticket==='offered');
+        break;
       case 'retry':
         if(state.ticket==='checking'){
           waitForSubmit();ongoing=f.retry(ticket).catch(error=>error);await turn();

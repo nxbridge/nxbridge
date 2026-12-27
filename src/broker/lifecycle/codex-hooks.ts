@@ -652,7 +652,7 @@ export class CodexHooks {
   }
   private workBlocker(attempt:Attempt|undefined):HookRefreshWorkBlocker|undefined{
     const work=attempt?.nativeWork;if(!work||!attempt?.nativeWorkAt)return;
-    const child=this.store.peers().find(peer=>peer.host==='codex'&&peer.sessionId===work.threadId&&peer.kind==='subagent');
+    const child=this.store.peersForSession('codex',work.threadId).find(peer=>peer.kind==='subagent');
     return{kind:work.kind,thread_id:work.threadId,first_observed_at:attempt.nativeWorkAt,verdict:'unverified',
       ...(child?{child_peer:child.id,child_name:work.childName??child.name}:work.childName?{child_name:work.childName}:{}),
       ...('processId'in work&&work.processId?{process_id:work.processId}:{}),...('itemId'in work&&work.itemId?{item_id:work.itemId}:{}),
@@ -1027,9 +1027,14 @@ export class CodexHooks {
     const {endpoint,configHome,membership}=target;
     this.inspections.set(id,endpoint.address);
     const observed=this.hooks.observeTarget?.(id);
-    const eligible=()=>current()&&this.hooks.autoRefresh()&&(!observed||observed())&&this.hooks.enabled(peer.id)&&!this.hooks.blocked?.(peer.id)&&this.store.membershipMatches(peer.id,membership)&&
-      this.store.getPeer(peer.id)?.sessionId===peer.sessionId&&this.store.getPeer(peer.id)?.owner==='nxbridge'&&
-      codexRuntimeEndpoint(this.hooks.endpoint(peer),endpoint,'route')&&!this.targetWait(this.store.peer(id),this.hooks.endpoint(peer));
+    const eligible=()=>{
+      if(!current()||!this.hooks.autoRefresh()||observed&&!observed()||!this.hooks.enabled(id)||this.hooks.blocked?.(id)||
+        !this.store.membershipMatches(id,membership))return false;
+      const fresh=this.store.getPeer(id);
+      if(fresh?.sessionId!==peer.sessionId||fresh?.owner!=='nxbridge')return false;
+      const route=this.hooks.endpoint(peer);
+      return codexRuntimeEndpoint(route,endpoint,'route')&&!this.targetWait(fresh,route);
+    };
     if(!this.stale(peer,endpoint,configHome))return;
     if([...this.attempts.values()].some(attempt=>attempt.held&&attempt.peerId===peer.id&&attempt.sessionId===peer.sessionId))return;
     const key=JSON.stringify(codexRuntimeRoute(endpoint)),previous=this.attempts.get(key);

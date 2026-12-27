@@ -1,7 +1,7 @@
-// M5b / F4。holderStream 管持有端命令前缀，holderRecovery 管查询缺号与确认水位。
-// 此处把一次 beforeSubmit 拆为业务事务、微任务恢复、原生占号、业务提交和 ACK，
-// 在每个间隙都能收到入站事件、丢连接或换协调器。仅把完整的同代本地快照交给持有端。
-// 提示参数正文和审批答复不进入控制快照；origin 表示原文锚点，notice 表示通知尝试。
+
+
+
+
 module agyCustodyPrompt {
   type Ticket = { room: int, member: int, epoch: int, sid: int, command: int, origin: int, notice: int }
   pure val empty = { room: 0, member: 0, epoch: 0, sid: 0, command: 0, origin: 0, notice: 0 }
@@ -27,30 +27,32 @@ module agyCustodyPrompt {
   pure def reserve(s: Row): Row =
     if (not(s.lease) or s.stage != "ready") s
     else { ...s, command: s.expected, saved: s.expected, stage: "reserved", outcome: "sending" }
-  // 业务层在同一事务内写入 command 和 host.prompt，适配器本地副本稍后才就绪。
-  // 入站存盘就算推进 ACK，也要先合并未结算的持久提示，决不能回写微任务之前的空值。
+
+
   pure def save(s: Row, ticket: Ticket): Row =
     if (not(s.lease) or ticket != empty and ticket != s.expected) s
     else if (pending(s)) (if (valid(s)) { ...s, saved: s.command, prefix: true } else s)
     else { ...s, saved: if (s.commits > 0) empty else ticket, prefix: true }
   pure def cut(s: Row): Row =
     { ...s, local: empty, lease: false, stage: "detached" }
-  // 协调器启动先计算 recoverableClaims，随后才有 restoreHolder。须在恢复投递前根据同代
-  // 事务的命令和完整认领修补空快照。已转 unknown 的认领不能因重接成功重新算作 sending。
+
+  pure def noticeMatches(s: Row): bool =
+    s.attempt > 0 and (if (s.noticeKnown) s.attempt == s.command.notice else s.attempt == 1)
+
+
   pure def recover(s: Row): Row =
     if (s.lease or not(pending(s)) or not(valid(s))) s
+
+    else if (s.saved == empty and s.command.origin == 0 and not(noticeMatches(s))) s
     else { ...s, saved: s.command, outcome: if (s.kept) s.outcome else "unknown" }
   pure def attach(s: Row): Row =
     if (s.stage != "detached" or s.lease) s
     else if (not(pending(s)))
       { ...s, stage: if (s.commits == 0) "ready" else "committed", lease: true, saved: empty }
-    // 旧快照仅缺 prompt 时按原命令与原路由修复。旧版没有 noticeAttemptId 不能替新通知结算。
+
     else if (not(valid(s) and consistent(s))) s
     else { ...s, stage: "rechecking", saved: s.command, local: s.command, lease: true }
   pure def restore(s: Row): Row = attach(recover(s))
-  // 旧客户端丢失 attemptId 时只认可唯一的首试锚点，不能把缺失的编号当作通配符。
-  pure def noticeMatches(s: Row): bool =
-    s.attempt > 0 and (if (s.noticeKnown) s.attempt == s.command.notice else s.attempt == 1)
   pure def commit(s: Row, result: str): Row = {
     val scoped = s.command.notice == 0 or noticeMatches(s)
     val refund = result == "absent" and not(s.expired) and s.kept and scoped
@@ -64,7 +66,7 @@ module agyCustodyPrompt {
   }
   pure val cuts = Set("crash","handoff","upgrade","saveFailed")
   pure val ignored = Set("oldWrite","oldCommit","oldSave","wrongProof","unverified","status","pendingQuery","rollback")
-  // 只在导入测试中制造旧版损坏的快照。正常转换必须归纳保持一致性。
+
   pure val imports = Set("legacyGap","legacyNotice","foreignCommand","foreignPrompt")
   pure val events = cuts.union(ignored).union(imports).union(Set("claim","inbound","resumeTask","send","terminal","uncertain",
     "commit","recover","restore","confirmPrefix","notReceived","expire","ack","reboot","blocked","lostClaim","newNotice"))
@@ -119,8 +121,8 @@ module agyCustodyPrompt {
       ignored.contains(e) implies t == s,
     }
   }
-  // 稳定后原持有端最终可查、在途命令有终态，待确认前缀最终排空。仅占号前崩溃可凭
-  // 同一租约的缺号证明撤回。实际发送后恢复绝不再发，已提交未确认只补 ACK。
+
+
   pure def rank(s: Row): int =
     if (s.stage == "done") 0 else (if (s.lease) 0 else 5) + (if (s.prefix) 1 else 0)
       + (if (s.commits > 0) 1 else if (s.wire == "flight") 3 else 2)
@@ -213,7 +215,8 @@ module agyCustodyPrompt {
       val t = path(later,settle)
       and {
         path(first,settle).noticeResult == (if (n == 1) "pending" else "submitted"),
-        t.commits == 1, t.noticeResult == "", t.returned == 0, t.writes == first.writes,
+        (if (k == notice) t.stage == "detached" and t.commits == 0 and t.saved == empty else t.commits == 1),
+        t.noticeResult == "", t.returned == 0, t.writes == first.writes,
         path(advance(prefix(k,n),"crash"),["newNotice","recover","restore","notReceived","terminal","commit"]).noticeResult == "",
       }
     })))
@@ -247,6 +250,9 @@ module agyCustodyPrompt {
     .then(take("recover")).expect(state.prompt == 1 and state.outcome == "sending")
     .then(take("restore")).then(take("notReceived")).then(take("ack"))
     .expect(state.refunded == 1 and state.noticeResult == "pending")
+  run missingNoticeReplayTest = init(notice,"notice").then(take("claim")).then(take("legacyNotice"))
+    .then(take("newNotice")).then(take("recover")).then(take("restore"))
+    .expect(state.stage == "detached" and state.prompt == 0 and not(state.committed))
   run lostClaimReplayTest = init(message,"message").then(take("claim")).then(take("legacyGap"))
     .then(take("lostClaim")).then(take("recover")).then(take("restore")).then(take("notReceived"))
     .then(take("ack")).expect(state.refunded == 0 and state.outcome == "unknown")

@@ -101,6 +101,10 @@ test('复用查找连续三百字符，返回可用的消息或自有已完成�
   assert.equal(f2.broker.communicationTips.record(f2.x,content.slice(0,299),'agent','short'),undefined);
   assert.match(f2.broker.communicationTips.record(f2.x,content.slice(137,437),'agent','exact')!,/300 chars match agent \/root\/finished.*nxref:agent:\/root\/finished/);
   assert.equal(f2.broker.communicationTips.record(f2.c,content,'agent','foreign'),undefined);
+  const emoji='😀文'.repeat(150);
+  f2.broker.references.capture(f2.c,'emoji',emoji);
+  assert.equal(f2.broker.communicationTips.record(f2.c,emoji.slice(0,-1),'agent','不足三百'),undefined);
+  assert.match(f2.broker.communicationTips.record(f2.c,'前缀'+emoji,'agent','三百码点')!,/300 chars match agent emoji/);
   const f3=fixture(t);f3.store.pair(f3.c.id,f3.x.id);f3.broker.references.capture(f3.x,'long',content.repeat(4));
   assert.match(f3.broker.communicationTips.record(f3.x,content.repeat(4),'partner','priority')!,/auto match check/);
 });

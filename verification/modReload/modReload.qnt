@@ -1,7 +1,7 @@
 module modReload {
-  // 单个 Claude 根窗口。key 是 modRevision 确认的原生来源和目标版本组合，native 是窗口代次，
-  // member 是托管资格。换目标能沿用同一窗口，不得沿用旧目标的结果。
-  // 边界按原生完成回执编号，0 表示尚无完成轮次。now、at、since 均为毫秒，-1 表示无记录。
+
+
+
   type Ticket = { phase: str, at: int, used: int, unknowns: int, force: bool, retry: str, blocked: int, turns: int }
   type Lease = { id: int, key: int, native: int, invoked: bool, at: int, boundary: int, trigger: str, oldCount: int }
   type Result = { id: int, kind: str }
@@ -55,29 +55,29 @@ module modReload {
   pure def stale(s: Book): bool = not(s.current) and fresh(s) and s.now - s.since >= 20000
   pure def owns(s: Book): bool = s.managed and s.bg.member == s.member and s.bg.native == s.native
   pure def committed(s: Book): bool = Set("stopping","stopped","launching","verifying","mismatch").contains(s.bg.phase)
-  // 已证实原进程退出后，监督器可能自行接回连接。仅核对版本、未领取启动的记录不能跨资格拦信。
-  // 已经领取的启动即使核验不一致也未结算，不能在换绑时仅按当前阶段丢弃原请求。
+
+
   pure def physical(s: Book): bool =
     s.bg.phase == "stopping" or (s.bg.launches > 0 and committed(s))
   pure def reserved(s: Book): bool = s.lease.id > 0 and s.lease.key == s.key
   pure def phase(s: Book): str = if (reserved(s)) "reserved" else s.ledger.phase
-  // held 是协调器还未收到归还证明的命令。命令产生本地结果时不能提前放行，
-  // 收到确实结束的证明后则无需等待迟到结果；预约仍阻止再重载和托管重启。
-  // 发送请求和跨进程写入保护结束后，未知回执仍留在账本。只允许原进程内重载；
-  // 停止进程、恢复托管后台的资格依旧要等全部回执结算。
-  // 业务状态、适配器写入和独立进程标记各自结算。notice 表示 submissionOpen，尚未关闭的提交。
+
+
+
+
+
   pure def writing(s: Book): bool = routes.contains(s.inbox) or s.writers != Set() or s.now < s.markerUntil
   pure def noWriter(s: Book): bool =
     live(s) and s.enabled and not(writing(s)) and not(s.compact) and
       s.held == 0 and (s.lease.id == 0 or s.lease.invoked)
   pure def reloadReady(s: Book): bool = noWriter(s) and not(s.paused or s.queued or s.localCompact) and s.lease.id == 0
-  // 插件过期时长只用于说明。降级到手动入口必须经过真实的可执行结束边界。
+
   pure def userWindow(s: Book): bool =
     not(s.managed or s.current) and reloadReady(s) and s.work == Set() and s.bg.phase == "" and
       s.ledger.blocked <= s.ledger.used
   pure def openWindow(s: Book): bool =
     userWindow(s) and not(s.legacyOnly or terminal.contains(phase(s)))
-  // 一次跳时可以跨过标记、预约到期和心跳失效。按同一时刻结算；未归还的命令仍然占用窗口。
+
   pure def openTime(s: Book, delta: int): int = {
     val unmarked = if (s.markerUntil > s.now) s.markerUntil else s.now
     val start = if (s.lease.id > 0 and s.lease.at + 120000 > unmarked) s.lease.at + 120000 else unmarked
@@ -94,7 +94,7 @@ module modReload {
       s.boundary > s.ledger.used and s.boundary > s.localUsed
   pure def changed(s: Book): Book = { ...s, probe: "", proof: s.proof + 1 }
 
-  // 探测早于预约。状态时钟可以在同一边界重试；没有核实的工作流仍需新的有效 Stop。
+
   pure def probeAt(s: Book, e: str): Book = {
     val trigger = if (e == "probeTurn") "turn" else "status"
     val t = s.ledger
@@ -111,7 +111,7 @@ module modReload {
     if (s.probe == "" or not(opportunity(s))) s
     else { ...s, serial: lease.id, lease: lease, ledger: { ...t, used: s.boundary }, probe: "", token: 0 - lease.id }
   }
-  // unknowns 只计连续已结算的未知。第 3 份预约仍能得到确定结果，丢失则在原期限直接封顶。
+
   pure def resolve(s: Book, kind: str): Book = {
     val t = s.ledger
     val n = if (kind == "unknown") t.unknowns + 1 else 0
@@ -122,7 +122,7 @@ module modReload {
     val result = { ...t, phase: p, at: s.now, unknowns: n, retry: retry, force: t.force or kind == "force_required" }
     { ...s, lease: emptyLease, token: 0, ledger: if (reserved(s)) result else t }
   }
-  // 失去回执与宿主仍在执行可以同时发生。超时结算账本，不能仅凭时间推断物理命令已结束。
+
   pure def expire(s: Book): Book =
     if (live(s) and s.lease.id > 0 and s.now - s.lease.at >= 120000) resolve(s,"unknown") else s
   pure def resultOf(s: Book, r: Result): Book = {
@@ -137,14 +137,14 @@ module modReload {
       { ...s, command: s.token, held: s.token, legacyCommand: false, lease: { ...s.lease, invoked: true }, commandAt: s.now, token: 0, runs: s.runs + 1 }
     else s
 
-  // 旧预约的计数已包含在途命令。接管时只扣除这一次，保留原时刻、编号和已消费边界；
-  // 若已逾期，当场结算，否则仍可接收真实结果。重复交接不再扣减。
+
+
   pure def predecessor(s: Book, n: int): Book = {
     val t = { ...emptyTicket, used: n, unknowns: n }
     val l = { id: n, key: s.key, native: s.native, invoked: true, at: s.now, boundary: n, trigger: "turn", oldCount: n }
     { ...s, broker: "sealed", serial: n, boundary: n, ledger: t, lease: l, command: n, held: n, legacyCommand: true, commandAt: s.now, runs: n }
   }
-  // 交接或暂停时自动同步的答复可能丢失。恢复后重新核实缓存；停止、启动只能核实原请求。
+
   pure def recoverSync(b: Refresh): Refresh = if (b.phase == "syncing") { ...b, phase: "waiting" } else b
   pure def activate(s: Book): Book = {
     val t = s.ledger
@@ -154,8 +154,8 @@ module modReload {
       compact: s.compact and s.localCompact, bg: recoverSync(s.bg) })
   }
 
-  // 自有后台不能靠伪造完成轮次解锁重载。旧协议 attemptedAt 仍阻止再次调用重载命令；
-  // 等满核验期后可用独立的原生空闲证据启动自动同步和原会话接续。
+
+
   pure def needsRecovery(s: Book): bool = {
     val t = s.ledger
     val at = if (t.at >= 0) t.at else s.since
@@ -171,15 +171,15 @@ module modReload {
     val old = s.now - b.at >= 120000
     if (e == "arm" and p == "" and s.managed and not(s.paused) and vacant(s) and stale(s) and needsRecovery(s))
       { ...s, probe: "", bg: { ...emptyRefresh, phase: "waiting", member: s.member, native: s.native, key: s.key, since: s.now, at: s.now } }
-    // 自动同步只面向已核验的安装和原配置。临时繁忙以后重试，不把缓存写入成功当成已加载。
+
     else if (e == "resync" and idle and p == "waiting") { ...s, bg: { ...b, phase: "syncing" } }
     else if ((e == "syncBusy" or e == "locked") and p == "syncing") { ...s, bg: { ...b, phase: "waiting" } }
-    // 仍可自动重试的缓存锁不能成为用户步骤。只有自动修复已明确无法继续时才展示更新步骤。
+
     else if (e == "syncUnavailable" and p == "syncing" and authorized)
       { ...s, bg: { ...b, phase: "update", at: s.now } }
     else if (e == "synced" and p == "syncing" and authorized)
       { ...s, bg: { ...b, phase: "prepared", synced: true } }
-    // 预检不封锁正常收信。停止提交前重查权限、原生代次、活动、原执行器、投递和连续在线证据。
+
     else if (e == "preflight" and idle and (p == "prepared" or (p == "stopping" and old)))
       { ...s, bg: { ...b, proof: s.proof } }
     else if (e == "stop" and p == "prepared" and idle and b.synced and b.proof == s.proof)
@@ -187,10 +187,10 @@ module modReload {
     else if (e == "retryStop" and p == "stopping" and idle and old and b.stops == 1 and
         b.proof == s.proof and b.continuity == s.continuity)
       { ...s, bg: { ...b, at: s.now, stops: 2, proof: 0 } }
-    // 已经提交的停止和启动只凭原请求结算；超时、接管或新版心跳都不等于已退出。
+
     else if (e == "originalGone" and p == "stopping")
       { ...s, bg: if (owns(s)) { ...b, phase: if (s.current) "verifying" else "stopped", at: s.now } else emptyRefresh }
-    // 换绑后只能结算旧请求。只换目标且旧进程已退，可重新核对原会话是否仍须启动。
+
     else if (e == "preflight" and p == "stopped" and authorized and vacant(s) and not(s.current) and s.work == Set())
       { ...s, bg: { ...b, key: s.key, synced: b.synced and b.key == s.key } }
     else if (e == "launch" and p == "stopped" and authorized and vacant(s) and not(s.current) and
@@ -211,8 +211,8 @@ module modReload {
     else s
   }
 
-  // 操作完成与结果回报分开。负 token 是领取应答尚未到达，正 token 仅能执行一次。
-  // crash 只说明 JS 已丢失。宿主返回、匹配命令结束或原进程退出才能解除执行中的占用。
+
+
   pure def advance(s: Book, e: str): Book = {
     if (delays.keys().contains(e)) {
       val delta = delays.get(e)
@@ -227,8 +227,8 @@ module modReload {
     else if (e == "hostReturned" and live(s) and (not(s.legacyCommand) or s.current)) { ...s, command: 0, held: 0 }
     else if (outcomes.contains(e) and s.command > 0)
       { ...s, receipt: { id: s.command, kind: e }, command: 0 }
-    // 本地钩子在第一次 await 前阻止命令。协调器排他可能因旧预约延迟；
-    // 交接时先保存本地结束事实，接班后才释放原来的协调器占用。
+
+
     else if (e == "compact" and not(s.localCompact) and not(s.compact))
       changed({ ...s, localCompact: true, compact: mayCompact(s) })
     else if (e == "compactEnd" and s.localCompact)
@@ -241,7 +241,7 @@ module modReload {
       if (t.offered >= 0 and t.now > t.offered and t.firstClean < 0 and openWindow(t) and stale(t))
         { ...t, firstClean: t.now } else t
     }
-    // 同一轮的重复上报没有新边界。完成时门禁关闭的轮次也不能以后补记。
+
     else if (e == "repeatEnd") s
     else if (not(live(s))) s
     else if (priorReservations.keys().contains(e) and s.serial == 0 and opportunity(s))
@@ -280,7 +280,7 @@ module modReload {
     else if (writers.contains(e) and s.held == 0) changed({ ...s, writers: s.writers.union(Set(e)) })
     else if (releases.keys().contains(e)) { ...s, writers: s.writers.exclude(Set(releases.get(e))) }
     else if (e == "marker" and s.held == 0) changed({ ...s, markerUntil: s.now + 20000 })
-    // queued 仅指尚未领取、当前可投递的 accepted，托管重启后仍可领取。已经写入的未知回执由 inbox 表示。
+
     else if (e == "queue" or e == "dequeue") { ...s, queued: e == "queue" }
     else if (e == "pause" or e == "unpause")
       changed({ ...s, paused: e == "pause", bg: if (e == "unpause" and s.paused) recoverSync(s.bg) else s.bg })
@@ -290,7 +290,7 @@ module modReload {
     else if (e == "compactGrant" and s.localCompact and mayCompact(s))
       changed({ ...s, compact: true })
     else if (probes.contains(e)) probeAt(s,e)
-    // 旧插件不发送 invoke。领取成功即占住命令，直至原结果或同一进程的新版归还。
+
     else if (e == "oldReserve" and s.lease.id == 0) {
       val t = reserve(s)
       if (t.lease.id == 0) t else
@@ -307,22 +307,22 @@ module modReload {
       { ...t, prior: s.receipt, receipt: emptyResult }
     }
     else if (e == "lateReport") resultOf(s,s.prior)
-    // 旧协议只登记尝试。拒绝执行必须经异常通道传递，否则旧插件仍会调用宿主。
+
     else if (e == "legacy" and s.enabled and not(s.paused) and s.ledger == emptyTicket and stale(s))
       { ...s, ledger: { ...emptyTicket, phase: "legacy", at: s.now } }
     else if (refreshEvents.contains(e)) refresh(s,e)
     else s
   }
 
-  // 全部入口择一使用后端双语 status_text，后台不会再经配对或房间通知要求用户运行 /reload-plugins。
-  // 自动进度保留条件起点。明确的用户步骤和已确定的事实立即可见，不持续累计分钟数。
+
+
   type Row = { code: str, since: int, visible: bool, timed: bool }
   pure def row(s: Book): Row = {
     val b = s.bg
     val p = phase(s)
     val pending = b.phase != ""
-    // 原请求仍在挡住当前窗口。按启动预约或原计划的固定起点解释等待，旧资格不随投影恢复。
-    // 此处尚未签发关窗确认，令牌与连续观察单独由 modDetached 核验。
+
+
     val detached = pending and not(owns(s))
     val start = if (b.launchSince >= 0) b.launchSince else if (b.since >= 0) b.since else b.at
     val explain = detached and physical(s) and s.now - start >= 300000
@@ -395,7 +395,7 @@ module modReload {
   pure val stopping = advance(checked,"stop")
   pure val launching = via(stopping,["originalGone","launch"])
 
-  // S1、S2。每个入口都在真正写入时复查，写入尚未结束时不能领取。
+
   run exclusionTest = init.expect(routes.forall(route => {
     val prepared = advance(ready,route)
     val written = advance(prepared,"submit")
@@ -417,7 +417,7 @@ module modReload {
     via(ready,["probeStatus",e,"reserve"]).lease.id == 0) and
     via(reservedOnce,["compact","invoke"]).runs == 0 and
     advance(claim(advance(ready,"scheduled")),"invoke").runs == 1)
-  // 旧信没有最终回执也能原地换插件。没有授权重发，也没有授权重启。
+
   run reloadAfterWriteTest = init.expect(routes.forall(route => {
     val busy = via(ready,[route,"submit"])
     val pending = advance(busy,"deliveryUnknown")
@@ -527,7 +527,7 @@ module modReload {
       via(reservedOnce,["turn","cancel","idle","probeStatus","reserve"]).lease.id == 0,
     }
   })
-  // L1。第三次回报或到期就是终态。睡眠与协调器交接不续租，确定结果中断连续未知。
+
   run expiryTest = init.expect(0.to(2).forall(n => {
     val prior = unknown(stable,n)
     val ticket = claim(advance(prior,"cleanTurn"))
@@ -549,7 +549,7 @@ module modReload {
     }
   }) and attempt(unknown(stable,3),"executed").runs == 3)
 
-  // 旧版进度记录在领取时已加一。剩余 1ms 仍能结算，逾期的第 3 份不等待额外轮次。
+
   run migrationTest = init.expect(priorReservations.keys().forall(e => {
     val n = priorReservations.get(e)
     val raw = advance(ready,e)
@@ -585,7 +585,7 @@ module modReload {
     }
   })
 
-  // S4、S5、S9。终态与空闲边界同属本代，旧命令的物理隔离持续到宿主确实结束。
+
   run identityTest = init.expect({
     val first = attempt(stable,"auto_refused")
     val second = via(first,["cleanTurn","probeTurn","reserve"])
@@ -621,7 +621,7 @@ module modReload {
     }
   }))
 
-  // L2。宿主继续报到、协调器恢复可写、同一后台可核验且空闲时，无需新轮次和人工唤醒。
+
   run convergenceTest = init.expect({
     val zero = advance(initial,"managed")
     val early = via(zero,["ms119999","beat","arm"])
@@ -760,7 +760,7 @@ module modReload {
   }) and Set(unavailable,advance(stable,"legacy"),via(armed,["resync","syncUnavailable"]),via(launching,["launched","mismatch"])).forall(s =>
     row(s).visible and not(row(s).timed)))
 
-  // 回放夹具在每次领取前留出异步交错点，按实际命令、投递与原生停止和启动次数比较。
+
   run probeReplayTest = init.then(take("cleanTurn")).then(take("ms19999")).then(take("probeStatus"))
     .then(take("reserve")).then(take("ms1")).then(take("probeBusy")).then(take("reserve")).then(take("probeError"))
     .then(take("reserve")).then(take("agent")).then(take("idle")).then(take("probeStatus")).then(take("reserve"))

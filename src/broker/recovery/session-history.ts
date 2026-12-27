@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { Store } from '../../storage/store.js';
 import type { Endpoint, Host, Peer } from '../../types.js';
 import { historyStores, matchesCodexRollout, zstdRolloutPath } from '../../hosts/history-layout.js';
-import { observeRolloutHeaderSync, PatrolZstdHeader, readRolloutBytesSync, ROLLOUT_HEADER_BYTES, RolloutFrames } from '../../hosts/codex/codex-rollout.js';
+import { borrowHookFile, observeRolloutHeaderSync, PatrolZstdHeader, readRolloutBytesSync, ROLLOUT_HEADER_BYTES, ROLLOUT_HEADER_PROBE, RolloutFrames } from '../../hosts/codex/codex-rollout.js';
 import type { PatrolReads } from '../../hosts/codex/codex-patrol-reads.js';
 import {JsonObjectProjection,decodeJsonText,type JsonProjection} from '../../shared/json-object-projection.js';
 import {ProjectedJsonLines,type ProjectedJsonLine} from '../../shared/projected-json-lines.js';
@@ -56,19 +56,20 @@ function context(peer:Peer,endpoint:Endpoint):{configHome:string;realHome:string
 
 
 function readCodexIdentity(file:string,budget?:{bytes:number},patrol?:ReadPatrol,expectedStamp?:string):NativeIdentity{
-  const fd=fs.openSync(file,expectedStamp?fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK:'r');
+  const borrowed=expectedStamp?undefined:borrowHookFile(file);
+  const fd=borrowed?.handle.fd??fs.openSync(file,expectedStamp?fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK:'r');
   try{
-    const stat=expectedStamp?fs.fstatSync(fd,{bigint:true}):fs.fstatSync(fd),size=Number(stat.size);
-    if(!stat.isFile()||!Number.isSafeInteger(size)||'mtimeNs'in stat&&fileStamp(stat)!==expectedStamp)return{ids:[],unknown:true};
+    const stat=borrowed?.stat??fs.fstatSync(fd,{bigint:true}),size=Number(stat.size);
+    if(!stat.isFile()||!Number.isSafeInteger(size)||expectedStamp&&fileStamp(stat)!==expectedStamp)return{ids:[],unknown:true};
     const {header}=observeRolloutHeaderSync((start,length)=>{
       patrol?.claim(length);
       const bytes=readRolloutBytesSync(fd,start,length,'sessionHistory');
       if(budget)budget.bytes-=bytes.length;
       return bytes;
-    },size,undefined,patrol&&(patrol.frames??=new RolloutFrames(0,ROLLOUT_HEADER_BYTES)));
+    },size,undefined,patrol&&(patrol.frames??=new RolloutFrames(0,ROLLOUT_HEADER_BYTES)),borrowed?.headerEnd??(budget||patrol?undefined:ROLLOUT_HEADER_PROBE));
     if(patrol)patrol.frames=undefined;
     return header?{ids:[header.meta.id],unknown:false}:{ids:[],unknown:true};
-  }finally{fs.closeSync(fd);}
+  }finally{if(borrowed)borrowed.release();else fs.closeSync(fd);}
 }
 
 function matchedIdentity(identity:NativeIdentity,sessionId:string):Identity{
@@ -174,10 +175,14 @@ class ClaudeIdentityScan {
           this.owner=sessionId;
       }
       this.stamp=stamp;this.size=size;
-      const buffer=Buffer.allocUnsafe(HEAD_BYTES),deadline=performance.now()+12;
       const stop=Math.min(this.size,this.offset+budget);
+      const deadline=performance.now()+12;
+      let buffer:Buffer|undefined;
       while(!this.done&&this.offset<stop){
-        const length=Math.min(buffer.length,stop-this.offset);patrol?.claim(length);
+
+        const probe=!patrol&&!this.offset&&this.owner===this.target.sessionId;
+        const length=Math.min(probe?8192:HEAD_BYTES,stop-this.offset);patrol?.claim(length);
+        if(!buffer||buffer.length<length)buffer=Buffer.allocUnsafe(length);
         const count=fs.readSync(fd,buffer,0,length,this.offset);
         readBytesByFamily.sessionHistory+=count;
         if(!count)throw new Error('读取期间历史发生变化');

@@ -4,6 +4,11 @@ import { BridgeError } from '../shared/errors.js';
 import {storeWork} from '../shared/workload.js';
 
 type Rows=ReturnType<StatementSync['get']>|ReturnType<StatementSync['all']>;
+
+export function sqliteText(value:unknown):string{
+  const bytes=value as Uint8Array;
+  return Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength).toString('utf8');
+}
 interface Observation {
   rows:Map<string,Rows>;
   decoded:WeakMap<object,unknown>;
@@ -74,10 +79,10 @@ export function trackObservedWrites(db:DatabaseSync,rooms:boolean):void{
       WHERE ${where} AND r.kind='pair' AND r.archived=0;`;
     watch('peers',peer+partners('room_members self CROSS JOIN rooms r ON r.id=self.room_id',
       `(${changed('id','host')}) AND self.peer_id IN (${values('id')}) AND self.left_at IS NULL`));
-    watch('room_members',invalidate(r=>`'cooperationFor:'||${r}.peer_id,'pairFor:'||${r}.peer_id,'roomMembers:'||${r}.room_id`,'peer_id','room_id')+
+    watch('room_members',invalidate(r=>`'activeGroupMembers','cooperationFor:'||${r}.peer_id,'pairFor:'||${r}.peer_id,'roomMembers:'||${r}.room_id`,'peer_id','room_id')+
       partners('rooms r',`r.id IN (${values('room_id')})`));
 
-    watch('rooms',invalidate(r=>`'roomMembers:'||${r}.id`,'id')+`
+    watch('rooms',invalidate(r=>`'activeGroupMembers','roomMembers:'||${r}.id`,'id')+`
       SELECT invalidate_observation('pairs') WHERE 'pair' IN (${values('kind')});
       SELECT invalidate_observation('cooperationFor:'||peer_id,'pairFor:'||peer_id)
       FROM room_members WHERE room_id IN (${values('id')}) AND left_at IS NULL;`,
@@ -148,12 +153,13 @@ function copyJson<T>(value:T):T{
   return result;
 }
 
-export function observedJson<T>(db:DatabaseSync,row:object,raw:string):T;
-export function observedJson<T>(db:DatabaseSync,row:object,raw:string,include:((value:Readonly<T>)=>boolean)|undefined):T|undefined;
-export function observedJson<T>(db:DatabaseSync,row:object,raw:string,include?:(value:Readonly<T>)=>boolean):T|undefined{
-  const cache=connectionState(db).observation?.decoded;
 
-  if(!cache||raw.length>4096){
+export function observedJson<T>(db:DatabaseSync,row:object|null,raw:string):T;
+export function observedJson<T>(db:DatabaseSync,row:object|null,raw:string,include:((value:Readonly<T>)=>boolean)|undefined):T|undefined;
+export function observedJson<T>(db:DatabaseSync,row:object|null,raw:string,include?:(value:Readonly<T>)=>boolean):T|undefined{
+  const cache=row&&connectionState(db).observation?.decoded;
+
+  if(!row||!cache||raw.length>4096){
     storeWork.jsonParse++;
     const value=JSON.parse(raw) as T;
     return include&&!include(value)?undefined:value;

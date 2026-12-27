@@ -1,10 +1,10 @@
-// 房间压缩和恢复只读取此刻的请求。问题的结算和通知另由 membershipQuestion 描述。
-// 每帧先改变输入，再读一次摘要。回放按入库顺序对应完整 request_id，不能用消息短号代替。
+
+
 module roomRecoveryQuestions {
   type Scope = { peer: str, membership: int, session: int, epoch: int }
   pure def original(id: str): Scope = { peer: id, membership: 1, session: 1, epoch: 1 }
   pure val noWindow = original("")
-  // 同前缀且字典序不同于入库顺序。覆盖两组各七条，跨过各自的展示上限。
+
   pure val ids = [
     "q-12345678-0000-4000-8000-00000000000e", "q-12345678-0000-4000-8000-00000000000d",
     "q-12345678-0000-4000-8000-00000000000c", "q-12345678-0000-4000-8000-00000000000b",
@@ -18,7 +18,7 @@ module roomRecoveryQuestions {
     id: str, here: bool, author: Scope, target: Scope, window: Scope, audienceUser: bool,
     userRouting: bool, status: str, expires: int, questions: int, payload: int
   }
-  // A 单独有一条可开关的普通消息义务。pair 观察另一个旧配对，沿用它的原有计数。
+
   type Book = {
     viewer: str, a: Scope, b: Scope, c: Scope, windows: Set[str], now: int, rows: List[Request],
     owed: bool, pairPending: int, wake: bool
@@ -29,8 +29,8 @@ module roomRecoveryQuestions {
   }
   pure def current(s: Book, p: Scope): bool =
     p == s.a or p == s.b or p == s.c
-  // 与 Questions.status 一致。即使尚未巡检，等于截止时刻或任一原资格失效也立即隐藏。
-  // window 只表示实际转交的用户窗口，普通提问时捕获的任务来源不会附加资格限制。
+
+
   pure def visible(s: Book, q: Request): bool = all {
     q.here, q.author.peer == s.viewer or q.target.peer == s.viewer,
     Set("pending","needs_user","awaiting_user").contains(q.status), q.expires > s.now,
@@ -38,14 +38,14 @@ module roomRecoveryQuestions {
     q.window == noWindow or (current(s,q.window) and s.windows.contains(q.window.peer))
   }
 
-  // 只给出角色和事实。user 表示用户决定，含仍是 pending 的转交。两组均不发出作答指示。
+
   type Item = { request_id: str, status: str, user: bool }
   type Group = { role: str, total: int, items: List[Item], more: int }
   type View = { viewer: str, groups: List[Group], owed: bool, pairPending: int }
   pure def summaryItem(q: Request): Item = {
     request_id: q.id, status: q.status, user: q.audienceUser or q.userRouting or q.status != "pending"
   }
-  // 先按查看者过滤，再按原顺序各取五个完整编号。more 为正才显示 +N more。
+
   pure def group(role: str, rows: List[Request]): List[Group] = {
     val shown = rows.foldl([], (xs,q) => if (xs.length() < 5) xs.append(summaryItem(q)) else xs)
     if (rows.length() == 0) []
@@ -53,14 +53,14 @@ module roomRecoveryQuestions {
   }
   pure def view(s: Book): View = {
     val rows = s.rows.select(q => visible(s,q))
-    // 自问用户时原提问方和原答题方相同，只列在 asked。
+
     val asked = group("asked",rows.select(q => q.author.peer == s.viewer))
     val respondent = group("respondent",rows.select(q => q.author.peer != s.viewer))
     if (s.viewer == "pair") { viewer: s.viewer, groups: [], owed: false, pairPending: s.pairPending }
     else { viewer: s.viewer, groups: asked.concat(respondent), owed: s.viewer == "A" and s.owed, pairPending: -1 }
   }
 
-  // 下列输入代表已入库的快照，不重复实现原生表单或问题状态机。有效期用 60 个时钟单位。
+
   pure val adds = Set("askAB","multiAB","askCA","askBC","forwardAB","selfA","holdA")
   pure def issue(s: Book, e: str): Book = {
     val selfAsk = e == "selfA" or e == "holdA"
@@ -75,8 +75,8 @@ module roomRecoveryQuestions {
     }
     { ...s, rows: s.rows.append(q) }
   }
-  // 更新第一条请求，保留原编号、顺序、参与资格和截止时间。fallback 没有路由，
-  // routeC 则由第三名成员的用户窗口决定，C 不因此成为这条请求的参与者。
+
+
   pure val edits = Map("answer" -> "answered","cancel" -> "cancelled","fallback" -> "needs_user",
     "routeC" -> "awaiting_user","holdC" -> "needs_user")
   pure def edit(s: Book, e: str): Book = {
@@ -86,8 +86,8 @@ module roomRecoveryQuestions {
     else { ...s, rows: [{ ...q, status: edits.get(e), window: window,
       userRouting: e == "routeC" or e == "holdC" or (q.userRouting and e != "fallback") }].concat(s.rows.tail()) }
   }
-  // A 的普通问题已转到 C。只有答题方 B 经核验续接，用户窗口没有切换。
-  // 原生表单重置为 pending，仍有 userRouting，不能交由 B 的模型自行决定。
+
+
   pure def continueB(s: Book): Book = {
     val q = s.rows.head()
     val b = { ...s.b, session: s.b.session+1, epoch: s.b.epoch+1 }
@@ -126,7 +126,7 @@ module roomRecoveryQuestions {
     all { book' = updated, event' = e, state' = view(updated) }
   }
 
-  // 独立核对单请求矩阵：资格完整时各方恰好一条，题目数量和私密内容不影响结果。
+
   pure val ordinary = issue(start,"askAB")
   pure val routed = advance(ordinary,"routeC")
   run visibilityTest = init.expect(adds.forall(e => {
@@ -183,7 +183,7 @@ module roomRecoveryQuestions {
     val groups = view(both).groups
     exact(groups,"asked",a,0) and exact(groups,"respondent",b,a)
   })))
-  // 读取前后的请求记录、普通义务、配对摘要和既有唤醒状态必须一致。
+
   run readOnlyTest = init.expect(Set(false,true).forall(w => Set(false,true).forall(o =>
     Set("A","B","C","pair").forall(id => reads.forall(e => {
       val s = { ...routed, viewer: id, owed: o, wake: w }

@@ -1,5 +1,5 @@
-// 一封配对消息的原收件人。计数分为从未领取、首次、后续。旧编号和错代次均用独立输入检验。
-// waiting 只表示 Codex 注入返回成功，且在相同预约下观察到了并发运行的轮次。
+
+
 module pairDelivery {
   type Copy = { phase: str, attempt: int, scope: str, waiting: bool, past: bool, due: bool, senderOff: bool, recipientOff: bool }
   pure val initial = { phase: "accepted", attempt: 0, scope: "active", waiting: false, past: false, due: false,
@@ -21,7 +21,7 @@ module pairDelivery {
     val active = activePair(s)
     val sending = s.phase == "sending"
     val interrupted = if (sending) settle(s,"unknown") else s
-    // 关闭时冻结，仅允许撤销确定尚未写出的领取。两端重新开启后，将中断的领取转为待核对。
+
     if (s.scope == "promoted") {
       if (e == "proof") settle(s,"contextObserved") else s
     }
@@ -35,21 +35,21 @@ module pairDelivery {
       if (frozen(s)) s.with("due",true) else interrupted
     }
     else if (e == "unsent" and sending and not(s.waiting) and not(s.due)) settle(s,"accepted")
-    // 归档保留原资格。关闭后仍记住首次截止时间，只有两端均重新启用才结算。
+
     else if (e == "archive" and not(archived(s))) (if (frozen(s)) s else interrupted).with("scope","archived")
     else if (e == "restore" and archived(s)) s.with("scope","active")
-    // 已启用的收件人主动读取自己的历史会直接看到正文，不能在发件人恢复后再次推送。
+
     else if (e == "read" and not(s.recipientOff) and s.phase != "responded") settle(s,"contextObserved")
     else if (frozen(s)) s
     else if (e == "restart") interrupted
-    // 只建模有可核验来源的 unknown 加入第三个成员。新房间的收件资格由 recipientDelivery 验证。
+
     else if (e == "promote" and active and s.phase == "unknown") s.with("scope","promoted")
     else if (e == "claim" and active and s.phase == "accepted")
       settle(s,"sending").with("attempt",if (s.attempt == 0) 1 else 2)
     else if (e == "ambiguous" and sending and not(s.waiting)) interrupted
     else if (e == "inTurn" and active and sending) s.with("waiting",true)
     else if (e == "timeout" and s.waiting) interrupted
-    // absent 表示同一游标的完整历史无此次调用，而且原先的并发轮次已明确结束。
+
     else if (e == "absent" and active and s.waiting) settle(s,"accepted")
     else if (e == "manual" and active and s.phase == "unknown") settle(s,"accepted")
     else if (s.phase == "responded") s

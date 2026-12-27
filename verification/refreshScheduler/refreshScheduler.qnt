@@ -1,20 +1,20 @@
-// 自动刷新按后台及其当前会话分别记账。delivery 是 refreshDelivery 全组核验未通过。
-// tick 是到达五分钟提示门槛，不代表空闲。edge 与 patrol 都能启动检查。
-// 公平假设是稳定就绪时巡检持续运行，已开始的读取、提交和停止最终返回。每次对应事件严格减小剩余步数。
-// 故障与过期回调留在所属后台，不能占住其他成员。重建时失去提交结果，只凭原进程及原请求证明解除。
-// stopped 表示原生停止已提交但尚未完整恢复；只有确认恢复或换会话才可放行。
+
+
+
+
+
 module refreshScheduler {
-  // changed 表示当前工作或信任配置与原请求取得的证据不同。交接和重建不能把旧请求重新绑定到新范围。
+
   type Session = { phase:str, gate:str, strikes:int, late:bool, changed:bool }
   pure val initial = {phase:"pending",gate:"ready",strikes:0,late:false,changed:false}
   pure val legacy = initial.with("phase","legacy").with("strikes",3)
   pure val gates = Set("ready","busy","paused","human","queue","delivery","trust","unknown","window","handoff","fault")
   pure val attempts = Set("edge","patrol")
-  // 同一后台、会话和安装版本内，停止前发现进程时，按工作和信任配置记住 PID 与启动代次。
-  // 原代仍在与无法证明退出等价。recordedProcess 是结果已落盘而回调丢失，genericProcess 是只提供通用进度的接入方。
+
+
   pure val processResults = Set("liveProcess","unknownProcess","recordedProcess","genericProcess")
   pure def waiting(s:Session):bool = s.phase=="process" or s.phase=="genericProcess"
-  // legacy 只表示没有在途停止的旧预算。已占用的旧重启仍按原请求核对，不得按版本变化重置。
+
   pure val legacyHeld = initial.with("phase","uncertain").with("strikes",2)
   pure val events = gates.union(attempts).union(processResults).union(Set("exit","work","config","progressOnly",
     "tick","mark","build","legacyUpgrade","clean","read","commit","stop","reject","fail",
@@ -52,7 +52,7 @@ module refreshScheduler {
     }
     else if (s.phase=="done" or e=="clean") initial.with("phase","done")
     else if (e=="tick") s.with("late",true)
-    // 只有精确代次退出或工作范围改变才重新排队。即使解除等待，也必须重新读取、预检和提交。
+
     else if (waiting(s) and (e=="exit" or e=="work" or e=="config" or e=="progressOnly" and s.phase=="genericProcess")) queued
     else if (gates.contains(e)) {
       if (s.gate==e) s else if (waiting(s)) s.with("gate",e) else queued.with("gate",e)
@@ -72,7 +72,7 @@ module refreshScheduler {
     val t = advance(s,due(s))
     (eligible(s) and remaining(s)>0) implies (remaining(t)==remaining(s)-1 and (remaining(t)>0 or t.phase=="stopped"))
   }
-  // 每次巡检为两端各分配一次机会。另一端读取悬而未决时，仍能处理本端已经返回的事件。
+
   pure def dispatch(a:Session,b:Session,ackA:bool,ackB:bool):(Session,Session) =
     (if (ackA or a.phase=="pending") advance(a,due(a)) else a,
      if (ackB or b.phase=="pending") advance(b,due(b)) else b)

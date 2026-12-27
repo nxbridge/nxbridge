@@ -1,11 +1,11 @@
-// 同一收件人、两代路由，地址可复用。A 的异步完成不属于 B。重启只接续待发，绝不自动重投已领取或结果不明的原文。
-// register 可早于订阅。只有核验完成才补排一次泵。进展以异步核验返回、收件资格稳定且已安排的泵最终执行为前提。
-// conflict 表示迁移门禁暂时拒绝，failed 等待退避。其他成员独立调度由协调器阻塞测试覆盖。
+
+
+
 module routeRestore {
   type Route = {gen:str,phase:str,mail:str,wake:bool,paused:bool}
   pure val initial = {gen:"A",phase:"missing",mail:"none",wake:false,paused:false}
-  // unloaded 代表发出冷恢复前的最终检查，只有尚未领取的有效待发才可走此分支。
-  // migrating 只占用原路由。换代后仍等旧请求返回，但新路由不继承身份阻挡或退避。
+
+
   pure val callbacks=Set("verified","conflict","failed","unloaded","migrate")
   pure val checking=Set("attaching","resuming","migrating")
   pure val events=Set("mail","restore","startup","register","verified","conflict","failed","verifiedB","conflictB","failedB",

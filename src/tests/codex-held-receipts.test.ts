@@ -124,6 +124,28 @@ test('子线程核验期间出现新的未知投递时保留根唤醒预约',asy
   assert.ok(verified);assert.deepEqual(f.store.setting(key),wake);
 });
 
+test('恢复摘要只计同次退役，兼容旧单条记录，超过展示上限的损坏证明仍须报告',t=>{
+  const {claim,store}=setup(t),rooms=store.rooms;
+  const copies=['旧版','无证明','过代','新版'].map(id=>{
+    const item=claim(id);
+    rooms.transition(item.copy(),'unknown');
+    return item.copy();
+  });
+  const first=copies[0]!,stale=copies[2]!,last=copies[3]!,member=first.membershipId;
+  const proof={membershipId:member,sessionId:'x',attempts:first.attempts,epoch:first.epoch,updatedAt:first.updatedAt,retired:true};
+  store.setSetting('roomLegacyDelivery:'+first.messageId,proof);
+  store.setSetting('roomLegacyDelivery:'+stale.messageId,{[member]:{...proof,updatedAt:stale.updatedAt,attempts:stale.attempts+1}});
+  rooms.recordVerifiedRetirement(last,{sessionId:'x'});
+  assert.deepEqual(rooms.retainedUnknownFacts(member,'x',1),{ids:[first.messageId],total:2});
+  assert.deepEqual(rooms.retainedUnknownFacts(member,'x',0),{ids:[],total:2});
+  assert.deepEqual(rooms.retainedUnknownFacts(member,null),{ids:[],total:0});
+  const key='roomLegacyDelivery:'+last.messageId;
+  store.setSetting(key,[]);
+  assert.throws(()=>rooms.retainedUnknownFacts(member,'x',1),{code:'record_invalid'});
+  store.deleteSetting(key);
+  assert.deepEqual(rooms.retainedUnknownFacts(member,'x'),{ids:[first.messageId],total:1});
+});
+
 test('同一广播的退役事实按成员代次隔离，恢复事实只列有界编号且不含正文',async t=>{
   const f=setup(t),first=f.claim('retained-first');f.store.rooms.transition(first.copy(),'unknown');
   const copy=first.copy(),original=f.store.peer(f.x.id);
@@ -141,7 +163,7 @@ test('同一广播的退役事实按成员代次隔离，恢复事实只列有�
   assert.equal(f.store.rooms.retainedUnknownFacts(otherCopy.membershipId,'third').total,1);
   assert.equal(f.store.rooms.retainedUnknownFacts(copy.membershipId,'x').total,1);
   assert.equal(f.store.rooms.retainedUnknownFacts(copy.membershipId,'other-session').total,0);
-  const facts=(f.broker.recovery as any).roomFacts(f.store.cooperationFor(f.x.id),'codex',1,{revision:0},{});
+  const facts=f.broker.recovery.facts({host:'codex',sessionId:original.sessionId!,callId:'retained-facts'})!.text;
   assert.match(facts,/retained unknown.*not replayed/);assert.ok(facts.includes(first.message.id.slice(0,8)));assert.ok(!facts.includes(first.message.body));
   f.store.rooms.leave(f.room.id,f.x.id);const member=f.store.rooms.join(f.room.id,f.x.id);
   assert.deepEqual(f.store.rooms.retainedUnknownFacts(member.id,'x'),{ids:[],total:0});

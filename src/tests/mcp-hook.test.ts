@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, renameSync, writeFileSync } from 'node:fs';
 import { McpHook } from '../integration/hooks/mcp-hook.js';
 import { codexHookContext } from '../hosts/codex/codex-hook-context.js';
+import { borrowHookFile, closeHookFiles, readCodexRolloutHeader } from '../hosts/codex/codex-rollout.js';
 import { temporary } from './support/temporary.js';
 import { DeliveryError } from '../shared/errors.js';
-import {codexToolOutputReceipts} from '../hosts/codex/codex-history.js';
+import {codexToolOutputReceipts,readCodexHistory} from '../hosts/codex/codex-history.js';
 import {commandHookStart,hookClockMs,hookDeadline} from '../shared/time-budget.js';
 import {mcpHookClientSchema} from '../broker/requests/contracts.js';
+import {readBytesByFamily} from '../shared/workload.js';
+import {readSessionProfile} from '../hosts/codex/codex-session-profile.js';
 
 test('连接与重试时双向校时，MCP hook 保留事件时刻，共用单调截止并正常确认',async t=>{
   const started=Date.now(),receipts=new Map<string|number,string>();
@@ -129,6 +132,67 @@ test('MCP hook 每次核验当前 rollout，fork 独立且子代理不继承根�
   assert.equal((await codexHookContext(input,'child',false)).agent_id,'child','原生子代理事件的 session_id 保留根线程');
   writeFileSync(transcript,JSON.stringify({type:'session_meta',payload:{id:'child'}})+'\n','utf8');
   await assert.rejects(codexHookContext(input,'child',false),{code:'unverified_identity'});
+});
+
+test('首行长度仅控制预读，原地改写后按实际身份和完整行核验',async t=>{
+  const file=path.join(temporary(t),'rollout.jsonl');
+  t.after(closeHookFiles);
+  const input={session_id:'root',hook_event_name:'PostToolUse',transcript_path:file};
+  const check=()=>codexHookContext(input,'root',false);
+  const replace=(id:string,size:number)=>writeFileSync(file,
+    JSON.stringify({type:'session_meta',payload:{id,base_instructions:'文'.repeat(size)}})+'\n'+'{}\n'.repeat(24000));
+  replace('root',100);
+  await check();
+  const before=readBytesByFamily.codexHeader;
+  await check();
+  assert.ok(readBytesByFamily.codexHeader-before<=32*1024);
+  replace('root',35000);
+  const [,history,profile]=await Promise.all([check(),readCodexHistory(file,'root'),readSessionProfile(file,'root')]);
+  assert.equal(history.status,'supported');
+  assert.equal(profile.verified,true);
+  replace('fake',100);
+  await assert.rejects(check(),{code:'unverified_identity'});
+});
+
+test('Windows 连续 hook 复用读句柄，轮换时重新核验且不打断并发读者',{skip:process.platform!=='win32'},async t=>{
+  const file=path.join(temporary(t),'rollout.jsonl');
+  t.after(closeHookFiles);
+  const input={session_id:'root',hook_event_name:'PostToolUse',transcript_path:file};
+  const header=(id:string)=>JSON.stringify({type:'session_meta',payload:{id}})+'\n';
+  writeFileSync(file,header('root'));
+  const opening=readCodexRolloutHeader(file,'root',Infinity,true);
+  closeHookFiles();
+  assert.ok(await opening);
+  assert.equal(borrowHookFile(file),undefined,'清池前已开始的首次读取不能重新登记句柄');
+  await codexHookContext(input,'root',false);
+  const first=borrowHookFile(file);assert.ok(first);
+  try{
+    appendFileSync(file,'{}\n');
+    await codexHookContext(input,'root',false);
+    const next=borrowHookFile(file);assert.ok(next);
+    try{assert.equal(next.handle,first.handle);}finally{next.release();}
+    renameSync(file,file+'.old');
+    writeFileSync(file,header('foreign'));
+    await assert.rejects(codexHookContext(input,'root',true),{code:'unverified_identity'});
+    assert.equal(borrowHookFile(file),undefined);
+    assert.ok((await first.handle.stat()).isFile());
+  }finally{first.release();}
+  assert.equal(first.handle.fd,-1);
+});
+
+test('MCP hook 提交后总截止先到，结果标为未知且迟到回执不生效',async t=>{
+  let finish!:(reply:unknown)=>void;
+  const hook=new McpHook({connect:async()=>{},request:async(_method:string,_params:unknown,options:{beforeSend:()=>void})=>{
+    options.beforeSend();
+    return new Promise(resolve=>{finish=resolve;});
+  }} as any,40);
+  t.after(()=>hook.close());
+  const receipts=new Map<string|number,string>();
+  await assert.rejects(hook.run({session_id:'root',hook_event_name:'PostToolUse'},{threadId:'root'},1,receipts),
+    {code:'timeout',uncertain:true});
+  finish({receipt:'late'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(receipts.size,0);
 });
 
 test('MCP hook 截止覆盖连接，迟到连接不提交；故障后不重复等待或重放',async t=>{

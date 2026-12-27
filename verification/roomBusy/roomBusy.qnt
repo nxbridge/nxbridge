@@ -1,10 +1,10 @@
 module roomBusy {
-  // 固定一个房间、双方成员资格、一条请求和一次话题关闭代次。多份请求逐条投影到各自委派人。
-  // 同一等待中，只取首个实际发出的静默提示。提示节奏与观察间隔由 cooperationTips 验证。
-  // work15 代表连续采样的 15 分钟，长时间缺样、重启停机、暂停均不贡献工作时间。
+
+
+
   type Wait = { duty:str, running:bool, age:int, period:int, delivery:str }
   pure val initial = {duty:"unread",running:true,age:-1,period:1,delivery:"free"}
-  // rebind 指工作方更换会话或绑定，结束旧时钟。委派人换窗口仍属原成员时仅重核接收资格。
+
   pure val settle = Set("withdraw","answered","byPeer","rejoin","closeReopen","rebind")
   pure val endSegment = Set("addressed","all","ready")
   pure val ignored = Set("oldReceipt","contextOnly","toOther","fromOther","overhear","compact","gap","progress")
@@ -14,14 +14,14 @@ module roomBusy {
   pure def pending(s:Wait): bool = due(s) and s.delivery == "free"
   pure def current(s:Wait): bool = due(s) and s.delivery == "claimed"
   pure def advance(s:Wait,e:str): Wait = {
-    // 关闭重开、换资格、已答或撤回均永久结束旧代次。联系或回到空闲后需再发新的同步提示。
+
     val resolved = settle.contains(e)
     val ended = resolved or endSegment.contains(e)
     val age = if (ended) -1
       else if (e == "silence" and s.running and s.duty == "read" and s.age == -1) 0
       else if (e == "work15" and s.running and s.age >= 0 and s.age < 2) s.age+1 else s.age
-    // 每一代的提交机会独立。明确未发可退回，领取后重启按未知处理。实际限频只会推迟领取。
-    // 回执已经由投递层按 attemptId 验证。旧段未决的结果不能授权新段提交，仍可凭同次未发退回。
+
+
     val outstanding = Set("claimed","stale").contains(s.delivery)
     val delivery = if (e == "claim" and pending(s)) "claimed"
       else if (outstanding and e == "unsent") "free"
@@ -56,8 +56,8 @@ module roomBusy {
   }
   pure val waits = tuples(Set("unread","read","ended"),Set(false,true),(-1).to(2),Set(1,2),Set("free","claimed","spent","stale"))
     .map(((d,r,a,p,n)) => {duty:d,running:r,age:a,period:p,delivery:n}).filter(valid)
-  // 提示发出时必须已有一个静默周期。回放显式推进时间，生产回放还断言真实提示输出。
-  // current 是现在可以提交或复核缓存正文的资格。sent / unknown 只表示原尝试的结果。
+
+
   var wait:Wait
   var event:str
   var state:{pending:bool,current:bool}
@@ -73,7 +73,7 @@ module roomBusy {
     val t = advance(advance(advance(active,"silence"),"work15"),"work15")
     (s.duty == "read" and s.delivery == "free") implies pending(t)
   }))
-  // 同一名忙碌成员收到两位委派人的请求。由真实点名集合决定联系范围，按任务决定结清范围。
+
   type Request = { id:str, author:str, waiting:Wait }
   pure def change(tasks:Set[Request],recipients:Set[str],removed:Set[str]): Set[Request] =
     tasks.map(r => { ...r,waiting:advance(r.waiting,if (removed.contains(r.id)) "withdraw"

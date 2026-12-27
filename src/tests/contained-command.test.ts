@@ -42,6 +42,9 @@ test('目标启动失败保留系统错误，宿主输出不能冒充容器失�
   await assert.rejects(executeContainedCommand(path.join(home,'不存在的程序'),[],{...options,onSpawn:()=>submitted=true}),{code:'ENOENT'});assert.equal(submitted,false);
   await assert.rejects(executeContainedCommand(process.execPath,['-e',"console.error('nxbridge command ownership: child output');process.exitCode=125;"],options),error=>{assert.equal((error as any).code,125);return true;});
   await assert.rejects(executeContainedCommand(process.execPath,['-e',"process.stdout.write('x'.repeat(10000));setInterval(()=>{},1000);"],options),{code:'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'});
+  const body='文😀'.repeat(30000);
+  const both=await executeContainedCommand(process.execPath,['-e',"for(const stream of [process.stdout,process.stderr])stream.write('文😀'.repeat(30000))"],{...options,maxBuffer:Buffer.byteLength(body)});
+  assert.deepEqual(both,{stdout:body,stderr:body});
 });
 
 test('正常退出给仍在收尾的子进程有限时间，完成写入后不计入强制回收',async t=>{

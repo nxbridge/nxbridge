@@ -1,11 +1,11 @@
 module roomClaudeApproval {
-  // 单个原件 × 收件资格 × 签发尝试。投递状态由原有回执机维护，本机只观察，不写投递或重发。
-  // 来源仅在签发时选定一次。init 为写前准备，默认双方权限不同，当前 default 策略，默认 5 分钟。
-  // held 是与签发匹配的回执（新版 Unix 信封、旧 Mod 内联令牌）。每次事件后巡检，时间按毫秒。
+
+
+
   type Watch = {source:str,policy:str,now:int,first:bool,deadline:int,blocks:Set[str],
     closed:bool,notice:str,issued:int}
-  // visible 表示可首次领取或原准入仍可提交。issued 累计入账次数，不是提交尝试次数。
-  // covered 一旦成立，本次尝试即由审批提醒负责。即使计时清理也不退回通用暂缓提醒。
+
+
   type Frame = {tracking:bool,visible:bool,issued:int,covered:bool}
   pure val initial:Watch = {source:"",policy:"default",now:0,first:true,deadline:-1,blocks:Set(),
     closed:false,notice:"none",issued:0}
@@ -32,7 +32,7 @@ module roomClaudeApproval {
   pure def receive(s:Watch):Watch = {
     val ms = timeout(s.policy)
     val eligible = Set("envelope","inline").contains(s.source) and ms>=0
-    // 只有首次进入 held 可记期。补入队后旧 Mod 再报 held 也不得复活。
+
     if (s.source=="" or s.closed or not(s.first)) s
     else { ...s,first:false,deadline:if (eligible) s.now+ms else -1 }
   }
@@ -48,7 +48,7 @@ module roomClaudeApproval {
     else if (suspend.contains(e)) { ...s,blocks:s.blocks.union(Set(e)) }
     else if (restore.keys().contains(e)) { ...s,blocks:s.blocks.exclude(Set(restore.get(e))) }
     else if (e=="admit" and s.blocks==Set() and s.notice=="pending") { ...s,notice:"admitted" }
-    // 准入后只有明确没写出才可退回同一份通知。普通重启丢失提交权，原批次仍可补正向证明。
+
     else if (e=="unwritten" and s.notice=="admitted") { ...s,notice:"pending" }
     else if ((e=="restart" or e=="uncertain") and s.notice=="admitted") { ...s,notice:"uncertain" }
     else if (e=="submit" and (s.notice=="admitted" or s.notice=="uncertain")) { ...s,notice:"submit" }

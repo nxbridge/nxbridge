@@ -1,7 +1,7 @@
 module deliveryOnset {
-  // 一个成员最多两条独立时钟。scope 区分房间成员资格、会话与端点/绑定代次。
-  // 首次入队、提交后的原因变化、巡检都取当前事实。旧信、回复义务与条数不参与计时。
-  // a/b 是同一类提示的两个不同原因，包括状态相同但原生轮次或原因不同的情况。
+
+
+
   type Mark = { scope: int, cause: str, at: int }
   pure val empty = { scope: 0, cause: "", at: -1 }
   pure val limit = 300000
@@ -16,8 +16,8 @@ module deliveryOnset {
   pure def visible(m: Mark, scope: int, cause: str, now: int): bool =
     cause == "user" or (matches(m,scope,cause) and now - m.at >= limit)
 
-  // 两个槽共用一条转移。穷举每个槽所有旧记录和下一个原因，包含旧代、无起点和门槛两侧。
-  // 把当前时刻平移至 start；旧记录的年龄取各比较区间的代表点。稳定后巡检最终运行且时钟推进。
+
+
   pure val scopes = Set(1,2)
   pure val causes = timed.union(Set("","user"))
   pure val ages = Set(0,limit-1,limit,limit+1,start)
@@ -50,10 +50,10 @@ module deliveryOnset {
     if (e == "before") { ...s, now: s.now+299999 }
     else if (e == "millisecond") { ...s, now: s.now+1 }
     else if (e == "fiveMinutes") { ...s, now: s.now+300000 }
-    // 旧库或换代后可能早于首次巡检读取。只读路径绝不借用另一代的时间。
+
     else if (e == "legacy") { ...s, wait: "a", hold: "a", w: empty, h: empty }
     else if (e == "newScope") { ...s, scope: s.scope+1 }
-    // peekCause 只读到了不同的临时事实。已提交的原因切换用 switch / busy，不能等下一次巡检才记账。
+
     else if (e == "peekCause") { ...s, wait: "b" }
     else if (e == "startupGate") { ...s, startup: true }
     else if (e == "caughtUp") { ...s, startup: false }
@@ -67,7 +67,7 @@ module deliveryOnset {
     else if (e == "holdDone") { ...s, hold: "" }
     else if (Set("drain","leave","disable").contains(e)) { ...s, wait: "", hold: "" }
     else s
-  // 投递等待优先显示。即便暂缓行被遮住，它的原因仍可独立开始、变化和消失。
+
   pure def project(s: State): State = {
     val row = if (s.wait != "")
       (if (visible(s.w,s.scope,s.wait,s.now)) (if (s.wait == "user") "user" else "wait") else "")
@@ -76,7 +76,7 @@ module deliveryOnset {
   }
   pure def advance(s: State, e: str): State = {
     val f = facts(s,e)
-    // 接班期间暂时缺订阅或正在补证，不凭这次准入结果覆盖持久时钟。清空队列、离开或停用仍须结算。
+
     val provisional = f.startup and Set("startupGate","patrol","more").contains(e)
     if (reads.contains(e) or elapsed.contains(e) or Set("legacy","newScope","peekCause").contains(e) or provisional) project(f)
     else project({ ...f, w: observe(f.w,f.scope,f.wait,f.now), h: observe(f.h,f.scope,f.hold,f.now) })
@@ -101,7 +101,7 @@ module deliveryOnset {
         (t.w.at == s.now and advance(t,"busy").w.at == s.now and advance(t,"busy").row == ""),
     }
   }
-  // 联合检查包括所有原因组合，年龄取同一次观察后刚开始、门槛前、门槛到达、缺记录和换代。
+
   pure val samples = causes.map(w => timed.union(Set("")).map(h => {
     val s = advance({ ...initial, wait: w, hold: h },"patrol")
     val due = advance(s,"fiveMinutes")

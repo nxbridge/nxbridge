@@ -11,7 +11,6 @@ concurrency:
   group: native-${{ github.ref }}
   cancel-in-progress: true
 
-# 每次定向运行只改这里：原生测试文件、是否另跑一遍只允许本地 git 协议、默认网络下总共跑几遍、单元测试文件、只检查的模型（空为全部）。
 env:
   DISABLE_AUTOUPDATER: '1'
   NATIVE_FILES: ''

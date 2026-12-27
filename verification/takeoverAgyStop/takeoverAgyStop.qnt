@@ -1,5 +1,5 @@
-// takeoverLease 的 AGY 未发布分支。session/cancel 与答复只涉及原轮次，原投递仍由原命令账本结算。
-// 进入关闭命令的互斥段才记录原代和下一编号。崩溃后没有发帧权，也不能把进程存活当未受理。
+
+
 module takeoverAgyStop {
   type Stop = {phase:str,owner:bool,record:str,displaced:bool,numbered:bool,sent:bool,fenced:bool,occupied:bool,
     draining:bool,history:bool,fileClosed:bool}
@@ -8,8 +8,8 @@ module takeoverAgyStop {
   pure def held(s:Stop):bool = s.phase!="done"
   pure def pending(s:Stop):bool = s.phase=="stopping"
   pure val records = Set("missing","successor","inconsistent","same")
-  // 未受理必须是同一代持有者已撤销旧控制租约后，对本次紧邻编号的正向答复。
-  // 旧命令被确认并释放、未确认的队尾、普通活体、读取失败均无权解除。
+
+
   pure val denied = Set("alive","unknown","closed","stale","unverified","released","wrongHolder",
     "wrongNumber","priorLease","wrongProcess","oldCallback","foreign","patrol","lateSend","otherSession","refused","timeout")
   pure val events = denied.union(records).union(Set("cancel","guardFailed","submit","direct","send","accepted",
@@ -21,13 +21,13 @@ module takeoverAgyStop {
     else if (e=="restart" or e=="error" or e=="guardFailed") {
       if (e=="restart" or pending(s)) s.with("owner",false) else finish(s,false)
     }
-    // 观察到后继就永久失去原租约的提交、发布及共用文件写权。原文件回现也不撤销此事实。
+
     else if (e=="successor") { ...s,owner:false,record:"successor",displaced:true }
     else if (records.contains(e)) s.with("record",e)
-    // 控制者失联只收回发送权。已经上路的帧仍可能先到持有端，只有持有端原子换租才封住它。
+
     else if (e=="accepted" and s.sent and not(s.fenced)) s.with("occupied",true)
     else if (e=="fence" and not(s.owner) and s.numbered) s.with("fenced",true)
-    // 转交请求本身的肯定答复允许同一持有端收尾，不能作为原生进程已退出的证明。
+
     else if (e=="transferAck" and s.occupied and s.numbered) s.with("draining",true)
     else if (s.owner) {
       if (s.phase=="reserved" and s.record=="same" and (e=="submit" or e=="direct"))
@@ -36,7 +36,7 @@ module takeoverAgyStop {
       else s
     }
     else if (s.phase=="reserved") { if (e=="patrol") finish(s,false) else s }
-    // dead 表示核实了保存的原生代次且提交前快照不变，不能取后继的探活结果代替。
+
     else if (e=="dead") finish(s,true)
     else if (e=="notReceived" and s.fenced and s.record=="same" and not(s.occupied or s.fileClosed)) finish(s,false)
     else if (e=="commitFailed" and s.record=="same" and not(s.displaced)) s.with("fileClosed",true)

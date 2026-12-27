@@ -1,5 +1,5 @@
 {
-  "specHash": "c2ad649aff1532743a20b1ba28e3efdf20768db119d1b3942273d22aeb952515",
+  "specHash": "95fd341dc34a6995b29be2c7f88805a299ccb120db1ce424826c3ea1ed0cb9f5",
   "runs": {
     "admission": [
       {
@@ -7278,6 +7278,331 @@
           "problems": 0,
           "quiet": 0,
           "relation": "pair",
+          "rows": [],
+          "service": "",
+          "statusBar": {
+            "code": "",
+            "id": -99
+          },
+          "step": "",
+          "target": 0,
+          "user": ""
+        }
+      }
+    ],
+    "disabledLease": [
+      {
+        "event": "init",
+        "state": {
+          "a": "",
+          "b": "",
+          "c": "",
+          "group": "",
+          "held": 0,
+          "identity": "",
+          "info": "",
+          "modRead": {
+            "code": "",
+            "id": -99
+          },
+          "more": 0,
+          "muted": [],
+          "nativePending": false,
+          "oldMod": {
+            "code": "",
+            "id": -99
+          },
+          "owner": "",
+          "paired": true,
+          "problems": 0,
+          "quiet": 0,
+          "relation": "pair",
+          "rows": [],
+          "service": "",
+          "statusBar": {
+            "code": "",
+            "id": -99
+          },
+          "step": "",
+          "target": 0,
+          "user": ""
+        }
+      },
+      {
+        "event": "background",
+        "state": {
+          "a": "",
+          "b": "",
+          "c": "",
+          "group": "",
+          "held": 0,
+          "identity": "",
+          "info": "",
+          "modRead": {
+            "code": "",
+            "id": -99
+          },
+          "more": 0,
+          "muted": [],
+          "nativePending": false,
+          "oldMod": {
+            "code": "",
+            "id": -99
+          },
+          "owner": "",
+          "paired": true,
+          "problems": 0,
+          "quiet": 0,
+          "relation": "pair",
+          "rows": [],
+          "service": "",
+          "statusBar": {
+            "code": "",
+            "id": -99
+          },
+          "step": "",
+          "target": 0,
+          "user": ""
+        }
+      },
+      {
+        "event": "takeover_wait",
+        "state": {
+          "a": "takeover_wait",
+          "b": "",
+          "c": "",
+          "group": "",
+          "held": 0,
+          "identity": "backend",
+          "info": "",
+          "modRead": {
+            "code": "takeover_wait",
+            "id": 1
+          },
+          "more": 0,
+          "muted": [],
+          "nativePending": false,
+          "oldMod": {
+            "code": "takeover_wait",
+            "id": 1
+          },
+          "owner": "user",
+          "paired": true,
+          "problems": 1,
+          "quiet": 0,
+          "relation": "pair",
+          "rows": [
+            {
+              "code": "takeover_wait",
+              "command": "",
+              "id": 1,
+              "owner": "user",
+              "phase": "",
+              "quiet": false,
+              "step": "original",
+              "target": 0
+            }
+          ],
+          "service": "",
+          "statusBar": {
+            "code": "takeover_wait",
+            "id": 1
+          },
+          "step": "original",
+          "target": 0,
+          "user": "takeover_wait"
+        }
+      },
+      {
+        "event": "disable",
+        "state": {
+          "a": "disabled",
+          "b": "",
+          "c": "",
+          "group": "",
+          "held": 0,
+          "identity": "backend",
+          "info": "",
+          "modRead": {
+            "code": "disabled",
+            "id": 1
+          },
+          "more": 0,
+          "muted": [],
+          "nativePending": false,
+          "oldMod": {
+            "code": "disabled",
+            "id": 1
+          },
+          "owner": "user",
+          "paired": true,
+          "problems": 2,
+          "quiet": 0,
+          "relation": "pair",
+          "rows": [
+            {
+              "code": "disabled",
+              "command": "nxbridge on codex --member",
+              "id": 1,
+              "owner": "user",
+              "phase": "",
+              "quiet": false,
+              "step": "enable",
+              "target": 1
+            },
+            {
+              "code": "takeover_wait",
+              "command": "",
+              "id": 1,
+              "owner": "user",
+              "phase": "",
+              "quiet": false,
+              "step": "original",
+              "target": 0
+            }
+          ],
+          "service": "",
+          "statusBar": {
+            "code": "disabled",
+            "id": 1
+          },
+          "step": "enable",
+          "target": 1,
+          "user": "disabled"
+        }
+      },
+      {
+        "event": "restart",
+        "state": {
+          "a": "disabled",
+          "b": "",
+          "c": "",
+          "group": "",
+          "held": 0,
+          "identity": "backend",
+          "info": "",
+          "modRead": {
+            "code": "disabled",
+            "id": 1
+          },
+          "more": 0,
+          "muted": [],
+          "nativePending": false,
+          "oldMod": {
+            "code": "disabled",
+            "id": 1
+          },
+          "owner": "user",
+          "paired": true,
+          "problems": 2,
+          "quiet": 0,
+          "relation": "pair",
+          "rows": [
+            {
+              "code": "disabled",
+              "command": "nxbridge on codex --member",
+              "id": 1,
+              "owner": "user",
+              "phase": "",
+              "quiet": false,
+              "step": "enable",
+              "target": 1
+            },
+            {
+              "code": "takeover_wait",
+              "command": "",
+              "id": 1,
+              "owner": "user",
+              "phase": "",
+              "quiet": false,
+              "step": "original",
+              "target": 0
+            }
+          ],
+          "service": "",
+          "statusBar": {
+            "code": "disabled",
+            "id": 1
+          },
+          "step": "enable",
+          "target": 1,
+          "user": "disabled"
+        }
+      },
+      {
+        "event": "enable",
+        "state": {
+          "a": "takeover_wait",
+          "b": "",
+          "c": "",
+          "group": "",
+          "held": 0,
+          "identity": "backend",
+          "info": "",
+          "modRead": {
+            "code": "takeover_wait",
+            "id": 1
+          },
+          "more": 0,
+          "muted": [],
+          "nativePending": false,
+          "oldMod": {
+            "code": "takeover_wait",
+            "id": 1
+          },
+          "owner": "user",
+          "paired": true,
+          "problems": 1,
+          "quiet": 0,
+          "relation": "pair",
+          "rows": [
+            {
+              "code": "takeover_wait",
+              "command": "",
+              "id": 1,
+              "owner": "user",
+              "phase": "",
+              "quiet": false,
+              "step": "original",
+              "target": 0
+            }
+          ],
+          "service": "",
+          "statusBar": {
+            "code": "takeover_wait",
+            "id": 1
+          },
+          "step": "original",
+          "target": 0,
+          "user": "takeover_wait"
+        }
+      },
+      {
+        "event": "detach",
+        "state": {
+          "a": "",
+          "b": "",
+          "c": "",
+          "group": "",
+          "held": -1,
+          "identity": "",
+          "info": "",
+          "modRead": {
+            "code": "",
+            "id": -99
+          },
+          "more": 0,
+          "muted": [],
+          "nativePending": false,
+          "oldMod": {
+            "code": "",
+            "id": -99
+          },
+          "owner": "",
+          "paired": false,
+          "problems": 0,
+          "quiet": 0,
+          "relation": "",
           "rows": [],
           "service": "",
           "statusBar": {

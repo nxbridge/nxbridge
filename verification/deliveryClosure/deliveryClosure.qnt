@@ -1,5 +1,5 @@
-// 只跟踪一份仍未决的原尝试。关闭存根属于原生文件，停用及历史标记同属一次账本提交。
-// 后继可与原路由并存，独立的正向证明仅覆盖同一资格、更晚原文、当前有效的后继。
+
+
 module deliveryClosure {
   type Route = { active: bool, file: str, successor: str, marked: bool, sending: bool, age: int }
   pure val initial = { active: true, file: "open", successor: "none", marked: false, sending: true, age: 0 }

@@ -1,5 +1,5 @@
 import type { BrokerSession } from '../../ipc/ipc.js';
-import { BridgeError, describeError } from '../../shared/errors.js';
+import { BridgeError, DeliveryError, describeError } from '../../shared/errors.js';
 import { codexHome } from '../../shared/local-paths.js';
 import { delay } from '../../shared/time.js';
 import { hookClockMs } from '../../shared/time-budget.js';
@@ -142,6 +142,9 @@ export class McpHook {
       if(temporary.has((error as {code?:string}).code??'')||!requesting&&brokerStartBlocked(error)){
         this.unhealthy=true;this.recover(threadId);
         if(!requesting&&(error as {uncertain?:boolean}).uncertain!==true)return{};
+
+        if(requesting&&error instanceof BridgeError&&error.code==='timeout'&&!(error instanceof DeliveryError))
+          throw new DeliveryError(error.code,error.message,true);
       }
       throw error;
     }

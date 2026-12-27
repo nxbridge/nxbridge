@@ -1,6 +1,6 @@
-// 跟踪已交出的控制权。seat 只指签发时的资格关系；同资格的会话、端点、绑定和托管标记也能各自换代。
-// takeoverExit 中 active 仅阻止释放。native 表示已验证当前原生窗口、会话及其绑定，才可授权转交。
-// 资格变化不妨碍记录历史。提交前若探测快照失效须重取退出证明，提交后的回调不能恢复旧授权。
+
+
+
 module takeoverCustody {
   type Custody = {mode:str,seat:str,enabled:bool,paused:bool,phase:str,file:str,owner:str,marker:str,
     target:str,native:bool,asserted:bool,releasePending:bool,history:bool,offline:bool,follow:str,writer:str}
@@ -12,7 +12,7 @@ module takeoverCustody {
   pure val drift = Set("newBinding","newEndpoint","upgradeMoved","ownerChanged","successor","markerReplaced","markerMissing")
   pure val changes = Set("promote","unpair","restore","leave","archive","join","upgradeRejoined",
     "switch","secondWindow","backgroundRegister","release","nativeBound","wrapperOnly")
-  pure val writes = Set("ordered","freshRead","writerExited","wrongWriter","oldRead","newConnection","enqueued","staleRelease")
+  pure val writes = Set("ordered","freshRead","writerExited","wrongWriter","oldRead","newConnection","enqueued","staleRelease","reconnect")
   pure val events = changes.union(drift).union(controls).union(writes)
     .union(Set("verified","staleProof","writeStopped","crash","patrol","commit","followUp","asserted","wrongLease"))
   pure def start(mode:str,seat:str):Custody = {
@@ -25,7 +25,7 @@ module takeoverCustody {
   pure def detached(s:Custody):bool = Set("left","archived","unpaired").contains(s.seat)
   pure def active(s:Custody):bool = not(Set("done","transferred").contains(s.phase))
   pure def exact(s:Custody):bool = s.target=="original" and s.owner!="other" and s.marker!="foreign"
-  // 结束通知只限制活动授权。未指定切换原因时，另有本次原窗口的退出证明才可按原绑定归还。
+
   pure val reasons=Set("unknown","reset","switch","fork")
   pure def ending(previous:str,reason:str):str =
     if (previous=="unknown") reason else previous
@@ -38,7 +38,7 @@ module takeoverCustody {
     phase:if (s.mode=="agy") "transferred" else s.phase }
   pure def settle(s:Custody):Custody = {
     val managed=s.owner=="managed" or handBack(s)
-    // 离房仍可交还原托管权。只对尚属原席位、未暂停且没有后继的成员写离线，不代替用户恢复协作。
+
     { ...s,phase:"done",asserted:false,history:true,releasePending:false,
       marker:if (handBack(s)) "none" else s.marker,owner:if (handBack(s)) "managed" else s.owner,
       offline:original(s) and exact(s) and managed and not(s.paused) and s.mode!="remote",
@@ -54,7 +54,7 @@ module takeoverCustody {
     else if (e=="promote" and seat=="pair") s.with("seat","promoted")
     else if (Set("room","promoted").contains(seat) and Set("leave","archive").contains(e))
       s.with("seat",if (e=="archive") "archived" else "left")
-    // 升级已有的重入不撤销，新入口则等本次接管结束。其他会话独立登记。
+
     else if (detached(s) and (e=="upgradeRejoined" or (e=="join" and not(active(s))))) s.with("seat","rejoined")
     else if (e=="markerReplaced") s.with("marker","foreign")
     else if (e=="markerMissing") s.with("marker","none")
@@ -63,10 +63,12 @@ module takeoverCustody {
     else if (Set("newEndpoint","newBinding","upgradeMoved").contains(e) or
       (e=="switch" and (s.owner=="released" or not(active(s))))) s.with("target",e)
     else if (s.phase=="done") {
-      if (e=="followUp" and s.follow=="queued") s.with("follow","applied") else s
+      if (e=="followUp" and s.follow=="queued") s.with("follow","applied")
+      else if (e=="reconnect" and s.writer!="clear" and allowed(s) and s.owner=="managed") s.with("offline",false)
+      else s
     }
     else if (e=="wrapperOnly" and s.phase=="active") s.with("native",false)
-    // 只在原租约上记下声明。巡检仍可重新观察到原生活体，转交和归还都不能以声明为凭据。
+
     else if (e=="asserted" and s.phase=="active" and exact(s) and not(s.native or s.releasePending) and s.writer=="clear")
       s.with("asserted",true)
     else if (e=="writerExited" and s.writer!="clear") s.with("native",false)
@@ -77,22 +79,22 @@ module takeoverCustody {
       val bound=s.with("native",true)
       if (s.releasePending and transferable(bound)) release(bound) else bound
     }
-    // verified 只来自另行取得的原代次退出或重启确证。patrol 表示本次巡检仍无新证据。
+
     else if (e=="verified") { ...s,phase:"proven",native:false }
     else if (e=="crash") s.with("phase","active").with("native",false)
     else if (e=="writeStopped" and s.phase=="proven" and s.file=="user") s.with("file","stopped")
     else if (e=="commit" and s.phase=="proven" and s.file!="user") settle(s)
     else s
   }
-  // 窗口在用时不得靠屏障或读回结清。迟到的精确入队回执可以持久化，
-  // 接班后仍须在原写入代次重新核对顺序和实况。仅失去连接不能当成写入进程退出。
+
+
   pure def ordered(s:Custody):bool = Set("ordered","durableOrder").contains(s.writer)
   pure def durable(s:Custody):bool = Set("enqueued","durableOrder").contains(s.writer)
   pure def writerStep(s:Custody,e:str):str = {
     if (s.writer=="clear" or e=="writerExited") "clear"
     else if (e=="crash" or e=="newConnection" or drift.contains(e)) (if (durable(s)) "enqueued" else "unknown")
     else if (e=="enqueued") (if (ordered(s)) "durableOrder" else "enqueued")
-    else if (active(s)) s.writer
+    else if (active(s) or s.offline) s.writer
     else if (e=="ordered" and s.writer=="submitted") "ordered"
     else if (e=="ordered" and s.writer=="enqueued") "durableOrder"
     else if (e=="freshRead" and ordered(s)) "clear"
@@ -100,7 +102,7 @@ module takeoverCustody {
   }
   pure def advance(s:Custody,e:str):Custody = {
     val n=move(s,e)
-    // 等待期间失去权限后，即使恢复到相同编号，也须重新发起。绑定、端点变化需重新观察。
+
     val t=if (s.phase=="proven" and drift.contains(e) and n!=s) n.with("phase","active") else n
     { ...t,writer:writerStep(s,e),releasePending:t.releasePending and transferable(t) and t.seat==s.seat,
       follow:if (t.follow=="queued" and (not(allowed(t)) or t.seat=="promoted")) "none" else t.follow }
@@ -131,7 +133,7 @@ module takeoverCustody {
       (not(s.releasePending) and e!="release") implies not(t.releasePending),
       (t.owner=="managed" and s.owner!="managed") implies (matching and e=="commit"),
       (s.writer!="clear") implies (not(t.releasePending) and t.owner!="released" and t.follow=="none"),
-      (active(s) and Set("ordered","freshRead").contains(e)) implies t==s,
+      ((active(s) or s.offline) and Set("ordered","freshRead").contains(e)) implies t==s,
       (s.writer!="clear" and t.writer=="clear") implies (e=="writerExited" or (not(active(s)) and ordered(s) and e=="freshRead")),
       (s.writer!="clear" and e=="writerExited") implies (t.writer=="clear" and not(t.native) and t.owner==s.owner),
       (s.writer!="clear" and Set("crash","newConnection").contains(e)) implies
@@ -154,7 +156,7 @@ module takeoverCustody {
     }
   }
   pure def drain(s:Custody):Custody = advance(advance(advance(s,"verified"),"writeStopped"),"commit")
-  // 结束通知既不授权活动操作，也不证明退出。sameGeneration 包含精确原绑定和无待定上下文。
+
   pure def originalEnd(s:Custody):bool =
     if (adopted.contains(s.mode)) handBack(s)
     else s.mode=="child" and s.owner=="managed" and s.marker=="none" and s.seat!="rejoined" and exact(s)
@@ -162,14 +164,14 @@ module takeoverCustody {
     if (reason=="unknown" and sameGeneration and originalEnd(s))
       (if (s.phase=="proven") s else s.with("target","endedOriginal"))
     else s.with("target","transitioning")
-  // 只为声明、静默复查和客观退出结算识别原绑定，活动检查仍看到 endedOriginal。
+
   pure def settlementView(s:Custody):Custody = {
     val prior=s.with("target","original")
     if (s.target=="endedOriginal" and originalEnd(prior)) prior else s
   }
   pure def declareEnded(s:Custody):Custody =
     if (advance(settlementView(s),"asserted").asserted) s.with("asserted",true) else s
-  // 在静默期内失去资格对应 takeoverResume 的 successor，先撤销接续资格，再处理下一次采样。
+
   pure def mayResume(s:Custody):bool =
     s.asserted and s.phase=="active" and not(s.native) and s.writer=="clear" and
       allowed(settlementView(s)) and originalEnd(settlementView(s))
@@ -187,7 +189,7 @@ module takeoverCustody {
           drain(t).follow=="none" and active(crashed) and advance(crashed,"asserted")==crashed
       }),
       Set("crash","newConnection").forall(e=>Set(s,ack).forall(t=>{
-        val proof=advance(drain(t),"ordered")
+        val proof=advance(advance(drain(t),"reconnect"),"ordered")
         val reset=advance(proof,e)
         val renewed=advance(reset,"ordered")
         ordered(proof) and events.forall(a=>legal(proof,a) and legal(reset,a)) and
@@ -198,7 +200,7 @@ module takeoverCustody {
       advance(bound,"staleRelease")==bound and advance(bound,"release").owner=="released",
     }
   }
-  // 均从同一份待转交请求或已排队的跟进工作出发，复核权限撤销后再开启的两种顺序。
+
   pure def controlsCase(s:Custody):bool = {
     val both=advance(advance(s,"disabled"),"paused")
     val off=advance(both,"resumed")
@@ -287,7 +289,7 @@ module takeoverCustody {
   }))
   run queuedWriterReplayTest = existingWrite.then(take("enqueued")).then(take("release")).then(take("freshRead"))
     .then(take("ordered")).then(take("freshRead")).then(take("release")).expect(state.writer=="enqueued" and state.owner=="temporary")
-    .then(take("verified")).then(take("commit")).then(take("ordered")).then(take("newConnection"))
+    .then(take("verified")).then(take("commit")).then(take("reconnect")).then(take("ordered")).then(take("newConnection"))
     .then(take("freshRead")).expect(state.writer=="enqueued").then(take("ordered")).then(take("oldRead"))
     .then(take("freshRead")).then(take("staleRelease")).expect(state.writer=="clear" and state.owner=="managed" and state.follow=="none")
   run lostWriterReplayTest = existingWrite.then(take("ordered")).then(take("crash")).then(take("asserted")).then(take("nativeBound"))
@@ -354,9 +356,9 @@ module takeoverCustody {
     .then(take("followUp")).expect(state.owner=="managed" and state.offline and state.follow=="applied")
   run raceReplayTest = startAt("remote","room").then(take("verified")).then(take("commit")).then(take("successor"))
     .then(take("followUp")).expect(state.follow=="none")
-  // 显式选择和登记都可能与巡检同时进入 returnTakeover。这里只展开临时采用后的旧 Codex 后台回收。
-  // epoch 表示前台登记代次，image 表示同一窗口补全的观察信息。retirementChecked 随租约落盘。
-  // checking 和 stopping 是同一进程内互斥的两个阶段，分别在不可逆操作之前和之后。calls 只计调用次数。
+
+
+
   type StopLease = {id:int,epoch:int,image:str,backend:bool,retirementChecked:bool}
   type Retirement = {lease:StopLease,custody:Custody,checking:Set[int],stopping:Set[int],calls:int}
   pure def adoption(k:str):Retirement = {
@@ -369,7 +371,7 @@ module takeoverCustody {
     c.phase=="active" and c.mode=="adopted" and s.lease.backend and not(c.asserted) and
       c.writer=="clear" and allowed(c) and handBack(c)
   }
-  // 只消费本次重新取得的前台证据。旧后台已停止本身不说明前台已退出。
+
   pure val observations=Set("enriched","unknown","exited")
   pure def observe(s:Retirement,e:str):Retirement = {
     val c=if (e=="exited") drain(s.custody)
@@ -381,12 +383,12 @@ module takeoverCustody {
     else if (not(s.lease.retirementChecked) and authorized(s))
       { ...s,lease:s.lease.with("retirementChecked",true),checking:s.checking.union(Set(id)),calls:s.calls+1 }
     else observe(s,e)
-  // 即使还持有互斥，也要核对整份租约、当前授权、引用和适配器的原代次独占证明。
+
   pure def stopOld(s:Retirement,saved:StopLease,referenced:bool,exclusive:bool):Retirement =
     if (s.checking.contains(saved.id) and saved==s.lease and authorized(s) and not(referenced) and exclusive)
       { ...s,checking:s.checking.exclude(Set(saved.id)),stopping:s.stopping.union(Set(saved.id)) }
     else s
-  // releaseRuntime 返回、保留旧后台或捕获 session_changed 后重新观察。其他异常由下次巡检接续。
+
   pure def finishStop(s:Retirement,id:int,e:str):Retirement = {
     val t={ ...s,checking:s.checking.exclude(Set(id)),stopping:s.stopping.exclude(Set(id)) }
     if (busy(s,id) and id==s.lease.id and e!="throw") observe(t,e) else t
@@ -401,7 +403,7 @@ module takeoverCustody {
     all {
       held.lease==initial.lease.with("retirementChecked",true) and held.checking==Set(1) and held.calls==1,
       held.custody==initial.custody and sent.stopping==Set(1) and sent.checking==Set(),
-      // 负例对照：允许嵌套观察补全同一租约会撤销停止，直接消费退出还会提前交还托管权。
+
       observations.forall(e=>{
         val early=observe(held,e)
         val done=finishStop(sent,1,e)
@@ -414,7 +416,7 @@ module takeoverCustody {
           returnWindow(done,1,"exited").calls==1,
         }
       }),
-      // 可在停止提交前后任意中断。异常和重启都不能永久挡住巡检，也不能再调用 releaseRuntime。
+
       Set(held,sent).forall(s=>Set(finishStop(s,1,"throw"),restartStop(s)).forall(t=>{
         val waiting=returnWindow(t,1,"unknown")
         val closed=returnWindow(waiting,1,"exited")
@@ -433,7 +435,7 @@ module takeoverCustody {
     val c=initial.custody
     val changed=drift.union(Set("leave","archive","paused","disabled")).map(e=>advance(c,e))
       .union(Set(c.with("seat","rejoined"),c.with("asserted",true),withWriter("adopted","room"),start("claudeAdopted","room")))
-    // 同一前台真正换代仍会改写租约，不能按重复登记忽略。
+
     val renewed=held.with("lease",held.lease.with("epoch",2))
     val retained=finishStop(renewed,1,"unknown")
     val other=held.with("lease",initial.lease.with("id",2))
@@ -448,14 +450,14 @@ module takeoverCustody {
       stopOld(renewed,held.lease,false,true)==renewed and not(busy(retained,1) or retained.custody.native),
       retained.lease==renewed.lease.with("image","unknown") and returnWindow(retained,1,"enriched").calls==1,
       stopOld(held,held.lease,true,true)==held and stopOld(held,held.lease,false,false)==held,
-      // 后继租约可独立开始。旧调用的 finally 只能撤下原编号，不能观察或结清后继。
+
       both.checking==Set(1,2) and both.calls==2 and stopOld(both,held.lease,false,true)==both,
       successor==both.with("checking",Set(2)) and returnWindow(successor,2,"exited")==successor,
       stopOld(successor,successor.lease,false,true).stopping==Set(2),
     }
   })
 
-  // 登记只能延续经过核验的前台代次。后台停止中的回调、普通窗口和裸端点更新不能签发前台快照。
+
   pure def registerChild(s:Custody,issued:Set[str],ready:bool,source:str):Set[str] =
     if (s.phase=="active" and s.native and ready and original(s) and exact(s) and source=="reload")
       issued.union(Set("new"))

@@ -159,6 +159,7 @@ export function projectionFixture(t:TestContext){
       case'resumePair':case'resumeRoom':if(room)room.paused=false;break;
       case'enable':case'disable':
         a.data.enabled=event==='enable';a.data.health=undefined;logins.delete('1');break;
+      case'takeover_wait':a.data.takeover_wait={reason:'missing',domain:'Linux',since:now-300000};break;
       case'agyWindow':g=make('3',false);break;
       case'disableAgy':case'enableAgy':g.data.host_enabled=g.data.enabled=event==='enableAgy';input.agy=undefined;break;
       case'dead':a.departure=now;break;

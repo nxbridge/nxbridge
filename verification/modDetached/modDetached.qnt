@@ -1,7 +1,7 @@
-// 原托管的停止或启动已经提交，当前成员不再持有其执行权限。
-// modRevision、modReload 核对各入口的状态行和重载门禁，此处单独核验原物理请求的结算。
+
+
 module modDetached {
-  // 原请求的起点为 0。lease 仅表示前台接管，foreign 分别记录随后出现的外窗。
+
   type Book = { launch: bool, member: str, enabled: bool, lease: str, foreign: Set[str], waitAt: int,
     phase: str, age: int, quiet: int, last: int, busy: bool, proofAt: int, stops: int, retryAt: int,
     receiptAt: int, reviewAt: int, checks: int, paused: bool, handle: bool }
@@ -30,16 +30,16 @@ module modDetached {
   pure def windowHeld(s: Book): bool = s.foreign != Set() or Set("waiting","asserted","revoked").contains(s.lease)
   pure def held(s: Book): bool = pending(s) or windowHeld(s)
   pure def current(s: Book): bool = s.member != "" and s.enabled and not(s.paused)
-  // 仅在巡检重新确认没有原后台活证据时提议。归还托管后可面向当前资格重新签发，
-  // CLI 只按成员和本次令牌接受确认，调用方不继承旧令牌、手动重载或旧会话控制权。
+
+
   pure def canOffer(s: Book): bool =
     current(s) and not(windowHeld(s) or s.busy) and s.phase == "waiting" and s.age >= 300000
   pure def reset(s: Book): Book = { ...s, quiet: -1, last: -1 }
   pure def revoke(s: Book): Book =
     { ...reset(s), phase: if (grants.contains(s.phase)) "waiting" else if (Set("owned","manual").contains(s.phase)) "live" else s.phase,
       proofAt: -1, handle: false }
-  // adopted 是已核验的当前用户前台，可以正常使用。只有独立的接管等待或冲突才优先展示。
-  // windowConfirm 是另一命令令牌，returned 要求匹配原租约的真实退出证据。
+
+
   pure def scope(s: Book, e: str): Book = {
     val t = if (identity.contains(e)) {
       val member = if (e == "leave") "" else if (e == "rejoin") "user" else if (e == "managed") "managed" else s.member
@@ -62,8 +62,8 @@ module modDetached {
     else if (t.last >= 0 and t.age - t.last > 45000) reset(t)
     else t
   }
-  // 每份样本都要求仍为同一申请、同一原会话，前台空闲、没有后台活证据且记录戳未变。
-  // 第一份合格样本只建立基线。后续用本进程单调时间，不能把等待命令或停机时间计入。
+
+
   pure def sample(s: Book, delta: int): Book = {
     val t = advanceTime(s,if (s.quiet < 0 and s.phase == "observing") 0 else delta)
     val elapsed = if (t.quiet < 0) 0 else t.quiet + t.age - t.last
@@ -82,8 +82,8 @@ module modDetached {
       if (busy == s.busy) s
       else (if (Set("owned","manual").contains(s.phase) or s.handle) revoke(s) else reset(s)).with("busy",busy)
     }
-    // 用户确认后的结算只解除本方围栏。后来外窗写入或迟到的启动活证据仅暂停己方，
-    // 不得恢复对旧窗口的控制，也不能重放原请求。
+
+
     else if (s.phase == "released") {
       if (e == "writer" or e == "otherAlive" or (e == "idleWrite" and not(s.busy)))
         s.with("foreign",s.foreign.union(Set("writer")))
@@ -93,36 +93,36 @@ module modDetached {
         s.with("foreign",s.foreign.exclude(Set("original")))
       else s
     }
-    // dead 只认原动作所指的完整进程代次。reboot 只认同机并可核实的启动代次变化。
-    // 原进程退出不等于后继启动未发生，旧 PID 的死亡不能结算在途启动。
+
+
     else if (e == "dead" or e == "reboot" or (e == "sourceDead" and not(s.launch)))
       reset(s).with("phase","done")
     else if (delays.keys().contains(e)) advanceTime(s,delays.get(e))
     else if (e == "offer" and canOffer(s)) s.with("phase","offered")
     else if (confirmations.contains(e) and s.phase == "offered") s.with("phase","observing")
-    // 只有已识别的当前前台回合可暂停后重计。空闲时记录变动或来源不明的写入会撤销声明。
+
     else if (Set("writer","progress","actuatorChanged").contains(e) or (e == "idleWrite" and not(s.busy))) revoke(s)
-    // 旧停止丢回执或上次活体观察失效时，保留已提交次数和投递限制。后续巡检可重新查证或签发。
+
     else if ((e == "noLive" or resets.contains(e)) and (Set("stopping","live","owned","manual").contains(s.phase) or s.handle))
       { ...s, phase: "waiting", proofAt: -1, handle: e == "restart" and s.handle }
     else if (resets.contains(e)) reset(s)
     else if (samples.keys().contains(e)) sample(s,samples.get(e))
-    // 受控停止必须有独立的原后台归属、确切执行器和安全停止依据，不能来自关窗声明。
-    // -1 表示从未看到回执。-2 已封住重试，但不借用不完整回执启动人工步骤的等待。
+
+
     else if (e == "unverifiedReceipt")
       { ...revoke(s), phase: "live", receiptAt: if (s.receiptAt == -1) -2 else s.receiptAt }
     else if (e == "denied") revoke(s).with("phase","live")
     else if (e == "lateLaunch" and s.launch or e == "ownedAlive" or e == "receipt" or e == "noHandle") {
-      // receipt 是同一启动、进程、会话、管理器的回执。等待从首次核实起算，绝不再签发停止。
-      // 即使重启，人工步骤也须重新核实进程归属和活动。有效期内无需重复做完整工作负载预检。
+
+
       val receiptAt = if (Set("receipt","noHandle").contains(e) and s.receiptAt < 0) s.age else s.receiptAt
       val eligible = current(s) and not(windowHeld(s) or s.busy)
-      // ownedAlive 在回执之后仅表示同一次已核实目标仍活着。回执缺失或错配另用 unverifiedReceipt。
+
       val review = eligible and (if (receiptAt >= 0) e != "lateLaunch" and s.age - receiptAt >= 120000
         else receiptAt == -1 and e == "ownedAlive" and s.stops >= 3 and s.age >= s.retryAt)
       val check = review and s.age >= s.reviewAt
-      // lateLaunch 表示首次核实原启动已落地且归属、执行器和空闲预检通过。重试还必须由
-      // ownedAlive 重新核实上次停止指向的启动号、原生代次和执行器，且没有停止回执。
+
+
       val ready = eligible and receiptAt == -1 and s.stops < 3 and s.age >= s.retryAt and
         (s.stops == 0 or e == "ownedAlive")
       { ...reset(s), phase: if (ready) "owned" else if (review) "manual" else "live", proofAt: if (ready or review) s.age else -1,
@@ -140,7 +140,7 @@ module modDetached {
     t.with("waitAt",if (not(windowHeld(t))) -1 else if (windowHeld(s)) s.waitAt else t.age)
   }
 
-  // code 只投影当前可见的一行。token 仅指原动作的确认入口，绝不承接另一份接管的令牌。
+
   type Frame = { pending: bool, held: bool, code: str, token: bool, observing: bool, stops: int,
     since: int, user_step: str, readiness: str }
   pure def view(s: Book): Frame = {
@@ -283,7 +283,7 @@ module modDetached {
       via(manual,["restart","ownedAlive","ownedStop"]).stops == once.stops,
       identity.union(Set("turn","takeover","writer","otherAlive","actuatorChanged","denied","disable","A","dead")).forall(e =>
         view(advance(manual,e)).user_step != "manual"),
-      // 活动立即撤销命令，不能提前重做完整检查。到期后必须按当前清单核对。
+
       via(manual,["turn","idle","receipt"]).checks == 1,
       view(via(manual,["turn","idle","receipt"])).user_step == "",
       via(manual,["restart","turn","idle","receipt","ms299999","ms1","receipt"]).checks == 2,

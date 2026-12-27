@@ -1,14 +1,14 @@
-// 同一份已交给启动器的租约。准备、成员资格、结算和控制权由 takeoverLease 与 takeoverCustody 检查。
-// 只读取本次入口、已登记原生代次、重叠窗口和专属容器。所有探测都没有停止权限。
-// 证据的有限划分分别穷举。回放使用同一组判定和转移函数。
+
+
+
 module takeoverExit {
   pure val bit = Set(false,true)
   pure val platforms = Set("windows","linux","wsl2","darwin")
   pure val processStates = Set("none","alive","dead","unknown")
   pure val proven = Set("not_started","exited","reboot")
 
-  // 同一 PID，1 是规范化的当前创建代次，2、3 是它的 Windows UTC/本地 ticks，
-  // 4 表示其他有效值，0 是无法解析的值。present 仍须比较代次，不能直接认作存活。
+
+
   pure def format(os:str):str =
     if (os=="windows") "win-filetime" else if (os=="darwin") "darwin-lstart" else "linux-starttime"
   pure def probe(os:str,tag:str,saved:int,sample:str):str = {
@@ -19,15 +19,15 @@ module takeoverExit {
     else if (os=="windows" and Set(2,3).contains(saved)) "alive"
     else "unknown"
   }
-  // captured 表示创建时成功持久化的启动基线。后续读数只改变 scope，不能为旧行补造基线。
-  // macOS 按 creation-evidence.ts 的 kern.bootsessionuuid 取合法 UUID，同样要求机器归属。
-  // sameDomain 已比对合法机器标识、平台、WSL 发行版。仅有墙钟变化或另一台机器的读数不构成退出证明。
+
+
+
   type Boot = {captured:bool,scope:str}
-  // 原域已不可达与临时切到别的域分开。二者都不允许用异域进程读数证明退出。
+
   pure val unavailable = Set("machineGone","distroGone")
   pure val away = Set("otherMachine","otherDomain","otherDistro","bootUnknown").union(unavailable)
   pure val scopes = away.union(Set("sameDomain"))
-  // 旧行没有启动基线也可以核实本机的同代进程。域本身未核对时，任何本地探测都没有授权。
+
   pure def localDomain(b:Boot):bool = b.scope=="sameDomain"
   pure def priorBoot(os:str,b:Boot,e:str):bool =
     b.captured and localDomain(b) and ((os=="windows" and e=="uptimeDropped") or
@@ -36,11 +36,11 @@ module takeoverExit {
   pure def backendDead(ep:Endpoint):bool =
     (if (ep.native=="none") ep.wrapper else ep.native)=="dead"
 
-  // stage 是启动器的实际位置，saved 表示协调器已持久化入口与所需容器。
-  // exec 前须完成落盘、成功回执和一次性放行。go 已写入后即使控制器死亡也可能启动。
+
+
   type Gate = {protocol:str,stage:str,saved:bool,controller:str}
-  // old 无门，agyGate 仅支持 Gemini 的 agy_gate/gated，current 为三端门控。
-  // denied 在创建租约前拒绝。refused 是旧协调器已响应，但新启动器因没拿到门控确认而拒绝执行。
+
+
   pure val builds = Set("old","agyGate","current")
   pure def hasGate(host:str,build:str):bool = build=="current" or (host=="agy" and build=="agyGate")
   pure def negotiate(host:str,client:str,broker:str):str = {
@@ -54,7 +54,7 @@ module takeoverExit {
   pure def ready(version:str):Gate =
     {protocol:if (Set("oldGated","compatible").contains(version)) "gated" else version,
       stage:"ready",saved:false,controller:"alive"}
-  // 区分本次、别次和未核验的报告。普通 foreground_outcome 缺少关联证明，不能当作 noSpawn。
+
   pure val expected = {lease:1,controller:1,beforeSpawn:true}
   pure val reports = Map("noSpawn"->expected,"otherController"->expected.with("controller",0),
     "otherLease"->expected.with("lease",0),"notStartedReport"->expected.with("beforeSpawn",false))
@@ -83,33 +83,33 @@ module takeoverExit {
     else if (e=="claimFailed" and wait) g.with("stage","aborted")
     else g
   }
-  // 协调器看不到是否已经 exec。超时、普通 ended、无人登记和旧后台死亡均非未启动证据。
+
   pure def origin(g:Gate):str =
     if (g.saved) "claimed"
     else if (g.protocol=="adopted") "adopted"
     else if (g.stage=="never" or (g.protocol=="gated" and g.controller=="dead")) "absent"
     else "unknown"
 
-  // entry 是独立入口，即使 native 先登记也不能覆盖。native 也可由核实原生子进程得到，
-  // 不要求远程客户端调用登记接口。second 代表其余原生代次，
-  // other 代表同端点且会话重叠（包括未知会话）的其他 TUI。各集合按“有活体、有未知、全死、空”归约。
+
+
+
   type Holders = {entry:str,native:str,second:str,other:str}
   pure val gone = Set("none","dead")
   pure val empty = {entry:"none",native:"none",second:"none",other:"none"}
-  // 连续性由同代活锚点证明。只有数字 PGID 的 busy，甚至复用后又 busy，均不证明原组成员资格。
+
   pure val groups = Set("sync","opaque")
-  // holder 是实际助手状态。authority 是协调器已持久化的权限，二者在创建 Job 与 claim 之间不同。
+
   type Box = {kind:str,inspection:str,holder:str,receipt:str,continuous:bool,authority:str,waited:bool}
   pure def container(kind:str):Box = {
     kind:kind,inspection:"unverified",holder:"none",receipt:"none",continuous:false,authority:"none",waited:false
   }
-  // receipt=exact 只来自本租约专用路径、匹配的 Job 名及持有者 PID 和代次、v2 零进程凭据。
-  // 与 OwnedProcessRecord 共用这一证明。缺失 Job 或持有者绝不能当空 Job，实时查询也须锁定同代持有者。
+
+
   pure def complete(b:Box):bool =
     b.kind=="job" and b.authority=="recorded" and b.inspection!="busy" and
       (b.receipt=="exact" or (b.inspection=="empty" and b.holder=="alive"))
-  // direct 限单一前台进程（含最终 exec 的入口）。sync 限已核实只等待单个前台、不会脱组或再生的包装器。
-  // 远程窗口没有本地钩子。同步入口可用正常等待回执，而自定义入口须另有原生证据。
+
+
   pure val groupProofs = Set("registered","remote")
   pure def drained(b:Box,h:Holders):bool =
     (b.kind=="direct" and h.second=="none") or complete(b) or
@@ -117,16 +117,16 @@ module takeoverExit {
         (h.native=="dead" or (h.native=="none" and b.waited))) or
       (b.kind=="opaque" and groupProofs.contains(b.authority) and b.continuous and Set("empty","controllerOnly").contains(b.inspection) and
         h.entry=="dead" and h.native=="dead" and h.second=="none")
-  // 关联证明必须在同一租约快照下复核。member 表示实证的同代容器成员，单独的组号不是证明。
+
   pure def registrar(b:Box,link:str,live:bool,fresh:bool):bool =
     live and fresh and (link=="ancestor" or
       (b.kind=="job" and b.authority=="recorded" and link=="jobMember" and b.holder=="alive" and b.inspection=="busy") or
       (groups.contains(b.kind) and link=="groupMember" and b.continuous and b.inspection=="busy"))
-  // 仅新代次进入 register，已知代次的重复登记保持原状。
+
   pure def register(h:Holders):Holders =
     if (h.native=="none") h.with("native","alive") else h.with("second","alive")
 
-  // previous 只覆盖原启动域的进程和容器。其他窗口可能在重启后新到，需逐一核验。
+
   pure def hasLiveWindow(h:Holders,previous:bool):bool =
     h.other=="alive" or (not(previous) and Set(h.entry,h.native,h.second).contains("alive"))
   pure def verdict(source:str,h:Holders,clear:bool,previous:bool):str = {
@@ -142,8 +142,8 @@ module takeoverExit {
   type Facts = {current:bool,host:str,os:str,gate:Gate,entryFormat:str,windows:Holders,box:Box,endpoint:Endpoint,
     boot:Boot,previous:bool,bound:str,blockers:Set[str]}
   type Decision = {verdict:str,backendDead:bool,verifiedNativeForCurrentSession:bool}
-  // 持有者存活只阻止释放。当前会话的原生窗口和绑定需正向核实，不能借包装器或会话未知的重叠窗口授权。
-  // 此处只给出必要证据。原会话、当前席位和控制权限的最终判断见 takeoverCustody。
+
+
   pure def verified(f:Facts):bool =
     f.current and localDomain(f.boot) and not(f.previous) and (f.gate.saved or f.gate.protocol=="adopted") and
       ((f.bound=="native" and f.windows.native=="alive") or
@@ -155,9 +155,9 @@ module takeoverExit {
     else {verdict:verdict(origin(f.gate),f.windows,drained(f.box,f.windows),f.previous),
       backendDead:backendDead(f.endpoint),verifiedNativeForCurrentSession:verified(f)}
 
-  // 只要租约仍在（包括 claim 前、登记后和结算失败），清理器就保留专属完成路径。
-  // reserved 仅预留本租约 ID 的排他路径。该路径上的合法回执可以在结算后清理，不能用来证明 Job 已空。
-  // recorded 再绑定 Job 名和持有者精确代次。清理须重新核验独占归属，转交后的文件留给新持有者。
+
+
+
   pure def artifact(b:Box,e:str,released:bool):Box = {
     if (b.kind!="job") b
     else if (e=="transferPath") b.with("authority","transferred")
@@ -172,7 +172,7 @@ module takeoverExit {
     if (b.kind=="direct") b
     else if (e=="busy" and b.kind=="job" and b.holder=="none") b.with("holder","alive").with("inspection","busy")
     else if (e=="holderLost" and b.kind=="job") b.with("holder","dead").with("inspection","missing")
-    // 自定义入口默认 opaque。sync 须有独立的同步单窗口契约，观测到违约后再也不能当同步入口。
+
     else if (Set("observedEscape","knownEscaped").contains(e) and groups.contains(b.kind)) b.with("kind","opaque").with("continuous",false)
     else if (b.kind=="opaque" and b.inspection=="empty" and e=="busy")
       b.with("inspection","busy").with("continuous",false)
@@ -182,14 +182,14 @@ module takeoverExit {
     else artifact(b,e,false)
   }
   pure val nativeLinks = Set("ancestor","jobMember","groupMember","pidOnly","staleMember")
-  // 独立探测须同时核验原生可执行文件、入口或子进程的精确代次、会话和绑定。
-  // 新子进程另需证明属于原专属容器。与钩子登记同样保留其代次，不能只保留包装器。
+
+
   pure val children = Map("nativeJobChild"->"jobMember","nativeGroupChild"->"groupMember")
-  // 远程 TUI 没有本地钩子。门放行后的短时观察和巡检均须核对原生来源、精确端点和会话、
-  // 进程代次及原组。Codex npm 脚本只是等待原生子进程的入口。后台服务不参与证明。
+
+
   pure val remoteHosts = Set("codexRemote","claudeAttach")
   pure val exact = {official:true,target:true,session:true,generation:true,member:true}
-  // wrongGroup 是未关联的其他组候选。已固定代次随后离组用 knownEscaped，永久作废该证明。
+
   pure val sightings = Map("remoteChild"->exact,"remoteEntry"->exact,"remoteKnown"->exact,
     "namesake"->exact.with("official",false),"npmLauncher"->exact.with("official",false),
     "wrongEndpoint"->exact.with("target",false),"wrongSession"->exact.with("session",false),
@@ -204,7 +204,7 @@ module takeoverExit {
   pure def newHolder(f:Facts,e:str):bool = {
     val alive = if (f.windows.entry=="none") f.gate.controller=="alive" else f.windows.entry=="alive"
     if (not(f.current and localDomain(f.boot)) or f.previous or f.gate.stage!="running") false
-    // registeredEntry 仅表示未计数的原地 exec 代次。重复回报用 registeredInGroup。
+
     else if (sightings.keys().contains(e)) e!="remoteKnown" and remoteProof(f,e)
     else if (e=="registeredEntry") f.gate.saved and f.windows.entry=="alive" and
       Set("agy","claudeChild").contains(f.host) and registrar(f.box,"groupMember",true,true)
@@ -230,14 +230,14 @@ module takeoverExit {
       h.with("entry",probe(f.os,f.entryFormat,if (e=="ticks") 2 else 4,"present"))
     else h
   }
-  // legacy、oldGated 和 oldAdopted 都可能直接从旧租约导入，缺启动基线和代次格式。
-  // compatible 是旧 Gemini 客户端向新协调器提供了启动门，仍需按旧客户端核对进程格式。
+
+
   pure def start(host:str,os:str,version:str,kind:str,captured:bool):Facts = {
     val adopted = Set("codexAdopted","claudeAdopted").contains(host)
     val remote = adopted or host=="codexRemote" or host=="claudeAttach"
     val old = Set("legacy","oldGated","oldAdopted","refused").contains(version)
     val gate = ready(version)
-    // 旧 AGY 首次登记会丢弃入口和容器，仅保留原生 PID。只有仍存原 Job 及持有者证据才用 Job。
+
     val erased = version=="oldGated" and kind=="erased"
     val route =
       if (adopted) ready("adopted").with("stage","running").with("controller","none")
@@ -252,7 +252,7 @@ module takeoverExit {
       boot:{captured:captured and not(old) and platforms.contains(os),scope:"sameDomain"},previous:false,
       endpoint:{wrapper:if (remote) "alive" else "none",native:if (remote) "alive" else "none"}}
   }
-  // claim 事件本身已核验启动器和独立入口代次。busy 还须确认入口就在该专属容器内。
+
   pure def canClaim(f:Facts):bool =
     f.current and localDomain(f.boot) and (f.gate.protocol=="legacy" or
     (if (f.os=="windows") (f.box.kind=="job" and f.box.authority!="transferred" and
@@ -261,12 +261,12 @@ module takeoverExit {
   pure val invalidate = Set("restart","bindingChanged","leaseChanged","otherRebound","brokerHandoff")
   pure def binding(f:Facts,h:Holders,e:str):str = {
     if (invalidate.contains(e) or f.previous) "none"
-    // 第三代起 second 可能仍为 alive，每次新登记都撤销上一代的授权。
+
     else if (newHolder(f,e)) {
       if (not(children.keys().contains(e))) "none"
       else if (f.windows.native=="none") "native" else "second"
     }
-    // bindEntry 用直接启动契约；nativeEntry 已独立证实入口就是原生窗口（含原地 exec）。
+
     else if (((e=="bindEntry" and f.box.kind=="direct") or e=="nativeEntry") and
       f.gate.saved and f.gate.stage=="running" and h.entry=="alive") "entry"
     else if (e=="bindNative" and h.native=="alive" and f.box.authority!="remote") "native"
@@ -281,33 +281,33 @@ module takeoverExit {
     val h = windowStep(f,grant,e)
     val g = if (e!="entryExit" and h.entry=="dead" and f.windows.entry!="dead") launch(grant,"entryExit") else grant
     val b = if (f.box.kind=="job" and not(f.gate.saved) and g.saved) f.box.with("authority","recorded")
-    // 原地执行用 nativeEntry。登记了入口以外的原生代次后，不能继续依赖单进程契约。
+
     else if (f.os!="windows" and f.box.kind=="direct" and newHolder(f,e))
       f.box.with("kind","opaque").with("continuous",false)
-      // 远程观察只产生退出证明，不设置 bound，不创建前台登记。
+
       else if (remoteProof(f,e) and h.second=="none") f.box.with("authority","remote")
-    // 同组登记必须另查同代原生进程的 PGID。祖先、已知代次、独立发现或仅见组忙均不够。
+
     else if (f.box.kind=="opaque" and g.protocol=="gated" and g.saved and f.entryFormat!="legacy" and f.box.continuous and
       f.box.inspection=="busy" and h.native=="alive" and h.second=="none" and
       ((Set("groupMember","registeredEntry").contains(e) and newHolder(f,e)) or
         (e=="registeredInGroup" and Set("agy","claudeChild").contains(f.host))))
       f.box.with("authority","registered")
-    // terminalClosed 同一轮看到控制器一并退出和原 PGID 不存在。先失锚再读空组不能结算。
-    // controllerOnly 表示完整清单只含核实过的原控制器组长。两种结果都不再用于发现新成员。
+
+
     else if (f.box.kind=="opaque" and f.box.continuous and groupProofs.contains(f.box.authority) and
       h.entry=="dead" and h.native=="dead" and h.second=="none" and
       ((Set("empty","controllerOnly").contains(e) and g.controller=="alive") or
         (e=="empty" and f.box.inspection=="empty" and g.controller=="dead") or
         (e=="terminalClosed" and f.gate.controller=="alive" and g.controller=="dead")))
       f.box.with("inspection",if (e=="controllerOnly") e else "empty")
-    // 缺少登记时，终端关闭时的空组仍是有效读数，但不能证明本次租约已归还。
+
     else if (e=="terminalClosed" and f.box.kind=="opaque") inspect(f.box,"empty")
-    // 入口作组长时入口已退但组忙，不能再靠相同组号重建证明。
+
     else if (e=="entryLeaderGone" and groups.contains(f.box.kind)) f.box.with("inspection","busy").with("continuous",false)
-    // waitedEntry 是已核验本次入口和控制器的正常等待回执。信号退出、IPC 中断或单独 ended 均无此证据。
+
     else if (e=="waitedEntry" and f.box.kind=="sync" and g.saved and g.controller=="alive" and h.entry=="dead")
       f.box.with("waited",true)
-    // 只在放行前，锁定专属进程组和同代控制器。失去连续性后，即使再次看到相同组号也不重建锚点。
+
     else if (groups.contains(f.box.kind) and (g.controller=="unknown" or (g.controller=="dead" and f.box.inspection!="empty")))
       inspect(f.box,e).with("continuous",false)
     else if (e=="anchor" and g.stage=="waiting" and not(g.saved) and g.controller=="alive" and
@@ -320,21 +320,21 @@ module takeoverExit {
       else if (e=="serverDenied" and ep.native=="alive") ep.with("native","unknown")
       else if (e=="nativeOnly") ep.with("wrapper","none")
       else ep
-    // bootIdChanged 和 uptimeDropped 是待核对的观测，只有同机同域和已落盘基线才能结清原入口。
+
     if (not(f.previous) and priorBoot(f.os,f.boot,e))
       { ...f,previous:true,bound:"none",gate:launch(g,"controllerExit"),box:inspect(b,"holderLost").with("continuous",false) }
     else { ...f,gate:g,windows:h,box:b,endpoint:endpoint,bound:binding(f,h,e) }
   }
-  // 租约库记录的后继与未决写入独立于进程采样域。只有原操作的精确结算才移除对应等待。
+
   pure val blockers = Set("successor","settingsPending","effectPending")
   pure val discharges = Map("settingsSettled"->"settingsPending","effectSettled"->"effectPending")
-  // 在采样入口隔离异域读数。只在最终判定时检查域会让异域的 PID 死亡、Job 清空等滞留到回程后。
-  // 易失的原生授权和组连续性随切换失效；保留原域已登记的代次和独占回执。
+
+
   pure def change(f:Facts,e:str):Facts = {
-    // 本模型只观察一个租约。换租约后这份观察永久退出，新租约独立从 start 开始。
+
     if (e=="leaseChanged") { ...f,current:false,previous:false,bound:"none" }
     else if (not(f.current)) f
-    // 从租约库得知另一个重叠窗口，切换主机也不能略过。这里没有采信外域提供的 PID 生死。
+
     else if (e=="otherRegistered" and not(Set("alive","unknown").contains(f.windows.other)))
       f.with("windows",f.windows.with("other","unknown"))
     else if (blockers.contains(e)) f.with("blockers",f.blockers.union(Set(e)))
@@ -347,10 +347,10 @@ module takeoverExit {
     else f
   }
 
-  // pending 跟随一份具体的租约、协调器代次、绑定、完整持有者集合和容器快照。
-  // 任一项更换即丢弃，哪怕随后改回。patrol 是无交错的采样与提交。defer 表示上层未能结算。
-  // age=-1 表示没有待核对条件。从首次在途操作或不确定观测计时，独立于可能失败的结算事务。
-  // 只有确认健康的原生窗口或成功结算才重置。重启、重复检查、结算失败或原因变化均不能推迟提醒。
+
+
+
+
   type Watch = {pending:Decision,applied:Decision,age:int,declared:bool}
   pure val none = {verdict:"none",backendDead:false,verifiedNativeForCurrentSession:false}
   pure val idle = {pending:none,applied:none,age:-1,declared:false}
@@ -373,8 +373,8 @@ module takeoverExit {
     else if (e=="tick" and w.age>=0 and w.age<3600000) w.with("age",w.age+1)
     else w
   }
-  // 控制器和持有者的动态读数只在原域成立。启动契约及旧版缺少原始身份是租约记录本身的事实。
-  // 仅切到另一台机器、看不见发行版或查询超时都不能判定原域消失。
+
+
   pure def impossible(f:Facts):bool =
     unavailable.contains(f.boot.scope) or
     (f.gate.protocol=="legacy" and not(f.gate.saved) and f.gate.controller=="none") or
@@ -383,11 +383,11 @@ module takeoverExit {
       (f.gate.protocol=="legacy" and not(f.gate.saved) and f.gate.controller=="dead") or
       (f.box.kind=="job" and f.box.holder=="dead" and not(complete(f.box))) or
       (f.box.kind=="sync" and f.gate.controller=="dead" and not(f.box.waited) and f.windows.native=="none")))
-  // 只提供提示的最短等待时间。异域保留原记录，旧的存活标记、控制器和容器状态不能充当今天的活体证据。
+
   pure def hintDelay(f:Facts,d:Decision):int = {
     val positive=localDomain(f.boot) and (f.gate.controller=="alive" or f.box.inspection=="busy" or f.box.holder=="alive")
     if (not(f.current) or d.verdict!="unknown" or positive or Set("alive","unknown").contains(f.windows.other)) -1
-    // 原组已空且无法补录客户端时，只剩用户能确认。启动器仍在或其他窗口不明时不给令牌。
+
     else if (localDomain(f.boot) and not(f.previous) and f.gate.protocol=="gated" and f.gate.saved and
       f.entryFormat!="legacy" and f.gate.controller=="dead" and f.box.kind=="opaque" and
       f.box.inspection=="empty" and f.windows.entry=="dead" and gone.contains(f.windows.native) and
@@ -402,8 +402,8 @@ module takeoverExit {
       val actionable=delay==0 and w.applied.verdict=="unknown" and not(w.declared) and f.blockers==Set()
       {facts:f,decision:d,watch:w,visible:visible(w) or actionable,hintAfterMs:delay}
     }
-  // CLI 关窗声明是本次租约的一次性操作。它不生成进程死亡证明，也不给停止或转交权限。
-  // 只核对所属库、租约、原会话令牌及最新证据。代理调用 CLI 时遵守同样的条件。
+
+
   type Assertion = {database:int,lease:int,token:int,fresh:bool}
   pure val user = {database:1,lease:1,token:1,fresh:true}
   pure val assertions = Map("assertExit"->user,"agentAssert"->user,
@@ -411,15 +411,15 @@ module takeoverExit {
     "oldLeaseAssert"->user.with("lease",0),"wrongToken"->user.with("token",0),"oldProbe"->user.with("fresh",false))
   pure def canAssert(s:Frame,a:Assertion):bool = {
     val f=s.facts
-    // 正在放行的门、未决副作用及后继由库内快照独立阻止。声明不会撤销旧窗口或移交写入权。
+
     a==user and f.current and not(retired(s.watch) or s.watch.declared) and f.blockers==Set() and
       not(Set("waiting","ack","go").contains(f.gate.stage)) and s.hintAfterMs>=0 and s.watch.age>=s.hintAfterMs and
       (s.hintAfterMs!=0 or s.watch.applied.verdict=="unknown")
   }
-  // spawn 和 exec 是对启动器实际状态的观察。即使迟到的启动器创建了等待进程，
-  // 声明后的协调器也不得再签发入口、确认放行或发送启动许可。
+
+
   pure val gateActions = Set("claim","ack","sendGo")
-  // source 是取得本次证据的域。即使协调器已经回到原机，也不能接纳途中发起的回调。
+
   pure def sampled(s:Frame,e:str,source:str):Frame = {
     val f = s.facts
     val w = s.watch
@@ -427,7 +427,7 @@ module takeoverExit {
     else if (e=="leaseChanged") frame(change(f,e),idle)
     else if (w.declared and gateActions.contains(e)) s
     else if (assertions.keys().contains(e)) {
-      // 用户仅声明这次已经关窗。作废在途快照，保留租约、既有事实和计时，继续只读巡检。
+
       if (canAssert(s,assertions.get(e))) frame(f,w.with("declared",true).with("pending",none)) else s
     }
     else if (retired(w) and not(scopes.contains(e))) {
@@ -448,7 +448,7 @@ module takeoverExit {
     "entryDenied","nativeDenied","secondDenied","nativeExit","secondExit","otherWindow","otherRegistered","otherExit","otherUnknown","reuse","ticks","sameRegistration",
     "wrapperExit","serverExit","serverDenied","nativeOnly","wallClock","uptimeDropped","bootIdChanged"))
 
-  // 对启动器做可达闭包。gated 即双方确实协商并持久化的协议。升级后绝不倒推旧启动器受门约束。
+
   pure val hosts = Set("agy","codexRemote","claudeChild","claudeAttach")
   pure val combinations = tuples(hosts,builds,builds)
   pure val initialGates = combinations.map(((h,c,b))=>negotiate(h,c,b)).filter(p=>p!="denied").map(p=>ready(p))
@@ -479,7 +479,7 @@ module takeoverExit {
     }
   }
 
-  // 全部代次比较、容器与持有者组合分别按判定所读的字段穷举，包含彼此矛盾的证据。
+
   pure def identitySafe(os:str,tag:str,id:int,sample:str):bool = {
     val s = probe(os,tag,id,sample)
     all {
@@ -563,7 +563,7 @@ module takeoverExit {
       verdict("claimed",t,true,false)=="active",
     }
   }
-  // 对同一租约，在观察与提交之间一次变动即可使旧快照永久失效。无交错的新鲜巡检一步交付证明。
+
   pure def progress(d:Decision,age:int):bool = {
     val w = idle.with("age",age)
     val started = w.with("age",if (age<0) 0 else age)
@@ -600,7 +600,7 @@ module takeoverExit {
     }
   }
 
-  // 进入异域、返回原域各使上次采样失效。异域不能采纳进程或容器读数，也不能停掉五分钟时钟。
+
   pure def isolation(f:Facts,scope:str):bool = {
     val outside=advance(advance(frame(f,idle),"capture"),scope)
     val late=advance(outside,"commit")
@@ -628,7 +628,7 @@ module takeoverExit {
       events.forall(e=>advance(gone,e)==gone),
     }
   }
-  // 声明后关闭新的放行操作，后续巡检、原生登记、结算或重启仍按同一规则读取客观证据。
+
   pure def passive(s:Frame):bool = {
     val plain=frame(s.facts,s.watch.with("declared",false))
     all {
@@ -642,7 +642,7 @@ module takeoverExit {
       }),
     }
   }
-  // 回到原域后允许观察等待进程、旧版已启动窗口和确切的退出。两类入口都不能再 claim。
+
   pure def sealedGate(version:str):bool = {
     val readyFrame=frame(start("codexRemote","linux",version,"direct",true),idle.with("age",3600000))
     val declared=advance(advance(readyFrame,"otherMachine"),"assertExit")
@@ -712,7 +712,7 @@ module takeoverExit {
       }),
     }
   }
-  // 容器授权和原生身份要分别成立。对无登记的远程客户端也核对入口原地执行及独立子进程。
+
   pure def containerBinding(host:str,os:str):bool = {
     val win=os=="windows"
     val waiting=change(start(host,os,"gated",if (win) "job" else "sync",true),"spawn")
@@ -732,7 +732,7 @@ module takeoverExit {
       not(visible(observe(idle.with("age",300000),decide(nested),"patrol",false))),
     }
   }
-  // 三种宿主共享一套门和退出判定。覆盖每个允许的平台组合，包括从前一代启动器接手。
+
   pure def cycle(host:str,os:str):bool = {
     val kind = if (os=="windows") "job" else "direct"
     val waiting = change(start(host,os,negotiate(host,"current","current"),kind,true),"spawn")
@@ -766,7 +766,7 @@ module takeoverExit {
       invalidate.forall(e=>not(retired(advance(advance(pending,e),"commit").watch))),
     }
   }
-  // 无登记的同步入口也能自行收敛。没有等到入口的确切回执或没有同步契约时，单靠组号消失仍需保留。
+
   pure def syncCycle(host:str,os:str,kind:str):bool = {
     val waiting = change(start(host,os,"gated",kind,true),"spawn")
     val saved = change(change(waiting,"anchor"),"claim")
@@ -783,7 +783,7 @@ module takeoverExit {
       not(verified(change(running,"bindEntry"))),
     }
   }
-  // 版本错配分别校验旧进程与已升级的两端。只有旧协调器发行的旧行可能是未门控租约。
+
   pure def handshake(host:str,c:str,b:str):bool = {
     val p = negotiate(host,c,b)
     all {
@@ -1031,7 +1031,7 @@ module takeoverExit {
     .then(take("remoteEntry")).then(take("bindNative")).then(take("patrol")).expect(not(verified(state.facts)))
     .then(take("knownEscaped")).then(take("nativeExit")).then(take("entryExit")).then(take("empty")).then(take("patrol"))
     .expect(state.watch.applied.verdict=="unknown")
-  // 协调器代次变化撤销在途观察，不丢弃原域已持久化的精确代次。提交仍须本轮重新核实。
+
   run remoteRestartReplayTest = openWindow("claudeAttach","linux","gated","opaque")
     .then(take("spawn")).then(take("anchor")).then(take("claim")).then(take("ack")).then(take("sendGo")).then(take("exec"))
     .then(take("remoteEntry")).then(take("capture")).then(take("restart")).then(take("commit")).expect(state.watch.applied==none)

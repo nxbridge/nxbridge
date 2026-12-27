@@ -7,9 +7,8 @@ import path from 'node:path';
 import { windowsFileLockOwners,windowsFileLockOwnersAsync } from '../process/windows/windows-file-lock.js';
 import {syncDirectory,syncDirectoryAsync} from './state-directory.js';
 import {delay} from '../shared/time.js';
-import {windowsPowerShell} from '../shared/windows-tools.js';
+import {windowsFileBackoff,windowsPowerShell} from '../shared/windows-tools.js';
 
-const BACKOFF=[20,40,80,160,320,640];
 const sleeper=new Int32Array(new SharedArrayBuffer(4));
 type FileOperation<T=unknown>={sync:()=>T;async:()=>Promise<T>};
 type FileSteps<T>=Generator<FileOperation,T,unknown>;
@@ -38,16 +37,16 @@ async function runAsync<T>(steps:FileSteps<T>):Promise<T>{
 
 function* retry<T>(operation:FileOperation<T>,filename:string,sync:RetryOptions<void,string>={},async:RetryOptions<Promise<void>,Promise<string>>={}):FileSteps<T>{
   for(let attempt=0;;attempt++)try{return yield* perform(operation.sync,operation.async);}catch(error){
-    const code=(error as NodeJS.ErrnoException).code;
-    if((sync.platform??async.platform??process.platform)!=='win32'||!['EPERM','EBUSY','EACCES'].includes(code??''))throw error;
-    if(attempt>=BACKOFF.length){
+    const backoff=windowsFileBackoff(error,sync.platform??async.platform);
+    if(!backoff)throw error;
+    if(attempt>=backoff.length){
       if(error instanceof Error){
         const owners=yield* perform(()=> (sync.diagnose??windowsFileLockOwners)(filename),()=> (async.diagnose??windowsFileLockOwnersAsync)(filename));
         error.message=`${filename}：${error.message}；${owners} 未删除或绕过目标文件；请关闭占用后重新运行原命令。`;
       }
       throw error;
     }
-    const ms=BACKOFF[attempt]!;
+    const ms=backoff[attempt]!;
     yield* perform(()=>{if(sync.wait)sync.wait(ms);else Atomics.wait(sleeper,0,0,ms);},()=> (async.wait??delay)(ms));
   }
 }

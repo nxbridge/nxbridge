@@ -16,6 +16,8 @@ import {mod,type ModExecution} from '../integration/mod/mod-control.js';
 import type {NativeInbound,Peer} from '../types.js';
 import {atomicJson} from '../shared/files.js';
 import {fixture} from './support/broker-fixture.js';
+import {modelTraces} from './support/model-traces.js';
+import {replyNoticeId} from '../broker/rooms/reply-duties.js';
 
 function setup(t:TestContext){
   const f=fixture(t),g=f.store.placeholder('agy',f.x.cwd);
@@ -34,6 +36,74 @@ function setup(t:TestContext){
   const notices=(peer:Peer)=>f.broker.deliveryHealth.peek(room.id,peer.id).filter(notice=>notice.kind==='room:reply_owed');
   const recorded=(peer:Peer)=>f.store.setting<{notices:RuntimeNotice[]}>(deliveryHealthKey(room.id,peer.id))?.notices.filter(notice=>notice.kind==='room:reply_owed')??[];
   return{...f,g:f.store.peer(g.id),room,services,send,notices,recorded};
+}
+
+type DutyFrame={d:{link:string;observed:boolean;notice:string}};
+for(const [name,frames] of modelTraces<DutyFrame>('roomWake')){
+
+  if(frames.some(({event})=>['wake','bodyArrives','earlyArrives'].includes(event)))continue;
+  test('欠答提醒按完成轮次与闭题代次回放 '+name,t=>{
+    const f=setup(t),{c,x,store,room,broker,services:{replyDuties}}=f,ledger=store.rooms;
+    const original=f.send(x,c,'request',false,frames.some(s=>s.event==='close')?'topic':undefined);
+    const copy=ledger.deliveryFor(original.id,c.id)!;
+    assert.ok(ledger.claim(copy,'first'));
+    const first=ledger.delivery(copy)!;
+    let turn='T1',serial=1,claim:RuntimeNotice|undefined;
+    const duty=()=>ledger.replyDuties({owingMemberId:c.id})[0];
+    for(const [index,{event,state:{d}}] of frames.entries()){
+      const where=name+' #'+index+' '+event;
+      switch(event){
+        case'init':break;
+        case'end':case'newEnd':
+          if(event==='newEnd')turn='T'+(++serial);
+          replyDuties.ended(c,turn);break;
+        case'foreground':{
+          const endpoint=store.endpoint(c.id)!;
+          store.saveEndpoint({...endpoint,nativeSession:{interactive:true}});
+          replyDuties.ended(c,'watched');
+          store.saveEndpoint(endpoint);break;
+        }
+        case'wrongTurn':case'staleEnd':replyDuties.observed(c,'other',[original.id]);break;
+        case'replaceAttempt':
+          assert.ok(ledger.transition(copy,'accepted',{expected:first}));
+          assert.ok(ledger.claim(copy,'next'));break;
+        case'staleAttempt':assert.equal(ledger.transition(copy,'contextObserved',{expected:first}),undefined);break;
+        case'observed':
+          assert.ok(ledger.transition(copy,'contextObserved'));
+          replyDuties.observed(c,turn,[original.id]);break;
+        case'idle':replyDuties.ready(x);break;
+        case'append':case'pickup':{
+          const next=broker['prepareRoomNotice'](x,replyNoticeId(duty()!),true);
+          if(next)claim=next;
+          break;
+        }
+        case'unsent':case'submitted':case'lateResult':
+          assert.ok(claim);
+          broker.deliveryHealth.acknowledge(room.id,x.id,claim.id,event==='unsent'?'pending':'submitted',undefined,claim.attemptId);
+          break;
+        case'noticeTurn':replyDuties.ended(x,'notice');break;
+        case'restart':broker.deliveryHealth.restartNotices(room.id,x.id);break;
+        case'close':case'reopen':{
+          const topic=ledger.topic(original.topicId!)!;
+          store.transaction(()=>ledger.topics.apply(room.id,{id:topic.id,expectedRevision:topic.revision,
+            close:event==='close',reopen:event==='reopen'},Date.now()));
+          break;
+        }
+        case'answer':ledger.accept({roomId:room.id,expectedRevision:ledger.room(room.id)!.revision,
+          senderId:c.id,callId:'reply',body:'已回复',inReplyTo:original.id,addressees:[{peerId:x.id,replyRequired:false}]});break;
+        case'leave':ledger.leave(room.id,c.id);break;
+        case'rejoin':ledger.join(room.id,c.id);break;
+        default:assert.fail(where);
+      }
+      const current=duty(),id=current&&replyNoticeId(current);
+      assert.equal(!!current,d.link==='open'&&d.observed,where);
+      const visible=broker['roomNotices'](x).filter(n=>n.kind==='room:reply_owed');
+      assert.equal(visible.length,Number(d.notice==='pending'),where);
+      const row=f.recorded(x).find(n=>n.id===id);
+      assert.equal(!row?'none':row.submissionOpen?'appending':row.state==='pending'?'pending':
+        row.state==='unknown'||row.state==='submitted'?'sent':row.state,d.notice,where);
+    }
+  });
 }
 
 for(const host of ['claude','codex','agy'] as const)test(`${host} 原生轮次结束但仍欠已读回复时，只提醒实际等待的成员一次`,t=>{

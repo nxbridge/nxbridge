@@ -29,7 +29,8 @@ import { formatGlobalStatus, formatStatus } from '../integration/mcp/presentatio
 import path from 'node:path';
 import { appendFileSync, writeFileSync } from 'node:fs';
 
-for(const [name,steps] of modelTraces<{held:boolean;target:string;probe:string;aged:boolean}>('membershipIdentity'))
+interface IdentityState {held:boolean;target:string;probe:string;aged:boolean;owner:string;conflict:boolean;safe:boolean}
+for(const [name,steps] of modelTraces<IdentityState>('membershipIdentity'))
 test('Quint 连接核验只作用于原成员和原生代次 '+name,async t=>{
   const {broker,x,c,store,codex}=fixture(t),home=broker.home;
   let endpoint=store.endpoint(x.id)!;
@@ -54,8 +55,8 @@ test('Quint 连接核验只作用于原成员和原生代次 '+name,async t=>{
     const peer=store.peer(x.id);
     switch(event){
       case'init':break;
-      case'user':store.updatePeer(x.id,{owner:'user'});break;
-      case'daemon':endpoint={...endpoint,daemon:{address:endpoint.address}};store.saveEndpoint(endpoint);break;
+      case'user':store.updatePeer(x.id,{owner:'user'});idle=false;break;
+      case'daemon':endpoint={...endpoint,daemon:{address:endpoint.address}};store.saveEndpoint(endpoint);idle=false;break;
       case'begin':
         probe=identities.begin(peer,endpoint);assert.ok(probe);idle=false;break;
       case'otherError':identities.finish(probe!);old=probe;probe=undefined;break;
@@ -69,6 +70,8 @@ test('Quint 连接核验只作用于原成员和原生代次 '+name,async t=>{
         identities=new CodexIdentities(store,(p,e,m)=>lifecycle(broker).observeCodexRoute(p,e,m));identities.repair(x.id);break;
       case'tick':{const at=Date.now()+300001;t.mock.method(Date,'now',()=>at);break;}
       case'leave':store.rooms.leave(pair.id,x.id);break;
+      case'retire':store.unpair(pair.id);break;
+      case'session':store.updatePeer(x.id,{sessionId:'next'});break;
       case'rejoin':store.rooms.join(pair.id,x.id);break;
       case'binding':store.saveEndpoint({...endpoint,bindingEpoch:'new'});break;
       case'replaceEndpoint':store.saveEndpoint({...endpoint,procStart:'new'});break;
@@ -86,7 +89,11 @@ test('Quint 连接核验只作用于原成员和原生代次 '+name,async t=>{
       }
       default:assert.fail(event);
     }
-    const issue=identities.issue(x.id);
+    const issue=identities.issue(x.id),current=store.peer(x.id);
+    assert.equal(current.owner==='user'?'user':store.endpoint(x.id)?.daemon?'daemon':'managed',state.owner,event);
+    assert.equal(issue?.code==='codex_identity_conflict',state.conflict,event);
+    assert.equal(idle&&current.owner==='nxbridge'&&!endpoint.daemon&&issue?.code==='codex_identity_conflict'&&
+      !(probe&&identities.current(probe)),state.safe,event);
     assert.equal(!!issue,state.held,event);
     assert.equal(ports.codexDelivery.hold(store.peer(x.id))?.code==='identity_unverified',state.held,event);
     assert.equal(!!issue&&Date.now()-issue.since>=300000,state.aged,event);

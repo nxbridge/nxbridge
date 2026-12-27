@@ -1,5 +1,5 @@
 {
-  "specHash": "e73de2616f6f2bb60b094ca09736c12629fd5716512fbae5b19f5fccafef1043",
+  "specHash": "f8dcd2c20d1f94c62fe15e917945fc569a36747a371e228d31a43a844a90b6b1",
   "runs": {
     "ambiguousLiteral": [
       {
@@ -122,6 +122,48 @@
           "mode": "interactive",
           "takeover": false,
           "verified": true
+        }
+      }
+    ],
+    "compactOutput": [
+      {
+        "event": "mcp",
+        "state": {
+          "enabled": false,
+          "interactive": false,
+          "mode": "interactive",
+          "takeover": false,
+          "verified": false
+        }
+      },
+      {
+        "event": "host",
+        "state": {
+          "enabled": true,
+          "interactive": true,
+          "mode": "interactive",
+          "takeover": false,
+          "verified": true
+        }
+      },
+      {
+        "event": "-phello",
+        "state": {
+          "enabled": true,
+          "interactive": false,
+          "mode": "headless",
+          "takeover": false,
+          "verified": true
+        }
+      },
+      {
+        "event": "--status=json",
+        "state": {
+          "enabled": false,
+          "interactive": false,
+          "mode": "unsupported",
+          "takeover": false,
+          "verified": false
         }
       }
     ],
@@ -536,6 +578,100 @@
           "mode": "headless",
           "takeover": false,
           "verified": true
+        }
+      }
+    ],
+    "outer": [
+      {
+        "event": "mcp",
+        "state": {
+          "enabled": false,
+          "interactive": false,
+          "mode": "interactive",
+          "takeover": false,
+          "verified": false
+        }
+      },
+      {
+        "event": "host",
+        "state": {
+          "enabled": true,
+          "interactive": true,
+          "mode": "interactive",
+          "takeover": false,
+          "verified": true
+        }
+      },
+      {
+        "event": "nested",
+        "state": {
+          "enabled": true,
+          "interactive": true,
+          "mode": "interactive",
+          "takeover": false,
+          "verified": true
+        }
+      },
+      {
+        "event": "bound",
+        "state": {
+          "enabled": true,
+          "interactive": true,
+          "mode": "interactive",
+          "takeover": true,
+          "verified": true
+        }
+      },
+      {
+        "event": "-cT",
+        "state": {
+          "enabled": true,
+          "interactive": true,
+          "mode": "interactive",
+          "takeover": false,
+          "verified": true
+        }
+      }
+    ],
+    "shellParent": [
+      {
+        "event": "hook",
+        "state": {
+          "enabled": false,
+          "interactive": false,
+          "mode": "interactive",
+          "takeover": false,
+          "verified": false
+        }
+      },
+      {
+        "event": "shell",
+        "state": {
+          "enabled": false,
+          "interactive": false,
+          "mode": "interactive",
+          "takeover": false,
+          "verified": false
+        }
+      },
+      {
+        "event": "shim",
+        "state": {
+          "enabled": false,
+          "interactive": false,
+          "mode": "interactive",
+          "takeover": false,
+          "verified": false
+        }
+      },
+      {
+        "event": "host",
+        "state": {
+          "enabled": false,
+          "interactive": false,
+          "mode": "interactive",
+          "takeover": false,
+          "verified": false
         }
       }
     ],

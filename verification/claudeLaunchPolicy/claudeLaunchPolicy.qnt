@@ -1,6 +1,6 @@
 module claudeLaunchPolicy {
-  // 一份自有 Claude 组队预约。proof 是当前会话、代次和租约内登记的事实；年龄为显示阈值。
-  // waiting 表示退避未到期，due 表示已可核验，ready 仅在正式核验成功后成立。
+
+
   type Launch = { phase: str, proof: str, age: int, rearmed: bool, gate: str }
   pure val initial = { phase: "waiting", proof: "mod", age: 0, rearmed: false, gate: "open" }
   pure val missing = Set("mod","identity","permission","inbound")
@@ -16,7 +16,7 @@ module claudeLaunchPolicy {
   pure def authorized(s: Launch): bool = pending(s) and s.gate == "open"
   pure def canArm(s: Launch): bool = authorized(s) and s.phase == "waiting" and s.proof == "grant" and not(s.rearmed)
   pure def arm(s: Launch): Launch = if (canArm(s)) { ...s, phase: "due", rearmed: true } else s
-  // 登记写入事实后才可唤醒。两步之间崩溃可由下次巡检补齐；过期的失败回调不得推迟已提前的期限。
+
   pure def advance(s: Launch, e: str): Launch = {
     if (s.phase == "gone") s
     else if (e == "leave") { ...s, phase: "gone" }
@@ -33,7 +33,7 @@ module claudeLaunchPolicy {
       { ...arm(s), phase: if (s.proof == "grant") "ready" else "waiting" }
     else s
   }
-  // 可见性只描述等待启动设置的行，暂停和已移交时由相应状态接管显示。读状态不产生任何动作。
+
   pure def visibility(s: Launch): str =
     if (not(authorized(s))) "clear"
     else if (denial.contains(s.proof)) "user"
@@ -68,7 +68,7 @@ module claudeLaunchPolicy {
       (recovery(s,e) == "eligible") == (authorized(s) and missing.contains(s.proof) and s.proof != "identity" and s.age == 30 and e == "safe"),
     }
   }
-  // 授权稳定且继续巡检，第一次可提前，已消费过的预约最迟在下一次正常退避到期后核验。
+
   pure def converges(s: Launch): bool = {
     val grant = advance(s,"grant")
     val persisted = advance(advance(s,"persistGrant"),"restart")

@@ -1,6 +1,6 @@
 module hookApproval {
-  // 同一项目中的窗口代次，1、3 的进程号相同，启动时间不同。
-  // 协调器只在本轮巡检仍有效时观察信任。退出证据不跨重启或失败的复查。
+
+
   type Ledger = {required:bool,pending:Set[int],marked:Set[int],dead:Set[int]}
   type Frame = {required:bool,pending:int,marked:int}
   pure val empty:Ledger = {required:false,pending:Set(),marked:Set(),dead:Set()}
@@ -23,9 +23,9 @@ module hookApproval {
     if (e=="exit") refresh(s,Set(1))
     else if (e=="processUnknown" or e=="alive") refresh(s,Set())
     else if (e=="restart" or e=="failure" or e=="cancel") s.with("dead",Set())
-    // 删除已经提交，但后续模式探测被撤销或汇总报错。不能沿用本轮结论。
+
     else if (e=="lateCancel" or e=="lateFailure") refresh(s,Set(1)).with("dead",Set())
-    // 另一实例可以在本轮刷新和信任观察之间补写历史候选。
+
     else if (e=="concurrent") {...s,required:true,pending:s.pending.union(original)}
     else if (e=="onlyExited") observe(s,Set(1),"required")
     else if (e=="approveAll") observe(s,allWindows,"trusted")
@@ -33,7 +33,7 @@ module hookApproval {
     else if (e=="withoutCandidates") observe(s,Set(),"trusted")
     else observe(s,original,e)
 
-  // 无可核验的审批时间时，覆盖登记候选和此前捕获的离线窗口。已知退出只排除精确代次。
+
   pure val sets = allWindows.powerset()
   pure val stable = sets.forall(p=>sets.forall(gone=>sets.forall(c=>{
     val before=refresh({...empty,required:true,pending:p},gone)
@@ -49,7 +49,7 @@ module hookApproval {
     }
   })))
 
-  // 写事务重读的待批准项可以和退出证据重叠。保留既有的独立内容标记。
+
   pure val reread = sets.forall(p=>sets.forall(gone=>sets.forall(m=>{
     val latest={...empty,required:true,pending:p,dead:gone,marked:m}
     val recorded=observe(latest,Set(),"required")

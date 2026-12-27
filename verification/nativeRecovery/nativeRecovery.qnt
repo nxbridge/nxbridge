@@ -1,6 +1,6 @@
-// M4a C2、C10。每次跟踪一个成员的一次未决启动或停止。managedRecovery 负责额度、
-// 事故和原生表单，本文的批准事件必须来自当前表单。核对结果从不重放任务或停止命令。
-// pair、room 均要求原成员、会话、端点和后台归属仍有效。换代后旧回调不能操作后继。
+
+
+
 module nativeRecovery {
   pure val platforms = Set("linux","win32","darwin")
   pure val memberships = Set("pair","room")
@@ -8,8 +8,8 @@ module nativeRecovery {
   pure val flags = Set(true,false)
   pure val revoked = Set("handoff","takeover","memberChanged","successor")
 
-  // C2。launchId 和 recordId 独立校验。两代刻意复用 PID，startedAt 和 bootId 仍须分别相符。
-  // owned 表示唯一、同成员/会话/登录目录的 worker 直接派生记录，尚未转交用户或宿主。
+
+
   type WorkerId = {launchId:int,recordId:int,pid:int,startedAt:int,bootId:int}
   type WorkerRead = {id:WorkerId,owner:str,worker:str,group:str,clock:str,seconds:int}
   type Child = {phase:str,launch:int,boot:int,parent:str,id:WorkerId,probe:str,absent:bool,
@@ -41,7 +41,7 @@ module nativeRecovery {
     "workerAlive","lostResult").union(ageChecks).union(graceChecks).union(signalOps)
     .union(staleOps.keys()).union(raced.keys()).union(childDoubt).union(revoked)
 
-  // 探测与锁内的最后一次核验可得到不同结果。先独立枚举各个身份字段失配，再组合进程和组的三态。
+
   pure def readWorker(s:Child,e:str):WorkerRead = {
     val id = spawned(s)
     val value = if (e=="oldLaunch") id.with("launchId",s.launch-1)
@@ -52,7 +52,7 @@ module nativeRecovery {
     val dead = e=="exactDeath" or e=="legacyDeath" or e=="groupAlive"
     val owner = if (changedOwner.contains(e) or e=="proofChanged" or e=="socketTimeout") e
       else if (e=="legacyDeath") "exactLaunch" else "owned"
-    // 启动年龄从原启动起算，宽限从本次 TERM 起算。时钟来源未核实，即使已经过五分钟也不采信。
+
     val unknown = e=="ageUnknown" or e=="graceUnknown"
     val seconds = if (unknown) 300 else if (e=="age59") 59 else if (e=="overdue") 60
       else if (e=="grace4") 4 else if (e=="grace5") 5 else -1
@@ -62,7 +62,7 @@ module nativeRecovery {
   }
   pure def lastRead(s:Child,op:str,e:str):WorkerRead = {
     val sample = readWorker(s,e)
-    // 单独替换身份，保持两份退出证据都为真，避免由进程存活状态掩盖换代问题。
+
     if (op=="fail" and changedId.contains(e))
       readWorker(s,if (s.phase=="legacy") "legacyDeath" else "exactDeath").with("id",sample.id)
     else sample.with("seconds",60)
@@ -74,26 +74,26 @@ module nativeRecovery {
     r.worker=="dead" and r.group=="dead" and
     ((beforeHost.contains(s.phase) and sameWorker(s,r)) or
       (s.phase=="legacy" and r.owner=="exactLaunch" and r.id.launchId==s.launch and r.id.bootId==s.boot))
-  // probe 只属于当前核验栈帧。写入停止意图和实际发送各消耗一次，重启、换代、证据变化均作废。
+
   pure def canSignal(s:Child,r:WorkerRead):bool =
     s.phase=="revoking" and s.parent=="gone" and s.probe=="live" and sameWorker(s,r) and liveWorker(r)
 
-  // 只有同次引导可证明的单调经过时间有效，文件时间和系统墙钟均不作依据。
+
   pure def elapsed(r:WorkerRead,limit:int):bool = r.clock=="sameBoot" and r.seconds>=limit
   pure def interrupted(stage:str):str =
     if (stage=="termCommitted" or stage=="termSent") "termUnknown"
     else if (stage=="killCommitted" or stage=="killSent") "killUnknown" else stage
-  // 同一把发布锁串行化登记后放行、撤销、绑定、armHost 和失败提交。r 是本次提交点的复核，
-  // 不沿用异步探测的归属。TERM、KILL 均只针对这一个进程代次，绝不对组号发信号。
+
+
   pure def workerStep(s:Child,e:str,launch:int,r:WorkerRead):Child = {
-    // 旧文件没有登记号。legacy 的 id 只保存本次探测读出的完整身份，核验中断即丢弃。
+
     val clear = { ...s,id:if (s.phase=="legacy") noWorker else s.id,probe:"",absent:false }
     val live = sameWorker(s,r) and liveWorker(r)
     if (launch!=s.launch or s.parent=="retired") s
     else if (authorityLost.contains(e) or authorityLost.contains(r.owner))
       { ...clear,parent:"retired",signal:interrupted(s.signal) }
     else if (e=="restart") { ...clear,parent:"gone",signal:interrupted(s.signal) }
-    // 只比较当前与最近一次启动的引导。同一启动结束后的多次重启共用一个新符号，每次都撤销无持有者证据。
+
     else if (e=="bootChanged")
       { ...clear,boot:s.launch+1,parent:"gone",signal:"",
         phase:if (noHost.contains(s.phase)) s.phase else if (s.existing) "stopped" else "newHold" }
@@ -102,7 +102,7 @@ module nativeRecovery {
       if (r.id==spawned(s) and r.owner=="owned" and liveWorker(r)) { ...s,id:r.id,probe:"live" } else clear
     else if (e=="release" and s.phase=="reserved" and s.parent=="spawned" and s.probe=="live")
       if (live) { ...clear,phase:"preBind",parent:"gone" } else clear
-    // reserved 即使已登记也尚未放行，父方消失或派生失败可核销。之后只允许确认原 worker 与组均已退出。
+
     else if (e=="cancel" and s.phase=="reserved" and s.parent=="gone") clear.with("phase","failed")
     else if (e=="workerExit" and s.phase=="reserved" and s.parent=="spawned")
       { ...clear,phase:"failed",parent:"gone" }
@@ -117,7 +117,7 @@ module nativeRecovery {
       if (not(canSignal(s,r))) clear
       else if (e=="commitTerm" and s.signal=="") clear.with("signal","termCommitted")
       else if (e=="stopWorker" and s.signal=="termCommitted") { ...clear,signal:"termSent",terms:s.terms+1 }
-      // 必须是同次 TERM 调用确切返回的 pending。崩溃、回执丢失和另一次探测存活都不能替代。
+
       else if (e=="process_stop_pending" and s.signal=="termSent") clear.with("signal","termPending")
       else if (e=="commitKill" and s.signal=="graceExpired") clear.with("signal","killCommitted")
       else if (e=="forceWorker" and s.signal=="killCommitted") { ...clear,signal:"killSent",kills:s.kills+1 }
@@ -125,7 +125,7 @@ module nativeRecovery {
     }
     else if ((e=="armHost" or e=="armNewHost") and s.phase=="bound")
       if (live) { ...clear,phase:"hostPossible",existing:e=="armHost" } else clear
-    // 包装器可能脱组。close、启动失败、原组消失都不足以证明它没有创建宿主。
+
     else if (e=="wrapperExit" and s.phase=="hostPossible") clear.with("phase","wrapperExit")
     else if (e=="active" and s.phase=="hostPossible")
       if (live) { ...clear,phase:"active",existing:true } else clear
@@ -139,7 +139,7 @@ module nativeRecovery {
     }
     else if (e=="fail" and s.probe=="dead")
       if (s.id==r.id and deadProof(s,r)) { ...clear,phase:"failed",signal:"" } else clear
-    // 历史结论仍须在本次调用核实无持有者。未确认是否创建的新会话不能用重启推断可重放。
+
     else if (e=="absent" and noHost.contains(s.phase)) s.with("absent",true)
     else if (e=="claim" and s.absent and s.launch==1) { ...prepared,launch:2,boot:s.boot }
     else s
@@ -153,7 +153,7 @@ module nativeRecovery {
       else if (e=="groupAtKill") lastRead(s,op,"groupUnknown") else readWorker(s,read)
     workerStep(s,op,if (stale) s.launch-1 else s.launch,sample)
   }
-  // 五分钟只改变提示。尚未核实的启动继续保留，诊断期限不授予停止、认领或重放资格。
+
   pure def childNotice(s:Child,seconds:int):bool =
     seconds>=300 and s.parent!="retired" and s.phase!="none" and s.phase!="active" and not(noHost.contains(s.phase))
   pure def signalLaw(s:Child,e:str,t:Child):bool = {
@@ -227,7 +227,7 @@ module nativeRecovery {
   }
 
   pure def walkChild(s:Child,es:List[str]):Child = es.foldl(s,(v,e)=>child(v,e))
-  // L-M4a-2。公平巡检、存储可用且证据稳定。核验退出与信号完全独立，所有中断点均可据实结清。
+
   pure def childProgress(s:Child):bool = {
     val resumed = child(s,"restart")
     val proof = if (s.phase=="legacy") "legacyDeath" else "exactDeath"
@@ -262,16 +262,16 @@ module nativeRecovery {
     {seen:xs.seen.union(fresh),front:fresh}
   }).seen
 
-  // C10。宿主只持久化本次预约的规范化身份、状态、修订号和起点。工作正文、显示字段、
-  // 无关条目和清单顺序不参与比较。fresh、approval、两次清单间的检查进度均不持久化。
-  // working/blocked 代表唯一同 handle、会话、后台身份且原进程已死的两类有效证据。
-  // 控制器代次/存活状态、主管、实时状态等实质变化使旧修订失效；重新满足条件才重新计时。
-  // original 是 C9 持久化的初问修订号，不能随重启丢弃。approval 仅是当前调用的批准。
+
+
+
+
+
   type Wait = {phase:str,key:str,revision:int,mature:bool,fresh:bool,original:int,approval:int}
   pure val waiting = {phase:"watch",key:"",revision:0,mature:false,fresh:false,original:0,approval:0}
   pure val observations = Set("working","blocked")
   pure val changes = Set("controllerChanged","statusChanged")
-  // 新主管只能提供旧停止的结清证据，不能重新取得对旧预约的停止权限。
+
   pure val withdraw = revoked.union(Set("expired","declined","bootChanged","supervisorChanged","differentTarget","protected"))
   pure val incomplete = Set("unreadable","unknownProcess","currentUnknown","ambiguous","newRecord")
   pure val stallEnded = Set("progress","liveProcess","empty","stopped","done","noSupervisor")
@@ -281,8 +281,8 @@ module nativeRecovery {
   pure def eligible(s:Wait):bool = s.key!="" and s.fresh and s.mature
   pure def offer(s:Wait):bool =
     s.phase=="watch" and eligible(s) and (s.original==0 or s.original==s.revision)
-  // 每起事故只有一份初问。获批号若存在必等于初问号，只有初问与当前观测两个号可比较。
-  // 第三个符号表示异于二者的新修订。即使重启、证据反复变化，也不会重新等于初问号。
+
+
   pure def rotate(s:Wait):int =
     if (s.revision!=1 and s.original!=1) 1 else if (s.revision!=2 and s.original!=2) 2 else 3
   pure def observe(s:Wait,e:str):Wait = {
@@ -300,8 +300,8 @@ module nativeRecovery {
     else if (e=="minute" and s.key!="") s.with("mature",true)
     else if (e=="ask" and offer(s)) s.with("original",s.revision)
     else if (e=="approve" and offer(s)) { ...s,phase:"approved",original:s.revision,approval:s.revision }
-    // 原表单批准后重新读取官方清单。check、arm 各代表一次相同的正面观测。
-    // 后一次还要在提交点同步复核原生记录、主管登记、原表单、成员及停止权限。
+
+
     else if (e=="check" and s.phase=="approved" and s.approval==s.revision and eligible(s)) s.with("phase","first")
     else if (e=="arm" and s.phase=="first" and s.approval==s.revision and eligible(s))
       { ...waiting,phase:"armed" }
@@ -347,9 +347,9 @@ module nativeRecovery {
     {seen:xs.seen.union(fresh),front:fresh}
   }).seen
 
-  // arm 已将精确 recoveryStop.target 写入原生归属。只有该调用能发一次停止；
-  // 即使写完即崩溃，恢复者也只能观察。sends 只统计本次模型运行实际发出的命令。
-  // confirmed 为另有相符 stopReceipt；ordinary 为普通退役；legacy 没有精确目标。
+
+
+
   type Stop = {phase:str,proof:str,epoch:str,records:bool,sends:int,source:str}
   pure val armed = {phase:"armed",proof:"recovery",epoch:"same",records:true,sends:0,source:"binding"}
   pure val recovered = armed.with("phase","pending")
@@ -363,14 +363,14 @@ module nativeRecovery {
   pure val stopEvents = rows.union(uncertain).union(revoked).union(Set("project","projectionFailed","send","ack","lostAck","restart",
     "supervisorChanged","bootChanged","allDead","partialCleanup","cleanup","freshAbsence","claim","claimChild","arm","oldApproval"))
 
-  // empty 是已核验的官方清单无相关项。done 要求唯一匹配的后台项且没有 pid/status 字段。
-  // noSupervisor 仅指明确核验管理器不在，读取失败、格式不完整等走 unreadable。
-  // 跨代只放宽已提交恢复停止的历史 done。普通回执的同主管、同引导约束保持不变。
+
+
+
   pure def terminal(proof:str,epoch:str,row:str):bool =
     proof!="conflict" and (row=="empty" or row=="stopped" or
       (row=="noSupervisor" and recoveryTargets.contains(proof)) or
       (row=="done" and (recoveryTargets.contains(proof) or (proof=="ordinary" and epoch=="same"))))
-  // Linux 的真实 boot_id 变化只证明旧引导进程退出。所有平台都必须核验本次引导中的新记录。
+
   pure def exited(platform:str,epoch:str,original:str,current:str):bool =
     current=="dead" and (original=="dead" or (platform=="linux" and epoch=="reboot"))
   pure def finished(s:Stop):bool = Set("retired","clear","claimed").contains(s.phase)
@@ -379,15 +379,15 @@ module nativeRecovery {
     if (s.phase=="detached" or s.phase=="claimed") s
     else if (revoked.contains(e)) s.with("phase","detached")
     else if (finished(s)) {
-      // 保留原会话的启动来源、命令与登录目录。两个启动入口的预期归属都切换为「文件不存在」。
-      // 清理本身不发起恢复。新认领须重验没有其他持有者、成员和启动权限仍有效。
+
+
       if (e=="freshAbsence" and s.source=="saved" and s.proof=="none") s.with("phase","clear")
       else if ((e=="claim" or e=="claimChild") and s.phase=="clear") s.with("phase","claimed")
       else if (e=="restart" or e=="supervisorChanged" or e=="bootChanged" or uncertain.contains(e))
         s.with("phase","retired")
       else s
     }
-    // 原生目标是提交事实，托管事件只投影这份事实。写库失败也不重新请求批准或补发。
+
     else if (e=="project" and s.phase=="armed") s.with("phase","submitted")
     else if (e=="send" and s.phase=="submitted") { ...s,phase:"inFlight",sends:s.sends+1 }
     else if (e=="ack" and s.phase=="inFlight") pending.with("proof","confirmed")
@@ -395,7 +395,7 @@ module nativeRecovery {
     else if (e=="bootChanged") pending.with("epoch","reboot")
     else if (e=="supervisorChanged") pending.with("epoch",if (s.epoch=="reboot") "reboot" else "replaced")
     else if (s.phase=="armed" or s.phase=="submitted" or s.phase=="inFlight") s
-    // 同一次核验的两份清单必须来自同一个当前主管。中途换代、重启或记录集合变化均重新开始。
+
     else if (rows.contains(e)) {
       if (not(terminal(s.proof,s.epoch,e))) pending
       else if (e=="noSupervisor") s.with("phase",if (s.phase=="missingDead") "verified" else "missingFirst")
@@ -403,7 +403,7 @@ module nativeRecovery {
     }
     else if (e=="allDead" and s.phase=="first") s.with("phase","dead")
     else if (e=="allDead" and s.phase=="missingFirst") s.with("phase","missingDead")
-    // 清理顺序是先退役已核实的原进程记录，最后撤销同一份原生归属。中断后保留目标、重新核验。
+
     else if (e=="partialCleanup" and s.phase=="verified") pending.with("records",false)
     else if (e=="cleanup" and s.phase=="verified") { ...s,phase:"retired",records:false,proof:"none",source:"saved" }
     else s
@@ -443,8 +443,8 @@ module nativeRecovery {
       (s.proof=="conflict") implies (t.proof=="conflict" and t.records and t.sends==0),
     }
   }
-  // L-M4a-4。主管可在重试前更换，且可在只清了一部分记录时崩溃。
-  // 公平巡检、存储可用、当前主管和归属稳定且每次均有终态/死证后，四个观察与清理步骤内结清。
+
+
   pure def stopProgress(s:Stop,row:str):bool = {
     val start = if (s.phase=="inFlight") reconcile(s,"lostAck")
       else if (s.phase=="pending") s else reconcile(s,"restart")
@@ -463,14 +463,14 @@ module nativeRecovery {
     {seen:xs.seen.union(fresh),front:fresh}
   }).seen
 
-  // 能力探测只选择入口，不授予替代未决宿主的权限。显式交还须属于同一会话且没有创建预约。
-  // 每次认领前还须核实旧持有者退出；跨引导的无句柄恢复意图由管理器另行核对。
+
+
   pure def maySwitch(mode:str,native:str,worker:str,absent:bool):bool =
     if (not(absent)) false
     else if (mode=="native") worker=="none" and native=="none"
     else (native=="none" or native=="handback") and (worker=="none" or worker=="failed")
 
-  // 两种宿主互斥。表单通过最终检查后，唯一的后继是已有持久目标的观察流程。
+
   type Model = {platform:str,membership:str,worker:Child,wait:Wait,stop:Stop}
   pure def open(platform:str,membership:str,owned:bool,path:str):Model = {
     val empty = {platform:platform,membership:membership,
@@ -509,7 +509,7 @@ module nativeRecovery {
   action take(e:str):bool = all { state'=advance(state,e),event'=e }
   action step = { nondet e = events.oneOf() take(e) }
 
-  // 有限闭包逐边检查，另枚举构造证据的输入。前沿达到不动点以后才接受检查结果。
+
   run childClosureTest = init.expect(nextChildren(children).subseteq(children) and
     children.forall(s=>childProgress(s) and childEvents.forall(e=>childLaw(s,e))) and
     Set("reserved","preBind","bound","revoking","hostPossible","wrapperExit","newHold","active","failed","stopped")
@@ -531,13 +531,13 @@ module nativeRecovery {
       }
     }))))
   })
-  // 正面探测后直到最后持锁提交前，仍可能换代、转交、缺失记录或读不到进程组。
+
   run workerCommitTest = init.expect({
     val commits = signalOps.union(Set("remember","release","bind","armHost","armNewHost","overdue","active","adopt","fail","grace5"))
     val probes = signalOps.union(Set("release","overdue","fail"))
     children.forall(s=>commits.forall(op=>{
       val ok = child(s,op)
-      // 只在本可提交的边上替换最后一读。转交后永不恢复权限，其他失败须丢弃已读证据。
+
       (ok.phase!=s.phase or ok.id!=s.id or ok.signal!=s.signal) implies childDoubt.forall(e=>{
         val t = workerStep(s,op,s.launch,lastRead(s,op,e))
         all {
@@ -550,7 +550,7 @@ module nativeRecovery {
     }))
   })
   run legacyIdentityTest = init.expect({
-    // 旧文件的第一读可命中任一同次启动的确切记录。第二读必须仍指向它，即使两者都已退出。
+
     val ids = changedId.union(Set("legacyDeath")).map(e=>readWorker(legacy,e).id)
     val dead = readWorker(legacy,"legacyDeath")
     ids.forall(first=>ids.forall(last=>{

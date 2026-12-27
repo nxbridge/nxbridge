@@ -29,6 +29,7 @@ test('房间协作时钟与 Quint 一致 '+scenario,t=>{
     switch(event){
       case'init':break;
       case'work5':if(offline)t.mock.timers.tick(5*minute);else work(x,5);break;
+      case'sleep':t.mock.timers.tick(5*minute);coop.observe(x);break;
       case'pause':store.rooms.setPaused(room.id,true);coop.changed(x);break;
       case'restart':offline=true;coop.restarted();break;
       case'ready':offline=false;store.rooms.setPaused(room.id,false);coop.changed(x);break;

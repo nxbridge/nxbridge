@@ -167,13 +167,14 @@ test('用户房间 Codex 订阅逐帧对照 Quint '+name,async t=>{
       case 'init':break;
       case 'poll':case 'selector':case 'exit':await begin(event);break;
       case 'busy':case 'waiting':case 'idle':case 'unloaded':case 'unverified':case 'missing':await finish(event);break;
-      case 'nativeReady':case 'nativeWaiting':{
+      case 'nativeReady':case 'nativeWaiting':case 'nativeBusy':{
 
         codex['discoverThread']=async()=>{};
         broker['observeActiveCodex']=async()=>{};
-        const status=event==='nativeWaiting'?{type:'active',activeFlags:['waitingForApproval']}:{type:'idle'};
+        const status=event==='nativeWaiting'?{type:'active',activeFlags:['waitingForApproval']}:
+          {type:event==='nativeBusy'?'active':'idle'};
         codex['notify'](endpoint.address,{method:'thread/status/changed',params:{threadId:x.sessionId,status}},undefined,endpoint);
-        assert.equal(store.peer(x.id).state,event==='nativeWaiting'?'needsHuman':'ready',where);
+        assert.equal(store.peer(x.id).state,event==='nativeWaiting'?'needsHuman':event==='nativeBusy'?'busy':'ready',where);
         break;
       }
       case 'opening':{
@@ -199,7 +200,7 @@ test('用户房间 Codex 订阅逐帧对照 Quint '+name,async t=>{
         break;
       }
       case 'sending':assert.ok(ledger.claim(copy(active),endpoint.epoch),where);break;
-      case 'runtimeQueued':assert.ok(ledger.transition(copy(active),'runtimeQueued'),where);break;
+      case 'runtimeQueued':case 'held':assert.ok(ledger.transition(copy(active),event),where);break;
       case 'unknown':{
         const original=copy(send());
         assert.ok(ledger.claim(original,endpoint.epoch),where);

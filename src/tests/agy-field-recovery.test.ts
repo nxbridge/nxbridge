@@ -3,6 +3,7 @@ import {chmodSync,copyFileSync,mkdirSync,readFileSync,writeFileSync} from 'node:
 import path from 'node:path';
 import test from 'node:test';
 import {Broker,type Adapters} from '../broker/coordinator.js';
+import {currentTerminalNotices} from '../broker/health/group-health-notices.js';
 import {AgyAdapter} from '../hosts/agy/adapter.js';
 import {runAgyHook} from '../integration/hooks/agy-hook.js';
 import {AgyRuntimeRecords} from '../hosts/agy/runtime-record.js';
@@ -19,6 +20,55 @@ import {formatStatus,formatGlobalStatus} from '../integration/mcp/presentation.j
 import {registration} from './support/registration.js';
 import {FakeAdapter} from './support/fake-adapter.js';
 import {fixture,restartFixture,until} from './support/agy-field.js';
+import {modelTraces} from './support/model-traces.js';
+
+test('Gemini 重试同一启动冲突时沿用告警编号，恢复后只提交一次排队原文',async t=>{
+  const f=fixture(t),records=new AgyRuntimeRecords(f.home),memberId=f.target.id,roomId=f.room.id;
+  const scope={roomId,memberId,membershipId:f.store.rooms.membership(roomId,memberId)!.id};
+  const peer=f.store.updatePeer(memberId,{sessionId:'saved-field-session'});
+  const record={version:1 as const,scope,generation:'old',cwd:f.home,executable:process.execPath,phase:'closed' as const,sessionId:peer.sessionId!};
+  records.set({...record,cwd:path.join(f.home,'other')});
+  const message=f.send();
+  const sender=f.store.updatePeer(f.sender.id,{state:'ready'});
+  const now=Date.now;let elapsed=0;
+  t.mock.method(Date,'now',()=>now()+elapsed);
+  const poll=async()=>{f.runtime.poll();await until(()=>f.runtime.handoffReady());};
+  await poll();
+  assert.equal(f.status().code,'agy_open_conflict');
+  const reads=t.mock.method(f.adapter,'ownedSession');
+  const first=f.status().turnFailure!.at;
+  const alert=()=>{
+    f.broker['runtimeHealth'].refreshRoomNotices();
+    return f.broker.deliveryHealth.peek(roomId,sender.id,false,n=>n.kind?.endsWith(':turn_failed')===true)[0];
+  };
+  elapsed+=31000;
+  await poll();
+  assert.equal(reads.mock.callCount(),0,'退避期不读取持有者记录');
+  const notice=alert()!;
+  assert.match(notice.message,/could not open the session/);
+  assert.match(currentTerminalNotices(f.store,sender,roomId,f.store.rooms.membership(roomId,sender.id)!.id)
+    .get(notice.id)!.body,/could not open the session.*Do not resend/);
+  const claim=f.broker.deliveryHealth.prepare(roomId,sender.id,notice.id,notice.scope)!;
+  f.broker.deliveryHealth.outcome(roomId,sender.id,claim.id,'submitted');
+  const endpoint=f.store.endpoint(sender.id)!;
+  f.store.deactivate(sender.id,endpoint.epoch);
+  f.store.saveEndpoint({...endpoint,epoch:'reconnected'});
+  elapsed+=601000;
+  await poll();
+  assert.ok(f.status().turnFailure!.at>first);
+  elapsed+=31000;
+  assert.equal(alert(),undefined,'同一原会话重连后不重复唤醒');
+  assert.equal(f.store.rooms.deliveryFor(message.id,memberId)?.attempts,0);
+  records.set(record);f.due();await poll();
+  assert.equal(f.status().turnFailure,undefined);
+  assert.equal(alert(),undefined);
+  assert.deepEqual(f.messages().filter(row=>['session/new','session/resume','session/prompt'].includes(row.method)).map(row=>row.method),
+    ['session/resume','session/prompt']);
+  const key='agyRoomStatus:'+memberId;
+  f.store.setSetting(key,{...f.store.setting(key) as object,turnFailure:{phase:'turn',turnId:'next-turn',at:Date.now(),code:'agy_disconnected',partial:false}});
+  elapsed+=31000;
+  assert.match(alert()!.message,/Turn next-turn failed/);
+});
 
 test('Gemini 打开期间登记了另一个端点，迟到的回执不能停用它或领取来信',async t=>{
   const f=fixture(t,'controlled'),message=f.send();
@@ -245,13 +295,9 @@ test('AGY 繁忙时的用户 on 持久保存，协调器重启后只恢复原会
   assert.equal(f.store.rooms.deliveryFor(first.id,f.target.id)?.attempts,1);
 });
 
-interface OpeningStep {
-  event:string;
-  state:{phase:string;member:string;sid:string;retried:boolean;sends:number;unknown:boolean};
-}
-const openingTraces=JSON.parse(readFileSync(new URL('../../verification/opening/traces.json',import.meta.url),'utf8')).runs as Record<string,OpeningStep[]>;
+interface OpeningState {phase:string;member:string;sid:string;retried:boolean;sends:number;unknown:boolean}
 
-for(const [name,trace] of Object.entries(openingTraces))test('Gemini 创建轨迹回放 '+name,async t=>{
+for(const [name,trace] of modelTraces<OpeningState>('opening'))test('Gemini 创建轨迹回放 '+name,async t=>{
   const f=fixture(t,'controlled'),{store,room,target}=f;
   let {runtime,adapter,broker}=f;
 

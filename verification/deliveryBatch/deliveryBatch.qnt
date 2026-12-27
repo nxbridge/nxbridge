@@ -1,5 +1,5 @@
-// 原文 A、B 属于同一个收件资格，另一位成员可以在同一锚点独立领取 A。
-// 将宿主解析出的证据映射到原文位置，再穷举账本在这些输入下的闭包。
+
+
 module deliveryBatch {
   pure val channels = Set("codex","hook","claude","legacy","agy")
   pure val routes = Set("active","rebound","rotated","rejoined")
@@ -23,7 +23,7 @@ module deliveryBatch {
       else if (e == "duplicate") ["common","common"] else if (e == "ambiguous") ["common","B"]
       else if (e == "tooShort") ["tiny","B"] else if (e == "short") ["a","b"] else ["A","B"]
   }
-  // 两个 UUID 共用前八位。a、b 分别表示足够长且只命中一条原文的短编号。
+
   pure def matches(id: str): Set[str] =
     if (id == "common") Set("A","B") else if (id == "tiny") Set()
     else if (id == "a") Set("A") else if (id == "b") Set("B") else Set(id)
@@ -31,7 +31,7 @@ module deliveryBatch {
     matches(ids[0]) == Set("A") and matches(ids[1]) == Set("B")
   pure def scope(c: str, route: str, durable: bool, f: Frame): str = {
     val current = route == "active" and f.epoch == "E" and f.binding == "L"
-    // Claude 文件巡检仍须持有签发绑定。Codex、Gemini 同会话历史可证明旧尝试。
+
     if (f.member != "M" or route == "rejoined" or f.session != "S" or f.host != host(c)
         or f.kind != c or f.token != "T1" or f.anchor != "A") "none"
     else if ((not(durable) or f.host == "claude") and not(current)) "none"
@@ -54,8 +54,8 @@ module deliveryBatch {
     else hit == "both"
   }
 
-  // token 表示当前仍可验收的签发记录，attempt 是 B 的领取次数。
-  // 已出线的原文只能等证据，明确整批未出线才撤销 T1 并重新开放领取。
+
+
   type Ledger = { first: str, second: str, other: str, token: str, attempt: int }
   pure val initial = { first: "sending", second: "sending", other: "accepted", token: "T1", attempt: 1 }
   pure val effects = Set("none","A","B","both","claimOther","readOther","readFirst","lost",
@@ -68,10 +68,10 @@ module deliveryBatch {
     else if (e == "readFirst") s.with("first","contextObserved")
     else if (e == "lost") { ...s, first: lost(s.first), second: lost(s.second) }
     else if (e == "queueSecond" and s.token == "T1" and s.second == "sending") s.with("second","runtimeQueued")
-    // 到达的回调与已登记的宿主状态冲突时，原令牌仍需结清其余未决原文。
+
     else if (Set("cancel","unsent").contains(e) and s.token == "T1" and s.second == "runtimeQueued")
       s.with("first",lost(s.first))
-    // 写前同期可单独读过某条原文。已读事实保留，撤销只退还仍在发送的尝试。
+
     else if (Set("cancel","unsent").contains(e) and s.token == "T1" and s.first != "unknown" and s.second != "unknown")
       { ...s, first: rollback(s.first), second: rollback(s.second), token: "none",
         attempt: if (e == "cancel" and s.second == "sending") 0 else 1 }

@@ -90,7 +90,7 @@ interface HealthHooks {
  refreshHookTrust(peer:Peer):void;
  runtimeProbeFailed(id:string):void;
  agyDeliveryTurn?(peer:Peer,endpoint:Endpoint):DeliveryTurnEvidence|undefined;
- agyHealth?(peer:Peer):TurnHealth|undefined;
+ agyHealth?(peer:Peer,membershipId:string):TurnHealth|undefined;
  codexImages?():Pick<RoomImages,'codexExposure'|'rejectExposed'|'pendingCodexLogs'>|undefined;
  codexTurnRead?(peer:Peer,endpoint:Endpoint,turnId:string):void;
  roomPickup?(peer:Peer):IntegrationEvidence['pickup'];
@@ -471,7 +471,7 @@ export class BrokerHealthCoordinator {
         const peer=store.peer(id);
         if(degraded)this.services.deliveryHealth.enqueue(pair.id,id,{id:degraded.id,source:'broker_degraded',kind:'broker_degraded',wake:false,state:'pending',scope:this.noticeScope(pair,peer),message:stageDiagnosis(stages).en+' No action needed. Do not replay messages.'});
         if(peer.host==='codex'){this.hooks.refreshHookTrust(peer);this.checkMcpCleanup(peer);}
-        const health=this.peerHealth(peer,'notice');
+        const health=this.peerHealth(peer,'notice',undefined,site==='periodic_pump'?id=>this.observedClaudeChild(id):undefined);
         if(site==='periodic_pump'){this.commitConditions(peer,health);this.workChanged(id);}
       if(peer.host==='claude')this.hooks.providerPauses?.observeClaude(peer,store.endpoint(peer.id),health);
         this.services.communicationTips.cooperation.observe(peer);
@@ -544,7 +544,7 @@ export class BrokerHealthCoordinator {
         const peer=store.peer(member.peerId);
         if(this.hooks.startupPending?.(peer.id))continue;
         if(!recheck&&peer.host==='codex'){this.hooks.refreshHookTrust(peer);this.checkMcpCleanup(peer);}
-        const endpoint=store.endpoint(peer.id),health=peer.host==='agy'?this.hooks.agyHealth?.(peer):
+        const endpoint=store.endpoint(peer.id),health=peer.host==='agy'?this.hooks.agyHealth?.(peer,member.id):
           this.peerHealth(peer,'notice',undefined,readChild,{endpoint});
         if(!recheck){this.commitConditions(peer,health);this.workChanged(peer.id);}
         if(!recheck&&peer.host==='claude')this.hooks.providerPauses?.observeClaude(peer,endpoint,health);
@@ -711,7 +711,7 @@ export class BrokerHealthCoordinator {
   peerHealth(peer:Peer,mode:HealthMode=false,loginAttempts?:Map<string,LoginAttempt>,
     readChild?:(id:string)=>ClaudeChildRecord|undefined,observed?:{endpoint:Endpoint|undefined}):TurnHealth|undefined{
       if(!this.hooks.enabled(peer.id))return;
-      const child=peer.host==='claude'?(readChild?readChild(peer.id):peer.state==='offline'?this.observedClaudeChild(peer.id):claudeChild(this.environment.home,peer.id)):undefined;
+      const child=peer.host==='claude'?(readChild?readChild(peer.id):peer.state==='offline'||mode==='cooperation'?this.observedClaudeChild(peer.id):claudeChild(this.environment.home,peer.id)):undefined;
       const worker=child&&this.claudeHealth(peer,child);
       let health=worker;
       if(!health){
@@ -938,17 +938,25 @@ export class BrokerHealthCoordinator {
         currentPeer.sessionId!==peer.sessionId||current.epoch!==endpoint.epoch||current.bindingEpoch!==endpoint.bindingEpoch||
         current.mode!==endpoint.mode||current.address!==endpoint.address||
         current.pid!==endpoint.pid||current.procStart!==endpoint.procStart||current.runtimeId!==endpoint.runtimeId)return;
-      if(profile.checkpoint)store.setSetting(key,profile.checkpoint);
-      if(profile.verifiedCheckpoint)store.setSetting(verifiedKey,profile.verifiedCheckpoint);
-      if(profile.runtime){
-        const observed=runtimeProfile(currentPeer,profile.runtime);
-        if(!mode||observed.model!==currentPeer.model||observed.effort!==currentPeer.effort)store.updatePeer(peer.id,observed);
-      }
-      if(endpoint.mode!=='app-server'&&profile.compaction)this.services.communicationTips.cooperation.compacted(peer,profile.compaction.id,profile.compaction.at);
-      if(profile.usage)this.services.communicationTips.cooperation.usage(peer,{tokens:profile.usage.inputTokens,at:profile.usage.at});
-      const evidence=profile.verifiedSettings&&codexSettingsEvidence(profile.verifiedSettings);
-      if(evidence){const observed=observeCodexPermission(current,peer.sessionId,evidence,'native-rollout');store.saveEndpoint(observed);store.updatePeer(peer.id,{permission:daemonPermission(observed.codexPermission??{})});}
-      if(profile.runtime)store.observeRuntimeModel(currentPeer,profile.runtime.model);
+
+      store.transaction(()=>{
+        if(profile.checkpoint)store.setSetting(key,profile.checkpoint);
+        if(profile.verifiedCheckpoint)store.setSetting(verifiedKey,profile.verifiedCheckpoint);
+        if(profile.runtime){
+          const observed=runtimeProfile(currentPeer,profile.runtime);
+          if(!mode||observed.model!==currentPeer.model||observed.effort!==currentPeer.effort)store.updatePeer(peer.id,observed);
+        }
+        if(endpoint.mode!=='app-server'&&profile.compaction)this.services.communicationTips.cooperation.compacted(peer,profile.compaction.id,profile.compaction.at);
+        if(profile.usage)this.services.communicationTips.cooperation.usage(peer,{tokens:profile.usage.inputTokens,at:profile.usage.at});
+        const evidence=profile.verifiedSettings&&codexSettingsEvidence(profile.verifiedSettings);
+        if(evidence){
+          const observed=observeCodexPermission(current,peer.sessionId,evidence,'native-rollout');
+          store.saveEndpoint(observed);
+          const permission=daemonPermission(observed.codexPermission??{});
+          if(permission!==currentPeer.permission)store.updatePeer(peer.id,{permission});
+        }
+        if(profile.runtime)store.observeRuntimeModel(currentPeer,profile.runtime.model);
+      },true);
       if(profile.verifiedSettings&&this.services.foregroundHealth.reconcile(currentPeer,profile.turn)==='paused')this.services.questions.cancelPeer(peer.id);
     }
 

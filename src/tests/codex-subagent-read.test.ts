@@ -50,7 +50,9 @@ function fixture(t:TestContext){
   return{file,append,completion,read,readSampled,continuation,batch,inTurn};
 }
 
-interface ChildReadFrame {phase:string;open:boolean;continued:boolean}
+interface ChildReadFrame {
+  phase:string;open:boolean;sameTurn:boolean;continued:boolean;unchecked:boolean;hint:'none'|'possible'|'current'|'other';
+}
 for(const [name,frames] of modelTraces<ChildReadFrame>('childRead'))test('Quint 子代理原生结果逐帧核验 '+name,async t=>{
   for(const incremental of [true,false]){
     const f=fixture(t),child=f.completion('child-turn',true),pending=[child];
@@ -80,10 +82,14 @@ for(const [name,frames] of modelTraces<ChildReadFrame>('childRead'))test('Quint 
       if(!incremental&&index<frames.length-1)continue;
       const proof=await f.continuation(...pending),where=[incremental?'追加':'冷读',index,step].join(' ');
       assert.ok(codexSubagentProofCurrent(proof,f.file),where);
-      assert.equal(proof.openTurnId,state.open?turn:undefined,where);
+      assert.equal(proof.openTurnId,state.open?(state.hint==='other'?last:turn):undefined,where);
+      assert.equal(proof.unchecked?.has(child.key)??false,state.unchecked,where);
       assert.equal(codexSubagentDurable(proof,child.key),['read','pending','compacted'].includes(state.phase),where);
       assert.deepEqual(proof.read,new Set(state.phase==='read'?[child.key]:[]),where);
-      assert.deepEqual(proof.continued,new Set(state.continued?[child.key]:[]),where);
+
+      const prior=frames[index-1]?.state;
+      const continued=step==='tool'&&prior?prior.continued||prior.sameTurn:state.continued;
+      assert.deepEqual(proof.continued,new Set(continued?[child.key]:[]),where);
     }
   }
 });

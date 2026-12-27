@@ -1,6 +1,6 @@
-// 同一托管会话的连续接管。A/B/C 是仍被重启档案引用的三个可区分权限快照。
-// 原生证据按会话、文件、项目范围和偏移连续。用户操作资格另按配对或房间成员隔离。
-// path 是规格侧的历史，在闭窗时独立累计，不能用它实现 accepted 的更新。
+
+
+
 module takeoverPermissionChain {
   type Chain = {phase:str,native:str,opened:str,origin:str,offered:str,intent:str,effect:str,detached:bool,scopeChanged:bool,
     previous:Set[str],latest:str,path:Set[str]}
@@ -19,9 +19,9 @@ module takeoverPermissionChain {
   pure def retired(s:Chain):bool = Set("retired","retiredOpen").contains(s.phase)
   pure def foreground(s:Chain):bool = Set("open","blind","overlap","retiredOpen").contains(s.phase)
   pure def fresh(policy:str):Chain = { ...initial,native:policy }
-  // native 是宿主真实权限，允许已发帧请求在新窗口中或关窗后才生效。
-  // armed 尚可取消，pending 仍可能生效，spent 不再发帧但未取得顺序证明，ordered 等待新鲜核对。
-  // crossed 表示新窗口在原请求排空后取得了独立基线。暂缓可晚些结清，不能覆盖新选择。
+
+
+
   pure def held(s:Chain):bool = s.intent!=""
   pure def busy(s:Chain):bool = Set("open","closing","overlap","unresolved").contains(s.phase) or (retired(s) and held(s))
   pure def original(s:Chain):bool = held(s) and s.intent!="crossed" and not(retired(s))
@@ -34,8 +34,8 @@ module takeoverPermissionChain {
     if (s.scopeChanged) { ...s,previous:Set(),latest:"" }
     else { ...s,previous:earlier,latest:if (earlier.size()>0) s.native else "" }
   }
-  // 新窗口确实取得了同一历史、非倒退偏移的开窗实况，它也能补齐前一个未读闭窗。
-  // 即使原资格已经撤销，仍要结清旧成员的保留引用，但新选择只能从本窗口的实况起算。
+
+
   pure def begin(s:Chain):Chain = {
     val t = if (s.phase=="closing") accept(s) else s
     val origin = if (s.origin=="" or s.scopeChanged) s.native else s.origin
@@ -48,8 +48,8 @@ module takeoverPermissionChain {
     val offer = not(s.detached) and s.origin!=s.native
     { ...t,phase:"idle",opened:"",detached:false,origin:if (offer) s.origin else "",offered:if (offer) s.native else "" }
   }
-  // 只用于同一原生线程已排空且当前实况已核实的边界。跨窗期间发生的变化无法仅凭终值归因。
-  // 新实况不符时，不能沿用旧的重启授权。仍相同时保留之前的证据。
+
+
   pure def checked(s:Chain):Chain = {
     if (s.phase=="unresolved") {
       if (s.native!=s.latest) resetHistory(s,s.native) else { ...s,phase:"idle",detached:false }
@@ -61,18 +61,18 @@ module takeoverPermissionChain {
   }
   pure def interrupted(s:Chain):Chain =
     if (s.effect=="armed" or s.effect=="ordered") s.with("effect","spent") else s
-  // 换会话时封存原链。新会话从自己的初态和基线起算，旧效果只剩下核对义务。
+
   pure def isolate(s:Chain):Chain = {
     val keep = held(s) and s.effect!="armed"
     { ...initial,phase:if (keep and foreground(s)) "retiredOpen" else "retired",native:"",
       detached:keep,intent:if (keep) "isolated" else "",effect:if (keep) "spent" else "" }
   }
-  // 确死不能反推出落盘结果。排空前已开窗的基线不能再用，独立的新窗口则保持原样。
+
   pure def discharge(s:Chain):Chain =
     if (retired(s)) clearIntent(s).with("detached",false)
     else if (original(s)) fresh(s.native).with("phase",if (foreground(s)) "blind" else "idle")
     else clearIntent(s)
-  // 先开窗后排空与先排空后开窗严格分开。前者即使最终恰好是原值，也没有用户修改的证据。
+
   pure def duringIntent(s:Chain,e:str):Chain =
     if (e=="send" and s.effect=="armed") s.with("effect","pending")
     else if (e=="nativeApplied" and s.effect=="pending") { ...s,native:s.intent,effect:"spent" }
@@ -109,15 +109,15 @@ module takeoverPermissionChain {
       effect:if (s.effect=="armed") "spent" else s.effect }
     else if (original(s)) duringIntent(s,e)
     else if (e=="keep" and pending(s)) { ...s,origin:"",offered:"" }
-    // 写前将 choice 移到 inFlight。不可再把未回答时的最早原值带入下一次接管。
+
     else if (e=="writeAhead" and pending(s) and not(s.scopeChanged or held(s)))
       { ...s,intent:s.origin,effect:"armed",origin:"",offered:"" }
     else if (s.intent=="crossed" and s.effect=="ordered" and not(foreground(s)) and e=="freshRead") clearIntent(s)
     else if (openings.contains(e) and s.phase!="open") begin(s)
-    // 已经或可能启动但无权限基线，租约仍有效，不能继承上次选择权限或用上次闭窗补造基线。
+
     else if (e=="untracked" and s.phase!="open") { ...resetHistory(interrupted(s),s.native),phase:"blind" }
-    // 同一历史中目录或工作根已变，仍可对照本次开窗差异，但不能自动恢复或桥接重启档案。
-    // 这与读到了别的文件、倒退偏移不同。后两种不是当前闭窗的有效证明。
+
+
     else if (e=="newScope" and s.phase=="open")
       { ...s,scopeChanged:true,origin:if (s.detached) "" else s.opened,offered:"",previous:Set(),latest:"",path:Set() }
     else if (e=="newScope" and s.phase!="open") begin(resetHistory(s,s.native))
@@ -130,7 +130,7 @@ module takeoverPermissionChain {
     else if (e=="read" and s.phase=="closing") observe(s)
     else s
 
-  // settled 是原资格的 recordSettlement 作用，和可供重启核验的 previous 独立。
+
   pure def settled(s:Chain,t:Chain):bool = s.detached and
     ((s.phase=="closing" and t.phase!="closing") or
       (Set("overlap","unresolved").contains(s.phase) and not(Set("overlap","unresolved").contains(t.phase) or retired(t))) or
@@ -195,7 +195,7 @@ module takeoverPermissionChain {
       (e=="keep" and pending(s)) implies (not(pending(t)) and t.previous==s.previous and t.latest==s.latest),
     }
   }
-  // 假定窗口最终关闭、同代顺序证明可得且能取得新鲜实况。即使中断，原意图也能只读结清。
+
   pure def progress(s:Chain):bool = {
     val closed = if (foreground(s)) advance(s,"closeA") else s
     val ordered = advance(advance(closed,"restart"),"oldIntentProof")

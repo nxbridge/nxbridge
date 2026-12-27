@@ -56,7 +56,7 @@ function clearHookFailure(value:IntegrationEvidence):void{
 }
 
 
-export interface PairIssue {kind:string;message:string;factKey?:string;terminal?:boolean;firstSeenAt?:number;asOf?:number;tier?:1|2|3|4;settleMs?:number;codexImage?:'native'|'paused'}
+export interface PairIssue {kind:string;message:string;factKey?:string;terminal?:boolean;firstSeenAt?:number;asOf?:number;tier?:1|2|3|4;settleMs?:number;codexImage?:'native'|'paused';openingFailure?:true}
 
 const FACT_KINDS=new Set(['turn_failed','provider_retry','continuation_failed','pickup_exhausted','subagent_completion_held','hooks_refresh_pending','hooks_idle_hint']);
 export function idleHintText(issue:PairIssue):string{
@@ -145,6 +145,15 @@ function withHookIssues(issues:PairIssue[],hooks:PairIssue[]):PairIssue[]{
   if(!hooks.length)return issues;
   return [...issues.filter(issue=>!hooks.some(extra=>extra.kind===issue.kind||extra.kind==='hooks_refresh_pending'&&issue.kind==='hooks_restart_required')),...hooks];
 }
+
+function failedTurnIssue(peer:Peer,health:TurnHealth):PairIssue{
+  const codexImage=peer.host==='codex'&&health.imageRejection?(health.bridgeImagesPaused?'paused':'native'):undefined;
+  const reason=codexImage?'model service rejected image input':failureCause(health);
+  const what=health.openingFailure?'session open':'turn '+health.turnId;
+  return{kind:'turn_failed',message:peer.host+' '+what+' failed'+(reason?': '+reason:''),
+    factKey:JSON.stringify([peer.id,health.turnId]),terminal:true,...(codexImage?{codexImage}:{}),
+    ...(health.openingFailure?{openingFailure:true}:{})};
+}
 export function pairIssues(value:PairObservation):PairIssue[]{
   const {peer,endpoint,now,health,integration}=value,issues:PairIssue[]=[],add=(kind:string,message:string,factKey?:string,terminal?:boolean)=>issues.push({kind,message,...(factKey!==undefined?{factKey}:{}),...(terminal?{terminal}:{})});
   if(!value.pair.archived&&peer.launchFailure){
@@ -156,10 +165,7 @@ export function pairIssues(value:PairObservation):PairIssue[]{
 
   const failedTurn=()=>{
     if(health?.state!=='failed'||value.questionPending)return;
-    const codexImage=peer.host==='codex'&&health.imageRejection?(health.bridgeImagesPaused?'paused':'native'):undefined;
-    const reason=codexImage?'model service rejected image input':failureCause(health);
-    issues.push({kind:'turn_failed',message:`${peer.host} turn ${health.turnId} failed${reason?': '+reason:''}`,
-      factKey:JSON.stringify([peer.id,health.turnId]),terminal:true,...(codexImage?{codexImage}:{})});
+    issues.push(failedTurnIssue(peer,health));
   };
   if(value.pair.archived||endpoint?.pendingContext)return issues;
 
@@ -334,7 +340,7 @@ export class PairAnomalies {
     const hooks=codex?this.hookIssues?.(peer)??[]:[];
     const cleanup=codex?readMcpCleanup(store,peer):undefined;
     if(peer.host==='agy'&&health?.state==='failed'&&!issues.some(issue=>issue.kind==='turn_failed'))
-      issues.push({kind:'turn_failed',factKey:health.turnId,message:peer.name+' (agy) turn failed: '+(health.error??'unknown'),terminal:true});
+      issues.push(failedTurnIssue(peer,health));
     return [...withHookIssues(issues,hooks),...(cleanup?.survivors.length?[{kind:'mcp_cleanup_incomplete',message:mcpCleanupMessage(cleanup.survivors),tier:1 as const}]:[])];
   }
   async reconcileAtStartup():Promise<void>{

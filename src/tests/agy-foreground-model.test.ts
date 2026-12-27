@@ -118,11 +118,15 @@ function setup(t:TestContext,kind:string){
       messages:messages.map(message_id=>({message_id,message:'原文'})),notices:noticeIds.map(notice_id=>({notice_id,message:'通知'}))};
     if(change==='wrongOrder')packet.messages.reverse();
     const json=JSON.stringify(packet,null,layout==='pretty'?2:undefined);
+    const header='Created At: 1970-01-01T01:00:00+01:00\nCompleted At: 1970-01-01T01:00:01+01:00\n';
     const content=kind==='prompt'?JSON.stringify({room_id:room.id,prompt_batch:token().id,messages:packet.messages}):
       change==='nested'?'{"history":[\n'+json+'\n]}':
+      layout==='savedFile'?header+'The output was large and was saved to: file:///tmp/output':
+      layout==='viewFile'?header+'Showing lines 1-1 of 1\n1: '+json:
+      layout==='timestamped'?header+json:
       layout==='textBlocks'?[{type:'text',text:json.slice(0,31)},{type:'text',text:json.slice(31)}]:json;
     const row=JSON.stringify({type:kind==='prompt'?'USER_INPUT':tool,source:kind==='prompt'?'USER_EXPLICIT':'MODEL',
-      status:'DONE',step_index:4,content});
+      status:'DONE',step_index:change==='laterStep'?5:4,content});
     writeFileSync(file,(change==='truncated'?row.slice(0,-2)+'\n'+row.slice(-2):row)+'\n');
   };
   write();
@@ -239,9 +243,9 @@ function setup(t:TestContext,kind:string){
           issue(event);if(tokens.length!==before)pass=false;
           break;
         }
-        case'oldToken':case'complete':case'nested':case'truncated':case'wrongOrder':write(event);pass=false;break;
+        case'oldToken':case'complete':case'nested':case'truncated':case'wrongOrder':case'laterStep':write(event);pass=false;break;
         case'GENERIC':case'CALL_MCP_TOOL':tool=event;write();pass=false;break;
-        case'textBlocks':case'pretty':layout=event;write();pass=false;break;
+        case'textBlocks':case'pretty':case'timestamped':case'savedFile':case'viewFile':layout=event;write();pass=false;break;
         case'restart':
           await runtime.stop();runtime=create();pass=false;break;
         case'missing':store.deactivate(id,endpoint().epoch);break;

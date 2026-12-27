@@ -1,8 +1,8 @@
-// M5a / A1-a、A1-b、版本迁移。opening 管提交次数，agyReceipt 管 SID 暂存、遗失和显式
-// 重建许可。这里展开它们的「探活 → 预启动 → 提交」边界。每条路径观察同一成员、本地资格和
-// 一个可能不同的历史资格。process 指可核验的 PID、启动代和代次格式，裸 PID 不算证据。
-// fence 是未提交进程的独立隔离事实，不能把它伪装为有归属的运行记录或已关闭的会话。
-// 一次预启动只有身份已落盘才允许发 ACP 请求。进程在这之前退出，或无法核实其身份，都不耗额度。
+
+
+
+
+
 module agyOpening {
   type Record = { generation: int, phase: str, process: bool, sid: str, used: bool, recreated: bool,
     foreground: bool, sameRoot: bool }
@@ -14,11 +14,11 @@ module agyOpening {
   pure val exhausted = { ...previous, phase: "held", used: true }
   pure def closed(r: Record): bool = r.phase == "" or r.phase == "closed"
 
-  // 键用等价类表示，old = sha256([executable,prefix])。兼容只用于恢复诊断与额度归属，
-  // 不替代新启动的映像、配置和真实目录核验。新版键带映像时不能跨映像退回旧键。
-  // candidate 是从本机 PATH 独立发现的入口按当前前缀重算的旧键。resolved 是核验后的目标，
-  // image 只代表经本机独立核实的 expectedNativeImage。entry 区分自动发现、显式原生入口和包装命令。
-  // 无原生映像的包装器只能在无全局插件目录的情况下启动内联 ACP，不能据此核实插件或 PATH 别名。
+
+
+
+
+
   type Launch = { saved: str, current: str, plain: str, options: bool, candidate: str,
     resolved: str, image: str, priorImage: str, entry: str, plugin: bool }
   pure val direct = { saved: "old", current: "old", plain: "old", options: false, candidate: "",
@@ -38,20 +38,20 @@ module agyOpening {
   pure val foreignLink = { ...linked, resolved: "other" }
   pure val unverified = { ...linked, image: "" }
   pure def launchable(k: Launch): bool = k.image != "" or (k.entry == "custom" and not(k.plugin))
-  // 同一入口键的额度独立于插件暂时是否可用。不同键的兼容必须另有映像证明。
-  // 仅自动发现的入口允许核对旧 PATH 别名。显式命令可以借用本机安装核验映像，但不能借用其启动键。
+
+
   pure def sameLaunch(k: Launch): bool =
     (k.priorImage == "" or k.priorImage == k.image) and
       (k.saved == k.current or k.image != "" and not(k.options) and (k.saved == k.plain or
          k.entry == "path" and k.candidate != "" and k.saved == k.candidate and k.resolved == k.image))
 
   type Slot = {
-    disk: Record, history: Record, localDead: int, sourceDead: int, fence: int,
+    disk: Record, history: Record, priorLocal: Record, localDead: int, sourceDead: int, fence: int,
     serial: int, op: str, gate: str, startSid: str, code: str, news: int, resumes: int,
     launch: Launch, quota: bool, oldKey: bool, retryDue: bool, permit: bool
   }
   pure def fixture(r: Record, source: Record): Slot = {
-    disk: r, history: source, localDead: 0, sourceDead: 0, fence: 0, serial: 2,
+    disk: r, history: source, priorLocal: absent, localDead: 0, sourceDead: 0, fence: 0, serial: 2,
     op: "", gate: "", startSid: "", code: "", news: 0, resumes: 0,
     launch: direct, quota: false, oldKey: false, retryDue: false, permit: false
   }
@@ -60,8 +60,8 @@ module agyOpening {
   pure val retry = fixture(previous,absent)
   pure val spent = fixture(exhausted,absent)
   pure val recreate = fixture({ ...previous, phase: "retrying", recreated: true },absent)
-  // 旧版身份读取失败且关闭也失败，文件可证明尚未提交。将其归入隔离，保留真实 SID 和补建
-  // 下界。只有该容器的终止证明或可信的换启动代证明能解除。无法证明跨启动代时继续核对。
+
+
   pure def legacy(s: Slot): Slot =
     { ...s, disk: if (s.disk == absent) absent else { ...s.disk, phase: "closed", process: false, generation: 3 },
       fence: 3, serial: 3, code: "agy_previous_unresolved",
@@ -70,7 +70,7 @@ module agyOpening {
     { ...fixture(original,absent), launch: k, quota: true, oldKey: true }
   pure def target(s: Slot): str =
     if (s.disk.sid != "") s.disk.sid else s.history.sid
-  // 前台记录写入 closed 只证明边界关闭。原成员在原地恢复活跃窗口且获准确许可时才可例外。
+
   pure def released(r: Record, dead: int): bool =
     r.sameRoot and (closed(r) and not(r.foreground) or r.process and dead == r.generation)
   pure def localFree(s: Slot): bool =
@@ -89,7 +89,13 @@ module agyOpening {
       { ...s, code: if (s.launch.entry == "custom") "agy_plugin_unverified" else "agy_unavailable" }
     else if (target(s) == "" and s.disk.used)
       { ...s, code: if (s.disk.recreated) "agy_recreation_used" else "agy_empty_retry_used" }
-    else { ...s, op: "spawn", startSid: target(s), serial: s.serial+1, fence: s.serial+1, code: "" }
+    else {
+
+      val local = if (s.disk.sid != "" and not(s.permit)) { ...s.disk, phase: "closed" } else s.disk
+      val source = if (s.disk.sid == "" and s.history.sid != "") { ...s.history, phase: "closed" } else s.history
+      { ...s, disk: local, priorLocal: local, history: source, op: "spawn",
+        startSid: target(s), serial: s.serial+1, fence: s.serial+1, code: "" }
+    }
   pure def identify(s: Slot): Slot = {
     val r = s.disk
     val again = s.startSid == "" and (s.retryDue or Set("opening","retrying","held").contains(r.phase))
@@ -125,17 +131,20 @@ module agyOpening {
     else if (e == "bootProof" and s.op == "" and s.fence != 0)
       { ...s, fence: 0, code: "" }
     else if (e == "submit") submit(s)
-    // 发出创建后即使成员已经离开，同代的真实 SID 仍须保留。rotate 表示记录本身已被替换。
+
     else if (e == "reply" and Set("resume","new").contains(s.op) and s.gate != "rotate")
-      { ...s, op: "receipt", disk: { ...r, sid: if (r.sid == "") "newSid" else r.sid, used: false, recreated: false } }
+      { ...s, op: "receipt", disk: { ...r, phase: if (s.gate == "") "ready" else r.phase,
+        sid: if (r.sid == "") "newSid" else r.sid, used: false, recreated: false } }
     else if (e == "register" and s.op == "receipt" and s.gate == "")
-      { ...s, op: "ready", disk: { ...r, phase: "ready" }, code: "" }
-    else if (e == "invalidParams" and s.op == "resume")
-      stop(s,if (sameLaunch(s.launch)) "agy_open_unverified" else "agy_session_not_found_after_reconfig")
-    // rejected 已含本次明确拒绝与退出确证，丢失回执只能走 disconnect。
+      { ...s, op: "ready", code: "" }
+    else if (e == "invalidParams" and s.op == "resume" and s.gate == "")
+      stop({ ...s, disk: s.priorLocal },if (sameLaunch(s.launch)) "agy_open_unverified" else "agy_session_not_found_after_reconfig")
+
     else if (e == "rejected" and s.op == "new" and s.gate != "rotate")
       stop({ ...s, disk: { ...r, phase: if (r.used) "held" else "closed" } },"agy_login_required")
-    else if (e == "disconnect" and s.op != "") stop(s,"agy_disconnected")
+    else if (e == "disconnect" and s.op != "")
+      stop(if (s.gate != "rotate" and Set("new","resume","receipt","ready").contains(s.op))
+        { ...s, disk: { ...r, phase: "held" } } else s,"agy_disconnected")
     else if (s.op != "" or s.gate != "") s
     else if (e == "foregroundResume" and r.foreground and r.sameRoot and r.sid != "" and r.phase == "active")
       { ...s, permit: true }
@@ -156,9 +165,10 @@ module agyOpening {
     val submitted = t.news > s.news or t.resumes > s.resumes
     and {
       safeDisk(t.disk),
-      (s.disk.sid != "") implies (t.disk.sid == s.disk.sid),
+      (s.disk.sid != "") implies (target(t) == s.disk.sid),
       (t.disk.sid != s.disk.sid) implies ((e == "identity" and s.startSid == s.history.sid and s.startSid != "")
-        or (e == "reply" and s.op == "new" and t.disk.sid == "newSid")),
+        or (e == "reply" and s.op == "new" and t.disk.sid == "newSid")
+        or (e == "invalidParams" and s.op == "resume" and t.disk == s.priorLocal and t.history.sid == s.disk.sid)),
       started implies (e == "spawn" and s.op == "" and s.gate == "" and s.fence == 0 and
         localFree(s) and sourceFree(s) and not(s.quota) and launchable(s.launch)),
       (s.gate == "rotate") implies (t.disk == s.disk and t.gate == "rotate"),
@@ -177,8 +187,8 @@ module agyOpening {
     }
   }
 
-  // 公平阶段固定资格和入口，先前进程最终可核实退出，新进程的原生回执和本机写入最终成功。
-  // rearm 只算已授权的外部输入。显式重建额度耗尽不是自动创建许可，单独验证其不可达性。
+
+
   pure val stable = Set("dead","historyDead","closedChild","rearm","identity","submit","reply","register","quotaDue")
   pure def rank(s: Slot): int =
     if (s.op == "ready") 0 else if (s.op == "receipt") 1
@@ -304,7 +314,7 @@ module agyOpening {
       sameLaunch(needsPlugin), not(launchable(needsPlugin)), launchable({ ...wrapper, plugin: true }),
     }
   }))
-  // 三条原实现反例来自 adapter.openOwned 的 catch、empty 分支和 launchChanged 判定。
+
   run counterexampleTest = init(fresh,"fresh").expect({
     val failed = path(fresh,["spawn","identityError","unverifiedClose"])
     val old = { ...previous, process: false, phase: "starting", generation: failed.serial }
@@ -347,6 +357,9 @@ module agyOpening {
     .then(take("spawn")).then(take("identity")).then(take("submit")).expect(state.recreated and state.used)
     .then(take("disconnect")).then(take("dead")).then(take("rearm")).then(take("spawn"))
     .expect(state.news == 1 and state.code == "agy_recreation_used")
+  run historyRejectedReplayTest = init(restore,"historical").then(take("historyDead")).then(take("dead"))
+    .then(take("spawn")).then(take("identity")).then(take("submit")).then(take("invalidParams"))
+    .expect(state.sid == "" and state.phase == "opening" and state.news == 0 and state.resumes == 1)
   run historicalReplayTest = init(restore,"historical").then(take("historyDead")).then(take("alive")).then(take("spawn"))
     .then(take("dead")).then(take("historyAlive")).then(take("spawn")).then(take("historyDead")).then(take("spawn"))
     .then(take("identity")).then(take("submit")).then(take("reply")).then(take("register"))

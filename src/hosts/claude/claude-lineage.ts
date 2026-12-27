@@ -61,21 +61,23 @@ export class ClaudeLineage {
       if(!scan||scan.identity!==identity||stat.size<scan.offset||stat.size===scan.size&&stat.mtimeMs!==scan.mtimeMs)
         scan={identity,offset:0,pending:Buffer.alloc(0),discarding:false,targets:new Set(),size:stat.size,mtimeMs:stat.mtimeMs};
       this.scans.delete(file);this.scans.set(file,scan);
-      const buffer=Buffer.allocUnsafe(256*1024);
+      const buffer=Buffer.allocUnsafe(Math.min(256*1024,stat.size-scan.offset));
       while(scan.offset<stat.size&&performance.now()<deadline){
         const {bytesRead}=await handle.read(buffer,0,Math.min(buffer.length,stat.size-scan.offset),scan.offset);
         if(!bytesRead)break;
         scan.offset+=bytesRead;let start=0;
-        for(let index=0;index<bytesRead;index++)if(buffer[index]===10){
-          const part=buffer.subarray(start,index),line=scan.discarding?undefined:scan.pending.length?Buffer.concat([scan.pending,part]):part;
-          if(line&&line.length<=64*1024&&line.includes('continued-in'))try{
+        const chunk=buffer.subarray(0,bytesRead);
+        for(let index=chunk.indexOf(10);index>=0;index=chunk.indexOf(10,start)){
+          const part=chunk.subarray(start,index);
+          const line=scan.discarding||scan.pending.length+part.length>64*1024?undefined:scan.pending.length?Buffer.concat([scan.pending,part]):part;
+          if(line?.includes('continued-in'))try{
             const record=JSON.parse(line.toString('utf8'));
             if(record?.type==='continued-in'&&typeof record.continuedInSessionId==='string'&&sessionId.test(record.continuedInSessionId))scan.targets.add(record.continuedInSessionId);
           }catch{}
           scan.pending=Buffer.alloc(0);scan.discarding=false;start=index+1;
         }
-        const tail=buffer.subarray(start,bytesRead);
-        if(!scan.discarding){
+        const tail=chunk.subarray(start);
+        if(!scan.discarding&&tail.length){
           if(scan.pending.length+tail.length>64*1024){scan.pending=Buffer.alloc(0);scan.discarding=true;}
           else scan.pending=Buffer.concat([scan.pending,tail]);
         }

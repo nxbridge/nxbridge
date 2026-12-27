@@ -42,12 +42,17 @@ const runtimeConflicts=['mode','pid','procStart','runtimeId'].map(key=>
   `WHEN json_extract(data,'$.${key}') NOT IN (0,'',?) AND json_type(json_remove(data,'$.${key}'),'$.${key}') IS NULL THEN 0`).join('\n');
 export const appServerCandidate=`${runtimeAddress} IN (?,0) AND CASE WHEN ${runtimeAddress}=0 THEN 1
   ${runtimeConflicts} ELSE 1 END`;
+
+export const uncertainPeerSession=`CASE WHEN json_valid(data) THEN
+  json_extract(data,'$.host') IS NOT host OR json_extract(data,'$.sessionId') IS NOT session_id
+  OR instr(data,'\\u00') OR data GLOB '*"sessionId"*"sessionId"*' OR data GLOB '*"host"*"host"*' ELSE 1 END`;
 const routeIndexes=`
   CREATE INDEX IF NOT EXISTS endpoint_runtime_address ON endpoints(${runtimeAddress});
   CREATE INDEX IF NOT EXISTS endpoint_daemon ON endpoints(peer_id) WHERE ${daemonCandidate};
   CREATE INDEX IF NOT EXISTS endpoint_pending_context ON endpoints(peer_id) WHERE ${pendingContextCandidate};
   CREATE INDEX IF NOT EXISTS endpoint_uncertain_peer ON endpoints(peer_id) WHERE ${uncertainEndpointPeer};
   CREATE INDEX IF NOT EXISTS endpoint_hook_home ON endpoints(peer_id) WHERE ${hookEndpointHome};
+  CREATE INDEX IF NOT EXISTS peer_uncertain_session ON peers(id) WHERE ${uncertainPeerSession};
   CREATE INDEX IF NOT EXISTS peer_uncertain_id ON peers(id) WHERE ${uncertainPeerId};
   CREATE INDEX IF NOT EXISTS peer_codex_window ON peers(id) WHERE ${codexWindowCandidate};`;
 

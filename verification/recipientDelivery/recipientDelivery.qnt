@@ -1,6 +1,6 @@
-// 固定一份多人房间原文、一个收件资格。配对可恢复的归档、冻结与原生队列退役由 pairDelivery 单独验证。
-// 尝试编号按首次、后续分区，后续仍以精确编号验回执。
-// 同一原文的其他收件人独立领取。换成员产生新副本空间，不复用已离房的资格。
+
+
+
 module recipientDelivery {
   type Copy = { phase: str, attempt: int, member: str, past: bool }
   pure val initial = { phase: "accepted", attempt: 0, member: "active", past: false }
@@ -12,7 +12,7 @@ module recipientDelivery {
   pure val retiring = Set("sending","unknown")
   pure val detached = Set("left","archived")
   pure def eligible(s: Copy): bool = s.member == "active" and s.phase == "accepted"
-  // 展示退出不放行重启，也不覆盖其他资格。只有已脱离房间的普通历史可以按年龄回收。
+
   pure def blocking(s: Copy): bool = unsettled.contains(s.phase) or s.phase == "accepted"
   pure def pending(s: Copy): bool = not(detached.contains(s.member)) and not(s.past) and blocking(s)
   pure def keep(s: Copy): bool = Set("held","runtimeQueued").contains(s.phase) or
@@ -24,31 +24,31 @@ module recipientDelivery {
     if (s.phase == "removed") s
     else if (e == "archive" or (e == "leave" and not(detached.contains(s.member)))) {
       val lost = if (sending) settle(s,"unknown")
-        // 原生明确未提交后退回待发的副本也随资格撤销，保留原尝试编号。
+
         else if (s.phase == "accepted") settle(s,"cancelled") else s
       lost.with("member",if (e == "archive") "archived" else "left")
     }
-    // collect 表示已经达到历史清理条件且没有其他成员、原生队列或引用保留这封原文。
+
     else if (e == "collect" and not(keep(s))) settle(s,"removed")
     else if (e == "pause" and s.member == "active") s.with("member","paused")
     else if (e == "resume" and s.member == "paused") s.with("member","active")
     else if (e == "claim" and eligible(s)) settle(s,"sending").with("attempt",if (s.attempt == 0) 1 else 2)
     else if (e == "closed" and retiring.contains(s.phase)) s.with("past",true)
-    // 到期后即使巡检未到，未提交或撤销回调也必须先消费截止时间。
+
     else if (sending and s.past and Set("lateUnsent","lateCancel").contains(e)) settle(s,"unknown")
-    // 未出线且路由已关闭时，不可把该代次的编号交给新领取。普通撤销另见 deliveryBatch 的令牌约束。
+
     else if (sending and (e == "unsent" or (e == "cancelClosed" and s.past))) settle(s,"accepted")
     else if (sending and (e == "ambiguous" or e == "restart" or (e == "deadline" and s.past))) settle(s,"unknown")
     else if (e == "expire" and s.phase == "accepted" and not(detached.contains(s.member))) settle(s,"expired")
     else if (e == "read" and not(detached.contains(s.member)) and s.phase != "cancelled") settle(s,"contextObserved")
-    // proof 为带原资格、原会话和精确令牌的回调。未固定原资格的历史仅能补证已入队或待审批的副本。
+
     else if (e == "detachedHistory" and detached.contains(s.member) and Set("held","runtimeQueued").contains(s.phase))
       settle(s,"contextObserved")
     else if (e == "proof" and s.attempt > 0 and unsettled.union(Set("refused")).contains(s.phase)) settle(s,"contextObserved")
     else if (detached.contains(s.member) and s.attempt > 0 and Set("pinnedCodex","orderedClaude").contains(e) and
       (Set("unknown","held","runtimeQueued").contains(s.phase) or e=="orderedClaude" and s.phase=="refused"))
       settle(s,"contextObserved")
-    // 同一尝试的原生队列或审批证据优先于展示标记，旧资格的确认不会流入新资格。
+
     else if (unsettled.contains(s.phase)) {
       if (e == "queued") settle(s,"runtimeQueued")
       else if (e == "held" or e == "refused") settle(s,e)

@@ -1,10 +1,10 @@
 module claudeCreation {
-  // 同一预约最多两代。possible 是仍可能生效的提交数，写入提交标记就计入。
-  // 只有本次原生调用确实未创建启动器才能扣除。启动器退出不代表后台退出。
-  // late 表示已过诊断期限，scan 仅是当前核验栈帧中的第一份快照。
-  // inbox 是本代提交前保存的专用地址与系统启动标识。旧主机和 Windows 没有这份证据。
-  // unknown 表示消息账本已有一次未决投递；启动的任何动作都不能让它重新变为待投递。
-  // retained 只允许给未转交、未换代的原记录补回执。成员离开或停用即撤销 authority，不能再认领和绑定。
+
+
+
+
+
+
   type Snapshot = { attempt: int, phase: str, handle: str, possible: int, authority: bool, retained: bool, scan: bool, late: bool, worker: bool, inbox: bool, unknown: bool }
   pure val initial = { attempt: 1, phase: "prepared", handle: "", possible: 0, authority: true, retained: true, scan: false, late: false, worker: true, inbox: false, unknown: false }
   pure val stale = Set("oldSubmit","oldReceipt","oldFailure","oldScan")
@@ -26,19 +26,19 @@ module claudeCreation {
     else if (not(s.authority)) s
     else if (e == "unknownDelivery") { ...s, unknown: true }
     else if (e == "restart") { ...s, scan: false, worker: false }
-    // retry 只能在上一轮异步工作已退出或协调器重启后进入。迟到回调仍须核对启动编号。
+
     else if (e == "retry" and before(s) and not(s.worker) and s.attempt < 2) { ...initial, attempt: s.attempt + 1, possible: s.possible, unknown: s.unknown }
     else if (e == "preflightError" and s.phase == "prepared" and s.worker) { ...s, phase: "absent", worker: false }
     else if (Set("submit","noInbox").contains(e) and s.phase == "prepared" and s.worker)
       { ...s, phase: "submitted", possible: s.possible + 1, inbox: e == "submit" }
     else if (e == "bind" and s.phase == "receipt") { ...s, phase: "bound" }
     else if (s.phase != "submitted") s
-    // neverSpawned 是提交调用自身在 spawn 之前给出的证明，不能从超时或清单反推。
+
     else if (e == "neverSpawned" and s.worker) { ...s, phase: "absent", possible: s.possible - 1, worker: false, inbox: false }
     else if (uncertain.contains(e) or e == "changed") { ...s, scan: false, worker: false }
     else if (e == "deadline") { ...s, late: true, worker: false }
-    // 两次都须是同一启动专用地址、同一系统启动代次、唯一官方清单项、会话登记与完整父链。
-    // 变化/缺项/重复项走 changed。二次核对后直接绑定，不能持久化一条未经核验的回执。
+
+
     else if (e == "scan" and s.inbox) { ...s, scan: true, worker: false }
     else if (e == "confirm" and s.scan) { ...s, phase: "bound", handle: "A", scan: false }
     else s

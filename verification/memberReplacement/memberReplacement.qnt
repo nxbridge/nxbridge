@@ -1,12 +1,12 @@
 module memberReplacement {
-  // 同一逻辑成员的四个操作共用原生提交边界。房间可以有任意多个这样的成员。
-  // session 是原生会话，route 含进程、绑定与收件箱代次。member 是本次资格，
-  // kind 区分原位提升前后的配对和房间。revision 含 C20 发起人资格、会话和设置。
-  // 成员名、宿主、目录和继承的配置是槽位常量，profile 不匹配的登记不能通过核验。
+
+
+
+
   type Scope = { kind: str, peer: int, member: int, session: int, route: int, revision: int }
   type Keys = { op: int, stage: int, retire: int, receipt: int }
-  // source 在成功交换后仍指向原成员。installed 是写事务返回的实际新资格。
-  // 旧后台和未认领候选另按操作编号记账，不能占住新会话的 task。
+
+
   type Custody = {
     id: int, task: str, phase: str, source: Scope, target: Scope, since: int, endpoint: str, receipt: bool
   }
@@ -36,11 +36,11 @@ module memberReplacement {
     s.scope.kind != "" and s.scope == (if (s.phase == "retiring") s.installed else s.source)
   pure def authorized(s: State): bool = active(s) and current(s) and s.owned
   pure def missing(s: State): bool = Set("missing","deleted").contains(s.history)
-  // 自动模式和原会话接回可保留尚未领取的消息。换空白上下文前须核对双向队列和回复义务。
+
   pure def settled(s: State): bool =
     s.readWork and (s.work == "" or (s.work == "accepted" and Set("context","manual").contains(s.task)))
   pure def copied(s: State): bool = s.copied.foldl(false,(seen,id) => seen or id == s.scope.session)
-  // 预约目标有自己的代次。会话接回只换路由，副本沿用成员，空白替换先取得未入房的新 peer。
+
   pure def candidate(s: State): Scope = {
     val b = s.source
     val freshPeer = Set("deleted","replace").contains(s.task)
@@ -61,8 +61,8 @@ module memberReplacement {
   pure def reserved(s: State,k: str): bool =
     s.custody.foldl(false,(blocked,d) => blocked or
       (d.task == k and d.phase != "releaseOld" and sameSession(d.source,s.scope)))
-  // 一轮实测的结果只属于发起时的路由、资格、操作及巡检代次。异步间隙的工作、接管、
-  // 目标登记、状态或授权变化都会使旧实测失效。重启后只恢复预约，核验必须重做。
+
+
   pure def sameRead(s: State,before: State): bool =
     s.pass == before.pass and s.id == before.id and s.scope == before.scope and s.source == before.source and
     s.phase == before.phase and s.owned == before.owned and s.enabled == before.enabled and s.paused == before.paused
@@ -93,8 +93,8 @@ module memberReplacement {
     else if (not(yes and authorized(s))) finish(s,"cancelled")
     else { ...s, phase: "approved", since: s.now, keys: { ...s.keys, stage: id } }
 
-  // 原操作的四类键只由该编号清理。已提交的副作用另有持久的启动或回收凭据，
-  // 丢失资格只撤销切换授权，不能抹掉原生启动。迟到登记仅供原目标结算。
+
+
   pure def detachedPhase(s: State): str =
     if (s.phase == "retiring") "releaseOld"
     else if (s.phase == "discarding" or s.stage != "") "releaseStage"
@@ -114,7 +114,7 @@ module memberReplacement {
     val b = s.scope
     val scope =
       if (e == "route") { ...b, route: b.route+1 }
-      // session 指与本次预约无关的另一个原生会话。
+
       else if (e == "session") { ...b, session: b.session+s.id+1, route: b.route+1 }
       else if (e == "promote") { ...b, kind: "room" }
       else if (e == "rejoin") { ...b, kind: "room", member: b.member+1 }
@@ -127,13 +127,13 @@ module memberReplacement {
       unchecked: s.unchecked and sameSession(scope,b) and e != "takeover",
       work: if (scope.member == b.member and scope.session == b.session) s.work else "" })
   }
-  // since 是故障或更换获准的时刻。重启、反复巡检、状态读取都不刷新。
-  // 五分钟后每个仍未核实的结果只有一个按实际目标定位的操作。已脱离的进程交给独立回收视图。
-  // open 指 nxbridge open claude --member，leave/unpair 取当前 recoveryExit，
-  // retireStage/retireOld 指 nxbridge retire --member <尚未入房的新后台/已离房的旧后台>。
+
+
+
+
   pure def exitStep(s: State): str = if (s.scope.kind == "room") "leave" else "unpair"
-  // busyChild 的接管在 openClaudeChild 中要求 --interrupt，仅给用户提供此选项。
-  // checkHistory 对应按 sessionId 和配置目录核对原生历史，不执行新的恢复命令。
+
+
   pure def openStep(s: State): str = if (s.holder == "busyChild") "openInterrupt" else "open"
   pure def row(s: State): str =
     if (not(active(s) and current(s)) or s.task == "") ""
@@ -142,9 +142,9 @@ module memberReplacement {
     else if (s.phase == "transferred") exitStep(s)
     else if (s.task == "deleted" and missing(s) and (not(s.owned) or (s.readWork and not(settled(s))) or Set("failed","transferred").contains(s.phase))) "leave"
     else if (s.now-(if (s.phase == "waiting") s.ready else s.since) < 300) ""
-    // 原会话仍能工作，未提交停止的操作不能诱导用户退出房间或解除配对。
+
     else if (s.task == "manual" and s.phase == "preStop") (if (s.work == "") "" else openStep(s))
-    // 只有未核实的历史线索时，按该成员原会话编号查找原生历史，不建议离开。
+
     else if (s.task == "deleted" and not(missing(s))) "checkHistory"
     else if (s.task == "replace") {
       if (s.phase == "retiring") "retireOld"
@@ -164,7 +164,7 @@ module memberReplacement {
   pure def retirementRow(s: State): str =
     s.custody.foldl("",(step,d) => if (step == "") recoveryStep(s,d) else step)
 
-  // 停止与启动各有提交点。停止未确认时只能观察原代次，不能凭计时器、空清单或超时推断已退出。
+
   pure def start(s: State): State = {
     val manual = s.task == "manual"
     { ...s, phase: if (s.task == "replace") "submitted" else "launching",
@@ -185,7 +185,7 @@ module memberReplacement {
     else if (s.phase == "stopping") {
       if (s.holder == "dead") start(s) else s
     }
-    // 控制接口暂不可用且本次肯定没提交停止，原会话继续工作。绝不重置已提交的停止或副本。
+
     else if (s.task == "manual" and s.holder == "controlPending") { ...s, phase: "preStop" }
     else if (s.task == "manual" and s.holder == "dead") finish(s,"")
     else if (s.task == "manual" and Set("scheduled","child","busyChild").contains(s.holder))
@@ -194,11 +194,11 @@ module memberReplacement {
     else if (s.holder == "idle") { ...s, phase: "stopping", stops: s.stops+1 }
     else s
   pure def waitingLaunch(s: State): bool = Set("submitted","launching","unknown").contains(s.phase)
-  // 证明包含预约、原生代次和宿主。副本和空白会话必须是新身份，接回必须是原 session。
+
   pure def registration(s: State,id: int,session: int): State =
     if (id != s.id or not(waitingLaunch(s)) or session != targetSession(s)) s
     else { ...s, phase: if (s.task == "replace") "checking" else "binding", stage: "bound" }
-  // 只有同一提交确证未生效才释放预约。手动副本不重复发起，删除和接回可在安全额度内继续。
+
   pure def absent(s: State,id: int): State =
     if (id != s.id or not(waitingLaunch(s))) s
     else if (s.task == "replace") finish(s,"failed")
@@ -206,10 +206,10 @@ module memberReplacement {
     else if (s.attempt < 2) { ...s, phase: "pending", id: s.id+1 }
     else { ...s, phase: "failed" }
 
-  // 成员切换、旧代次失效和通知入队在同一事务。只改身份和路由，不回放旧投递或被拒绝的工具。
+
   pure def install(s: State): State = {
     val replacePeer = Set("replace","deleted").contains(s.task)
-    // 在一次写事务内撤销旧资格并加入新 peer。leave 和 join 各推高一次房间版本。
+
     val fresh = if (replacePeer)
       { ...candidate(s), member: s.scope.member+1, revision: s.scope.revision+2 }
       else candidate(s)
@@ -222,8 +222,8 @@ module memberReplacement {
   }
   pure def discard(s: State): State =
     { ...s, phase: "discarding", since: s.now, keys: { ...s.keys, retire: s.id } }
-  // 核验和实际写入分开。verified 需要原生归属、进程代次、空闲、收件箱、权限和配置都匹配。
-  // 两次巡检之间任一方可变忙、换代、被接管，或出现新的消息和应答义务。
+
+
   pure def commit(s: State): State =
     if (not(authorized(s) and settled(s)) or
         not(s.stage == "verified" or (s.task == "manual" and s.stage == "defaultFlag"))) s
@@ -235,7 +235,7 @@ module memberReplacement {
     else if (s.task == "deleted" and missing(s)) install(s)
     else if (Set("manual","context").contains(s.task) and s.history == "present") install(s)
     else s
-  // 退出回执和离线端点是两个独立事实。旧回执既不能推翻活动端点，也不能改变回收目标。
+
   pure def detachedResult(d: Custody,e: str): Custody =
     if (e == "targetTransferred") { ...d, phase: "" }
     else if (d.phase == "checkLaunch") {
@@ -254,7 +254,7 @@ module memberReplacement {
     if (id != s.id or target != retireTarget(s) or s.task == "" or s.phase == "failed")
       deferred(s,id,target,e)
     else if (e == "targetTransferred" and (retirement.contains(s.phase) or commits.contains(s.phase))) {
-      // 候选交给用户后失去绑定与回收权限。保留当前问题，禁止下一轮因原删除证据再建一份。
+
       if (s.task == "replace") finish(s,"") else { ...s, phase: "transferred", stage: "" }
     }
     else if (e == "registration") registration(s,id,target.session)
@@ -272,12 +272,12 @@ module memberReplacement {
     if (s.task == "deleted") { ...t, task: s.task, phase: "failed", since: s.since } else t
   }
 
-  // 有界的是授权期，不是「过期即未启动」。即使本轮单个原生查询抛错也须执行本地到期处理。
-  // 进展假设为时钟最终前进、协调器恢复定期巡检，且对同一预约最终得到确证或给出一个可执行的出口。
+
+
   pure def inspect(s: State,fault: bool): State =
     if (s.task == "") begin(s,"deleted")
     else if (not(current(s))) cancel(s)
-    // 未登记的候选只供本轮复核。失败或不具备复核条件时，下一轮必须重新查找。
+
     else if (s.history == "recoveredHistory") {
       if (not(fault) and active(s) and s.holder == "dead") cancel({ ...s, history: "present" })
       else { ...s, history: "unverified" }
@@ -310,8 +310,8 @@ module memberReplacement {
     }
   }
   pure def patrol(s: State,fault: bool): State = checked(s,s,fault)
-  // 升级时旧记录使用 op.at，其次才取 settings.updated_at。已确认的起点不被重启改写。
-  // 只有内存表单消失才取消确认；提交一律保留，丢回执时只核对同一预约。
+
+
   pure def restart(s: State,at: int,updated: int): State = {
     val restored = if (s.task != "" and s.since == 0) { ...s, since: if (at > 0) at else updated } else s
     val reload = forget(restored)
@@ -323,8 +323,8 @@ module memberReplacement {
     if (active(s) and s.owned and s.holder == "dead" and s.history == "present" and
         not(holds(s)) and (s.work == "" or settled(s))) { ...s, holder: "unverified", wakes: s.wakes+1 } else s
 
-  // pairLoss 由原配对恢复流程单独处理。升级为房间时即使 membershipId 未变，
-  // 原配对的删除事件和预约也不能成为房间的证明。investigating 只是检查中的线索。
+
+
   pure def observeHistory(s: State,before: State,result: str): State = {
     val observed = { ...s, history: result }
     if (not(sameRead(s,before)) or s.scope.kind == "") s
@@ -334,16 +334,16 @@ module memberReplacement {
     else if (missing(observed) and s.holder == "dead") begin(cancel(observed),"deleted")
     else begin(observed,"deleted")
   }
-  // 孤立 stage/retire 键不能继续阻止原成员参与协作，也不能把没有核销的后台当成已回收。
-  // 仅在查不到匹配 op 时走这一支。缺失成员和重复重启都无需推断原会话的身份。
+
+
   pure def orphan(k: Keys,id: int): { keys: Keys, custody: str } = {
     val custody = if (k.op == id) ""
       else if (k.retire == id) { if (k.stage == id) "releaseStage" else "releaseOld" }
       else if (k.stage == id) "checkLaunch" else ""
     { keys: if (k.op == id) k else cleanup(k,id), custody: custody }
   }
-  // 旧版只记了原成员资格，不能凭 retiring 时仍有同名新成员就推断它是当时的新资格。
-  // 老配对的自动模式记录也要能证明其归属，缺少证明只保留核销和「已尝试」事实。
+
+
   pure def legacy(s: State,proved: bool): State =
     if (proved and current(s)) restart(s,0,s.now) else cancel(s)
   pure def mode(s: State,correct: bool): State =
@@ -355,8 +355,8 @@ module memberReplacement {
     else if (correct and s.task == "manual" and Set("pending","preStop","blocked","modeMismatch").contains(s.phase))
       finish(s,"")
     else s
-  // 读的是当前原生环境。inspectIdle/Dead/Loss 代表同轮读到持有者、历史及双向工作队列。
-  // 可信登记只给出身份，候选的所有权、代次和空闲仍由 verified 单独复核。
+
+
   pure val unavailableHistory = Set("historyWithdrawn","historyUnknown","historyDeferred")
   pure val observations = holders.union(workKinds).union(unavailableHistory).union(Set(
     "settled","deleted","missing","present","investigating","recoveredHistory",
@@ -372,10 +372,10 @@ module memberReplacement {
       observeHistory(t,t,if (e == "inspectLoss") "missing" else "present")
     }
     else if (Set("deleted","missing","investigating","present").contains(e)) observeHistory(s,before,e)
-    // 原配置中同 ID 的可恢复文件与其后观测共用 history。新事实、重启和接管都会撤销旧候选。
+
     else if (e == "recoveredHistory" and s.task == "deleted" and s.phase == "pending" and s.stage == "" and
              Set("investigating","unverified").contains(s.history)) { ...s, history: e }
-    // 文件移走、读取暂缓或身份不明会使先前的实测过期。原生删除事件有独立效力。
+
     else if (unavailableHistory.contains(e) and Set("recoveredHistory","present","missing").contains(s.history))
       { ...s, history: "unverified" }
     else if (e == "manual" or e == "context") begin(s,e)
@@ -421,7 +421,7 @@ module memberReplacement {
   }
   pure def via(s: State,es: List[str]): State = es.foldl(s,(t,e) => advance(t,e))
 
-  // 每项独立结算。faults 是此次读取或原生核验抛错的操作编号集合。
+
   pure def sweep(xs: List[State],faults: Set[int]): List[State] =
     xs.foldl([],(acc,s) => acc.append(patrol(s,faults.contains(s.id))))
   type Frame = {
@@ -555,7 +555,7 @@ module memberReplacement {
       held.scope == room and held.phase == "waiting" and held.keys.retire == 0 and
         sameResult(via(held,["inspectIdle","settled","verified","enable","resume","tick"]),retiring)
     }))
-  // 任一种可能已生效的请求均不能因重启、超时或迟到的另一代证明获准重发。
+
   run uncertaintyTest = init.expect(protected.forall(s => {
     val stalled = via(s,["early","restart","second","fault"])
     val aged = via(stalled,["hour","fault","restart","hour","fault"])
@@ -815,8 +815,8 @@ module memberReplacement {
     }
   })
 
-  // 回放只导出生产可观察的结果。tick 为一个持久化边界，fault 表示该成员探测失败。
-  // 对模拟宿主，可在 beforeCreate、原生列表、登记和回收回执处分别挂起后再推进。
+
+
   run confirmationReplayTest = init.then(take("replace")).then(take("restart")).then(take("inspectIdle")).then(take("replace"))
     .then(take("lateYes")).then(take("no")).then(take("yes")).then(take("tick"))
   run isolationReplayTest = init.then(take("replace")).then(take("yes")).then(take("neighbor")).then(take("fault"))

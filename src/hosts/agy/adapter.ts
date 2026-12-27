@@ -20,7 +20,7 @@ import type {
   AgyStopReason, AgyTranscriptRoot, AgyTurnProgress,AgyOpeningHolder,AgyOpeningReceipt,AgyStoppingRoute,AgyStopSubmission,
   AgyCustodyPort,AgyCustodySnapshot,AgyCustodyPrompt,AgyReattachOptions,
 } from './contracts.js';
-import {pinAgyTranscriptRoot,refreshPinnedTranscriptRoot} from './hook-bundle.js';
+import {pinAgyTranscriptRoot,refreshPinnedTranscriptRoot,verifyPinnedRoot} from './hook-bundle.js';
 import {activeModelInput, capabilitiesOf, configOptionsOf, contextUsage, decisionResult, hasModelResponse, knownSessionProfileOptions, modelProgress, offersCompact, permissionOptions, profileOptionsShape, sessionProfileOptions, stopReasonOf, toolActivity,
   type AgyOption} from './protocol.js';
 import {AGY_CONTEXT_TARGET, agyContextAllowsCompaction, agyContextPreferences} from './context-policy.js';
@@ -458,14 +458,20 @@ export class AgyAdapter implements AgyHostOps {
       input.signal?.throwIfAborted();
     }
     const contextPreferences=agyContextPreferences(env);
+    await prepareWindowScope();
+    check();
     const launchTranscriptRoot=pinAgyTranscriptRoot(path.dirname(contextPreferences.settingsFile));
+    let remounted=false;
     for(const holder of [local,historical]){
-      const root=holder?.transcriptRoot;
-      if(root&&(!sameDirectory(root.realRoot,launchTranscriptRoot.realRoot)||
-        root.dev!==undefined&&root.dev!==launchTranscriptRoot.dev?.toString()||
-        root.ino!==undefined&&root.ino!==launchTranscriptRoot.ino?.toString()))
-        throw hold('agy_open_conflict','Gemini 的会话目录已改变。');
+      if(!holder?.transcriptRoot)continue;
+      const match=this.records.matchTranscriptRoot(holder,launchTranscriptRoot);
+      if(!match)throw hold('agy_open_conflict','Gemini 的会话目录已改变。');
+      remounted||=match==='remounted';
     }
+    const checkResumeRoot=()=>{
+      if(previousId&&launchTranscriptRoot.ino!==undefined&&!verifyPinnedRoot(launchTranscriptRoot))
+        throw hold('agy_open_conflict','恢复期间 Gemini 的会话目录已改变。');
+    };
     input.authorize?.();
     input.signal?.throwIfAborted();
     if(empty)input.authorizeEmptyRetry!(empty.generation);
@@ -477,9 +483,11 @@ export class AgyAdapter implements AgyHostOps {
       throw hold('agy_previous_unresolved', '退出核验期间 AGY 原生进程已改变，未打开同一会话。');
     if(previous?.sessionId&&!foregroundResume){
 
-      if(previous.phase!=='closed'||previous.closeUnverified){
+      if(previous.phase!=='closed'||previous.closeUnverified||remounted){
         delete previous.closeUnverified;
         previous.phase='closed';
+
+        if(remounted)previous.transcriptRoot=encodeTranscriptRoot(launchTranscriptRoot);
         this.records.set(previous);
       }
       await this.events.generationClosed?.(closedAgyRoute(previous)!);
@@ -520,7 +528,6 @@ export class AgyAdapter implements AgyHostOps {
       const launch={executable,prefix:input.prefix,args:input.args,cwd:nativeCwd,env,home:this.home,addDirs:input.addDirs,authorize:()=>{
         check();input.authorize?.();
       }};
-      await prepareWindowScope();
       check();
       input.authorize?.();
       input.signal?.throwIfAborted();
@@ -584,6 +591,7 @@ export class AgyAdapter implements AgyHostOps {
       input.signal?.throwIfAborted();
       if(empty)input.authorizeEmptyRetry!(empty.generation);
       if(historical&&!this.records.current(historical))throw previousUnresolved();
+      checkResumeRoot();
       if(method==='session/new'){
         if(!this.records.current(current.record))throw hold('agy_stale_route','提交创建前 Gemini 进程归属已改变。');
         input.beforeCreate?.(record.generation);
@@ -647,6 +655,7 @@ export class AgyAdapter implements AgyHostOps {
       }
 
       if(wire.closed)throw new DeliveryError('agy_disconnected','AGY 打开会话后原生连接已断开。',true);
+      checkResumeRoot();
       current.transcriptRoot=refreshPinnedTranscriptRoot(current.transcriptRoot);
       this.saveRuntime(current,{phase:current.backgroundTools.size||current.native.size?'held':'ready',
         transcriptRoot:encodeTranscriptRoot(current.transcriptRoot)});
@@ -1583,7 +1592,7 @@ export class AgyAdapter implements AgyHostOps {
       authorize();
       if(!this.records.current(held))return false;
       const closed={...held,phase:'closed' as const,emptyRetryUsed:undefined,recoveryUsed:undefined,extraRecoveryUsed:undefined,closeUnverified:undefined};
-      this.records.set(closed);
+      this.records.saveWithRootEvidence(closed);
       this.reportClosed(closed);
       return true;
     }catch(error){

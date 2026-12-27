@@ -172,16 +172,13 @@ for(const [name,trace] of modelTraces<OpeningView>('agyOpening'))test('Gemini å
       assert.equal(!!record?.startFence,state.fence,why);
 
       const tombstone=record?.phase==='closed'&&!record.process&&!record.sessionId&&!record.retryDue;
-      const priorClosed=upgrade&&(record?.startFence||event==='invalidParams');
-
-      const disconnected=state.phase==='opening'&&state.used&&['agy_disconnected','agy_empty_retry_used','agy_recreation_used'].includes(state.code);
-      const expected=event==='reply'&&result?'ready':priorClosed?'closed':disconnected?'held':state.phase;
-      assert.equal(tombstone?'':record?.phase??'',expected,why);
+      assert.equal(tombstone?'':record?.phase??'',state.phase,why);
       assert.equal(!!record?.process?.startedAt,state.process,why);
       if(state.code)assert.equal(code,state.code,why);
       if(result)assert.equal(result.route.sessionId,sessionId,why);
     }
     if(trace.some(step=>step.event==='rotate'))assert.equal(disk()?.generation,'replacement');
+    if(history)assert.equal(records.get(source)?.sessionId,sessionId);
     if(sourceChanged)assert.equal(records.get(source)?.generation,'replacement');
   }finally{
     abort.abort();identity.release();submit.release();closed.release();stopOK=true;

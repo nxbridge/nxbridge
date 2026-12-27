@@ -1,5 +1,5 @@
 {
-  "specHash": "153b6023ab74c666f70b0414af86db5c36f4426466a13f86be9168b2bab81bb2",
+  "specHash": "c1d5e2c079b38f3b99163eb74b786d53c5c3562196cf8fa0ea3190ef7810962f",
   "runs": {
     "changed": [
       {
@@ -947,6 +947,217 @@
           "phase": "unknown",
           "policy": "missing",
           "proof": "empty",
+          "submitted": false,
+          "ticket": "none"
+        }
+      }
+    ],
+    "ticketExpiry": [
+      {
+        "event": "init",
+        "state": {
+          "overdue": false,
+          "phase": "open",
+          "policy": "missing",
+          "proof": "none",
+          "submitted": false,
+          "ticket": "none"
+        }
+      },
+      {
+        "event": "age",
+        "state": {
+          "overdue": true,
+          "phase": "open",
+          "policy": "missing",
+          "proof": "none",
+          "submitted": false,
+          "ticket": "none"
+        }
+      },
+      {
+        "event": "snapshot",
+        "state": {
+          "overdue": true,
+          "phase": "open",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "none"
+        }
+      },
+      {
+        "event": "preview",
+        "state": {
+          "overdue": true,
+          "phase": "open",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "offered"
+        }
+      },
+      {
+        "event": "beforeExpiry",
+        "state": {
+          "overdue": true,
+          "phase": "open",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "offered"
+        }
+      },
+      {
+        "event": "expire",
+        "state": {
+          "overdue": true,
+          "phase": "open",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "none"
+        }
+      },
+      {
+        "event": "retry",
+        "state": {
+          "overdue": true,
+          "phase": "open",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "none"
+        }
+      },
+      {
+        "event": "preview",
+        "state": {
+          "overdue": true,
+          "phase": "open",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "offered"
+        }
+      },
+      {
+        "event": "beforeExpiry",
+        "state": {
+          "overdue": true,
+          "phase": "open",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "offered"
+        }
+      },
+      {
+        "event": "retry",
+        "state": {
+          "overdue": true,
+          "phase": "open",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "checking"
+        }
+      },
+      {
+        "event": "expire",
+        "state": {
+          "overdue": true,
+          "phase": "open",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "none"
+        }
+      },
+      {
+        "event": "commit",
+        "state": {
+          "overdue": true,
+          "phase": "open",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "none"
+        }
+      },
+      {
+        "event": "preview",
+        "state": {
+          "overdue": true,
+          "phase": "open",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "offered"
+        }
+      },
+      {
+        "event": "retry",
+        "state": {
+          "overdue": true,
+          "phase": "open",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "checking"
+        }
+      },
+      {
+        "event": "commit",
+        "state": {
+          "overdue": true,
+          "phase": "claimed",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "none"
+        }
+      },
+      {
+        "event": "expire",
+        "state": {
+          "overdue": true,
+          "phase": "claimed",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "none"
+        }
+      },
+      {
+        "event": "stopped",
+        "state": {
+          "overdue": true,
+          "phase": "stopped",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "none"
+        }
+      },
+      {
+        "event": "resume",
+        "state": {
+          "overdue": true,
+          "phase": "resuming",
+          "policy": "missing",
+          "proof": "snapshot",
+          "submitted": false,
+          "ticket": "none"
+        }
+      },
+      {
+        "event": "ready",
+        "state": {
+          "overdue": true,
+          "phase": "ready",
+          "policy": "missing",
+          "proof": "snapshot",
           "submitted": false,
           "ticket": "none"
         }

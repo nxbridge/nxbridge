@@ -5,6 +5,8 @@ import type {PartnerProfileCoordination} from '../broker/profiles/coordination.j
 import {hostingRecord,type SessionTransfers} from '../broker/recovery/session-hosting.js';
 import {recordManagedAdoption,Takeovers} from '../broker/recovery/takeover.js';
 import {originalHolders} from '../broker/recovery/takeover-custody.js';
+import type {PermissionState} from '../broker/recovery/takeover-permission-state.js';
+import type {CodexAdapter} from '../hosts/codex/adapter.js';
 import {managedRegistration} from '../hosts/managed-registration.js';
 import type {WindowObservation,WindowProcess} from '../hosts/takeover-window.js';
 import {sameWindowProcess} from '../hosts/window-evidence.js';
@@ -94,18 +96,71 @@ for(const mode of ['adopted','claudeAdopted'])for(const reason of ['unknown','sw
     assert.equal(takeovers.get(id),undefined);
   });
 
+
+function existingWriter(f:Awaited<ReturnType<typeof setup>>){
+  const {broker,store,lease,id}=f,service=broker['takeoverPermissions'],original=lease.adopted!.endpoint!;
+  const key='takeoverPermission:'+id,sessionId=lease.sessionId,at=lease.startedAt;
+  const before={sessionId,file:'history.jsonl',offset:20,cwd:broker.home,roots:[broker.home],
+    policy:{approval:'never',reviewer:'user',active:null,sandbox:{type:'managed'}}};
+  const prior={...before,offset:10,policy:{...before.policy,approval:'on-request'}};
+  store.setSetting(key,{sessionId,inFlight:{
+    choice:{id:randomUUID(),state:'restoring',original:prior,final:before,at,firstSeenAt:at},
+    intent:{at,before,writer:{pid:original.pid!,procStart:original.procStart!,runtimeId:'original',connection:'first'}},
+  }} satisfies PermissionState);
+  let generation=1,dead=false,ordering=false,guardOrder:(()=>void)|undefined,read=before;
+  function hasOrder(){
+    if(!guardOrder)return false;
+    try{guardOrder();return true;}catch{return false;}
+  }
+  const flight=()=>store.setting<PermissionState>(key)?.inFlight;
+  const probe:CodexAdapter['probeTakeoverPermission']=async(_peer,_endpoint,_before,guard,_submit,readOnly,intent,ordered)=>{
+    guard();
+    assert.ok(readOnly&&intent?.enqueued);
+    if(ordering||hasOrder()){ordered!();guardOrder=guard;}
+    return read;
+  };
+  Object.assign(f.broker.adapters.codex,{takeoverProbeGeneration:()=>String(generation),
+    takeoverWriterExited:async()=>dead,probeTakeoverPermission:probe});
+  return{
+    async apply(event:string){
+      switch(event){
+        case'enqueued':{
+          const state=store.setting<PermissionState>(key)!;
+          state.inFlight!.intent.enqueued=true;store.setSetting(key,state);break;
+        }
+        case'reconnect':store.saveEndpoint(original);store.updatePeer(id,{state:'ready'});break;
+        case'newConnection':generation++;break;
+        case'wrongWriter':case'writerExited':
+          dead=event==='writerExited';await service.synchronize(id);break;
+        case'ordered':case'oldRead':case'freshRead':
+          read=event==='freshRead'?{...prior,offset:30}:before;
+          ordering=event==='ordered';
+          await service.prepareOpen(id);
+          break;
+        default:assert.fail('未回放的权限写入事件 '+event);
+      }
+    },
+    check(state:Custody,where:string){
+      assert.equal(service.blocksControl(id),state.writer!=='clear',where);
+      assert.equal(!!flight()?.intent.enqueued,['enqueued','durableOrder'].includes(state.writer),where);
+      assert.equal(hasOrder(),state.writer==='durableOrder',where);
+    },
+  };
+}
+
 for(const [name,frames] of modelTraces<Custody>('takeoverCustody')){
   const initial=frames[0]!.state;
-  if(initial.mode==='child'||initial.writer!=='clear')continue;
+  if(initial.mode==='child')continue;
   test('接管退出与原资格结算 '+name,async t=>{
     t.mock.timers.enable({apis:['Date'],now:Date.now()});
-    const {broker,store,takeovers,transfers,queued,returned,read,lease,copy,peer,partner,group,pair,id,endpoint,foreground,input}=await setup(t,initial);
+    const f=await setup(t,initial),writer=initial.writer==='clear'?undefined:existingWriter(f);
+    const {broker,store,takeovers,transfers,queued,returned,read,lease,copy,peer,partner,group,pair,id,endpoint,foreground,input}=f;
     const current=()=>store.peer(id),held=()=>takeovers.get(id);
     function uncertain(){
       assert.ok(store.rooms.claim(copy,endpoint.epoch));
       assert.ok(store.rooms.transition(copy,'unknown'));
     }
-    if(!frames.some(frame=>frame.state.asserted))uncertain();
+    if(!frames.some(frame=>frame.event==='asserted'))uncertain();
     const settle=()=>lifecycle(broker).returnTakeover(id,lease.id);
     const marker='managedAdopted:'+id,foreign=randomUUID();
     let proof:ReturnType<typeof barrier>|undefined,work:Promise<boolean>|undefined;
@@ -190,12 +245,12 @@ for(const [name,frames] of modelTraces<Custody>('takeoverCustody')){
           else assert.equal(registered,undefined);
           break;
         }
-        case'release':{
+        case'staleRelease':case'release':{
           if(late){assert.ok(releaseCheck);releaseCheck.resume();await assert.rejects(late,{code:'session_changed'});break;}
           const release=transfers.release(current());
           if(state.releasePending)assert.equal((await release as {status:string}).status,'held');
           else if(state.owner==='released')assert.equal((await release as {status:string}).status,'paired');
-          else await assert.rejects(release,{code:state.paused?'session_changed':'holder_unknown'});
+          else await assert.rejects(release,{code:state.paused?'session_changed':writer&&state.writer!=='clear'?'restore_unconfirmed':'holder_unknown'});
           break;
         }
         case'crash':{
@@ -213,6 +268,12 @@ for(const [name,frames] of modelTraces<Custody>('takeoverCustody')){
           await assert.rejects(takeovers.confirmClosed(id,randomUUID(),()=>assert.fail('错误令牌不能进入授权')), {code:'takeover_confirmation_unavailable'});
           break;
         case'asserted':{
+          if(writer){
+            t.mock.timers.tick(3600000);
+            assert.equal(takeovers.wait(id)?.token,undefined);
+            await assert.rejects(takeovers.confirmClosed(id,held()!.wait!.token!,()=>assert.fail(where)),{code:'takeover_confirmation_unavailable'});
+            uncertain();break;
+          }
           const token=takeovers.wait(id)?.token;assert.ok(token);
 
           releaseCheck=barrier();
@@ -231,6 +292,10 @@ for(const [name,frames] of modelTraces<Custody>('takeoverCustody')){
           assert.equal(held()?.verifiedNative,undefined);
           break;
         case'verified':
+          if(writer){
+            releaseCheck=barrier();late=transfers.release(current());
+            assert.ok(await Promise.race([releaseCheck.reached.then(()=>true),late.then(()=>false)]),where);
+          }
           proof=barrier();work=settle();
           if(held())assert.equal(await Promise.race([proof.reached.then(()=>true),work.then(()=>false)]),true,'未核验原进程 '+where);
           break;
@@ -250,8 +315,12 @@ for(const [name,frames] of modelTraces<Custody>('takeoverCustody')){
           assert.notEqual(broker.profiles.requested(current()).model,'旧后台的迟到读数');
           assert.equal(returned.mock.callCount(),state.follow==='applied'||successor&&initial.mode==='remote'?1:0,where);
           break;
-        default:assert.fail('未回放的接管资格事件 '+where);
+        default:
+          assert.ok(writer,'未回放的接管资格事件 '+where);
+          await writer.apply(event);
+          if(event==='writerExited')native=undefined;
       }
+      writer?.check(state,where);
       const membership=store.cooperationFor(id),member=current();
       if(['left','archived','unpaired'].includes(state.seat))assert.equal(membership,undefined,where);
       else if(state.seat==='rejoined'){assert.ok(membership);assert.notEqual(membership.membershipId,lease.membershipId,where);}

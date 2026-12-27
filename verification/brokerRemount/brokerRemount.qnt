@@ -1,4 +1,4 @@
-// 只比较设备号变动的 Linux 入口。常规接班仍按原四元组核验。
+
 module brokerRemount {
   type State = { boot: str, locks: str, socket: str, op: str, stage: str }
   pure val initial = { boot: "previous", locks: "free", socket: "remount", op: "", stage: "idle" }

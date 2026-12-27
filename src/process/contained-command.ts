@@ -113,11 +113,15 @@ export async function closeContainedCommand(child:ChildProcess,grace=1000+CONTAI
 export async function executeContainedCommand(command:string,args:string[],options:{role?:CommandRole;input?:string;signal?:AbortSignal;cwd?:string;env?:NodeJS.ProcessEnv;home?:string;timeout:number;deadline?:number;maxBuffer:number;beforeSpawn?:()=>void|Promise<void>;onSpawn?:()=>void}):Promise<{stdout:string;stderr:string}>{
   let child:ChildProcess;
   try{child=await spawnContainedCommand(command,args,{role:options.role,cwd:options.cwd,env:options.env,home:options.home,beforeSpawn:options.beforeSpawn,deadline:options.deadline,stdio:['pipe','pipe','pipe']});}catch(error){throw Object.assign(Error('控制进程容器准备失败'),{ownershipError:error});}
-  let stdout=Buffer.alloc(0),stderr=Buffer.alloc(0),failure:Error|undefined,killed=false;
+  const stdout:Buffer[]=[],stderr:Buffer[]=[],sizes={stdout:0,stderr:0};
+  let failure:Error|undefined,killed=false;
   const collect=(kind:'stdout'|'stderr',chunk:Buffer)=>{
-    const previous=kind==='stdout'?stdout:stderr;
-    if(previous.length+chunk.length>options.maxBuffer){failure=Object.assign(Error(kind+' maxBuffer exceeded'),{code:'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'});child.kill();killed=true;}
-    const value=Buffer.concat([previous,chunk.subarray(0,Math.max(0,options.maxBuffer-previous.length))]);if(kind==='stdout')stdout=value;else stderr=value;
+    const remaining=options.maxBuffer-sizes[kind];
+    if(chunk.length>remaining){
+      failure=Object.assign(Error(kind+' maxBuffer exceeded'),{code:'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'});child.kill();killed=true;
+      chunk=chunk.subarray(0,Math.max(0,remaining));
+    }
+    if(chunk.length){(kind==='stdout'?stdout:stderr).push(chunk);sizes[kind]+=chunk.length;}
   };
   child.stdout!.on('data',chunk=>collect('stdout',chunk));child.stderr!.on('data',chunk=>collect('stderr',chunk));child.stdin!.on('error',()=>{});child.stdin!.end(options.input);
   child.once('command-spawn',()=>options.onSpawn?.());
@@ -125,7 +129,7 @@ export async function executeContainedCommand(command:string,args:string[],optio
     child.once('error',error=>{failure=error;});
     child.once('close',(code,signal)=>{
       ({code,signal}=containedCommandExit(child,code,signal));
-      const output={stdout:stdout.toString('utf8'),stderr:stderr.toString('utf8')};
+      const output={stdout:Buffer.concat(stdout,sizes.stdout).toString('utf8'),stderr:Buffer.concat(stderr,sizes.stderr).toString('utf8')};
       failure??=containedCommandFailure(child);
       if(!failure&&!startedChildren.has(child)&&code===125&&output.stderr.startsWith('nxbridge command ownership: '))failure=new BridgeError('host_ownership_unknown',output.stderr.trim());
       if(failure||code!==0||signal)reject(Object.assign(failure??Error('控制命令退出'),{...output,code:(failure as NodeJS.ErrnoException|undefined)?.code??code,signal,killed}));else resolve(output);

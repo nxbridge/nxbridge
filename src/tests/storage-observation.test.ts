@@ -128,6 +128,13 @@ test('订阅巡检按活动端点和连接地址取并集，历史窗口增加�
     }
   });
   assert.deepEqual(poll(),initial);
+  const before=storeWork.jsonParse;
+  const copies=storeWork.copyJson;
+  const scoped=store.withObservation(()=>store.codexSubscriptionRoutes(new Set([prior.address]),false));
+  assert.equal(storeWork.copyJson,copies,'按连接地址临时查询的行无需写入观察缓存再复制');
+  assert.deepEqual(scoped.endpoints.map(ep=>ep.epoch),[prior.epoch]);
+  assert.deepEqual(scoped.peers.map(p=>p.id),[x.id]);
+  assert.equal(storeWork.jsonParse-before,2,'明确退出只解码同址旧端点与成员');
   assert.ok(sql);
   const plan=prepare('EXPLAIN QUERY PLAN '+sql).all(JSON.stringify([0,...addresses])).map(row=>row.detail).join('\n');
   assert.match(plan,/SEARCH endpoints USING INTEGER PRIMARY KEY/);
@@ -145,6 +152,11 @@ for(const legacy of [true,false])test(`${legacy?'旧':'当前'}账本订阅巡�
   const read=()=>store.codexSubscriptionRoutes(new Set([route.address])).endpoints.map(ep=>ep.epoch);
   const expected=store.codexPatrolRoutes('window').endpoints.map(ep=>ep.epoch);
   assert.deepEqual(read(),expected);
+  const old=store.placeholder('codex',x.cwd);
+  db.prepare('UPDATE peers SET data=? WHERE id=?').run(JSON.stringify({...x,sessionId:'旧会话'}),old.id);
+  const scoped=store.codexSubscriptionRoutes(new Set([route.address]),false);
+  assert.deepEqual(scoped.endpoints.map(ep=>ep.epoch),expected);
+  assert.deepEqual(scoped.peers,store.codexPatrolRoutes('window').peers,'错列成员按实际归属和原登记顺序参与覆盖');
   const damaged=()=>store.faults.status().some(row=>row.stage==='record:endpoint:'+x.id+':坏行');
   insert.run(x.id,'坏行','{');
   assert.deepEqual(read(),expected);assert.ok(damaged());
@@ -353,11 +365,17 @@ test('配对双方都依赖宿主和房间成员，保存点回滚与级联删�
     assert.deepEqual(store.pairFor(c.id),pair);assert.deepEqual(store.pairFor(x.id),pair);
     assert.equal(store.cooperationFor(x.id)?.id,pair.id);assert.equal(store.cooperationFor(y.id),undefined);
     assert.throws(()=>store.transaction(()=>{
+      assert.deepEqual(store.activeGroupMembers(),[]);
+      db.prepare("UPDATE rooms SET kind='room' WHERE id=?").run(pair.id);
+      assert.deepEqual(new Set(store.activeGroupMembers()),new Set([x.id,c.id]));
       db.prepare('UPDATE room_members SET peer_id=? WHERE peer_id=?').run(y.id,x.id);
+      assert.deepEqual(new Set(store.activeGroupMembers()),new Set([y.id,c.id]));
+      db.prepare("UPDATE rooms SET kind='pair' WHERE id=?").run(pair.id);
       assert.equal(store.pairFor(c.id)?.codex,y.id);assert.equal(store.pairFor(x.id),undefined);
       assert.equal(store.cooperationFor(x.id),undefined);assert.equal(store.cooperationFor(y.id)?.id,pair.id);
       throw Error('撤销换人');
     }),/撤销换人/);
+    assert.deepEqual(store.activeGroupMembers(),[]);
     assert.deepEqual(store.pairs(),[pair]);assert.deepEqual(store.pairFor(c.id),pair);
     assert.equal(store.cooperationFor(x.id)?.id,pair.id);assert.equal(store.cooperationFor(y.id),undefined);
     db.prepare('DELETE FROM rooms WHERE id=?').run(pair.id);
