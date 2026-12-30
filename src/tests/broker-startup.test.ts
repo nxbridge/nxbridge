@@ -7,6 +7,7 @@ import { reserveBrokerStartup, startupHeldElsewhere, startupReservationNoticeObs
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { processIdentity, liveProcess } from '../process/process.js';
+import { differentGeneration } from './support/process-generation.js';
 import {delay} from '../shared/time.js';
 import { temporary, temporaryDirectory } from './support/temporary.js';
 import { ensureHome } from '../ipc/home.js';
@@ -84,7 +85,7 @@ test('外部预约只允许对应调用方启动，重复释放不会清除后�
   let starts=0;
   assert.equal(await withBrokerStartup(home,[],async()=>++starts),undefined);
   assert.equal(await withBrokerStartup(home,[owner],async()=>++starts),1);
-  await assert.rejects(reserveBrokerStartup(home,owner),{code:'restart_in_progress'});
+  await assert.rejects(reserveBrokerStartup(home,owner),{code:'broker_start_pending'});
   await release();
   const later=await reserveBrokerStartup(home,owner);t.after(later);
   await release();
@@ -237,7 +238,7 @@ test('本进程释放失败遗留的预约可由自身收回，进行中的预�
   assert.equal(await startupHeldElsewhere(home),false);
   const release=await reserveBrokerStartup(home,owner);
   assert.equal(await startupHeldElsewhere(home),true);
-  await assert.rejects(reserveBrokerStartup(home,owner),{code:'restart_in_progress'});
+  await assert.rejects(reserveBrokerStartup(home,owner),{code:'broker_start_pending'});
   await release();
   const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
   const db=new DatabaseSync(path.join(home,'run','broker-startup.db'));
@@ -275,13 +276,28 @@ test('旧格式活进程预约只获得一次固定宽限，多次检查不续�
   assert.notEqual(fresh.token,'old-runtime-token');await fresh.assertCurrent();
 });
 
+test('预约方的 PID 被复用后，预检和正式启动均不必等待旧预约到期',async t=>{
+  const home=temporary(t),self=await processIdentity(process.pid);
+
+  const release=await reserveBrokerStartup(home,self);await release();
+  const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+  for(const {pid,startedAt} of [await processIdentity(process.ppid),self]){
+    const db=new DatabaseSync(path.join(home,'run','broker-startup.db'));
+    try{db.prepare('INSERT INTO reservation VALUES(1,?,?,?,?)').run(pid,differentGeneration(startedAt),'crashed',Date.now()+BROKER_STARTUP_LEASE_MS);}
+    finally{db.close();}
+    assert.equal(await startupHeldElsewhere(home),false);
+    const fresh=await reserveBrokerStartup(home,self);
+    try{await fresh.assertCurrent();}finally{await fresh();}
+  }
+});
+
 test('所有者身份未知时视为持有，旧格式仍只得到一次固定宽限',async t=>{
   const temp=temporaryDirectory(),home=temp.directory,owner=await processIdentity(process.pid),{DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
   const release=await reserveBrokerStartup(home,owner);await release();const db=new DatabaseSync(path.join(home,'run','broker-startup.db'));
   t.after(async()=>{db.close();t.mock.timers.reset();await temp.cleanup();});
   db.prepare('INSERT INTO reservation VALUES(1,?,?,?,0)').run(owner.pid,'unverified-generation','legacy-unknown');
   t.mock.timers.enable({apis:['Date'],now:1000000});
-  await assert.rejects(reserveBrokerStartup(home,owner),{code:'restart_in_progress'});
+  await assert.rejects(reserveBrokerStartup(home,owner),{code:'broker_start_pending'});
   const expiry=db.prepare('SELECT expires_at FROM reservation').get()!.expires_at;assert.equal(expiry,1000000+BROKER_STARTUP_LEASE_MS);
   t.mock.timers.tick(1000);assert.equal(await withBrokerStartup(home,[],async()=>true),undefined);assert.equal(db.prepare('SELECT expires_at FROM reservation').get()!.expires_at,expiry);
 });
@@ -302,7 +318,7 @@ test('新版接手旧运行时的过期预约，不结束旧所有者，也不�
   await new Promise<void>((resolve,reject)=>{child.stdout.once('data',()=>resolve());child.once('error',reject);child.once('exit',()=>reject(Error('旧预约所有者提前退出')));});
   const oldOwner=await processIdentity(child.pid!),{DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite'),db=new DatabaseSync(path.join(home,'run','broker-startup.db'));
   try{
-    db.exec('UPDATE reservation SET expires_at=0');await assert.rejects(reserveBrokerStartup(home,await processIdentity(process.pid)),{code:'restart_in_progress'});
+    db.exec('UPDATE reservation SET expires_at=0');await assert.rejects(reserveBrokerStartup(home,await processIdentity(process.pid)),{code:'broker_start_pending'});
     assert.ok(Number(db.prepare('SELECT expires_at FROM reservation').get()!.expires_at)>Date.now());
     db.prepare('UPDATE reservation SET expires_at=?').run(Date.now()-1);fresh=await reserveBrokerStartup(home,await processIdentity(process.pid));
   }finally{db.close();}

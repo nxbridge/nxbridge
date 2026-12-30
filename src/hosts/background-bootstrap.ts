@@ -2,7 +2,7 @@ import { connectBroker, ensureBroker, installationEnabled, requireBrokerUpgradeC
 import {preflightIpcTokenRepair,repairIpcToken} from '../install/ipc-token-repair.js';
 import {bridgeHome} from '../shared/local-paths.js';
 import {delay} from '../shared/time.js';
-import { processIdentity } from '../process/process.js';
+import { generationFormat, processIdentity } from '../process/process.js';
 import { ownedProcessState } from '../process/process-stop.js';
 import { reserveBrokerStartup } from '../broker/broker-startup.js';
 import { recordBackgroundState } from './background-state.js';
@@ -35,7 +35,7 @@ export async function bootstrapBackground(home=bridgeHome(),services:{preflight?
     requireBrokerUpgradeComplete(home);
     if(needsTokenRepair)await repairIpcToken(home,release);
     if(current){
-      const identity=await processIdentity(current.pid);
+      const identity={generationFormat,...await processIdentity(current.pid)};
       if(current.runtime?.generation&&identity.startedAt!==current.runtime.generation)throw new BridgeError('broker_changed','协调器已改变，请重新运行引导命令。');
       const rpc=await connectBroker(home);
       try{await rpc.request('shutdown',{releaseOwned:false,startupToken:release.token,expectedBroker:{pid:current.pid,generation:current.runtime?.generation}},{mutation:true,timeout:60000});}

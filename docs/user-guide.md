@@ -808,7 +808,7 @@ nxbridge 默认照你平时打开窗口的方式启动后台成员（见下一�
 [hosts.claude]
 binary = "/opt/homebrew/bin/claude"
 home = "~/.claude-work"
-args = ["--add-dir", "/Users/me/shared-docs"]
+args = ["--add-dir", "/path/to/shared-docs"]
 
 [hosts.claude.env]
 HTTPS_PROXY = "http://127.0.0.1:7890"
@@ -819,7 +819,7 @@ HTTPS_PROXY = "http://127.0.0.1:7890"
 ```sh
 nxbridge config set hosts.claude.binary /opt/homebrew/bin/claude
 nxbridge config set hosts.claude.home '~/.claude-work'
-nxbridge config set hosts.claude.args '["--add-dir","/Users/me/shared-docs"]'
+nxbridge config set hosts.claude.args '["--add-dir","/path/to/shared-docs"]'
 nxbridge config set hosts.claude.env '{"HTTPS_PROXY":"http://127.0.0.1:7890"}'
 ```
 

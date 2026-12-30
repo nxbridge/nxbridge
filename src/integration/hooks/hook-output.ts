@@ -9,7 +9,7 @@ export const codexHookContextBudget=(event:string)=>event==='SessionStart'?20000
 export const hookTimeoutMessage=(cap:number)=>`nxbridge hook timed out after ${cap}s; result unconfirmed`;
 
 const startupFailures=new Set(['broker_start_failed','broker_start_backoff','broker_start_pending','broker_startup_busy',
-  'broker_busy','broker_legacy_unverified','broker_upgrade_pending']);
+  'broker_busy','broker_legacy_unverified','broker_upgrade_pending','bootstrap_required']);
 export function brokerStartBlocked(error:unknown):boolean{
   const detail=error as {code?:string;uncertain?:boolean;phase?:string};
   return startupFailures.has(detail?.code??'')&&detail.uncertain!==true&&detail.phase!=='enqueue';

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import path from 'node:path';
+import {atomicJson} from '../shared/files.js';
+import {acquireBrokerOwner} from '../ipc/broker-owner.js';
 import {test,type TestContext} from 'node:test';
 import {mod,type ModExecution} from '../integration/mod/mod-control.js';
 import {MOD_RELOAD_SETTLE_MS,MOD_RELOAD_STABLE_MS,reloadCommand,type ReloadAction} from '../integration/mod/mod-reload.js';
@@ -16,7 +19,7 @@ async function connect(t:TestContext,oldBroker=false){
   const endpoint=store.endpoint(c.id)!,native={pid:endpoint.pid!,parentPid:1,name:'claude',startedAt:endpoint.procStart!};
   const calls:string[]=[],record={sessionId:c.sessionId!,cwd:c.cwd,procStart:native.startedAt};
   const execution:ModExecution={home:broker.home,configHome:broker.home,identity:{pid:native.pid,native,record},
-    request:((method:string,params:unknown)=>{
+    request:(async(method:string,params:unknown)=>{
       calls.push(method);
       if(oldBroker&&method==='register')return {binding:store.bindings.current(c.id)};
       return broker.dispatch(method,params);
@@ -39,13 +42,41 @@ async function connect(t:TestContext,oldBroker=false){
     return (kind:string,lease_id?:string,extra:object={})=>invoke('reload-attempt',{binding,attempt_id:action.attemptId,
       target_revision:action.targetRevision,update:{kind,completed_at,lease_id,...(kind==='reserve'?{lease_protocol:1}:{})},...extra});
   }
-  return {...f,pair,compact,clock,offer,record,calls,status,binding,invoke};
+  return {...f,pair,compact,clock,offer,record,calls,status,binding,invoke,execution,input};
 }
 
 test('旧协调器未宣告压缩能力时不调用新入口',async t=>{
   const f=await connect(t,true);
   assert.deepEqual(await f.compact('enter','old'),{});
   assert.ok(!f.calls.includes('mod.compact'));
+});
+
+test('整套安装停用后不再申请压缩，仍可归还已获准的原编号',async t=>{
+  const {compact,execution,input,binding,calls}=await connect(t);
+  assert.ok((await compact('enter','started')).granted);
+  atomicJson(path.join(execution.home,'setup-state.json'),{disabled:true});
+  calls.length=0;
+  const entry={...input,binding,operation:'compact',phase:'enter',compact_id:'another'};
+  assert.deepEqual(await mod(entry,execution),{disabled:true});
+  assert.deepEqual(await mod({...input,binding,operation:'recovery'},execution),{disabled:true});
+  assert.deepEqual(calls,[]);
+  assert.ok((await compact('finish','started')).recorded);
+  assert.deepEqual(calls,['mod.compact']);
+});
+
+test('压缩登记只接入已有协调器，管道或套接字失联时区分离线、交接和回执中断',async t=>{
+  const {execution,input,binding}=await connect(t);
+  const entry={...input,binding,operation:'compact',phase:'enter',compact_id:'test'};
+  for(const code of ['ENOENT','ECONNREFUSED','disconnected']){
+    execution.request=async(method,_params,options)=>{
+      assert.equal(method,'register');assert.equal(options?.start,false);
+      throw Object.assign(Error('登记不可用'),{code});
+    };
+    await assert.rejects(mod(entry,execution),{code:code==='disconnected'?code:'broker_unavailable'});
+    const owner=await acquireBrokerOwner(execution.home,{pid:process.pid,startedAt:'test'});
+    try{await assert.rejects(mod(entry,execution),{code:code==='disconnected'?code:'handoff_retry'});}
+    finally{owner.release();}
+  }
 });
 
 for(const room of [false,true])test((room?'房间':'配对')+'写入、重载和压缩互斥，旧未知回执允许原窗口重载且仍可结算',async t=>{

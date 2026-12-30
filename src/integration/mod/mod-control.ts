@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
-import { brokerCall } from '../../ipc/ipc.js';
+import { brokerCall,installationEnabled } from '../../ipc/ipc.js';
+import {probeBrokerOwner} from '../../ipc/broker-owner.js';
 import {claudeIdentity,claudeRegistration} from '../../hosts/claude/identity.js';
 import {claudeSessionEndMod} from '../hooks/hook-client.js';
 import {BridgeError,describeError} from '../../shared/errors.js';
@@ -86,8 +87,12 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
     }
   }
   const finish=input.operation==='compact'&&input.phase==='finish';
+
+  if(input.operation==='recovery'&&!installationEnabled(home))return{disabled:true};
   if(input.operation==='compact'||input.operation==='reload-attempt'){
     if(input.via||input.agentId)throw new BridgeError('subagent_denied','重载和压缩只接受 Claude 根会话。');
+
+    if(input.operation==='compact'&&input.phase==='enter'&&!installationEnabled(home))return{disabled:true};
     if(finish||returningReload(input.update)){
 
       const identity=execution?.identity??await claudeIdentity(undefined,{home:configHome});
@@ -160,7 +165,7 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   }
   if(input.operation==='monitor-enqueue')return queueRuntimeNotice(home,identity.record.sessionId,native,z.object({key:z.string(),epoch:z.string()}).parse(binding),z.string().min(1).parse(input.inbox),z.string().min(1).max(128).parse(input.notice_id),z.string().min(1).max(128).parse(input.mod_revision),observation||decision?permission:undefined,monitorEvidence);
 
-  const passive=['register','prompt','state','observe','tip-agent','tip-sync','ref-capture','turn-stop-check','turn-completed','native-user-status'].includes(input.operation);
+  const passive=['register','prompt','state','observe','tip-agent','tip-sync','ref-capture','turn-stop-check','turn-completed','native-user-status','compact','recovery'].includes(input.operation);
 
   const submission=({'native-user-answer':'native-user.answer','native-user-release':'native-user.release',
     'native-user-claim':'native-user.claim','question-user_submit':'question.user.submit','question-answer_user':'question.answer_user'} as Record<string,string>)[input.operation];
@@ -168,6 +173,12 @@ async function modNow(input:any,execution?:ModExecution):Promise<unknown>{
   const request=<T=any>(method:string,params:any,options:Parameters<typeof brokerCall>[2]={}):Promise<T>=>{
     const send=(writeAhead?:()=>void)=>rawRequest<T>(method,params,{...options,...(writeAhead?{writeAhead}:{}),...(passive?{start:false,timeout:options?.timeout??2000}:{}),
       ...(submission?{deadline}:{})});
+
+    if(input.operation==='compact'&&method==='register')return send().catch(error=>{
+      if(error?.code!=='ENOENT'&&error?.code!=='ECONNREFUSED')throw error;
+      if(probeBrokerOwner(home).state!=='held')throw new BridgeError('broker_unavailable','协调器未运行。');
+      throw new BridgeError('handoff_retry','协调器暂时无法连接，尚未取得压缩许可。');
+    });
     if(!submission||method!=='register'&&method!==submission)return send();
     const attempt=async(guard?:()=>void)=>{
       try{return await send(guard);}

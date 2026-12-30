@@ -139,9 +139,12 @@ export class McpHook {
     },this.budget,signal);}catch(error){
 
       if(waiting&&!registrationState?.connecting)throw error;
-      if(temporary.has((error as {code?:string}).code??'')||!requesting&&brokerStartBlocked(error)){
+
+      const detail=error as {code?:string;uncertain?:boolean;phase?:string};
+      if(!requesting&&detail.code==='uninstalled'&&!detail.uncertain&&detail.phase!=='enqueue')return{};
+      if(temporary.has(detail.code??'')||!requesting&&brokerStartBlocked(error)){
         this.unhealthy=true;this.recover(threadId);
-        if(!requesting&&(error as {uncertain?:boolean}).uncertain!==true)return{};
+        if(!requesting&&!detail.uncertain)return{};
 
         if(requesting&&error instanceof BridgeError&&error.code==='timeout'&&!(error instanceof DeliveryError))
           throw new DeliveryError(error.code,error.message,true);

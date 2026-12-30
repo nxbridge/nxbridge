@@ -17,6 +17,7 @@ import {PACKAGE_ROOT} from '../shared/package-location.js';
 import {ensureHome} from '../ipc/home.js';
 import {ipcAddress} from '../shared/local-paths.js';
 import { generationFormat, processIdentity, probeProcesses } from '../process/process.js';
+import { differentGeneration } from './support/process-generation.js';
 import {DeliveryHealth} from '../broker/health/delivery.js';
 import {GroupHealthNotices} from '../broker/health/group-health-notices.js';
 import {deliveryHealthKey,emptyDeliveryCounts,type RuntimeAvailability} from '../broker/health/contracts.js';
@@ -61,6 +62,9 @@ test('真实进程与端点探测分别核验代次、死亡和套接字，不�
   const endpoint={...registration('claude','target').endpoint,address,pid:child.pid!,procStart:native.startedAt,active:true,seenAt:Date.now(),peerId:peer.id};
   assert.deepEqual(await probeProcesses([{pid:child.pid!,procStart:native.startedAt},{pid:child.pid!,generationFormat,procStart:process.platform==='darwin'?'Mon Jan  1 00:00:00 2001':String(BigInt(native.startedAt)+1n)},{pid:child.pid!,procStart:''}]),['alive','dead','unknown']);
   assert.equal((await probePeerRuntime(peer,endpoint)).state,'reachable');
+  const pending={...endpoint,pendingContext:true,procStart:differentGeneration(native.startedAt)};
+  assert.equal((await probePeerRuntime(peer,{...pending,generationFormat})).nativeState,'dead');
+  assert.equal((await probePeerRuntime(peer,{...pending,generationFormat:undefined})).nativeState,'unknown');
   await new Promise<void>(resolve=>server.close(()=>resolve()));listening=false;
   const transport=await probePeerRuntime(peer,endpoint);assert.equal(transport.state,'blocked');assert.equal(transport.nativeState,'alive');
   if(process.platform==='win32')assert.match(transport.reasons.join(),/inbox endpoint unreachable/);

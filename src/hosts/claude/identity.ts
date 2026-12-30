@@ -2,7 +2,7 @@ import path from 'node:path';
 import {BridgeError} from '../../shared/errors.js';
 import {claudeHome} from '../../shared/local-paths.js';
 import {readJsonAfterWrite} from '../../shared/file-observation.js';
-import {ancestorGenerations,processAncestors,processArguments,matchesProcess,type ProcessGeneration,type ProcessIdentity} from '../../process/process.js';
+import {ancestorGenerations,processAncestors,processArguments,generationFormat,matchesProcess,type ProcessGeneration,type ProcessIdentity} from '../../process/process.js';
 import {readWindowsHookIdentity} from '../../process/windows/windows-hook-identity.js';
 import type {RegisterInput} from '../../types.js';
 import type {SessionRecord} from './claude-inbox.js';
@@ -73,10 +73,12 @@ export async function claudeIdentity(expected?:string,options:{pid?:number;home?
   throw new BridgeError('claude_identity_missing','无法从官方会话登记核验当前 Claude 进程。');
 }
 
-export function claudeRegistration(identity:{record:SessionRecord;pid:number},address:string,questionSupport?:boolean,execution?:{configHome:string;configHomeExplicit?:boolean;ownedLaunch?:RegisterInput['ownedLaunch']},configHome=execution?.configHome??claudeHome()):RegisterInput{
-  const {record,pid}=identity;
+export function claudeRegistration(identity:{record:SessionRecord;pid:number;native?:ProcessGeneration},address:string,questionSupport?:boolean,execution?:{configHome:string;configHomeExplicit?:boolean;ownedLaunch?:RegisterInput['ownedLaunch']},configHome=execution?.configHome??claudeHome()):RegisterInput{
+  const {record,pid,native}=identity,procStart=record.procStartFt??record.procStart??null;
+
+  const format=native?.startedAt===procStart?{generationFormat}:{};
   const configHomeExplicit=execution?execution.configHomeExplicit:!!process.env.CLAUDE_CONFIG_DIR;
   const peerId=process.env.NXBRIDGE_MANAGED_PEER,marker=process.env.NXBRIDGE_OWNED_LAUNCH;
   const ownedLaunch=execution?execution.ownedLaunch:peerId&&marker?.startsWith('claude:')?{peerId,launchId:marker.slice(7)}:undefined;
-  return{host:'claude',sessionId:record.sessionId,cwd:record.cwd,name:record.name??'Claude',kind:'root',...(ownedLaunch?{ownedLaunch}:{}),endpoint:{mode:'claude-inbox',address,pid,configHome,...(configHomeExplicit===undefined?{}:{configHomeExplicit}),procStart:record.procStartFt??record.procStart??null,epoch:`${pid}:${record.procStartFt??record.procStart??address}:${address}`,...(questionSupport===undefined?{}:{questionSupport})}};
+  return{host:'claude',sessionId:record.sessionId,cwd:record.cwd,name:record.name??'Claude',kind:'root',...(ownedLaunch?{ownedLaunch}:{}),endpoint:{mode:'claude-inbox',address,pid,configHome,...(configHomeExplicit===undefined?{}:{configHomeExplicit}),procStart,...format,epoch:`${pid}:${procStart??address}:${address}`,...(questionSupport===undefined?{}:{questionSupport})}};
 }

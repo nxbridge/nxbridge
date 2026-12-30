@@ -25,6 +25,7 @@ export interface WindowIdentity {
   configHomeExplicit?: boolean;
   pid: number;
   procStart: string;
+  generationFormat?:import('./process/process.js').GenerationFormat;
   threadId?: string;
 }
 
@@ -128,7 +129,7 @@ export interface Endpoint {
   launchProfileId?: string;
   generationFormat?:import('./process/process.js').GenerationFormat;
   native?: {pid:number;procStart:string;generationFormat?:import('./process/process.js').GenerationFormat};
-  bridge?: {pid:number;procStart:string};
+  bridge?: {pid:number;procStart:string;generationFormat?:import('./process/process.js').GenerationFormat};
   bindingEpoch?: string;
   runtimeId?: string;
   processKind?: 'foreground' | 'app-server';

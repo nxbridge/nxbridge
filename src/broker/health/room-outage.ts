@@ -14,8 +14,10 @@ export interface ModOutageEvidence {
 
 
 export function outageClaimant(value:HealthSnapshot|RoomHealthSnapshot,native:{pid:number;procStart:string}):OutageClaimant{
-  const {sender}=value;
+  const {sender,senderEndpoint}=value,source=senderEndpoint?.native??senderEndpoint;
+  const format=source?.pid===native.pid&&source.procStart===native.procStart?source.generationFormat:undefined;
   return{host:sender.host,peerId:sender.id,sessionId:sender.sessionId!,pid:native.pid,procStart:native.procStart,
+    ...(format?{generationFormat:format}:{}),
     ...('roomId'in value?{roomScope:runtimeStamp(value.scope,value.senderEndpoint.deliveryRevision)}:{})};
 }
 

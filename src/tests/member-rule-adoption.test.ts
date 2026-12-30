@@ -18,7 +18,7 @@ import {MEMBER_RULES,composeMemberRules,familySection} from '../integration/memb
 import {memberRulesHeader} from '../shared/member-rule-text.js';
 import {memberRulesPullFingerprint,type MemberRulesPull} from '../shared/member-rule-pull.js';
 import {modelStatus} from '../integration/mcp/model-output.js';
-import {processIdentity} from '../process/process.js';
+import {generationFormat,processIdentity} from '../process/process.js';
 
 function composer():MemberRulesComposer{
   return{MEMBER_RULES_REVISION:'mr:fixture-1',composeMemberRules:(host,family)=>`shared rules; host=${host}; family=${family}`,
@@ -529,7 +529,7 @@ test('独立 App Server 只凭已核验的原生身份使用规则载体，首�
   assert.deepEqual(f.store.endpoint(peer.id)?.native,old);
   linked=false;await observe();assert.deepEqual(f.store.endpoint(peer.id)?.native,old);
   linked=true;await observe();
-  assert.deepEqual(f.store.endpoint(peer.id)?.native,{pid:native.pid,procStart:native.procStart});
+  assert.deepEqual(f.store.endpoint(peer.id)?.native,{pid:native.pid,procStart:native.procStart,generationFormat});
   assert.equal(f.store.endpoint(peer.id)?.bridge,undefined);
   const calls:string[]=[];
   const run=async(hook_event_name:string)=>{

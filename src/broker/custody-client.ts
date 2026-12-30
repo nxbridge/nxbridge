@@ -1,7 +1,7 @@
 import {activeRuntime,ownsRuntime,runtimeManifest} from '../install/runtime-install.js';
 import {connectLocalRpc} from '../ipc/ipc.js';
 import type {RpcClient} from '../ipc/rpc.js';
-import {processIdentity,probeProcesses} from '../process/process.js';
+import {nativeProcessProbe,processIdentity,probeProcesses} from '../process/process.js';
 import {BridgeError} from '../shared/errors.js';
 import {sameDirectory} from '../shared/files.js';
 import {CLI_PATH} from '../shared/package-location.js';
@@ -36,7 +36,7 @@ export async function validateCustodyStartup(home:string,descriptor:CustodyDescr
     if(status.phase!=='sealed')throw invalid();
     offered=status.offered;
   }catch(error){
-    const [state]=await probeProcesses([{pid:descriptor.expected.pid,procStart:descriptor.expected.startedAt}]);
+    const [state]=await probeProcesses([nativeProcessProbe(descriptor.expected)]);
     if(state==='dead')return{offered};
     throw error;
   }

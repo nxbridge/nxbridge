@@ -32,10 +32,10 @@ export async function returnLegacyTakeover(store:Store,home:string,peer:Peer,pro
   if(peer.owner!=='user'||!peer.sessionId||!membership||hostingRecord(store,peer)?.released)return false;
   const endpoints=store.endpoints(peer.id);
   if(!endpoints.length)return false;
-  if(endpoints.some(ep=>ep.active&&ep.pid&&liveProcess(ep.pid))){store.setSetting('legacyTakeoverNeedsUser:'+peer.id,null);return false;}
+  if(endpoints.some(ep=>ep.active&&!ep.generationFormat&&ep.pid&&liveProcess(ep.pid))){store.setSetting('legacyTakeoverNeedsUser:'+peer.id,null);return false;}
   const other=()=>store.peersForSession(peer.host,peer.sessionId!).filter(value=>value.id!==peer.id)
     .flatMap(value=>store.endpoints(value.id).filter(ep=>ep.active&&ep.configHome&&endpoints.some(old=>old.configHome&&sameDirectory(old.configHome,ep.configHome!))));
-  const related=other(),states=await probe([...endpoints,...related].map(ep=>({pid:ep.pid??0,procStart:ep.procStart??''})));
+  const related=other(),states=await probe([...endpoints,...related].map(ep=>({pid:ep.pid??0,procStart:ep.procStart??'',generationFormat:ep.generationFormat})));
   const latest=store.getPeer(peer.id);
   if(!latest||latest.owner!=='user'||latest.sessionId!==peer.sessionId||!store.membershipMatches(peer.id,membership)||hostingRecord(store,latest)?.released||
     JSON.stringify(store.endpoints(peer.id))!==JSON.stringify(endpoints)||JSON.stringify(other())!==JSON.stringify(related))return false;

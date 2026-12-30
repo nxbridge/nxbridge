@@ -29,7 +29,7 @@ export const BROKER_OUTAGE_ENQUEUED_MS=120000;
 const clockSkewMs=5000;
 const claimantBackoffMs=60000;
 
-export interface OutageClaimant {host:Host;peerId:string;sessionId:string;pid:number;procStart:string;roomScope?:string}
+export interface OutageClaimant {host:Host;peerId:string;sessionId:string;pid:number;procStart:string;generationFormat?:import('../process/process.js').GenerationFormat;roomScope?:string}
 interface Claim extends OutageClaimant {state:'reserved'|'enqueued'|'admitted';at:number;attemptId?:string}
 interface Outage {
   epoch:string;since:number;lastAt:number;qualified?:boolean;closedAt?:number;healthySince?:number;healthyAt?:number;

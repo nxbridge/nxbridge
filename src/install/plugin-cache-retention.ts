@@ -9,7 +9,7 @@ import { fileHashes } from './runtime-install.js';
 import {BridgeError} from '../shared/errors.js';
 import { atomicWriteFileAsync, retryWindowsFileOperationAsync } from '../storage/atomic-file.js';
 import { syncDirectoryAsync } from '../storage/state-directory.js';
-import { processIdentity, probeProcesses } from '../process/process.js';
+import { nativeProcessProbe, processIdentity, probeProcesses } from '../process/process.js';
 import {withSetupRecoveryLock} from './setup-journal.js';
 
 interface SavedCache {hostHome:string;directory:string;backup:string;files:Record<string,string>}
@@ -43,7 +43,7 @@ async function restoreRetainedCaches(home:string,dryRun=false):Promise<string[]>
   const file=pendingFile(home);if(!existsSync(file))return[];
   const value=(()=>{try{return readJson<PendingCaches>(file);}catch{return fail(file,'缓存恢复记录无法读取');}})();
   if(!matchesManagedMarker(value?.owner,home)||!Array.isArray(value.caches)||!value.process||!Number.isSafeInteger(value.process.pid)||value.process.pid<=0||typeof value.process.startedAt!=='string'||typeof value.root!=='string'||value.phase!==undefined&&value.phase!=='restored')fail(file,'缓存恢复记录的归属或格式无效');
-  if(value.process.pid!==process.pid&&(await probeProcesses([{pid:value.process.pid,procStart:value.process.startedAt}]))[0]!=='dead')fail(file,'原安装进程尚未退出或无法核验');
+  if(value.process.pid!==process.pid&&(await probeProcesses([nativeProcessProbe(value.process)]))[0]!=='dead')fail(file,'原安装进程尚未退出或无法核验');
   if(dryRun)fail(file,'检测到中断的旧缓存保留，本次预览未修改文件');
   const savedRoot=backupRoot(home,value.root);
   const restored:string[]=[];

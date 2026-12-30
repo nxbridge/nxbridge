@@ -1,6 +1,6 @@
 import type { Store } from '../../storage/store.js';
 import {windowRecoveryBlocked} from '../../storage/membership-effects.js';
-import { codexIsAppServer, processIdentity, probeProcesses } from '../../process/process.js';
+import { codexIsAppServer, generationFormat, processIdentity, probeProcesses } from '../../process/process.js';
 import { normalizedHome, registrationWindow, windowKey } from '../../integration/hooks/session-bindings.js';
 import {BridgeError,describeError,RegistrationRace} from '../../shared/errors.js';
 import {type BridgeConfig,type Endpoint,type Peer,type RegisterInput,type SessionBinding} from '../../types.js';
@@ -108,7 +108,7 @@ export class WindowRecovery {
         try{
           const identity=await processIdentity(endpoint.pid!);
           if(identity.startedAt!==endpoint.procStart||!new RegExp('^'+peer.host+'(?:\\.exe)?$','i').test(identity.name)||peer.host==='codex'&&await codexIsAppServer(identity))continue;
-          store.transaction(()=>{const latest=this.checkSource(source),binding=store.bindings.activate({host:latest.host,configHome:endpoint.configHome!,configHomeExplicit:endpoint.configHomeExplicit,pid:identity.pid,procStart:identity.startedAt},latest.id,latest.sessionId!,'legacy verified window');store.saveEndpoint({...endpoint,bindingEpoch:binding.epoch,manualReload:undefined});});
+          store.transaction(()=>{const latest=this.checkSource(source),binding=store.bindings.activate({host:latest.host,configHome:endpoint.configHome!,configHomeExplicit:endpoint.configHomeExplicit,pid:identity.pid,procStart:identity.startedAt,generationFormat},latest.id,latest.sessionId!,'legacy verified window');store.saveEndpoint({...endpoint,generationFormat,bindingEpoch:binding.epoch,manualReload:undefined});});
         }catch(error){store.event('context.backfill.unverified',{peerId:peer.id,error:describeError(error)});}
       }
       for(const {id} of store.peers()){
@@ -188,8 +188,8 @@ export class WindowRecovery {
   }
   private recordedHolders(source:WindowSource){
     const holders=new Map<string,{pid:number;procStart:string;generationFormat?:Endpoint['generationFormat']}>();
-    const add=(pid:number,procStart:string,generationFormat?:Endpoint['generationFormat'])=>holders.set(JSON.stringify([pid,procStart]),{pid,procStart,generationFormat});
-    for(const b of this.store.bindings.all())if(b.peerId===source.peer.id&&b.sessionId===source.peer.sessionId)add(b.pid,b.procStart);
+    const add=(pid:number,procStart:string,generationFormat?:Endpoint['generationFormat'])=>holders.set(JSON.stringify([pid,procStart,generationFormat]),{pid,procStart,generationFormat});
+    for(const b of this.store.bindings.all())if(b.peerId===source.peer.id&&b.sessionId===source.peer.sessionId)add(b.pid,b.procStart,b.generationFormat);
     let unknown=false;
     for(const ep of source.endpoints){
       const holder=ep.native??ep;

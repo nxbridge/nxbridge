@@ -1,4 +1,4 @@
-import net from 'node:net';
+import {createLocalConnection} from '../../ipc/local-connection.js';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { bridgeHome, codexHome, claudeHome, ipcAddress } from '../../shared/local-paths.js';
@@ -28,7 +28,7 @@ async function request(home:string,method:string,params:unknown,timeout:number):
   const body=JSON.stringify({jsonrpc:'2.0',id:1,method,params,token});
   checkHookRequest(body);
   return new Promise((resolve,reject)=>{
-    const socket=net.createConnection(ipcAddress(home));let submitted=false,done=false;
+    const socket=createLocalConnection(ipcAddress(home));let submitted=false,done=false;
     const finish=(error?:unknown,result?:unknown,verifiedReply=false)=>{if(done)return;done=true;clearTimeout(timer);socket.destroy();if(error)reject(Object.assign(error as Error,submitted?(verifiedReply?{}:{uncertain:true,phase:'enqueue'}):{hookUnsubmitted:true}));else resolve(result);};
     const timer=setTimeout(()=>finish(new BridgeError('timeout','hook 客户端等待协调器超时，结果尚未确认。')),Math.max(1,timeout));
     socket.setEncoding('utf8');socket.once('connect',()=>{submitted=true;socket.write(body+'\n');});

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { ownedProcesses } from './owned-processes.js';
-import { codexIsManagedDaemon, probeProcesses, processIdentity } from './process.js';
+import { codexIsManagedDaemon, generationFormat, probeProcesses, processIdentity, type GenerationFormat } from './process.js';
 import { normalizedHome } from '../integration/hooks/session-bindings.js';
 import {BridgeError} from '../shared/errors.js';
 import {delay} from '../shared/time.js';
@@ -38,27 +38,34 @@ async function ledgerSnapshot(database:string,host:'codex'|'claude'):Promise<{en
 
 
 export async function knownNativeProcesses(home:string,host:'codex'|'claude',configHome?:string):Promise<KnownNativeProcess[]>{
-  const candidates:KnownNativeProcess[]=[],database=path.join(home,'nxbridge.db');
-  const add=(pid:number|null|undefined,startedAt:string|null|undefined,observedHome?:string)=>{
-    if(pid&&startedAt&&(!configHome||!observedHome||normalizedHome(configHome)===normalizedHome(observedHome)))candidates.push({pid,startedAt,...(observedHome?{configHome:observedHome}:{})});
+  const candidates=new Map<string,KnownNativeProcess&{format?:GenerationFormat}>(),database=path.join(home,'nxbridge.db');
+  const add=(pid:number|null|undefined,startedAt:string|null|undefined,observedHome?:string,format?:GenerationFormat)=>{
+    if(!pid||!startedAt||configHome&&observedHome&&normalizedHome(configHome)!==normalizedHome(observedHome))return;
+    const key=pid+':'+startedAt,previous=candidates.get(key);
+
+    if(previous&&previous.format!==format)format=undefined;
+    candidates.set(key,{pid,startedAt,format,...(observedHome?{configHome:observedHome}:{})});
   };
   if(existsSync(database)){
     const {endpoints,bindings}=await ledgerSnapshot(database,host);
-    for(const endpoint of endpoints){add(endpoint.pid,endpoint.procStart,endpoint.configHome);add(endpoint.native?.pid,endpoint.native?.procStart,endpoint.configHome);}
-    for(const binding of bindings)if(binding.host===host)add(binding.pid,binding.procStart,binding.configHome);
+    for(const endpoint of endpoints){
+      add(endpoint.pid,endpoint.procStart,endpoint.configHome,endpoint.generationFormat);
+      add(endpoint.native?.pid,endpoint.native?.procStart,endpoint.configHome,endpoint.native?.generationFormat);
+    }
+    for(const binding of bindings)if(binding.host===host)add(binding.pid,binding.procStart,binding.configHome,binding.generationFormat);
   }
 
   const ownership=ownedProcesses(home);
-  for(const record of ownership.records)if((host==='codex'?['codex-runtime']:['claude-native','claude-child','claude-worker']).includes(record.role))add(record.identity.pid,record.identity.startedAt,record.configHome);
+  for(const record of ownership.records)if((host==='codex'?['codex-runtime']:['claude-native','claude-child','claude-worker']).includes(record.role))add(record.identity.pid,record.identity.startedAt,record.configHome,record.identity.generationFormat);
   if(host==='codex'&&configHome){
     let pid:number|undefined;
     try{pid=(await readJsonAfterWrite<{pid:number}>(path.join(configHome,'app-server-daemon','daemon.pid'),performance.now()+250)).pid;}
     catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
-    if(pid)try{const identity=await processIdentity(pid);if(await codexIsManagedDaemon(identity))add(pid,identity.startedAt,configHome);}
+    if(pid)try{const identity=await processIdentity(pid);if(await codexIsManagedDaemon(identity))add(pid,identity.startedAt,configHome,generationFormat);}
     catch(error){if((error as BridgeError).code!=='process_missing')throw error;}
   }
-  const unique=[...new Map(candidates.map(value=>[value.pid+':'+value.startedAt,value])).values()];
-  const states=await probeProcesses(unique.map(value=>({pid:value.pid,procStart:value.startedAt})),10000);
+  const unique=[...candidates.values()];
+  const states=await probeProcesses(unique.map(({pid,startedAt,format})=>({pid,procStart:startedAt,generationFormat:format})),10000);
   if(states.includes('unknown'))throw new BridgeError('process_identity_unknown','已登记宿主的进程代次尚无法核验。');
-  return unique.filter((_value,index)=>states[index]==='alive');
+  return unique.filter((_value,index)=>states[index]==='alive').map(({format,...value})=>value);
 }

@@ -3,7 +3,7 @@ import type {ChildProcess} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
-import type {Socket} from 'node:net';
+import net,{type Socket} from 'node:net';
 import path from 'node:path';
 import {PassThrough} from 'node:stream';
 import test,{type TestContext} from 'node:test';
@@ -54,6 +54,19 @@ async function fixture(t:TestContext,idleMs=10000,uninstallCheckMs?:number){
   };
   return{broker,descriptor,wire,connect,send,open,writes,stopped,closed,stdout};
 }
+
+test('持有端连接超时不等待底层关闭，下一次握手在旧连接释放后完成',async t=>{
+  const f=await fixture(t),stalled=new net.Socket();
+  t.mock.method(stalled,'destroy',()=>stalled);
+  t.mock.method(net,'createConnection').mock.mockImplementationOnce(()=>stalled);
+  await assert.rejects(f.connect({timeout:20}),{code:'agy_holder_detached'});
+  const waiting=f.connect();
+  stalled.emit('close');
+  const wire=await waiting;
+  assert.equal(wire.closed,false);
+  activate(wire);
+  await wire.close();
+});
 
 function activate(wire:AgyHolderWire){
   const events:AgyWireEvent[]=[],detached=signal<Error>();

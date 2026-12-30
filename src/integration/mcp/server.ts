@@ -1,11 +1,13 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { VERSION } from '../../version.js';
 import { McpStdioTransport } from './stdio-transport.js';
+import { CodexMcpTransport, codexTurnId } from './codex-transport.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { BrokerSession } from '../../ipc/ipc.js';
+import { finishPipeClient } from '../../ipc/local-connection.js';
 import {claudeIdentity,claudeRegistration} from '../../hosts/claude/identity.js';
 import type {codexProcessIdentity} from '../../process/process.js';
 import {CodexStartup,type RegistrationState} from './codex-startup.js';
@@ -19,7 +21,7 @@ import { AI_GUIDANCE_TEXT_TABLE, modelToolError } from './model-error.js';
 import { modelToolResult } from './model-output.js';
 import {committedSendId,sendOutcome} from './send-outcome.js';
 import { CONFIGURATION_TOOL } from '../../config/config-in-host.js';
-import { processIdentity } from '../../process/process.js';
+import { generationFormat, nativeProcessProbe, processIdentity } from '../../process/process.js';
 import { elicitPartner } from '../../broker/pairing/pair-elicitation.js';
 import { CHECKPOINT_TOOL } from '../../broker/recovery/recovery.js';
 import { READ_MESSAGES_TOOL, readMessagesSchema } from '../../broker/delivery/message-history.js';
@@ -114,9 +116,9 @@ export function codexIdentity(meta:Record<string,unknown>,cwd=process.cwd(),runt
   const threadId=meta.threadId,sessionId=typeof meta.sessionId==='string'&&meta.sessionId?meta.sessionId:undefined;
   const details=(meta['x-codex-turn-metadata']??{}) as Record<string,unknown>;
   const evidence=codexMetadataEvidence(details),permission=classifyCodexPermission(evidence);
-  const turnId=typeof meta.turnId==='string'?meta.turnId:typeof details.turn_id==='string'?details.turn_id:undefined;
+  const turnId=codexTurnId(meta);
   const roomSupport={roomCapability:1 as const};
-  return{actor:{host:'codex',sessionId:threadId,callId:typeof meta.callId==='string'?meta.callId:randomUUID(),...(sessionId&&threadId!==sessionId?{via:threadId}:{}),...(turnId?{turnId}:{})},registration:{host:'codex',sessionId:threadId,cwd,name:'Codex',kind:threadId===sessionId?'root':'unknown',permission,replyContract:1,endpoint:{mode:'embedded',address:'',epoch:`embedded:${runtime.pid}:${runtime.procStart}:${threadId}`,pid:runtime.pid,procStart:runtime.procStart,configHome:codexHome(),configHomeExplicit:!!process.env.CODEX_HOME,processKind:runtime.appServer?'app-server':'foreground',codexPermission:evidence,...roomSupport,...(runtime.managedDaemon?{daemon:{address:'',...evidence}}:{})}}};
+  return{actor:{host:'codex',sessionId:threadId,callId:typeof meta.callId==='string'?meta.callId:randomUUID(),...(sessionId&&threadId!==sessionId?{via:threadId}:{}),...(turnId?{turnId}:{})},registration:{host:'codex',sessionId:threadId,cwd,name:'Codex',kind:threadId===sessionId?'root':'unknown',permission,replyContract:1,endpoint:{mode:'embedded',address:'',epoch:`embedded:${runtime.pid}:${runtime.procStart}:${threadId}`,pid:runtime.pid,procStart:runtime.procStart,generationFormat,configHome:codexHome(),configHomeExplicit:!!process.env.CODEX_HOME,processKind:runtime.appServer?'app-server':'foreground',codexPermission:evidence,...roomSupport,...(runtime.managedDaemon?{daemon:{address:'',...evidence}}:{})}}};
 }
 
 
@@ -146,15 +148,21 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
   const codexNamespace=namespace==='nxbridge'?'nxbridge':'claude';
   const name=host==='codex'?codexNamespace:agyForeground?'nxbridge_window':host==='agy'?'nxbridge':namespace==='bridge'?'bridge':'codex';
   const server=new Server({name,version:VERSION},{capabilities:{tools:{}},instructions});
+  const wire=options.transport??new McpStdioTransport(host);
+  const shared=host==='codex'?new CodexMcpTransport(wire,createSession,session=>session.hooks.close()):undefined;
   let closing=false,initialized=false;
   const connection=options.connection??new BrokerSession();
-  let bridgeRuntime:Promise<{pid:number;procStart:string}>|undefined;
-  const bridgeIdentity=()=>{const work=bridgeRuntime??=processIdentity(process.pid).then(native=>({pid:native.pid,procStart:native.startedAt}));return work.catch(error=>{if(bridgeRuntime===work)bridgeRuntime=undefined;throw error;});};
-  const startup=host==='codex'?new CodexStartup({connection,namespace:codexNamespace,runtime:options.codexRuntime,
-    bridge:bridgeIdentity,form:()=>initialized?supportsMcpForm(server):undefined}):undefined;
-  const hooks=new McpHook(connection,undefined,codexNamespace,startup?.ensure.bind(startup));
+  let bridgeRuntime:Promise<ReturnType<typeof nativeProcessProbe>>|undefined;
+  const bridgeIdentity=()=>{const work=bridgeRuntime??=processIdentity(process.pid).then(nativeProcessProbe);return work.catch(error=>{if(bridgeRuntime===work)bridgeRuntime=undefined;throw error;});};
+  const startup:CodexStartup|undefined=host==='codex'?new CodexStartup({connection,namespace:codexNamespace,runtime:options.codexRuntime,
+    bridge:bridgeIdentity,form:()=>initialized?supportsMcpForm(shared?.client(server)??server):undefined}):undefined;
+
+  function createSession(){
+    return{captured:new Set<string>(),pendingGate:new PendingProjectionGate(),
+      hooks:new McpHook(connection,undefined,codexNamespace,startup?.ensure.bind(startup))};
+  }
+  const primary=createSession();
   const hookReceipts=new Map<string|number,string>();
-  const pendingGate=new PendingProjectionGate();
   const requestBroker=<T=any>(method:string,params:unknown={},options:{timeout?:number;mutation?:boolean;beforeSend?:()=>void}={})=>closing&&startup?
     Promise.reject<T>(new BridgeError('disconnected','MCP 服务已关闭。')):connection.request<T>(method,params,options);
   type RoomCapabilities={room?:boolean;images?:boolean;formation?:1;formation_queue?:true;claude_mcp_formation?:number};
@@ -166,8 +174,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
   const optionalCapabilities=()=>roomCapabilities().catch(():RoomCapabilities=>({}));
   let locallyDisabled=false;
   let localContext:MemberContext|undefined;
-  const captured=new Set<string>();
-  const capture=async(sessionId:string,native:{pid:number;procStart:string},beforeSend?:()=>void)=>{
+  const capture=async(captured:Set<string>,sessionId:string,native:{pid:number;procStart:string},beforeSend?:()=>void)=>{
     if(captured.has(sessionId))return;captured.add(sessionId);
     try{await requestBroker('launch.capture',await currentLaunchCapture(host,sessionId,native),{beforeSend});}
     catch(error){
@@ -212,12 +219,20 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
       }
       retries=0;
     }catch(error){
+
+      if((!startup||registration?.connecting)&&error instanceof BridgeError&&error.code==='uninstalled'){
+        locallyDisabled=true;return;
+      }
       if(startup&&!closing&&!(registration?.connecting&&brokerStartBlocked(error)))
         process.stderr.write('nxbridge 启动窗口登记：'+(error instanceof Error?error.message:String(error))+'\n');
     }
   })().finally(()=>{maintenance=undefined;if(!closing&&!locallyDisabled&&(startup?!startup.ready:!connection.connected))schedule();});
   server.oninitialized=()=>{initialized=true;if(closing)return;if(startup)void maintain();else if(host==='claude')void registerClaudeStartup();};
-  connection.on('disconnected',()=>{capabilities=undefined;startup?.disconnected();pendingGate.reset();schedule();});
+  connection.on('disconnected',()=>{
+    capabilities=undefined;startup?.disconnected();primary.pendingGate.reset();
+    for(const session of shared?.sessions??[])session.pendingGate.reset();
+    schedule();
+  });
   if(!startup)void maintain();
   const tools=host==='agy'?(agyForeground?agyForegroundTools:agyTools):host==='codex'?[...MESSAGE_TOOLS,askTool,ANSWER_TOOL,CONFIGURATION_TOOL,CHECKPOINT_TOOL]:
     [...MESSAGE_TOOLS,CONFIGURATION_TOOL,CHECKPOINT_TOOL].map(tool=>['select_partner','partner_profile'].includes(tool.name)?{
@@ -238,6 +253,8 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
   });
   server.setRequestHandler(CallToolRequestSchema,async(request,extra)=>{
     const toolName=request.params.name;
+    const client=shared?.client(server,request.params)??server;
+    const {captured,pendingGate,hooks}=shared?.session(extra.requestId)??primary;
     const sending=toolName==='send_message';
     let sendRequestId:string|undefined;
     let resolutionOnly=false;
@@ -250,7 +267,9 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
       if(host==='agy'&&!tools.some(tool=>tool.name===toolName))throw Object.assign(new BridgeError('unknown_tool','当前 Gemini 会话只使用房间工具。'),{model_message:AGY_UNKNOWN_TOOL_MESSAGE});
       if(toolName===CODEX_HOOK_TOOL){
         if(host!=='codex')throw new BridgeError('unknown_tool','此隐藏入口仅供 Codex hook 使用。');
-        const output=await hooks.run(request.params.arguments,(request.params._meta??{}) as Record<string,unknown>,extra.requestId,hookReceipts,extra.signal,supportsMcpForm(server));
+
+        extra.signal.addEventListener('abort',()=>hookReceipts.delete(extra.requestId),{once:true});
+        const output=await hooks.run(request.params.arguments,(request.params._meta??{}) as Record<string,unknown>,extra.requestId,hookReceipts,extra.signal,supportsMcpForm(client));
         return{content:[{type:'text' as const,text:JSON.stringify(output)}]};
       }
       const allowedWhileOff=toolName==='status'||toolName==='set_enabled';
@@ -281,14 +300,14 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
         identity.registration.boundaryStartedAt=boundaryStartedAt;
         identity.registration.endpoint.bridge=await bridgeIdentity();
         identity.registration.endpoint.mcpNamespace=codexNamespace;
-        identity.registration.endpoint.mcpForm=supportsMcpForm(server);
+        identity.registration.endpoint.mcpForm=supportsMcpForm(client);
 
         active();
         const registered=await registerMcpIdentity<{id:string;enabled?:boolean;kind?:Peer['kind'];binding?:Actor['binding']}>(connection,'mcp.register',identity.registration,active);
         active();
         actor=codexPartnerActor(identity.actor,registered);
         if(registered.enabled===false){if(!allowedWhileOff)return off({host,id:registered.id});}
-        else await capture(actor.sessionId,native,active);
+        else await capture(captured,actor.sessionId,native,active);
         active();
         }
       }else if(agyForeground){
@@ -336,16 +355,16 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
           if(registered.kind!=='root'||registered.sessionId!==identity.record.sessionId||!registered.binding)
             throw new BridgeError('unverified_identity','尚未核验当前 Claude 主窗口的会话绑定。');
         }
-        await capture(identity.record.sessionId,{pid:identity.pid,procStart:identity.native.startedAt},current);
+        await capture(captured,identity.record.sessionId,{pid:identity.pid,procStart:identity.native.startedAt},current);
         beforeTool=current;
         actor={host:'claude',memberId:registered.id,sessionId:identity.record.sessionId,callId:typeof request.params._meta?.callId==='string'?request.params._meta.callId:randomUUID(),...(registered.binding?{binding:registered.binding}:{})};
         }
       }
       let value:unknown;
-      const legacyPicker=(initial:unknown)=>elicitPartner(server,initial,
+      const legacyPicker=(initial:unknown)=>elicitPartner(client,initial,
         (method,params)=>brokerCall(method,{actor,...params},{mutation:['pair.selection.commit','pair.selection.resolve'].includes(method)}),
         {signal:extra.signal,relatedRequestId:extra.requestId,timeout:600000});
-      const formationSupport=host!=='agy'&&!supportsMcpForm(server)?{formationForm:false}:{};
+      const formationSupport=host!=='agy'&&!supportsMcpForm(client)?{formationForm:false}:{};
       const formationRpc=async<T>(method:string,params:Record<string,unknown>)=>{
         const supported=await roomCapabilities(),queued=supported.formation_queue;
         if(host==='claude'&&supported.claude_mcp_formation!==1)
@@ -354,7 +373,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
           ...(host==='claude'&&params.source==='mcp'?{credential:{bridge:await bridgeIdentity()}}:{})},
           {mutation:method!=='room.formation.get',timeout:45000});
       };
-      const formationForm=(initial:Parameters<typeof elicitRoomFormation>[1],fromSend=false)=>elicitRoomFormation(server,initial,formationRpc,
+      const formationForm=(initial:Parameters<typeof elicitRoomFormation>[1],fromSend=false)=>elicitRoomFormation(client,initial,formationRpc,
         {signal:extra.signal,relatedRequestId:extra.requestId},actor.memberId,fromSend,agyForeground);
       switch(toolName){
         case'set_enabled':{const args=z.object({...memberControlFields,enabled:z.boolean(),user_requested:z.literal(true)}).parse(request.params.arguments);value=await brokerCall('member.switch',{actor,...args},{mutation:true});break;}
@@ -366,7 +385,7 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
         case'checkpoint':value=await brokerCall('checkpoint',{actor,input:request.params.arguments},{mutation:true});break;
         case'resolve_native_request':{
           const {request_id}=nativeRequestInput.parse(request.params.arguments);
-          value=await resolveNativeRequest(server,request_id,(method,params,beforeSend)=>brokerCall(method,{actor,...params},{mutation:true,beforeSend}),
+          value=await resolveNativeRequest(client,request_id,(method,params,beforeSend)=>brokerCall(method,{actor,...params},{mutation:true,beforeSend}),
             {signal:extra.signal,relatedRequestId:extra.requestId});break;
         }
         case'recover_partner':{const input=recoverPartnerSchema.parse(request.params.arguments??{});value=await brokerCall('partner.recover',{actor,...input},{mutation:input.action==='confirm_stop'||input.action==='retry'||input.action==='recycle'||input.action==='recover_turn',timeout:input.action==='recycle'?75000:45000});break;}
@@ -384,8 +403,8 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
           if(audience==='user'){
 
             const receipt=await questionCall<Parameters<typeof resolveInlineQuestion>[1]>('question.user',{actor,...args,version:args.replaces_request_id?2:1,
-              form_supported:formationWindow&&supportsMcpForm(server)});
-            value=await resolveInlineQuestion(server,receipt,(method,params,beforeSend)=>connection.request(method,{actor:{...actor,callId:actor.callId+':inline'},...params},{mutation:true,beforeSend}),
+              form_supported:formationWindow&&supportsMcpForm(client)});
+            value=await resolveInlineQuestion(client,receipt,(method,params,beforeSend)=>connection.request(method,{actor:{...actor,callId:actor.callId+':inline'},...params},{mutation:true,beforeSend}),
               {signal:extra.signal,relatedRequestId:extra.requestId});
           }else{
             value=await questionCall('question.peer',{actor,...args,to});
@@ -492,15 +511,18 @@ export async function serveMcp(host:Host,options:{connection?:BrokerSession;tran
       return result(detail,true);
     }
   });
-  const transport:Transport=options.transport??new McpStdioTransport(host);
+  const transport:Transport=shared??wire;
   const send=transport.send.bind(transport);
   transport.send=async(message,sendOptions)=>{
     try{
       await send(message,sendOptions);
-      if('id'in message&&message.id!==undefined){const receipt=hookReceipts.get(message.id);hookReceipts.delete(message.id);if(receipt&&'result'in message)hooks.acknowledge(receipt);}
+      if('id'in message&&message.id!==undefined){const receipt=hookReceipts.get(message.id);hookReceipts.delete(message.id);if(receipt&&'result'in message)primary.hooks.acknowledge(receipt);}
     }catch(error){if('id'in message&&message.id!==undefined)hookReceipts.delete(message.id);throw error;}
   };
-  server.onclose=()=>{closing=true;startup?.close();clearTimeout(reconnect);hooks.close();hookReceipts.clear();connection.close();};
+  server.onclose=()=>{
+    closing=true;startup?.close();clearTimeout(reconnect);primary.hooks.close();hookReceipts.clear();connection.close();
+    if(!options.transport)finishPipeClient();
+  };
   await server.connect(transport);
 
   if(startup&&!closing)void maintain();

@@ -4342,10 +4342,11 @@ export class Broker {
     if(windows.size)await this.pumpStage('paused_embedded_windows',()=>this.checkEmbeddedWindows(windows,routes));
     const endpoints=this.store.pendingContextEndpoints().filter(e=>e.pid&&e.procStart&&(!peerIds||peerIds.has(e.peerId))&&this.enabled(e.peerId));
     if(!endpoints.length)return;
-    const states=await probeProcesses(endpoints.map(e=>({pid:e.pid!,procStart:e.procStart!})));
+    const states=await probeProcesses(endpoints.map(e=>({pid:e.pid!,procStart:e.procStart!,generationFormat:e.generationFormat})));
     for(let i=0;i<states.length;i++)if(states[i]==='dead')await this.pumpStage('pending_window:'+endpoints[i]!.peerId,()=>{
       const endpoint=endpoints[i]!,peer=this.store.getPeer(endpoint.peerId);
-      if(!peer||!this.store.endpoint(peer.id)?.pendingContext)return;
+      const current=peer&&this.store.endpoint(peer.id);
+      if(!peer||!current||!sameNativeEndpoint(endpoint,current))return;
       this.store.deactivate(peer.id,endpoint.epoch);this.store.updatePeer(peer.id,{state:'offline'});
       const record=this.store.setting<{peerId:string;proposedSessionId?:string}>('pendingCodex:'+windowKey({host:'codex',pid:endpoint.pid!,procStart:endpoint.procStart!,configHome:endpoint.configHome!}));
       const pair=this.store.pairFor(peer.id);
@@ -7444,7 +7445,7 @@ export class Broker {
         queueMicrotask(()=>void this.pump());return opened;
       }
       case'window.pending':{
-        const p=z.object({window:z.object({host:z.literal('codex'),configHome:text,configHomeExplicit:z.boolean().optional(),pid:z.number().int().positive(),procStart:text}),cwd:text,sessionId:z.string().uuid().optional(),bridge:processSchema,roomCapability:z.literal(1).optional().catch(undefined),mcpNamespace:z.enum(['nxbridge','claude']).optional(),mcpForm:z.boolean().optional()}).parse(raw);
+        const p=z.object({window:windowProcessSchema.extend({host:z.literal('codex'),configHome:text,configHomeExplicit:z.boolean().optional()}),cwd:text,sessionId:z.string().uuid().optional(),bridge:windowProcessSchema,roomCapability:z.literal(1).optional().catch(undefined),mcpNamespace:z.enum(['nxbridge','claude']).optional(),mcpForm:z.boolean().optional()}).parse(raw);
         const disabled=disabledMember(this.home,{...p.window,sessionId:p.sessionId});if(disabled)return memberOffResultFor({host:disabled.host,id:disabled.peerId});
         if((await probeProcesses([p.window]))[0]!=='alive')throw new BridgeError('process_identity_unknown','启动窗口的进程代次尚未核验，未加入候选。');
         registrationGuard(context)?.();
@@ -7509,7 +7510,7 @@ export class Broker {
             this.configurationWindows.set(existing.id,{epoch:endpoint.epoch,pid:input.endpoint.pid,procStart:input.endpoint.procStart});
             const rules=registeredNeutralRules(input.endpoint,sameNative?endpoint:undefined,input.memberRulesProducer===true);
             this.saveCodexNative(existing,endpoint,observeCodexPermission({...endpoint,...rules,mcpNamespace:input.endpoint.mcpNamespace??(sameNative?endpoint.mcpNamespace:undefined),roomCapability:input.endpoint.roomCapability??(sameNative?endpoint.roomCapability:undefined),mcpForm:input.endpoint.mcpForm??(sameNative?endpoint.mcpForm:undefined),
-              native:{pid:input.endpoint.pid,procStart:input.endpoint.procStart,...(sameNative&&native.generationFormat?{generationFormat:native.generationFormat}:{})},...(input.endpoint.bridge?{bridge:input.endpoint.bridge}:{})},existing.sessionId,input.endpoint.codexPermission??{},'mcp'));
+              native:{pid:input.endpoint.pid,procStart:input.endpoint.procStart,generationFormat:sameNative?native.generationFormat??input.endpoint.generationFormat:input.endpoint.generationFormat},...(input.endpoint.bridge?{bridge:input.endpoint.bridge}:{})},existing.sessionId,input.endpoint.codexPermission??{},'mcp'));
           }
           if(input.replyContract===1)this.store.adoptReplyContract(existing.id,'mcp');
           if(input.endpoint.codexPermission&&input.endpoint.pid&&input.endpoint.procStart){const permission=daemonPermission(this.store.endpoint(existing.id)!.codexPermission??{});if(permission!=='unknown')this.store.updatePeer(existing.id,{permission});}
@@ -8942,7 +8943,7 @@ export class Broker {
       if(!current||current.peerId!==endpoint.peerId||current.epoch!==endpoint.epoch||current.native?.pid!==previous?.pid||current.native?.procStart!==previous?.procStart)return;
       const {bridge,...stable}=current;
       this.configurationWindows.delete(current.peerId);
-      const peer=this.store.peer(current.peerId),after={...stable,native:{pid:native.pid,procStart:native.procStart},nativeSession:{...stable.nativeSession,transcriptPath:transcript}};
+      const peer=this.store.peer(current.peerId),after={...stable,native:{pid:native.pid,procStart:native.procStart,generationFormat},nativeSession:{...stable.nativeSession,transcriptPath:transcript}};
       this.saveCodexNative(peer,current,after);
 
       if(previous)this.adapters.codex.observeUserEndpoint?.(peer,after);

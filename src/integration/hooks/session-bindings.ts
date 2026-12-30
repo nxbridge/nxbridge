@@ -31,6 +31,7 @@ export function registrationWindow(input: RegisterInput): WindowIdentity | undef
   if (input.kind === 'subagent' || input.kind === 'unknown' || !e.pid || !e.procStart || !e.configHome) return;
   if (!e.daemon && (e.mode === 'app-server' || e.mode==='agy-acp' || e.processKind==='app-server')) return;
   return {host:input.host,configHome:path.resolve(e.configHome),pid:e.pid,procStart:e.procStart,
+    ...(e.generationFormat?{generationFormat:e.generationFormat}:{}),
     ...(e.configHomeExplicit===undefined?{}:{configHomeExplicit:e.configHomeExplicit}),
     ...(e.daemon?{threadId:e.daemon.rootSessionId??input.sessionId}:{})};
 }
@@ -77,6 +78,7 @@ export class SessionBindings {
   }
 
   renew(binding:SessionBinding,identity:WindowIdentity):SessionBinding{
+    if(identity.generationFormat)binding.generationFormat=identity.generationFormat;
     if(identity.configHomeExplicit!==undefined){
       if(binding.configHome!==identity.configHome)
         statement(this.db,'UPDATE session_lineage SET config_home=? WHERE peer_id=? AND epoch=?').run(identity.configHome,binding.peerId,binding.epoch);

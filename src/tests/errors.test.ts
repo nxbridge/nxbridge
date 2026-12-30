@@ -207,6 +207,8 @@ test('AI-guidance part 1: 可达错误码映射、仅 BridgeError 保原文、�
     assert.doesNotMatch(mapped.message,/[\u4e00-\u9fff]/,code);
   }
   assert.match(modelError(new BridgeError('target_required','多个成员')).message,/target_member_id/);
+  assert.match(modelError(new BridgeError('broker_start_pending','启动竞争')).message,/broker.*nxbridge repair/i);
+  assert.match(modelError(new BridgeError('restart_in_progress','成员重启')).message,/member/i);
   assert.match(modelError(new BridgeError('profile_change_unsupported','不支持')).message,/low\/medium\/high\/xhigh/);
   assert.doesNotMatch(modelError(new BridgeError('profile_change_unsupported','不支持')).message,/open claude/);
   assert.match(modelError(new BridgeError('user_terminal_required','交互终端')).message,/interactive terminal/);

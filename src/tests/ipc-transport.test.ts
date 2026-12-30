@@ -5,6 +5,8 @@ import path from 'node:path';
 import {once} from 'node:events';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {connectLocalRpc,localRpcServer} from '../ipc/ipc.js';
+import {createLocalConnection,finishPipeClient} from '../ipc/local-connection.js';
+import {probeSocket} from '../broker/health/probe.js';
 import {ensureHome} from '../ipc/home.js';
 import {ipcAddress} from '../shared/local-paths.js';
 import {lineSplitter} from '../shared/line-splitter.js';
@@ -28,6 +30,46 @@ test('客户端直接兼容现有 JSON 行协议，每个请求携带同一个�
     {jsonrpc:'2.0',id:1,method:'echo',params:'原文 空格',token},
     {jsonrpc:'2.0',id:2,method:'echo',params:'第二条',token},
   ]);
+});
+
+test('Windows 忙管道超时后，原生连接关闭前不追加等待线程，其他地址照常连接',{skip:process.platform!=='win32'},async t=>{
+  const busy=address(t),other=address(t),stalled=new net.Socket();
+  const first=localRpcServer('a',async()=>1),second=localRpcServer('b',async()=>2);
+  await first.listen(busy);t.after(first.close);
+  await second.listen(other);t.after(second.close);
+
+  const destroy=t.mock.method(stalled,'destroy',()=>stalled);
+  t.mock.method(net,'createConnection').mock.mockImplementationOnce(()=>stalled);
+  const opens=t.mock.method(net.Socket.prototype,'connect');
+  const timedOut={code:'broker_timeout'};
+  await assert.rejects(connectLocalRpc(busy,'a',20),timedOut);
+  assert.equal(destroy.mock.callCount(),1);
+  const queued=connectLocalRpc(busy,'a',3000);
+  await Promise.all(Array.from({length:8},()=>assert.rejects(connectLocalRpc(busy,'a',20),timedOut)));
+  assert.equal(await probeSocket(busy,20),false);
+  assert.equal(opens.mock.callCount(),0);
+  const independent=await connectLocalRpc(other,'b',1000);t.after(()=>independent.close());
+  assert.equal(await independent.request('ping',{}),2);
+  stalled.emit('close');
+  const ready=await queued;t.after(()=>ready.close());
+  assert.equal(await ready.request('ping',{}),1);
+  assert.equal(opens.mock.callCount(),2);
+});
+
+test('Windows 客户端收尾只处理仍卡在原生连接的请求，不能误关后来的连接',{skip:process.platform!=='win32'},t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const exit=t.mock.method(process,'exit',()=>{});
+  t.mock.method(net,'createConnection',()=>new net.Socket());
+  const pipe=address(t),first=createLocalConnection(pipe);
+  finishPipeClient();
+  first.emit('close');
+  const next=createLocalConnection(pipe);
+  t.mock.timers.tick(2000);
+  assert.equal(exit.mock.callCount(),0);
+  finishPipeClient();
+  t.mock.timers.tick(2000);
+  assert.equal(exit.mock.callCount(),1);
+  next.emit('close');
 });
 
 test('服务端接纳原有令牌帧，损坏或错误凭据在业务调用前断开',async t=>{

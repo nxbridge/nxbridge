@@ -1,4 +1,4 @@
-import net from 'node:net';
+import {createLocalConnection} from '../../ipc/local-connection.js';
 import WebSocket from 'ws';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -10,10 +10,11 @@ import {probeRuntimeIdentity,assertManagedRuntimeEndpoint,type ManagedRuntime} f
 import {remainingTime} from '../../shared/time-budget.js';
 import type {HostRuntimeProbe} from '../../hosts/host-contract.js';
 import {verifyClaudeInbox} from '../../hosts/claude/claude-inbox.js';
+import type {ClaudeChildRecord} from '../../hosts/claude/claude-child.js';
 import {codexSocketPathMissing,currentUnixSocketProof,proveUnixCodexSocket} from '../../ipc/unix-socket.js';
 export async function probeSocket(address:string,timeout=600):Promise<boolean>{
   return new Promise(resolve=>{
-    const socket=net.createConnection(address),finish=(ok:boolean)=>{clearTimeout(timer);socket.destroy();resolve(ok);};
+    const socket=createLocalConnection(address),finish=(ok:boolean)=>{clearTimeout(timer);socket.destroy();resolve(ok);};
     const timer=setTimeout(()=>finish(false),timeout);
     socket.once('connect',()=>finish(true));socket.once('error',()=>finish(false));
   });
@@ -58,7 +59,7 @@ export async function verifiedRuntimeTransport(peer:Peer,endpoint:Endpoint,resul
 export async function probePeerRuntime(peer:Peer,endpoint:Endpoint|undefined,home?:string,appServerProbe?:(identityVerified:boolean)=>Promise<boolean|undefined>,deadline?:number):Promise<HostRuntimeProbe>{
   const now=Date.now(),reasons:string[]=[],unknown:string[]=[];
   if(endpoint?.pendingContext&&endpoint.pid&&endpoint.procStart){
-    const state=(await probeProcesses([{pid:endpoint.pid,procStart:endpoint.procStart}],remainingTime(deadline,1500)))[0];
+    const state=(await probeProcesses([{pid:endpoint.pid,procStart:endpoint.procStart,generationFormat:endpoint.generationFormat}],remainingTime(deadline,1500)))[0];
     return{state:state==='alive'?'starting':state==='dead'?'blocked':'unknown',nativeState:state,reasons:[state==='alive'?'native window registered; conversation awaits first native turn':state==='dead'?'native host exited or PID generation changed':'native host PID generation unverifiable'],checked_at:now};
   }
   if(!peer.sessionId){
@@ -80,9 +81,9 @@ export async function probePeerRuntime(peer:Peer,endpoint:Endpoint|undefined,hom
   if(home&&peer.owner==='nxbridge'&&peer.host==='claude'){
     const id=createHash('sha256').update(peer.id).digest('hex').slice(0,16);
     try{
-      const child=readJson<{peerId:string;sessionId:string;phase:string;worker?:{pid:number;startedAt:string};address:string}>(path.join(home,'run','claude-child-'+id+'.json'));
+      const child=readJson<ClaudeChildRecord>(path.join(home,'run','claude-child-'+id+'.json'));
       if(child.peerId===peer.id&&child.sessionId===peer.sessionId&&['active','starting','failed'].includes(child.phase)){
-        if(child.worker)identities.push({label:'owned Claude worker',pid:child.worker.pid,procStart:child.worker.startedAt});
+        if(child.worker)identities.push({label:'owned Claude worker',pid:child.worker.pid,procStart:child.worker.startedAt,generationFormat:child.worker.generationFormat});
         if(child.phase==='failed')reasons.push('owned Claude worker failed');
         if(child.address&&!await probeSocket(child.address,remainingTime(deadline,600)))reasons.push('owned Claude worker endpoint unreachable');
       }

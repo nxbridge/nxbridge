@@ -1,4 +1,4 @@
-import net from 'node:net';
+import {createLocalConnection} from '../../ipc/local-connection.js';
 import { lstatSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -83,7 +83,7 @@ export async function deliverClaudeInbox(peer:Peer,endpoint:Endpoint,message:Del
   let cancelled=false;
   await new Promise<void>((resolve,reject)=>{
     guard?.();
-    const socket=net.createConnection(endpoint.address);let submitted=false,settled=false;
+    const socket=createLocalConnection(endpoint.address);let submitted=false,settled=false;
     const deadline=performance.now()+3000;
     const finish=(error?:unknown)=>{if(settled)return;settled=true;clearTimeout(timer);socket.destroy();error?reject(submitted?error:preSubmitError(error,'inbox','enqueue')):resolve();};
     const timer=setTimeout(()=>finish(new DeliveryError('inbox_timeout','Claude inbox 连接超时。',submitted)),3000);

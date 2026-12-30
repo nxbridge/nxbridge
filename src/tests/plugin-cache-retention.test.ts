@@ -9,6 +9,8 @@ import { temporary } from './support/temporary.js';
 import {atomicJson,readJson} from '../shared/files.js';
 import { fileHashes } from '../install/runtime-install.js';
 import { managedMarker } from '../install/installation.js';
+import { processIdentity } from '../process/process.js';
+import { differentGeneration } from './support/process-generation.js';
 import { compareCacheVersions, pruneRetainedCodexCaches, recoverRetainedCaches, withRetainedCodexCaches } from '../install/plugin-cache-retention.js';
 
 function fixture(t:Parameters<typeof temporary>[0]){
@@ -77,6 +79,19 @@ test('安装进程在官方删除之后崩溃，下一次 update 能从持久记
   const result=spawnSync(process.execPath,['--input-type=module','-e',script],{windowsHide:true,timeout:15000});assert.equal(result.status,17,result.stderr?.toString());assert.equal(existsSync(f.old),false);assert.ok(existsSync(f.pending));
   const record=readJson<any>(f.pending);assert.notEqual(record.process.pid,process.pid);
   await recoverRetainedCaches(f.home);assert.deepEqual(fileHashes(f.old),before);assert.equal(existsSync(f.pending),false);
+});
+
+test('缓存恢复仅在确认原安装进程的 PID 已被复用后接手',async t=>{
+  const f=fixture(t),owner=await processIdentity(process.ppid);
+  const journal={owner:managedMarker(f.home),root:path.join(f.home,'cache-retention-backups','interrupted'),caches:[]};
+  for(const startedAt of [owner.startedAt,'无法核验']){
+    atomicJson(f.pending,{...journal,process:{pid:owner.pid,startedAt}});
+    await assert.rejects(recoverRetainedCaches(f.home),{code:'cache_retention_pending'});
+  }
+  const startedAt=differentGeneration(owner.startedAt);
+  atomicJson(f.pending,{...journal,process:{pid:owner.pid,startedAt}});
+  await recoverRetainedCaches(f.home);
+  assert.equal(existsSync(f.pending),false);
 });
 
 test('恢复已提交后即使缓存再次改变，也只清理本轮副本和恢复记录',async t=>{

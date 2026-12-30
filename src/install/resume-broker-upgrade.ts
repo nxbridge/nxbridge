@@ -21,7 +21,7 @@ async function borrowStartup(home:string,keepTrying:()=>boolean){
   while(keepTrying()){
     try{return await reserveBrokerStartup(home,owner);}
     catch(error){
-      if(!(error instanceof BridgeError)||!['restart_in_progress','broker_startup_busy'].includes(error.code)||performance.now()>=deadline)throw error;
+      if(!(error instanceof BridgeError)||!['broker_start_pending','broker_startup_busy'].includes(error.code)||performance.now()>=deadline)throw error;
       await delay(Math.min(reservationPollMs,deadline-performance.now()));
     }
   }

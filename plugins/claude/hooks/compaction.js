@@ -92,10 +92,10 @@ async function finish($,context,state,work){
 
 
 
-const unavailable=error=>['broker_unavailable','unreachable','ECONNREFUSED'].includes(error?.code);
+const unavailable=error=>['broker_unavailable','unreachable'].includes(error?.code);
 const unsupported=error=>['unknown_method','unknown_mod_operation'].includes(error?.code);
 async function enter($,context,state,work,valid,next){
-  if(state.supported===false||isOff())return true;
+  if(state.supported===false)return true;
   let busy=false;
   for(const wait of [0,200,500,1000,2000]){
     if(wait){
@@ -103,21 +103,28 @@ async function enter($,context,state,work,valid,next){
       try{await $.clock.sleep(wait,{signal:next.signal});}catch{return false;}
     }
     if(!valid()||await $.session.id()!==context.sessionId||!valid())return false;
-    work.requested=true;
+    if(isOff()){work.disabled=true;return true;}
+    let reply;
     try{
-      const reply=await call($,'compact',{context,phase:'enter',compact_id:work.id});
-      if(reply?.granted===true){state.supported=true;return true;}
-      if(reply?.disabled||reply?.granted===undefined&&state.supported!==true){work.requested=false;return true;}
-      busy=true;
+      reply=await call($,'compact',{context,phase:'enter',compact_id:work.id});
     }catch(error){
-      if(unsupported(error)){state.supported=false;work.requested=false;return true;}
+
+      if(error?.code==='uninstalled'||isOff()){work.disabled=true;return true;}
+      if(unsupported(error)){state.supported=false;return true;}
+      work.requested=true;
       if(!busy&&unavailable(error))return true;
       if(error?.code==='stale_context')return false;
+      continue;
     }
+    if(reply?.disabled){work.disabled=true;return true;}
+    if(reply?.granted===undefined&&state.supported!==true)return true;
+    work.requested=true;
+    if(reply?.granted===true){state.supported=true;return true;}
+    busy=true;
   }
   return false;
 }
-const deferred=()=>({skip:'nxbridge 正在处理这个会话的另一项操作，这次先不压缩上下文，以免打断它。稍等片刻再压缩即可，自动压缩会自己重试。'});
+const deferred=()=>({skip:'nxbridge 暂时无法确认当前会话可以安全压缩。请稍后用 /compact 重试。'});
 export async function compactSession($,e,next,context,autoTurn){
   if(e.agentId||!context||isOff())return next(e);
   if(e.trigger==='precompute')return next(recoveryInput(e));
@@ -134,15 +141,15 @@ export async function compactSession($,e,next,context,autoTurn){
     if(state.supported!==false)await restore($,context,state);
     if(state.pending.size)await flush($,context,state);
     if(!await enter($,context,state,work,valid,next)||!valid())return deferred();
-    const original=await next(recoveryInput(e));
+    const original=await next(work.disabled||isOff()?e:recoveryInput(e));
     if(original?.skip||!Array.isArray(original?.messages)||!valid()||await $.session.id()!==context.sessionId)return original;
-    const result=await recoveryMessages($,context,original);
+    const result=work.disabled||isOff()?original:await recoveryMessages($,context,original);
     if(await $.session.id()!==context.sessionId||!valid())return original;
     const changed=await compactMemberRules($,context,autoTurn,valid);
     if(!valid())return original;
 
     work.compaction={id,at:Math.max(Date.now(),(state.last?.at??-1)+1)};
-    if(changed&&!isOff())try{await call($,'register',{context});}catch{}
+    if(changed&&!work.disabled&&!isOff())try{await call($,'register',{context});}catch{}
     if(!valid()){work.compaction=undefined;return original;}
     return result;
   }finally{

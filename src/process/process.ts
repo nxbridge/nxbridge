@@ -232,6 +232,10 @@ export function matchesProcess(record: { procStart?: string; procStartFt?: strin
 export type GenerationFormat='win-filetime'|'linux-starttime'|'darwin-lstart';
 export const generationFormat:GenerationFormat=process.platform==='win32'?'win-filetime':process.platform==='darwin'?'darwin-lstart':'linux-starttime';
 interface ProbeIdentity {pid:number;procStart:string;generationFormat?:GenerationFormat}
+
+export function nativeProcessProbe({pid,startedAt}:Pick<ProcessGeneration,'pid'|'startedAt'>):ProbeIdentity{
+  return{pid,procStart:startedAt,generationFormat};
+}
 type ProbeState='alive'|'dead'|'unknown';
 
 export function compareGeneration(saved:unknown,format:GenerationFormat|undefined,current:{generation:string;ticks?:string;localTicks?:string},native=generationFormat):ProbeState{

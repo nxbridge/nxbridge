@@ -9,7 +9,8 @@ import { registerPendingCodex } from '../broker/pending-windows.js';
 import { pairLoss } from '../broker/pairing/pair-loss.js';
 import { AgyAdapter } from '../hosts/agy/adapter.js';
 import type { Actor } from '../types.js';
-import { codexStartupArguments, processIdentity } from '../process/process.js';
+import { codexStartupArguments, generationFormat, processIdentity } from '../process/process.js';
+import { differentGeneration } from './support/process-generation.js';
 
 test('启动参数只接受明确 resume UUID，选项值、fork、last 和提示正文不能当作对话证明',()=>{
   const id='00000000-0000-7000-8000-000000000002';
@@ -25,6 +26,24 @@ test('窗口进程核验完成前 MCP 已断开，不留下未确认对话的候
   connected=false;
   await assert.rejects(pending,{code:'disconnected'});
   assert.deepEqual(store.peers(),before);
+});
+
+test('首次对话前 PID 被复用时巡检只关闭有同源启动时间的旧窗口',async t=>{
+  const {broker,store,c}=fixture(t),{pid,startedAt}=await processIdentity(process.pid);
+  const bridge={pid,procStart:startedAt,generationFormat};
+  const window={host:'codex' as const,configHome:broker.home,...bridge};
+  const current=await broker.dispatch('window.pending',{window,cwd:c.cwd,bridge}) as {id:string};
+  const endpoint=store.endpoint(current.id)!;
+  assert.equal(endpoint.generationFormat,generationFormat);
+  assert.deepEqual(endpoint.bridge,bridge);
+  const prior=(offset:number,format?:typeof generationFormat)=>registerPendingCodex(store,{
+    window:{...window,procStart:differentGeneration(startedAt,offset),generationFormat:format},cwd:c.cwd,bridge
+  });
+  const stale=prior(1,generationFormat),legacy=prior(2);
+  await broker.pump();
+  assert.equal(store.peer(stale.id).state,'offline');
+  assert.equal(store.endpoint(current.id)?.active,true);
+  assert.equal(store.endpoint(legacy.id)?.active,true);
 });
 
 test('第一轮前的新窗口是候选，发信只保存；实际对话接续同一成员和配对',async t=>{

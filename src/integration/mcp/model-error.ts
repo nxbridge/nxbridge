@@ -58,6 +58,8 @@ export const errors:Record<string,string>={
   not_uncertain:'only unknown delivery can be retried',session_changed:'session changed; retry once; repeats -> tell user',receipt_target:'receipt target mismatch',
   unknown_method:'unsupported operation',starting:'broker starting; retry',broker_timeout:'broker connect timeout',uninstalled:'nxbridge uninstalled; human re-enables via nxbridge setup',
   broker_start_failed:'broker start failed; log: ~/.nxbridge/run/broker.log',already_running:'broker already running',invalid_socket:'invalid broker socket',
+  broker_start_pending:'broker startup or handover in progress; if this persists, run nxbridge repair to inspect the broker',
+  broker_startup_busy:'timed out waiting for broker startup or handover; run nxbridge repair to inspect the broker',
   broker_busy:'broker writer is alive but unresponsive; this call not submitted; AI may run nxbridge repair, then nxbridge repair --apply for verified targets; do not replay earlier unknown writes',
   broker_owner_busy:'broker writer still held; no second broker started; AI may run nxbridge repair to inspect',
   broker_owner_changed:'broker writer authority changed; business fenced; AI may run nxbridge repair to inspect',

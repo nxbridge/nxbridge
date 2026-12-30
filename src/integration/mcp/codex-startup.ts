@@ -1,7 +1,7 @@
 import {channel} from 'node:diagnostics_channel';
 import {disabledMember} from '../../broker/member-state.js';
 import type {BrokerSession} from '../../ipc/ipc.js';
-import {codexProcessIdentity} from '../../process/process.js';
+import {codexProcessIdentity,generationFormat} from '../../process/process.js';
 import {BridgeError} from '../../shared/errors.js';
 import {bridgeHome,codexHome} from '../../shared/local-paths.js';
 
@@ -59,7 +59,7 @@ export class CodexStartup {
 
     state.connecting=true;
     await connection.request('window.pending',{mcpNamespace:namespace,
-      window:{host:'codex',configHome:codexHome(),configHomeExplicit:!!process.env.CODEX_HOME,pid:native.pid,procStart:native.procStart},
+      window:{host:'codex',configHome:codexHome(),configHomeExplicit:!!process.env.CODEX_HOME,pid:native.pid,procStart:native.procStart,generationFormat},
       cwd:process.cwd(),...(native.resumeSessionId?{sessionId:native.resumeSessionId}:{}),bridge:source,
       ...(mcpForm===undefined?{}:{roomCapability:1,mcpForm})},{mutation:true,beforeSend:()=>{state.connecting=false;current();}});
     current();

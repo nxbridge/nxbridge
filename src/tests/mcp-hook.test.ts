@@ -234,6 +234,8 @@ test('复用连接在提交前中断，内部重连超过截止也不发送过�
 test('内部重连时只跳过未提交的启动故障，写入后即使错误同名也不冒充成功',async t=>{
   const input={session_id:'root',hook_event_name:'PostToolUse'},receipts=new Map<string|number,string>();
   for(const [code,sent,uncertain] of [['broker_start_failed',false,false],['broker_start_pending',false,false],
+    ['bootstrap_required',false,false],['bootstrap_required',true,false],['bootstrap_required',false,true],
+    ['uninstalled',false,false],['uninstalled',true,false],['uninstalled',false,true],
     ['broker_legacy_unverified',false,false],['broker_start_backoff',true,false],['broker_start_failed',false,true]] as const){
     const hook=new McpHook({connect:async()=>{},request:async(_method:string,_params:unknown,options:{beforeSend:()=>void})=>{
       if(sent)options.beforeSend();

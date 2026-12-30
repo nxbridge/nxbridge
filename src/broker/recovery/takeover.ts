@@ -113,11 +113,16 @@ export function foregroundMatchesTakeover(value:Takeover,host:Peer['host'],args:
 async function observeForeground(store:Store,value:Takeover,host:Peer['host']):Promise<Takeover['foreground'][]|undefined>{
   if(host==='agy')return;
   const rows=[...new Map([
-    ...store.bindings.all().filter(binding=>binding.host===host&&binding.sessionId===value.sessionId).map(binding=>({pid:binding.pid,startedAt:binding.procStart})),
-    ...store.endpoints(value.peerId).flatMap(endpoint=>endpoint.native?[{pid:endpoint.native.pid,startedAt:endpoint.native.procStart}]:!endpoint.daemon&&endpoint.mode!=='app-server'&&endpoint.pid&&endpoint.procStart?[{pid:endpoint.pid,startedAt:endpoint.procStart}]:[])
-  ].map(row=>[row.pid+':'+row.startedAt,row])).values()];
-  const states=await probeProcesses(rows.map(row=>({pid:row.pid,procStart:row.startedAt})));if(states.includes('unknown'))return;
-  const candidates=await Promise.allSettled(rows.filter((_row,index)=>states[index]==='alive').map(async row=>{const native=await processIdentity(row.pid),args=await processArguments(native,1500);if(native.startedAt!==row.startedAt)throw new BridgeError('process_identity_unknown','前台观察期间原生代次改变。');return foregroundMatchesTakeover(value,host,args)?{pid:native.pid,procStart:native.startedAt}:undefined;}));
+    ...store.bindings.all().filter(binding=>binding.host===host&&binding.sessionId===value.sessionId),
+    ...store.endpoints(value.peerId).flatMap(({native,daemon,mode,pid,procStart,generationFormat})=>
+      native?[native]:!daemon&&mode!=='app-server'&&pid&&procStart?[{pid,procStart,generationFormat}]:[])
+  ].map(row=>[JSON.stringify([row.pid,row.procStart,row.generationFormat]),row])).values()];
+  const states=await probeProcesses(rows);if(states.includes('unknown'))return;
+  const candidates=await Promise.allSettled(rows.filter((_row,index)=>states[index]==='alive').map(async row=>{
+    const native=await processIdentity(row.pid),args=await processArguments(native,1500);
+    if(native.startedAt!==row.procStart)throw new BridgeError('process_identity_unknown','前台观察期间原生代次改变。');
+    return foregroundMatchesTakeover(value,host,args)?{pid:native.pid,procStart:native.startedAt,generationFormat}:undefined;
+  }));
   if(candidates.some(result=>result.status==='rejected'))return;
   return candidates.flatMap(result=>result.status==='fulfilled'&&result.value?[result.value]:[]);
 }

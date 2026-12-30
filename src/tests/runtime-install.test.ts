@@ -14,8 +14,10 @@ import {atomicJson,readJson} from '../shared/files.js';
 import {CLI_PATH,PACKAGE_ROOT} from '../shared/package-location.js';
 import {delay} from '../shared/time.js';
 import { brokerCall } from '../ipc/ipc.js';
+import {acquireBrokerOwner} from '../ipc/broker-owner.js';
 import { forgetOwnedProcess, processRegistryDirectory, registerCurrentProcess, rememberOwnedChild } from '../process/owned-processes.js';
 import {generationFormat} from '../process/process.js';
+import {differentGeneration} from './support/process-generation.js';
 import { windowsHelperStatus } from '../process/windows/windows-hook-identity.js';
 
 const execute=promisify(execFile);
@@ -52,6 +54,22 @@ test('封存证明仅排除本次交接的旧代，普通启动和其他登记�
   atomicJson(file,{...record,generationFormat:generationFormat==='win-filetime'?'linux-starttime':'win-filetime'});
   await assert.rejects(requireNoOtherBroker(home,undefined,undefined,old),blocked);
   await assert.rejects(requireNoOtherBroker(home,old),blocked);
+});
+
+test('崩溃后写入权记录的 PID 被复用时允许接手，存活或无法确认的原代次仍阻止启动',async t=>{
+  const home=temporary(t),owner=await acquireBrokerOwner(home);
+  const previous={...owner.record};
+  owner.release();
+  const blocked={code:'broker_legacy_unverified'};
+  await assert.rejects(requireNoOtherBroker(home,undefined,previous),blocked);
+  await assert.rejects(requireNoOtherBroker(home,undefined,{...previous,startedAt:'无法核验'}),blocked);
+  const startedAt=differentGeneration(previous.startedAt);
+  const stale={...previous,startedAt};
+  await requireNoOtherBroker(home,undefined,stale);
+  const {file,record}=await registerRuntimeProcess(home,{role:'broker',lockAware:true});
+  unlinkSync(file);
+  atomicJson(path.join(home,'run',`runtime-${record.pid}-${startedAt.replace(/[^\w-]/g,'_')}.json`),{...record,generation:startedAt});
+  await requireNoOtherBroker(home,undefined,stale);
 });
 
 test('同一 PID 的两份旧登记只有本机格式能证明换代时，不能覆盖另一份未知代次',async t=>{

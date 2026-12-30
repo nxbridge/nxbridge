@@ -15,7 +15,7 @@ import {clearBrokerUpgradePending,readBrokerUpgradePending} from '../../ipc/brok
 import {preflightIpcTokenRepair,repairIpcToken} from '../../install/ipc-token-repair.js';
 import {ipcTokenFile} from '../../ipc/token.js';
 import {verifyBackgroundContext} from '../../hosts/background-preflight.js';
-import {processIdentity} from '../../process/process.js';
+import {generationFormat,processIdentity} from '../../process/process.js';
 import {ownedProcessState,type OwnedIdentity} from '../../process/process-stop.js';
 import {BridgeError} from '../../shared/errors.js';
 import {sameDirectory} from '../../shared/files.js';
@@ -62,7 +62,7 @@ export async function observe(home:string){
 
 async function gracefulStop(home:string,serving:Serving,startup:StartupReservation):Promise<void>{
   const stopped=await shutdownResponsiveBroker(home,{expected:serving,startupToken:startup.token});
-  if(stopped.state!=='stopping'&&await ownedProcessState(serving)!=='dead')
+  if(stopped.state!=='stopping'&&await ownedProcessState({generationFormat,...serving})!=='dead')
     throw new BridgeError(stopped.reason??'broker_shutdown_unconfirmed','未确认原协调器接受停止请求。');
   await waitForBrokerExit(home,serving,performance.now()+15000);
 }

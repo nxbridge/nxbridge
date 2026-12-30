@@ -17,6 +17,7 @@ import {brokerUpdateDiagnostics,brokerUpdateFailure} from '../install/broker-upd
 import {currentStartupToken,reserveBrokerStartup} from '../broker/broker-startup.js';
 import {acquireBrokerOwner,type BrokerOwner} from '../broker/broker-owner.js';
 import {processIdentity} from '../process/process.js';
+import {differentGeneration} from './support/process-generation.js';
 import {temporary} from './support/temporary.js';
 
 const candidate={owner:'nxbridge-publish-v1' as const,buildId:'0.1.1-123456789abc',version:'0.1.1',files:{[CUSTODY_MANIFEST_ENTRY]:'fixture'},dependencies:{}};
@@ -300,10 +301,11 @@ function oldQuestions(home:string,expiry:number){
   db.prepare("INSERT INTO questions VALUES('awaiting_user',?)").run(expiry);return db;
 }
 
-test('公开 0.1.1 按连接能力选择旧版排空，并携带原协调器精确代次和启动预约',async t=>{
+for(const reused of [false,true])test('公开 0.1.1 按连接能力选择旧版排空，并携带原协调器精确代次和启动预约：'+(reused?'PID 已复用':'进程已退出'),async t=>{
   const home=temporary(t),db=oldQuestions(home,Date.now()-1000),steps:string[]=[];
   db.prepare("UPDATE questions SET status='answered' WHERE status='awaiting_user'").run();db.close();
-  const serving={...old,runtime:{...old.runtime,buildId:'0.1.1-647860bfa1e3'}};
+  const generation=reused?differentGeneration((await processIdentity(process.ppid)).startedAt):old.runtime.generation;
+  const serving={pid:reused?process.ppid:old.pid,runtime:{generation,buildId:'0.1.1-647860bfa1e3'}};
   const broker=(async(method,_params,options)=>{
     steps.push(method);
     assert.equal(method,'ping');

@@ -4,6 +4,7 @@ import {brokerConstructionReceipt,verifyBrokerConstruction} from './broker-legac
 import {shutdownResponsiveBroker} from './broker-shutdown.js';
 import {observeStartupReservation,type StartupReservation} from './broker-startup.js';
 import {currentLinuxBootId} from '../process/owned-processes.js';
+import {generationFormat} from '../process/process.js';
 import {ownedProcessState,stopOwnedProcess,type OwnedIdentity} from '../process/process-stop.js';
 import {BridgeError} from '../shared/errors.js';
 import {delay} from '../shared/time.js';
@@ -16,8 +17,9 @@ export function ownerFileIdentity(home:string):string|undefined{
 }
 
 export async function waitForBrokerExit(home:string,identity:OwnedIdentity,deadline:number):Promise<void>{
+  const original={generationFormat,...identity};
   for(;;){
-    const state=await ownedProcessState(identity),lock=probeBrokerOwner(home);
+    const state=await ownedProcessState(original),lock=probeBrokerOwner(home);
     if(state==='dead'&&lock.state!=='held')return;
     if(state==='unknown'||(lock.state==='held'&&!same(lock.owner,identity)))
       throw new BridgeError('broker_shutdown_unconfirmed','无法确认原协调器已经退出。');

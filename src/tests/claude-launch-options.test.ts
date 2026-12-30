@@ -7,6 +7,7 @@ import {claudeBackground,probeClaudeBackground,saveClaudeBackground} from '../ho
 import {claudeChildLogin} from '../hosts/claude/claude-child.js';
 import {claudeLaunchAffinity,claudeLaunchExecutable,claudeRestoreAffinity,requireClaudeLogin} from '../hosts/claude/launch-affinity.js';
 import {claudeRegistration} from '../hosts/claude/identity.js';
+import {generationFormat} from '../process/process.js';
 import {selectHostLaunch} from '../hosts/host-launch.js';
 import {claudeNpmEntry,claudeProcessEntry} from '../process/claude-entry.js';
 import {atomicJson,directoryKey} from '../shared/files.js';
@@ -50,6 +51,15 @@ test('Claude 恢复保留原登录目录的写法和显式性，核验包装器�
     const result=claudeRegistration(identity,'inbox',undefined,login);
     assert.equal(result.endpoint.configHome,login.configHome);assert.equal(result.endpoint.configHomeExplicit,login.configHomeExplicit);
   }
+});
+
+test('Claude 只给与系统原生时间一致的登记附加格式，旧 ticks 保留原值',()=>{
+  const native={pid:123,parentPid:1,startedAt:'133500000000000000'},record={sessionId:'test',cwd:process.cwd()};
+  const endpoint=(procStart:string)=>claudeRegistration({pid:native.pid,record:{...record,procStart},native},'inbox').endpoint;
+  assert.equal(endpoint(native.startedAt).generationFormat,generationFormat);
+  const ticks='638411232000000000';
+  assert.equal(endpoint(ticks).generationFormat,undefined);
+  assert.equal(endpoint(ticks).procStart,ticks);
 });
 
 test('Claude 恢复沿用已保存的目录标识，拒绝登录冲突和保存后改指的链接',t=>{

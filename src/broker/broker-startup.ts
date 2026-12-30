@@ -4,7 +4,7 @@ import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { processIdentity, probeProcesses } from '../process/process.js';
+import { compareGeneration, generationFormat, processIdentity, probeProcesses } from '../process/process.js';
 import {delay} from '../shared/time.js';
 import {BridgeError} from '../shared/errors.js';
 import {remainingTime} from '../shared/time-budget.js';
@@ -83,8 +83,10 @@ function snapshot(home:string,readOnly=false):Reservation|undefined{
   finally{db.close();}
 }
 
+
+const reservationOwner=(row:Reservation)=>({pid:row.pid,procStart:row.generation,generationFormat});
 async function probeReservationOwner(row:Reservation,deadline?:number){
-  const owner={pid:row.pid,procStart:row.generation};
+  const owner=reservationOwner(row);
   if(deadline===undefined)return(await probeProcesses([owner]))[0];
   const timeout=remainingTime(deadline,1500);
   let timer:NodeJS.Timeout|undefined;
@@ -106,7 +108,10 @@ async function checked<T>(home:string,work:(db:DatabaseSync,row:Reservation|unde
       if(trustedToken===observed.token)state='alive';
 
       else if(!proofOnly){
-        if(observed.pid===process.pid)state=(await currentIdentity().catch(()=>undefined))?.startedAt===observed.generation?'alive':'unknown';
+        if(observed.pid===process.pid){
+          const current=await currentIdentity().catch(()=>undefined);
+          state=current?compareGeneration(observed.generation,generationFormat,{generation:current.startedAt}):'unknown';
+        }
         else state=await probeReservationOwner(observed,outerDeadline===undefined?undefined:deadline);
       }
     }
@@ -134,7 +139,7 @@ async function checked<T>(home:string,work:(db:DatabaseSync,row:Reservation|unde
 export async function startupHeldElsewhere(home:string,timeout=1500):Promise<boolean>{
   const row=snapshot(home);if(!row||!row.expires_at||row.expires_at<=Date.now()||leaked(row))return false;
   if(row.pid===process.pid)return true;
-  const [state]=await probeProcesses([{pid:row.pid,procStart:row.generation}],timeout);
+  const [state]=await probeProcesses([reservationOwner(row)],timeout);
   return state!=='dead';
 }
 
@@ -204,12 +209,12 @@ export async function reserveBrokerStartup(home:string,owner:Owner,waitDeadline?
   for(;;){
     try{
       await checked(home,(db,current)=>{
-        if(current&&!(owner.pid===process.pid&&current.generation===owner.startedAt&&leaked(current)))throw new BridgeError('restart_in_progress','另一个重启正在进行，未停止 Codex；请等它完成后再试。');
+        if(current&&!(owner.pid===process.pid&&current.generation===owner.startedAt&&leaked(current)))throw new BridgeError('broker_start_pending','另一个调用方正在启动或交接协调器，本次未重复启动。');
         db.prepare(                          embeddedSource("sql", `INSERT OR REPLACE INTO reservation(slot,pid,generation,token,expires_at) VALUES(1,?,?,?,?)`)).run(owner.pid,owner.startedAt,token,Date.now()+BROKER_STARTUP_LEASE_MS);
       },{deadline:waitDeadline});
       break;
     }catch(error){
-      if(waitDeadline===undefined||!(error instanceof BridgeError)||!['restart_in_progress','broker_startup_busy','timeout'].includes(error.code))throw error;
+      if(waitDeadline===undefined||!(error instanceof BridgeError)||!['broker_start_pending','broker_startup_busy','timeout'].includes(error.code))throw error;
       const remaining=waitDeadline-performance.now();
       if(remaining<=1)throw new BridgeError('broker_startup_busy','等待协调器启动或交接结束已超时，本次未切换协调器；请稍后重新运行同样的命令。');
       await delay(Math.min(750,remaining));

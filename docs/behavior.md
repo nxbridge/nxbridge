@@ -516,6 +516,8 @@ Unix 上，Claude 用一个 socket 文件接收别的会话发来的消息，nxb
 
 - **Codex：** 房间里补回压缩段里最近的房间消息原文，最多 13 条、合计不超过 12 KiB，按原来的先后顺序排列；旧式两方配对补回最后往来的 5 条消息原文（总计最多 5 万字符）及最后一次发信后对方又发来的消息编号（最多 3 条）。
 - **Claude：** 补回房间成员、协作事实、最近消息编号（最多 5 条）、待回复项和检查点，对话中开头注明“供 AI 接续工作，用户无需处理”。
+  - 停用 nxbridge 后，已加载插件的窗口仍可自动压缩或执行 `/compact`。确认协调器没有运行时也允许压缩。申请压缩和读取恢复信息都不会启动协调器。
+  - 在线时，压缩需要等消息写入或插件重载结束。若短暂等待后仍无法确认安全，nxbridge 会跳过本次压缩。等操作结束后可用 `/compact` 重试。
 - **Gemini：** 正常完成一轮且空闲（无运行中或后台工具）、`agy` 提供 `/compact`、当前上下文用量与窗口容量均达到 50 万 token 且 `agy` 设置允许时，自动触发 `/compact`，并在下次工作提示时重新附带协作事实与成员规则。
 - 房间里，三种宿主的恢复信息都会列出还没答完的成员问题，分成“你问出去的”和“等你回答的”两组：每组写总数，最多列 5 个完整编号，标出状态以及是否在等用户决定；等你回答的普通问题，原消息你还能看到时附上它的编号，可以用 `read_messages` 取回题目。不写题目内容。
 
@@ -1074,7 +1076,7 @@ nxbridge config list
 nxbridge config get retention.max_references
 nxbridge config set retention.max_references 2048
 nxbridge config set hosts.claude.command '["my-wrapper","launch","claude"]'
-nxbridge config set hosts.claude.args '["--add-dir","/Users/me/shared-docs"]'
+nxbridge config set hosts.claude.args '["--add-dir","/path/to/shared-docs"]'
 nxbridge config set hosts.claude.env '{"HTTPS_PROXY":"http://127.0.0.1:7890"}'
 nxbridge config unset retention.max_references
 ```
@@ -1142,6 +1144,10 @@ Codex 0.164 起（含 Mac 上的 0.167）对 `SessionEnd`、`Interrupt` hook 的
 **Codex `PostToolUse` 走 MCP**
 
 每次工具调用后都会触发 `PostToolUse`。插件声明里只有这一项是 `mcp_tool`：Codex 直接调用已经连着的 nxbridge MCP 服务上的一个隐藏入口，不启动任何进程。这个服务和提供 `nxbridge.*` 工具（旧会话为 `claude.*`）的是同一个进程，隐藏入口不出现在模型的工具列表里。
+
+Codex 0.180 默认会尝试通过 `server/discover` 协商 MCP 2026-07-28。协商成功后，同一宿主中配置相同的会话和子代理可共用一个 nxbridge MCP 进程，减少多线程各自保持连接时的内存占用。使用旧版 `initialize` 握手的客户端仍可使用工具和原生表单。升级前的连接会保持原样，重开相应的 Codex 宿主后才会重新协商。
+
+共用进程时，每次调用都按所属线程核验身份。只有原调用能凭一次性编号续接原生表单，用户提交答案时不会重复提问或发信。宿主释放连接租约后，nxbridge 取消该租约上未完成的请求，清理相应的未读提示、启动登记缓存和 hook 重试计时器，其他会话可继续使用。
 
 - **身份**
   - 每次调用时，协调器都从这个 MCP 服务的进程向上重新核验所属的 Codex 进程和代次，不缓存身份。

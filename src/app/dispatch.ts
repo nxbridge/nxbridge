@@ -4,6 +4,7 @@ import type {Host} from '../types.js';
 import type {WrapperShell} from '../hosts/shell.js';
 import {HELP_TEXT} from './help.js';
 import {guardCommandArgs} from './command-args.js';
+import {finishPipeClient} from '../ipc/local-connection.js';
 const print=(value:unknown)=>process.stdout.write(JSON.stringify(value,null,2)+'\n');
 const humanTty=(json:boolean)=>Boolean(process.stdout.isTTY)&&!json;
 
@@ -122,17 +123,17 @@ export async function dispatchCommand(command:string|undefined,args:string[]):Pr
     case 'mod':{
       const {mod}=await import('../integration/mod/mod-control.js');
       const {modInput}=await import('../integration/mod/mod-protocol.js');
-      print(await mod(await modInput(args[0])));
+      try{print(await mod(await modInput(args[0])));}finally{finishPipeClient();}
       break;
     }
     case 'hook':{
       const {hookCommand}=await import('../integration/hooks/hook-control.js');
-      await hookCommand(args);
+      await hookCommand(args).finally(finishPipeClient);
       break;
     }
     case 'agy-hook':{
       const {agyHookCommand}=await import('../integration/hooks/agy-hook.js');
-      await agyHookCommand(args[0]);
+      await agyHookCommand(args[0]).finally(finishPipeClient);
       break;
     }
     case 'codex':{

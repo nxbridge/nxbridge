@@ -42,7 +42,7 @@ import {agyPluginInstallCommand,preparePrivateAgyPlugin,privateAgyPlugin,removeA
 import {agyPluginAccessText,agyPluginText} from '../shared/agy-plugin-text.js';
 import { hostEnabled } from '../config/host-enabled.js';
 import { cacheBelongsTo, installedCacheDirectories, inside, markMarketplace, ownsMarketplace, planShim, recoverManagedFiles, removeManagedFiles, type ManagedFile } from './installation.js';
-import { processIdentity } from '../process/process.js';
+import { generationFormat, processIdentity } from '../process/process.js';
 import { ownedProcessState } from '../process/process-stop.js';
 import { knownNativeProcesses } from '../process/native-processes.js';
 import { processRegistryRoot } from '../process/owned-processes.js';
@@ -1075,7 +1075,7 @@ export async function uninstall(home=bridgeHome(),options:{dryRun?:boolean;purge
     shutdown=await services.broker('shutdown',{releaseOwned:true,reason:'uninstall',expectedBroker:{pid,generation}},{home,start:false,mutation:true,timeout:60000});
     const end=Date.now()+15000;
     for(;;){
-      const state=await ownedProcessState({pid,startedAt:generation});
+      const state=await ownedProcessState({pid,startedAt:generation,generationFormat});
       if(state==='dead')break;
       if(state==='unknown'||Date.now()>=end)throw new BridgeError('broker_shutdown_unconfirmed','原协调器尚未确认退出。');
       await delay(50);

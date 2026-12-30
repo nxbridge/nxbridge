@@ -519,8 +519,46 @@ test('重载完成但回报丢失时，后继插件只归还确实已返回的�
   assert.deepEqual(next.commandRuns,[]);
 });
 
+test('已加载的 Mod 遇到安装停用或旧入口的停用错误时，自动和手动压缩都保留原生输入与结果',async()=>{
+  for(const trigger of ['auto','manual'])for(const legacy of [false,true]){
+    const h=await harness();
+    h.response('context-start',{context:{sessionId:'session',binding:binding(1)},value:{registered:true,compactProtocol:1}});
+    await h.run('session.start',{});
+    if(legacy)h.error('compact',{code:'uninstalled'});
+    else h.response('compact',{disabled:true});
+    h.$.clock.sleep=async()=>assert.fail('明确停用时不应等待协调器重试');
+    const event={trigger,instructions:'保留调用方说明'},installed={messages:[{role:'user',text:'原生摘要'}]};
+    let runs=0;
+    assert.equal(await h.run('session.compact',event,async(input:unknown)=>{runs++;assert.equal(input,event);return installed;}),installed);
+    assert.equal(runs,1);
+    assert.deepEqual(h.calls.filter(c=>c.operation==='compact'||c.operation==='recovery').map(c=>c.phase),['enter']);
+  }
+});
+
+test('压缩许可回报丢失后停用时，按原编号归还，恢复在线后下一次仍申请许可',async()=>{
+  const h=await harness();
+  h.response('context-start',{context:{sessionId:'session',binding:binding(1)},value:{registered:true,compactProtocol:1}});
+  await h.run('session.start',{});
+  h.$.clock.sleep=async()=>undefined;
+  let attempt=0;
+  h.response('compact',({phase}:Receipt)=>{
+    if(phase==='finish')return{recorded:true};
+    if(++attempt===1)throw Error('回报丢失');
+    return attempt===2?{disabled:true}:{granted:true};
+  });
+  const event={trigger:'auto'},installed={messages:[]};
+  assert.equal(await h.run('session.compact',event,async(input:unknown)=>{assert.equal(input,event);return installed;}),installed);
+  const calls=h.calls.filter(c=>c.operation==='compact');
+  assert.deepEqual(calls.map(c=>c.phase),['enter','enter','finish']);
+  assert.ok(calls.every(c=>c.compact_id===calls[2].compaction.id));
+  assert.ok(!h.calls.some(c=>c.operation==='recovery'));
+  await h.run('session.compact',event,async()=>installed);
+  assert.equal(attempt,3);
+  assert.equal(h.calls.filter(c=>c.operation==='recovery').length,1);
+});
+
 test('压缩只在明确授权后安装，丢授权补偿归还，旧后台和停用时仍可用原生压缩',async()=>{
-  for(const mode of ['旧后台','离线','停用','丢失','忙碌','disconnected','helper_start_failed']){
+  for(const mode of ['旧后台','离线','停用','丢失','忙碌','disconnected','helper_start_failed','ECONNREFUSED','handoff_retry']){
     const h=await harness();
     const sid='session',lease=binding(1);
     h.response('context-start',{context:{sessionId:sid,binding:lease},value:{registered:true,...(mode==='旧后台'?{}:{compactProtocol:1})}});
@@ -534,11 +572,11 @@ test('压缩只在明确授权后安装，丢授权补偿归还，旧后台和�
       return{granted:false};
     });
     if(mode==='离线')h.error('compact',{code:'broker_unavailable'});
-    if(mode==='disconnected'||mode==='helper_start_failed')h.error('compact',{code:mode});
+    if(['disconnected','helper_start_failed','ECONNREFUSED','handoff_retry'].includes(mode))h.error('compact',{code:mode});
     const installed={messages:[]};
     const result=await h.run('session.compact',{trigger:'manual'},async()=>{nextCalls++;return installed;});
     const calls=h.calls.filter(c=>c.operation==='compact');
-    if(['丢失','忙碌','disconnected','helper_start_failed'].includes(mode)){
+    if(!['旧后台','离线','停用'].includes(mode)){
       assert.equal(nextCalls,0);
       assert.ok(result.skip);assert.equal(calls.at(-1).phase,'finish');assert.equal(calls.at(-1).compaction,undefined);
       assert.equal(new Set(calls.map(c=>c.compact_id)).size,1);

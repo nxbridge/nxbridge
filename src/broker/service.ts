@@ -25,7 +25,7 @@ import {MEMBER_RULES} from '../integration/member-rules.js';
 import {acquireBrokerOwner,brokerEndpointIdentity,sameBrokerEndpoint,removeBrokerEndpoint,type BrokerOwner,type BrokerEndpointIdentity} from './broker-owner.js';
 import {delay} from '../shared/time.js';
 import {shutdownResponsiveBroker} from './broker-shutdown.js';
-import {probeProcesses,processIdentity} from '../process/process.js';
+import {nativeProcessProbe,probeProcesses,processIdentity} from '../process/process.js';
 import {withWindowsIdentitySession} from '../process/windows/windows-identity-session.js';
 
 export async function runService(home=bridgeHome()):Promise<void>{
@@ -68,7 +68,7 @@ export async function runService(home=bridgeHome()):Promise<void>{
         const observed=brokerEndpointIdentity(ipcAddress(home));
         if(!observed)break;
         if(stoppedReplacement&&sameBrokerEndpoint(observed,stoppedReplacement.endpoint)&&
-          (await probeProcesses([{pid:stoppedReplacement.pid,procStart:stoppedReplacement.startedAt}],1500))[0]==='dead'){
+          (await probeProcesses([nativeProcessProbe(stoppedReplacement)],1500))[0]==='dead'){
           removeBrokerEndpoint(observed,owner.assertCurrent);continue;
         }
         if(Date.now()-lastShutdown>=10000){
@@ -200,7 +200,7 @@ async function serveOwnedBroker(home:string,writer:BrokerOwner,origin:ServiceOri
     if(descriptor){
 
       const {updater,expiresAt}=descriptor;
-      const [state]=await probeProcesses([{pid:updater.pid,procStart:updater.startedAt}]);
+      const [state]=await probeProcesses([nativeProcessProbe(updater)]);
       if(state!=='alive'||Date.now()>=expiresAt||observeStartupReservation(home,startupToken!,updater)!=='current')
         throw new BridgeError('broker_reservation_lost','无法确认更新者仍持有交接启动预约，未打开协调器账本。');
     }

@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
-import {createConnection,type Socket} from 'node:net';
+import type {Socket} from 'node:net';
+import {createLocalConnection} from '../../ipc/local-connection.js';
 import {DeliveryError} from '../../shared/errors.js';
 import type {AgyHolderEvent,AgyHolderFlight,AgyHolderQuery,AgyHolderState} from './holder-stream.js';
 import {
@@ -410,10 +411,10 @@ export class AgyHolderWire implements AgyWire {
 export function connectAgyHolder(options:ConnectOptions):Promise<AgyHolderWire>{
   const {home,generation,broker,access='control',currentBuildId=options.buildId,timeout=5000}=options;
   return new Promise<AgyHolderWire>((resolve,reject)=>{
-    const socket=createConnection(agyHolderAddress(home,generation));
+    const socket=createLocalConnection(agyHolderAddress(home,generation));
     const attach={broker,access,currentBuildId,nonce:randomUUID()} satisfies AgyAttach;
     let challenge:AgyChallenge|undefined,wire:AgyHolderWire|undefined;
-    const timer=setTimeout(()=>socket.destroy(),timeout);
+    const timer=setTimeout(()=>{socket.destroy();reject(lost());},timeout);
     socket.once('close',()=>{clearTimeout(timer);if(!wire)reject(lost());});
     receiveFrames(socket,()=>!!challenge,frame=>{
       if(wire){wire.receive(frame);return;}

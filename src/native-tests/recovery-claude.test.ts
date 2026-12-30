@@ -3,13 +3,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import path from 'node:path';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import ts from 'typescript';
 import { temporaryDirectory } from '../tests/support/temporary.js';
 import { preparePlugins } from '../install/setup.js';
 import { brokerCall, ensureBroker } from '../ipc/ipc.js';
+import {probeBrokerOwner} from '../ipc/broker-owner.js';
+import {atomicJson,readJson} from '../shared/files.js';
 import {DEFAULT_CONFIG} from '../config/defaults.js';
 import { processIdentity } from '../process/process.js';
 import {PACKAGE_ROOT} from '../shared/package-location.js';
@@ -26,9 +29,9 @@ test('实际 Claude Mod：已安装压缩恢复事实，记录自动压缩及预
     let raw='';for await(const chunk of req)raw+=chunk;
     if(!req.url?.includes('/v1/messages')||req.url.includes('count_tokens')){res.writeHead(200,{'content-type':'application/json'});res.end('{"input_tokens":1,"data":[]}');return;}
     const body=JSON.parse(raw);requests.push({phase,body});
-    const main=body.tools?.some((tool:any)=>tool.name==='ListAgents')&&!JSON.stringify(body.messages?.at(-1)).includes('REMINDER: Do NOT call any tools'),force=main&&phase==='auto'&&!highSent;
+    const main=body.tools?.some((tool:any)=>tool.name==='ListAgents')&&!JSON.stringify(body.messages?.at(-1)).includes('REMINDER: Do NOT call any tools'),force=main&&phase.startsWith('auto')&&!highSent;
     if(force)highSent=true;
-    const id='recovery-'+requests.length,text=main?'NATIVE_CLAUDE_RECOVERY_'+phase:'<summary>NATIVE_CONTROLLED_SUMMARY</summary>',tool=force?{type:'tool_use',id:'auto-boundary',name:'ListAgents',input:{}}:undefined;
+    const id='recovery-'+requests.length,text=main?'NATIVE_CLAUDE_RECOVERY_'+phase:'<summary>NATIVE_CONTROLLED_SUMMARY</summary>',tool=force?{type:'tool_use',id:phase+'-boundary',name:'ListAgents',input:{}}:undefined;
     if(!body.stream){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({id,type:'message',role:'assistant',model:body.model,content:[tool??{type:'text',text}],stop_reason:tool?'tool_use':'end_turn',stop_sequence:null,usage:{input_tokens:force?185000:20,output_tokens:5}}));return;}
     res.writeHead(200,{'content-type':'text/event-stream'});
     for(const event of [{type:'message_start',message:{id,type:'message',role:'assistant',model:body.model,content:[],usage:{input_tokens:force?185000:20,output_tokens:1}}},{type:'content_block_start',index:0,content_block:tool??{type:'text',text:''}},{type:'content_block_delta',index:0,delta:tool?{type:'input_json_delta',partial_json:'{}'}:{type:'text_delta',text}},{type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:tool?'tool_use':'end_turn',stop_sequence:null},usage:{output_tokens:5}},{type:'message_stop'}])res.write('event: '+event.type+'\ndata: '+JSON.stringify(event)+'\n\n');res.end();
@@ -46,9 +49,30 @@ test('实际 Claude Mod：已安装压缩恢复事实，记录自动压缩及预
   writeFileSync(path.join(claudehome,'settings.json'),JSON.stringify({crossSessionInbound:'accept',env:{ANTHROPIC_API_KEY:env.ANTHROPIC_API_KEY,ANTHROPIC_BASE_URL:env.ANTHROPIC_BASE_URL,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'}}),'utf8');
   const marketplace=await preparePlugins(home,{packageRoot:path.join(PACKAGE_ROOT,'publish')}),plugin=path.join(marketplace,'plugins/claude'),registerFile=path.join(plugin,'hooks/register.js');
 
-  const original=readFileSync(registerFile,'utf8'),registration=/([\w$]+)\("session\.compact",([\w$]+)\)/g;
-  assert.equal([...original.matchAll(registration)].length,1,'发布 Mod 的压缩处理器必须唯一');
-  const probe='const __nativeCompactEvents=[];'+original.replace(registration,(_match,on,handler)=>`${on}("session.compact",async(__nativeCompactApi,__nativeCompactEvent,__nativeCompactNext)=>{__nativeCompactEvents.push({stage:'begin',trigger:__nativeCompactEvent.trigger,instructions:__nativeCompactEvent.instructions});await __nativeCompactApi.fs.write(${JSON.stringify(eventfile)},JSON.stringify(__nativeCompactEvents));const __nativeCompactResult=await ${handler}(__nativeCompactApi,__nativeCompactEvent,__nativeCompactNext);__nativeCompactEvents.push({stage:'end',trigger:__nativeCompactEvent.trigger,skip:__nativeCompactResult?.skip,tokensAfter:__nativeCompactResult?.tokensAfter,usage:__nativeCompactResult?.usage,recovery:__nativeCompactResult?.messages?.filter(__nativeRecoveryMessage=>__nativeRecoveryMessage.text?.includes('nxbridge recovery facts rev ')).map(__nativeRecoveryMessage=>__nativeRecoveryMessage.text)});await __nativeCompactApi.fs.write(${JSON.stringify(eventfile)},JSON.stringify(__nativeCompactEvents));return __nativeCompactResult;})`);
+  const original=readFileSync(registerFile,'utf8'),source=ts.createSourceFile('register.js',original,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+  const handlers:ts.Expression[]=[];
+  function visit(node:ts.Node){
+    if(ts.isCallExpression(node)){
+      const [event,handler]=node.arguments;
+      if(event&&ts.isStringLiteral(event)&&event.text==='session.compact'&&handler)handlers.push(handler);
+    }
+    ts.forEachChild(node,visit);
+  }
+  visit(source);
+  assert.equal(handlers.length,1,'发布 Mod 的压缩处理器必须唯一');
+  const handler=handlers[0]!;
+  assert.ok(ts.isArrowFunction(handler)&&ts.isBlock(handler.body));
+  const [api,event]=handler.parameters.map(p=>p.name.getText(source));
+
+  const probe='const __nativeCompactEvents=[];'+original.slice(0,handler.body.getStart(source))+`{
+    __nativeCompactEvents.push({stage:'begin',trigger:${event}.trigger,instructions:${event}.instructions});
+    await ${api}.fs.write(${JSON.stringify(eventfile)},JSON.stringify(__nativeCompactEvents));
+    const __result=await (async()=>${handler.body.getText(source)})();
+    __nativeCompactEvents.push({stage:'end',trigger:${event}.trigger,skip:__result?.skip,tokensAfter:__result?.tokensAfter,
+      recovery:__result?.messages?.filter(m=>m.text?.includes('nxbridge recovery facts rev ')).map(m=>m.text)});
+    await ${api}.fs.write(${JSON.stringify(eventfile)},JSON.stringify(__nativeCompactEvents));
+    return __result;
+  }`+original.slice(handler.end);
   writeFileSync(registerFile,probe,'utf8');
   const cli=resolveCli('claude');await promisify(execFile)(cli.command,[...cli.prefix,'plugin','validate',plugin],{windowsHide:true,timeout:15000});
   (await ensureBroker(home)).close();terminal=await NativeTerminal.start(root,home,cli.command,[...cli.prefix,'--plugin-dir',plugin,'--model','claude-sonnet-4-6'],root,{...process.env,TERM:'xterm-256color',COLORTERM:'truecolor'});
@@ -63,9 +87,21 @@ test('实际 Claude Mod：已安装压缩恢复事实，记录自动压缩及预
   assert.ok(manual.recovery[0].startsWith('〔nxbridge 压缩后自动附上的恢复信息，供 AI 接续工作，用户无需处理〕\n'));
   assert.match(manual.recovery[0],/partner msgs since your last send \(<=3, newest first\): none;/);assert.doesNotMatch(manual.recovery[0],/w\/o your linked reply|your msgs w\/o partner reply/);
   const after=requests.filter(r=>r.phase==='after_manual'&&r.body.tools?.some((v:any)=>v.name==='ListAgents'));assert.ok(after.some(r=>JSON.stringify(r.body.messages).includes('nxbridge recovery facts rev ')),'已安装恢复事实未进入实际模型请求');
-  assert.ok(requests.some(r=>JSON.stringify(r.body.messages).includes('CALLER_KEEP_NATIVE_MARKER')&&JSON.stringify(r.body.messages).includes('keep codex partner tasks/decisions')),'压缩请求未同时保留调用方说明与已批准引导');
+  assert.ok(requests.some(r=>JSON.stringify(r.body.messages).includes('CALLER_KEEP_NATIVE_MARKER')&&JSON.stringify(r.body.messages).includes('nxbridge: keep member tasks/decisions')),'压缩请求未同时保留调用方说明与已批准引导');
   phase='auto';await turn('在此轮触发原生自动压缩边界');
-  const observed=await events();assert.ok(observed.some(e=>e.stage==='end'&&e.trigger==='auto'),'高用量原生工具轮没有触发自动压缩');
+  const observed=await events();assert.ok(observed.some(e=>e.stage==='end'&&e.trigger==='auto'&&!e.skip&&Array.isArray(e.recovery)),'高用量原生工具轮没有完成自动压缩');
   for(const e of observed.filter(e=>e.stage==='end'&&e.trigger==='precompute'))assert.equal(e.recovery?.length,0,'预计算不能追加已安装恢复事实');
-  assert.equal(errors.length,0);passed=true;t.diagnostic(JSON.stringify({nativePid:terminal.identity.pid,manual:true,auto:true,precomputeObserved:observed.some(e=>e.trigger==='precompute'),events:observed,realModelCalls:0}));
+
+
+  const setup=path.join(home,'setup-state.json');
+  atomicJson(setup,{...(existsSync(setup)?readJson<object>(setup):{}),disabled:true});
+  await brokerCall('shutdown',{releaseOwned:false},{home,start:false});
+  await terminal.wait(()=>probeBrokerOwner(home).state!=='held','隔离协调器没有退出',15000);
+  phase='auto_offline';highSent=false;await turn('停用 nxbridge 后再次触发自动压缩');
+  const offline=(await events()).slice(observed.length).filter(e=>e.stage==='end'&&e.trigger==='auto');
+  assert.ok(offline.length,'停用后没有触发原生自动压缩');
+  assert.equal(offline[0].skip,undefined,'停用 nxbridge 不应阻止 Claude 自动压缩');
+  assert.deepEqual(offline[0].recovery,[],'停用后应直接保留 Claude 的压缩结果');
+  assert.notEqual(probeBrokerOwner(home).state,'held');
+  assert.equal(errors.length,0);passed=true;t.diagnostic(JSON.stringify({nativePid:terminal.identity.pid,manual:true,auto:true,offlineAuto:true,precomputeObserved:observed.some(e=>e.trigger==='precompute'),realModelCalls:0}));
 });

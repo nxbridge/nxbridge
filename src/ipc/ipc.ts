@@ -11,6 +11,7 @@ import {delay} from '../shared/time.js';
 import {lineSplitter} from '../shared/line-splitter.js';
 import {ensureHome,socketDirectory} from './home.js';
 import {ipcToken} from './token.js';
+import {createLocalConnection} from './local-connection.js';
 import {loadConfig} from '../config/load.js';
 import { neutralEnvironment } from '../process/environment.js';
 import { RpcClient, type RpcMessage } from './rpc.js';
@@ -61,7 +62,7 @@ export async function connectBroker(home=bridgeHome(),timeout=2000,address=ipcAd
 }
 
 export async function connectLocalRpc(address:string,token:string,timeout:number,maxLine?:number):Promise<RpcClient>{
-  const socket=net.createConnection(address);
+  const socket=createLocalConnection(address);
   await new Promise<void>((resolve,reject)=>{
     const timer=setTimeout(()=>{socket.destroy();reject(new BridgeError('broker_timeout','协调器连接超时。'));},timeout);
     socket.once('connect',()=>{clearTimeout(timer);socket.off('error',failed);resolve();});
@@ -172,7 +173,7 @@ async function ensureBrokerNow(home:string,options:BrokerStartOptions):Promise<R
     if(!caller)throw new BridgeError('broker_origin_unverified','无法核验协调器启动调用方。');
     try{releaseStartup=await reserveBrokerStartup(home,caller);}
     catch(error){
-      if(!(error instanceof BridgeError&&error.code==='restart_in_progress'))throw error;
+      if(!(error instanceof BridgeError&&error.code==='broker_start_pending'))throw error;
       const ready=await awaitStarter();if(ready)return ready;
 
       releaseStartup=await reserveBrokerStartup(home,caller);

@@ -11,7 +11,7 @@ import {custodyUpdaterUnconfirmed} from '../shared/custody-rejection.js';
 import {CUSTODY_MANIFEST_ENTRY,CUSTODY_PROTOCOL,custodyDeadlines,emptyCustodyResult,parseCustodyDescriptor,sameGeneration,type CustodyDescriptor,type CustodyGeneration,type CustodyResult,type SealedCustody} from '../broker/custody-protocol.js';
 import type {brokerCall} from '../ipc/ipc.js';
 import {sameBrokerUpgrade,type BrokerUpgradePending} from '../ipc/broker-upgrade.js';
-import {processIdentity,probeProcesses} from '../process/process.js';
+import {nativeProcessProbe,processIdentity,probeProcesses} from '../process/process.js';
 import {BridgeError,DeliveryError} from '../shared/errors.js';
 import {delay} from '../shared/time.js';
 import {remainingTime} from '../shared/time-budget.js';
@@ -28,7 +28,7 @@ type UpdateOptions={
 };
 const unconfirmed=(error:unknown)=>['ENOENT','ECONNREFUSED','ECONNRESET','EPIPE','broker_timeout','timeout','disconnected','starting','stopping','rpc_backpressure'].includes((error as NodeJS.ErrnoException).code??'');
 const generation=(value:Ping):ServingGeneration=>({pid:value.pid,generation:value.runtime?.generation,buildId:value.runtime?.buildId});
-const probe=(identity:CustodyGeneration,timeout=1500)=>probeProcesses([{pid:identity.pid,procStart:identity.startedAt}],timeout).then(([state])=>state);
+const probe=(identity:CustodyGeneration,timeout=1500)=>probeProcesses([nativeProcessProbe(identity)],timeout).then(([state])=>state);
 
 async function waitForLegacyQuestions(home:string,reservation:StartupReservation,updater:CustodyGeneration,progress?:(message:string)=>void):Promise<void>{
   const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');

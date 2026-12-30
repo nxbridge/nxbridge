@@ -1,6 +1,6 @@
 import {randomBytes} from 'node:crypto';
 import {readdirSync} from 'node:fs';
-import net from 'node:net';
+import {createLocalConnection} from '../ipc/local-connection.js';
 import path from 'node:path';
 import type {StartupReservation} from '../broker/broker-startup.js';
 import {inspectLegacyBrokers,verifyBrokerConstruction} from '../broker/broker-legacy.js';
@@ -28,7 +28,7 @@ function invalidTokens(home:string):string[]{
 
 function listening(address:string):Promise<boolean>{
   return new Promise((resolve,reject)=>{
-    const socket=net.createConnection(address);
+    const socket=createLocalConnection(address);
     socket.once('connect',()=>{socket.destroy();resolve(true);});
     socket.once('error',(error:NodeJS.ErrnoException)=>{if(['ENOENT','ECONNREFUSED'].includes(error.code??''))resolve(false);else reject(error);});
     socket.setTimeout(1000,()=>{

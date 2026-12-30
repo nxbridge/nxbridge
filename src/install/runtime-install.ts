@@ -281,7 +281,10 @@ export async function requireNoOtherBroker(home:string,self?:BrokerGeneration,pr
     }
     add(row.pid,row.generation,row.generationFormat);
   }
-  if(previous&&previous.state!=='released'&&!(previous.bootId&&currentLinuxBootId()&&previous.bootId!==currentLinuxBootId()))add(previous.pid,previous.startedAt);
+
+
+  if(previous&&previous.state!=='released'&&!(previous.bootId&&currentLinuxBootId()&&previous.bootId!==currentLinuxBootId()))
+    add(previous.pid,previous.startedAt,generationFormat);
   const states=await probeProcesses(candidates,1500);
   const retained=new Set(candidates.flatMap(({pid},index)=>states[index]==='dead'?[]:[pid]));
   if(retained.size)throw new BridgeError('broker_legacy_unverified','原协调器仍存活或身份尚未确认（PID '+[...retained].join(', ')+'）；本次未重复启动。请运行 nxbridge repair 修复。');

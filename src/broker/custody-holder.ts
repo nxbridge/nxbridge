@@ -5,7 +5,7 @@ import {z} from 'zod';
 import {activeRuntime,ownsRuntime,runtimeManifest} from '../install/runtime-install.js';
 import {socketDirectory} from '../ipc/home.js';
 import {installationEnabled,localRpcServer} from '../ipc/ipc.js';
-import {probeProcesses} from '../process/process.js';
+import {nativeProcessProbe,probeProcesses} from '../process/process.js';
 import {BridgeError,DeliveryError} from '../shared/errors.js';
 import {delay} from '../shared/time.js';
 import {remainingTime} from '../shared/time-budget.js';
@@ -19,7 +19,7 @@ type Phase='prepared'|'draining'|'sealing'|'sealed'|'claimed'|'closed';
 type Terminal='transferred'|'held';
 type Seal=(cutover:CustodySeal)=>Promise<ParkedCustody>;
 const rejected=()=>new BridgeError('handoff_rejected','无法核验本次协调器交接。');
-const probe=(generation:CustodyGeneration,timeout:number)=>probeProcesses([{pid:generation.pid,procStart:generation.startedAt}],timeout).then(([state])=>state);
+const probe=(generation:CustodyGeneration,timeout:number)=>probeProcesses([nativeProcessProbe(generation)],timeout).then(([state])=>state);
 const RESERVATION_OBSERVATION_WAIT_MS=250;
 
 export class CustodyHolder {
@@ -194,7 +194,7 @@ class Offer {
     if(buildId!==offered.buildId||identity.pid===offered.expected.pid||identity.pid===offered.updater.pid)throw rejected();
     await startupReservationDeadline(this.home,this.startupToken,offered.updater);
     const timeout=remainingTime(this.acquisitionDeadline,1500);
-    const [updater,successor]=await probeProcesses([offered.updater,identity].map(owner=>({pid:owner.pid,procStart:owner.startedAt})),timeout);
+    const [updater,successor]=await probeProcesses([offered.updater,identity].map(nativeProcessProbe),timeout);
     if(updater!=='alive'||successor!=='alive')throw rejected();
     this.checkOpen();
     if(this.phase!=='sealed'||this.controller.signal.aborted||socket.destroyed)throw rejected();

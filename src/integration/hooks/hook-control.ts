@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 export {modelError} from '../mcp/model-error.js';
 import { brokerCall as callBroker } from '../../ipc/ipc.js';
 import {claudeIdentity,claudeRegistration} from '../../hosts/claude/identity.js';
-import {codexProcessIdentity} from '../../process/process.js';
+import {codexProcessIdentity,generationFormat} from '../../process/process.js';
 import { codexAgentPath } from '../../hosts/codex/adapter.js';
 import {bridgeHome,codexHome} from '../../shared/local-paths.js';
 import {describeError} from '../../shared/errors.js';
@@ -123,7 +123,7 @@ export async function hook(host:Host,input:any,provided:(ack:()=>Promise<void>)=
   if((!runtime.appServer||runtime.managedDaemon)&&monitor)try{
     const approval=input.permission_mode?{approval:codexHookApproval(input.permission_mode)}:{};
     const nativeSession=typeof input.transcript_path==='string'&&input.transcript_path?{transcriptPath:input.transcript_path}:undefined;
-    const registered=await brokerCall<{binding?:Actor['binding']}>('mcp.register',{host:'codex',sessionId:input.session_id,context_key:input.context_key,cwd:input.cwd??process.cwd(),name:'Codex',kind:'root',boundaryStartedAt:startedAt,contextStart:start,contextReason:input.source==='resume'?'switch':input.source==='fork'?'fork':start&&input.source==='startup'?'reset':'unknown',permission:'unknown',endpoint:{mode:'embedded',address:'',epoch:`embedded:${runtime.pid}:${runtime.procStart}:${input.session_id}`,pid:runtime.pid,procStart:runtime.procStart,configHome,configHomeExplicit:execution.configHome===undefined?!!process.env.CODEX_HOME:execution.configHomeExplicit,nativeSession,codexPermission:approval,mcpNamespace:execution.mcpNamespace,...(execution.mcpForm===undefined?{}:{mcpForm:execution.mcpForm}),...(runtime.managedDaemon?{daemon:{address:'',...approval},processKind:'app-server'}:{})}},
+    const registered=await brokerCall<{binding?:Actor['binding']}>('mcp.register',{host:'codex',sessionId:input.session_id,context_key:input.context_key,cwd:input.cwd??process.cwd(),name:'Codex',kind:'root',boundaryStartedAt:startedAt,contextStart:start,contextReason:input.source==='resume'?'switch':input.source==='fork'?'fork':start&&input.source==='startup'?'reset':'unknown',permission:'unknown',endpoint:{mode:'embedded',address:'',epoch:`embedded:${runtime.pid}:${runtime.procStart}:${input.session_id}`,pid:runtime.pid,procStart:runtime.procStart,generationFormat,configHome,configHomeExplicit:execution.configHome===undefined?!!process.env.CODEX_HOME:execution.configHomeExplicit,nativeSession,codexPermission:approval,mcpNamespace:execution.mcpNamespace,...(execution.mcpForm===undefined?{}:{mcpForm:execution.mcpForm}),...(runtime.managedDaemon?{daemon:{address:'',...approval},processKind:'app-server'}:{})}},
       {mutation:true,start,timeout:start||runtime.managedDaemon?8000:2000,writeAhead:()=>{registrationWritten=true;}});
     input.actor={host:'codex',sessionId:input.session_id,callId:randomUUID(),...(registered.binding?{binding:registered.binding}:{})};
   }catch(error){

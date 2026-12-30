@@ -13,7 +13,7 @@ import {ensureHome} from '../ipc/home.js';
 import { RpcClient } from '../ipc/rpc.js';
 import {atomicJson} from '../shared/files.js';
 import {BridgeError,DeliveryError} from '../shared/errors.js';
-import {processIdentity} from '../process/process.js';
+import {generationFormat,processIdentity} from '../process/process.js';
 import {CLI_PATH, PACKAGE_ROOT} from '../shared/package-location.js';
 import type { Peer } from '../types.js';
 import {CLAUDE_PARTNER_INSTRUCTIONS,CODEX_MCP_INSTRUCTIONS} from '../integration/instructions.js';
@@ -87,6 +87,8 @@ for(const form of [false,true])test('MCP 初始化后不等模型调用就上报
   pending.resume();await f.initialized;
   const registrations=f.calls.filter(call=>call.method==='window.pending');
   assert.equal(registrations.length,2);
+  assert.equal(registrations[0]?.params.window.generationFormat,generationFormat);
+  assert.equal(registrations[0]?.params.bridge.generationFormat,generationFormat);
   assert.equal(registrations[0]?.params.mcpForm,undefined,'初始化前不能把未知能力当作不支持');
   assert.equal(registrations[0]?.params.roomCapability,undefined);
   assert.equal(registrations.at(-1)?.params.mcpForm,form);
@@ -99,6 +101,26 @@ const roomSendMeta={threadId:'root',sessionId:'root','x-codex-turn-metadata':{tu
 const statusCall={name:'status',arguments:{},_meta:roomSendMeta};
 const hiddenHook={name:'nxbridge_hook',arguments:{session_id:'root',hook_event_name:'PostToolUse'},_meta:roomSendMeta};
 const sendCall={name:'send_message',arguments:{message:'首轮消息'},_meta:roomSendMeta};
+
+test('停用安装的旧连接不轮询或上报自动 hook 错误，显式调用仍能诊断，重新启用后立即接收新事件',async t=>{
+  let disabled=true;
+  const f=await mcp(t,'root',{foreground:true,startup:{connect:async()=>{
+    if(disabled)throw new BridgeError('uninstalled','安装已停用');
+  }}});
+  t.mock.timers.enable({apis:['setTimeout']});
+  const reply=await f.client.callTool(hiddenHook);
+  assert.notEqual(reply.isError,true);
+  assert.deepEqual(reply.content,[{type:'text',text:'{}'}]);
+  const status=await f.client.callTool(statusCall);
+  assert.equal(status.isError,true);assert.match(JSON.stringify(status),/uninstalled/);
+  const count=f.connect.mock.callCount();
+  t.mock.timers.tick(30000);await flush();
+  assert.equal(f.connect.mock.callCount(),count);
+  assert.equal(f.calls.length,0);
+  disabled=false;
+  assert.notEqual((await f.client.callTool(hiddenHook)).isError,true);
+  assert.deepEqual(f.calls.map(c=>c.method),['window.pending','hook.client.mcp']);
+});
 
 test('协调器启动退避时隐藏 hook 安静跳过，普通工具保留原因，恢复后只提交新事件',async t=>{
   let failure='broker_start_backoff';
@@ -117,6 +139,11 @@ test('协调器启动退避时隐藏 hook 安静跳过，普通工具保留原�
   assert.equal(f.connect.mock.callCount(),calls,'退避期间不逐个工具尝试重连');
   const status=await f.client.callTool(statusCall);
   assert.equal(status.isError,true);assert.match(JSON.stringify(status),/broker_start_backoff/);
+  failure='bootstrap_required';
+  t.mock.timers.tick(5000);await flush();
+  await quiet();
+  const bootstrap=await f.client.callTool(statusCall);
+  assert.equal(bootstrap.isError,true);assert.match(JSON.stringify(bootstrap),/nxbridge bootstrap/);
   failure='broker_legacy_unverified';
   t.mock.timers.tick(5000);await flush();
   await quiet();
@@ -187,6 +214,9 @@ test('Codex 立即发现完整清单，普通工具和隐藏 hook 共等身份�
   pending.resume();
   for(const reply of await Promise.all([status,hook]))assert.notEqual(reply.isError,true);
   for(const name of ['window.pending','mcp.register','status','hook.client.mcp'])assert.equal(f.calls.filter(call=>call.method===name).length,1,name);
+  const endpoint=f.calls.find(call=>call.method==='mcp.register')!.params.endpoint;
+  assert.equal(endpoint.generationFormat,generationFormat);
+  assert.equal(endpoint.bridge.generationFormat,generationFormat);
   t.mock.timers.enable({apis:['setTimeout']});
   f.connection.emit('disconnected');t.mock.timers.tick(1000);await flush();
   const windows=f.calls.filter(call=>call.method==='window.pending');
