@@ -665,6 +665,7 @@ export class Store {
       if(changed){
 
         if(previous.owner!==peer.owner||previous.sessionId){
+          delete peer.codexLaunchRestriction;
           this.deleteSetting('partnerProfile:'+peer.id);
           this.deleteSetting('partnerProfileEvidence:'+peer.id);
         }
@@ -951,10 +952,16 @@ export class Store {
     const priorSupport=sameCapabilities||input.host!=='claude'?oldEndpoint?.questionSupport:undefined;
     const questionSupport=priorSupport===true?true:input.endpoint.questionSupport??priorSupport;
 
-    const observed=verifying?claudeLaunchObservations(sameModContext?oldEndpoint:undefined,input.endpoint):undefined;
+    const claudeOrigin=peer.host==='claude'&&peer.owner==='user'&&peer.kind==='root';
+    const observed=verifying||claudeOrigin?claudeLaunchObservations(sameModContext?oldEndpoint:undefined,input.endpoint,verifying):undefined;
     const nativePermission=observed?observed.nativePermission:input.endpoint.nativePermission??(sameNative?oldEndpoint?.nativePermission:undefined);
+    if(claudeOrigin){
+      const permission=nativePermission?.permission??(sameModContext?peer.permission:input.permission??'unknown');
+      if(peer.permission!==permission){peer.permission=permission;this.writePeer(peer);}
+    }
     const inbound=observed?observed.nativeInbound:input.endpoint.nativeInbound??(sameNative?oldEndpoint?.nativeInbound:undefined);
-    const inboundPermission=nativePermission?.permission??inbound?.permission??(!verifying&&sameNative?oldEndpoint?.nativeInbound?.permission:undefined);
+
+    const inboundPermission=nativePermission?.permission??inbound?.permission??(!verifying&&(claudeOrigin?sameModContext:sameNative)?oldEndpoint?.nativeInbound?.permission:undefined);
 
     const userSurface=sameNative&&input.host!=='agy'?oldEndpoint?.nativeSession?.userSurface??(oldEndpoint?.nativeSession?.interactive===true?'composer':undefined):undefined;
     const nativeSession={...(sameModContext?oldEndpoint?.nativeSession:{}),...input.endpoint.nativeSession,

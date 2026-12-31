@@ -1072,6 +1072,7 @@ export function statusProblemLines(problems:readonly StatusProblem[],members:rea
 }
 interface GlobalRoomPeer {
   id:string;cwd?:string;owner?:string;state?:string;enabled?:boolean;host_enabled?:boolean;sessionId?:string|null;
+  permission_facts?:{launch_restriction?:{message:string}};
   takeover_wait?:unknown;
   partner_profile?:MemberView['partner_profile'];
   in_foreground?:boolean;user_window?:string;worker?:{phase?:string};launchFailure?:{code?:string};
@@ -1094,11 +1095,12 @@ export function formatGlobalRoomRows(rooms:readonly any[]|undefined,peers:readon
         worker:member.worker??peer?.worker,launchFailure:member.launchFailure??peer?.launchFailure,takeover_wait:peer?.takeover_wait??member.takeover_wait,
         takeoverCommand:member.takeoverCommand??peer?.takeoverCommand,recovery:member.recovery??peer?.recovery,hosting:member.hosting??peer?.hosting}};
     });
-    const roomMemberLine=({member,combined}:typeof merged[number])=>{
+    const roomMemberLine=({member,combined,peer}:typeof merged[number])=>{
       const id=member.member_id?` · ID ${member.member_id}`:'';
       const open=memberOpenCommand(combined,{paused});
       const agy=!problems?agyText(room?.agy,member,now):undefined;
-      return memberLine(combined,agy,false,roomId,Boolean(problems))+id+(open?` · 转前台：${open}`:'');
+      const reason=peer?.permission_facts?.launch_restriction?.message;
+      return memberLine(combined,agy,false,roomId,Boolean(problems))+id+(open?` · 转前台：${open}`:'')+(reason?'\n  '+reason:'');
     };
     return[`房间 ${index+1}${roomId?`（${roomId}）`:''}${cwd?' · '+cwd:''}${paused&&!problems?` · 已暂停（恢复：nxbridge room resume --room ${roomId??'<房间 ID>'}）`:''}`,...merged.filter(({member})=>!member.history_unavailable).map(roomMemberLine),...(problems?statusProblemLines(problems,members):merged.flatMap(({combined})=>[...memberRecoveryHostingLines(combined),...legacyProfileLines(combined,now)])),...questionRoutingLines(room?.questions,members,now),...(problems?[]:room?.expired_question_notices??[]),...(enrollment&&!enrollment.quiet?[enrollment.zh]:[])].join('\n');
   });

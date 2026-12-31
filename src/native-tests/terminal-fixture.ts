@@ -108,7 +108,7 @@ export class NativeTerminal {
   static async start(root:string,home:string,exe:string,args:string[],cwd:string,env:NodeJS.ProcessEnv):Promise<NativeTerminal>{
     const host=path.basename(exe).toLowerCase().includes('claude')?'claude':'codex';
 
-    const terminalArgs=host==='claude'&&!args.includes('--permission-mode')?[...args,'--permission-mode','default']:args;
+    const terminalArgs=host==='claude'&&!args.includes('--permission-mode')&&!args.includes('--dangerously-skip-permissions')?[...args,'--permission-mode','default']:args;
     const directory=path.join(root,'terminal-'+randomUUID()),compiler=path.join(directory,'compiler'),ready=path.join(directory,'ready');mkdirSync(compiler,{recursive:true});
 
     const launcher=windowsPowerShell(),nativeReady=path.join(directory,'native-ready'),nativeCommand=[exe,...terminalArgs].map(windowsArgument).join(' '),startedAt=Date.now();

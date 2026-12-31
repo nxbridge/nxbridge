@@ -341,13 +341,18 @@ test('Claude 房间欠答提醒服从当前窗口原生准入并保留其他通�
   }
   if(permission==='previous-context'){
 
+    const previous=f.store.endpoint(f.c.id)!.nativeInbound!;
+    assert.equal(previous.policy,'accept');
+    assert.equal(previous.observedAt,policyObservedAt);
     await delay(5);
     record.sessionId='successor';
     await mod({operation:'register',sessionId:record.sessionId,inbox:address,mod_version:'fixture'},execution);
     const current=f.store.endpoint(f.c.id)!;
-    assert.equal(current.nativeInbound?.policy,'accept');
-    assert.equal(current.nativeInbound?.observedAt,policyObservedAt);
+    assert.equal(current.nativePermission,undefined);
+    assert.equal(current.nativeInbound,undefined);
     assert.notEqual(f.store.bindings.current(f.c.id)?.epoch,previousBinding.epoch);
+
+    f.store.saveEndpoint({...current,nativeInbound:previous});
   }
   const peer=f.store.peer(f.c.id),endpoint=f.store.endpoint(peer.id)!,binding=f.store.bindings.current(peer.id)!;
   atomicJson(path.join(endpoint.configHome!,'sessions',endpoint.pid+'.json'),record);

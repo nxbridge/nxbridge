@@ -4,6 +4,7 @@ import type {BridgeConfig,Host,Peer,PermissionClass} from '../../types.js';
 import {BridgeError,describeError} from '../../shared/errors.js';
 import {hostEnabled} from '../../config/host-enabled.js';
 import {classifyCodexPermission,codexEvidenceContext} from '../../hosts/codex/codex-permission.js';
+import {claudeRoomSourcePermission} from '../../hosts/claude/claude-inbound.js';
 import {memberEnabled} from '../member-control.js';
 import type {RoomFormationActivationRecord} from './formation.js';
 import {currentMemberEndpoint} from './member-facts.js';
@@ -48,11 +49,8 @@ export function sourcePermission(store:Store,peer:Peer):PermissionClass{
       if(permission===peer.permission)return permission;
     }
   }else if(peer.host==='claude'){
-    const native=endpoint.nativePermission;
-    if(!native||native.permission!==peer.permission)return'unknown';
-    if(native.permission==='prompting')return'prompting';
-
-    if(native.permission==='bypass'&&['bypassPermissions','bypass'].includes(native.mode??''))return'bypass';
+    const permission=claudeRoomSourcePermission(endpoint);
+    if(permission===peer.permission)return permission;
   }
   return'unknown';
 }
@@ -175,13 +173,22 @@ export function verifyFormationActivationOrigin(store:Store,config:BridgeConfig,
   return origin;
 }
 
-export function formationCreationPermission(store:Store,entry:FormationActivation,origin:Peer,host:'claude'|'codex'):PermissionClass{
+export function formationCreationPolicy(store:Store,entry:FormationActivation,origin:Peer,host:'claude'|'codex'):{
+  permission:PermissionClass;restriction?:Peer['codexLaunchRestriction'];
+}{
   const reserved=entry.source?entry.permission:'unknown';
 
   const current=origin.host==='claude'&&entry.source?.sessionId!==origin.sessionId?'unknown':sourcePermission(store,origin);
 
-  if(host==='codex')return reserved==='bypass'&&current==='bypass'?'bypass':'prompting';
-  return reserved==='prompting'&&current==='prompting'?'prompting':'bypass';
+  if(host==='claude')return {permission:reserved==='prompting'&&current==='prompting'?'prompting':'bypass'};
+  if(reserved==='bypass'&&current==='bypass')return {permission:'bypass'};
+  const restriction=origin.host!=='claude'?undefined:reserved==='unknown'?'unverified_at_reservation':
+    current==='unknown'?'unverified_at_launch':reserved!==current?'permission_changed':undefined;
+  return {permission:'prompting',restriction};
+}
+
+export function formationCreationPermission(store:Store,entry:FormationActivation,origin:Peer,host:'claude'|'codex'):PermissionClass{
+  return formationCreationPolicy(store,entry,origin,host).permission;
 }
 
 export function updateFormationActivation(store:Store,peerId:string,entry:FormationActivation,state:FormationActivation['state'],nextAt?:number,creationRuntimeId?:string,creationBoot?:CreationBoot):boolean{

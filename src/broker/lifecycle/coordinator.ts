@@ -85,7 +85,7 @@ import type {SessionProfile} from '../../hosts/codex/codex-session-profile.js';
 import {codexRestartHold,codexRestartPending,exitedRestartProfileSource,pendingCodexRestartSource} from '../../hosts/codex/codex-restart-profile.js';
 import {processRetirementsKey,retirementRoute,type ClaudeNativeReservation,type ClaudeNativeRetirement,type NativeRetirementRef,type RetirementRecord} from '../../storage/process-retirements.js';
 import {RETIREMENT_RECHECK_MS,canQueueRetirement,recoverRetirementWait,retirementExited} from '../recovery/retirement-state.js';
-import {detachedFormationLaunch,finishDetachedFormationLaunch,finishFormationActivation,formationActivation,formationCreationPermission,holdRejectedFormationCreation,setFormationLaunchPark,updateFormationActivation,
+import {detachedFormationLaunch,finishDetachedFormationLaunch,finishFormationActivation,formationActivation,formationCreationPermission,formationCreationPolicy,holdRejectedFormationCreation,setFormationLaunchPark,updateFormationActivation,
   verifyFormationActivationOrigin,verifyFormationActivationTarget,type FormationActivation} from '../rooms/formation-activation.js';
 import {bindImplicitPartnerCreation,clearImplicitPartner,implicitPartner,implicitPartnerOrigins,implicitPartnerPending,implicitPartnerWork,markImplicitPartnerCreation,resetImplicitPartnerCreation} from '../pairing/implicit-partner.js';
 import {implicitPartnerMayHaveStarted} from '../../storage/settings.js';
@@ -998,7 +998,8 @@ export class BrokerLifecycleCoordinator {
         const source=formation?guardScope():
           provisional?store.peer(provisional.peerId):pairId?store.peer(partnerOf(store.pairFor(peer.id)!,peer.id)):undefined;
         const targetHost=peer.host==='claude'?'claude':'codex';
-        const permission=formation?formationCreationPermission(store,formation,source!,targetHost):staged?.permission??source?.permission??'unknown';
+        const policy=formation&&formationCreationPolicy(store,formation,source!,targetHost);
+        const permission=policy?.permission??staged?.permission??source?.permission??'unknown';
         const beforeCreate=(scope?:CodexCreationScope)=>{
           if(staged){
             guard();
@@ -1028,7 +1029,11 @@ export class BrokerLifecycleCoordinator {
               throw new BridgeError('formation_permission_changed','组队提交后原生权限已收紧。此次尚未创建后台，将按当前权限重试。');
             if(!creationMarked&&formationActivation(store,peer.id)?.state!=='pending')
               throw new BridgeError('session_unverified','组队创建预约已提交，等待原生会话身份核验。');
-            if(!creationMarked)updateFormationActivation(store,peer.id,formation,'submitted',undefined,scope?.runtimeId,scope?.boot);
+            if(!creationMarked)store.transaction(()=>{
+              updateFormationActivation(store,peer.id,formation,'submitted',undefined,scope?.runtimeId,scope?.boot);
+              if(targetHost==='codex'&&store.peer(peer.id).codexLaunchRestriction!==policy?.restriction)
+                store.updatePeer(peer.id,{codexLaunchRestriction:policy?.restriction});
+            });
           }else if(!creationMarked){
             if(retained&&originId)store.transaction(()=>{
               guard();

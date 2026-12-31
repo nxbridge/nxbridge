@@ -770,7 +770,13 @@ for(const draft of [false,true])test(`原生清空对话后${draft?'原草稿授
   await f.formation.advance(()=>true);
   assert.equal(f.formation.status(peer)?.status,'queued');
   const cleared=register('after-clear');assert.equal(cleared.id,peer.id);
-  assert.equal(sourcePermission(f.store,cleared),'bypass','同一 Claude 原生进程仍可能报告上个对话的权限');
+  assert.equal(cleared.permission,'unknown');
+  assert.equal(sourcePermission(f.store,cleared),'unknown','同一 Claude 进程换对话也不得继承旧的权限快照');
+
+  f.store.updatePeer(cleared.id,{permission:'bypass'});
+  f.store.saveEndpoint({...f.store.endpoint(cleared.id)!,nativePermission:{permission:'bypass',mode:'bypassPermissions',observedAt:Date.now()}});
+  const renewed=f.store.peer(cleared.id);
+  assert.equal(sourcePermission(f.store,renewed),'bypass');
   await f.formation.advance(()=>true);
   assert.equal(f.formation.status(cleared)?.status,draft?'blocked':'committed');
   assert.equal(f.store.rooms.members(room.id).length,draft?2:3);
@@ -779,7 +785,7 @@ for(const draft of [false,true])test(`原生清空对话后${draft?'原草稿授
     const codex=f.store.rooms.members(room.id).find(member=>f.store.peer(member.peerId).host==='codex')!;
     const activation=formationActivation(f.store,codex.peerId)!;
     assert.equal(activation.permission,'unknown');
-    assert.equal(formationCreationPermission(f.store,activation,cleared,'codex'),'prompting');
+    assert.equal(formationCreationPermission(f.store,activation,renewed,'codex'),'prompting');
   }
 });
 

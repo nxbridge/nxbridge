@@ -50,7 +50,7 @@ class PosixTerminal implements Terminal {
   }
   static async start(root:string,home:string,exe:string,args:string[],cwd:string,env:NodeJS.ProcessEnv):Promise<PosixTerminal>{
     const host=[exe,...args.slice(0,1)].some(value=>/claude/i.test(value))?'claude':'codex';
-    const terminalArgs=host==='claude'&&!args.includes('--permission-mode')?[...args,'--permission-mode','default']:args;
+    const terminalArgs=host==='claude'&&!args.includes('--permission-mode')&&!args.includes('--dangerously-skip-permissions')?[...args,'--permission-mode','default']:args;
     const directory=path.join(root,'terminal-'+randomUUID()),ready=path.join(directory,'ready');mkdirSync(directory);
     const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'",launchId=randomUUID(),completion=containerCompletionFile(home);
     const worker=fileURLToPath(new URL('./posix-terminal-worker.js',import.meta.url));

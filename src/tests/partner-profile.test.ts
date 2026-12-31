@@ -781,17 +781,18 @@ test('Codex 设置回读只使用对应原生证据；缺报时清除旧档位�
 test('只给原生明确拒绝的新搭档推荐模型附上换模型提示',t=>{
   const home=temporary(t),store=new Store(':memory:'),profiles=new PartnerProfiles(store,home,DEFAULT_CONFIG);t.after(()=>store.close());
   const peer=store.placeholder('codex',home);profiles.initialize(peer);
-  const rejection=Object.assign(Error('model gpt-6.2-sol is not available'),{code:-32602});
+  const model=recommendedProfile('codex').model!;
+  const rejection=Object.assign(Error(`model ${model} is not available`),{code:-32602});
   assert.match((profiles.launchError(peer,rejection) as Error).message,/nxbridge config set partners\.codex\.profile_source host/);
-  const tier=Object.assign(Error('model gpt-6.2-sol is not supported with service_tier ultrafast'),{code:-32602});
+  const tier=Object.assign(Error(`model ${model} is not supported with service_tier ultrafast`),{code:-32602});
   assert.equal(profiles.launchError(peer,tier),tier,'档位拒绝不得改写成推荐模型不可用');
-  const network=Object.assign(Error('model gpt-6.2-sol is not available after network timeout'),{code:'timeout'});
+  const network=Object.assign(Error(`model ${model} is not available after network timeout`),{code:'timeout'});
   assert.equal(profiles.launchError(peer,network),network);
-  const secret='fixture-model-credential',control=hostControlFailure('codex',['--api-key',secret],{code:1,stderr:'model gpt-6.2-sol is not available '+secret});
+  const secret='fixture-model-credential',control=hostControlFailure('codex',['--api-key',secret],{code:1,stderr:`model ${model} is not available ${secret}`});
   const classified=profiles.launchError(peer,control) as Error&{code:string};
   assert.equal(classified.code,'recommended_model_unavailable');assert.doesNotMatch(classified.message,/fixture-model-credential/);
   assert.equal(profiles.launchError({...peer,sessionId:'existing'},rejection),rejection);
-  profiles.set(peer,{model:'gpt-6.2-sol'});assert.equal(profiles.launchError(peer,rejection),rejection);
+  profiles.set(peer,{model});assert.equal(profiles.launchError(peer,rejection),rejection);
 
   const agy=store.placeholder('agy',home);profiles.initialize(agy);
   const message=(profiles.launchError(agy,Object.assign(Error(`model ${recommendedProfile('agy').model} is not available`),{code:-32602})) as Error).message;

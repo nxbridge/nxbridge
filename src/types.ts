@@ -76,6 +76,8 @@ export interface Peer {
   state: PeerState;
   pauseReason?: 'interrupted' | 'restart_incomplete';
   permission: PermissionClass;
+
+  codexLaunchRestriction?: 'unverified_at_reservation' | 'unverified_at_launch' | 'permission_changed';
   model?: string;
   effort?: string | number;
   serviceTier?: string | null;

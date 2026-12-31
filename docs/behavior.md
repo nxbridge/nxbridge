@@ -634,7 +634,7 @@ nxbridge setup --clear-claude-command
 1. **这次创建时指定的值（模型或终端自定义）：** AI 组房间或加成员（`choose_partner` 的 `profiles`，或旧式两方配对 `select_partner` 的 `create`）时传入，或运行 `nxbridge room form|grow --member <成员 ID> [--model <宿主>=<模型>] [--effort <宿主>=<推理强度>] [--service-tier <Codex 档位>]` 指定。后台 Codex、Gemini 和 Linux / WSL 托管子进程的 Claude 可以新建后用 `nxbridge partner-profile` 修改，默认原生后台 Claude 不能中途修改，要在新建时指定或用下面的配置。
 2. **nxbridge 配置里写明的值（均为敏感设置）：** `partners.<claude|codex|agy>.model`、`partners.<claude|codex|agy>.effort`、`partners.codex.service_tier`。
 3. **`partners.<claude|codex|agy>.profile_source` 决定的默认值（均为敏感设置）：**
-   - `recommended`（默认）：nxbridge 推荐的值，不受 Codex 的 `config.toml`、Claude settings 和 `agy` 配置影响。后台 Claude 用 `claude-opus-5-5`、推理强度 `xhigh`；后台 Codex 用 `gpt-6.2-sol`、推理强度 `xhigh`、标准服务档位（`config.toml` 里设了其他服务档位时，也会明确按标准档启动）；后台 Gemini 用 `gemini-4-neon`、推理强度 `high`。
+   - `recommended`（默认）：nxbridge 推荐的值，不受 Codex 的 `config.toml`、Claude settings 和 `agy` 配置影响。后台 Claude 用 `claude-opus-5-5`、推理强度 `xhigh`；后台 Codex 用 `gpt-6.3-astra`、推理强度 `xhigh`、标准服务档位（`config.toml` 里设了其他服务档位时，也会明确按标准档启动）；后台 Gemini 用 `gemini-4-neon`、推理强度 `high`。
    - `host`（遵循配置）：用宿主自己的设置（Claude settings、Codex `config.toml`、`agy` 自身默认）。这份设置和你自己的 CLI 共用，默认模型一变，之后新建的后台成员也跟着变。
    - `frozen`：记下下一个新建成员实际用上的值，以后新建的都沿用。记下的值存在 nxbridge 私有状态里；改回别的值会清除它。这份记录损坏或结构不对时只给出警告，原文件不改，缺的固定值沿用宿主设置，照常新建后台成员。
 
@@ -974,7 +974,13 @@ MCP、hook、专用 App Server、共享 daemon 共用一个 Codex 分类器，�
 
 ### nxbridge 自有后台 Codex 的启动权限
 
-nxbridge 新启动的后台 Codex 不需要人批准，同时权限类别跟发起这次组房间或加成员的窗口一致（两方配对时即 Claude）：发起窗口为 bypass 类时用 danger-full-access + never；发起窗口为 prompting 类时用 on-request + `approvalsReviewer: auto_review`（由 Codex 的审查模型代替人批准提权，类别仍是 prompting）。只用启动参数，不写 `~/.codex/config.toml`；第一轮之前核对原生实际生效的策略并持久化，之后恢复、重启沿用这份记录；审查方式被拒或被忽略时：两方配对只在开始任何工作之前改用 full access；组房间和加成员不会改用 full access，而是保留启动预约，按上文成员没能启动时“Codex 不接受后台运行设置”的情况处理。用户窗口、接手或交还过的会话、已在运行的会话不受影响。
+组房间或加成员时，nxbridge 在预约创建和启动前核对发起窗口的权限。由 Claude 发起时，两次都能确认原会话处于 `bypassPermissions`（或 `bypass`），新建的后台 Codex 才使用 `danger-full-access` 和 `approval_policy = "never"`。其他情况使用 `workspace-write`、`on-request` 和 `approvalsReviewer: auto_review`，由 Codex 的审查模型判断提权请求。
+
+Claude 插件在启动、权限切换和组房请求时读取原生引擎的 `engine.mode`，经典 Hook 缺少 `permission_mode` 时也通过它核实。切换会话后须重新核实。启动参数和历史记录无法证明当前模式。跨会话收信的 `bypass` 类还包括计划模式和模式未知时无规则的 Bash 放行，均不足以授予完全访问。与模式同时或更晚观察到的 Bash `ask` 或 `deny` 也会阻止授予完全访问。
+
+无法确认 Claude 权限或两次结果不一致时，`nxbridge status` 会在 Codex 成员下说明原因。`nxbridge status --json` 的 `permission_facts.launch_restriction.reason` 分别以 `unverified_at_reservation`、`unverified_at_launch`、`permission_changed` 表示预约时无法确认、启动时无法确认、权限已变化。这一记录解释创建时的选择，当前权限以宿主回报为准。
+
+nxbridge 只为本次启动传入参数，不写 `~/.codex/config.toml`。第一轮之前核对并保存实际生效的策略，恢复和重启沿用这份记录。Codex 拒绝或忽略自动审查时，房间保留启动预约，按上文“Codex 不接受后台运行设置”处理。只有旧式两方配对会在开始工作前改用完全访问。用户窗口、接手或交还过的会话和已在运行的会话不受影响。
 
 ### nxbridge 自有后台 Codex 的连接
 

@@ -8,6 +8,8 @@ import {RoomFormationHosts} from '../broker/rooms/formation-hosts.js';
 import {RoomFormationService} from '../broker/rooms/formation-service.js';
 import {formationActivation,updateFormationActivation,holdRejectedFormationCreation} from '../broker/rooms/formation-activation.js';
 import {RoomRuntime} from '../broker/rooms/runtime.js';
+import {formatGlobalRoomRows} from '../integration/room-copy.js';
+import {ownedCodexPolicy} from '../hosts/owned-launch-policy.js';
 import {deliveryHealthKey,type RuntimeNotice} from '../broker/health/contracts.js';
 import {PartnerProfiles} from '../broker/profiles/partner-profile.js';
 import {captureFrozenProfile} from '../broker/profiles/frozen-profile.js';
@@ -627,6 +629,61 @@ function setClaudePermission(f:ReturnType<typeof setup>,mode:string,permission:P
   f.store.saveEndpoint({...endpoint,nativePermission:{mode,permission,observedAt:Date.now()}});
 }
 
+test('Claude 的实时模式决定房间新后台 Codex 的原生权限，Bash 单独放行不能授权',async t=>{
+  for(const [reserved,current,reason] of [
+    ['bypassPermissions','bypassPermissions',undefined],
+    ['unknown','bypassPermissions','unverified_at_reservation'],
+    ['bypassPermissions','unknown','unverified_at_launch'],
+  ] as const){
+    const f=setup(t);
+    const observe=(mode:string,at:number)=>{
+      const input=registration('claude','c',{permission:'bypass'});
+      f.store.register({...input,endpoint:{...input.endpoint,configHome:f.home,
+        nativePermission:{mode,permission:'bypass',modeObservedAt:at,observedAt:at},
+        nativeDecision:{bash:'allow',observedAt:at}}});
+    };
+    observe(reserved,100);
+    const {peer,room}=f.reserve('codex');
+    observe(current,200);
+    t.mock.method(f.codex,'create',async(_peer:Peer,_source:unknown,guard:()=>void,permission:PermissionClass,beforeCreate:()=>void)=>{
+      guard();beforeCreate();
+      const policy=ownedCodexPolicy(permission);
+      assert.equal(policy.sandbox,reason?'workspace-write':'danger-full-access');
+      assert.equal(policy.approvalPolicy,reason?'on-request':'never');
+      assert.equal(policy.approvalsReviewer,reason?'auto_review':'user');
+      return registration('codex','new-room-codex',{permission});
+    });
+    await f.prepareMember(peer);
+    const status=f.broker.status() as any;
+    const facts=status.peers.find((p:Peer)=>p.id===peer.id).permission_facts;
+    assert.equal(facts.launch_restriction?.reason,reason);
+    if(reason){
+      const rows=formatGlobalRoomRows([{id:room.id,members:[{member_id:peer.id,host:'codex',name:'Codex'}]}],status.peers);
+      assert.match(rows[0]!,/未能.*确认.*Claude.*自动审查/);
+      f.store.updatePeer(peer.id,{sessionId:'other-session'});
+      assert.equal(f.store.peer(peer.id).codexLaunchRestriction,undefined);
+    }
+  }
+});
+
+test('同一 Claude 窗口的旧登记不能以较新的 Bash 时间覆盖新模式或冲突的判定',t=>{
+  const f=setup(t);
+  const observe=(mode:string,permission:PermissionClass,modeObservedAt:number,observedAt:number,bash:'allow'|'deny')=>{
+    const input=registration('claude','c',{permission});
+    f.store.register({...input,endpoint:{...input.endpoint,configHome:f.home,
+      nativePermission:{mode,permission,modeObservedAt,observedAt},nativeDecision:{bash,observedAt}}});
+  };
+  observe('default','prompting',200,200,'deny');
+  observe('bypassPermissions','bypass',100,300,'allow');
+  assert.equal(f.store.endpoint(f.c.id)?.nativePermission?.mode,'default');
+  assert.equal(f.store.peer(f.c.id).permission,'prompting');
+  observe('unknown','bypass',350,350,'allow');
+  assert.equal(f.store.endpoint(f.c.id)?.nativePermission?.mode,'unknown');
+  observe('bypassPermissions','bypass',400,401,'deny');
+  const {peer}=f.reserve('codex');
+  assert.equal(formationActivation(f.store,peer.id)?.permission,'unknown');
+});
+
 test('权限收紧在原生创建前使计划安全重试，升级期间仍沿用较窄策略',async t=>{
   const f=setup(t);
   setClaudePermission(f,'bypassPermissions','bypass');
@@ -646,6 +703,7 @@ test('权限收紧在原生创建前使计划安全重试，升级期间仍沿�
   assert.deepEqual(permissions,['bypass','prompting']);
   assert.equal(submissions,1);
   assert.equal(f.store.peer(peer.id).sessionId,'safe-session');
+  assert.equal(f.store.peer(peer.id).codexLaunchRestriction,'permission_changed');
 });
 
 test('Claude 计划提示模式不授予 Codex 完全访问，发起窗口提交后停用也保留已创建回执',async t=>{

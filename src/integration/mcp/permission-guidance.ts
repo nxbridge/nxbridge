@@ -8,9 +8,23 @@ export interface PermissionGuidance {
   receiver_member_id:string;receiver_session_id:string|null;message:string;
 }
 
+const launchReasons={
+  unverified_at_reservation:'预约创建后台时，未能确认 Claude 发起窗口已全部放行。计划模式或单次 Bash 放行都不足以授予完全访问。',
+  unverified_at_launch:'启动前未能再次确认 Claude 发起窗口在原会话中仍为全部放行。',
+  permission_changed:'Claude 发起窗口在预约创建后台和实际启动时的权限不一致。',
+};
+
 
 export function permissionFacts(peer:Peer,endpoint?:Endpoint){
-  return{class:peer.permission,...(peer.host==='codex'?{...endpoint?.codexPermission,...(endpoint?.codexPermissionObservation?{source:endpoint.codexPermissionObservation.source,observed_at:endpoint.codexPermissionObservation.observedAt}:{})}:{...(endpoint?.nativePermission?.mode?{mode:endpoint.nativePermission.mode}:{}),...(endpoint?.nativeDecision?{bash_decision:endpoint.nativeDecision.bash,decision_rule:endpoint.nativeDecision.rule}:{}),...(endpoint?.nativeInbound?{inbound_policy:endpoint.nativeInbound.policy,inbound_source:endpoint.nativeInbound.source}:{} )})};
+  if(peer.host==='codex'){
+    const observation=endpoint?.codexPermissionObservation,reason=peer.sessionId&&peer.codexLaunchRestriction;
+    return {class:peer.permission,...endpoint?.codexPermission,
+      ...(observation?{source:observation.source,observed_at:observation.observedAt}:{}),
+      ...(reason?{launch_restriction:{reason,message:launchReasons[reason]+' 本次创建采用工作区写入和自动审查。'}}:{})};
+  }
+  return {class:peer.permission,...(endpoint?.nativePermission?.mode?{mode:endpoint.nativePermission.mode}:{}),
+    ...(endpoint?.nativeDecision?{bash_decision:endpoint.nativeDecision.bash,decision_rule:endpoint.nativeDecision.rule}:{}),
+    ...(endpoint?.nativeInbound?{inbound_policy:endpoint.nativeInbound.policy,inbound_source:endpoint.nativeInbound.source}:{})};
 }
 
 

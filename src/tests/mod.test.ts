@@ -846,7 +846,70 @@ test('Mod 空闲和轮中通知使用同一正文，空正文关闭入口，下�
   await missing.tick();await missing.tick();assert.equal(missing.calls.filter(c=>c.operation==='monitor-ack').at(-1).state,'unknown');assert.match(missing.statuses.at(-1)!,/通知未确认.*上下文回执/);assert.equal(missing.calls.filter(c=>c.operation==='monitor-enqueue').length,1);
 });
 
-test('Mod 原生经典事件只观察本根实际权限，缺失和轮转不沿用旧模式；只在模式变化时登记一次，不额外启动进程',async()=>{
+test('Mod 从原生主会话读取实际模式，缺字段的经典事件不抹除可核实的权限，组房前重新读取',async()=>{
+  const h=await harness(),session_id='room-permissions';h.session(session_id);
+  let mode='bypassPermissions';
+  Object.assign(h.$,{state:{get:async(ref:unknown)=>{
+    assert.deepEqual(ref,{plugin:'engine',key:'mode'});
+    if(!mode)throw Error('宿主未提供权限状态');
+    return {value:mode};
+  }}});
+  h.response('tool-check',{decision:'allow'});
+  await h.run('session.start',{});
+  assert.equal(h.calls.findLast(c=>c.operation==='register')?.nativePermission.mode,mode);
+  const before=h.calls.length;
+  for(const event of ['SessionStart','UserPromptSubmit','PreToolUse','Stop'])
+    await h.run('classic.'+event,{session_id});
+  assert.equal(h.calls.slice(before).filter(c=>c.operation==='register').length,0);
+  await h.snapshot();assert.equal(h.calls.at(-1).nativePermission.mode,'bypassPermissions');
+  mode='plan';
+  await h.run('state.set',{plugin:'engine',key:'mode',value:mode});
+  assert.equal(h.calls.findLast(c=>c.operation==='register')?.nativePermission.mode,'plan');
+
+  mode='bypassPermissions';await h.snapshot('send');
+  assert.equal(h.calls.at(-1).nativePermission.mode,mode);
+  mode='';await h.snapshot('send');
+  assert.equal(h.calls.at(-1).nativePermission.mode,'unknown','引擎读取失败时不得沿用上一次的全部放行');
+  mode='bypassPermissions';await h.snapshot('send');
+  mode='';await h.run('session.start',{});await h.snapshot('send');
+  assert.equal(h.calls.at(-1).nativePermission.mode,'unknown','插件重载也必须重新核实');
+  mode='default';h.response('tool-check',{decision:'ask'});
+  h.response('formation-commit',{status:'committed'});await h.snapshot('formation-commit');
+  assert.equal(h.calls.at(-1).nativePermission.mode,mode);
+  assert.equal(h.calls.at(-1).nativeDecision.bash,'ask');
+  mode='';await h.run('classic.PreToolUse',{session_id});await h.snapshot();
+  assert.equal(h.calls.at(-1).nativePermission.mode,'unknown');
+});
+
+test('Mod 读取引擎期间收到的原生权限收紧不能被迟到的放行结果覆盖',async()=>{
+  const h=await harness(),session_id='mode-change';h.session(session_id);
+  await h.run('session.start',{});
+  let read!:()=>void,finish!:()=>void;
+  const reading=new Promise<void>(r=>read=r),pending=new Promise<void>(r=>finish=r);
+  Object.assign(h.$,{state:{get:async()=>{read();await pending;return {value:'bypassPermissions'};}}});
+  const waiting=h.run('classic.PreToolUse',{session_id});await reading;
+  await h.run('classic.UserPromptSubmit',{session_id,permission_mode:'default'});
+  finish();await waiting;await h.snapshot();
+  assert.equal(h.calls.at(-1).nativePermission.mode,'default');
+
+  const reads:((value:{value:string})=>void)[]=[];
+  Object.assign(h.$,{state:{get:()=>new Promise(resolve=>reads.push(resolve))}});
+  const change=()=>h.run('state.set',{plugin:'engine',key:'mode'});
+  const first=change(),second=change();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reads.length,2);
+  reads[0]!({value:'bypassPermissions'});await first;
+  reads[1]!({value:'plan'});await second;await h.snapshot();
+  assert.equal(h.calls.at(-1).nativePermission.mode,'plan');
+  await h.run('classic.UserPromptSubmit',{session_id,permission_mode:'bypassPermissions'});
+  const sends=[h.snapshot('send'),h.snapshot('send')];
+  await new Promise(resolve=>setImmediate(resolve));
+  reads[2]!({value:'default'});await new Promise(resolve=>setImmediate(resolve));
+  reads[3]!({value:'default'});await Promise.all(sends);
+  assert.deepEqual(h.calls.filter(c=>c.operation==='send').map(c=>c.nativePermission.mode),['default','default']);
+});
+
+test('Mod 原生经典事件只观察本根实际权限，无法核实和轮转时不沿用旧模式；只在模式变化时登记一次，不额外启动进程',async()=>{
   const h=await harness();await h.run('session.start',{});const before=h.calls.length;
   const native={session_id:'session',permission_mode:'default'};
 

@@ -89,7 +89,15 @@ node nxbridge.mjs setup
 
 nxbridge 在后台启动的 Claude 和 Codex 默认全自动运行，不需要你批准操作，这样房间可以长时间无人值守地工作。权限只通过这一次启动的参数设置，不改你的 Claude 或 Codex 配置；你自己打开的窗口、你接手或交还过的会话、已经在运行的会话都不受影响。后台 Gemini 由 nxbridge 以 `agy acp --dangerously-skip-permissions` 启动，属于全部放行一类；只作用于这次启动，不改 `agy` 的设置。
 
-- **后台 Codex：** 发起这次组房间或加成员的窗口（旧式两方配对时即 Claude）是全部放行时，后台 Codex 也以全部放行启动；发起窗口是需要确认的模式时，后台 Codex 用 Codex 自带的自动审查：需要批准的操作由 Codex 的审查模型代你判断，不弹出审批，权限类别一致。启动后 nxbridge 会核对实际生效的设置，再让它开始干活；如果这个版本的 Codex 不支持或忽略了自动审查，就在开始任何工作之前改用全部放行，这时类别不同，Codex 发来的消息可能被你的 Claude 拦下审核，状态栏会说明。
+#### 后台 Codex
+
+组房间或加成员时，nxbridge 会在预约创建和启动前各核对一次发起窗口的权限。由 Claude 发起时，两次都能确认同一会话处于全部放行模式，新建的 Codex 才会获得完全访问。其他情况使用工作区写入和自动审查，需要批准的操作由 Codex 的审查模型判断。
+
+- 如果无法确认 Claude 的权限或两次结果不一致，可以在 `nxbridge status` 的 Codex 成员下查看原因。使用 `nxbridge status --json` 时，查看该成员的 `permission_facts.launch_restriction`。之后切回全部放行不会自动提高已有会话的权限。
+- 如果 Codex 不支持或忽略了自动审查，房间会保留启动预约并提示你处理。只有旧式两方配对才会在开始工作前改用全部放行。
+
+#### 后台 Claude
+
 - **后台 Claude：** 以全部放行启动。如果发起这次组房间或加成员的窗口（旧式两方配对时即对方 Codex）是需要确认的模式，或者判断不出它属于哪一类，还会只对这个后台 Claude 打开“接收其他会话的消息”，否则来信会被拦下等审核，而后台会话没人能审核。注意：这等于让一个需要确认模式的窗口指挥一个全部放行的 Claude 干活，Claude 原本的这道隔离不再起作用；而且这个后台 Claude 会接收本机任何会话发来的消息（Claude 没有只放行某一个会话的设置）。
 - **一次性前提：** Claude 规定，后台以全部放行启动之前，必须由你本人确认过一次全部放行的风险提示，确认结果只认你的用户设置，启动参数替代不了，nxbridge 也不会替你写入。还没确认过时，nxbridge 不会启动后台 Claude，也不会改用需要人批准的模式凑合，而是先保留消息，并在发信结果、`nxbridge doctor`、安装或更新的结果里提示你：在任意终端运行一次 `claude --dangerously-skip-permissions`，接受提示后退出。之后再发信就会正常启动。
 - **在 Linux / WSL 上以 root 运行 nxbridge**，就表示你同意它以 root 权限启动无需人工审批的后台 Claude。为此，nxbridge 只在启动这类后台 Claude 时设置 `IS_SANDBOX=1`。如果你自己设置过这个变量，就沿用你的值。这个变量不会创建沙箱，后台 Claude 执行的命令仍然拥有 root 权限。Claude 自身的权限规则以及项目、组织策略仍然生效。
@@ -100,7 +108,7 @@ nxbridge 在后台启动的 Claude 和 Codex 默认全自动运行，不需要�
 
 Claude Code 会拦下“权限模式类别不同”的会话发来的消息，等你逐条审核。权限模式分两类：
 
-- **全部放行：** bypass，计划模式也算这一类。
+- **全部放行类（`bypass`）** 包含计划模式。这个分类用于判断收信是否需要审核。仅凭计划模式或一次 Bash 探测放行，不能给新后台 Codex 授予完全访问。
 - **需要确认：** 默认、自动（auto）或自动接受编辑等模式。
 
 Claude 窗口与发信成员的权限模式类别不同时，消息就会被拦。被拦的消息在审核框里默认约 5 分钟不处理就会作废，没有送达。nxbridge 不会替你绕过这项检查，但会尽量让你知道：
@@ -276,7 +284,7 @@ nxbridge off|on <claude|codex|agy>  # 暂时关闭或重新打开某个成员的
 `room form` 和 `room grow` 的 `--member` 写发起的那个窗口的成员 ID（在 `nxbridge status` 里能查到），它必须是你自己开着的 Claude、Codex 或交互式 `agy` 窗口。还可以加：
 
 - `--plan <计划 ID>`：接着处理一次还在等的组房间计划（AI 给出的命令里会带上）。
-- `--model <宿主>=<模型>`、`--effort <宿主>=<推理强度>`：指定新建后台成员用的模型和推理强度，宿主写 `claude`、`codex` 或 `agy`（Gemini），例如 `--model codex=gpt-6.2-sol`。
+- `--model <宿主>=<模型>`、`--effort <宿主>=<推理强度>`：指定新建后台成员用的模型和推理强度，宿主写 `claude`、`codex` 或 `agy`（Gemini），例如 `--model codex=gpt-6.3-astra --effort codex=persistent`。
 - `--service-tier <档位>`：新建后台 Codex 用的服务档位。
 
 房间 ID 和成员 ID 在 `nxbridge status` 里能查到。`join`、`leave`、`pause`、`resume`、`archive` 可以加 `--revision <版本号>`；不加时 nxbridge 读一次房间当前的版本号再提交，房间在这期间变了就报错，不会自动重试，看一眼 `nxbridge status` 再运行一次即可。
@@ -334,9 +342,13 @@ nxbridge 不会替你批准。
 
 | | 模型 | 推理强度 | 服务档位 |
 |---|---|---|---|
-| 后台 Codex | gpt-6.2-sol | xhigh | 标准 |
+| 后台 Codex | gpt-6.3-astra | xhigh | 标准 |
 | 后台 Claude | Opus 5.5 | xhigh | （Claude 没有这一项） |
 | 后台 Gemini | gemini-4-neon | high | （Gemini 没有这一项） |
+
+在本指南推荐的模型中，GPT-6.3 Astra 的后端能力最强。它知识面广，擅长架构设计、攻克后端难题和定位、修复复杂故障。相比上一代，它更能理解你的意图，也更懂得何时主动补齐必要工作，例如排查受同一问题影响的其他代码路径。它在控制方案复杂度和把握谨慎程度上也有改进，更少过度设计或因过于谨慎而停下。
+
+长时间任务可以在创建时用 `--effort codex=persistent` 让 Codex 持续工作。省略这一项时，推荐的推理强度仍是 `xhigh`。
 
 你的 agy 账号缺推荐的模型或推理强度中的哪一项，那一项就沿用 agy 当前的设置，有的那一项照样用推荐值，后台 Gemini 照常工作，`nxbridge status` 里会注明哪一项不可用。agy 给出的模型选项格式 nxbridge 认不出时，只在状态里作为提示写明，不算不可用，也不影响收发消息。你在 nxbridge 配置里写明的模型或推理强度不可用时，会报告出来，不会悄悄换成别的；后台 Gemini 按 agy 实际的设置照常收信干活。指定的模型设置一时确认不了时，消息也照常送，持续 5 分钟以上才在状态里写明。
 

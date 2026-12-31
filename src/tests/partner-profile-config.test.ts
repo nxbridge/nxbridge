@@ -25,7 +25,10 @@ test('新搭档缺省用推荐配置，旧 JSON 与新配置键保持兼容，�
     assert.equal(config.partnerProfiles?.[host]?.source,'recommended');
     for(const key of ['model','effort','profile_source'])assert.equal(configurationField(`partners.${host}.${key}`).safe,false);
   }
-  assert.deepEqual(profileDefaults(home,config,'codex'),{model:'gpt-6.2-sol',effort:'xhigh',serviceTier:'standard'});
+  assert.deepEqual(resolveProfileDefaults(home,config,'codex'),{
+    profile:{model:'gpt-6.3-astra',effort:'xhigh',serviceTier:'standard'},
+    sources:{model:'recommended',effort:'recommended',serviceTier:'recommended'},
+  });
   assert.deepEqual(profileDefaults(home,config,'claude'),{model:'claude-opus-5-5',effort:'xhigh'});
   assert.deepEqual(profileDefaults(home,config,'agy'),{model:'gemini-4-neon',effort:'high'});
   assert.equal(configurationField('partners.codex.service_tier').safe,false);
@@ -45,7 +48,7 @@ test('显式默认值逐项覆盖冻结值，数值零不会被当作缺省，�
   assert.deepEqual(defaults({claude:{source:'frozen',model:'explicit-model',effort:0}}),{model:'explicit-model',effort:0});
   assert.deepEqual(defaults({claude:{source:'host',model:'host-model'}}),{model:'host-model'});
   assert.deepEqual(defaults({}),{model:'claude-opus-5-5',effort:'xhigh'});
-  assert.deepEqual(profileDefaults(home,config,'codex'),{model:'gpt-6.2-sol',effort:'xhigh',serviceTier:'standard'});
+  assert.deepEqual(profileDefaults(home,config,'codex'),{model:'gpt-6.3-astra',effort:'xhigh',serviceTier:'standard'});
 });
 
 test('Gemini 新后台默认 Neon High，显式选择和配置逐项优先，宿主或冻结来源保持原设置',t=>{
@@ -62,14 +65,17 @@ test('Gemini 新后台默认 Neon High，显式选择和配置逐项优先，宿
   assert.deepEqual(profileDefaults(home,saved,'agy'),{model:'native-gemini',effort:'low'});
 });
 
-test('Gemini 推荐值只初始化新后台，不修改已有会话的模型或推理强度',t=>{
+for(const [host,previousModel,recommended] of [
+  ['codex','gpt-6.2-sol',{model:'gpt-6.3-astra',effort:'xhigh',serviceTier:'standard'}],
+  ['agy','gemini-4-carbon',{model:'gemini-4-neon',effort:'high'}],
+] as const)test(host+' 推荐值只初始化新后台，不修改已有会话的模型或推理强度',t=>{
   const f=fixture(t),profiles=new PartnerProfiles(f.store,temporary(t),DEFAULT_CONFIG);
-  const fresh=f.store.placeholder('agy',f.c.cwd);profiles.initialize(fresh);
-  assert.deepEqual(profiles.intent(fresh)!.requested,{model:'gemini-4-neon',effort:'high'});
-  const existing=f.store.updatePeer(f.store.placeholder('agy',f.c.cwd).id,{sessionId:'native-existing',model:'gemini-4-carbon',effort:'medium'});
+  const fresh=f.store.placeholder(host,f.c.cwd);profiles.initialize(fresh);
+  assert.deepEqual(profiles.intent(fresh)!.requested,recommended);
+  const existing=f.store.updatePeer(f.store.placeholder(host,f.c.cwd).id,{sessionId:'native-existing',model:previousModel,effort:'medium'});
   profiles.initialize(existing);
   assert.equal(profiles.intent(existing),undefined);
-  assert.equal(f.store.peer(existing.id).model,'gemini-4-carbon');
+  assert.equal(f.store.peer(existing.id).model,previousModel);
   assert.equal(f.store.peer(existing.id).effort,'medium');
 });
 

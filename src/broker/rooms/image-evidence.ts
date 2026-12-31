@@ -1,6 +1,7 @@
 import {open} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {profileVersionSupported} from '../../hosts/host-version.js';
 import type {ImageWireFormat} from '../../media/contracts.js';
 import type {ImageReceiverEvidence} from '../../media/read-grant.js';
 import type {Endpoint, Host, Peer} from '../../types.js';
@@ -91,13 +92,13 @@ function codexProvider(state: CodexImageState, config: Record<string, unknown>):
 
 const codex164Images = new Set(['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra',
   'gpt-5.6-luna', 'gpt-daybreak-blue-latest', 'gpt-daybreak-red-latest', 'gpt-5.5', 'codex-auto-review']);
-const codexAddedImages = new Map([['gpt-6.1-terra',165], ['gpt-6.2-sol',170], ['gpt-6.2-astra',170]]);
+const codexAddedImages = new Map([
+  ['gpt-6.1-terra','0.165.0'], ['gpt-6.2-sol','0.170.0'], ['gpt-6.2-astra','0.170.0'], ['gpt-6.3-astra','0.177.2'],
+]);
 
 function codexBuiltInVision(version: string | undefined, model: string): Vision {
-  const [,major,minorText] = /^(\d+)\.(\d+)\./.exec(version ?? '') ?? [];
-  const minor = Number(major)>0 ? Number.MAX_SAFE_INTEGER : Number(minorText);
-  return minor >= 164 && (codex164Images.has(model) || minor >= (codexAddedImages.get(model) ?? Infinity))
-    ? 'supported' : 'unknown';
+  const minimum = codex164Images.has(model) ? '0.164.0' : codexAddedImages.get(model);
+  return version && minimum && profileVersionSupported(version,minimum) ? 'supported' : 'unknown';
 }
 
 async function localCatalogVision(file: unknown, model: string): Promise<Vision | undefined> {

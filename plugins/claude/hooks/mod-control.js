@@ -95,7 +95,8 @@ function observeContextMemberRules($,context){
 function newContext(sessionId,cwd,inbox,boundaryAt,contextReason){
   const context={sessionId,cwd,inbox,contextStart:true,...(contextReason?{contextReason}:{})};
   contextOrigins.set(context,boundaryAt);
-  if(carried?.sessionId===sessionId)context.nativePermission=carried.value;
+
+  if(carried?.sessionId===sessionId&&!carried.hasEngineMode)context.nativePermission=carried.value;
   applySessionFacts(context);
   return context;
 }
@@ -192,7 +193,7 @@ function publication(context){
       if(carried?.value===context.nativePermission)carried=undefined;
       delete context.nativePermission;delete context.nativeDecision;delete context.nativeInbound;delete context.nativeProfile;
     }
-    state={key,epoch};
+    state={key,epoch,hasEngineMode:carried?.sessionId===context.sessionId&&carried.hasEngineMode};
     publishing.set(context,state);
   }
   return state;
@@ -204,7 +205,8 @@ export const userOwnedContext=context=>!!context&&publication(context).owner==='
 export function markContextStarted(context){if(openContext(context))publication(context).started=true;}
 function factKey(context){
   const mode=context.nativePermission?.mode,decision=context.nativeDecision,inbound=context.nativeInbound;
-  if(!inbound||!decision&&(!mode||mode==='unknown'))return;
+
+  if(!inbound||!decision&&!mode)return;
   const profile=context.nativeProfile,key=JSON.stringify([context.binding?.epoch??null,context.nativeSession?.interactive??null,context.nativeSession?.userSurface??null,mode??null,decision?.bash??null,decision?.rule??null,inbound.policy,inbound.source??null,profile?.model??null,profile?.flag??null,profile?.effective??null,profile?.effortOverride??null,profile?.effortUnverified??false,profile&&Object.hasOwn(profile,'runtimeEffort')?[profile.runtimeEffort]:[]]);
   return key;
 }
@@ -234,11 +236,14 @@ export async function refreshLaunchFacts($,context,heartbeat=false,periodic=fals
   const state=publication(context);
   const repair=heartbeat&&context.contextStart===false&&state.key&&state.epoch&&!contextPublication(context).published;
   if(heartbeat&&!repair&&!periodic&&!state.firstReceipt)return;
-  const {nativeProfile,nativeDecision,nativeInbound}=context,snapshot={nativeProfile};
-  await Promise.all([observeInbound($,snapshot),observeProfile($,snapshot),observeDecision($,snapshot)]);
+  const {nativeProfile,nativePermission,nativeDecision,nativeInbound}=context,snapshot={nativeProfile};
+  const [permission]=await Promise.all([engineMode($,state),observeInbound($,snapshot),observeProfile($,snapshot),observeDecision($,snapshot)]);
   if(await $.session.id()!==context.sessionId||!openContext(context)||publication(context)!==state)return;
   if(nativeProfile===context.nativeProfile)context.nativeProfile=snapshot.nativeProfile;
-  if(nativeDecision===context.nativeDecision)context.nativeDecision=snapshot.nativeDecision;
+  if(nativePermission===context.nativePermission&&!state.readingMode){
+    if(permission)recordMode(context,permission);
+    if(nativeDecision===context.nativeDecision)context.nativeDecision=snapshot.nativeDecision;
+  }
   if(nativeInbound===context.nativeInbound)context.nativeInbound=snapshot.nativeInbound;
   await publishFacts($,context,repair);
 
@@ -251,21 +256,55 @@ export async function refreshLaunchFacts($,context,heartbeat=false,periodic=fals
 
 
 const PROBE_COMMAND='nxbridge-permission-probe --noop';
-export async function observeDecision($,provided){
-  const context=provided??await captureContext($);
+async function observeDecision($,context){
+  const permission=context.nativePermission;
   try{
     const verdict=await $.tool.check({tool:'Bash',input:{command:PROBE_COMMAND}});
-    if(['allow','ask','deny'].includes(verdict?.decision))context.nativeDecision={bash:verdict.decision,...(typeof verdict.rule==='string'?{rule:verdict.rule.slice(0,200)}:{}),observedAt:Date.now()};
+    if(permission===context.nativePermission&&['allow','ask','deny'].includes(verdict?.decision))context.nativeDecision={bash:verdict.decision,...(typeof verdict.rule==='string'?{rule:verdict.rule.slice(0,200)}:{}),observedAt:Date.now()};
   }catch{}
 }
-export async function observePermission($,event){
-  if(event.agent_id||event.agent_transcript_path)return;
-  const context=await captureContext($);
-  if(event.session_id!==context.sessionId)return;
 
-  context.nativePermission={mode:typeof event.permission_mode==='string'?event.permission_mode:'unknown',observedAt:Date.now()};
-  carried={sessionId:context.sessionId,value:context.nativePermission};
-  if(typeof event.transcript_path==='string'&&event.transcript_path)noteSessionFacts(context.sessionId,{transcriptPath:event.transcript_path});
+async function engineMode($,state){
+  try{
+    const {value}=await $.state.get({plugin:'engine',key:'mode'});
+    if(typeof value==='string'&&value&&value.length<=64){
+      state.hasEngineMode=true;
+      return {mode:value,observedAt:Date.now()};
+    }
+  }catch{}
+
+  if(state.hasEngineMode)return {mode:'unknown',observedAt:Date.now()};
+}
+function recordMode(context,permission){
+  context.nativePermission=permission;
+  carried={sessionId:context.sessionId,value:context.nativePermission,hasEngineMode:publication(context).hasEngineMode};
+}
+export async function observePermission($,context,event,probe=true){
+  if(!openContext(context))return;
+  const changed=event?.plugin==='engine'&&event.key==='mode';
+  if(event&&!changed){
+    if(event.agent_id||event.agent_transcript_path||event.session_id!==context.sessionId)return;
+    if(typeof event.transcript_path==='string'&&event.transcript_path)noteSessionFacts(context.sessionId,{transcriptPath:event.transcript_path});
+  }
+  const state=publication(context),before=context.nativePermission;
+
+  if(changed){state.hasEngineMode=true;recordMode(context,{mode:'unknown',observedAt:Date.now()});}
+  const reading=state.readingMode={};
+  reading.done=(async()=>{
+    const mode=changed?undefined:event?.permission_mode;
+    if(typeof mode==='string'&&mode&&mode!=='unknown')recordMode(context,{mode,observedAt:Date.now()});
+    else{
+      const permission=await engineMode($,state);
+      if(!event&&!permission)return;
+      if(await $.session.id()!==context.sessionId||!openContext(context)||publication(context)!==state||state.readingMode!==reading)return;
+      recordMode(context,permission??{mode:'unknown',observedAt:Date.now()});
+    }
+    const after=context.nativePermission.mode;
+    if(probe&&after!==before?.mode&&after!=='unknown')await observeDecision($,context);
+  })();
+  try{await reading.done;}finally{if(state.readingMode===reading)delete state.readingMode;}
+
+  if(!event)while(state.readingMode)await state.readingMode.done;
 }
 
 
@@ -581,6 +620,9 @@ async function callOnce($,operation,payload,deadline,renewComposer=false,registr
 
   if(composer&&(renewComposer||!state.composer||state.composerEpoch!==undefined&&state.composerEpoch!==context.binding?.epoch))state=await prepareRead($,context,open,{renew:true,force:renewComposer});
   if(composer&&state.composer&&state.composerEpoch===undefined)state.composerEpoch=context.binding?.epoch;
+
+  if(['send','formation-prepare','formation-commit','formation-refresh','selection-commit'].includes(operation)&&!input.via&&!input.agentId)
+    await observePermission($,context);
   if(operation==='send'&&(await captureContext($))!==context)throw Object.assign(new Error('origin context changed; message not sent'),{code:'session_changed',uncertain:false,operation:'send.preflight'});
 
   const credential=state.credential;

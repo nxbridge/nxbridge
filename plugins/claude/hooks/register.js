@@ -2,7 +2,7 @@ import { questionSubmit, questionCall, questionStart, questionAppend, questionTu
 import { modelMessage, userMessage, referenceDeny, debugLog } from './errors.js';
 import {invocation,committedMessageId,sendFailure,settledToolIds} from './mod-outcome.js';
 import { configurationStart, configurationCall, configurationCommand } from './configuration.js';
-import { call, read, OFF_TEXT, captureContext, rootTurnFloor, recoverContextRegistration, observeImageReceiver, publishImageReceiver, markContextEnd, setModVersion, observePermission, noteReadFailure, refreshLaunchFacts, beginEffortCommand, observeEffortAppend, scheduleProfileRead, ownedProfileContext, userOwnedContext, predictedHold, isOff, markContextStarted, publishFacts, observeDecision, observeInteractive, observeUserSurface, observeSdkInput, resetWindowCapabilities, modelTime, refreshMemberRulesModel, observeUserTurn, formsShown } from './mod-control.js';
+import { call, read, OFF_TEXT, captureContext, rootTurnFloor, recoverContextRegistration, observeImageReceiver, publishImageReceiver, markContextEnd, setModVersion, observePermission, noteReadFailure, refreshLaunchFacts, beginEffortCommand, observeEffortAppend, scheduleProfileRead, ownedProfileContext, userOwnedContext, predictedHold, isOff, markContextStarted, publishFacts, observeInteractive, observeUserSurface, observeSdkInput, resetWindowCapabilities, modelTime, refreshMemberRulesModel, observeUserTurn, formsShown } from './mod-control.js';
 import { observeAutoDecision, autoModeText } from './auto-mode.js';
 import { switchStart, switchCall, switchCommand, SWITCH_COMMAND } from './switch.js';
 import { pairingStart, pairingCall, partnerProfileCall, choosePartner, lostReasonText, lostPartnerName, setPairingInteractive, pickInChat, pairingModelResult, noPairOptionsText, selectionModelJson } from './pairing.js';
@@ -306,7 +306,7 @@ const profileText = peer => [peer?.model, peer?.effort !== undefined ? `effort=$
 
 function withListing(original,listing){const {ref,...metadata}=original;return{...metadata,result:{...original.result,listing}};}
 
-async function permissionObserved($,e,next){try{const context=await captureContext($),before=context.nativePermission?.mode;await observePermission($,e);const after=context.nativePermission?.mode;if(after!==before&&after!=='unknown')await observeDecision($);await publishFacts($,context);}catch{}return next(e);}
+async function permissionObserved($,e,next){try{const context=await captureContext($);await observePermission($,context,e);await publishFacts($,context);}catch{}return next(e);}
 function currentProgress(value,turns){
   const root=turns.get('root'),health=value?.context.nativeHealth;
 
@@ -586,12 +586,13 @@ export function register(on) {
     questionReset();resetNativeForm();resetMonitor?.();
     return resetNotices(context);
   }
+  on('state.set',{plugin:'engine',key:'mode'},permissionObserved);
   on('classic.SessionStart',permissionObserved);
   on('classic.UserPromptSubmit',permissionObserved);
   on('classic.PreToolUse',permissionObserved);
   on('classic.Stop',async($,e,next)=>{
     let context,attempt;
-    try{context=await captureContext($);attempt=completion.stop(context,e);await observePermission($,e);}catch{}
+    try{context=await captureContext($);attempt=completion.stop(context,e);await observePermission($,context,e,false);}catch{}
     let result;
     try{result=await next(e);}
     catch(error){

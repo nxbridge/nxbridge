@@ -176,7 +176,7 @@ test('真实自有 Codex：显式选择、切换及重启保留服务档位，�
   await run(explicit.peerId,'PROFILE_PICKED_TURN',picked,null);
   assert.deepEqual(frozenProfileStatus(home,config).profiles.codex,capture);assert.equal(readFileSync(nativeFile,'utf8'),driftedNative);assert.deepEqual(errors,[]);
   config.partnerProfiles!.codex={source:'recommended'};
-  const recommended=await create('recommended'),recommendation={model:'gpt-6.2-sol',effort:'xhigh',serviceTier:'standard'};
+  const recommended=await create('recommended'),recommendation={model:'gpt-6.3-astra',effort:'xhigh',serviceTier:'standard'};
   assert.equal((await native(recommended.peerId)).value.serviceTier,'default');
   const recommendedView=await broker!.dispatch('partner.profile',{host:'codex',peer_id:recommended.peerId,action:'get'}) as any;
   assert.deepEqual(recommendedView.effective,recommendation);assert.equal(recommendedView.sources.serviceTier,'recommended');

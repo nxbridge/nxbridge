@@ -15,6 +15,17 @@ export function claudeObservedPermission(mode?:string,decision?:Endpoint['native
   const permission=claudePermissionClass(mode);
   return permission!=='unknown'?permission:decision?.bash==='allow'&&decision.rule===undefined?'bypass':decision&&decision.bash!=='allow'?'prompting':'unknown';
 }
+
+
+export function claudeRoomSourcePermission({nativePermission:native,nativeDecision:decision}:Endpoint):PermissionClass{
+  if(!native)return 'unknown';
+  const permission=claudeObservedPermission(native.mode,decision);
+  if(permission!==native.permission)return 'unknown';
+  if(permission!=='bypass')return permission;
+  if(native.mode!=='bypassPermissions'&&native.mode!=='bypass')return 'unknown';
+  if(decision&&decision.bash!=='allow'&&decision.observedAt>=(native.modeObservedAt??native.observedAt))return 'unknown';
+  return 'bypass';
+}
 export type InboundAdmission='accept'|'approval_required'|'held'|'refused'|'unknown';
 export function inboundAdmission(sender:PermissionClass,endpoint?:Endpoint):InboundAdmission{
   const inbound=endpoint?.nativeInbound;

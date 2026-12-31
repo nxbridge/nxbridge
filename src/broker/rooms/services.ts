@@ -13,6 +13,7 @@ import {roomImagesLine,roomImagesRevokedLine} from '../../integration/room-copy.
 import {agyPluginRevision} from '../../hosts/agy/plugin.js';
 import {CLI_PATH} from '../../shared/package-location.js';
 import {runtimeFor} from '../../hosts/managed-runtimes.js';
+import {hostVersion} from '../../hosts/host-version.js';
 import {BridgeError,describeError} from '../../shared/errors.js';
 import {redactDiagnosticText} from '../../shared/diagnostic-redaction.js';
 import {RoomImages} from './images.js';
@@ -117,7 +118,7 @@ export class RoomServices {
           model:profile.model,inputModalities:profile.inputModalities,imageCapability:opened.capabilities.images,configuredBaseUrl:opened.configuredBaseUrl},true);
       }
       const state=await adapters.codex.imageState(peer,endpoint),native=runtimeFor(home,{peerId:peer.id,endpoint:endpoint.address})?.value;
-      const evidence=await codexImageEvidence(peer,endpoint,format,{...state,configHome:native?.configHome??endpoint.configHome??config.codexHome,cliVersion:/\b(\d+\.\d+\.\d+)\b/.exec(native?.version??'')?.[1]},true);
+      const evidence=await codexImageEvidence(peer,endpoint,format,{...state,configHome:native?.configHome??endpoint.configHome??config.codexHome,cliVersion:hostVersion(native?.version??'')},true);
       return probeReceiver(home,evidence,endpoint,{state,native});
     }});
     if(store.setting<number>(AGY_PROMPT_BATCH_CUTOFF_KEY)===undefined)store.setSetting(AGY_PROMPT_BATCH_CUTOFF_KEY,Date.now());

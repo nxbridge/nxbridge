@@ -15,7 +15,7 @@ export const profileFields=['model','effort','serviceTier'] as const;
 export type ProfileField=(typeof profileFields)[number];
 export type ProfileSources=Partial<Record<ProfileField,'recommended'|'host'|'frozen'|'config'|'explicit'>>;
 const recommendations:Record<Host,ModelProfile>={
-  codex:{model:'gpt-6.2-sol',effort:'xhigh',serviceTier:'standard'},
+  codex:{model:'gpt-6.3-astra',effort:'xhigh',serviceTier:'standard'},
   claude:{model:'claude-opus-5-5',effort:'xhigh'},
   agy:{model:'gemini-4-neon',effort:'high'},
 };

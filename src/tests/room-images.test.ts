@@ -618,6 +618,11 @@ test('实际模型线路和渲染代次改变时停发像素；仅图片拒绝�
   const codex = store.endpoint(other.id)!;
   const activeCodex = {sessionId:other.sessionId!, model:'gpt-6.2-sol', providerId:'openai', cliVersion:'0.170.0', config:{}};
   assert.equal(imageReadGrant(await codexImageEvidence(other,codex,'codex-function',activeCodex,true)).mode,'pixels');
+  const astra = {...activeCodex,model:'gpt-6.3-astra',cliVersion:'0.177.2'};
+  for(const cliVersion of ['0.177.1','0.177.2-alpha.1'])
+    assert.equal(imageReadGrant(await codexImageEvidence(other,codex,'mcp',{...astra,cliVersion},true)).mode,'reference');
+  assert.equal(imageReadGrant(await codexImageEvidence(other,codex,'mcp',astra,true)).mode,'pixels');
+  assert.equal(imageReadGrant(await codexImageEvidence(other,codex,'mcp',{...astra,inputModalities:['text']},true)).mode,'reference');
   const future = {...activeCodex,cliVersion:'0.180.1',configHome:home};
   assert.equal(imageReadGrant(await codexImageEvidence(other,codex,'mcp',future,true)).mode,'pixels');
   await writeFile(path.join(home,'models_cache.json'),JSON.stringify({models:[

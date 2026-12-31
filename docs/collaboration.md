@@ -1,6 +1,6 @@
 # nxbridge collaboration guide
 
-This guide describes how Claude, Codex and Gemini work together through nxbridge, and what each model is good at. Where an individual note and the final rankings disagree, the final rankings win.
+This guide describes how Claude, Codex and Gemini work together through nxbridge. The model comparisons are practical recommendations for assigning work in nxbridge.
 
 ## Messaging
 
@@ -14,17 +14,21 @@ Claude, Codex and Gemini are equal partners and coworkers. None is another's sub
 
 ## GPT models
 
-**GPT-6.2 Sol** is the main GPT model. On mainstream tech stacks it is about as capable as GPT-6.2 Astra, but costs 60% less. Use it for normal development; it handles medium to high difficulty work.
+**GPT-6.3 Astra** (`gpt-6.3-astra`) is the strongest backend model in this guide and the default recommendation for new background Codex members. This large model draws on broad world knowledge to solve difficult backend problems, design architectures, and diagnose and fix complex bugs. It can work from screenshots, logs and code together.
 
-**GPT-6.2 Astra** is the strongest backend model. It is a large model with broad world knowledge. It is good at every hard backend problem, at architecture design, at graphics modeling, and at locating and fixing difficult bugs.
+Compared with GPT-6.2 Astra, it reads user intent more accurately and takes initiative where it helps. For example, when fixing a bug it is more likely to check related code paths and add a regression test without being asked. It is also less prone to over-engineering and excessive caution.
+
+nxbridge recommends `xhigh` reasoning effort and the `standard` service tier. For long-running work, you can explicitly select `persistent` effort. An explicit model choice or a configured model takes precedence over the recommendation. Existing sessions keep their settings.
+
+**GPT-6.2 Sol** handles everyday development and medium to high difficulty tasks. On mainstream tech stacks it is about as capable as GPT-6.2 Astra and costs 60% less than that model.
 
 **GPT-6.1 Terra** is the cost-effective option. It is rigid, even compared with Sol and Astra, which are already somewhat rigid. It costs 30% less than Sol. It fits backend tasks with a clear goal, or of low to medium difficulty.
 
-Weaknesses shared by all GPT models:
-- Poor at expressing themselves.
-- Low initiative. They do everything the task states, and do it well, but do little that the task leaves unstated.
-- Tend toward over-engineering and over-caution. During solution design this is partly an advantage.
-- Except for Astra, only average at architecture design.
+**GPT-6.3 Astra is the exception** to the following tendencies in other GPT models.
+
+- Their explanations can be hard to follow.
+- They handle explicit requirements well but often skip work the task leaves unstated.
+- They can over-engineer solutions and exercise too much caution. During design, that caution can help uncover risks.
 
 Strengths shared by all GPT models:
 - Strong raw intelligence.
@@ -32,8 +36,6 @@ Strengths shared by all GPT models:
 - Efficient, with good results, when the goal is clear.
 
 Give all backend work to GPT models. For Sol and Astra use effort high or xhigh, and max when needed. For Terra use xhigh; max makes it stronger but costs much more time and money.
-
-GPT-6.3 Astra also has an effort called `persistent`, which keeps the model working on long-running tasks. It is not a default; just know that it exists.
 
 ## Claude models
 
@@ -62,7 +64,7 @@ Weaknesses shared by all Gemini models:
 
 Strengths shared by all Gemini models:
 - Extremely rich world knowledge and experience, organized into a system, and it applies theory and puts it into practice well.
-- The best direct engineering and experiential intuition in practice. GPT Astra's intuition is actually the best, but over-caution holds it back; Gemini's comes right after and is fully used.
+- Gemini puts its engineering intuition to particularly good use. GPT-6.2 Astra had stronger intuition but often held back out of caution.
 - Thanks to its rich world knowledge and very large base model (even Hydrogen; Neon and Carbon are stronger), Gemini has flair, many sudden insights, and excellent engineering and architecture taste. It suits planning and design and brainstorming, and with its experience it suits code optimization, debugging and review.
 - Excellent engineering ability, and a big-picture view.
 
@@ -74,7 +76,7 @@ Use Gemini for design, brainstorming, review, debugging and optimization. Its ba
 
 ## Final rankings
 
-These rankings take precedence over everything above.
+Use these rankings to assign work. For GPT-6.3 Astra, use its individual assessment above when judging communication, intent and initiative.
 
 | Area | Ranking |
 |---|---|
