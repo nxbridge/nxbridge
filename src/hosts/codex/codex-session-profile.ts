@@ -15,7 +15,7 @@ import {codexRates,mergeCodexRates,type CodexRates} from '../provider-reset-sign
 import {profileRecordSettings,profileRecordTurn,readProfileTail,type CodexProfileFacts,type ProfilePatrolCheckpoint} from './codex-profile-patrol.js';
 import type {PatrolReads} from './codex-patrol-reads.js';
 import {rolloutPathKey,ROLLOUT_SCAN_MS} from './codex-rollout.js';
-import {healthCheckpoint,rememberSetting,restoreHealthCheckpoint,type HealthCheckpoint,type HealthRead,type HealthSources} from './codex-health-checkpoint.js';
+import {HEALTH_SCAN_BYTES,healthCheckpoint,rememberSetting,restoreHealthCheckpoint,type HealthCheckpoint,type HealthRead,type HealthSources} from './codex-health-checkpoint.js';
 import {currentRollout,currentZstdRollout,matchesRolloutSeam,openRolloutSync,parseCodexRolloutRecord,readRolloutSeam,rolloutMetadata,rolloutReads,rolloutRecordPrefix,RolloutCache,RolloutFrames,ROLLOUT_HEADER_BYTES,sameRollout,sameRolloutVersion,scanRollout,scanZstdRollout,settleRollout,type RolloutFrame,type RolloutSeam} from './codex-rollout.js';
 
 export interface SessionPolicy {
@@ -47,7 +47,8 @@ interface Cache {
 export interface SessionProfileReadOptions extends FileReadOptions {deadline?:number}
 interface ReadProfileOptions extends SessionProfileReadOptions {trackWork?:boolean;abandonedTail?:true;allowCompressed?:boolean}
 const caches=new RolloutCache<Cache>();
-const HEALTH_SCAN_BYTES=1024*1024;
+
+const invalidHealthVersions=new RolloutCache<BigIntStats>();
 const pendingProfiles=new Map<string,{stat:BigIntStats;work:Promise<SessionProfile>;health?:HealthRead}>();
 const settingsViews=new WeakMap<SessionProfile,SessionProfile>();
 
@@ -183,6 +184,10 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
   const check=(admit=false)=>{try{if(admit)checkProfileRead(options);else checkProfileBudget(options);}catch(error){interrupted=true;throw error;}};
   try{
     let size=Number(stat.size);
+    const rejected=options.health&&invalidHealthVersions.get(key);
+    if(rejected&&sameRolloutVersion(rejected,stat)){
+      currentVersion();return{...empty(),invalidUtf8:true};
+    }
     const previous=caches.get(key),source=rolloutReads(fd,options.health?'codexHealthProfile':'codexSessionProfile');
 
     const read:ReturnType<typeof rolloutReads>=options.signal||options.deadline!==undefined?
@@ -334,7 +339,8 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
     }
     const priorSources=restored?new Map(sources):append?previous.sources:undefined;
 
-    const incremental=!!restored||!!append&&previous.profile.verified&&(previous.continuation?.incremental??true);
+    const incremental=size-frames.offset<=HEALTH_SCAN_BYTES&&
+      (!!restored||!!append&&previous.profile.verified&&(previous.continuation?.incremental??true));
     const patrol=options.health?.budget==='cold'&&incremental?undefined:options.health?.patrol;
     const end=patrol?frames.offset+patrol.claim(Math.min(HEALTH_SCAN_BYTES,size-frames.offset),'health:'+key):size;
     if(patrol&&end===frames.offset&&end<size&&!restored){
@@ -384,8 +390,13 @@ async function readProfile(file:string,sessionId:string,key:string,fd:number,sta
     if(interrupted)throw error;
 
     if(error instanceof BridgeError&&error.code==='history_invalid_utf8'){
-      try{currentVersion();return{...empty(),invalidUtf8:true};}
-      catch{return{...empty(),complete:false,readFailure:'changed'};}
+      try{currentVersion();}
+      catch{
+        if(options.health?.patrol)options.health.deferred='cold';
+        return{...empty(),complete:false,readFailure:'changed'};
+      }
+      if(options.health)invalidHealthVersions.set(key,stat);
+      return{...empty(),invalidUtf8:true};
     }
     const code=(error as {code?:string}).code;
     if(options.health?.patrol&&code==='history_changed')options.health.deferred='cold';

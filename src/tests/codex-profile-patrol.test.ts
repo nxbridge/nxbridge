@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {readHealthProfile,readPatrolProfile,readSessionProfile} from '../hosts/codex/codex-session-profile.js';
 import {PatrolReads} from '../hosts/codex/codex-patrol-reads.js';
+import {readBytesByFamily} from '../shared/workload.js';
 import {ReverseRolloutFrames,type RolloutFrame} from '../hosts/codex/codex-rollout.js';
 import {fixtureHardLink,temporary} from './support/temporary.js';
 
@@ -83,6 +84,48 @@ test('普通钩子撞上分批巡检时，冷扫描保留限额，已有完整�
   assert.deepEqual(patrol,{deferred:true});
   assert.equal(hook?.turn?.state,'ready');
   assert.equal(hook?.verifiedSettings?.approvalPolicy,'never');
+});
+
+test('普通钩子从内存或持久索引遇到大段追加时分批追赶，并发钩子不能重复抢读或发布旧权限',async t=>{
+  t.mock.method(performance,'now',()=>0);
+  const home=temporary(t),file=path.join(home,'current.jsonl'),reopened=path.join(home,'reopened.jsonl');
+  writeFileSync(file,header+padding+settings);
+  fixtureHardLink(file,reopened);
+  const saved=(await readHealthProfile(file,id,()=>undefined))!.verifiedCheckpoint;
+  assert.ok(saved);
+  const load=()=>saved;
+  const update=row('turn_context',{approval_policy:'on-request',model:'new'});
+  appendFileSync(file,block.repeat(9)+update+terminal);
+  for(const name of [file,reopened]){
+    const patrol=new PatrolReads(),mib=1024*1024;
+    const hook=()=>readHealthProfile(name,id,load,patrol,'cold');
+    const before=readBytesByFamily.codexHealthProfile;
+    assert.deepEqual(await Promise.all([hook(),hook()]),[{deferred:true},{deferred:true}]);
+    const replay=name===reopened?chunk+Buffer.byteLength(settings)+1:0;
+    assert.ok(readBytesByFamily.codexHealthProfile-before<=mib+replay+512,'单批只读一个份额、重放索引所需的首块与设置行，以及接缝');
+    assert.deepEqual(await readHealthProfile(name,id,load,patrol),{deferred:true});
+    const result=await readHealthProfile(name,id,load,patrol);
+    assert.equal(result?.verifiedSettings?.approvalPolicy,'on-request');
+    assert.equal(result?.runtime?.model,'new');
+    assert.equal(result?.turn?.state,'ready');
+    assert.equal(result?.verifiedCheckpoint?.position.offset,fs.statSync(name).size);
+  }
+});
+
+test('已换行的损坏 UTF-8 不得发布健康证据，同一版本不重扫，修复后重新核验',async t=>{
+  t.mock.method(performance,'now',()=>0);
+  const file=path.join(temporary(t),'damaged.jsonl');
+  writeFileSync(file,header+padding+settings);
+  const saved=(await readHealthProfile(file,id,()=>undefined))!.verifiedCheckpoint;
+  const hook=()=>readHealthProfile(file,id,()=>saved,new PatrolReads(),'cold');
+  appendFileSync(file,Buffer.concat([Buffer.from(block),Buffer.from([0xe4,0xb8,10]),Buffer.from(terminal)]));
+  assert.equal(await hook(),undefined);
+  const before=readBytesByFamily.codexHealthProfile;
+  assert.equal(await hook(),undefined);
+  assert.equal(readBytesByFamily.codexHealthProfile,before);
+  assert.equal((await readSessionProfile(file,id)).invalidUtf8,true);
+  writeFileSync(file,header+padding+settings.replace('never','on-request')+terminal);
+  assert.equal((await hook())?.verifiedSettings?.approvalPolicy,'on-request');
 });
 
 test('巡检恢复健康索引也扣额度，短缺时保留索引并在下一轮优先重放',async t=>{

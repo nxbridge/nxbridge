@@ -1162,6 +1162,7 @@ Codex 0.180 默认会尝试通过 `server/discover` 协商 MCP 2026-07-28。协�
   - 主线程和独立的分叉线程都按核验过的进程身份精确对应成员，各自执行自己的 hook 业务。
   - 原生子代理事件里的 `session_id` 仍是主线程的，它的 `PostToolUse` 核验后什么都不做，不会碰主线程的登记和消息。
 - **时限**：连接、身份核验和业务处理合用自己的 9 秒上限。协调器超时以后，后台健康恢复会拦住后续调用，不会每次工具调用都等满一次超时。结果不确定时不重放。
+- **长会话的健康检查** 会分批读取历史。即使已有索引，普通 hook 遇到超过 1 MiB 的未读记录时，也会和后台巡检共用读取额度。只有读到末尾并完成核验，nxbridge 才会根据这段历史更新权限和轮次状态。遇到编码损坏的完整记录时，健康检查会保留原文件，等文件变化后再核验。恢复和接管仍须通过完整检查。
 - **出错时**：`isError`、超时或服务不存在都不会拦下工具调用。MCP 服务进程崩溃以后，本会话后面的 `PostToolUse` 会立刻失败，Codex 不会自动重连。这一轮剩下的时间里，收不到中途的新消息提示和工具进度，要到下一个命令 hook（下一轮的 `UserPromptSubmit`，或重新打开后的 `SessionStart`）才恢复。
 - **仍是命令 hook 的**：`SessionStart`、`SessionEnd`、`Interrupt`、`UserPromptSubmit`、`Stop`、`SubagentStop`、`PermissionRequest`，以及只匹配 `spawn_agent` 的 `PreToolUse`。原因是：
   - 启动时 MCP 未必已经连上；

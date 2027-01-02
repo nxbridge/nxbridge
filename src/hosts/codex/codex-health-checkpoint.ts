@@ -8,6 +8,7 @@ import {matchesRolloutPosition,parseCodexRolloutRecord,readRolloutSeam,ROLLOUT_H
 const keys=['model','reasoningEffort','approvalPolicy','approvalsReviewer','permissionProfile','sandbox','turn','usage','compaction'];
 type Range=[number,number];
 export type HealthSources=Map<string,Range>;
+export const HEALTH_SCAN_BYTES=1024*1024;
 export interface HealthCheckpoint {
   version:1;sessionId:string;position:RolloutPosition;mtime:string;ctime:string;records:Range[];index:string;
 }
@@ -35,7 +36,6 @@ export function healthCheckpoint(sessionId:string,sources:HealthSources,stat:Big
 }
 
 export async function restoreHealthCheckpoint(health:HealthRead,sessionId:string,stat:BigIntStats,read:RolloutRead){
-  const patrol=health.budget==='cold'?undefined:health.patrol;
   const deferred=Symbol();
   try{
     const saved=health.load();
@@ -46,6 +46,7 @@ export async function restoreHealthCheckpoint(health:HealthRead,sessionId:string
       Number(stat.size)===position.offset&&(String(stat.mtimeNs)!==value.mtime||String(stat.ctimeNs)!==value.ctime)||
       !Array.isArray(records)||records.length>keys.length||indexOf(value)!==index)return;
 
+    const patrol=health.budget==='cold'&&Number(stat.size)-position.offset<=HEALTH_SCAN_BYTES?undefined:health.patrol;
     let required=0,readingHeader=true;
     const replay:RolloutRead=patrol?(start,length,scratch)=>{
       required+=length;
